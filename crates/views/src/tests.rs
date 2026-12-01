@@ -200,3 +200,90 @@ fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_
     bare.table = Table::new(vec![Column::new("name", "name")]);
     assert!(program(&view.options(Vec::new()).unwrap(), &bare, &crate::Population::default(), 9).unwrap_err().contains("no battalion totals"));
 }
+
+struct Hours {
+    chunks: Vec<timeline::Span>,
+    hours: Vec<(i32, Vec<u8>)>,
+    levels: [Vec<(i32, Vec<u8>)>; dataset::level::LEVELS.len()],
+}
+
+impl dataset::chart_read::Source for Hours {
+    fn chunks(&self) -> &[timeline::Span] {
+        &self.chunks
+    }
+
+    fn hours(&mut self, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        let shows = through.min(self.chunks[0].last());
+        self.hours.iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
+        Ok(shows)
+    }
+
+    fn level(&mut self, level: usize, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        let span = dataset::level::level_span(self.chunks[0], dataset::level::LEVELS[level]);
+        let shows = through.min(span.last());
+        self.levels[level].iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
+        Ok(shows)
+    }
+}
+
+#[test]
+fn a_gone_row_has_no_line_from_that_hour_and_a_missing_one_with_the_absence_text_stays_missing() {
+    use dataset::stream::Reading as Stored;
+    use widget_core::model::series::{GapKind, Reading};
+    const ABSENT: &str = "no row for this country at this hour";
+    let mut out = dataset::stream_out::SeriesOut::new(ABSENT);
+    let hours: Vec<(i32, Vec<u8>)> = (0..48)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            match hour {
+                0 => {
+                    out.set(7, Stored::Value(3));
+                    out.set(8, Stored::Value(4));
+                }
+                20 | 36 => {
+                    out.gone(7);
+                    out.set(8, Stored::Missing(Arc::from(ABSENT)));
+                }
+                30 => {
+                    out.set(7, Stored::Value(5));
+                    out.set(8, Stored::Value(6));
+                }
+                _ => {}
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let chunk = timeline::Span::new(0, 47).unwrap();
+    let levels = dataset::level::build(chunk, &hours).unwrap();
+    let mut source = Hours { chunks: vec![chunk], hours, levels };
+    let look = crate::series::Look { measure: "made-up count", format: widget_core::Format::default(), decimals: 0, step: true, absent: ABSENT, name: |key| format!("country {key}") };
+    let chart = |source: &mut Hours, last: i32| {
+        let read = dataset::chart_read::read(source, None, 0, last, 4).unwrap();
+        let gains: Vec<(i32, crate::window::Gain)> = read.gains.iter().map(|g| (0, crate::window::Gain::Series(g.clone()))).collect();
+        let edge = read.edge.clone();
+        let window = crate::window::Window::new(crate::window::Base::Series(read), 0, last, gains);
+        (crate::series::chart(&look, &crate::window::Slice { window, through: last }, last).unwrap(), edge)
+    };
+    let (read_whole, _) = chart(&mut source, 40);
+    let (mut stepped, mut edge) = chart(&mut source, 33);
+    let appended = edge.append(&mut source, 40);
+    assert_eq!(appended.failed, None);
+    let gains: Vec<(i32, crate::window::Gain)> = appended.gains.into_iter().map(|g| (0, crate::window::Gain::Series(g))).collect();
+    crate::series::step(&look, &mut stepped, &gains, 40).unwrap();
+    for (how, model) in [("read", &read_whole), ("stepped", &stepped)] {
+        let at = |key: &str, hour: i32| model.series.line(&RowKey::new(key)).and_then(|line| line.history.at(u64::try_from(hour - model.series.origin()).ok()?)).map(|p| p.reading);
+        assert!(matches!(at("7", 33), Some(Reading::Value { .. })), "{how}: key 7 has its value at 33: {:?}", at("7", 33));
+        for hour in [36, 40] {
+            assert!(matches!(at("7", hour), Some(Reading::Gap { kind: GapKind::NotApplicable, .. })), "{how}: a gone row draws no line from hour 36: {:?}", at("7", hour));
+            assert!(matches!(at("8", hour), Some(Reading::Gap { kind: GapKind::NotRecorded, .. })), "{how}: a present row whose reason reads like the absence text is not recorded, not absent: {:?}", at("8", hour));
+        }
+    }
+}

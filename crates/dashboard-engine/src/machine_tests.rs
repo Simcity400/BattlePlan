@@ -206,8 +206,9 @@ impl World {
         }
         let (window, edge, _, shift) = self.windows.get_mut(&key).unwrap();
         if through > window.through() {
-            let (gains, _) = edge.append(memory, through).unwrap();
-            window.extend(edge.through, tagged(gains, *shift));
+            let appended = edge.append(memory, through);
+            assert_eq!(appended.failed, None, "the hours append");
+            window.extend(edge.through.unwrap_or(edge.from.saturating_sub(1)), tagged(appended.gains, *shift));
         }
         Content::Window(Slice { window: Arc::clone(window), through })
     }
