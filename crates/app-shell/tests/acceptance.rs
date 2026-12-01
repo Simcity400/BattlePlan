@@ -1438,7 +1438,7 @@ fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
     let shown = run.snapshot("shown.json");
     let text = shown["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str()).find(|v| v.contains("\"versions\"")).expect("the diagnostics text is on the page").to_owned();
     let report: Value = serde_json::from_str(&text).unwrap();
-    assert!(report["cacheBytes"].as_u64().is_some(), "the cache size was measured: {report:#}");
+    assert!(report["cache"]["bytes"].as_u64().is_some(), "the cache size was measured: {report:#}");
     assert_eq!(report["recordings"][0]["identity"], shown["app"]["campaigns"][0]["recording"]);
     assert!(find(&shown, DIAGNOSTICS).is_some());
     let copied: Value = serde_json::from_str(end["copied"].as_str().expect("Copy put text on the clipboard")).unwrap();
@@ -1869,4 +1869,37 @@ fn a_refused_bake_and_a_hidden_expired_deadline_both_return_to_idle() {
     run.play(steps, &["--baker", missing.to_str().unwrap()]);
     let hidden = run.snapshot("hidden.json");
     assert!(hidden["nextDue"].as_f64().is_none_or(|due| due > 0.0), "a hidden window has no deadline already due: {} {}", hidden["nextDue"], hidden["dueFor"]);
+}
+
+fn diagnostics_report(snapshot: &Value) -> Value {
+    let text = snapshot["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str()).find(|v| v.contains("\"versions\"")).expect("the diagnostics text is on the page").to_owned();
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn copying_diagnostics_twice_does_not_embed_the_first_copy() {
+    use app_shell::settings_page::COPY;
+    let run = Run::new("copy-twice");
+    let end = run.play(script([vec![frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!({ "press": COPY }), frames(2), json!({ "press": COPY }), frames(2)]]), &[]);
+    let copied: Value = serde_json::from_str(end["copied"].as_str().unwrap()).unwrap();
+    assert!(copied["app"].is_object(), "a snapshot was copied");
+    assert!(copied.get("copied").is_none_or(Value::is_null), "the copy does not carry the previous copy: {}", copied["copied"].to_string().len());
+}
+
+#[test]
+fn diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes_it() {
+    let run = Run::new("cache-size");
+    let open = || vec![app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!("settle"), frames(2)];
+    let leave = || vec![app(json!({ "Go": { "Settings": "Folders" } })), frames(2)];
+    let steps = script([vec![frames(1), json!({ "fail-jobs": 1 })], open(), vec![json!({ "snapshot": run.path("failed.json") })], leave(), open(), vec![json!({ "snapshot": run.path("first.json") })], leave()]);
+    run.play(steps, &[]);
+    let failed = diagnostics_report(&run.snapshot("failed.json"));
+    assert!(failed["cache"]["bytes"].is_null() && failed["cache"]["failed"].is_string(), "a measure that failed is not a size: {:#}", failed["cache"]);
+    let first = diagnostics_report(&run.snapshot("first.json"));
+    let before = first["cache"]["bytes"].as_u64().expect("measured again on entering");
+    std::fs::write(config(&run).join("grown.bin"), vec![0u8; 1 << 20]).unwrap();
+    let again = run.play(script([open(), vec![json!({ "snapshot": run.path("again.json") })]]), &[]);
+    drop(again);
+    let after = diagnostics_report(&run.snapshot("again.json"))["cache"]["bytes"].as_u64().unwrap();
+    assert!(after >= before + (1 << 20), "the size is measured again, not kept: {before} then {after}");
 }

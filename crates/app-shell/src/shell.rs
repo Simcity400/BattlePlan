@@ -143,7 +143,7 @@ pub enum Done {
     Backdrop { name: String, result: Result<(), String> },
     Flags(crate::flags::Done),
     Held,
-    CacheSize { bytes: u64 },
+    CacheSize { result: Result<(u64, Vec<String>), String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { role: Role, hour: i32, result: Result<Arc<[crate::header::Country]>, String> },
     HeaderFlag { tag: String, result: Result<dashboard_base::flags::Image, String> },
@@ -256,8 +256,8 @@ pub struct Shell {
     pub(crate) rebakes: (u64, u64),
     pub(crate) intents: Vec<String>,
     pub(crate) flags: crate::flags::Art,
-    cache_bytes: Option<u64>,
-    measuring: bool,
+    cache: Option<CacheMeasure>,
+    diagnostics_shown: bool,
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (i32, Arc<[crate::header::Country]>)>,
@@ -289,12 +289,30 @@ pub fn map_zoom(settings: &app_state::settings::Settings) -> f32 {
     f32::from(settings.map.map_scale) / 100.0
 }
 
-fn folder_bytes(folder: &Path) -> u64 {
-    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| match entry.metadata() {
-        Ok(meta) if meta.is_dir() => folder_bytes(&entry.path()),
-        Ok(meta) => meta.len(),
-        Err(_) => 0,
-    }).sum()
+enum CacheMeasure {
+    Measuring,
+    Measured { bytes: u64, unreadable: Vec<String> },
+    Failed(String),
+}
+
+fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) => {
+            unreadable.push(format!("{}: {error}", folder.display()));
+            return 0;
+        }
+    };
+    entries
+        .map(|entry| match entry.and_then(|entry| entry.metadata().map(|meta| (entry.path(), meta))) {
+            Ok((path, meta)) if meta.is_dir() => folder_bytes(&path, unreadable),
+            Ok((_, meta)) => meta.len(),
+            Err(error) => {
+                unreadable.push(format!("{}: {error}", folder.display()));
+                0
+            }
+        })
+        .sum()
 }
 
 fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
@@ -404,8 +422,8 @@ impl Shell {
             rebakes: (0, 0),
             intents: Vec::new(),
             flags: crate::flags::Art::default(),
-            cache_bytes: None,
-            measuring: false,
+            cache: None,
+            diagnostics_shown: false,
             copied: None,
             draft_refused: crate::settings_page::DraftRefused::default(),
             countries: BTreeMap::new(),
@@ -794,7 +812,9 @@ impl Shell {
         let events = std::mem::take(&mut self.routing.chrome);
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
         let header = self.header_shown();
-        let diagnostics = (self.app.location() == Location::Settings(app_state::app::Section::Diagnostics)).then(|| self.diagnostics());
+        let on_diagnostics = self.app.location() == Location::Settings(app_state::app::Section::Diagnostics);
+        self.diagnostics_shown &= on_diagnostics;
+        let diagnostics = on_diagnostics.then(|| self.diagnostics());
         let arrangement = self.app.arrangement();
         let grid_height = arrangement.height;
         let semantics = self.semantics();
@@ -842,7 +862,11 @@ impl Shell {
                 Act::App(event) => self.act(event),
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
                 Act::CopySnapshot => {
-                    let text = serde_json::to_string_pretty(&crate::snapshot::snapshot(self)).unwrap_or_default();
+                    let mut current = crate::snapshot::snapshot(self);
+                    if let Some(fields) = current.as_object_mut() {
+                        fields.remove("copied");
+                    }
+                    let text = serde_json::to_string_pretty(&current).unwrap_or_default();
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
                 }
@@ -900,10 +924,15 @@ impl Shell {
     }
 
     fn diagnostics(&mut self) -> String {
-        if self.cache_bytes.is_none() && !self.measuring {
-            self.measuring = true;
+        if !self.diagnostics_shown {
+            self.diagnostics_shown = true;
+            self.cache = Some(CacheMeasure::Measuring);
             let data = self.folders.data.clone();
-            self.pool.run(move || Done::CacheSize { bytes: folder_bytes(&data) }, |_| Done::CacheSize { bytes: 0 });
+            self.pool.run(move || {
+                let mut unreadable = Vec::new();
+                let bytes = folder_bytes(&data, &mut unreadable);
+                Done::CacheSize { result: Ok((bytes, unreadable)) }
+            }, |why| Done::CacheSize { result: Err(why) });
         }
         let settings = self.app.settings().value();
         let recordings: Vec<serde_json::Value> = self.readers.iter().map(|(role, reader)| {
@@ -920,7 +949,11 @@ impl Shell {
             "folders": { "saved": settings.folders, "session": self.app.session() },
             "recordings": recordings,
             "progress": self.progress.as_ref().map(|(recording, branch, progress)| serde_json::json!({ "recording": recording.0, "branch": branch, "hoursBaked": progress.hours_baked, "hours": progress.hours })),
-            "cacheBytes": self.cache_bytes,
+            "cache": match &self.cache {
+                Some(CacheMeasure::Measured { bytes, unreadable }) => serde_json::json!({ "bytes": bytes, "complete": unreadable.is_empty(), "unreadable": unreadable }),
+                Some(CacheMeasure::Failed(why)) => serde_json::json!({ "failed": why }),
+                Some(CacheMeasure::Measuring) | None => serde_json::json!({ "measuring": true }),
+            },
             "failures": failures,
         });
         serde_json::to_string_pretty(&report).unwrap_or_default()
@@ -1781,9 +1814,11 @@ impl Shell {
             }
             Done::Picked { path: None, .. } => {}
             Done::Held => {}
-            Done::CacheSize { bytes } => {
-                self.measuring = false;
-                self.cache_bytes = Some(bytes);
+            Done::CacheSize { result } => {
+                self.cache = Some(match result {
+                    Ok((bytes, unreadable)) => CacheMeasure::Measured { bytes, unreadable },
+                    Err(why) => CacheMeasure::Failed(why),
+                });
                 self.redraw = true;
             }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
