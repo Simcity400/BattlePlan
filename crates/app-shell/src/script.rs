@@ -29,6 +29,8 @@ pub enum Step {
     RetryWidget(usize),
     HoldFiles,
     HoldPool,
+    Say(String),
+    WaitInput,
     ReleasePool,
     FailWrites(u32),
     ReleaseFiles,
@@ -76,6 +78,8 @@ pub enum Action {
     DeviceLost,
     HoldFiles(bool),
     HoldPool(bool),
+    Say(String),
+    WaitInput,
     FailWrites(u32),
     Resize([u32; 2]),
     Shot(PathBuf),
@@ -120,6 +124,8 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::RetryWidget(index) => Action::RetryWidget(index),
         Step::HoldFiles => Action::HoldFiles(true),
         Step::HoldPool => Action::HoldPool(true),
+        Step::Say(text) => Action::Say(text),
+        Step::WaitInput => Action::WaitInput,
         Step::ReleasePool => Action::HoldPool(false),
         Step::FailWrites(writes) => Action::FailWrites(writes),
         Step::ReleaseFiles => Action::HoldFiles(false),
@@ -141,4 +147,15 @@ pub fn action(step: Step) -> Result<Action, String> {
             egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE },
         ]),
     })
+}
+
+pub fn say(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{text}").and_then(|()| out.flush()).map_err(|error| error.to_string())
+}
+
+pub fn wait_input() -> Result<(), String> {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map(drop).map_err(|error| error.to_string())
 }

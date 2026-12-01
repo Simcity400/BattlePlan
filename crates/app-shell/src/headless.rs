@@ -136,6 +136,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             }
             Action::HoldFiles(held) => shell.hold_files(held),
             Action::HoldPool(held) => shell.hold_pool(held),
+            Action::Say(text) => script::say(&text)?,
+            Action::WaitInput => script::wait_input()?,
             Action::FailWrites(writes) => shell.fail_writes(writes),
             Action::FailJobs(jobs) => shell.fail_jobs(jobs),
             Action::Scramble(seed) => shell.scramble(seed),

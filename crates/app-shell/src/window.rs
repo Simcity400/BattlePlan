@@ -65,6 +65,8 @@ impl Driver {
                 }
                 Action::HoldFiles(held) => shell.hold_files(held),
                 Action::HoldPool(held) => shell.hold_pool(held),
+                Action::Say(text) => crate::script::say(&text)?,
+                Action::WaitInput => crate::script::wait_input()?,
                 Action::FailWrites(writes) => shell.fail_writes(writes),
                 Action::FailJobs(jobs) => shell.fail_jobs(jobs),
                 Action::Scramble(seed) => shell.scramble(seed),
