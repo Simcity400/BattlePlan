@@ -642,3 +642,33 @@ fn an_hourly_window_is_given_as_its_readings_so_the_picture_is_the_hourly_truth(
     assert_eq!(s.add_window(key(0), 0, ORIGIN, vec![Summary::EMPTY; 4], None), Err(SeriesError::Hourly { key: key(0) }));
     assert!(s.add_window(key(0), 1, ORIGIN, vec![Summary::EMPTY; 4], None).is_ok(), "a window of two-hour buckets is held as summaries");
 }
+
+#[test]
+fn a_prefix_range_cannot_report_a_value_from_an_excluded_hour() {
+    let mut s = Series::new(ORIGIN, ORIGIN + 15).unwrap();
+    let l = s.add_line(key(0)).unwrap();
+    s.record(l, ORIGIN, &Value::known(Fixed::integer(100))).unwrap();
+    s.record(l, ORIGIN + 1, &Value::NotRecorded(reason("The score was not read."))).unwrap();
+    s.finish();
+    let full = &s.lines()[0].history;
+    let held = windowed_from(full, 16, 4, 0, 16);
+    let inside = held.range(1, 2, 0);
+    assert!(!inside.has_value(), "hours 1..2 hold no value, and the bucket's 100 is at hour 0: {inside:?}");
+    assert_eq!(inside.flags & flag::COARSE, flag::COARSE, "the answer says those hours are held only as a coarser summary: {inside:?}");
+    assert_eq!(held.range(0, 16, 0), full.bucket(4, 0), "the whole bucket is still answered");
+    assert_eq!(held.range(0, 32, 0).flags & flag::COARSE, 0, "a range covering whole buckets is exact");
+}
+
+#[test]
+fn adding_new_countries_in_one_step_uses_linear_key_lookups() {
+    let s = Series::new(ORIGIN, ORIGIN).unwrap();
+    let mut step = s.step(ORIGIN + 1).unwrap();
+    PROBES.with(|p| p.set(0));
+    for i in 0..1_500 {
+        step.reading(&key(i), ORIGIN + 1, &Value::known(Fixed::integer(i128::try_from(i).unwrap()))).unwrap();
+    }
+    let probes = PROBES.with(std::cell::Cell::get);
+    assert!(probes <= 2 * 1_500, "1,500 new keys in one step cost {probes} key probes");
+    let delta = step.finish();
+    assert_eq!(delta.appended.len(), 1_500);
+}

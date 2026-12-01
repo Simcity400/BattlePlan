@@ -173,6 +173,37 @@ impl Index {
     pub fn runs<'a>(&'a self, m: &'a LanesModel, lane: &RowKey) -> impl Iterator<Item = &'a Run> + 'a {
         self.lanes.get(lane).into_iter().flatten().filter_map(|&i| m.runs.row_at(i).and_then(|r| r.cells.first()))
     }
+
+    fn last_from<'a>(&self, m: &'a LanesModel, lane: &RowKey, hour: i32) -> Option<&'a Run> {
+        let at = self.lanes.get(lane)?;
+        let run = |i: usize| m.runs.row_at(i).and_then(|r| r.cells.first());
+        let k = at.partition_point(|&i| {
+            #[cfg(test)]
+            crate::work::add(&crate::work::VISITS, 1);
+            run(i).is_some_and(|r| r.start <= hour)
+        });
+        k.checked_sub(1).and_then(|k| run(at[k]))
+    }
+
+    pub fn starting<'a>(&self, m: &'a LanesModel, lane: &RowKey, start: i32) -> Option<&'a Run> {
+        self.last_from(m, lane, start).filter(|r| r.start == start)
+    }
+
+    pub fn covering<'a>(&self, m: &'a LanesModel, lane: &RowKey, hour: i32) -> Option<&'a Run> {
+        self.last_from(m, lane, hour).filter(|r| hour <= r.last(m.hour))
+    }
+}
+
+pub fn hole_starts(m: &LanesModel, ix: &Index, lane: &RowKey, at: i32) -> bool {
+    if at < m.spec.0.start || at > m.hour {
+        return false;
+    }
+    let run = |h: i32| ix.covering(m, lane, h).map(|r| r.start);
+    let (covered, gap) = (run(at), gap_index(m, at));
+    if covered.is_some() && gap.is_none() {
+        return false;
+    }
+    at == m.spec.0.start || gap != gap_index(m, at - 1) || covered != run(at - 1)
 }
 
 type Hole<'a> = (i32, i32, Option<&'a Reason>);
@@ -229,8 +260,18 @@ pub fn pieces(m: &LanesModel, run: &Run) -> Vec<(i32, i32)> {
     out
 }
 
+fn gap_index(m: &LanesModel, hour: i32) -> Option<usize> {
+    let gaps = &m.spec.0.gaps;
+    let i = gaps.partition_point(|g| {
+        #[cfg(test)]
+        crate::work::add(&crate::work::VISITS, 1);
+        g.last < hour
+    });
+    gaps.get(i).filter(|g| g.first <= hour).map(|_| i)
+}
+
 pub fn gap_at(m: &LanesModel, hour: i32) -> Option<&Reason> {
-    m.spec.0.gaps.iter().find(|g| g.first <= hour && hour <= g.last).map(|g| &g.reason)
+    gap_index(m, hour).map(|i| &m.spec.0.gaps[i].reason)
 }
 
 pub fn missing_at(m: &LanesModel, hour: i32) -> &str {

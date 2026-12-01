@@ -167,15 +167,12 @@ impl Rows<LaneTarget> for LaneRows<'_> {
         if facts::is_section(self.model, i) {
             return None;
         }
-        let runs = || self.layout.index.runs(self.model, target.lane());
+        let ix = &self.layout.index;
         let valid = match target {
             LaneTarget::Lane(_) => true,
             LaneTarget::Readout(_) => self.layout.geo.readout.is_some(),
-            LaneTarget::Run(_, s) => runs().any(|r| r.start == *s),
-            LaneTarget::Hole(_, s) => {
-                let list: Vec<&Run> = runs().collect();
-                facts::uncovered(self.model, &list).iter().any(|(a, ..)| a == s)
-            }
+            LaneTarget::Run(lane, s) => ix.starting(self.model, lane, *s).is_some(),
+            LaneTarget::Hole(lane, s) => facts::hole_starts(self.model, ix, lane, *s),
         };
         valid.then_some(i)
     }

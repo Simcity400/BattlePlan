@@ -91,8 +91,8 @@ impl Family for Card {
         all
     }
 
-    fn tooltip(model: &CardModel, layout: &CardLayout, target: &CardTarget, _: Option<Rect>) -> Option<Tooltip> {
-        tooltip(model, layout, target)
+    fn tooltip(model: &CardModel, layout: &CardLayout, target: &CardTarget, posed: Option<Rect>) -> Option<Tooltip> {
+        tooltip(model, layout, target).map(|t| Tooltip { anchor: posed.unwrap_or(t.anchor), ..t })
     }
 }
 

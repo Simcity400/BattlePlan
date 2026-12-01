@@ -1,0 +1,842 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use dataset::chart_read::{self, Source};
+use dataset::level::{self, LEVELS, level_span};
+use dataset::stream::{Dark, Reading};
+use dataset::stream_out::{HistoryOut, SeriesOut};
+use dataset::{Cadence, Descriptor, Instance, Recording, Shape};
+use scene_marks::{Fades, Rect};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+use timeline::{Cache, Quality, Span};
+use views::{Family, Options, Program, Read as Reads, Scope, Stepping, View};
+use widget_core::model::Valid;
+use widget_core::testing::MonoMeasure;
+use widget_core::{Body, Ctx, Format};
+use widget_time_chart::{TimeChart, TimeChartModel};
+use widget_timeline::{Timeline, TimelineModel};
+
+use crate::cadence::Clock;
+use crate::core::{Content, Found, Request};
+use crate::page::{Page, Placement};
+use crate::store::{Read, Store, window_at};
+use dataset::{Level, stream_key};
+
+pub(crate) static SCORES: Descriptor = Descriptor {
+    name: "test.scores",
+    version: 1,
+    title: "Synthetic scores",
+    shape: Shape::Series,
+    key: "country",
+    columns: &[],
+    cadence: Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "The synthetic recording holds no score for this country at this hour.",
+};
+
+pub(crate) static PAIRS: Descriptor = Descriptor {
+    name: "test.pairs",
+    version: 1,
+    title: "Synthetic pairs",
+    shape: Shape::History,
+    key: "pair",
+    columns: &[],
+    cadence: Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "The synthetic recording holds no pair at this hour.",
+};
+
+pub(crate) const ABSENT: &str = "The synthetic recording holds no row for this country at this hour.";
+pub(crate) const GAP: &str = "No session was recorded at these hours.";
+
+pub(crate) fn scores() -> Instance {
+    SCORES.instance(SCORES.defaults())
+}
+
+pub(crate) fn pairs() -> Instance {
+    PAIRS.instance(PAIRS.defaults())
+}
+
+pub(crate) fn score(key: u64, hour: i32) -> i64 {
+    let day = i64::from(hour.div_euclid(24));
+    1_000 + (day * (key as i64 + 3)).rem_euclid(97) * 10 + key as i64
+}
+
+pub(crate) fn series(branch: Span, keys: u64, dark: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = SeriesOut::new(ABSENT);
+    let mut hours = Vec::new();
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour);
+        if dark.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else {
+            out.lit();
+            for key in 0..keys {
+                if key == 2 && hour.rem_euclid(500) < 40 {
+                    out.set(key, Reading::Missing(Arc::from("The score was not read for this country.")));
+                } else if key == 3 && hour.rem_euclid(900) > 800 {
+                    out.gone(key);
+                } else {
+                    out.set(key, Reading::Value(score(key, hour)));
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    hours
+}
+
+pub(crate) fn history(branch: Span, pairs: u64, dark: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = HistoryOut::new();
+    let mut hours = Vec::new();
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour, hour == branch.first());
+        if dark.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else {
+            out.lit();
+            for pair in 0..pairs {
+                let period = 200 + 37 * i32::try_from(pair).unwrap_or(0);
+                if hour.rem_euclid(period) < period / 2 {
+                    out.present(pair, pair % 3);
+                } else {
+                    out.absent(pair);
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    hours
+}
+
+pub(crate) struct Root {
+    pub path: std::path::PathBuf,
+    pub cache: Cache,
+    pub recording: Recording,
+    pub branch: Span,
+}
+
+impl Root {
+    pub(crate) fn new(name: &str, branch: Span) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!("engine-streams-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&path);
+        let cache = Cache::new(&path, u64::MAX).unwrap();
+        let recording = Recording { identity: format!("synthetic {name}").into_bytes(), branch: 0, segments: vec![(0, branch.first(), branch.last())], content: None };
+        Root { path, cache, recording, branch }
+    }
+
+    pub(crate) fn write(&self, instance: &Instance, hours: &[(i32, Vec<u8>)], through: i32, levels: bool) {
+        for chunk in dataset::chunks(self.branch) {
+            let kept: Vec<(i32, Vec<u8>)> = hours.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
+            let stored: Vec<&(i32, Vec<u8>)> = kept.iter().filter(|(h, _)| *h <= through).collect();
+            let Some((first, rest)) = stored.split_first() else { continue };
+            let mut writer = self.cache.stream_writer(&stream_key(&self.recording, instance, chunk, Level::Hour), chunk, &first.1).unwrap();
+            for (hour, bytes) in rest {
+                writer.append_hour(*hour, bytes).unwrap();
+            }
+            writer.close().unwrap();
+            if !levels {
+                continue;
+            }
+            let stored: Vec<(i32, Vec<u8>)> = stored.into_iter().cloned().collect();
+            let built = level::build(chunk, &stored).unwrap();
+            for (l, &shift) in LEVELS.iter().enumerate() {
+                let Some((first, rest)) = built[l].split_first() else { continue };
+                let mut writer = self.cache.stream_writer(&stream_key(&self.recording, instance, chunk, Level::Shift(shift)), level_span(chunk, shift), &first.1).unwrap();
+                for (bucket, bytes) in rest {
+                    writer.append_hour(*bucket, bytes).unwrap();
+                }
+                writer.close().unwrap();
+            }
+        }
+    }
+
+    pub(crate) fn store(&self) -> Store {
+        Store::new(self.cache.clone(), self.recording.clone(), self.branch)
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+pub(crate) struct Memory {
+    pub chunks: Vec<Span>,
+    pub hours: Vec<Vec<(i32, Vec<u8>)>>,
+    pub levels: Vec<[Vec<(i32, Vec<u8>)>; LEVELS.len()]>,
+}
+
+impl Memory {
+    pub(crate) fn of(branch: Span, hours: &[(i32, Vec<u8>)]) -> Self {
+        let chunks = dataset::chunks(branch);
+        let per: Vec<Vec<(i32, Vec<u8>)>> = chunks.iter().map(|c| hours.iter().filter(|(h, _)| c.contains(*h)).cloned().collect()).collect();
+        let levels = chunks.iter().zip(&per).map(|(c, h)| level::build(*c, h).unwrap()).collect();
+        Memory { chunks, hours: per, levels }
+    }
+}
+
+fn serve(entries: &[(i32, Vec<u8>)], from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> i32 {
+    let mut shows = from - 1;
+    for (at, bytes) in entries.iter().filter(|(at, _)| (from..=through).contains(at)) {
+        each(*at, bytes);
+        shows = *at;
+    }
+    shows
+}
+
+impl Source for Memory {
+    fn chunks(&self) -> &[Span] {
+        &self.chunks
+    }
+
+    fn hours(&mut self, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        Ok(serve(&self.hours[chunk], from, through, each))
+    }
+
+    fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        Ok(serve(&self.levels[chunk][level], from, through, each))
+    }
+}
+
+pub(crate) const LOOK: views::series::Look = views::series::Look { measure: "Score", format: Format::Integer, decimals: 0, step: true, absent: ABSENT, name: |key| format!("#{key}") };
+pub(crate) const RUNS: views::history::Look = views::history::Look { lane: |lane| format!("Overlord #{lane}"), label: |key| format!("Pair #{key}") };
+
+pub(crate) fn chart(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    views::series::chart(&LOOK, slice, hour)
+}
+
+pub(crate) fn chart_step(_: &Options, model: &mut Valid<TimeChartModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
+    views::series::step(&LOOK, model, gains, hour)
+}
+
+pub(crate) fn runs(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<TimelineModel>, String> {
+    views::history::timeline(&RUNS, slice, hour)
+}
+
+pub(crate) fn runs_step(_: &Options, model: &mut Valid<TimelineModel>, gains: &[(i32, views::Gain)], hour: i32) -> Result<(), String> {
+    views::history::step(&RUNS, model, gains, hour)
+}
+
+pub(crate) static CHART: View = View {
+    kind: "test",
+    view: "scores",
+    title: "Synthetic scores",
+    group: "Test",
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: &[Reads { dataset: &SCORES, params: &[] }],
+    options: &[],
+    program: Program::TimeChart(Stepping { project: chart, step: chart_step, trailing: |_| None }),
+    choose: None,
+};
+
+pub(crate) static TIMELINE: View = View {
+    kind: "test",
+    view: "pairs",
+    title: "Synthetic pairs",
+    group: "Test",
+    label: "Timeline",
+    family: Family::Timeline,
+    reads: &[Reads { dataset: &PAIRS, params: &[] }],
+    options: &[],
+    program: Program::Timeline(Stepping { project: runs, step: runs_step, trailing: |_| None }),
+    choose: None,
+};
+
+pub(crate) struct Kit {
+    pub tokens: Tokens,
+    pub styles: FamilyStyles,
+    pub text: MonoMeasure,
+}
+
+impl Kit {
+    pub(crate) fn new() -> Self {
+        Self { tokens: Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE), styles: FamilyStyles::at(Scale::ONE), text: MonoMeasure { em: 0.55 } }
+    }
+
+    pub(crate) fn cx(&self) -> Ctx<'_> {
+        Ctx::new(&self.tokens, &self.styles, &self.text, 0)
+    }
+}
+
+const YEAR: i32 = 8_760;
+
+fn ask(store: &mut Store, instance: &Instance, hour: i32, scope: Scope) -> Found {
+    store.read(instance, &Request { source: 0, hour, generation: 0, serial: 0, window: Some(scope) }).found
+}
+
+fn window(found: &Found) -> (&views::Slice, i32, Quality) {
+    match found {
+        Found::Reading { shows, quality, content: Content::Window(slice) } => (slice, *shows, *quality),
+        other => panic!("a window is answered, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_series_is_answered_as_a_window_read_from_its_levels_and_an_hour_ahead_is_only_that_hours_gains() {
+    let branch = Span::new(9_000, 9_000 + 3 * YEAR - 1).unwrap();
+    let dark = [(9_000 + YEAR, 9_000 + YEAR + 300)];
+    let hours = series(branch, 12, &dark);
+    let root = Root::new("window", branch);
+    root.write(&scores(), &hours, branch.last(), true);
+    let mut store = root.store();
+    let scope = Scope { trailing: None, px: 512, zoom: None };
+    let at = branch.last() - 100;
+    let found = ask(&mut store, &scores(), at, scope);
+    let (slice, shows, quality) = window(&found);
+    assert_eq!((shows, quality, slice.through), (at, Quality::Exact, at));
+    let (first, shift) = window_at(branch, scope, at);
+    assert_eq!((first, slice.window.shift(), shift), (branch.first(), shift, crate::store::shift_for(i64::from(at - first + 1), 512)));
+    assert!(shift >= LEVELS[0], "three years at 512 px read a stored level, not hours: shift {shift}");
+    let read = store.cost();
+    assert!(read.level_entries > 0 && read.hour_entries < 4_320, "the window came from the levels: {read:?}");
+    let direct = chart_read::read(&mut Memory::of(branch, &hours), None, first, at, shift).unwrap();
+    let views::Base::Series(held) = &slice.window.base else { panic!("a series base") };
+    assert_eq!(held.closed, direct.closed, "the stored levels answer what the hour stream bucketed answers");
+    assert_eq!(held.entered, direct.entered);
+    let ahead = ask(&mut store, &scores(), at + 6, scope);
+    let (next, shows, _) = window(&ahead);
+    assert_eq!(shows, at + 6);
+    assert!(Arc::ptr_eq(&next.window, &slice.window), "an hour ahead is the same window, extended");
+    assert!(next.follows(slice));
+    let spent = store.cost();
+    assert_eq!((spent.level_entries, spent.window_records), (read.level_entries, read.window_records), "and costs only its hours: {spent:?}");
+    assert_eq!(spent.hour_entries - read.hour_entries, 6);
+    let gained = next.gains(at, |g| g.len());
+    assert!(gained >= 6, "six hours gained: {gained}");
+    let behind = ask(&mut store, &scores(), at - 2_000, scope);
+    assert!(!Arc::ptr_eq(&window(&behind).0.window, &slice.window), "a seek behind the read is a new read");
+}
+
+#[test]
+fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_names_its_unit() {
+    let branch = Span::new(0, 2 * 4_320 + 999).unwrap();
+    let hours = series(branch, 6, &[]);
+    let root = Root::new("partial", branch);
+    let frontier = 4_320 + 700;
+    root.write(&scores(), &hours, frontier, true);
+    let mut store = root.store();
+    let scope = Scope { trailing: None, px: 256, zoom: None };
+    let found = ask(&mut store, &scores(), 4_320 + 900, scope);
+    let (slice, shows, quality) = window(&found);
+    assert_eq!((shows, quality), (frontier, Quality::Beyond), "the window shows the stored hours and says it is short of the hour asked");
+    assert_eq!(slice.through, frontier);
+    let chunk = dataset::chunks(branch)[0];
+    let key = stream_key(&root.recording, &scores(), chunk, Level::Shift(LEVELS[1]));
+    let path = root.cache.stream_path(&key);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x5a;
+    std::fs::write(&path, &bytes).unwrap();
+    let mut fresh = root.store();
+    let damaged = ask(&mut fresh, &scores(), 4_000, Scope { trailing: None, px: 16, zoom: None });
+    assert!(matches!(damaged, Found::Damaged(c) if c == chunk), "a damaged level file names its unit: {damaged:?}");
+    let again = ask(&mut fresh, &scores(), 4_100, Scope { trailing: None, px: 16, zoom: None });
+    assert!(matches!(again, Found::Damaged(c) if c == chunk), "and is not opened again until it is repaired: {again:?}");
+    let progress = root.store().progress(&scores());
+    assert_eq!(progress.hours_baked, u64::try_from(frontier + 1).unwrap());
+}
+
+fn page(views: &[(&'static View, Rect)], branch: Span) -> Page {
+    Page::new(views.iter().enumerate().map(|(i, (view, rect))| Placement { key: u64::try_from(i).unwrap(), view, options: view.options(Vec::new()).unwrap(), rect: *rect }).collect(), branch).unwrap()
+}
+
+pub(crate) fn drive(page: &mut Page, store: &mut Store, kit: &Kit, clock: &Clock) {
+    page.read(store, clock);
+    page.update(&kit.cx(), clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+}
+
+#[test]
+fn a_chart_and_a_timeline_are_hosted_from_stream_windows_and_each_model_is_its_window_projected() {
+    let branch = Span::new(20_000, 20_000 + YEAR + 400).unwrap();
+    let dark = [(20_300, 20_420)];
+    let root = Root::new("hosted", branch);
+    root.write(&scores(), &series(branch, 8, &dark), branch.last(), true);
+    root.write(&pairs(), &history(branch, 9, &dark), branch.last(), false);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 600.0, 320.0);
+    let mut page = page(&[(&CHART, rect), (&TIMELINE, rect)], branch);
+    let mut clock = Clock { position: f64::from(branch.first() + 5_000), speed: 24.0, frame_rate: 60.0, playing: true, generation: 0 };
+    for _ in 0..90 {
+        clock.position += 24.0 / 60.0;
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    let hour = clock.position.floor() as i32;
+    for widget in 0..2 {
+        assert_eq!(page.hosted(widget).body(), &Body::Picture, "widget {widget}");
+    }
+    let chart_model = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
+    let runs_model = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
+    assert_eq!((chart_model.hour(), runs_model.hour), (hour, hour));
+    let scope = |view: &'static View| crate::page::scope(view, &view.options(Vec::new()).unwrap(), &view.sources(&view.options(Vec::new()).unwrap()).unwrap()[0], rect).unwrap();
+    let mut other = root.store();
+    let fresh_chart = chart(&Options::defaults(&[]), window(&ask(&mut other, &scores(), hour, scope(&CHART))).0, hour).unwrap();
+    let fresh_runs = runs(&Options::defaults(&[]), window(&ask(&mut other, &pairs(), hour, scope(&TIMELINE))).0, hour).unwrap();
+    assert_eq!(chart_model.gap_spans(), fresh_chart.gap_spans(), "the chart's gaps are the window's recorded darkness");
+    assert_eq!(chart_model.series.lines().len(), fresh_chart.series.lines().len());
+    assert_eq!(**runs_model, *fresh_runs, "the timeline is its window projected at the hour");
+    assert!(!runs_model.spec.0.gaps.is_empty() && !chart_model.gap_spans().is_empty());
+}
+
+#[test]
+fn a_stepped_chart_steps_in_place_with_at_most_one_clone_per_projection_and_reads_only_its_hours() {
+    let branch = Span::new(40_000, 40_000 + 2 * YEAR).unwrap();
+    let root = Root::new("stepped", branch);
+    root.write(&scores(), &series(branch, 10, &[(49_000, 49_050)]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let mut clock = Clock { position: f64::from(48_900), speed: 60.0, frame_rate: 60.0, playing: true, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    let first = store.cost();
+    for _ in 0..240 {
+        clock.position += 1.0;
+        drive(&mut page, &mut store, &kit, &clock);
+        assert_eq!(page.hosted(0).body(), &Body::Picture);
+        assert_eq!(page.lookahead(0), None, "a stepped widget holds no second model");
+    }
+    let work = page.hosted(0).work();
+    assert_eq!(work.projected, 1, "one projection, then steps: {work:?}");
+    assert!(work.stepped >= 239 && work.cloned <= work.projected, "each hour is a step of a held model, never a clone of it: {work:?}");
+    let spent = store.cost();
+    assert_eq!((spent.level_entries, spent.window_records), (first.level_entries, first.window_records), "playing reads no level again");
+    assert!(spent.hour_entries - first.hour_entries <= 241 + 16, "only the hours played: {spent:?}");
+    let (content, hour) = page.hosted(0).shows().unwrap();
+    let model = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
+    assert_eq!(hour, 49_140);
+    assert_eq!(**model, *chart(&Options::defaults(&[]), content.slice().unwrap(), hour).unwrap(), "the stepped model is its window projected at the hour, across a gap");
+    clock = Clock { position: f64::from(40_000 + YEAR / 2), generation: 1, ..clock };
+    drive(&mut page, &mut store, &kit, &clock);
+    drive(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).work().projected, 2, "a seek is a new read and one projection");
+}
+
+fn army_state(hour: i32) -> Arc<dataset::State> {
+    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_core::{Fixed, Reason, TextValue, Value};
+    let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+    for (i, tag) in ["AAA", "BBB"].into_iter().enumerate() {
+        let name = TextValue::from_option(Some(tag), Reason::new("no name").unwrap());
+        table.push(RowKey::from(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series(u8::try_from(i).unwrap())), Cell::Empty, Cell::Value(Value::known(Fixed::from(i64::from(hour % 50) + 10 * i64::try_from(i).unwrap())))]).unwrap();
+    }
+    Arc::new(dataset::State::new(table))
+}
+
+fn battalions(state: &dataset::State) -> Vec<(String, widget_core::Value)> {
+    let t = &state.table;
+    let column = t.column("battalions").unwrap();
+    (0..t.len()).map(|i| (t.rows()[i].key.as_str().to_owned(), t.cell(i, column).value().cloned().unwrap())).collect()
+}
+
+fn meter(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_meter::MeterModel>, String> {
+    let mut b = widget_meter::MeterBuilder::new(hour, "Battalions", Format::Integer);
+    for (key, value) in battalions(state) {
+        b.meter(&key, widget_meter::Who::named(&key), value, widget_core::Value::known(widget_core::Fixed::from(100)));
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn breakdown(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_breakdown::BreakdownModel>, String> {
+    let mut b = widget_breakdown::BreakdownBuilder::ring(hour, "Battalions", Format::Integer);
+    for (i, (key, value)) in battalions(state).into_iter().enumerate() {
+        b.part(&key, widget_breakdown::Who::named(&key, widget_core::model::Paint::Series(u8::try_from(i).unwrap())), value);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn card(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_card::CardModel>, String> {
+    let mut b = widget_card::CardBuilder::new(hour, "Level", Format::Integer);
+    for (key, value) in battalions(state) {
+        b.hero(&key, &key, Format::Integer, value);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn flow(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_flow::FlowModel>, String> {
+    let mut b = widget_flow::FlowBuilder::bipartite(hour, "Battalions", Format::Integer);
+    let rows = battalions(state);
+    for (key, _) in &rows {
+        b.node(&format!("l:{key}"), widget_flow::Side::Left, widget_flow::Who::named(key));
+        b.node(&format!("r:{key}"), widget_flow::Side::Right, widget_flow::Who::named(key));
+    }
+    for (key, value) in rows {
+        b.edge(&format!("l:{key}"), &format!("r:{key}"), value);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn matrix(_: &Options, state: &dataset::State, _: &dataset::rows::Population, hour: i32) -> Result<Valid<widget_heat::MatrixModel>, String> {
+    let mut b = widget_heat::MatrixBuilder::new(hour, widget_heat::Scale::sequential(Format::Integer));
+    let rows = battalions(state);
+    for (key, _) in &rows {
+        b.column(key, widget_heat::Head::named(key));
+    }
+    for (key, value) in &rows {
+        let mut row = b.row(key, widget_heat::Head::named(key));
+        for (other, _) in &rows {
+            row = row.cell(other, widget_heat::Entry::value(value.clone()));
+        }
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn lanes(_: &Options, slice: &views::Slice, hour: i32) -> Result<Valid<widget_heat::LanesModel>, String> {
+    let timeline = views::history::timeline(&RUNS, slice, hour)?;
+    let first = timeline.spec.0.first;
+    let mut b = widget_heat::LanesBuilder::new(timeline.hour, (first, timeline.hour.max(first)), widget_heat::Scale::sequential(Format::Integer));
+    let mut runs: Vec<(String, i32, Option<i32>)> = Vec::new();
+    for row in timeline.runs.rows() {
+        let lane = widget_timeline::lane_of(row).ok_or("a run with no lane")?;
+        let id = widget_timeline::run_id(&row.key, lane).ok_or("a run with no id")?;
+        let pair = id.split_once('@').map_or(id, |(pair, _)| pair).to_owned();
+        let start = i32::try_from(widget_timeline::start_of(row).ok_or("a run with no start")?).map_err(|e| e.to_string())?;
+        let end = widget_timeline::end_of(row).map(|e| i32::try_from(e).unwrap_or(i32::MAX));
+        runs.push((pair, start, end));
+    }
+    let mut pairs: Vec<&String> = runs.iter().map(|(pair, _, _)| pair).collect();
+    pairs.sort();
+    pairs.dedup();
+    for pair in pairs {
+        b.lane(pair, widget_heat::LaneHead::named(pair));
+    }
+    for (pair, start, end) in &runs {
+        b.run(pair, *start, *end, widget_heat::Tile::Level(widget_core::Value::known(widget_core::Fixed::from(1))));
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn lanes_step(_: &Options, _: &mut Valid<widget_heat::LanesModel>, _: &[(i32, views::Gain)], _: i32) -> Result<(), String> {
+    Err("these lanes are projected for each hour".to_owned())
+}
+
+const ARMY_READS: &[Reads] = &[Reads { dataset: &dataset::catalogue::ARMY, params: &[] }];
+
+fn per_hour(view: &'static str, family: Family, program: Program) -> View {
+    View { kind: "test", view, title: "Synthetic army", group: "Test", label: view, family, reads: ARMY_READS, options: &[], program, choose: None }
+}
+
+static METER: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("meter", Family::Meter, Program::Meter(meter)));
+static BREAKDOWN: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("breakdown", Family::Breakdown, Program::Breakdown(breakdown)));
+static CARD: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("card", Family::Card, Program::Card(card)));
+static FLOW: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("flow", Family::Flow, Program::Flow(flow)));
+static MATRIX: std::sync::LazyLock<View> = std::sync::LazyLock::new(|| per_hour("matrix", Family::HeatMatrix, Program::HeatMatrix(matrix)));
+
+static LANES: View = View {
+    kind: "test",
+    view: "lanes",
+    title: "Synthetic pairs",
+    group: "Test",
+    label: "Lanes",
+    family: Family::HeatLanes,
+    reads: &[Reads { dataset: &PAIRS, params: &[] }],
+    options: &[],
+    program: Program::HeatLanes(Stepping { project: lanes, step: lanes_step, trailing: |_| None }),
+    choose: None,
+};
+
+struct Both {
+    store: Store,
+}
+
+impl Read for Both {
+    fn read(&mut self, instance: &Instance, request: &Request) -> crate::core::Delivery {
+        if instance.descriptor.shape == Shape::Table {
+            return crate::core::Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(army_state(request.hour)) } };
+        }
+        self.store.read(instance, request)
+    }
+
+    fn progress(&mut self, instance: &Instance) -> crate::core::Progress {
+        self.store.progress(instance)
+    }
+}
+
+#[test]
+fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
+    let branch = Span::new(60_000, 60_000 + YEAR).unwrap();
+    let root = Root::new("families", branch);
+    root.write(&scores(), &series(branch, 6, &[]), branch.last(), true);
+    root.write(&pairs(), &history(branch, 7, &[]), branch.last(), false);
+    let mut both = Both { store: root.store() };
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 520.0, 300.0);
+    let race = ::catalogue::view("army-size", "race").unwrap();
+    let table = ::catalogue::view("army-size", "table").unwrap();
+    let all: Vec<&'static View> = vec![race, table, &METER, &BREAKDOWN, &CARD, &FLOW, &MATRIX, &CHART, &TIMELINE, &LANES];
+    let mut page = page(&all.iter().map(|v| (*v, rect)).collect::<Vec<_>>(), branch);
+    let mut clock = Clock { position: f64::from(branch.first() + 3_000), speed: 6.0, frame_rate: 60.0, playing: true, generation: 0 };
+    for _ in 0..30 {
+        clock.position += 6.0 / 60.0;
+        page.read(&mut both, &clock);
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    }
+    for (index, view) in all.iter().enumerate() {
+        assert_eq!(page.hosted(index).body(), &Body::Picture, "{} presents its picture", view.id());
+    }
+    assert!(page.panel_of::<widget_meter::Meters>(2).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_breakdown::Breakdown>(3).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_card::Card>(4).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_flow::Flow>(5).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_heat::HeatMatrix>(6).and_then(|p| p.model()).is_some());
+    assert!(page.panel_of::<widget_heat::HeatLanes>(9).and_then(|p| p.model()).is_some());
+    assert_eq!(page.engine().sources(), 3, "the per-hour views share one table source, and the timeline and the lanes share one history window");
+}
+
+fn scores_with_darkness(branch: Span, keys: u64, gaps: &[(i32, i32)], blind: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = SeriesOut::new(native_world::score::ABSENT);
+    let mut hours = Vec::new();
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour);
+        if gaps.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else if blind.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Blind(Arc::from("CountryGameScores was read only in part at this hour.")));
+        } else {
+            out.lit();
+            for key in 0..keys {
+                out.set(100 + key, Reading::Value(score(key, hour)));
+            }
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    hours
+}
+
+fn subjects_with_darkness(branch: Span, gaps: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
+    let mut out = HistoryOut::new();
+    let mut hours = Vec::new();
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    let pair = |overlord: u64, subject: u64| (overlord << 32) | subject;
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour, hour == branch.first());
+        if gaps.iter().any(|(a, z)| (*a..=*z).contains(&hour)) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else {
+            out.lit();
+            for (overlord, subject, from, to) in [(7u64, 21u64, 0, 9_000), (7, 22, 1_500, 4_000), (9, 23, 3_000, 9_000)] {
+                if (branch.first() + from..branch.first() + to).contains(&hour) {
+                    out.present(pair(overlord, subject), overlord);
+                } else {
+                    out.absent(pair(overlord, subject));
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    hours
+}
+
+#[test]
+fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_gaps_from_the_recorded_coverage() {
+    let branch = Span::new(80_000, 80_000 + YEAR).unwrap();
+    let held = (82_000, 82_300);
+    let crossed = (86_100, 86_140);
+    let blind = (85_000, 85_020);
+    let game = ::catalogue::view("game-score", "lines").expect("the game score chart is listed");
+    let subjects = ::catalogue::view("subjects", "default").expect("the subjects timeline is listed");
+    let instance = |view: &'static View| view.sources(&view.options(Vec::new()).unwrap()).unwrap().remove(0);
+    let root = Root::new("real-views", branch);
+    root.write(&instance(game), &scores_with_darkness(branch, 6, &[held, crossed], &[blind]), branch.last(), true);
+    root.write(&instance(subjects), &subjects_with_darkness(branch, &[held, crossed]), branch.last(), false);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 600.0, 320.0);
+    let mut page = page(&[(game, rect), (subjects, rect)], branch);
+    let mut clock = Clock { position: f64::from(86_000), speed: 60.0, frame_rate: 60.0, playing: true, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    for _ in 0..200 {
+        clock.position += 1.0;
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    let hour = 86_200;
+    assert_eq!((page.hosted(0).body(), page.hosted(1).body()), (&Body::Picture, &Body::Picture));
+    assert_eq!(page.hosted(0).work().projected, 1, "the chart stepped across the crossed gap");
+    let chart_model = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
+    let (shown, at) = page.hosted(0).shows().unwrap();
+    assert_eq!(at, hour);
+    let shift = shown.slice().unwrap().window.shift();
+    assert_eq!(shift, 4, "six thousand hours at 1,024 px need eight-hour buckets, and the 16-hour level is read instead of the hours");
+    let spans: Vec<(i32, Option<i32>)> = chart_model.gap_spans().into_iter().map(|g| (g.first, g.last)).collect();
+    assert_eq!(spans, vec![(82_000, Some(82_287)), (86_100, Some(86_140))], "a gap held in buckets spans its wholly dark buckets, a blind span inside partly lit buckets is a break in the lines, and a gap crossed at play spans its exact hours");
+    let view = shown.slice().unwrap();
+    let views::Base::Series(read) = &view.window.base else { panic!("a series window") };
+    let blind_bucket = usize::try_from(i64::from(85_008 >> 4) - read.first).unwrap();
+    let recorded = read.closed[blind_bucket].get(&dataset::level::RECORDED).unwrap().sum.summary();
+    assert!(recorded.flags & widget_core::model::series::flag::MISSING != 0 && recorded.flags & widget_core::model::series::flag::VALUE != 0, "the partly blind bucket says it is partly not recorded");
+    assert!(chart_model.gap_spans().iter().all(|g| g.reason == GAP || g.reason.contains("read only in part")), "each gap says why");
+    assert_eq!(**chart_model, *native_world_chart(&shown, hour), "the stepped chart is its window projected at the hour");
+    let (_, said) = chart_model.series.value_at(&widget_core::model::RowKey::from("100"), hour).unwrap();
+    assert_eq!(said.measured(), Some(widget_core::Fixed::new(i128::from(score(0, hour)), native_world::game_score::POINTS_DECIMALS).unwrap()), "a stored score is the game's points times 100,000, and the chart says the points");
+    let runs = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
+    let (window, _) = page.hosted(1).shows().unwrap();
+    assert_eq!(**runs, *views::history::timeline(&native_diplomacy::subjects_view::LOOK, window.slice().unwrap(), hour).unwrap());
+    let gaps: Vec<(i32, Option<i32>)> = runs.spec.0.gaps.iter().map(|g| (g.first, g.last)).collect();
+    assert_eq!(gaps, vec![(held.0, Some(held.1)), (crossed.0, Some(crossed.1))], "the timeline's gaps are the recorded darkness, to the hour");
+    let unseen = runs.runs.rows().filter(|r| r.cells[widget_timeline::R::Until.at()] == widget_core::model::Cell::Int(widget_timeline::tag(widget_timeline::UNTILS, &widget_timeline::Until::Unseen))).count();
+    let before = runs.runs.rows().filter(|r| r.cells[widget_timeline::R::Since.at()] == widget_core::model::Cell::Int(widget_timeline::tag(widget_timeline::SINCES, &widget_timeline::Since::HeldBefore))).count();
+    assert!(unseen >= 3 && before >= 3, "a gap ends its runs unseen and the runs seen again after it are held before: {unseen} unseen, {before} held before");
+}
+
+fn native_world_chart(shown: &Content, hour: i32) -> Valid<TimeChartModel> {
+    views::series::chart(&native_world::game_score::LOOK, shown.slice().unwrap(), hour).unwrap()
+}
+
+#[test]
+fn a_ten_year_chart_draws_at_once_from_the_coarsest_level_its_pixels_need_and_zooming_in_is_a_finer_read() {
+    let branch = Span::new(100_000, 100_000 + 10 * YEAR).unwrap();
+    let root = Root::new("coarse", branch);
+    root.write(&scores(), &series(branch, 12, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 500.0, 300.0);
+    let mut page = page(&[(&CHART, rect)], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    assert_eq!(page.hosted(0).body(), &Body::Picture, "the first answer is the picture");
+    let (content, _) = page.hosted(0).shows().unwrap();
+    let shift = content.slice().unwrap().window.shift();
+    assert_eq!(shift, LEVELS[1], "ten years at 512 px are read at the 256-hour level, whole");
+    let first = store.cost();
+    assert!(first.level_entries > 0 && first.hour_entries <= 2 * 256, "the window came from one level and the open bucket's hours: {first:?}");
+    for _ in 0..10 {
+        drive(&mut page, &mut store, &kit, &clock);
+    }
+    assert_eq!(page.hosted(0).work().projected, 1, "nothing refines it");
+    assert_eq!(store.cost(), first, "and nothing more is read");
+    let panel = page.panel_of::<TimeChart>(0).unwrap();
+    let drawn = panel.layout().unwrap().shift;
+    assert!(panel.model().unwrap().series.shift() <= drawn, "never coarser than what the chart draws");
+    assert_eq!(chart_read::level_for(drawn), chart_read::level_for(shift), "the stored level read is the one the drawn resolution needs: drawn at {drawn}, read at {shift}");
+    let centre = panel.layout().unwrap().plot.centre();
+    let at = scene_marks::Point::new(centre.x + rect.x0, centre.y + rect.y0);
+    for _ in 0..22 {
+        page.input(0, &kit.cx(), crate::page::Input::Wheel { at, delta: scene_marks::Point::new(0.0, -1.0) });
+    }
+    let (a, z) = page.hosted(0).zoom().expect("the chart is zoomed in");
+    assert!(z - a <= 24 * 40, "zoomed to about a month: {a}..{z}");
+    drive(&mut page, &mut store, &kit, &clock);
+    drive(&mut page, &mut store, &kit, &clock);
+    let (content, _) = page.hosted(0).shows().unwrap();
+    let fine = content.slice().unwrap().window.shift();
+    assert!(fine <= 2, "a month at 512 px is a new read at a finer level: shift {fine}");
+    assert_eq!(page.hosted(0).work().projected, 2, "zooming in is one new read and one projection");
+    let zoomed = page.panel_of::<TimeChart>(0).unwrap().model().unwrap();
+    assert!(zoomed.series.origin() <= a && zoomed.hour() <= z.max(a) && zoomed.hour() >= a, "the zoomed model covers the zoomed hours: {}..{} for {a}..{z}", zoomed.series.origin(), zoomed.hour());
+    let spent = store.cost();
+    assert!(spent.hour_entries - first.hour_entries <= u64::try_from(dataset::CHUNK_HOURS).unwrap() + 2 * 256, "and reads no more than the zoomed hours' chunk: {spent:?}");
+    assert!(spent.level_entries - first.level_entries <= u64::try_from(dataset::CHUNK_HOURS).unwrap(), "and no level beyond it: {spent:?}");
+}
+
+#[test]
+fn the_shift_a_window_is_read_at_is_the_pixels_need_or_the_stored_level_one_step_coarser() {
+    use crate::store::shift_for;
+    assert_eq!(shift_for(i64::from(10 * YEAR), 512), 8, "ten years at 512 px: the 256-hour level, one record a bucket");
+    assert_eq!(shift_for(i64::from(10 * YEAR), 1_024), 8, "ten years at 1,024 px need 128-hour buckets: the 256-hour level is read instead of eight 16-hour records a bucket");
+    assert_eq!(shift_for(i64::from(10 * YEAR), 2_048), 6, "at 2,048 px, 64-hour buckets fold four 16-hour records");
+    assert_eq!(shift_for(i64::from(YEAR), 1_024), 4, "a year at 1,024 px needs 8-hour buckets: the 16-hour level is read instead of the hours");
+    assert_eq!(shift_for(720, 1_024), 0);
+    assert_eq!(shift_for(720, 0), 0, "a history has no shift");
+}
+
+#[test]
+fn a_chart_resized_across_a_width_class_reads_a_new_window_and_holds_its_picture_until_it_comes() {
+    let branch = Span::new(140_000, 140_000 + 3 * YEAR).unwrap();
+    let root = Root::new("resize", branch);
+    root.write(&scores(), &series(branch, 8, &[]), branch.last(), true);
+    let mut store = root.store();
+    let kit = Kit::new();
+    let options = CHART.options(Vec::new()).unwrap();
+    let px = |w: f32| crate::page::scope(&CHART, &options, &scores(), Rect::new(0.0, 0.0, w, 300.0)).unwrap().px;
+    assert_eq!((px(500.0), px(640.0), px(720.0), px(760.0), px(1_200.0)), (512, 512, 512, 1_024, 1_024), "a width class is the nearest power of two");
+    let mut page = page(&[(&CHART, Rect::new(0.0, 0.0, 640.0, 300.0))], branch);
+    let clock = Clock { position: f64::from(branch.last()), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    drive(&mut page, &mut store, &kit, &clock);
+    let before = page.hosted(0).source();
+    let (wide, _) = page.hosted(0).shows().unwrap();
+    page.place(0, Rect::new(0.0, 0.0, 700.0, 300.0));
+    assert_eq!(page.hosted(0).source(), before, "a resize inside the class keeps the source and its window");
+    page.place(0, Rect::new(0.0, 0.0, 1_400.0, 300.0));
+    let after = page.hosted(0).source();
+    assert_eq!(page.engine().scope(after).map(|s| s.px), Some(1_024));
+    let frame = page.frame(&clock);
+    page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert!(matches!(page.hosted(0).body(), Body::Held { .. }), "until the new window answers, the old picture is held: {:?}", page.hosted(0).body());
+    for request in frame.requests {
+        let delivery = store.read(page.engine().instance(request.source), &request);
+        page.deliver(delivery);
+    }
+    page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::Picture);
+    let (narrow, _) = page.hosted(0).shows().unwrap();
+    assert!(narrow.slice().unwrap().window.shift() < wide.slice().unwrap().window.shift(), "the wider chart reads a finer window");
+    assert_eq!(page.sources().count(), 1, "the old window's source is released");
+    assert!(!page.engine().is_live(before));
+}
+
+static ARMY_LINES: View = View {
+    kind: "test",
+    view: "army-lines",
+    title: "Synthetic army",
+    group: "Test",
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: &[Reads { dataset: &dataset::catalogue::ARMY, params: &[] }],
+    options: &[],
+    program: Program::TimeChart(Stepping { project: chart, step: chart_step, trailing: |_| None }),
+    choose: None,
+};
+
+#[test]
+fn a_table_dataset_with_a_series_answers_its_chart_from_its_series_files_and_its_table_from_its_chain() {
+    let branch = Span::new(160_000, 160_000 + 3_000).unwrap();
+    let army = dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults());
+    let root = Root::new("table-series", branch);
+    root.write(&army, &series(branch, 5, &[]), branch.last(), true);
+    let mut store = root.store();
+    let options = ARMY_LINES.options(Vec::new()).unwrap();
+    let scope = crate::page::scope(&ARMY_LINES, &options, &army, Rect::new(0.0, 0.0, 640.0, 300.0)).expect("a chart has a window rule");
+    assert_eq!(scope.px, 512, "a chart over a table dataset's series has a pixel class");
+    let found = ask(&mut store, &army, branch.last(), scope);
+    let (slice, shows, quality) = window(&found);
+    assert_eq!((shows, quality), (branch.last(), Quality::Exact));
+    assert!(matches!(slice.window.base, views::Base::Series(_)), "read as a series");
+    let table = store.read(&army, &Request { source: 0, hour: branch.last(), generation: 0, serial: 0, window: None }).found;
+    assert!(matches!(table, Found::Nothing), "the table is asked of its chain file, which this test did not write: {table:?}");
+}
