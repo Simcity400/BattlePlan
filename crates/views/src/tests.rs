@@ -232,7 +232,7 @@ impl dataset::chart_read::Source for Hours {
 #[test]
 fn a_gone_row_has_no_line_from_that_hour_and_a_missing_one_with_the_absence_text_stays_missing() {
     use dataset::stream::Reading as Stored;
-    use widget_core::model::series::{GapKind, Reading};
+    use widget_time_chart::Answer;
     const ABSENT: &str = "no row for this country at this hour";
     let mut out = dataset::stream_out::SeriesOut::new(ABSENT);
     let hours: Vec<(i32, Vec<u8>)> = (0..48)
@@ -282,11 +282,11 @@ fn a_gone_row_has_no_line_from_that_hour_and_a_missing_one_with_the_absence_text
     let gains: Vec<(i32, crate::window::Gain)> = appended.gains.into_iter().map(|g| (0, crate::window::Gain::Series(g))).collect();
     crate::series::step(&look, &mut stepped, &gains, 40).unwrap();
     for (how, model) in [("read", &read_whole), ("stepped", &stepped)] {
-        let at = |key: &str, hour: i32| model.series.line(&RowKey::new(key)).and_then(|line| line.history.at(u64::try_from(hour - model.series.origin()).ok()?)).map(|p| p.reading);
-        assert!(matches!(at("7", 33), Some(Reading::Value { .. })), "{how}: key 7 has its value at 33: {:?}", at("7", 33));
+        let at = |key: &str, hour: i32| model.answer(&RowKey::new(key), hour);
+        assert!(matches!(at("7", 33), Some(Answer::At { .. })), "{how}: key 7 has its value at 33: {:?}", at("7", 33));
         for hour in [36, 40] {
-            assert!(matches!(at("7", hour), Some(Reading::Gap { kind: GapKind::NotApplicable, .. })), "{how}: a gone row draws no line from hour 36: {:?}", at("7", hour));
-            assert!(matches!(at("8", hour), Some(Reading::Gap { kind: GapKind::NotRecorded, .. })), "{how}: a present row whose reason reads like the absence text is not recorded, not absent: {:?}", at("8", hour));
+            assert!(matches!(at("7", hour), Some(Answer::Absent { .. })), "{how}: a gone row draws no line from hour 36: {:?}", at("7", hour));
+            assert!(matches!(at("8", hour), Some(Answer::Listed { value: Value::NotRecorded(_), .. })), "{how}: a present row whose reason reads like the absence text is not recorded, not absent: {:?}", at("8", hour));
         }
     }
 }
@@ -384,8 +384,11 @@ fn score_at(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> 
     }
 }
 
-fn held_flags(model: &widget_time_chart::TimeChartModel, key: &str, bucket: usize) -> u8 {
-    model.series.line(&RowKey::new(key)).and_then(|l| l.history.prefix()).map(|p| p.sums[bucket].flags).unwrap()
+fn held_flags(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> u8 {
+    match model.answer(&RowKey::new(key), hour) {
+        Some(widget_time_chart::Answer::Held { sum, .. }) => sum.flags,
+        other => panic!("{key} at {hour} is not held: {other:?}"),
+    }
 }
 
 #[test]
@@ -423,7 +426,7 @@ fn adding_1500_countries_through_the_chart_view_uses_linear_key_lookups() {
     crate::series::step(&look, &mut model, &gains, 40).unwrap();
     let probes = crate::series::KEY_PROBES.with(std::cell::Cell::get);
     assert!(probes <= 2 * 1_500, "1,500 new countries in one step cost {probes} key comparisons in the view");
-    assert_eq!(model.series.lines().len(), 1_501);
+    assert_eq!(model.keys().len(), 1_501);
 }
 
 #[test]
@@ -483,7 +486,7 @@ fn a_partly_blind_score_bucket_reports_unknown_coverage_for_a_present_country() 
     let played = Played::open(&mut source, 0, 40, 4);
     let model = crate::series::chart(&look, &played.slice(40), 40).unwrap();
     assert!(partly_held(&model, "7", 21), "the blind hours are not recorded for the country: {:?}", model.answer(&RowKey::new("7"), 21));
-    assert_ne!(held_flags(&model, "7", 1) & flag::VALUE, 0, "and its score is held");
+    assert_ne!(held_flags(&model, "7", 16) & flag::VALUE, 0, "and its score is held");
 }
 
 #[test]
@@ -500,8 +503,7 @@ fn a_country_absent_for_a_whole_bucket_keeps_that_absence_when_drawn_coarser() {
     let model = crate::series::chart(&look, &played.slice(40), 40).unwrap();
     let flags = held_flags(&model, "7", 0);
     assert_ne!(flags & flag::ABSENT, 0, "the country is recorded absent in 0..15: {flags:#b}");
-    let line = model.series.line(&RowKey::new("7")).unwrap();
-    let coarser = line.history.bucket(5, 0);
+    let coarser = model.trace(&RowKey::new("7")).unwrap().bucket(5, 0);
     assert!(!coarser.whole() && coarser.is_absent() && coarser.breaks_before(), "drawn as one 32-hour bucket it starts with its absence: {coarser:?}");
 }
 
@@ -584,7 +586,7 @@ fn the_dashboard_projects_the_first_score_at_the_minimum_representable_hour() {
         let played = Played::open(&mut source, first, first, shift);
         let model = crate::series::chart(&look, &played.slice(first), first).unwrap();
         assert_eq!(score_at(&model, "7", first), Some(Some(Fixed::integer(3))), "shift {shift}: the score at the first representable hour is shown");
-        assert_eq!(model.series.line(&RowKey::new("7")).map(|l| l.history.count()), Some(1), "shift {shift}: it reaches the chart once");
+        assert_eq!(model.change_hour(&RowKey::new("7"), first, true), None, "shift {shift}: it reaches the chart once");
     }
     let mut out = dataset::stream_out::HistoryOut::new();
     out.begin(first);
@@ -613,7 +615,7 @@ fn an_unaligned_branch_start_never_exposes_a_score_before_the_first_recorded_hou
     let look = score_look();
     let played = Played::open(&mut source, 101, 140, 4);
     let model = crate::series::chart(&look, &played.slice(140), 140).unwrap();
-    assert_eq!(model.series.origin(), 96, "the held buckets keep their stored alignment");
+    assert_eq!(model.origin(), 96, "the held buckets keep their stored alignment");
     assert_eq!(model.first(), 101, "the chart starts at the branch's first hour");
     assert_eq!(gaps_of(&model), [(101, Some(111), "the recorder was not attached".to_owned())], "a wholly dark first bucket is banded from the first recorded hour");
 }
@@ -627,9 +629,12 @@ fn the_score_view_hands_the_chart_its_stored_extremes() {
     let look = crate::series::Look { decimals: 5, ..score_look() };
     let played = Played::open(&mut source, 0, 40, 4);
     let model = crate::series::chart(&look, &played.slice(40), 40).unwrap();
-    let prefix = Arc::clone(model.series.line(&RowKey::new("7")).and_then(|l| l.history.prefix()).unwrap());
     let want = (Fixed::new(10_000, 5).unwrap(), Fixed::new(102_400_001, 5).unwrap());
-    assert_eq!(prefix.extent(0), Some(want), "a held bucket carries the stored integers at the column's scale");
+    let exact = match model.answer(&RowKey::new("7"), 0) {
+        Some(widget_time_chart::Answer::Held { exact, .. }) => exact,
+        other => panic!("hour 0 is held: {other:?}"),
+    };
+    assert_eq!(exact, Some(want), "a held bucket carries the stored integers at the column's scale");
 }
 
 #[test]
@@ -793,7 +798,7 @@ fn reopening_after_two_first_appearances_in_one_bucket_preserves_country_colours
     let fresh = crate::series::chart(&look, &reopened.slice(2_100), 2_100).unwrap();
     let legend = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), m.paint(&r.key))).collect::<Vec<_>>();
     assert_eq!(legend(&fresh), legend(&stepped), "a fresh read of the same hour gives each country the colour and place playback gave it");
-    let lines = |m: &widget_time_chart::TimeChartModel| m.series.lines().iter().map(|l| l.key.as_str().to_owned()).collect::<Vec<_>>();
+    let lines = |m: &widget_time_chart::TimeChartModel| m.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>();
     assert_eq!(lines(&stepped), ["1", "10", "20"], "two new keys above the old maximum take key order in the lines that layout, the hour tooltip and the keyboard follow");
     assert_eq!(lines(&fresh), lines(&stepped), "and a fresh read has the same order");
 }
@@ -930,7 +935,7 @@ fn relighting_without_a_country_dates_its_absence_to_the_first_lit_listing() {
     for shift in [0, 4] {
         let (stepped, projected) = stepped_and_projected(&mut source, 0, 9, 14, shift);
         for (how, m) in [("stepped", &stepped), ("projected", &projected)] {
-            assert!(matches!(m.answer(&key, 12), Some(Answer::Absent { since: 12, .. })), "shift {shift}, {how}: absent since the listing at 12 that omits it: {:?}", m.answer(&key, 12));
+            assert!(matches!(m.answer(&key, 12), Some(Answer::Absent { onset: (12, 12), .. })), "shift {shift}, {how}: absent since the listing at 12 that omits it: {:?}", m.answer(&key, 12));
             assert_eq!(m.answer(&key, m.hour()), m.answer(&key, 12), "shift {shift}, {how}: the legend's last reading is the same fact with the same date");
             assert!(matches!(m.answer(&key, 10), Some(Answer::Dark { .. })), "shift {shift}, {how}: the blind hours are dark");
         }
@@ -1096,3 +1101,24 @@ fn a_timeline_from_a_seed_draws_the_lanes_and_runs_of_one_read_from_earlier() {
     let stepped = (stepped.lanes.rows().iter().map(|row| row.key.as_str().to_owned()).collect::<Vec<_>>(), stepped.runs.rows().cloned().collect::<Vec<_>>());
     assert_eq!(stepped, (lanes, runs), "and a timeline stepped from 256 draws the same, its new lane in key order");
 }
+
+#[test]
+fn absence_at_the_hourly_edge_cannot_predate_a_value_in_the_closed_bucket() {
+    use widget_time_chart::Answer;
+    let mut source = series_hours(0, 20, |hour, out| {
+        out.lit();
+        out.set(5, Stored::Value(1));
+        if hour < 12 {
+            out.set(7, Stored::Value(3));
+        } else {
+            out.gone(7);
+        }
+    });
+    let look = score_look();
+    let played = Played::open(&mut source, 0, 16, 4);
+    let model = crate::series::chart(&look, &played.slice(16), 16).unwrap();
+    let answer = model.answer(&RowKey::new("7"), 16);
+    assert!(matches!(answer, Some(Answer::Absent { onset: (a, z), .. }) if a > 0 && a <= 12 && z >= 12), "country 7 had a score at 0 to 11, so its absence is never dated before them: {answer:?}");
+}
+
+mod oracle;
