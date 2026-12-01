@@ -165,7 +165,7 @@ fn item_12_a_manifest_with_content_but_no_language_is_skipped_alone() {
     let folder = std::fs::read_dir(cache.path(&timeline::CacheKey::new(vec![7; 16], 0, timeline::ViewKey::new("manifest"), 0)).parent().unwrap()).unwrap();
     for entry in folder {
         let path = entry.unwrap().path();
-        if path == crate::manifest_path(&cache, &manifest(2).recording) {
+        if path == crate::manifest_path(&cache, &manifest(2)) {
             let text = std::fs::read_to_string(&path).unwrap();
             let cut: String = text.lines().filter(|l| !l.starts_with("language=")).map(|l| format!("{l}\n")).collect();
             std::fs::write(&path, cut).unwrap();
@@ -279,12 +279,12 @@ fn an_altered_manifest_extent_is_refused_and_can_be_withdrawn() {
     let cache = timeline::Cache::new(&dir.0, u64::MAX).unwrap();
     let truth = manifest(1);
     crate::write_manifest(&cache, &truth).unwrap();
-    let path = crate::manifest_path(&cache, &truth.recording);
+    let path = crate::manifest_path(&cache, &truth);
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, text.replace("last=99", "last=899")).unwrap();
     assert!(crate::read_manifests(&cache, &[7; 16]).unwrap().is_empty(), "a manifest whose extent was changed on disk is listed");
     assert!(crate::chain_manifests(&cache, &[7; 16], 1, &truth.recording.segments).unwrap().is_empty(), "a manifest whose extent was changed on disk is handed to the shell");
-    assert!(crate::manifest_for(&cache, &truth.recording).unwrap().is_none_or(|held| held == truth), "a manifest whose extent was changed on disk is accepted for its chain");
+    assert!(!crate::published(&cache, &truth).unwrap(), "a manifest whose extent was changed on disk is accepted for its chain");
     crate::take_back_manifest(&cache, &truth).unwrap();
     assert!(!path.exists(), "a take-back left the altered manifest at the variant's path");
 }

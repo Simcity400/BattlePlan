@@ -19,6 +19,29 @@ pub struct Verified {
     pub damaged: u32,
 }
 
+impl Verified {
+    pub fn passed(&self) -> bool {
+        self.compared > 0 && self.not_exact == 0 && self.damaged == 0 && self.first_difference.is_none() && !self.stopped
+    }
+
+    pub fn failures(&self) -> String {
+        let mut out = Vec::new();
+        if self.compared == 0 {
+            out.push("nothing was compared".to_owned());
+        }
+        if self.not_exact > 0 {
+            out.push(format!("{} requested units or hours are missing or short", self.not_exact));
+        }
+        if self.damaged > 0 {
+            out.push(format!("{} stored files are damaged", self.damaged));
+        }
+        if let Some((hour, why)) = &self.first_difference {
+            out.push(format!("the first difference is at hour {hour}: {why}"));
+        }
+        out.join("; ")
+    }
+}
+
 pub fn sample_hours(first: i32, last: i32, count: u32, seed: u64) -> Vec<i32> {
     let mut state = seed | 1;
     let span = u64::try_from(i64::from(last) - i64::from(first) + 1).unwrap_or(1);
@@ -293,6 +316,9 @@ pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, inst
             out.stopped = true;
             return Ok(out);
         }
+        if !crate::whole(cursor.frontier(), chunk) {
+            out.not_exact += 1;
+        }
     }
     Ok(out)
 }
@@ -391,8 +417,10 @@ fn compare_streams(recording: &Recording, span: Span, cache: &Cache, other: &Rea
                 return Ok(());
             }
             let at = || whereabouts(instance, chunk, level);
-            let Some((a, _)) = held_stream(read_stream(&cache.stream_path(&key), &key, level.span(chunk))?, at, "", chunk.first(), out) else { continue };
-            let Some((b, _)) = held_stream(read_stream(&other_stream_path(other, cache, &key), &key, level.span(chunk))?, at, " in the other cache", chunk.first(), out) else { continue };
+            let a = held_stream(read_stream(&cache.stream_path(&key), &key, level.span(chunk))?, at, "", chunk.first(), out);
+            let b = held_stream(read_stream(&other_stream_path(other, cache, &key), &key, level.span(chunk))?, at, " in the other cache", chunk.first(), out);
+            let (Some((a, whole_a)), Some((b, whole_b))) = (a, b) else { continue };
+            out.not_exact += u32::from(!whole_a) + u32::from(!whole_b);
             entries_agree(&a, &b, level, || format!("{}: this cache and the other differ", at()), out);
         }
     }
@@ -407,19 +435,20 @@ fn compare_chains(recording: &Recording, span: Span, cache: &Cache, other: &Read
             out.stopped = true;
             return Ok(out);
         }
-        let Some(mut a) = held(cache, &key, chunk, &mut out)? else { continue };
-        let mut b = match stored_at(&other_path(other, &key), &key, chunk)? {
-            Stored::Held(cursor) => cursor,
+        let a = held(cache, &key, chunk, &mut out)?;
+        let b = match stored_at(&other_path(other, &key), &key, chunk)? {
+            Stored::Held(cursor) => Some(cursor),
             Stored::Absent => {
                 out.not_exact += 1;
-                continue;
+                None
             }
             Stored::Damaged(why) => {
                 out.damaged += 1;
                 out.first_difference.get_or_insert((chunk.first(), format!("the stored file in the other cache is damaged: {why}")));
-                continue;
+                None
             }
         };
+        let (Some(mut a), Some(mut b)) = (a, b) else { continue };
         for (side, cursor) in [("this cache", &mut a), ("the other cache", &mut b)] {
             if let Err(why) = cursor.verify_chain() {
                 out.first_difference.get_or_insert((chunk.first(), format!("the chain in {side} does not check: {why}")));
@@ -431,6 +460,10 @@ fn compare_chains(recording: &Recording, span: Span, cache: &Cache, other: &Read
                 return Ok(out);
             }
             let (pa, pb) = (a.step_to(hour).map_err(|e| io::Error::other(e.to_string()))?, b.step_to(hour).map_err(|e| io::Error::other(e.to_string()))?);
+            if pa.quality != Quality::Exact || pb.quality != Quality::Exact {
+                out.not_exact += 1;
+                continue;
+            }
             out.compared += 1;
             if pa == pb && a.state() == b.state() {
                 out.equal += 1;
