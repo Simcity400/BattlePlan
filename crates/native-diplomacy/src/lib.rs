@@ -4,6 +4,8 @@ pub mod relations;
 pub mod relations_view;
 pub mod subjects;
 pub mod subjects_view;
+pub mod volunteers;
+pub mod volunteers_view;
 pub mod war_goals;
 pub mod war_goals_view;
 #[cfg(test)]
@@ -14,6 +16,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&relations::DATASET),
     dataset::Registration::Chain(&autonomy::DATASET),
     dataset::Registration::Chain(&war_goals::DATASET),
+    dataset::Registration::Chain(&volunteers::DATASET),
 ];
 
-pub static VIEWS: &[&views::View] = &[&subjects_view::DEFAULT, &relations_view::DEFAULT, &autonomy_view::METERS, &war_goals_view::DEFAULT];
+pub static VIEWS: &[&views::View] = &[&subjects_view::DEFAULT, &relations_view::DEFAULT, &autonomy_view::METERS, &war_goals_view::DEFAULT, &volunteers_view::DEFAULT];
