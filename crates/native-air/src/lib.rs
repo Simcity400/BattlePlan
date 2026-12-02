@@ -9,6 +9,8 @@ pub mod missions_view;
 mod paired_bars;
 pub mod bombing_totals;
 pub mod bombing_totals_view;
+pub mod superiority;
+pub mod superiority_region;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&aces::DATASET),
@@ -16,6 +18,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&losses::DATASET),
     dataset::Registration::Chain(&bombing::DATASET),
     dataset::Registration::Chain(&bombing_totals::DATASET),
+    dataset::Registration::Chain(&superiority::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -27,4 +30,5 @@ pub static VIEWS: &[&views::View] = &[
     &losses_view::PAIRED,
     &losses_view::BREAKDOWN,
     &bombing_totals_view::DEFAULT,
+    &superiority_region::REGION,
 ];
