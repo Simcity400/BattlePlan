@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use dataset::definitions::{Building, Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
 use dataset::parts::{NAME, VALUE};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{COMPOSITION, Facts, Identities, Identity, Names, Registration, State};
@@ -39,12 +40,66 @@ fn identities() -> Identities {
     ids
 }
 
+struct BuildingDefs;
+
+impl DefinitionSource for BuildingDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> {
+        Ok(None)
+    }
+
+    fn building(&self, token: &str) -> Result<Option<Building>, String> {
+        match token {
+            "rail_way" => Ok(Some(Building { name_key: "rail_way".to_owned(), icon_frame: Some(3), special_icon: None })),
+            "zq_plant_civil" => Ok(Some(Building { name_key: "zq_plant_civil".to_owned(), icon_frame: Some(1), special_icon: None })),
+            _ => Ok(None),
+        }
+    }
+
+    fn rocket_building(&self) -> Result<Option<Building>, String> {
+        Ok(Some(Building { name_key: "zz_rocket_pad".to_owned(), icon_frame: Some(5), special_icon: None }))
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-production-test-buildings-v2");
+    }
+}
+
 fn names() -> Names {
     let mut names = Names::default();
     names.insert("zq_rifle_kit", "Zeqq rifle kit");
     names.insert("zq_fighter_frame", "Zeqq fighter frame");
     names.insert("zq_rocket_frame", "Zeqq rocket frame");
     names.insert("zq_plant_civil", "Zeqq civil works");
+    names.insert("zz_rocket_pad", "Zeqq Rocket Pad");
+    names.insert("rail_way", "Zeqq Iron Way");
     names
 }
 
@@ -140,7 +195,7 @@ fn campaign() -> Campaign {
         recording,
         stretches: vec![(0, 0, 6), (0, 9, 10), (0, 11, 12)],
         span: Span::new(0, 12).unwrap(),
-        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() },
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(BuildingDefs))), ..Facts::default() },
         witnessed: BTreeMap::new(),
     }
 }
@@ -192,6 +247,7 @@ fn military_production_splits_land_air_and_rocket_sites_by_type_and_design_and_n
     assert_eq!(value(h2, "KRR#0/land/t7"), &ic(640_000));
     assert_eq!(value(h2, "KRR#0/air/t8/v1002"), &ic(400_000), "converted output counts towards military production");
     assert_eq!(value(h2, "KRR#0/rocket/t10/v1005"), &ic(50_000));
+    assert_eq!(name(h2, "KRR#0/rocket"), TextValue::Known(Text::new("Zeqq Rocket Pad").unwrap()));
     assert_eq!(value(h2, "KRR#0"), &ic(1_090_000));
     assert!(!keys(h2).iter().any(|k| k.contains("v1003")), "naval designs are not military production");
     assert_eq!(name(h2, "KRR#0/land/t7"), TextValue::Known(Text::new("Zeqq rifle kit").unwrap()));
@@ -215,6 +271,11 @@ fn military_production_splits_land_air_and_rocket_sites_by_type_and_design_and_n
     assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.contains("Production totals")), "{:?}", by_hour[&REFUSED_HOUR].missing);
     assert!(by_hour[&7].missing.is_some(), "a gap hour is refused");
     assert_eq!(value(&by_hour[&9], "KRR#0/land/t7/v1001"), &ic(640_000), "a new stretch reads the totals again");
+
+    let mut bare = self::campaign();
+    bare.facts.definitions = Arc::new(Definitions::default());
+    let bare_h2 = &scope(&bare, "military")[&2];
+    assert!(matches!(name(bare_h2, "KRR#0/rocket"), TextValue::Partial { text, reason, .. } if text.as_str() == "Rocket sites" && reason.as_str().contains("definitions")));
 }
 
 #[test]
@@ -270,6 +331,7 @@ fn construction_splits_new_buildings_and_repairs_by_building_type() {
     assert_eq!(value(h2, "KRR#0/new/b11"), &ic(320_000));
     assert_eq!(value(h2, "KRR#0/repair/b11"), &ic(50_000));
     assert_eq!(value(h2, "KRR#0/new/railway"), &ic(120_000));
+    assert_eq!(name(h2, "KRR#0/new/railway"), TextValue::Known(Text::new("Zeqq Iron Way").unwrap()));
     assert!(matches!(value(h2, "KRR#0/new/b12"), Value::Partial { bound: Bound::AtLeast, .. }), "a type with output not known is a lower bound");
     assert!(matches!(value(h2, "KRR#0"), Value::Partial { bound: Bound::AtLeast, .. }));
     assert_eq!(name(h2, "KRR#0/new/b11"), TextValue::Known(Text::new("Zeqq civil works").unwrap()));
@@ -277,6 +339,11 @@ fn construction_splits_new_buildings_and_repairs_by_building_type() {
     assert!(says(value(h2, "MNN#1/new/b11"), "not recorded"));
     assert_eq!(h2.population.unplaced, 1);
     assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.contains("Construction spend")), "{:?}", by_hour[&REFUSED_HOUR].missing);
+
+    let mut bare = self::campaign();
+    bare.facts.definitions = Arc::new(Definitions::default());
+    let bare_h2 = &states(&bare, &construction::DATASET, &[])[&2];
+    assert!(matches!(name(bare_h2, "KRR#0/new/railway"), TextValue::Partial { text, reason, .. } if text.as_str() == "Railways" && reason.as_str().contains("definitions")));
 }
 
 fn options(view: &'static View, pairs: &[(&str, OptionValue)]) -> views::Options {
@@ -350,15 +417,15 @@ fn dockyard_spending_adds_repairs_read_beside_and_says_when_they_are_not_baked()
 #[test]
 fn production_spending_stored_bytes_and_version_pins() {
     let campaign = campaign();
-    for (dataset, params, digest) in [
-        (&spending::DATASET, vec![("scope", "military")], "12907 bytes f20429587ec0f5f91bcb69fd0dfc52de8b550a1035eb6e1ba3943e15d4b51a8a"),
-        (&spending::DATASET, vec![("scope", "dockyard-purposes")], "8075 bytes ae8bb9cd139d7989b7c9028d7b8cd13ba123bf877c1543abfbb7322258b176a1"),
-        (&repairs::DATASET, vec![], "8015 bytes abd47f2ba086eaee0825a172dcd168ca76d1bb6d1e7687b5af322f73de48c8c6"),
-        (&construction::DATASET, vec![], "7949 bytes 9a248ae941232f843df473b17ffcec91fad778a1276ca17a8e95ec6f880afe27"),
+    for (dataset, params, version, digest) in [
+        (&spending::DATASET, vec![("scope", "military")], 2, "12934 bytes aaf2778b5ba1fe864abb1fc7687f9af2eb359917a4eaaa0907eefb61b0c59f71"),
+        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 2, "8075 bytes ae8bb9cd139d7989b7c9028d7b8cd13ba123bf877c1543abfbb7322258b176a1"),
+        (&repairs::DATASET, vec![], 1, "8015 bytes abd47f2ba086eaee0825a172dcd168ca76d1bb6d1e7687b5af322f73de48c8c6"),
+        (&construction::DATASET, vec![], 2, "7994 bytes 6ff93432d5cdf4b2bde24ced282db40420b5266b77c9e777ceb63ef4678f4abe"),
     ] {
         let descriptor = dataset.descriptor;
         let instance = descriptor.instance(descriptor.params(params).unwrap());
         bake::testing::check_dataset(&campaign, Registration::Chain(dataset), &instance, &[3, 10]).unwrap();
-        bake::testing::assert_pin(&campaign, Registration::Chain(dataset), &instance, &[3, 10], 1, digest);
+        bake::testing::assert_pin(&campaign, Registration::Chain(dataset), &instance, &[3, 10], version, digest);
     }
 }

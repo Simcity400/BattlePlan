@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Facts, Identities, Identity, Names, Registration, State};
+use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State};
 use native_intelligence::operative_pairs::{self, PAIRS};
 use native_intelligence::operatives::{self, OPERATIVES};
 use native_intelligence::{operatives_roster, who_spies_on_whom};
-use replay_data::rows::{CharacterOperativeRow, CharacterPortrait, CharacterPortraitRow, OperativeMembershipRow, PORTRAIT_LARGE, Recorded, TableId, TagHolderRow, TagNameRow};
+use replay_data::rows::{
+    CharacterOperativeRow, CharacterPortrait, CharacterPortraitRow, LexicalTokenRow, OperationRow, OperativeMembershipRow, PORTRAIT_LARGE, Recorded, TableId, TagHolderRow, TagNameRow,
+};
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
 use widget_core::model::{Cell, Paint, RowKey};
@@ -24,12 +27,107 @@ fn identities() -> Identities {
     identities
 }
 
+struct OpNames;
+
+impl NameSource for OpNames {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(match key {
+            "OPERATIVE_MISSION_BUILD_INTEL_NETWORK_TITLE" => Some("Weave the Web".to_owned()),
+            "OPERATIVE_HARMED_IN_MISSION" => Some("Lying Low".to_owned()),
+            "ZZ_OPERATIVE_KEY" => Some("Quill Marrow".to_owned()),
+            "zz_trait_sharp" => Some("Sharp Eye".to_owned()),
+            "zz_trait_silent" => Some("Silent Step".to_owned()),
+            "zz_op_heist" => Some("Vault Heist".to_owned()),
+            "OPERATIVE_CAPTURED_BY" => Some("Held by $CAPTURER$".to_owned()),
+            "DURATION_DAYS" => Some("$NUM$ days".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        if args.is_empty() {
+            return self.lookup(key);
+        }
+        match key {
+            "OPERATIVE_CAPTURED_BY" => {
+                let capturer = args.iter().find_map(|(k, v)| match (*k, *v) {
+                    ("CAPTURER", Arg::Text(s)) => Some(s),
+                    _ => None,
+                });
+                Ok(capturer.map(|s| format!("Held by {s}")))
+            }
+            "DURATION_DAYS" => {
+                let num = args.iter().find_map(|(k, v)| match (*k, *v) {
+                    ("NUM", Arg::Int(n)) => Some(n),
+                    _ => None,
+                });
+                Ok(num.map(|n| format!("{n} days")))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-intelligence-operatives-names-v2");
+    }
+}
+
+struct OpDefs;
+
+impl DefinitionSource for OpDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, ordinal: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(match ordinal {
+            1 => Some(LeaderTrait { token: "zz_trait_sharp".to_owned(), sprite: None }),
+            2 => Some(LeaderTrait { token: "zz_trait_silent".to_owned(), sprite: None }),
+            _ => None,
+        })
+    }
+
+    fn operation(&self, token: &str) -> Result<Option<Operation>, String> {
+        Ok(match token {
+            "zz_op_heist" => Some(Operation { name_key: "zz_op_heist".to_owned(), icon: None }),
+            _ => None,
+        })
+    }
+
+    fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
+        match (section, name) {
+            ("NOperatives", "OPERATIVE_CAPTURE_DURATION_IN_DAYS") => Ok(47),
+            _ => Err(format!("Define {section}.{name} is absent from synthetic test definitions")),
+        }
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-intelligence-operatives-defs-v2");
+    }
+}
+
 fn names() -> Names {
-    let mut names = Names::default();
-    names.insert("OPERATIVE_MISSION_BUILD_INTEL_NETWORK_TITLE", "Weave the Web");
-    names.insert("OPERATIVE_HARMED_IN_MISSION", "Lying Low");
-    names.insert("ZZ_OPERATIVE_KEY", "Quill Marrow");
-    names
+    Names::with_source(Arc::new(OpNames))
 }
 
 struct Op {
@@ -39,6 +137,8 @@ struct Op {
     owner: u32,
     assignment: u32,
     skill: Option<i32>,
+    capturer: u32,
+    captured_hour: i32,
     variant: Option<u32>,
     target: Recorded<Option<u32>>,
     operation: Recorded<Option<u64>>,
@@ -55,6 +155,8 @@ impl Op {
             roster_kind: self.kind,
             assignment: self.assignment,
             skill: self.skill,
+            capturer_country: self.capturer,
+            captured_hour: self.captured_hour,
             action_variant: self.variant,
             target_country: self.target.clone(),
             operation: self.operation.clone(),
@@ -66,13 +168,27 @@ impl Op {
 }
 
 fn op(id: u64, roster: u32, assignment: u32, name: &'static [u8]) -> Op {
-    Op { id, roster, kind: 0, owner: roster, assignment, skill: Some(1), variant: None, target: Recorded::Value(None), operation: Recorded::Value(None), name, cooldown: None }
+    Op {
+        id,
+        roster,
+        kind: 0,
+        owner: roster,
+        assignment,
+        skill: Some(1),
+        capturer: 0,
+        captured_hour: 0,
+        variant: None,
+        target: Recorded::Value(None),
+        operation: Recorded::Value(None),
+        name,
+        cooldown: None,
+    }
 }
 
 fn members(hour: u32) -> Vec<OperativeMembershipRow> {
     let ops = [
         Op { skill: Some(if hour >= 6 { 4 } else { 3 }), variant: Some(1), target: Recorded::Value(Some(101)), ..op(1, 100, MISSION, b"Ash Vole") },
-        Op { skill: None, target: Recorded::NotRecorded, ..op(2, 100, 0, b"") },
+        Op { skill: None, capturer: 101, captured_hour: 0, target: Recorded::NotRecorded, ..op(2, 100, 0, b"") },
         Op { skill: Some(2), operation: Recorded::Value(Some(55)), target: Recorded::Value(Some(102)), ..op(3, 100, OPERATION, b"ZZ_OPERATIVE_KEY") },
         Op { cooldown: Some(2), target: Recorded::Value(Some(999)), ..op(4, 101, 1, b"Fen Dusk") },
         op(5, 100, 5, b"Gone Wren"),
@@ -102,18 +218,21 @@ fn campaign() -> Campaign {
         }
         if hour != 5 {
             let characters = vec![
-                CharacterOperativeRow { character: 50, reference: 1, resolved: true, category: 3, ..Default::default() },
+                CharacterOperativeRow { character: 50, reference: 1, resolved: true, category: 3, trait_definitions: vec![1, 2], ..Default::default() },
                 CharacterOperativeRow { character: 51, reference: 3, resolved: true, category: 2, ..Default::default() },
+                CharacterOperativeRow { character: 52, reference: 10, resolved: true, category: 3, trait_definitions: Vec::new(), ..Default::default() },
             ];
             snapshot(synthetic, TableId::CharacterOperatives, &characters);
         }
+        snapshot(synthetic, TableId::Operations, &[OperationRow { id: 55, definition_token: 901, ..Default::default() }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 901, literal: b"zz_op_heist".to_vec() }]);
         let portraits = vec![CharacterPortraitRow {
             character: 50,
             portraits: vec![CharacterPortrait { category: 4, size: PORTRAIT_LARGE, is_set: 1, kind: 1, identity: b"gfx/zz_spy.png".to_vec() }],
         }];
         snapshot(synthetic, TableId::CharacterPortraits, &portraits);
     });
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(OpDefs))), ..Facts::default() };
     Campaign { facts, recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: BTreeMap::new() }
 }
 
@@ -154,6 +273,7 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert_eq!(cell(h0, "KRR#0/1", "name"), &known("Ash Vole"));
     assert_eq!(cell(h0, "KRR#0/1", "art"), &Cell::Art(dataset::art::portrait(1, "gfx/zz_spy.png", "OP")));
     assert_eq!(cell(h0, "KRR#0/1", "skill"), &number(3));
+    assert_eq!(cell(h0, "KRR#0/1", "traits"), &known("Sharp Eye, Silent Step"));
     assert_eq!(cell(h0, "KRR#0/1", "mission"), &known("Weave the Web"));
     assert_eq!(cell(h0, "KRR#0/1", "target"), &known("Menn Directorate"));
     assert_eq!(cell(h0, "KRR#0/1", "target-art"), &Cell::Art(dataset::art::flag(["MNN"], "MNN")));
@@ -161,14 +281,18 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
 
     assert_eq!(cell(h0, "KRR#0/2", "name"), &known("Unnamed operative"));
     assert!(says(cell(h0, "KRR#0/2", "skill"), "skill was not recorded"));
-    assert!(says(cell(h0, "KRR#0/2", "mission"), "OPERATIVE_CAPTURED_BY"));
+    assert!(says(cell(h0, "KRR#0/2", "traits"), "No character is linked"));
+    assert_eq!(cell(h0, "KRR#0/2", "mission"), &known("Held by Menn Directorate (47 days)"));
     assert_eq!(cell(h0, "KRR#0/2", "state"), &known("Captured"));
 
     assert_eq!(cell(h0, "KRR#0/3", "name"), &known("Quill Marrow"), "a stored key is localised through the recording's names");
     assert_eq!(cell(h0, "KRR#0/3", "art"), &Cell::Empty, "a character of another category links no portrait");
-    assert!(says(cell(h0, "KRR#0/3", "mission"), "definition"));
+    assert_eq!(cell(h0, "KRR#0/3", "mission"), &known("Vault Heist"));
     assert_eq!(cell(h0, "KRR#0/3", "target"), &known("Peqq Freeholds"));
     assert_eq!(cell(h0, "KRR#0/3", "state"), &known("In operation"));
+
+    assert!(matches!(cell(h0, "KRR#0/10", "traits"), Cell::Text(TextValue::NotApplicable(why)) if why.as_str() == "No traits"));
+    assert!(says(cell(h0, "MNN#1/11", "mission"), "operation id was not recorded"));
 
     assert_eq!(cell(h0, "MNN#1/4", "mission"), &known("Lying Low"));
     assert!(says(cell(h0, "MNN#1/4", "target"), "No slot holds"));
@@ -178,8 +302,10 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     let h5 = &states[&5];
     assert_eq!(h5.missing, None, "characters not recorded do not refuse the hour");
     assert_eq!(cell(h5, "KRR#0/1", "art"), &Cell::Empty);
+    assert!(says(cell(h5, "KRR#0/1", "traits"), "not recorded"));
     assert_eq!(cell(&states[&6], "KRR#0/1", "skill"), &number(4));
     assert_eq!(cell(&states[&6], "KRR#0/1", "art"), &Cell::Art(dataset::art::portrait(1, "gfx/zz_spy.png", "OP")));
+    assert_eq!(cell(&states[&6], "KRR#0/1", "traits"), &known("Sharp Eye, Silent Step"));
 
     assert!(states[&10].missing.as_deref().is_some_and(|why| why.contains("Operatives are not known")), "{:?}", states[&10].missing);
     assert_eq!(states[&10].table.len(), 0);
@@ -190,6 +316,7 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
     assert_eq!(cell(h15, "QRR#0/1", "name"), &known("Ash Vole"));
     assert!(states[&21].missing.is_some());
     assert_eq!(cell(&states[&23], "QRR#0/10", "skill"), &number(5));
+    assert_eq!(cell(&states[&24], "QRR#0/2", "mission"), &known("Held by Menn Directorate (46 days)"), "capture countdown advances on the next day");
 }
 
 #[test]
@@ -202,7 +329,7 @@ fn operatives_roster_shows_the_chosen_countrys_operatives_sorted_by_skill() {
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = program(&options, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["item", "skill", "mission", "target", "state"]);
+    assert_eq!(keys[1..], ["item", "skill", "traits", "mission", "target", "state"]);
     let mut rows: Vec<&str> = (0..model.len()).map(|i| model.rows().key(i).as_str()).collect();
     rows.sort_unstable();
     assert_eq!(rows, ["KRR#0/1", "KRR#0/10", "KRR#0/2", "KRR#0/3"]);
@@ -218,7 +345,7 @@ fn operatives_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operatives::DATASET);
     let instance = OPERATIVES.instance(OPERATIVES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "13951 bytes e1db1d9a4374f68b34bafd893e9f6d1fb66787877cf26138288b2c0ab1fd2f04");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "14257 bytes e5c0e25aca9fb8938b27918a3e21250ea9d8716a5ad0e311c077aad86379e3f6");
 }
 
 fn pair_states() -> BTreeMap<i32, State> {
