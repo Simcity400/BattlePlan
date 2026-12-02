@@ -58,7 +58,7 @@ fn a_choice_from_the_recording_saves_its_rows_key_resolves_against_the_hours_row
     assert_eq!(restarted.pages[0].layout().placements[0].options.get("pact"), Some(&OptionValue::Row(Some("pact#2".into()))), "a restart keeps the chosen key");
     assert_eq!(restarted, document);
 
-    let flipped = catalogue.changed(&both, Change::View(strength.clone())).unwrap();
+    let flipped = catalogue.changed(&both, Change::View(strength)).unwrap();
     assert_eq!(flipped.options.get("pact"), Some(&OptionValue::Row(Some("pact#2".into()))), "a sibling view offering the same choice keeps the key");
     assert_eq!(flipped.aside.get("kinds"), Some(&OptionValue::Rows(vec!["kind#3".into(), "kind#9".into()])), "and sets aside the choice it does not offer");
     assert_eq!(catalogue.changed(&flipped, Change::View(goals)).unwrap().options.get("kinds"), Some(&OptionValue::Rows(vec!["kind#3".into(), "kind#9".into()])), "which comes back on the flip back");
