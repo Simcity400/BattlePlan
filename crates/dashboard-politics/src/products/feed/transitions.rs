@@ -106,17 +106,26 @@ fn country_by_id(countries: Result<&History, &str>, links: Option<&History>, id:
     }
 }
 
-fn resolve_war_ref(links: &History, slots: &SlotIndex, raw: u32, hour: i32) -> (Option<u32>, ResolvedParty) {
-    let Some(slot) = link_slot(Some(links), raw, hour) else {
-        return (None, ResolvedParty { raw, id: None, slot: None, tag: None, missing: Some(NO_LINK.to_owned()) });
-    };
-    match slots.at(slot, hour, raw) {
-        Some((id, tag)) => { let missing = tag.is_none().then(|| NO_TAG.to_owned()); (Some(id), ResolvedParty { raw, id: Some(id), slot: Some(slot), tag, missing }) }
-        None => (None, ResolvedParty { raw, id: None, slot: Some(slot), tag: None, missing: Some(NO_COUNTRY.to_owned()) }),
-    }
+fn resolve_war_ref(links: &History, slots: &SlotIndex, raw: u32, hour: i32) -> (game_model::war_transitions::WarParty, Option<String>) {
+    let party = game_model::war_transitions::resolve_war_party(
+        raw,
+        |r| link_slot(Some(links), r, hour),
+        |slot, pref| slots.at(slot, hour, pref).map(|(id, _)| id),
+    );
+    let tag = party.slot.and_then(|slot| slots.at(slot, hour, raw)).and_then(|(_, tag)| tag);
+    (party, tag)
 }
 
-fn slot_at_hour(countries: &History, links: &History, party: &ResolvedParty, hour: i32) -> Option<u32> {
+fn to_resolved(party: game_model::war_transitions::WarParty, tag: Option<String>) -> ResolvedParty {
+    let missing = match party.missing {
+        Some(game_model::war_transitions::MissingParty::NoLink) => Some(NO_LINK.to_owned()),
+        Some(game_model::war_transitions::MissingParty::NoCountry) => Some(NO_COUNTRY.to_owned()),
+        None => tag.is_none().then(|| NO_TAG.to_owned()),
+    };
+    ResolvedParty { raw: party.raw, id: party.id, slot: party.slot, tag, missing }
+}
+
+fn slot_at_hour(countries: &History, links: &History, party: &game_model::war_transitions::WarParty, hour: i32) -> Option<u32> {
     match party.id.map(|id| countries.reading(u128::from(id), hour)) {
         Some(Reading::Cells(c)) => num(c[0]).map(|v| v as u32),
         Some(_) => None,
@@ -171,10 +180,10 @@ pub(crate) fn load_branch(query: &Query<'_>, cancelled: &AtomicBool) -> io::Resu
                     for hour in hours {
                         if !is_complete(factions, hour - 1) || !is_complete(factions, hour) || !is_complete(members, hour - 1) || !is_complete(members, hour) { continue; }
                         let (prev, curr) = (member_faction(members, factions, country, hour - 1), member_faction(members, factions, country, hour));
-                        if prev != curr {
-                            let c_ref = countries_res.as_ref().map(|h| *h).map_err(String::as_str);
-                            if let Some(faction) = prev { out.factions.push(FactionTransition { joined: false, hour, faction, party: country_by_id(c_ref, links_opt, country, hour - 1) }); }
-                            if let Some(faction) = curr { out.factions.push(FactionTransition { joined: true, hour, faction, party: country_by_id(c_ref, links_opt, country, hour) }); }
+                        let c_ref = countries_res.as_ref().map(|h| *h).map_err(String::as_str);
+                        for step in game_model::factions::membership_step(country, prev, curr).into_iter().flatten() {
+                            let at = if step.joined { hour } else { hour - 1 };
+                            out.factions.push(FactionTransition { joined: step.joined, hour, faction: step.faction, party: country_by_id(c_ref, links_opt, step.country, at) });
                         }
                     }
                 }
@@ -219,26 +228,22 @@ pub(crate) fn load_branch(query: &Query<'_>, cancelled: &AtomicBool) -> io::Resu
                     while s_pos < starts.len() && starts[s_pos].0 <= hour { active.insert(starts[s_pos].1); s_pos += 1; }
                     while e_pos < ends.len() && ends[e_pos].0 <= hour { active.remove(&ends[e_pos].1); e_pos += 1; }
                     if ended.is_empty() || ![wars, countries, links].iter().all(|t| is_complete(t, hour - 1) && is_complete(t, hour)) { continue; }
-                    let curr: Vec<(Option<u32>, Option<u32>)> = active.iter().map(|&i| {
-                        let (a, b) = intervals[i].2;
-                        (resolve_war_ref(links, &slots, a, hour).0, resolve_war_ref(links, &slots, b, hour).0)
-                    }).collect();
-                    let mut emitted: BTreeSet<(bool, u32, u32)> = BTreeSet::new();
-                    let may_be = |w: Option<u32>, g: Option<u32>| w.zip(g).is_none_or(|(x, y)| x == y);
-                    for (ra, rb) in ended {
-                        let ((ia, pa), (ib, pb)) = (resolve_war_ref(links, &slots, ra, hour - 1), resolve_war_ref(links, &slots, rb, hour - 1));
-                        let may_match = |ca: Option<u32>, cb: Option<u32>| (may_be(ia, ca) && may_be(ib, cb)) || (may_be(ia, cb) && may_be(ib, ca));
-                        let proven = match (ia, ib) {
-                            (Some(x), Some(y)) if curr.iter().any(|&(ca, cb)| matches!((ca, cb), (Some(a), Some(b)) if (a.min(b), a.max(b)) == (x.min(y), x.max(y)))) => false,
-                            (Some(_), Some(_)) if curr.iter().any(|&(ca, cb)| (ca.is_none() || cb.is_none()) && may_match(ca, cb)) => { out.war_unrecorded.push((hour, hour)); false }
-                            (Some(x), Some(y)) => emitted.insert((true, x.min(y), x.max(y))),
-                            _ if curr.iter().any(|&(ca, cb)| may_match(ca, cb)) => { out.war_unrecorded.push((hour, hour)); false }
-                            _ => emitted.insert((false, ra.min(rb), ra.max(rb))),
-                        };
-                        if proven {
-                            let slots_at_end = [slot_at_hour(countries, links, &pa, hour), slot_at_hour(countries, links, &pb, hour)];
-                            out.war_ends.push(WarEnd { hour, parties: [pa, pb], slots_at_end });
-                        }
+                    let curr_active: Vec<(u32, u32)> = active.iter().map(|&i| intervals[i].2).collect();
+                    let step = game_model::war_transitions::war_ends(
+                        hour,
+                        &ended,
+                        &curr_active,
+                        |raw| resolve_war_ref(links, &slots, raw, hour - 1).0,
+                        |raw| resolve_war_ref(links, &slots, raw, hour).0,
+                        |party| slot_at_hour(countries, links, party, hour),
+                    );
+                    if step.ambiguous {
+                        out.war_unrecorded.push((hour, hour));
+                    }
+                    for end in step.ends {
+                        let pa = to_resolved(end.parties[0], resolve_war_ref(links, &slots, end.parties[0].raw, hour - 1).1);
+                        let pb = to_resolved(end.parties[1], resolve_war_ref(links, &slots, end.parties[1].raw, hour - 1).1);
+                        out.war_ends.push(WarEnd { hour: end.hour, parties: [pa, pb], slots_at_end: end.slots_at_end });
                     }
                 }
             }
@@ -249,13 +254,23 @@ pub(crate) fn load_branch(query: &Query<'_>, cancelled: &AtomicBool) -> io::Resu
 }
 
 pub(crate) fn native_supersedes(end: &WarEnd, native_ends: &[NativeWarEnd]) -> Option<i32> {
-    let matches = |ep: &ResolvedParty, slot_end: Option<u32>, native: Party, event_hour: i32| {
-        if let (Some(eid), Some(pid)) = (ep.id, native.id) { return eid == pid; }
-        if native.reference != 0 && ep.raw == native.reference { return true; }
-        matches!(native.slot, Slot::Of(slot) if (if event_hour == end.hour { slot_end } else { ep.slot }) == Some(slot))
+    let to_party = |party: &ResolvedParty| game_model::war_transitions::WarParty { raw: party.raw, id: party.id, slot: party.slot, missing: None };
+    let to_native = |party: Party| game_model::war_transitions::NativeParty {
+        reference: party.reference,
+        id: party.id,
+        slot: match party.slot {
+            Slot::Of(slot) => Some(slot),
+            Slot::None | Slot::NotRecorded => None,
+        },
     };
-    native_ends.iter().filter(|n| n.hour == end.hour || n.hour == end.hour - 1).filter(|n| {
-        let ([p0, p1], [s0, s1]) = (&end.parties, end.slots_at_end);
-        (matches(p0, s0, n.actor, n.hour) && matches(p1, s1, n.target, n.hour)) || (matches(p0, s0, n.target, n.hour) && matches(p1, s1, n.actor, n.hour))
-    }).map(|n| n.observed).min()
+    let model_end = game_model::war_transitions::WarEnd {
+        hour: end.hour,
+        parties: [to_party(&end.parties[0]), to_party(&end.parties[1])],
+        slots_at_end: end.slots_at_end,
+    };
+    let model_natives: Vec<game_model::war_transitions::NativeWarEnd> = native_ends
+        .iter()
+        .map(|n| game_model::war_transitions::NativeWarEnd { hour: n.hour, observed: n.observed, actor: to_native(n.actor), target: to_native(n.target) })
+        .collect();
+    game_model::war_transitions::superseded_by_native(&model_end, &model_natives)
 }
