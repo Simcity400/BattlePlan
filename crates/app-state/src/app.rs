@@ -59,6 +59,7 @@ pub struct Start {
 pub enum AppEvent {
     Go(Location),
     Load(PathBuf),
+    Open(PathBuf),
     Show(Role),
     Campaign(Role, CampaignEvent),
     Bake(BakeEvent),
@@ -134,7 +135,7 @@ impl AppEvent {
     pub fn area(&self) -> &'static str {
         match self {
             AppEvent::Go(_) => "navigation",
-            AppEvent::Load(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
+            AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
             AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => "bake",
             AppEvent::Header(..) => "header country",
             AppEvent::Map(..) => "map",
@@ -191,6 +192,8 @@ pub struct App {
     grid: GridMetrics,
     set_aside: Folders,
     asked: Option<(Token, Folders)>,
+    back: Location,
+    resume: Option<(Role, crate::session::Place)>,
     mint: Mint,
 }
 
@@ -245,20 +248,37 @@ impl App {
             grid: start.grid,
             set_aside: start.set_aside,
             asked: None,
+            back: Location::Map,
+            resume: None,
             mint: Mint::default(),
         };
         let mut effects = Vec::new();
         if let Some(folder) = app.folders().recordings {
             effects.extend(app.library.step(LibraryEvent::SetFolder(folder)).effects().into_iter().map(AppEffect::Library));
         }
-        if let Some(path) = start.launch {
-            effects.extend(app.step(AppEvent::Load(path)).effects());
+        let last = app.notes.value().last.clone();
+        match (start.launch, last) {
+            (Some(path), _) => effects.extend(app.step(AppEvent::Load(path)).effects()),
+            (None, Some(last)) => {
+                if start.content_ready && !matches!(last.location, Location::Settings(_)) {
+                    app.location = last.location;
+                }
+                effects.extend(app.step(AppEvent::Load(last.path)).effects());
+            }
+            (None, None) => {}
         }
         (app, effects)
     }
 
     pub fn location(&self) -> Location {
         self.location
+    }
+
+    pub fn back(&self) -> Location {
+        match self.location {
+            Location::Settings(_) => self.back,
+            here => here,
+        }
     }
 
     pub fn campaigns(&self) -> &Campaigns {
@@ -459,10 +479,14 @@ impl App {
         let shown = self.shown();
         let at = self.sample().map(|sample| (sample.branch, sample.hour()));
         let settings = self.settings.value().clone();
+        let from = self.location;
         let mut effects = match self.route(event).split() {
             Ok(effects) => effects,
             Err(outcome) => return outcome,
         };
+        if matches!(self.location, Location::Settings(_)) && !matches!(from, Location::Settings(_)) {
+            self.back = from;
+        }
         self.settle(shown, at, &settings, &mut effects);
         Outcome::Applied(effects)
     }
@@ -496,10 +520,23 @@ impl App {
                 let (role, outcome) = self.campaigns.load(path);
                 outcome.map(|effect| AppEffect::Campaign(role, effect))
             }
+            AppEvent::Open(path) => {
+                let (role, loaded) = self.campaigns.load(path);
+                let shown = self.campaigns.show(role);
+                match (loaded, shown) {
+                    (Outcome::Refused(refusal), _) | (_, Outcome::Refused(refusal)) => Outcome::Refused(refusal),
+                    (Outcome::Ignored(ignored), Outcome::Ignored(_)) => Outcome::Ignored(ignored),
+                    (loaded, _) => Outcome::Applied(loaded.effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect()),
+                }
+            }
             AppEvent::Show(role) => self.campaigns.show(role).map(|effect| AppEffect::Campaign(role, effect)),
             AppEvent::Campaign(_, CampaignEvent::ChooseJoin { .. } | CampaignEvent::Rejoin(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Campaign(role, event) => {
                 let opened = matches!(event, CampaignEvent::Opened { .. });
+                let chosen = match event {
+                    CampaignEvent::ChooseBranch(branch) => Some(branch),
+                    _ => None,
+                };
                 let lost = |app: &App| app.campaigns.slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { lost: true, .. }));
                 let (refused, was_lost) = (match &event {
                     CampaignEvent::NotRepointed { why, .. } => Some(why.clone()),
@@ -516,17 +553,18 @@ impl App {
                     }
                     _ => {}
                 }
+                if let (Some(branch), true) = (chosen, outcome.applied()) {
+                    let Some(id) = self.campaigns.slot(role).and_then(Slot::selection).map(|selection| selection.recording) else { return outcome };
+                    let next = self.notes.value().edited(NoteEdit::Branch(id, Some(branch)));
+                    let mut effects = outcome.effects();
+                    effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+                    return Outcome::Applied(effects);
+                }
                 if !(opened && outcome.applied()) {
                     return outcome;
                 }
-                let saved = match self.campaigns.slot(role).map(Slot::state) {
-                    Some(Campaign::Open { recording, joins, .. }) => self.notes.value().of(&recording.id).map(|notes| notes.joins.clone()).filter(|saved| saved != joins),
-                    _ => None,
-                };
                 let mut effects = outcome.effects();
-                if let Some(saved) = saved {
-                    effects.extend(self.campaigns.step(role, CampaignEvent::Rejoin(saved)).effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)));
-                }
+                effects.extend(self.restore(role));
                 Outcome::Applied(effects)
             }
             AppEvent::ChooseJoin { role, segment, parent } => {
@@ -688,6 +726,7 @@ impl App {
                     None => Outcome::refuse(OPEN_TO_CHOOSE_A_PLAY),
                 }
             }
+            AppEvent::Note(NoteEdit::Branch(..) | NoteEdit::Place(..) | NoteEdit::Last(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Note(edit) => {
                 let next = self.notes.value().edited(edit);
                 self.notes.step(SaveEvent::Change(next)).map(AppEffect::Notes)
@@ -738,8 +777,13 @@ impl App {
             }
             AppEvent::Leave(Leave::Restart) if !self.update.installable() => Outcome::refuse(crate::update::NOTHING_TO_INSTALL),
             AppEvent::Leave(kind) => {
+                let remembered = if self.leaving == Leaving::Staying { self.remember() } else { Vec::new() };
                 let unsaved = self.unsaved();
-                self.leave(LeavingEvent::Request { kind, unsaved })
+                match self.leave(LeavingEvent::Request { kind, unsaved }) {
+                    Outcome::Applied(effects) => Outcome::Applied(remembered.into_iter().chain(effects).collect()),
+                    outcome if remembered.is_empty() => outcome,
+                    _ => Outcome::Applied(remembered),
+                }
             }
             AppEvent::Leaving(LeavingEvent::Save) if self.theme.unsaved().is_some() => match self.themed(ThemeEvent::Save) {
                 Ok(_) => self.leave(LeavingEvent::Save),
@@ -916,6 +960,45 @@ impl App {
         Outcome::Applied(out)
     }
 
+    fn restore(&mut self, role: Role) -> Vec<AppEffect> {
+        let Some(Campaign::Open { recording, branch, joins, .. }) = self.campaigns.slot(role).map(Slot::state) else { return Vec::new() };
+        let Some(saved) = self.notes.value().of(&recording.id).cloned() else { return Vec::new() };
+        let chosen = saved.branch.filter(|chosen| chosen != branch && recording.branch(*chosen).is_some());
+        let rejoin = (saved.joins != *joins).then(|| saved.joins.clone());
+        if let Some(chosen) = chosen {
+            self.campaigns.step(role, CampaignEvent::ChooseBranch(chosen));
+        }
+        match rejoin {
+            Some(joins) => self.campaigns.step(role, CampaignEvent::Rejoin(joins)).effects().into_iter().map(|effect| AppEffect::Campaign(role, effect)).collect(),
+            None => {
+                self.resume = saved.place.map(|place| (role, place));
+                Vec::new()
+            }
+        }
+    }
+
+    fn remember(&mut self) -> Vec<AppEffect> {
+        let shown = self.campaigns.shown_role().and_then(|role| self.campaigns.slot(role).map(|slot| (role, slot)));
+        let mut next = self.notes.value().clone();
+        match shown.map(|(role, slot)| (role, slot.state())) {
+            Some((role, Campaign::Open { recording, .. })) => {
+                let header = match self.followed(role) {
+                    Followed::Country { tag, slot } => Some(crate::session::Pick { tag: tag.to_owned(), slot }),
+                    Followed::Player | Followed::Gone { .. } => None,
+                };
+                let place = self.sample().map(|sample| crate::session::Place { hour: sample.hour(), header });
+                let last = crate::session::Last { path: recording.path.clone(), recording: recording.id.clone(), location: self.back() };
+                next = next.edited(NoteEdit::Place(recording.id.clone(), place)).edited(NoteEdit::Last(Some(last)));
+            }
+            Some((_, Campaign::Opening { .. } | Campaign::Failed { .. })) => {}
+            Some((_, Campaign::Empty)) | None => next = next.edited(NoteEdit::Last(None)),
+        }
+        if next == *self.notes.value() || Document::check(&next).is_err() {
+            return Vec::new();
+        }
+        self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes).collect()
+    }
+
     fn relocate(&mut self) -> Vec<AppEffect> {
         let entries = self.library.entries();
         let campaigns = &self.campaigns;
@@ -1063,8 +1146,10 @@ impl App {
         let event = match self.campaigns.shown() {
             None => PlaybackEvent::Close,
             Some((_, branch)) => {
-                let held = self.playback.sample().map(|sample| sample.hour()).filter(|hour| (branch.extent.first..=branch.extent.last).contains(hour));
-                PlaybackEvent::Open { branch: branch.id, extent: branch.extent, at: held.unwrap_or(branch.extent.first) }
+                let within = |hour: &i32| (branch.extent.first..=branch.extent.last).contains(hour);
+                let resumed = self.resume.as_ref().filter(|(role, _)| self.campaigns.shown_role() == Some(*role)).map(|(_, place)| place.hour).filter(within);
+                let held = self.playback.sample().map(|sample| sample.hour()).filter(within);
+                PlaybackEvent::Open { branch: branch.id, extent: branch.extent, at: resumed.or(held).unwrap_or(branch.extent.first) }
             }
         };
         self.playback.step(event);
@@ -1112,6 +1197,11 @@ impl App {
         if let Some((_, header)) = self.headers.get_mut(&role) {
             effects.extend(header.step(HeaderEvent::At { branch, hour }).effects().into_iter().map(|effect| AppEffect::Header(role, effect)));
         }
+        let Some((resumed, place)) = self.resume.take() else { return };
+        if let (true, Some(pick), Some((_, header))) = (resumed == role, place.header, self.headers.get_mut(&role)) {
+            let outcome = header.step(HeaderEvent::Choose { tag: pick.tag, slot: pick.slot, branch, hour });
+            effects.extend(self.headed(role, outcome).effects());
+        }
     }
 
     fn follow_maps(&mut self, effects: &mut Vec<AppEffect>) {
@@ -1147,7 +1237,10 @@ impl App {
     }
 
     fn showing(&self) -> Option<Showing> {
-        self.campaigns.shown().map(|(recording, branch)| Showing { recording: recording.id.clone(), path: recording.path.clone(), branch: branch.id })
+        let role = self.campaigns.shown_role()?;
+        let slot = self.campaigns.slot(role)?;
+        let (selection, path) = (slot.selection()?, slot.path()?.clone());
+        Some(Showing { recording: selection.recording, path, branch: selection.branch, revision: selection.revision, joins: selection.joins })
     }
 
     fn follow_settings(&mut self, before: &Settings, effects: &mut Vec<AppEffect>) {

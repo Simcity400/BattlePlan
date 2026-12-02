@@ -14,6 +14,7 @@ use playback_clock::Extent;
 use crate::pool::off_frame;
 
 pub const NOT_A_RECORDING: &str = "This file isn’t a BattlePlan recording.";
+pub const GONE: &str = "isn’t there any more";
 
 pub type Segments = Vec<(u32, i32, i32)>;
 
@@ -47,6 +48,7 @@ pub struct Reader {
     stores: Mutex<HashMap<u64, Arc<Mutex<Store>>>>,
     shown_as: Mutex<HashMap<u64, dataset::Recording>>,
     pub choices: std::collections::BTreeMap<u64, u64>,
+    replay: Option<(Arc<replay::campaign::Replay>, String)>,
     segments: HashMap<u64, Segments>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
     variants: Mutex<HashMap<u64, String>>,
@@ -63,6 +65,19 @@ impl Reader {
 
     pub fn revision(&self) -> String {
         blake3::hash(&self.identity).to_hex().to_string()
+    }
+
+    pub fn holds(&self, recording: &RecordingId, revision: &str, joins: &app_state::session::Joins) -> bool {
+        let chosen: Option<std::collections::BTreeMap<u64, u64>> = joins.iter().map(|(segment, parent)| Some((segment.parse().ok()?, parent.parse().ok()?))).collect();
+        self.id == *recording && self.revision() == revision && chosen.as_ref() == Some(&self.choices)
+    }
+
+    pub fn replay(&self) -> Option<(Arc<replay::campaign::Replay>, String)> {
+        self.replay.clone()
+    }
+
+    pub fn pieces(&self, branch: u64) -> Option<&Segments> {
+        self.segments.get(&branch)
     }
 
     pub fn repoint(&self, path: PathBuf) {
@@ -235,6 +250,9 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     if !replay_files::recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
     }
+    if !path.exists() {
+        return Err(format!("The recording {} {GONE}.", path.display()));
+    }
     let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
     let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     between()?;
@@ -256,6 +274,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
         let query = dashboard_base::queries::query(&source, id).map_err(|error| format!("Couldn’t read the recording’s history {id}: {error}"))?;
         segments.insert(id, query.timeline.stretches.iter().map(|stretch| (stretch.run, stretch.first, stretch.last)).collect::<Segments>());
     }
+    let replay = (source.replay(), source.key().revision.clone());
     drop(source);
     let mut branches = Vec::with_capacity(metadata.branches.len());
     for branch in &metadata.branches {
@@ -288,7 +307,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let player_slot = metadata.player_country_id.as_deref().and_then(|id| id.parse::<u32>().ok());
     let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), player_slot, branches, notices };
-    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, segments, countries: Mutex::default(), variants: Mutex::default() }))
+    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, replay: Some(replay), segments, countries: Mutex::default(), variants: Mutex::default() }))
     })();
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
@@ -299,22 +318,45 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
 pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
     off_frame();
     let unread = |error: io::Error| format!("{} {error}", app_state::library::UNREAD);
+    let named = |path: &Path| path.file_stem().or(path.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+    let skipped = |path: PathBuf, why: String| Entry { id: RecordingId(String::new()), name: named(&path), path, unread: Some(why) };
     let mut pending = vec![folder.to_owned()];
     let mut entries = Vec::new();
     while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(&directory).map_err(unread)? {
-            let entry = entry.map_err(unread)?;
-            let kind = entry.file_type().map_err(unread)?;
+        let listing = match std::fs::read_dir(&directory) {
+            Ok(listing) => listing,
+            Err(error) if directory == folder => return Err(unread(error)),
+            Err(error) => {
+                entries.push(skipped(directory, error.to_string()));
+                continue;
+            }
+        };
+        for entry in listing {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    entries.push(skipped(directory.clone(), error.to_string()));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) => {
+                    entries.push(skipped(path, error.to_string()));
+                    continue;
+                }
+            };
             if kind.is_symlink() || entry.file_name().to_string_lossy().starts_with('.') || hidden(&entry) {
                 continue;
             }
-            let path = entry.path();
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() && replay_files::recording_files::is_recording(&path) {
-                let id = recording_id(&path).map_err(unread)?;
-                let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                entries.push(Entry { id, path, name });
+                entries.push(match recording_id(&path) {
+                    Ok(id) => Entry { id, name: named(&path), path, unread: None },
+                    Err(error) => skipped(path, error.to_string()),
+                });
             }
         }
     }
@@ -401,6 +443,46 @@ pub fn pick_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("battleplan-scan-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("older")).unwrap();
+        folder
+    }
+
+    fn healthy(path: &Path, campaign: &[u8]) {
+        dashboard_base::test_fixtures::bakeable_recording(path, campaign, 2);
+    }
+
+    #[test]
+    fn a_scan_lists_every_readable_recording_and_names_each_file_it_could_not_read() {
+        let folder = folder("bad-file");
+        healthy(&folder.join("north.battleplan"), b"campaign-north");
+        healthy(&folder.join("older").join("north.battleplan"), b"campaign-older");
+        let bytes = std::fs::read(folder.join("north.battleplan")).unwrap();
+        std::fs::write(folder.join("truncated.battleplan"), &bytes[..bytes.len().min(64)]).unwrap();
+        let listed = list(&folder).expect("a folder holding one unreadable file is still listed");
+        let readable: Vec<_> = listed.iter().filter(|entry| entry.unread.is_none()).map(|entry| entry.path.clone()).collect();
+        assert_eq!(readable, [folder.join("north.battleplan"), folder.join("older").join("north.battleplan")], "both healthy recordings are listed: {listed:#?}");
+        let unread: Vec<_> = listed.iter().filter_map(|entry| entry.unread.as_ref().map(|why| (entry.name.clone(), why.clone()))).collect();
+        assert!(matches!(&unread[..], [(name, why)] if name == "truncated" && !why.is_empty()), "the truncated file is named with its reason: {unread:?}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn opening_a_recording_that_is_gone_names_it() {
+        let folder = folder("gone");
+        let gone = folder.join("left behind.battleplan");
+        let why = open(&gone, &folder.join("cache"), &Default::default()).err().expect("a missing file cannot open");
+        assert!(why.contains(&gone.display().to_string()) && why.contains(GONE), "{why}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+#[cfg(test)]
 mod manifest_tests {
     use super::*;
 
@@ -443,7 +525,7 @@ mod manifest_tests {
             std::fs::write(path, b"unit").unwrap();
         }
         dataset::write_manifest(&cache, &dataset::Manifest { recording: shown.clone(), span }).unwrap();
-        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), segments: HashMap::from([(4, segments.clone())]), countries: Mutex::default(), variants: Mutex::default() };
+        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), replay: None, segments: HashMap::from([(4, segments.clone())]), countries: Mutex::default(), variants: Mutex::default() };
         let store = reader.store(4).unwrap().expect("the shown variant is baked");
         assert_eq!(*store.lock().unwrap().recording(), shown);
         let later = dataset::Manifest { recording: newer.clone(), span };
@@ -468,6 +550,7 @@ mod manifest_tests {
             stores: Mutex::default(),
             shown_as: Mutex::default(),
             choices: std::collections::BTreeMap::new(),
+            replay: None,
             segments: HashMap::from([(branch, segments.clone())]),
             countries: Mutex::default(),
             variants: Mutex::default(),

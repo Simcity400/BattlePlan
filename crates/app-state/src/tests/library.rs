@@ -10,7 +10,7 @@ fn folder(n: u32) -> PathBuf {
 }
 
 fn entries(n: u32) -> Vec<Entry> {
-    (0..n % 3).map(|at| Entry { id: RecordingId(format!("r{at}")), path: PathBuf::from(format!("r{at}.battleplan")), name: format!("R{at}") }).collect()
+    (0..n % 3).map(|at| Entry { id: RecordingId(format!("r{at}")), path: PathBuf::from(format!("r{at}.battleplan")), name: format!("R{at}"), unread: None }).collect()
 }
 
 #[test]
@@ -57,4 +57,24 @@ fn choosing_another_folder_mid_read_supersedes_the_old_read() {
     library.step(LibraryEvent::SetFolder(folder(1)));
     assert_eq!(library.step(LibraryEvent::Listed { token: old, entries: entries(1) }), Outcome::Ignored(Ignored::Stale));
     assert!(matches!(library.state(), Listing::Reading { folder: f, .. } if *f == folder(1)));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_listed_apart_by_name_and_never_hides_the_readable_ones() {
+    let mut library = Library::default();
+    let first = library.step(LibraryEvent::SetFolder(folder(0))).effects();
+    let [LibraryEffect::List { token, .. }] = first[..] else { panic!("{first:?}") };
+    let broken = Entry { id: RecordingId(String::new()), path: PathBuf::from("broken.battleplan"), name: "broken".into(), unread: Some("Not an H4COLUMN recording".into()) };
+    let mut listed = entries(2);
+    listed.insert(0, broken.clone());
+    library.step(LibraryEvent::Listed { token, entries: listed });
+    assert_eq!(library.entries(), entries(2), "every readable recording is listed");
+    assert_eq!(library.unread(), std::slice::from_ref(&broken), "the unreadable file is named with its reason, apart from them");
+    let [LibraryEffect::List { token, .. }] = library.step(LibraryEvent::Refresh).effects()[..] else { panic!() };
+    library.step(LibraryEvent::Listed { token, entries: entries(2) });
+    assert!(library.unread().is_empty(), "a scan that reads every file names none");
+    let [LibraryEffect::List { token, .. }] = library.step(LibraryEvent::Refresh).effects()[..] else { panic!() };
+    library.step(LibraryEvent::Listed { token, entries: vec![broken] });
+    library.step(LibraryEvent::SetFolder(folder(1)));
+    assert!(library.unread().is_empty(), "another folder names nothing of the last one");
 }
