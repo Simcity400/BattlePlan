@@ -1200,7 +1200,6 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
         crate::Presentation {
             title: Some("Frontline Force".into()),
             icon: None,
-            subtitle: Some("Zedland".into()),
             country: Some(CountryChip { label: "Following".into(), art: None }),
             views: Some(ViewSwitch { label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),
             zoom: 150,
@@ -1212,7 +1211,6 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
     let frame = page.hosted(0).frame();
     assert!(frame.editing, "an edited layout draws each header's grip");
     assert_eq!(frame.title, "Frontline Force");
-    assert_eq!(frame.subtitle.as_deref(), Some("Zedland"));
     assert_eq!(frame.country.as_ref().map(|c| c.label.as_str()), Some("Following"));
     assert_eq!(frame.views.as_ref().map(|v| v.choices.clone()), Some(vec!["Race".to_owned(), "Lines".to_owned()]));
     assert_eq!(page.panel_of::<Bars>(0).unwrap().zoom(), 1.5);
@@ -1447,4 +1445,29 @@ fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_n
         range_engine.decide(outside_range, false).body,
         Body::OutsideRecording { covers: Some(widget_core::body::Span { first: 0, last: 5_000 }) }
     );
+}
+
+#[test]
+fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_box() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let chip = widget_core::CountryChip { label: "Arvenia · Pinned".into(), art: None };
+    let mut drawn: std::collections::BTreeMap<(u32, Vec<u32>), Vec<String>> = std::collections::BTreeMap::new();
+    for view in ::catalogue::views() {
+        for country in [None, Some(chip.clone())] {
+            let presentation = crate::Presentation { country, ..crate::Presentation::default() };
+            let content = crate::hosted::frame(view, None, Some(widget_core::TimeChip::Live { playing: false }), &presentation);
+            let layout = widget_core::frame::layout(&content, 640.0, 320.0, true, &cx);
+            let mut out: widget_core::Out<()> = widget_core::Out::new();
+            widget_core::frame::marks(&content, &layout, None, false, &cx, &mut out);
+            let (build, _) = out.finish();
+            let mut scene = scene_marks::Scene::new();
+            scene.reconcile(build, Fades::NONE);
+            let baselines: std::collections::BTreeSet<u32> = scene.draw_list().iter().filter(|(record, _)| record.kind == scene_marks::record::kind::GLYPH).map(|(record, _)| record.a[1].to_bits()).collect();
+            let text_lines: Vec<u32> = baselines.into_iter().collect();
+            drawn.entry((layout.body.y0.to_bits(), text_lines)).or_default().push(format!("{}/{}", view.kind, view.view));
+        }
+    }
+    assert!(drawn.values().map(Vec::len).sum::<usize>() > 200, "every catalogued view was laid out");
+    assert_eq!(drawn.len(), 1, "every header is one line at one height with its title in one box: {drawn:?}");
 }

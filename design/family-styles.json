@@ -53,7 +53,6 @@
   "hatchPitch": 5,
   "stateDiscOpacity": 0.16,
   "titleInk": "text-primary",
-  "subtitleInk": "text-secondary",
   "chipBand": "fill-control-hover",
   "chipHoverBand": "fill-press",
   "chipSelectedBand": "fill-control-selected",
@@ -169,7 +168,6 @@
    "role": "text-primary",
    "on": ["chipBand"]
   },
-  "subtitleFont": "type-label",
   "timeFont": "type-data",
   "chipRadius": "radius-round",
   "chipFlagRadius": 2,

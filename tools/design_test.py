@@ -277,7 +277,7 @@ class Design(unittest.TestCase):
             shutil.copy(ROOT / "design" / "family-styles.json", root / "design" / "family-styles.json")
             cases = [
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["nowhere"]}), ("frame.titleInk.on", "nowhere", "not a surface")),
-                ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["subtitleInk"]}), ("frame.titleInk.on", "subtitleInk")),
+                ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["summaryInk"]}), ("frame.titleInk.on", "summaryInk")),
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "on": ["chipBand+chrome"]}), ("frame.titleInk.on", "chrome", "not a surface")),
                 ("family-styles.json", lambda s: s["frame"].update(artEdge={"role": "glass-edge", "on": ["chipBand"]}), ("frame.artEdge", "decoration")),
                 ("family-styles.json", lambda s: s["frame"].update(titleInk={"role": "text-primary", "opacity": "titleKeepRatio"}), ("frame.titleInk.opacity", "titleKeepRatio")),

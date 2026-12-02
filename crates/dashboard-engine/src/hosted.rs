@@ -331,7 +331,6 @@ impl Projection for BuiltProgram {
 pub struct Presentation {
     pub title: Option<String>,
     pub icon: Option<widget_core::Art>,
-    pub subtitle: Option<String>,
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
     pub zoom: u16,
@@ -341,7 +340,7 @@ pub struct Presentation {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, subtitle: None, country: None, views: None, zoom: 100, editing: false, time_static: false }
+        Self { title: None, icon: None, country: None, views: None, zoom: 100, editing: false, time_static: false }
     }
 }
 
@@ -500,7 +499,6 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
     FrameContent {
         title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
         icon: presentation.icon.clone(),
-        subtitle: presentation.subtitle.clone().or_else(|| presentation.views.is_none().then(|| view.label.to_owned())),
         summary,
         country: presentation.country.clone(),
         views: presentation.views.clone(),

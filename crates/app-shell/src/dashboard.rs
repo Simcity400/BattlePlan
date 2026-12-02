@@ -89,7 +89,7 @@ fn subject(title: &str) -> Subject {
 }
 
 fn alone(title: &str, presentation: &dashboard_engine::Presentation, why: String, rect: Rect) -> Panel<Bars> {
-    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), subtitle: presentation.subtitle.clone(), summary: None, country: None, views: None, time: None, editing: presentation.editing };
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), summary: None, country: None, views: None, time: None, editing: presentation.editing };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(Body::NotApplicable { reason: why });

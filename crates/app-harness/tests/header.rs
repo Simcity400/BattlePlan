@@ -96,7 +96,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
-                subtitle: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag.clone()) }),
                 views: Some(ViewSwitch { label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], current: 0 }),
@@ -112,7 +111,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
-                subtitle: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag.clone()) }),
                 views: Some(ViewSwitch { label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], current: 0 }),
@@ -128,7 +126,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Scoreboard".into(),
                 icon: Some(Icon::Table.art()),
-                subtitle: None,
                 summary: Some("12 countries".into()),
                 country: Some(CountryChip { label: "All countries".into(), art: Some(Icon::Globe.art()) }),
                 views: None,
@@ -144,7 +141,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Scoreboard".into(),
                 icon: Some(Icon::Table.art()),
-                subtitle: None,
                 summary: Some("12 countries".into()),
                 country: Some(CountryChip { label: "All countries".into(), art: Some(Icon::Globe.art()) }),
                 views: None,
@@ -160,7 +156,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Political power spending".into(),
                 icon: Some(Icon::Sunburst.art()),
-                subtitle: None,
                 summary: None,
                 country: None,
                 views: Some(ViewSwitch {
@@ -180,7 +175,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Political power spending".into(),
                 icon: Some(Icon::Sunburst.art()),
-                subtitle: None,
                 summary: None,
                 country: None,
                 views: Some(ViewSwitch {
@@ -200,7 +194,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Faction pooled strength".into(),
                 icon: Some(Icon::ChartBars.art()),
-                subtitle: None,
                 summary: None,
                 country: None,
                 views: None,
@@ -216,7 +209,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Faction pooled strength".into(),
                 icon: Some(Icon::ChartBars.art()),
-                subtitle: None,
                 summary: None,
                 country: None,
                 views: None,
@@ -232,7 +224,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Air superiority".into(),
                 icon: Some(Icon::Plane.art()),
-                subtitle: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia +2".into(), art: Some(flag.clone()) }),
                 views: None,
@@ -248,7 +239,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Air superiority".into(),
                 icon: Some(Icon::Plane.art()),
-                subtitle: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia +2".into(), art: Some(flag.clone()) }),
                 views: None,
@@ -264,7 +254,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
-                subtitle: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag.clone()) }),
                 views: Some(ViewSwitch { label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], current: 0 }),
@@ -280,7 +269,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
-                subtitle: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag.clone()) }),
                 views: Some(ViewSwitch { label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], current: 0 }),
@@ -296,7 +284,6 @@ fn header_states_render_cleanly_at_every_theme_and_scale() {
             FrameContent {
                 title: "Factories".into(),
                 icon: Some(Icon::Factory.art()),
-                subtitle: None,
                 summary: None,
                 country: Some(CountryChip { label: "Arvenia".into(), art: Some(flag) }),
                 views: Some(ViewSwitch { label: "Factories view".into(), choices: vec!["Lines".into(), "Mix".into(), "Race".into()], current: 0 }),

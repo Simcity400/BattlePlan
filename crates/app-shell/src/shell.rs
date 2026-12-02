@@ -1848,24 +1848,23 @@ impl Shell {
                 .as_deref()
                 .or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title))
                 .unwrap_or(&placement.view.kind);
-            let (subtitle, country) = match self.app.resolve_country(placement, player_tag.as_deref()).map(|resolved| resolved.bound) {
+            let country = match self.app.resolve_country(placement, player_tag.as_deref()).map(|resolved| resolved.bound) {
                 Some(app_state::layout::BoundCountry::Following(tag)) => {
                     let (name, art, present) = lookup(&tag);
                     let label = if present { name } else { format!("{name} · Not at this date") };
-                    (Some(label.clone()), Some(widget_core::CountryChip { label, art: if present { art } else { None } }))
+                    Some(widget_core::CountryChip { label, art: if present { art } else { None } })
                 }
                 Some(app_state::layout::BoundCountry::Pinned(tag)) => {
                     let (name, art, present) = lookup(&tag);
                     let label = if present { format!("{name} · Pinned") } else { format!("{name} · Not at this date") };
-                    (Some(label.clone()), Some(widget_core::CountryChip { label, art: if present { art } else { None } }))
+                    Some(widget_core::CountryChip { label, art: if present { art } else { None } })
                 }
                 Some(app_state::layout::BoundCountry::Gone(tag)) => {
                     let (name, _, _) = lookup(&tag);
-                    let label = format!("{name} · Not at this date");
-                    (Some(label.clone()), Some(widget_core::CountryChip { label, art: None }))
+                    Some(widget_core::CountryChip { label: format!("{name} · Not at this date"), art: None })
                 }
-                Some(app_state::layout::BoundCountry::Unset) => (None, Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None })),
-                None => (None, multi_country_chip(catalogue, placement, &lookup)),
+                Some(app_state::layout::BoundCountry::Unset) => Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None }),
+                None => multi_country_chip(catalogue, placement, &lookup),
             };
             let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
             presentations.insert(
@@ -1873,7 +1872,6 @@ impl Shell {
                 dashboard_engine::Presentation {
                     title: placement.title.clone(),
                     icon: Some(crate::catalogue::icon(&placement.view).art()),
-                    subtitle,
                     country,
                     views: crate::catalogue::switch(&placement.view, display_title),
                     zoom: placement.zoom,

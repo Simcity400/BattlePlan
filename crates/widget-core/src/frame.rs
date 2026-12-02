@@ -162,7 +162,6 @@ enum Mark {
 pub struct FrameContent {
     pub title: String,
     pub icon: Option<Art>,
-    pub subtitle: Option<String>,
     pub summary: Option<String>,
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
@@ -195,7 +194,6 @@ pub struct FrameLayout {
     pub grip: Option<Rect>,
     pub icon: Option<Rect>,
     pub title: Option<(f32, ShapedText)>,
-    pub subtitle: Option<(f32, ShapedText)>,
     pub summary: Option<(f32, ShapedText)>,
     pub controls: Vec<Placed>,
 }
@@ -329,8 +327,7 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     let grip_w = if content.editing { f.grip_width } else { 0.0 };
     let icon_w = if content.icon.is_some() { f.icon_size } else { 0.0 };
     let title_w = m.w(&content.title, f.title_font);
-    let subtitle_w = content.subtitle.as_deref().filter(|s| !s.is_empty()).map_or(0.0, |s| m.w(s, f.subtitle_font));
-    let title_full = title_w.max(subtitle_w);
+    let title_full = title_w;
     let summary_w = content.summary.as_deref().filter(|_| has_summary).map_or(0.0, |s| m.w(s, f.summary_font));
 
     let country_full = content.country.as_ref().map_or(0.0, |c| m.country(c, false));
@@ -424,9 +421,7 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
 
     let room = (controls_left - left).max(0.0);
     let title = cx.shape(&content.title, f.title_font, Some(room));
-    let subtitle = content.subtitle.as_deref().filter(|s| !s.is_empty()).map(|s| (left, cx.shape(s, f.subtitle_font, Some(room))));
-    let title_block_w = title.width.max(subtitle.as_ref().map_or(0.0, |(_, s)| s.width));
-    let cursor = left + title_block_w;
+    let cursor = left + title.width;
     let summary = content.summary.as_deref().filter(|s| show_summary && st.summary && !s.is_empty()).and_then(|s| {
         let rest = controls_left - cursor - header_gap;
         (rest > f.icon_size).then(|| {
@@ -443,7 +438,6 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
         grip,
         icon,
         title: Some((left, title)),
-        subtitle,
         summary,
         controls,
     }
@@ -572,27 +566,13 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         out.node(Node::new(node_of(FrameControl::Icon), Role::Image, r).name(content.title.clone()));
     }
     if let Some((x, t)) = &l.title {
-        let title_y = if l.subtitle.is_some() {
-            let th = cx.ty(f.title_font).line_height;
-            let sh = cx.ty(f.subtitle_font).line_height;
-            let top = f32::midpoint(f.header_height, -(th + sh));
-            baseline(top, th, t)
-        } else {
-            baseline(header.0, header.1, t)
-        };
+        let title_y = baseline(header.0, header.1, t);
         out.b.text(Key::of(("frame", "title")), Point::new(*x, title_y), t, cx.ink(f.title_ink));
         if t.truncated {
             let r = Rect::new(*x, 0.0, x + t.width, f.header_height);
             out.hit_frame(FrameControl::Title, r);
             out.node(Node::new(node_of(FrameControl::Title), Role::Label, r).name(content.title.clone()));
         }
-    }
-    if let (Some((x, t)), Some(text)) = (&l.subtitle, &content.subtitle) {
-        let th = cx.ty(f.title_font).line_height;
-        let sh = cx.ty(f.subtitle_font).line_height;
-        let top = f32::midpoint(f.header_height, -(th + sh)) + th;
-        out.b.text(Key::of(("frame", "subtitle")), Point::new(x.round(), baseline(top, sh, t)), t, cx.ink(f.subtitle_ink));
-        out.node(Node::new(Key::of(("frame", "subtitle")), Role::Label, Rect::new(*x, top, x + t.width, top + sh)).name(text.clone()));
     }
     if let (Some((x, t)), Some(text)) = (&l.summary, &content.summary) {
         out.b.text(Key::of(("frame", "summary")), Point::new(x.round(), baseline(header.0, header.1, t)), t, cx.ink(f.summary_ink));

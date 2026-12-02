@@ -208,7 +208,6 @@ pub fn frame(shape: Shape, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
-        subtitle: None,
         summary: Some(summary.into()),
         country: None,
         views: None,
