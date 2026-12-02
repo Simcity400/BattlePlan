@@ -2259,7 +2259,7 @@ fn a_per_hour_program_reads_a_series_through_a_stepping_window_with_labels_and_d
         let del = bound_store.read(&inst, &Request { source: i, hour: 10, generation: 0, serial: 0, window: None });
         assert!(matches!(del.found, Found::Reading { shows: 10, quality: Quality::Exact, .. }));
     }
-    assert_eq!(bound_store.series_steppers(), crate::store::SERIES_STEPPERS, "stepper cache is bounded at SERIES_STEPPERS");
+    assert_eq!(bound_store.series_steppers(), 1, "unheld steppers are reclaimed as soon as their deliveries drop");
 }
 
 #[test]
@@ -2364,4 +2364,300 @@ fn a_per_hour_series_read_counts_bytes_decoded_and_rows_built_at_1500_keys() {
             "1500-key series [{label}]: stored={stored_bytes} B | step={bytes_per_hour} B/h ({step_bytes} B / {step_hours} h), rows={rows_per_hour}/h, seed_cross={seed_step_bytes} B | seek_mid(129h)={seek_mid_bytes} B ({seek_mid_rows} rows) | seek_worst(256h)={seek_end_bytes} B ({seek_end_rows} rows)"
         );
     }
+}
+
+#[test]
+fn series_stepper_survives_segment_crossings_at_any_stride_and_tracks_live_sources() {
+    let branch = Span::new(0, 1_500).unwrap();
+    let root = Root::new("series-stride-and-live", branch);
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+
+    let mut out = SeriesOut::new(ABSENT);
+    let mut hours = Vec::with_capacity(1_501);
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour);
+        if (750..=760).contains(&hour) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else {
+            out.lit();
+            let v0 = if hour < 520 { 10 } else { 20 };
+            out.set(0, Reading::Value(v0));
+            if hour < 515 {
+                out.set(1, Reading::Value(30));
+            } else {
+                out.gone(1);
+            }
+            out.set(2, Reading::Value(40));
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+
+    let inst = scores();
+    root.write(&inst, &hours, branch.last(), false);
+    let mut store = root.store();
+    let read_at = |store: &mut Store, hour: i32| -> Arc<dataset::State> {
+        let Found::Reading { shows, quality: Quality::Exact, content: Content::Table(state) } =
+            store.read(&inst, &Request { source: 0, hour, generation: 0, serial: 0, window: None }).found
+        else {
+            panic!("expected exact reading at {hour}");
+        };
+        assert_eq!(shows, hour);
+        state
+    };
+
+    let s240 = read_at(&mut store, 240);
+    assert_eq!(s240.table.len(), 3);
+    let seeks = store.series_seeks();
+    let rows = store.series_rows_built();
+
+    let s264 = read_at(&mut store, 264);
+    assert_eq!(store.series_seeks(), seeks, "stride-24 segment crossing 240 -> 264 does not seek");
+    assert_eq!(store.series_rows_built(), rows, "quiet crossing 240 -> 264 reuses cached State with 0 rows built");
+    assert!(Arc::ptr_eq(&s240, &s264));
+
+    let s600 = read_at(&mut store, 600);
+    assert_eq!(store.series_seeks(), seeks, "multi-segment forward stride 264 -> 600 does not seek");
+    assert_eq!(s600.table.len(), 2, "key 1 disappeared across the crossing");
+    let vcol = s600.table.column(views::series::VALUE).unwrap();
+    let r0 = s600.table.position(&widget_core::model::RowKey::from("#0")).unwrap();
+    assert_eq!(s600.table.cell(r0, vcol).value(), Some(&widget_core::Value::known(widget_core::Fixed::integer(20))));
+
+    let s755 = read_at(&mut store, 755);
+    assert_eq!(store.series_seeks(), seeks, "crossing into a dark hour in the next chunk does not seek");
+    assert_eq!(s755.missing.as_deref(), Some(GAP));
+
+    let s800 = read_at(&mut store, 800);
+    assert_eq!(store.series_seeks(), seeks, "recovering from darkness across a segment does not seek");
+    assert!(s800.missing.is_none());
+    assert_eq!(s800.table.len(), 2);
+
+    let s1300 = read_at(&mut store, 1_300);
+    assert_eq!(store.series_seeks(), seeks, "quiet multi-segment crossing 800 -> 1300 does not seek");
+    assert!(Arc::ptr_eq(&s800, &s1300), "unchanged state across 800 -> 1300 reuses State");
+
+    let live_branch = Span::new(0, 600).unwrap();
+    let live_root = Root::new("series-steppers-live", live_branch);
+    let small = series(live_branch, 2, &[]);
+    static MANY_LIVE: Descriptor = Descriptor {
+        name: "test.many-live-series",
+        version: 1,
+        title: "Many live series",
+        shape: Shape::Series,
+        key: "slot",
+        columns: &[],
+        cadence: Cadence::Hourly,
+        content: false,
+        params: &[dataset::ParamSpec {
+            name: "id",
+            meaning: "synthetic",
+            choices: &[
+                "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11",
+                "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23",
+            ],
+            default: "0",
+        }],
+        missing: "none",
+    };
+    let mut live_store = live_root.store();
+    let mut insts = Vec::new();
+    let mut held = Vec::new();
+    for i in 0..24 {
+        let params = MANY_LIVE.params([("id", &i.to_string() as &str)]).unwrap();
+        let inst = MANY_LIVE.instance(params);
+        live_root.write(&inst, &small, live_branch.last(), false);
+        let del = live_store.read(&inst, &Request { source: i, hour: 240, generation: 0, serial: 0, window: None });
+        assert!(matches!(del.found, Found::Reading { shows: 240, quality: Quality::Exact, .. }));
+        insts.push(inst);
+        held.push(del);
+    }
+    assert_eq!(live_store.series_steppers(), 24, "all 24 live sources keep their steppers without a 16-entry cap");
+
+    let seeks_before = live_store.series_seeks();
+    for (i, inst) in insts.iter().enumerate() {
+        held[i] = live_store.read(inst, &Request { source: i, hour: 264, generation: 0, serial: 1, window: None });
+    }
+    assert_eq!(live_store.series_seeks(), seeks_before, "stepping all 24 live sources across 256 requires 0 seeks");
+
+    held.truncate(14);
+    held[0] = live_store.read(&insts[0], &Request { source: 0, hour: 288, generation: 0, serial: 2, window: None });
+    assert_eq!(live_store.series_steppers(), 14, "dropped sources have their steppers reclaimed");
+
+    let dark_branch = Span::new(0, 1_300).unwrap();
+    let dark_root = Root::new("series-steppers-dark-recovery", dark_branch);
+    let dark_hours = series(dark_branch, 2, &[(1_200, 1_205)]);
+    let mut dark_store = dark_root.store();
+    let mut dark_insts = Vec::new();
+    let mut dark_held = Vec::new();
+    for i in 0..4 {
+        let params = MANY_LIVE.params([("id", &i.to_string() as &str)]).unwrap();
+        let inst = MANY_LIVE.instance(params);
+        dark_root.write(&inst, &dark_hours, dark_branch.last(), false);
+        dark_held.push(dark_store.read(&inst, &Request { source: i, hour: 1_176, generation: 0, serial: 0, window: None }));
+        dark_insts.push(inst);
+    }
+    let seeks_before_gap = dark_store.series_seeks();
+    for (i, inst) in dark_insts.iter().enumerate() {
+        dark_held[i] = dark_store.read(inst, &Request { source: i, hour: 1_200, generation: 0, serial: 1, window: None });
+    }
+    dark_held.clear();
+    for (i, inst) in dark_insts.iter().enumerate() {
+        dark_held.push(dark_store.read(inst, &Request { source: i, hour: 1_224, generation: 0, serial: 2, window: None }));
+    }
+    assert_eq!(dark_store.series_seeks(), seeks_before_gap, "recovering multiple sources after a dark hour does not evict siblings or seek");
+}
+
+#[test]
+fn level_shift_spreads_reopens_and_skips_same_level_shifts() {
+    let branch = Span::new(0, 2_400).unwrap();
+    let root = Root::new("level-shift-spread", branch);
+    let starts: Vec<i32> = dataset::chunks(branch).iter().map(|c| c.first()).collect();
+    let mut out = SeriesOut::new(ABSENT);
+    let mut hours = Vec::with_capacity(2_401);
+    for hour in branch.first()..=branch.last() {
+        out.begin(hour);
+        if (1_200..=1_231).contains(&hour) {
+            out.dark(Dark::Gap(Arc::from(GAP)));
+        } else {
+            out.lit();
+            let quiet = hour > 0 && (hour / 24) % 4 == 1 && hour != 1_232;
+            if hour == 0 || hour == 1_232 || (!quiet && hour % 24 == 0) {
+                let step = i64::from(hour / 24);
+                for slot in 0..4u64 {
+                    out.set(slot, Reading::Value(100 + i64::try_from(slot).unwrap() * 10 + step));
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        if starts.contains(&hour) {
+            out.take(&mut Vec::new());
+            out.seed(&mut bytes);
+        } else {
+            out.take(&mut bytes);
+        }
+        hours.push((hour, bytes));
+    }
+    static SPREAD_SERIES: Descriptor = Descriptor {
+        name: "test.spread-series",
+        version: 1,
+        title: "Spread series",
+        shape: Shape::Series,
+        key: "slot",
+        columns: &[],
+        cadence: Cadence::Hourly,
+        content: false,
+        params: &[dataset::ParamSpec { name: "id", meaning: "synthetic", choices: &["0", "1", "2", "3"], default: "0" }],
+        missing: "none",
+    };
+    static SPREAD_SET: StreamDataset = StreamDataset { descriptor: &SPREAD_SERIES, inputs: &[], kind: Kind::Series, seed: Seed::HourBefore, open: |_, _| panic!("test") };
+    let insts: Vec<Instance> = (0..4).map(|i| SPREAD_SERIES.instance(SPREAD_SERIES.params([("id", &i.to_string() as &str)]).unwrap())).collect();
+    for inst in &insts {
+        root.write(inst, &hours, branch.last(), true);
+    }
+    let hist = pairs();
+    root.write(&hist, &history(branch, 4, &[(1_200, 1_205)]), branch.last(), true);
+    let reg = |name: &str| if name == "test.spread-series" { Some(Registration::Stream(&SPREAD_SET)) } else { registered(name) };
+    let mut store = Store::new(root.cache.clone(), root.recording.clone(), branch, reg);
+    let scope = Scope { trailing: None, px: 512, zoom: None, log: None };
+    let mut held_series: Vec<Arc<views::Window>> = insts.iter().map(|inst| Arc::clone(&window(&ask(&mut store, inst, 240, scope.clone())).0.window)).collect();
+    let held_hist = Arc::clone(&window(&ask(&mut store, &hist, 240, scope.clone())).0.window);
+
+    for step_hour in [504, 528, 1_008, 1_032, 2_040] {
+        let before_lvl = store.read_meters().chart_level_bytes;
+        for (i, inst) in insts.iter().enumerate() {
+            let next = Arc::clone(&window(&ask(&mut store, inst, step_hour, scope.clone())).0.window);
+            assert!(Arc::ptr_eq(&held_series[i], &next), "same-level shift at {step_hour} keeps window {i} without reopening");
+        }
+        let next_hist = Arc::clone(&window(&ask(&mut store, &hist, step_hour, scope.clone())).0.window);
+        assert!(Arc::ptr_eq(&held_hist, &next_hist), "history window never reopens on shift change at {step_hour}");
+        assert_eq!(store.read_meters().chart_level_bytes, before_lvl, "no level bytes read at {step_hour}");
+    }
+
+    let before_2064 = store.read_meters();
+    let mut reopened_2064 = 0usize;
+    for (i, inst) in insts.iter().enumerate() {
+        let next = Arc::clone(&window(&ask(&mut store, inst, 2_064, scope.clone())).0.window);
+        if !Arc::ptr_eq(&held_series[i], &next) {
+            reopened_2064 += 1;
+            held_series[i] = next;
+        }
+    }
+    assert_eq!(reopened_2064, 1, "at most 1 chart reopens on the level-shift horizon frame 2064");
+    let lvl_one = store.read_meters().chart_level_bytes - before_2064.chart_level_bytes;
+    assert!(lvl_one > 0, "the single reopened chart reads the coarser 16h level");
+
+    let mut fresh = Store::new(root.cache.clone(), root.recording.clone(), branch, reg);
+    let fresh_slice = window(&ask(&mut fresh, &insts[1], 2_064, scope.clone())).0.clone();
+    let reused_slice = views::Slice { window: Arc::clone(&held_series[1]), through: 2_064 };
+    let fresh_model = chart(&Options::defaults(&[]), &fresh_slice, &views::Beside::NONE, 2_064).unwrap();
+    let reused_model = chart(&Options::defaults(&[]), &reused_slice, &views::Beside::NONE, 2_064).unwrap();
+    assert_eq!(reused_model.gap_spans(), fresh_model.gap_spans());
+    assert_eq!(reused_model.keys().len(), fresh_model.keys().len());
+    for key in fresh_model.keys() {
+        assert_eq!(reused_model.answer(key, 2_064), fresh_model.answer(key, 2_064));
+    }
+
+    let before_quiet = store.read_meters().chart_level_bytes;
+    for (i, inst) in insts.iter().enumerate() {
+        let next = Arc::clone(&window(&ask(&mut store, inst, 2_088, scope.clone())).0.window);
+        if !Arc::ptr_eq(&held_series[i], &next) {
+            held_series[i] = next;
+        }
+    }
+    let after_2088 = store.read_meters().chart_level_bytes;
+    assert!(after_2088 > before_quiet, "second chart upgrades on next non-quiet frame 2088");
+    for (i, inst) in insts.iter().enumerate() {
+        let next = Arc::clone(&window(&ask(&mut store, inst, 2_112, scope.clone())).0.window);
+        if !Arc::ptr_eq(&held_series[i], &next) {
+            held_series[i] = next;
+        }
+    }
+    let before_2136 = store.read_meters().chart_level_bytes;
+    for (i, inst) in insts.iter().enumerate() {
+        let next = Arc::clone(&window(&ask(&mut store, inst, 2_136, scope.clone())).0.window);
+        assert!(Arc::ptr_eq(&held_series[i], &next), "quiet frame 2136 does not trigger a level-shift reopen");
+    }
+    assert_eq!(store.read_meters().chart_level_bytes, before_2136, "quiet frame 2136 reads 0 level bytes");
+    let next_hist = Arc::clone(&window(&ask(&mut store, &hist, 2_136, scope)).0.window);
+    assert!(Arc::ptr_eq(&held_hist, &next_hist));
+}
+
+#[test]
+fn same_hour_seek_reuses_series_and_history_windows() {
+    let branch = Span::new(0, 2_400).unwrap();
+    let root = Root::new("same-hour-seek", branch);
+    root.write(&scores(), &series(branch, 4, &[]), branch.last(), true);
+    root.write(&pairs(), &history(branch, 4, &[]), branch.last(), true);
+    let mut store = root.store();
+    let scope = Scope { trailing: None, px: 512, zoom: None, log: None };
+
+    let read = |store: &mut Store, inst: &Instance, hour: i32, generation: u64| {
+        let found = store.read(inst, &Request { source: 0, hour, generation, serial: 0, window: Some(scope.clone()) }).found;
+        Arc::clone(&window(&found).0.window)
+    };
+    let s1 = read(&mut store, &scores(), 1_800, 1);
+    let h1 = read(&mut store, &pairs(), 1_800, 1);
+    let before = store.read_meters();
+
+    let s2 = read(&mut store, &scores(), 1_800, 2);
+    let h2 = read(&mut store, &pairs(), 1_800, 2);
+    let delta = store.read_meters().delta(before);
+    assert!(Arc::ptr_eq(&s1, &s2), "same-hour seek reuses series window");
+    assert!(Arc::ptr_eq(&h1, &h2), "same-hour seek reuses history window");
+    assert_eq!(delta.decoded_entries(), 0, "same-hour seek decodes 0 entries: {delta:?}");
+    assert_eq!(delta.payload_bytes(), 0, "same-hour seek reads 0 payload bytes: {delta:?}");
+
+    let s3 = read(&mut store, &scores(), 1_824, 2);
+    let h3 = read(&mut store, &pairs(), 1_824, 2);
+    assert!(Arc::ptr_eq(&s2, &s3), "playing forward after same-hour seek extends reused series window");
+    assert!(Arc::ptr_eq(&h2, &h3), "playing forward after same-hour seek extends reused history window");
+
+    let s_back = read(&mut store, &scores(), 600, 3);
+    assert!(!Arc::ptr_eq(&s3, &s_back), "seeking behind window.read opens a fresh window");
 }
