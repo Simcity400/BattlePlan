@@ -171,6 +171,7 @@ pub enum Done {
     ChromeArt { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
     Aircraft(crate::details::aircraft::JobResult),
     BattleLinked { id: app_state::details::DetailId, result: Result<Result<game_model::battle_link::BattleSelection, String>, String> },
+    LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -322,6 +323,8 @@ pub struct Shell {
     battles: crate::details::battle::Battles,
     lent: Option<(app_state::details::DetailId, dashboard_core::protocol::MapOptions)>,
     battle_pressed: Option<(app_state::details::DetailId, crate::details::battle::Hit)>,
+    leaders: crate::details::leaders::Leaders,
+    leader_pressed: Option<(app_state::details::DetailId, crate::details::leaders::Hit)>,
     exit: bool,
 }
 
@@ -541,6 +544,8 @@ impl Shell {
             battles: crate::details::battle::Battles::default(),
             lent: None,
             battle_pressed: None,
+            leaders: crate::details::leaders::Leaders::default(),
+            leader_pressed: None,
             exit: false,
             gpu,
         };
@@ -859,6 +864,7 @@ impl Shell {
         self.dashboard.forget();
         self.details.forget();
         self.battles.forget();
+        self.leaders.forget();
         self.lent = None;
         let stopped = self.map.lose_device();
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
@@ -874,6 +880,7 @@ impl Shell {
         self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| error.to_string())?;
         self.details.forget();
         self.battles.forget();
+        self.leaders.forget();
         self.gpu = gpu;
         self.dress();
         Ok(())
@@ -962,6 +969,7 @@ impl Shell {
         let sample = self.app.sample();
         let location = self.app.location();
         self.battles_pass(dt);
+        self.leaders_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         if location == Location::Map || lend.is_some() {
             self.map_pass(sample, input.focused, lend.as_ref());
@@ -1051,6 +1059,7 @@ impl Shell {
         let windows = if self.details_shown() {
             let mut windows = self.details.access(self.app.details(), self.pixels_per_point);
             windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
+            windows.extend(self.leaders.access(self.app.details(), self.pixels_per_point));
             windows
         } else {
             Vec::new()
@@ -1143,6 +1152,8 @@ impl Shell {
                 Act::ActivateDetail { id, key } => {
                     if let Some(hit) = self.battles.hit_of(id, key) {
                         self.press_battle(id, hit);
+                    } else if let Some(hit) = self.leaders.hit_of(id, key) {
+                        self.press_leader(id, hit);
                     } else if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
                     }
@@ -1209,7 +1220,9 @@ impl Shell {
                 Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })
             }, move |why| Done::Art(crate::art::Done::Read { token, result: Err(why), cpu_ns: 0 }));
         }
-        let wanted = self.art.wanted(self.dashboard.wanted_art());
+        let mut wanted_handles = self.dashboard.wanted_art();
+        wanted_handles.extend(self.leaders.wanted_art());
+        let wanted = self.art.wanted(wanted_handles);
         let queue = self.gpu.queue().clone();
         self.art.register(&mut self.renderer, &queue);
         if let Some(loader) = self.art.loader() {
@@ -1874,6 +1887,7 @@ impl Shell {
         let size = [target.width(), target.height()];
         let shown = self.details_shown();
         let windows = if shown { self.details.order(self.app.details(), size) } else { Vec::new() };
+        let leader_windows = if shown { self.leaders.order(self.app.details(), size) } else { Vec::new() };
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
         let central = self.central_pixels();
         let ppp = self.pixels_per_point;
@@ -1903,6 +1917,8 @@ impl Shell {
         let mut panes = Vec::new();
         for id in order {
             if let Some((_, widget, clip)) = windows.iter().find(|(window, ..)| *window == id) {
+                panes.push(Pane::Rows(*widget, *clip));
+            } else if let Some((_, widget, clip)) = leader_windows.iter().find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));
             } else if let Some((widget, clip, body)) = frames.remove(&id) {
                 let body = body.and_then(|body| match pass_of.remove(&id) {
@@ -2185,18 +2201,237 @@ impl Shell {
         }
         self.menus.retain(|id, _| self.app.details().window(*id).is_some());
         let view = pixels(self.central, self.pixels_per_point);
-        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
-            let lent = self.lent.as_ref().map(|(id, _)| *id);
-            self.battles.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision, lent, self.map.is_open())
-        });
+        let synced = self
+            .details
+            .sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision)
+            .and_then(|()| {
+                let lent = self.lent.as_ref().map(|(id, _)| *id);
+                self.battles.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision, lent, self.map.is_open())
+            })
+            .and_then(|()| {
+                let shown = self.app.campaigns().shown();
+                let pages = self.app.pages();
+                let window_shown = self.app.details().shown();
+                self.leaders.sync(
+                    self.app.details(),
+                    view,
+                    &mut self.renderer,
+                    &self.tokens,
+                    &self.styles,
+                    &*self.text,
+                    &self.art,
+                    self.pixels_per_point,
+                    self.revision,
+                    |window, held| crate::details::leaders::plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, shown, pages),
+                )
+            });
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
         }
     }
 
     pub fn detail_census(&self) -> crate::details::Census {
-        let (rows, battles) = (self.details.census(), self.battles.census());
-        crate::details::Census { windows: rows.windows + battles.windows, targets: rows.targets + battles.targets, gpu_bytes: rows.gpu_bytes + battles.gpu_bytes, cpu_bytes: rows.cpu_bytes + battles.cpu_bytes }
+        let (rows, battles, leaders) = (self.details.census(), self.battles.census(), self.leaders.census());
+        crate::details::Census {
+            windows: rows.windows + battles.windows + leaders.windows,
+            targets: rows.targets + battles.targets + leaders.targets,
+            gpu_bytes: rows.gpu_bytes + battles.gpu_bytes + leaders.gpu_bytes,
+            cpu_bytes: rows.cpu_bytes + battles.cpu_bytes + leaders.cpu_bytes,
+        }
+    }
+
+    fn leaders_pass(&mut self) {
+        if !self.details_shown() {
+            return;
+        }
+        let playhead = self.app.sample().map(|sample| sample.hour());
+        for want in self.leaders.follow(self.app.details(), playhead, &mut self.renderer) {
+            self.read_leader(want);
+        }
+    }
+
+    fn read_leader(&mut self, want: crate::details::leaders::Wanted) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some((_, branch)) = self.app.campaigns().shown() else { return };
+        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
+        let (id, ticket, subject, hour, branch_id) = (want.id, want.ticket, want.subject, want.hour, branch.id);
+        self.pool.run(
+            move || {
+                let result = match reader.store(branch_id) {
+                    Ok(Some(store)) => crate::details::leaders::read_dossier(&store, &subject, hour),
+                    Ok(None) => app_state::details::Read::Failed(crate::details::leaders::NOT_BAKED.to_owned()),
+                    Err(why) => app_state::details::Read::Failed(why.to_string()),
+                };
+                Done::LeaderDossier { id, ticket, result }
+            },
+            move |why| Done::LeaderDossier { id, ticket, result: app_state::details::Read::Failed(why) },
+        );
+    }
+
+    fn pin_leader(&mut self, id: app_state::details::DetailId) {
+        let Some(window) = self.app.details().window(id).cloned() else { return };
+        let Some((subject, following, hour)) = self.leaders.get(id).map(|held| (held.subject.clone(), held.following, held.hour)) else { return };
+        let plan = crate::details::leaders::plan_pin(
+            &subject,
+            following,
+            hour,
+            window.from,
+            self.app.details().shown(),
+            self.app.campaigns().shown(),
+            self.app.pages(),
+        );
+        match plan {
+            Err(why) => {
+                self.leaders.set_pin_notice(id, Some(why.clone()));
+                self.announcement = Some(why.clone());
+                self.post(About::Fact(DETAIL.into()), why, Dismissal::ByUser);
+            }
+            Ok(plan) => {
+                let next_id = app_state::layout::fresh_placement(self.app.pages().placements());
+                self.act(AppEvent::Pages(app_state::pages::PagesEvent::AddBelow { source: plan.source, view: plan.view.clone() }));
+                if let Some(added) = self.app.pages().placement(next_id).cloned() {
+                    let configured = crate::details::leaders::configure_pinned(&added, &plan);
+                    self.act(AppEvent::Frames(app_state::frame::FramesEvent::Set(next_id, app_state::layout::Change::Settings(configured))));
+                    self.leaders.set_pin_notice(id, Some(crate::details::leaders::PINNED_NOTICE.to_owned()));
+                    self.announcement = Some(crate::details::leaders::PINNED_NOTICE.to_owned());
+                }
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn press_leader(&mut self, id: app_state::details::DetailId, hit: crate::details::leaders::Hit) {
+        use crate::details::leaders::Hit;
+        match hit {
+            Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+            Hit::Follow => {
+                let playhead = self.app.sample().map(|sample| sample.hour());
+                self.leaders.toggle_follow(id, playhead);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Pin => {
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                self.pin_leader(id);
+            }
+            Hit::Prev => {
+                self.leaders.step_commander(id, -1);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Next => {
+                self.leaders.step_commander(id, 1);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Retry => {
+                self.leaders.retry(id);
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+            Hit::Title | Hit::Body => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+        }
+        self.redraw = true;
+    }
+
+    fn leader_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::leaders::Hit> {
+        self.leaders.at(self.app.details(), px).filter(|(_, over, _)| *over == id).map(|(_, _, hit)| hit)
+    }
+
+    fn leader_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        use crate::details::leaders::Hit;
+        let ppp = self.pixels_per_point;
+        let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
+        match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
+                for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
+                    self.act(AppEvent::Details(DetailsEvent::Close(popup)));
+                }
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                let hit = self.leader_hit(id, px(*pos));
+                self.leader_pressed = hit.map(|hit| (id, hit));
+                if hit == Some(Hit::Title) {
+                    self.routing.drag = Some((id, *pos));
+                }
+            }
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
+                self.routing.drag = None;
+                let hit = self.leader_hit(id, px(*pos));
+                if let Some((pressed, at)) = self.leader_pressed.take()
+                    && pressed == id
+                    && hit == Some(at)
+                    && matches!(at, Hit::Close | Hit::Follow | Hit::Pin | Hit::Prev | Hit::Next | Hit::Retry)
+                {
+                    self.press_leader(id, at);
+                }
+            }
+            egui::Event::PointerMoved(at) => {
+                if let Some((dragged, from)) = self.routing.drag
+                    && dragged == id
+                {
+                    let delta = *at - from;
+                    self.routing.drag = Some((id, *at));
+                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
+                    self.redraw = true;
+                }
+            }
+            egui::Event::MouseWheel { unit, delta, .. } => {
+                let step = self.styles.chrome.dossier_scroll_step;
+                let by = match unit {
+                    egui::MouseWheelUnit::Point => -delta.y * ppp,
+                    egui::MouseWheelUnit::Line => -delta.y * step,
+                    egui::MouseWheelUnit::Page => -delta.y * self.app.details().window(id).map_or(step, |window| window.rect.h * ppp),
+                };
+                self.leaders.scroll_by(id, by);
+                self.redraw = true;
+            }
+            egui::Event::Key { key, pressed: true, modifiers, .. } => self.leader_key(id, *key, *modifiers),
+            _ => {}
+        }
+    }
+
+    fn leader_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
+        use crate::details::leaders::Hit;
+        use egui::Key;
+        let nudge = app_state::details::NUDGE;
+        let step = self.styles.chrome.dossier_scroll_step;
+        let focus = self.leaders.get(id).and_then(|held| held.focus);
+        match key {
+            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+            Key::Tab => {
+                let inside = self.leaders.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
+                if !inside {
+                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+                }
+            }
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
+                let (dx, dy) = match key {
+                    Key::ArrowLeft => (-nudge, 0.0),
+                    Key::ArrowRight => (nudge, 0.0),
+                    Key::ArrowUp => (0.0, -nudge),
+                    _ => (0.0, nudge),
+                };
+                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
+            }
+            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
+            Key::ArrowDown => {
+                self.leaders.scroll_by(id, step);
+            }
+            Key::ArrowUp => {
+                self.leaders.scroll_by(id, -step);
+            }
+            Key::PageDown | Key::PageUp => {
+                let page = self.app.details().window(id).map_or(step, |window| window.rect.h * self.pixels_per_point - step);
+                self.leaders.scroll_by(id, if key == Key::PageDown { page } else { -page });
+            }
+            Key::Home => self.leaders.scroll_to(id, 0.0),
+            Key::End => {
+                self.leaders.scroll_by(id, f32::MAX / 4.0);
+            }
+            Key::Enter | Key::Space => {
+                if let Some(hit @ (Hit::Close | Hit::Follow | Hit::Pin | Hit::Prev | Hit::Next | Hit::Retry)) = focus {
+                    self.press_leader(id, hit);
+                }
+            }
+            _ => {}
+        }
+        self.redraw = true;
     }
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
@@ -2215,7 +2450,31 @@ impl Shell {
         };
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
-        let hour = facts.as_ref().and_then(|facts| facts.hour).or_else(|| self.app.sample().map(|sample| sample.hour())).unwrap_or(branch.extent.first);
+        let sample = self.app.sample();
+        let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
+        let hour = facts
+            .as_ref()
+            .and_then(|facts| facts.hour)
+            .or_else(|| match source_time {
+                Some(app_state::layout::TimeMode::Pin(pinned)) => Some(pinned),
+                Some(app_state::layout::TimeMode::Campaign) => Some(branch.extent.last),
+                _ => None,
+            })
+            .or_else(|| sample.map(|sample| sample.hour()))
+            .unwrap_or(branch.extent.first);
+        let leader_follow = (endpoint == crate::details::leaders::DETAIL).then(|| {
+            let (playing, playhead) = sample.map_or((false, hour), |s| (s.playing, s.hour()));
+            crate::details::leaders::opens_following(source_time, hour, playing, playhead)
+        });
+        if let Some(follow) = leader_follow
+            && let Some(p) = placement
+            && let Some(existing) = self.leaders.find_for_widget(self.app.details(), p)
+        {
+            self.leaders.switch_commander(existing, subject, Some(hour), Some(follow));
+            self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
+            self.redraw = true;
+            return;
+        }
         let source = open.source.map(|rect| {
             let points = self.points(self.dashboard.scrolled(rect));
             app_state::details::Area::new(points.min.x, points.min.y, points.width(), points.height())
@@ -2224,13 +2483,19 @@ impl Shell {
             Some(placement) => app_state::details::Origin::Widget { placement, key: scene_marks::Key::of(subject.as_str()).0 },
             None => app_state::details::Origin::Chrome,
         };
-        let title = match (facts.as_ref(), crate::details::battle::kind(&endpoint)) {
-            (Some(facts), _) => facts.title.clone(),
-            (None, Some(kind)) => crate::details::battle::title(kind).to_owned(),
-            (None, None) => subject.clone(),
+        let title = match (facts.as_ref(), crate::details::battle::kind(&endpoint), endpoint.as_str()) {
+            (Some(facts), _, _) => facts.title.clone(),
+            (None, Some(kind), _) => crate::details::battle::title(kind).to_owned(),
+            (None, None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
+            (None, None, _) => subject.clone(),
         };
         let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false };
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+        if let Some(follow) = leader_follow
+            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
+        {
+            self.leaders.set_initial_follow(window.id, follow);
+        }
         if let Some(facts) = facts
             && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
         {
@@ -2538,7 +2803,8 @@ impl Shell {
         let details = self.app.details();
         let rows = self.details.at(details, px).and_then(|(id, _)| details.windows().iter().position(|window| window.id == id).map(|index| (index, id)));
         let battles = self.battles.at(details, px).map(|(index, id, _)| (index, id));
-        rows.into_iter().chain(battles).max_by_key(|(index, _)| *index).map(|(_, id)| id)
+        let leaders = self.leaders.at(details, px).map(|(index, id, _)| (index, id));
+        rows.into_iter().chain(battles).chain(leaders).max_by_key(|(index, _)| *index).map(|(_, id)| id)
     }
 
     fn deliver(&mut self, to: Surface, event: egui::Event) {
@@ -2574,6 +2840,7 @@ impl Shell {
                 self.widget_input(to, &event);
             }
             Surface::Detail(id) if self.battles.has(id) => self.battle_input(id, &event),
+            Surface::Detail(id) if self.leaders.has(id) => self.leader_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
     }
@@ -3447,6 +3714,11 @@ impl Shell {
                 };
                 self.battles.linked(id, result);
                 self.redraw = true;
+            }
+            Done::LeaderDossier { id, ticket, result } => {
+                if self.leaders.loaded(id, ticket, result) {
+                    self.redraw = true;
+                }
             }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
