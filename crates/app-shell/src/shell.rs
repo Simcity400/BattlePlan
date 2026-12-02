@@ -1396,6 +1396,12 @@ impl Shell {
                                 controls.view_label = Some(rest.to_owned());
                             }
                         }
+                        scene_marks::Role::Label => {
+                            if let Some(rest) = node.name.strip_prefix(&time_prefix) {
+                                controls.time = Some(mapped);
+                                controls.time_label = Some(rest.to_owned());
+                            }
+                        }
                         scene_marks::Role::Image if node.name == widget.title && node.bounds.y1 <= header_h => {
                             controls.icon = Some(mapped);
                         }
@@ -1675,6 +1681,7 @@ impl Shell {
                 Some(app_state::layout::BoundCountry::Unset) => (None, Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None })),
                 None => (None, None),
             };
+            let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
             presentations.insert(
                 placement.id,
                 dashboard_engine::Presentation {
@@ -1684,6 +1691,7 @@ impl Shell {
                     country,
                     views: crate::catalogue::switch(&placement.view, display_title),
                     zoom: placement.zoom,
+                    time_static,
                 },
             );
         }

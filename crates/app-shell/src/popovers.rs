@@ -831,7 +831,7 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavaila
     ui.add_space(14.0);
     kit_ui::heading(ui, kit, &entry.title);
     ui.add_space(6.0);
-    let scope_tag = if entry.times.contains(&TimeKind::Range) || entry.times.contains(&TimeKind::Campaign) { "Over time" } else { "One moment" };
+    let scope_tag = if entry.times.contains(&TimeKind::Range) { "Over time" } else { "One moment" };
     let country_tag = if entry.options.iter().any(|opt| opt.kind == OptionKind::Countries) {
         Some("Several countries")
     } else if entry.options.iter().any(|opt| opt.kind == OptionKind::Country) {
@@ -996,13 +996,20 @@ fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], po
 
 fn time_tooltip_text(app: &App, spot: &Spot) -> String {
     let mode = app.pages().placement(spot.placement).map(|p| p.time);
+    let extent = app.playback().extent();
     match mode {
         Some(TimeMode::Follow) => match app.sample() {
             Some(sample) => format!("Live · {}", widget_core::date::format_date_time(sample.hour())),
-            None => "Live".to_owned(),
+            None => "Live · follows playback".to_owned(),
         },
-        Some(TimeMode::Campaign) => "Whole campaign".to_owned(),
-        Some(TimeMode::Pin(hour)) => format!("Pinned · {}", widget_core::date::format_date_time(hour)),
+        Some(TimeMode::Campaign) => match extent {
+            Some(ext) => format!("Whole campaign · {}", widget_core::date::format_date_range(ext.first, ext.last)),
+            None => "Whole campaign".to_owned(),
+        },
+        Some(TimeMode::Pin(hour)) => match extent {
+            Some(ext) if (ext.first..=ext.last).contains(&hour) => format!("Pinned · {}", widget_core::date::format_date_time(hour)),
+            _ => dashboard_engine::PINNED_OUTSIDE.to_owned(),
+        },
         Some(TimeMode::Range { from, to }) => format!("{} – {}", widget_core::date::format_date_time(from), widget_core::date::format_date_time(to)),
         None => spot.controls.time_label.clone().unwrap_or_else(|| "Time".to_owned()),
     }
@@ -1410,38 +1417,305 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "time popover offers each time mode the view supports")]
+const TIME_MODES: [(TimeKind, &str, &str); 4] = [
+    (TimeKind::Follow, "Live", "Follow the playback clock"),
+    (TimeKind::Campaign, "Whole campaign", "Show the whole campaign as it stood at the end"),
+    (TimeKind::Pin, "Pinned", "Hold one moment while playback moves on"),
+    (TimeKind::Range, "Date range", "Show a fixed stretch of the campaign"),
+];
+
+fn time_mode_disabled_reason(kind: TimeKind, supported: bool, has_campaign: bool) -> Option<&'static str> {
+    if !supported {
+        return Some(match kind {
+            TimeKind::Follow => "This view doesn’t follow playback.",
+            TimeKind::Campaign => "This view doesn’t support Whole campaign.",
+            TimeKind::Pin => "This view doesn’t support pinning a moment.",
+            TimeKind::Range => "This view shows one moment, not a date range.",
+        });
+    }
+    if !has_campaign && matches!(kind, TimeKind::Pin | TimeKind::Range) {
+        return Some(match kind {
+            TimeKind::Pin => "Load a campaign to pin a moment.",
+            TimeKind::Range => "Load a campaign to choose a date range.",
+            _ => unreachable!(),
+        });
+    }
+    None
+}
+
+#[expect(clippy::too_many_arguments, reason = "time popover renders the four-mode segmented control, pin row, and date range pickers")]
 fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEntry, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    let hour = app.sample().map(|sample| sample.hour());
-    ui.spacing_mut().item_spacing.y = 2.0;
-    let mut enabled_ids = Vec::new();
-    let mut focus_target = None;
-    for kind in &entry.times {
-        let (label, mode) = match kind {
-            TimeKind::Follow => ("Follow playback", Some(TimeMode::Follow)),
-            TimeKind::Campaign => ("Whole campaign", Some(TimeMode::Campaign)),
-            TimeKind::Pin => ("Pin to the shown hour", hour.map(TimeMode::Pin)),
-            TimeKind::Range => continue,
-        };
-        let on = placement.time.kind() == *kind;
-        let response = kit_ui::menu_row(ui, kit, &MenuItem::new(label).checked(on).disabled(mode.is_none()).reserve_icon_slot(false));
-        if mode.is_some() {
-            enabled_ids.push(response.id);
-            if focus_target.is_none() || on {
-                focus_target = Some(response.clone());
+    use crate::components::calendar::{CalendarBounds, DatePickerConfig, date_time_picker, validate_hour};
+
+    let c = &kit.c;
+    let bounds = app.campaigns().shown().map(|(_, branch)| CalendarBounds::from_branch(branch));
+    let sample_hour = app.sample().map(|sample| sample.hour());
+    let refused_key = Id::new(("time popover refused", placement.id.0));
+    let mut refused = if scope.just_opened {
+        None
+    } else {
+        ui.ctx().data(|data| data.get_temp::<String>(refused_key))
+    };
+
+    ui.spacing_mut().item_spacing.y = 8.0;
+
+    let mut chosen_kind = None;
+    let current_kind = placement.time.kind();
+    let has_campaign = bounds.is_some();
+    time_segmented(ui, kit, current_kind, &entry.times, has_campaign, scope, &mut chosen_kind);
+
+    if let Some(kind) = chosen_kind {
+        refused = None;
+        match kind {
+            TimeKind::Follow => {
+                if placement.time != TimeMode::Follow {
+                    acts.push(set(Change::Time(TimeMode::Follow)));
+                } else {
+                    scope.close();
+                }
+            }
+            TimeKind::Campaign => {
+                if placement.time != TimeMode::Campaign {
+                    acts.push(set(Change::Time(TimeMode::Campaign)));
+                } else {
+                    scope.close();
+                }
+            }
+            TimeKind::Pin => {
+                if let (Some(b), Some(hour)) = (&bounds, sample_hour) {
+                    match validate_hour(b, hour) {
+                        Ok(valid) => acts.push(set(Change::Time(TimeMode::Pin(valid)))),
+                        Err(err) => refused = Some(format!("Can’t pin now: {}", err.message())),
+                    }
+                }
+            }
+            TimeKind::Range => {
+                if let Some(b) = &bounds {
+                    let next = match placement.time {
+                        TimeMode::Range { from, to } => TimeMode::Range { from, to },
+                        _ => {
+                            let from = b.first_recorded_hour().unwrap_or(b.first);
+                            let to = b.last_recorded_hour().unwrap_or(b.last).max(from);
+                            TimeMode::Range { from, to }
+                        }
+                    };
+                    if placement.time != next {
+                        acts.push(set(Change::Time(next)));
+                    }
+                }
             }
         }
-        if let Some(mode) = mode
-            && response.clicked()
-            && placement.time != mode
-        {
-            acts.push(set(Change::Time(mode)));
-        }
     }
+
+    let needs_pin = !has_campaign && entry.times.contains(&TimeKind::Pin);
+    let needs_range = !has_campaign && entry.times.contains(&TimeKind::Range);
+    let campaign_note = match (needs_pin, needs_range) {
+        (true, true) => Some("Load a campaign to pin a moment or choose a date range."),
+        (true, false) => Some("Load a campaign to pin a moment."),
+        (false, true) => Some("Load a campaign to choose a date range."),
+        (false, false) => None,
+    };
+    if let Some(note) = campaign_note {
+        ui.add(egui::Label::new(kit.text(note, TypeRole::Label, c.overlay_quiet_ink)).wrap());
+    }
+
+    if let Some(err) = &refused {
+        ui.add(egui::Label::new(kit.text(err, TypeRole::Label, c.negative_ink)).wrap());
+    }
+
+    match placement.time {
+        TimeMode::Pin(hour) => {
+            let pin_text = match &bounds {
+                Some(b) if b.contains(hour) => {
+                    if b.gap_at(hour).is_some() {
+                        format!("Holding {} (not recorded)", widget_core::date::format_date_time(hour))
+                    } else {
+                        format!("Holding {}", widget_core::date::format_date_time(hour))
+                    }
+                }
+                _ => dashboard_engine::PINNED_OUTSIDE.to_owned(),
+            };
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), c.button_small_height.max(32.0)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let pin_btn = ui
+                    .add_enabled_ui(bounds.is_some() && sample_hour.is_some(), |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, "Pin to now"))
+                    .inner;
+                if bounds.is_none() {
+                    kit_ui::on_hover_tooltip(pin_btn.clone(), kit, "Load this campaign to pin a new moment", false);
+                }
+                if pin_btn.clicked()
+                    && let (Some(b), Some(now_hour)) = (&bounds, sample_hour)
+                {
+                    match validate_hour(b, now_hour) {
+                        Ok(valid) => {
+                            refused = None;
+                            acts.push(set(Change::Time(TimeMode::Pin(valid))));
+                        }
+                        Err(err) => refused = Some(format!("Can’t pin now: {}", err.message())),
+                    }
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(kit.text(pin_text, TypeRole::Label, c.overlay_ink)).wrap());
+                });
+            });
+        }
+        TimeMode::Range { from, to } => {
+            if let Some(b) = &bounds {
+                let gap = 8.0;
+                let field_w = ((ui.available_width() - gap) * 0.5).floor().max(100.0);
+                let mut next_range = None;
+                let mut child_escape = false;
+                let mut child_hit = false;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.allocate_ui_with_layout(Vec2::new(field_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        let out = date_time_picker(
+                            ui,
+                            kit,
+                            DatePickerConfig {
+                                id: Id::new(("time range from", placement.id.0)),
+                                label: "From",
+                                hide_label: false,
+                                value: Some(from),
+                                other_value: Some(to),
+                                bounds: Some(b),
+                                commit_label: "Done",
+                                require_armed: false,
+                                muted_icon: false,
+                                width: field_w,
+                                align: PopoverAlign::Start,
+                            },
+                            None,
+                        );
+                        child_escape |= out.consumed_escape;
+                        child_hit |= out.pointer_inside_popup;
+                        if let Some(hour) = out.changed {
+                            next_range = Some((hour, hour.max(to)));
+                        }
+                    });
+                    ui.allocate_ui_with_layout(Vec2::new(field_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        let out = date_time_picker(
+                            ui,
+                            kit,
+                            DatePickerConfig {
+                                id: Id::new(("time range to", placement.id.0)),
+                                label: "To",
+                                hide_label: false,
+                                value: Some(to),
+                                other_value: Some(from),
+                                bounds: Some(b),
+                                commit_label: "Done",
+                                require_armed: false,
+                                muted_icon: false,
+                                width: field_w,
+                                align: PopoverAlign::End,
+                            },
+                            None,
+                        );
+                        child_escape |= out.consumed_escape;
+                        child_hit |= out.pointer_inside_popup;
+                        if let Some(hour) = out.changed {
+                            next_range = Some((hour.min(from), hour));
+                        }
+                    });
+                });
+                if child_hit {
+                    scope.keep_open();
+                }
+                if child_escape {
+                    scope.consume_escape();
+                }
+                if let Some((next_from, next_to)) = next_range
+                    && (next_from != from || next_to != to)
+                {
+                    acts.push(set(Change::Time(TimeMode::Range { from: next_from, to: next_to })));
+                }
+                if from < b.first || to > b.last {
+                    ui.add(egui::Label::new(kit.text("Part of this date range is outside this campaign.", TypeRole::Label, c.negative_ink)).wrap());
+                }
+                let spanned = b.gaps_in_range(from, to);
+                if !spanned.is_empty() {
+                    let list: Vec<String> = spanned.iter().map(|&(a, z)| widget_core::date::format_date_range(a, z)).collect();
+                    let label = if list.len() == 1 {
+                        format!("Includes unrecorded gap: {}", list[0])
+                    } else {
+                        format!("Includes {} unrecorded gaps: {}", list.len(), list.join(", "))
+                    };
+                    ui.add(egui::Label::new(kit.text(label, TypeRole::Label, c.overlay_quiet_ink)).wrap());
+                }
+            }
+        }
+        TimeMode::Follow | TimeMode::Campaign => {}
+    }
+
+    match refused {
+        Some(err) => ui.ctx().data_mut(|data| data.insert_temp(refused_key, err)),
+        None => ui.ctx().data_mut(|data| data.remove::<String>(refused_key)),
+    }
+}
+
+fn time_segmented(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], has_campaign: bool, scope: &mut PopoverScope, chosen: &mut Option<TimeKind>) {
+    let c = &kit.c;
+    let avail_w = ui.available_width().max(200.0);
+    let pad = c.tab_track_pad;
+    let gap = c.tab_gap;
+    let inner_w = (avail_w - pad * 2.0 - gap * (TIME_MODES.len() as f32 - 1.0)).max(120.0);
+    let label_widths: Vec<f32> = TIME_MODES
+        .iter()
+        .map(|(_, label, _)| ui.painter().layout_no_wrap((*label).to_owned(), kit.font(TypeRole::Label), kit.ink(c.tab_ink)).size().x)
+        .collect();
+    let total_text: f32 = label_widths.iter().sum();
+    let extra_per = ((inner_w - total_text).max(0.0) / TIME_MODES.len() as f32).floor();
+    let track_frame = egui::Frame::new()
+        .fill(kit.ink(c.tab_track_band))
+        .stroke(Stroke::new(c.control_stroke, kit.ink(c.divider_line)))
+        .corner_radius(kit.radius(c.control_radius))
+        .inner_margin(Kit::margin(pad, pad));
+
+    let mut focus_target = None;
+    track_frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for ((kind, label, tooltip), text_w) in TIME_MODES.into_iter().zip(label_widths) {
+                let reason = time_mode_disabled_reason(kind, supported.contains(&kind), has_campaign);
+                let enabled = reason.is_none();
+                let selected = kind == current;
+                let width = (text_w + extra_per).max(text_w + 8.0);
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.tab_height), if enabled { Sense::click() } else { Sense::hover() });
+                response.widget_info(|| {
+                    let mut info = WidgetInfo::labeled(WidgetType::Button, enabled, label);
+                    info.selected = selected.then_some(true);
+                    info
+                });
+                let radius = kit.radius(c.chip_radius);
+                if selected {
+                    ui.painter().rect_filled(rect, radius, kit.ink(c.tab_selected_band));
+                    ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
+                } else if enabled && (response.hovered() || response.has_focus()) {
+                    ui.painter().rect_filled(rect, radius, kit.ink(c.row_hover_band));
+                }
+                if enabled && response.has_focus() {
+                    ui.painter().rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
+                }
+                let alpha = if enabled { 1.0 } else { c.disabled_opacity };
+                let ink = if selected || (enabled && response.hovered()) { kit.ink(c.tab_selected_ink) } else { kit.ink(c.tab_ink) }.gamma_multiply(alpha);
+                let role = if selected { TypeRole::LabelStrong } else { TypeRole::Label };
+                let galley = ui.painter().layout_no_wrap(label.to_owned(), kit.font(role), ink);
+                ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, ink);
+                let tip = reason.unwrap_or(tooltip);
+                kit_ui::on_hover_tooltip(response.clone(), kit, tip, false);
+                if enabled && (focus_target.is_none() || selected) {
+                    focus_target = Some(response.clone());
+                }
+                if enabled && response.clicked() {
+                    *chosen = Some(kind);
+                }
+            }
+        });
+    });
     if let Some(target) = focus_target {
         scope.autofocus(&target);
     }
-    kit_ui::menu_keys(ui.ctx(), &enabled_ids);
 }
 
 #[cfg(test)]
