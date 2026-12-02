@@ -60,3 +60,4 @@ pub mod casualties;
 pub mod focus;
 pub mod doctrines;
 pub mod land_battle;
+pub mod naval_battle;

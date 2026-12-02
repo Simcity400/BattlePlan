@@ -1,6 +1,8 @@
 use dataset::log::Filter;
 use dataset::log_read::Page;
 use dataset::rows::reason;
+use game_model::battle_link::OccurrenceId;
+use game_model::naval_battle::encode_sinking_subject;
 use views::common::COUNTRY;
 use views::log::LogProgram;
 use views::series::{HOLDERS, Labels};
@@ -10,6 +12,8 @@ use widget_core::TextValue;
 use widget_table::{TableBuilder, TableModel, Who};
 
 use crate::sinkings_log::{COL_ART, COL_ATTACKER, COL_CAUSE, COL_CLASS, COL_DATE, COL_SEA_ZONE, COL_SHIP, COL_VICTIM, KEY_COUNTRY, SINKINGS_LOG};
+
+pub const DETAIL: &str = "battle:sinking";
 
 const READS: &[Read] = &[Read { dataset: &SINKINGS_LOG, params: &[] }, HOLDERS];
 
@@ -76,6 +80,7 @@ pub fn sinkings_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
             Cell::Art(art) => Who::new(text(&cells[COL_SHIP])).art(art.clone()),
             _ => Who::new(text(&cells[COL_SHIP])),
         };
+        let subject = encode_sinking_subject(sink_hour, OccurrenceId { born: o.born, id: o.id });
         t.row(&key)
             .hour(sink_hour)
             .at(date, sink_hour)
@@ -83,7 +88,8 @@ pub fn sinkings_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour
             .who(ship, item)
             .text(class, text(&cells[COL_CLASS]))
             .text(sea_zone, text(&cells[COL_SEA_ZONE]))
-            .text(cause, text(&cells[COL_CAUSE]));
+            .text(cause, text(&cells[COL_CAUSE]))
+            .detail(DETAIL, &subject);
     }
 
     let note = if page.bounded {
@@ -192,6 +198,8 @@ mod tests {
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Bexholm") && flags_text.contains("Aldenmark"), "{flags_text}");
+        let detail = model.rows().info(0).detail.clone().expect("a sinking row opens the sinking window");
+        assert_eq!((&*detail.detail, &*detail.subject), (DETAIL, "sinking:2@2.0"));
 
         let opts_filter = SHIPS_SUNK.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KQA#1"))))]).unwrap();
         assert_eq!(filter(&opts_filter), Some(Filter::one(COL_COUNTRY as u8, 1)));

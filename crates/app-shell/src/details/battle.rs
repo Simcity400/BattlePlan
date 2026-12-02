@@ -9,14 +9,16 @@ use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole};
 use viewer::battle as surface;
 
-use super::{Spec, land_battle};
+use super::{Spec, land_battle, naval_battle};
 use crate::headless::draw::PixelClip;
 
 pub const LAND: &str = native_land::battles_log_view::DETAIL;
 pub const NAVAL: &str = native_naval::battles_log_view::DETAIL;
+pub const SINKING: &str = native_naval::sinkings_log_view::DETAIL;
 pub const SIZE: (f32, f32) = (1040.0, 760.0);
 pub const LAND_SPEC: Spec = Spec { endpoint: LAND, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
 pub const NAVAL_SPEC: Spec = Spec { endpoint: NAVAL, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
+pub const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit: Fit::Centred, pauses: true, facts: false };
 
 pub const HEADER: f32 = app_state::details::HEADER;
 pub const NOTES: f32 = 24.0;
@@ -27,6 +29,7 @@ pub const PLAY_SECONDS: f64 = 12.0;
 
 pub const LAND_TITLE: &str = "Land battle";
 pub const NAVAL_TITLE: &str = "Naval battle";
+pub const SINKING_TITLE: &str = "Ship sunk";
 pub const LINKING: &str = "Finding the battle in the recording…";
 pub const NOT_A_BATTLE: &str = "That row names no battle the window can open.";
 pub const MAP_OTHER_WINDOW: &str = "The map is showing the battle in the window above. Raise this window to show it here.";
@@ -46,6 +49,7 @@ pub const BATTLE_WINDOW: &str = "Battle window";
 pub const NOT_BAKED: &str = "The battle can't be found until this campaign's tables are built.";
 pub const NOT_A_LOG: &str = "The battle links were not read as a log";
 pub const LAND_COURSE_MISSING: &str = "The recording has no course rows for this battle at this date.";
+pub const NAVAL_DETAIL_MISSING: &str = "The recording has no detail rows for this naval battle at this date.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tab {
@@ -94,15 +98,28 @@ pub fn parse(subject: &str) -> Option<(&str, OccurrenceId)> {
 pub fn kind(endpoint: &str) -> Option<BattleKind> {
     match endpoint {
         LAND => Some(BattleKind::Land),
-        NAVAL => Some(BattleKind::Naval),
+        NAVAL | SINKING => Some(BattleKind::Naval),
         _ => None,
     }
+}
+
+pub fn is_sinking(endpoint: &str) -> bool {
+    endpoint == SINKING
 }
 
 pub fn title(kind: BattleKind) -> &'static str {
     match kind {
         BattleKind::Land => LAND_TITLE,
         BattleKind::Naval => NAVAL_TITLE,
+    }
+}
+
+pub fn title_for(endpoint: &str) -> Option<&'static str> {
+    match endpoint {
+        LAND => Some(LAND_TITLE),
+        NAVAL => Some(NAVAL_TITLE),
+        SINKING => Some(SINKING_TITLE),
+        _ => None,
     }
 }
 
@@ -143,6 +160,65 @@ pub fn read_land_course(
         return Ok(None);
     };
     native_land::detail::land_battle::read_course_with(read, key, as_of)
+}
+
+pub fn read_naval_detail(
+    subject: &str,
+    as_of: i32,
+    read: &mut impl FnMut(i32, Ask) -> Result<Page, String>,
+) -> Result<Option<game_model::naval_battle::NavalBattleDetail>, String> {
+    let key_str = parse(subject).map_or(subject, |(key, _)| key);
+    let Some(key) = NavalBattleKey::parse(key_str) else {
+        return Ok(None);
+    };
+    native_naval::detail::naval_battle::read_detail_with(read, key, as_of)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SinkingResolution {
+    pub summary: Option<game_model::naval_battle::SinkingSummary>,
+    pub linked: Result<(BattleSelection, NavalBattleKey), String>,
+    pub retryable: bool,
+}
+
+pub fn resolve_sinking(
+    subject: &str,
+    scope: &Scope,
+    as_of: i32,
+    branch: HourSpan,
+    read_sinkings: &mut impl FnMut(i32, Ask) -> Result<Page, String>,
+    read_links: &mut impl FnMut(i32, Ask) -> Result<Page, String>,
+) -> Result<SinkingResolution, String> {
+    let Some((_sink_hour, occurrence)) = game_model::naval_battle::parse_sinking_subject(subject) else {
+        return Ok(SinkingResolution {
+            summary: None,
+            linked: Err(NOT_A_BATTLE.to_owned()),
+            retryable: false,
+        });
+    };
+    let Some((summary, occ)) = native_naval::detail::naval_battle::read_sinking_summary_with(read_sinkings, occurrence, as_of)? else {
+        return Ok(SinkingResolution {
+            summary: None,
+            linked: Err(game_model::battle_link::BATTLE_NOT_RECORDED_AT_HOUR.to_owned()),
+            retryable: false,
+        });
+    };
+    let linked = match native_naval::battle_link::resolve_sinking_occurrence_with(read_links, scope, &occ, as_of)? {
+        LinkResolution::Linked(link) => {
+            let key = if let Some(combat) = link.combat {
+                Some(NavalBattleKey::Live { combat, first_hour: link.start_hour })
+            } else {
+                link.result.map(|res| NavalBattleKey::Result { id: res.id })
+            };
+            match (key, link.at_hour(as_of, branch, Some(summary.sink_hour))) {
+                (Some(key), Ok(selection)) => Ok((selection, key)),
+                (_, Err(why)) => Err(why),
+                (None, Ok(_)) => Err(game_model::battle_link::BATTLE_NOT_RECORDED_AT_HOUR.to_owned()),
+            }
+        }
+        LinkResolution::Unlinked { reason, .. } => Err(reason),
+    };
+    Ok(SinkingResolution { summary: Some(summary), linked, retryable: false })
 }
 
 pub fn read_log(store: &std::sync::Mutex<dashboard_engine::store::Store>, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
@@ -390,6 +466,7 @@ pub enum Link {
 pub struct Wanted {
     pub id: DetailId,
     pub kind: BattleKind,
+    pub sinking: bool,
     pub subject: String,
     pub as_of: i32,
 }
@@ -437,9 +514,13 @@ pub fn battle_of(selection: &BattleSelection) -> Option<surface::Battle> {
 
 pub struct Held {
     pub kind: BattleKind,
+    pub sinking_window: bool,
     pub subject: String,
     pub link: Link,
     pub land_course: land_battle::CourseState,
+    pub naval_detail: naval_battle::DetailState,
+    pub sinking: naval_battle::SinkingState,
+    pub detail_key: Option<NavalBattleKey>,
     pub tab: Tab,
     pub scroll: f32,
     pub content_height: f32,
@@ -465,11 +546,19 @@ pub struct Held {
 
 impl Held {
     fn new(kind: BattleKind, subject: String) -> Self {
+        Self::new_window(kind, false, subject)
+    }
+
+    fn new_window(kind: BattleKind, sinking_window: bool, subject: String) -> Self {
         Self {
             kind,
+            sinking_window,
             subject,
             link: Link::Wanted,
             land_course: land_battle::CourseState::Wanted,
+            naval_detail: naval_battle::DetailState::Wanted,
+            sinking: if sinking_window { naval_battle::SinkingState::Loading } else { naval_battle::SinkingState::None },
+            detail_key: None,
             tab: Tab::Battle,
             scroll: 0.0,
             content_height: 0.0,
@@ -500,6 +589,48 @@ impl Held {
             Ok(None) => land_battle::CourseState::Missing(LAND_COURSE_MISSING.to_owned()),
             Err(why) => land_battle::CourseState::Failed(why),
         };
+    }
+
+    pub fn naval_detail_loaded(&mut self, result: Result<Option<game_model::naval_battle::NavalBattleDetail>, String>) {
+        self.naval_detail = match result {
+            Ok(Some(detail)) => naval_battle::DetailState::Ready(Arc::new(detail)),
+            Ok(None) => naval_battle::DetailState::Missing(NAVAL_DETAIL_MISSING.to_owned()),
+            Err(why) => naval_battle::DetailState::Failed(why),
+        };
+    }
+
+    pub fn sinking_resolved(&mut self, result: Result<SinkingResolution, String>) {
+        match result {
+            Ok(SinkingResolution { summary, linked: Ok((selection, key)), .. }) => {
+                self.linked(Ok(selection));
+                self.detail_key = Some(key);
+                self.naval_detail = naval_battle::DetailState::Wanted;
+                self.sinking = match summary {
+                    Some(summary) => naval_battle::SinkingState::Linked { summary: Arc::new(summary), key },
+                    None => naval_battle::SinkingState::None,
+                };
+            }
+            Ok(SinkingResolution { summary, linked: Err(why), retryable }) => {
+                self.link = Link::Refused(why.clone());
+                self.sinking = naval_battle::SinkingState::Unlinked {
+                    summary: summary.map(Arc::new),
+                    reason: why,
+                    retryable,
+                };
+            }
+            Err(why) => {
+                self.link = Link::Refused(why.clone());
+                self.sinking = naval_battle::SinkingState::Unlinked {
+                    summary: None,
+                    reason: why,
+                    retryable: true,
+                };
+            }
+        }
+    }
+
+    pub fn showing_unlinked_sinking(&self) -> bool {
+        self.sinking_window && matches!(self.sinking, naval_battle::SinkingState::Loading | naval_battle::SinkingState::Unlinked { .. })
     }
 
     pub fn max_scroll(&self) -> f32 {
@@ -563,13 +694,16 @@ impl Held {
     }
 
     pub fn wants_view(&self) -> bool {
-        self.tab == Tab::Battle && !self.reached && self.selection().zip(self.clock.as_ref()).is_some_and(|(selection, clock)| {
-            let hour = match &self.ending {
-                Some(ending) if clock.hour() >= ending.from => clock.hour().min(ending.until),
-                _ => clock.hour(),
-            };
-            selection.battle_tab_refusal(hour).is_none()
-        })
+        !self.showing_unlinked_sinking()
+            && self.tab == Tab::Battle
+            && !self.reached
+            && self.selection().zip(self.clock.as_ref()).is_some_and(|(selection, clock)| {
+                let hour = match &self.ending {
+                    Some(ending) if clock.hour() >= ending.from => clock.hour().min(ending.until),
+                    _ => clock.hour(),
+                };
+                selection.battle_tab_refusal(hour).is_none()
+            })
     }
 
     pub fn press(&mut self, hit: Hit) -> bool {
@@ -590,6 +724,15 @@ impl Held {
                     self.land_course = land_battle::CourseState::Wanted;
                     return true;
                 }
+                if self.kind == BattleKind::Naval && matches!(self.naval_detail, naval_battle::DetailState::Failed(_)) {
+                    self.naval_detail = naval_battle::DetailState::Wanted;
+                    return true;
+                }
+                if matches!(self.sinking, naval_battle::SinkingState::Unlinked { retryable: true, .. }) {
+                    self.link = Link::Wanted;
+                    self.sinking = naval_battle::SinkingState::Loading;
+                    return true;
+                }
                 false
             }
             _ => false,
@@ -597,7 +740,7 @@ impl Held {
     }
 
     pub fn key(&mut self, key: egui::Key, shift: bool) -> bool {
-        if self.tab == Tab::Details {
+        if self.tab == Tab::Details || self.showing_unlinked_sinking() {
             let page = self.laid.as_ref().map_or(240.0, |laid| laid.body.height().max(40.0));
             match key {
                 egui::Key::ArrowUp => {
@@ -737,10 +880,11 @@ impl Battles {
         let mut wanted = Vec::new();
         for window in open {
             let Some(kind) = kind(&window.endpoint) else { continue };
-            let held = self.held.entry(window.id).or_insert_with(|| Held::new(kind, window.subject.clone()));
+            let sinking = is_sinking(&window.endpoint);
+            let held = self.held.entry(window.id).or_insert_with(|| Held::new_window(kind, sinking, window.subject.clone()));
             if held.link == Link::Wanted {
                 held.link = Link::Asked;
-                wanted.push(Wanted { id: window.id, kind, subject: window.subject.clone(), as_of: window.hour });
+                wanted.push(Wanted { id: window.id, kind, sinking, subject: window.subject.clone(), as_of: window.hour });
             }
         }
         wanted
@@ -752,13 +896,43 @@ impl Battles {
         }
     }
 
+    pub fn sinking_resolved(&mut self, id: DetailId, result: Result<SinkingResolution, String>) {
+        if let Some(held) = self.held.get_mut(&id) {
+            held.sinking_resolved(result);
+        }
+    }
+
     pub fn follow_courses(&mut self, details: &Details) -> Vec<WantedCourse> {
         let mut wanted = Vec::new();
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
-            if held.kind == BattleKind::Land && held.land_course == land_battle::CourseState::Wanted {
-                held.land_course = land_battle::CourseState::Loading;
-                wanted.push(WantedCourse { id: window.id, kind: held.kind, subject: window.subject.clone(), as_of: window.hour });
+            match held.kind {
+                BattleKind::Land if held.land_course == land_battle::CourseState::Wanted => {
+                    held.land_course = land_battle::CourseState::Loading;
+                    wanted.push(WantedCourse { id: window.id, kind: BattleKind::Land, subject: window.subject.clone(), as_of: window.hour });
+                }
+                BattleKind::Naval if held.naval_detail == naval_battle::DetailState::Wanted => {
+                    if held.sinking_window {
+                        if let Some(key) = held.detail_key {
+                            held.naval_detail = naval_battle::DetailState::Loading;
+                            wanted.push(WantedCourse {
+                                id: window.id,
+                                kind: BattleKind::Naval,
+                                subject: key.encode(),
+                                as_of: window.hour,
+                            });
+                        }
+                    } else {
+                        held.naval_detail = naval_battle::DetailState::Loading;
+                        wanted.push(WantedCourse {
+                            id: window.id,
+                            kind: BattleKind::Naval,
+                            subject: window.subject.clone(),
+                            as_of: window.hour,
+                        });
+                    }
+                }
+                _ => {}
             }
         }
         wanted
@@ -767,6 +941,12 @@ impl Battles {
     pub fn land_course_loaded(&mut self, id: DetailId, result: Result<Option<game_model::land_battle::LandBattleCourse>, String>) {
         if let Some(held) = self.held.get_mut(&id) {
             held.land_course_loaded(result);
+        }
+    }
+
+    pub fn naval_detail_loaded(&mut self, id: DetailId, result: Result<Option<game_model::naval_battle::NavalBattleDetail>, String>) {
+        if let Some(held) = self.held.get_mut(&id) {
+            held.naval_detail_loaded(result);
         }
     }
 
@@ -1021,6 +1201,8 @@ impl Look<'_> {
         self.held.notes.hash(&mut hasher);
         self.held.hover.as_ref().map(|hover| (&hover.label, &hover.detail)).hash(&mut hasher);
         self.held.land_course.hash_into(&mut hasher);
+        self.held.naval_detail.hash_into(&mut hasher);
+        self.held.sinking.hash_into(&mut hasher);
         if let Some(clock) = &self.held.clock {
             [clock.hour(), clock.span().first, clock.span().last].hash(&mut hasher);
             clock.playing().hash(&mut hasher);
@@ -1072,12 +1254,14 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
             land_battle::header_span(held.land_course.course(), look.as_of, clock_span),
         ),
         BattleKind::Naval => (
-            look.title.to_owned(),
-            clock_span.map(|span| widget_core::date::format_date_range(span.first, span.last)),
+            naval_battle::header_title(held.naval_detail.detail(), &held.sinking, look.title),
+            naval_battle::header_span(held.naval_detail.detail(), &held.sinking, look.as_of, clock_span),
         ),
     };
+    let has_dynamic = (held.kind == BattleKind::Land && held.land_course.course().is_some())
+        || (held.kind == BattleKind::Naval && (held.naval_detail.detail().is_some() || held.sinking.summary().is_some()));
     let title_line = match &span_text {
-        Some(span) if held.kind == BattleKind::Land && held.land_course.course().is_some() => format!("{display_title} · {span}"),
+        Some(span) if has_dynamic => format!("{display_title} · {span}"),
         _ => display_title.clone(),
     };
     let shaped = text.shape(&title_line, &title_style, Some(title_room));
@@ -1107,9 +1291,13 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
     let transport = Rect::new(0.0, (h - c.battle_transport_height).max(header), w, h);
     let notes_line = Rect::new(0.0, (transport.y0 - c.battle_notes_height).max(header), w, transport.y0);
     let local_hour = held.clock.as_ref().map_or(look.as_of, Local::hour);
-    let body_top = if held.kind == BattleKind::Land && notes_line.y0 > header + c.battle_sides_height + pad {
+    let unlinked_sinking = held.showing_unlinked_sinking();
+    let body_top = if !unlinked_sinking && notes_line.y0 > header + c.battle_sides_height + pad {
         let sides_rect = Rect::new(0.0, header + half_pad, w, header + half_pad + c.battle_sides_height);
-        land_battle::lay_sides(&mut b, sides_rect, &held.land_course, local_hour, look.as_of, clock_span, look.resolve_country, tokens, text, &mut nodes);
+        match held.kind {
+            BattleKind::Land => land_battle::lay_sides(&mut b, sides_rect, &held.land_course, local_hour, look.as_of, clock_span, look.resolve_country, tokens, text, &mut nodes),
+            BattleKind::Naval => naval_battle::lay_sides(&mut b, sides_rect, &held.naval_detail, local_hour, look.as_of, clock_span, look.resolve_country, tokens, text, &mut nodes),
+        }
         sides_rect.y1 + half_pad
     } else {
         header
@@ -1117,7 +1305,18 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
     let body = Rect::new(0.0, body_top, w, notes_line.y0.max(body_top));
     let mut content_height = 0.0;
     let mut max_scroll = 0.0;
-    if held.tab == Tab::Details {
+    if unlinked_sinking {
+        let inner = body.inset(pad);
+        b.rect(Key::of("battle body"), inner, &RectStyle::fill(ink(ColourRole::SurfaceCanvas)).radius(half_pad));
+        hits.push((body, Hit::Body));
+        let laid = naval_battle::lay_unlinked_sinking(&mut b, inner, &held.sinking, held.scroll, look.resolve_country, tokens, text);
+        content_height = laid.content_height;
+        max_scroll = (laid.content_height - inner.height()).max(0.0);
+        if let Some(retry) = laid.retry_rect {
+            hits.push((retry, Hit::Retry));
+        }
+        nodes.extend(laid.nodes);
+    } else if held.tab == Tab::Details {
         let inner = body.inset(pad);
         b.rect(Key::of("battle body"), inner, &RectStyle::fill(ink(ColourRole::SurfaceCanvas)).radius(half_pad));
         hits.push((body, Hit::Body));
@@ -1132,12 +1331,13 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
                 nodes.extend(laid.nodes);
             }
             BattleKind::Naval => {
-                let note = look.note.map(str::to_owned);
-                if let Some(note) = &note {
-                    let shaped = text.shape(note, &body_style, Some((inner.width() - (pad + pad)).max(0.0)));
-                    b.text(key(Hit::Body), Point::new(inner.x0 + f32::midpoint(inner.width() - shaped.width, 0.0), widget_core::ctx::baseline(inner.y0, inner.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
+                let laid = naval_battle::lay_details(&mut b, inner, &held.naval_detail, &held.sinking, local_hour, look.as_of, clock_span, held.scroll, tokens, text);
+                content_height = laid.content_height;
+                max_scroll = (laid.content_height - inner.height()).max(0.0);
+                if let Some(retry) = laid.retry_rect {
+                    hits.push((retry, Hit::Retry));
                 }
-                nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: body });
+                nodes.extend(laid.nodes);
             }
         }
     } else {
@@ -1152,8 +1352,12 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
         hits.push((body, Hit::Body));
         nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: body });
     }
-    if held.tab == Tab::Details {
-        let line = format!("Recorded battle figures · {}", hour_text(local_hour, &held.gaps));
+    if held.tab == Tab::Details || unlinked_sinking {
+        let line = if unlinked_sinking {
+            "Recorded sinking facts".to_owned()
+        } else {
+            format!("Recorded battle figures · {}", hour_text(local_hour, &held.gaps))
+        };
         let shaped = text.shape(&line, &label_style, Some((w - (pad + pad)).max(0.0)));
         b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextTertiary));
         nodes.push(crate::access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
