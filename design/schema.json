@@ -1299,13 +1299,19 @@
    "highlight": "text",
    "edge": "text",
    "edgeWidth": "text",
+   "legible": ["text"],
+   "grain": "number",
    "surfaces": {
     "*": {
      "tint": "text",
      "flatTint": "text",
      "blur": "text",
+     "saturation": {"dark": "number", "light": "number"},
+     "rim": "number",
+     "solid": "bool",
      "radius": "text",
-     "elevation": "text"
+     "elevation": "text",
+     "use?": "text"
     }
    },
    "use?": "text"

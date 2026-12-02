@@ -21,6 +21,9 @@ name = "family-bench"
 [[bin]]
 name = "dashboard-demo"
 
+[[bin]]
+name = "glass-shot"
+
 [dependencies]
 dashboard-engine.workspace = true
 dataset.workspace = true

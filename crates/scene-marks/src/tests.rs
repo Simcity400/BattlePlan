@@ -1878,6 +1878,35 @@ fn a_record_with_a_nan_pattern_equals_its_own_copy() {
 }
 
 #[test]
+fn a_glass_surface_lays_its_shadows_beneath_one_record_that_carries_the_whole_material() {
+    let t = scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE);
+    let m = t.material(scene_style::GlassSurface::Overlay);
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.glass_surface(Key::of("pop"), Rect::new(10.0, 10.0, 90.0, 70.0), &m);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let drawn: Vec<Record> = scene.draw_list().into_iter().map(|(r, _)| r).collect();
+    let shadows = m.shadow.iter().filter(|s| s.colour.alpha > 0.0).count();
+    assert_eq!(drawn.len(), shadows + 1);
+    assert!(drawn[..shadows].iter().all(|r| r.kind == crate::record::kind::SHADOW), "the shadows lie beneath the glass");
+    let g = drawn[shadows];
+    assert_eq!((g.kind, g.color, g.color2), (crate::record::kind::GLASS, Color::from(m.tint).0, Color::from(m.flat_tint).0));
+    assert_eq!((g.f[2], g.f[3], g.b[0], g.b[1], g.b[2]), (1.0, m.blur, m.radius, m.edge_width, m.saturation));
+    let packed = g.b[3].to_bits();
+    assert!(crate::record::glass::is_material(packed));
+    let window = [packed & 0xff, (packed >> 8) & 0xff].map(|v| v as f32 / 255.0);
+    assert_eq!(window, m.window, "the window is carried exactly as the material quantised it");
+    assert_eq!(packed & crate::record::glass::SOLID != 0, m.solid);
+    assert!(!f32::from_bits(packed).is_nan(), "the packed material is never a NaN pattern");
+    let solid = t.material(scene_style::GlassSurface::Chrome);
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.glass_surface(Key::of("bar"), Rect::new(0.0, 0.0, 10.0, 10.0), &solid);
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert!(solid.solid && scene.draw_list().iter().any(|(r, _)| r.kind == crate::record::kind::GLASS && r.b[3].to_bits() & crate::record::glass::SOLID != 0));
+}
+
+#[test]
 fn sliding_a_window_of_joined_rows_writes_order_only_for_the_rows_that_moved() {
     use crate::work::{ORDER_PUTS, take};
     let window = |b: &mut SceneBuilder, from: u32| {

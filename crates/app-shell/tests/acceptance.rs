@@ -2320,6 +2320,7 @@ fn glass_radius_and_chart_motion_restyle_the_app_in_those_values_and_nothing_els
         motion: plain.motion,
         followers: plain.followers,
         appearance: plain.appearance,
+        materials: plain.materials,
         ..styled
     };
     assert_eq!(only, plain, "nothing else in the resolved style moves");

@@ -1,10 +1,18 @@
 struct U {
     page: vec2f,
     tier: u32,
-    live: u32,
+    pad0: u32,
     text_gamma: vec2f,
-    backdrop_scale: vec2f,
-    live_rect: vec4f,
+    saturation: f32,
+    pad1: f32,
+};
+
+struct Band {
+    rects: array<vec4f, 4>,
+    count: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 };
 
 struct Rec {
@@ -64,9 +72,13 @@ struct Art {
 @group(0) @binding(8) var<storage, read> ramps: array<vec4f>;
 @group(0) @binding(9) var glyph_tex: texture_2d_array<f32>;
 @group(0) @binding(10) var art_tex: texture_2d_array<f32>;
-@group(0) @binding(11) var backdrop_tex: texture_2d<f32>;
-@group(0) @binding(12) var live_tex: texture_2d<f32>;
 @group(0) @binding(13) var lin: sampler;
+@group(1) @binding(0) var<uniform> band: Band;
+@group(1) @binding(1) var region0: texture_2d<f32>;
+@group(1) @binding(2) var region1: texture_2d<f32>;
+@group(1) @binding(3) var region2: texture_2d<f32>;
+@group(1) @binding(4) var region3: texture_2d<f32>;
+@group(1) @binding(5) var backdrop_tex: texture_2d<f32>;
 
 struct VOut {
     @builtin(position) pos: vec4f,
@@ -78,6 +90,12 @@ struct VOut {
     @location(5) @interpolate(flat) c1: vec4f,
     @location(6) @interpolate(flat) info: vec4u,
 };
+
+fn srgb_to_linear(c: vec3f) -> vec3f {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3f(2.4));
+    return select(hi, lo, c <= vec3f(0.04045));
+}
 
 fn linear_to_srgb(c: vec3f) -> vec3f {
     let lo = c * 12.92;
@@ -218,6 +236,14 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
             o.g0 = vec4f(c, a.x, ro);
             o.g1 = vec4f(a.z, a.w, r.b.z, 0.0);
         }
+        case 8u: {
+            let rr = sort_rect(org + xf(s, a.xy), org + xf(s, a.zw));
+            quad = rr + vec4f(-1.0, -1.0, 1.0, 1.0);
+            o.g0 = rr;
+            o.g1 = r.f;
+            o.g2 = r.b;
+            o.info.z = bitcast<u32>(r.b.w);
+        }
         case 7u: {
             let rs = sort_rect(org + xf(s, a.xy), org + xf(s, a.zw));
             let rc = sort_rect(org + xf(s, r.f.xy), org + xf(s, r.f.zw));
@@ -260,7 +286,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         o.g1.z = opacity;
     } else if (kind == 9u && (flags & 2u) != 0u) {
         o.g1.w = opacity;
-    } else {
+    } else if (kind != 8u) {
         o.c0.a = o.c0.a * opacity;
         o.c1.a = o.c1.a * opacity;
     }
@@ -329,6 +355,74 @@ fn ramp(id: u32, t: f32) -> vec4f {
     let i = min(u32(floor(x)), n - 2u);
     let f = x - f32(i);
     return vec4f(linear_to_srgb(oklab_to_linear(mix(ramps[base + 1u + i].xyz, ramps[base + 2u + i].xyz, f))), 1.0);
+}
+
+fn saturated(rgb: vec3f, amount: f32) -> vec3f {
+    let luma = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
+    return clamp(mix(vec3f(luma), rgb, amount), vec3f(0.0), vec3f(1.0));
+}
+
+fn held(rgb: vec3f, window: vec2f) -> vec3f {
+    var lin = srgb_to_linear(clamp(rgb, vec3f(0.0), vec3f(1.0)));
+    let y = dot(lin, vec3f(0.2126, 0.7152, 0.0722));
+    if (y > window.y && y > 0.0) {
+        lin = lin * (window.y / y);
+    } else if (y < window.x && y < 1.0) {
+        lin = lin + (vec3f(1.0) - lin) * ((window.x - y) / (1.0 - y));
+    }
+    return linear_to_srgb(lin);
+}
+
+fn noise(p: vec2f, seed: u32) -> f32 {
+    let q = vec2u(vec2i(floor(p)) + vec2i(65536));
+    var h = q.x * 1664525u + q.y * 1013904223u + seed * 2654435769u;
+    h = (h ^ (h >> 16u)) * 2246822519u;
+    h = (h ^ (h >> 13u)) * 3266489917u;
+    h = h ^ (h >> 16u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+
+fn inside(px: vec2f, r: vec4f) -> bool {
+    return px.x >= r.x && px.y >= r.y && px.x < r.z && px.y < r.w;
+}
+
+fn at(px: vec2f, r: vec4f) -> vec2f {
+    return (px - r.xy) / max(r.zw - r.xy, vec2f(1.0));
+}
+
+fn behind(px: vec2f, live: bool) -> vec4f {
+    if (!live) {
+        return vec4f(textureSampleLevel(backdrop_tex, lin, px / u.page, 0.0).rgb, 1.0);
+    }
+    if (band.count > 0u && inside(px, band.rects[0])) {
+        return vec4f(textureSampleLevel(region0, lin, at(px, band.rects[0]), 0.0).rgb, 1.0);
+    }
+    if (band.count > 1u && inside(px, band.rects[1])) {
+        return vec4f(textureSampleLevel(region1, lin, at(px, band.rects[1]), 0.0).rgb, 1.0);
+    }
+    if (band.count > 2u && inside(px, band.rects[2])) {
+        return vec4f(textureSampleLevel(region2, lin, at(px, band.rects[2]), 0.0).rgb, 1.0);
+    }
+    if (band.count > 3u && inside(px, band.rects[3])) {
+        return vec4f(textureSampleLevel(region3, lin, at(px, band.rects[3]), 0.0).rgb, 1.0);
+    }
+    return vec4f(0.0);
+}
+
+fn rim_light(px: vec2f, rr: vec4f, radius: f32) -> f32 {
+    let c = (rr.xy + rr.zw) * 0.5;
+    let h = (rr.zw - rr.xy) * 0.5;
+    let q = px - c;
+    let k = abs(q) - h + vec2f(min(radius, min(h.x, h.y)));
+    var n: vec2f;
+    if (k.x > 0.0 && k.y > 0.0) {
+        n = normalize(k) * sign(q);
+    } else if (k.x > k.y) {
+        n = vec2f(sign(q.x), 0.0);
+    } else {
+        n = vec2f(0.0, sign(q.y));
+    }
+    return -n.y;
 }
 
 fn erf_approx(x: f32) -> f32 {
@@ -499,27 +593,45 @@ fn fs(i: VOut) -> @location(0) vec4f {
             let cov = clamp(0.5 - d, 0.0, 1.0);
             let opacity = i.g1.w;
             let live = i.g1.z > 0.5;
-            let full = u.tier == 0u && (!live || u.live == 1u);
+            let packed = i.info.z;
+            let material = (packed & 0x80000000u) != 0u;
+            let solid = u.tier == 3u || (material && (packed & 0x800000u) != 0u);
+            let blurs = u.tier == 0u || u.tier == 2u;
+            var found = vec4f(0.0);
+            if (blurs && !solid) {
+                found = behind(i.px, live);
+            }
             var base: vec4f;
-            if (full) {
-                var bg: vec3f;
-                if (live) {
-                    bg = textureSampleLevel(live_tex, lin, (i.px - u.live_rect.xy) / max(u.live_rect.zw - u.live_rect.xy, vec2f(1.0)), 0.0).rgb;
-                } else {
-                    bg = textureSampleLevel(backdrop_tex, lin, i.px / u.page, 0.0).rgb;
+            if (solid) {
+                base = vec4f(i.c1.rgb, 1.0);
+            } else if (found.a > 0.5) {
+                var bg = saturated(found.rgb, select(u.saturation, i.g2.z, material));
+                if (material) {
+                    bg = held(bg, vec2f(f32(packed & 0xffu), f32((packed >> 8u) & 0xffu)) / 255.0);
+                    let grain = f32((packed >> 24u) & 0x3fu) / 16.0;
+                    bg = bg + vec3f((noise(i.px - i.g0.xy, 7u) - 0.5) * grain / 255.0);
                 }
-                let tint = unpack(i.info.z);
-                base = vec4f(mix(bg, tint.rgb, tint.a), 1.0);
+                base = vec4f(mix(bg, i.c0.rgb, i.c0.a), 1.0);
             } else {
-                base = premul(unpack(i.info.w));
+                base = premul(i.c1);
             }
             let hl = unpack(bitcast<u32>(i.g1.x));
-            let edge = unpack(bitcast<u32>(i.g1.y));
+            var edge = unpack(bitcast<u32>(i.g1.y));
+            if (material) {
+                let rim = f32((packed >> 16u) & 0x7fu) / 127.0;
+                let light = rim_light(i.px, i.g0, i.g2.x);
+                let lit = dot(edge.rgb, vec3f(0.2126, 0.7152, 0.0722)) > 0.5;
+                edge.a = clamp(edge.a * select(1.0 - rim * light, 1.0 + rim * light, lit), 0.0, 1.0);
+            }
             let d_shift = rect_sd(i.px - vec2f(0.0, 1.0), i.g0, i.g2.x, 0u);
             let hl_cov = clamp(0.5 + d_shift, 0.0, 1.0);
             let edge_cov = clamp(d + i.g2.y + 0.5, 0.0, 1.0);
             var col = over(premul(hl) * hl_cov, base);
             col = over(premul(edge) * edge_cov, col);
+            if (material) {
+                let dither = (noise(i.px, 1u) + noise(i.px, 2u) - 1.0) / 255.0;
+                col = vec4f(col.rgb + vec3f(dither) * col.a, col.a);
+            }
             return col * cov * opacity;
         }
         default: {
