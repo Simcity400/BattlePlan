@@ -43,7 +43,7 @@ fn value_at(state: &State, row: usize, col: usize) -> Value {
     state.table.cell(row, col).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NO_ROW)))
 }
 
-fn resource_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn resource_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -95,6 +95,9 @@ fn resource_bars(options: &Options, state: &State, _: &Population, beside: &Besi
     let mut b = BarsBuilder::net(hour, "Net a day", net_fmt, ("In", "Out"), flow_fmt);
     b.unit("per day");
     b.caption(country_name, Some(&summary(short, unrecorded)));
+    if let Some(why) = &population.refused {
+        b.warn(why.as_str());
+    }
     for (_, res_id, who, net, supply, demand) in rows {
         b.row(&res_id.to_string(), who, net).in_out(supply, demand);
     }

@@ -49,6 +49,26 @@ fn kind(model: &crate::model::BarsModel, key: &str, column: &str) -> ValueKind {
 }
 
 #[test]
+fn bars_over_country_rows_carry_each_rows_tag_and_a_requested_absent_tag() {
+    let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("tag", "tag"), Column::new("battalions", "Battalions")]);
+    t.push(RowKey::from("KRR#0"), vec![name("Korr"), Cell::Paint(Paint::Series(0)), Cell::Empty, name("KRR"), known(20)]).unwrap();
+    t.push(RowKey::from("VXX#3"), vec![name("Vexx"), Cell::Paint(Paint::Series(1)), Cell::Empty, name("VXX#3"), known(10)]).unwrap();
+    let mut bind = Bind::race("battalions");
+    bind.only = Some(vec![RowKey::from("KRR"), RowKey::from("VXX"), RowKey::from("QRR")]);
+    let model = project(&bind, &t, 1).unwrap();
+    let country = |key: &str| {
+        let row = model.rows.position(&RowKey::from(key)).unwrap();
+        model.rows.cell(row, model.rows.column(col::COUNTRY).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str().to_owned())
+    };
+    assert_eq!(country("KRR#0").as_deref(), Some("KRR"));
+    assert_eq!(country("VXX#3").as_deref(), Some("VXX"), "a slot-qualified tag selects its bare tag");
+    assert_eq!(country("QRR").as_deref(), Some("QRR"), "a requested country with no row still selects it");
+    let plain = project(&Bind::race("battalions"), &army(), 1).unwrap();
+    let c = plain.rows.column(col::COUNTRY).unwrap();
+    assert!((0..plain.rows.len()).all(|i| matches!(plain.rows.cell(i, c), Cell::Empty)), "rows of a dataset without tags are not countries");
+}
+
+#[test]
 fn a_race_orders_by_value_then_name_and_keeps_missing_rows_last_as_missing() {
     let mut bind = Bind::race("battalions");
     bind.ranks = true;
@@ -299,7 +319,14 @@ fn paired_need_net_and_opponent_measures_bind_two_figures_of_each_row_and_keep_a
     let paired = project(&Bind::paired("taken", "dealt"), &fronts(), 7).unwrap();
     assert_eq!((paired.spec.0.form, keys(&paired)), (Form::Paired, vec!["KQB", "KQA"]), "a butterfly of two columns, ordered by the left one");
     assert_eq!(kind(&paired, "KQB", col::RIGHT), ValueKind::NotRecorded, "a side not recorded stays missing, never zero");
-    assert_eq!(project(&Bind::stacked_pair("taken", "dealt"), &fronts(), 7).unwrap().spec.0.form, Form::StackedPair);
+    let stacked = project(&Bind::stacked_pair("taken", "dealt"), &fronts(), 7).unwrap();
+    assert_eq!(stacked.spec.0.form, Form::StackedPair);
+    for side in [col::LEFT, col::RIGHT] {
+        let header = &stacked.rows.columns()[stacked.rows.column(side).unwrap()].label;
+        let want = if &**header == "Taken" { 40 } else { 70 };
+        assert_eq!(cell(&stacked, "KQA", side).value().cloned(), Some(Value::known(Fixed::integer(want))), "each side's value sits under its own header ({header})");
+    }
+    assert_eq!(stacked.spec.0.right_header.as_deref(), Some("Taken"), "the top series is the first named");
     let need = project(&Bind::need("received", "requested"), &fronts(), 7).unwrap();
     assert_eq!((need.spec.0.form, cell(&need, "KQA", col::TARGET).value().cloned()), (Form::Race, Some(Value::known(Fixed::integer(8)))), "a race whose bars carry the need beside them");
     assert_eq!(kind(&need, "KQB", col::TARGET), ValueKind::NotRecorded);

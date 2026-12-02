@@ -20,6 +20,27 @@ enum Icon {
     Failure,
 }
 
+pub fn warning_rects(count: usize, body: Rect, top: f32, cx: &Ctx<'_>) -> Vec<Rect> {
+    let h = cx.styles.table.warning_height;
+    (0..count).map(|i| Rect::new(body.x0, top + h * i as f32, body.x1, top + h * (i + 1) as f32)).collect()
+}
+
+pub fn warning_text(warning: &str, body: Rect, cx: &Ctx<'_>) -> ShapedText {
+    cx.shape(warning, TypeRole::Label, Some(body.width()))
+}
+
+pub fn warning_marks<T: Hash + Clone>(family: &'static str, lines: &[(Rect, ShapedText)], warnings: &[std::sync::Arc<str>], parent: Option<Key>, cx: &Ctx<'_>, out: &mut Out<T>) {
+    for (i, (rect, text)) in lines.iter().enumerate() {
+        let key = Key::of((family, "warning", i));
+        out.b.text(key, Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, cx.ink(cx.styles.table.warning_ink));
+        let node = Node::new(key, Role::Alert, *rect).name(warnings.get(i).map_or_else(String::new, ToString::to_string));
+        match parent {
+            Some(parent) => out.b.node_in(node, parent),
+            None => out.node(node),
+        };
+    }
+}
+
 pub fn opacity(body: &Body, cx: &Ctx<'_>) -> f32 {
     match body {
         Body::Held { .. } => cx.styles.frame.held_opacity,

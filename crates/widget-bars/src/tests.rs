@@ -109,6 +109,44 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
 }
 
 #[test]
+fn a_warning_line_says_what_the_bars_withhold_above_the_rows_and_to_assistive_technology() {
+    let kit = Kit::new();
+    let plain = race_model();
+    let mut b = BarsBuilder::race(100, "Factories", Format::Integer);
+    b.warn("2 rows are withheld: their country is not known").warn("2 rows are withheld: their country is not known").caption(tv("Factories"), None);
+    b.row("GER", who("Gerlan", 0), known(293));
+    let m = b.build().unwrap();
+    assert_eq!(&*m.spec.0.warnings, [Arc::<str>::from("2 rows are withheld: their country is not known")], "one line per distinct warning");
+    let body = canvas(&kit, 540.0, 260.0);
+    let d = draw(&kit, &m, None, &BarsState::default(), body);
+    let line = d.scene.semantics().into_iter().find(|n| n.role == Role::Alert).expect("the warning is an alert");
+    assert_eq!(line.name, "2 rows are withheld: their country is not known");
+    assert_eq!(d.layout.warnings.len(), 1);
+    let (rect, _) = &d.layout.warnings[0];
+    assert!((rect.height() - kit.styles.table.warning_height).abs() < 1e-3, "the table's warning line height");
+    assert!(d.layout.caption.is_some_and(|c| c.y0 >= rect.y1) && d.layout.rows_top >= rect.y1, "the caption and rows sit below it");
+    let quiet = draw(&kit, &plain, None, &BarsState::default(), body);
+    assert!(quiet.layout.warnings.is_empty() && quiet.scene.semantics().iter().all(|n| n.role != Role::Alert));
+    assert_eq!(Valid::<BarsModel>::read(&m.to_bytes()).unwrap(), m, "the warning travels with the model");
+}
+
+#[test]
+fn a_missing_picture_is_a_placeholder_that_names_what_is_missing_and_why() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Operatives", Format::Integer);
+    b.row("a", who("Ash Vole", 0).art(Art::missing("Portrait", "No single character is linked")), known(3));
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 540.0, 200.0));
+    assert!(d.picture.wants.art.is_empty(), "a missing picture is never asked for");
+    let p = d.layout.placed(&RowKey::from("a")).unwrap();
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Art { art, .. } if art.why_missing() == Some("No single character is linked"))), "it keeps its cell");
+    let words = "Portrait (No single character is linked) picture not available";
+    assert!(p.spoken.spoken.contains(words), "{}", p.spoken.spoken);
+    let tip = crate::tooltip(&m, &d.layout, &crate::BarTarget::Row(RowKey::from("a"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(words.into())));
+}
+
+#[test]
 fn a_need_draws_a_target_tick_and_the_shortfall_in_the_negative_ink() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(5, "Fuel", Format::Integer);
@@ -1944,6 +1982,30 @@ fn a_partly_known_caption_keeps_its_state_and_reason() {
     assert!(d.scene.semantics().iter().any(|n| n.role == Role::List && n.name.contains("German Reich") && n.name.contains("older hour")), "the list speaks it with its reason");
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("civ"))).unwrap();
     assert!(tip.note.as_deref().is_some_and(|n| n.contains("older hour")), "{:?}", tip.note);
+}
+
+#[test]
+fn a_country_bar_selects_its_country_by_click_and_by_keyboard_and_a_detail_comes_first() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
+    b.row("KRR#0", who("Korr", 0), known(30)).country("KRR");
+    b.row("VXX#3", who("Vexx", 1), known(20)).country("VXX").detail("detail:VXX");
+    b.row("pair", who("Pair", 2), known(10));
+    b.sorted(Direction::Descending);
+    let mut p = panel(&kit, (600.0, 200.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let show = vec![widget_core::Intent::ShowCountry { tag: Arc::from("KRR") }];
+    let at = p.layout().expect("layout").row_rect(0).centre();
+    let _ = p.press(&cx, at, widget_core::Button::Primary);
+    assert_eq!(p.release(&cx, at, widget_core::Button::Primary), show, "a click on a country's bar selects it");
+    nav(&mut p, &cx, widget_core::Nav::Home);
+    assert_eq!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0), show, "and so does the keyboard");
+    nav(&mut p, &cx, widget_core::Nav::Down);
+    assert_eq!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0), vec![widget_core::Intent::OpenDetail { detail: Arc::from("detail:VXX"), subject: Arc::from("VXX#3") }]);
+    nav(&mut p, &cx, widget_core::Nav::Down);
+    assert!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0).is_empty(), "a row that is no country offers nothing");
 }
 
 #[test]

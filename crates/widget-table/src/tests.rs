@@ -258,6 +258,56 @@ fn a_header_click_sorts_text_ascending_numbers_descending_and_flips_on_a_second_
 }
 
 #[test]
+fn a_column_with_a_sort_key_sorts_by_the_key_and_shows_its_text() {
+    let kit = Kit::new();
+    let build = |sorted: bool| {
+        let mut t = TableBuilder::new(1);
+        let name = t.who("name", "Country").pinned().id();
+        let key = t.figure("level-key", "Level key", Format::Integer).hidden().keep().id();
+        let level = t.text("level", "Level");
+        let level = if sorted { level.sort_by(key) } else { level }.id();
+        t.sort(level, Direction::Descending);
+        for (k, shown, by) in [("A", "0.3", known(30)), ("B", "0.25", known(25)), ("C", "1.05", known(105)), ("D", "0.5", Value::NotRecorded(reason("Level unread")))] {
+            t.row(k).who(name, Who::named(k)).label(level, shown).value(key, by);
+        }
+        t.build().unwrap().into_model()
+    };
+    let as_text = build(false);
+    assert_eq!(sorted_names(&as_text, &TableState::default()), ["C", "B", "D", "A"], "without a key the shown text sorts as text, so 0.25 passes 0.3");
+    let m = build(true);
+    assert_eq!(sorted_names(&m, &TableState::default()), ["C", "A", "B", "D"], "the key sorts, and an unread key sorts last");
+    let up = TableState { sort: Some(("level".into(), Direction::Ascending)), ..TableState::default() };
+    assert_eq!(sorted_names(&m, &up), ["B", "A", "C", "D"]);
+    let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
+    assert!(d.layout.fit.cols.iter().all(|c| c.column != 2), "the key column is never drawn");
+    assert!(d.layout.placed.iter().all(|p| p.rank == 0), "an unread key withholds every rank");
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("B"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.label == "Level") && tip.rows.iter().all(|r| r.label != "Level key"), "nor listed in a row's tooltip");
+    let mut t = TableBuilder::new(1);
+    let a = t.figure("a", "A", Format::Integer).id();
+    let b = t.text("b", "B").sort_by(a).id();
+    let c = t.text("c", "C").sort_by(b).id();
+    t.row("x").value(a, known(1)).label(b, "x").label(c, "y");
+    assert_eq!(t.build().unwrap_err(), BuildError::Invalid(Invalid::Sort), "a key that is itself sorted by another column is refused");
+}
+
+#[test]
+fn a_missing_picture_is_a_placeholder_that_names_what_is_missing_and_why() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let name = t.who("name", "Operative").pinned().id();
+    t.row("a").who(name, Who::named("Ash Vole").art(Art::missing("Portrait", "No single character is linked")));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(500.0, 200.0));
+    assert!(d.picture.wants.art.is_empty(), "a missing picture is never asked for");
+    let words = "Portrait (No single character is linked) picture not available";
+    let row = d.layout.placed(&RowKey::from("a")).unwrap();
+    assert!(row.cells().any(|c| c.spoken.contains(words)), "{:?}", row.cells().map(|c| c.spoken.clone()).collect::<Vec<_>>());
+    let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("a"))).unwrap();
+    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(words.into())));
+}
+
+#[test]
 fn a_narrow_table_hides_the_least_important_columns_first_and_scroll_mode_keeps_them() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);

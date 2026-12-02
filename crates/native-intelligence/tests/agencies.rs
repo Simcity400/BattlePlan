@@ -263,6 +263,7 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
     assert_eq!(cell(h0, "KRR#0", "defense"), &Cell::Text(TextValue::Known(Text::new("2.5").unwrap())));
     assert_eq!(cell(h0, "KRR#0", "active"), &Cell::Value(Value::known(Fixed::from(3i64))));
     assert_eq!(cell(h0, "KRR#0", "maximum"), &Cell::Value(Value::known(Fixed::from(5i64))));
+    assert_eq!(cell(h0, "KRR#0", "defense-level"), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())));
 
     assert!(matches!(cell(h0, "PQQ#2", "agency"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not text")));
     assert!(matches!(cell(h0, "PQQ#2", "upgrades"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("unauthenticated")));
@@ -300,6 +301,7 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
     let bare_h0 = &bare_states[&0];
     assert_eq!(&*bare_h0.table.columns()[bare_h0.table.column("defense").unwrap()].label, "Counter-intelligence");
     assert!(matches!(cell(bare_h0, "KRR#0", "defense"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("AGENCY_DEFENSE_LEVEL")));
+    assert_eq!(cell(bare_h0, "KRR#0", "defense-level"), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())), "the recorded level stays when its text cannot be formatted");
 }
 
 #[test]
@@ -318,6 +320,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
         Column::new("defense", "Spy Shield"),
         Column::new("active", "Active operatives").format(Format::Integer),
         Column::new("maximum", "Maximum operatives").format(Format::Integer),
+        Column::new("defense-level", "Counter-intelligence level").format(Format::Amount),
     ]);
     table
         .push(
@@ -329,9 +332,10 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 text("KRR"),
                 text("Silver Bureau"),
                 Cell::Value(Value::known(Fixed::from(5i64))),
-                text("2.5"),
+                text("0.3"),
                 Cell::Value(Value::known(Fixed::from(3i64))),
                 Cell::Value(Value::known(Fixed::from(5i64))),
+                Cell::Value(Value::known(Fixed::new(30_000, 5).unwrap())),
             ],
         )
         .unwrap();
@@ -348,6 +352,24 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 Cell::Text(TextValue::NotRecorded(defense_why.clone())),
                 Cell::Value(Value::known(Fixed::from(2i64))),
                 Cell::Value(Value::known(Fixed::from(4i64))),
+                Cell::Value(Value::NotRecorded(Reason::new("Counter-intelligence level was not recorded at this hour").unwrap())),
+            ],
+        )
+        .unwrap();
+    table
+        .push(
+            RowKey::from("ZYY#4"),
+            vec![
+                text("Zyyan Union"),
+                Cell::Paint(Paint::Series(2)),
+                Cell::Empty,
+                text("ZYY"),
+                text("Cinder Desk"),
+                Cell::Value(Value::Zero),
+                text("0.25"),
+                Cell::Value(Value::Zero),
+                Cell::Value(Value::known(Fixed::from(2i64))),
+                Cell::Value(Value::known(Fixed::new(25_000, 5).unwrap())),
             ],
         )
         .unwrap();
@@ -355,14 +377,16 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let options = view.options(Vec::new()).unwrap();
     let model = program(&options, &state, &Population::default(), &Beside::NONE, 10).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["country", "agency", "upgrades", "defense", "active", "maximum"]);
+    assert_eq!(keys[1..], ["country", "agency", "upgrades", "sort:defense-level", "defense", "active", "maximum"]);
     let def_col = model.column("defense").unwrap();
     let max_col = model.column("maximum").unwrap();
     assert_eq!(&*model.columns()[def_col].label, "Spy Shield");
     assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
     assert_eq!(model.spec().top, Some(10));
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
-    assert!(matches!(model.rows().cell(row_k, def_col), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "2.5"));
+    assert!(matches!(model.rows().cell(row_k, def_col), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "0.3"));
+    let order: Vec<String> = widget_table::sorted_keys(&model, &widget_table::TableState::default()).iter().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(order, ["KRR#0", "ZYY#4", "VXX#3"], "counter-intelligence sorts by the recorded level, not its text, and an unrecorded level sorts last");
     assert_eq!(model.rows().cell(row_k, max_col).value().and_then(Value::measured), Some(Fixed::integer(5)));
     let row_v = model.rows().position(&RowKey::from("VXX#3")).unwrap();
     assert!(matches!(model.rows().cell(row_v, def_col), widget_table::TableCell::Text(TextValue::NotRecorded(why), _) if why == &defense_why));
@@ -391,7 +415,7 @@ fn intelligence_agencies_stored_bytes_and_version_pin() {
         registration,
         &instance,
         &[8, 17],
-        2,
-        "6723 bytes 1adaa4c025631cee600a9818fd2335d3c3aa81d1bd5a1083a7c51c67f3098d5b",
+        3,
+        "PENDING",
     );
 }

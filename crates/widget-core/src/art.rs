@@ -13,9 +13,19 @@ pub struct Art {
     pub short: Arc<str>,
 }
 
+pub const MISSING_PREFIX: &str = "missing/1/";
+
 impl Art {
     pub fn new(handle: impl Into<Arc<str>>, short: impl Into<Arc<str>>) -> Self {
         Self { handle: handle.into(), short: short.into() }
+    }
+
+    pub fn missing(what: &str, why: &str) -> Self {
+        Self { handle: format!("{MISSING_PREFIX}{why}").into(), short: what.into() }
+    }
+
+    pub fn why_missing(&self) -> Option<&str> {
+        self.handle.strip_prefix(MISSING_PREFIX)
     }
 }
 
@@ -35,6 +45,9 @@ pub trait ArtAtlas {
 pub const ART_UNSHOWN: &str = "picture not available";
 
 pub fn unshown(art: &Art, cx: &Ctx<'_>) -> Option<Arc<str>> {
+    if let Some(why) = art.why_missing() {
+        return Some(format!("{} ({why})", art.short).into());
+    }
     match cx.art.sprite(&art.handle) {
         Some(sprite) if !cx.art.placeholder(sprite) => None,
         _ => Some(art.short.clone()),
@@ -51,12 +64,14 @@ impl ArtAtlas for NoArt {
 
 pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, cx: &Ctx<'_>) {
     let edge = cx.hairline();
-    match cx.art.sprite(&art.handle) {
+    match cx.art.sprite(&art.handle).filter(|_| art.why_missing().is_none()) {
         Some(sprite) => {
             out.b.art(key, rect, sprite, radius, Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX));
         }
         None => {
-            out.want_art(&art.handle);
+            if art.why_missing().is_none() {
+                out.want_art(&art.handle);
+            }
             out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.frame.art_band)).radius(radius));
             let label = cx.shape(&art.short, TypeRole::Micro, Some(rect.width()));
             if !label.truncated && label.width <= rect.width() {
