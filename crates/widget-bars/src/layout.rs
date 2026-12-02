@@ -51,6 +51,7 @@ pub struct Cols {
     pub paint: Option<usize>,
     pub section: Option<usize>,
     pub action: Option<usize>,
+    pub country: Option<usize>,
     pub rank: Option<usize>,
     pub value: Option<usize>,
     pub target: Option<usize>,
@@ -81,6 +82,7 @@ impl Cols {
             paint: c(col::PAINT),
             section: c(col::SECTION),
             action: c(col::ACTION),
+            country: c(col::COUNTRY),
             rank: c(col::RANK),
             value: c(col::VALUE),
             target: c(col::TARGET),
@@ -353,6 +355,7 @@ pub struct BarsLayout {
     pub axes: Vec<AxisPlace>,
     pub ticks: Option<AxisTicks>,
     pub caption: Option<Rect>,
+    pub warnings: Vec<(Rect, ShapedText)>,
     pub legend: Option<(Rect, Vec<LegendEntry>)>,
     pub visible: Vec<Placed>,
     pub chrome: Stamp,
@@ -623,7 +626,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
     } && h >= st.axis_min_height
         && w >= st.axis_min_width;
     let axis_h = if want_axis { st.axis_height } else { 0.0 };
-    let caption_top = body.y0 + st.pad_top;
+    let warning_rects = widget_core::states::warning_rects(spec.warnings.len(), body, body.y0 + st.pad_top, cx);
+    let caption_top = warning_rects.last().map_or(body.y0 + st.pad_top, |r| r.y1);
     let rows_top = caption_top + caption_h;
     let rows_bottom = (body.y1 - st.pad_bottom - axis_h - legend_h).max(rows_top + 1.0);
     let viewport = rows_bottom - rows_top;
@@ -823,6 +827,7 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
         axes,
         ticks,
         caption,
+        warnings: spec.warnings.iter().zip(warning_rects).map(|(w, r)| (r, widget_core::states::warning_text(w, body, cx))).collect(),
         legend,
         visible,
         chrome,

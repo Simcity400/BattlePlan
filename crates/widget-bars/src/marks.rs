@@ -72,6 +72,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
     let ink = cx.ink(st.primary_ink);
     let muted = cx.ink(st.secondary_ink);
     let rows_bottom = l.rows_top + l.viewport;
+    widget_core::states::warning_marks("bars", &l.warnings, &spec.warnings, None, cx, out);
     if let Some(c) = l.caption {
         let row = (c.y0, c.height());
         match spec.form {

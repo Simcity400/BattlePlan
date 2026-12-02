@@ -1,7 +1,7 @@
 use dataset::State;
 use widget_core::model::{Cell, Table, Valid};
 use widget_core::{Direction, Reason, TextValue, Value};
-use widget_table::{Col, TableBuilder, TableModel, Who, kind};
+use widget_table::{Col, ColumnMut, TableBuilder, TableModel, Who, kind};
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, contenders};
 use crate::{Options, Population};
@@ -13,6 +13,7 @@ pub enum Shown {
     Text(&'static str),
     Date(&'static str),
     Who { name: &'static str, art: &'static str },
+    Sorted { shown: &'static Shown, by: &'static str },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -33,14 +34,22 @@ enum Column {
     Text(usize, Col<kind::Text>),
     Date(usize, Col<kind::Date>),
     Who(usize, Option<usize>, Col<kind::Who>),
+    Key(usize, Col<kind::Figure>),
 }
 
 impl Column {
     fn key(&self, t: &Table) -> String {
         let at = match self {
-            Column::Figure(c, _) | Column::Text(c, _) | Column::Date(c, _) | Column::Who(c, _, _) => *c,
+            Column::Figure(c, _) | Column::Text(c, _) | Column::Date(c, _) | Column::Who(c, _, _) | Column::Key(c, _) => *c,
         };
         t.columns()[at].key.to_string()
+    }
+}
+
+fn keyed<K>(column: ColumnMut<'_, K>, key: Option<Col<kind::Figure>>) -> Col<K> {
+    match key {
+        Some(key) => column.sort_by(key).id(),
+        None => column.id(),
     }
 }
 
@@ -83,41 +92,53 @@ pub fn table(look: &TableLook, options: &Options, state: &State, population: &Po
     let first = b.who(if look.countries { "country" } else { "item" }, look.who).pinned().id();
     let mut columns: Vec<Column> = Vec::new();
     for shown in look.shown {
-        match *shown {
-            Shown::Figure(key) => {
-                let c = column(key)?;
+        let (shown, key) = match *shown {
+            Shown::Sorted { shown: Shown::Family(_) | Shown::Sorted { .. }, .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing)),
+            Shown::Sorted { shown, by } => {
+                let c = column(by)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Figure(c, b.figure(&spec.key, &spec.label, spec.format.clone()).absent(absent.clone()).id()));
+                let id = b.figure(&format!("sort:{}", spec.key), &spec.label, spec.format.clone()).hidden().keep().unsortable().absent(absent.clone()).id();
+                columns.push(Column::Key(c, id));
+                (*shown, Some(id))
+            }
+            shown => (shown, None),
+        };
+        match shown {
+            Shown::Figure(key_column) => {
+                let c = column(key_column)?;
+                let spec = &t.columns()[c];
+                columns.push(Column::Figure(c, keyed(b.figure(&spec.key, &spec.label, spec.format.clone()).absent(absent.clone()), key)));
             }
             Shown::Family(prefix) => {
                 for (c, spec) in t.columns().iter().enumerate().filter(|(_, spec)| spec.key.starts_with(prefix)) {
                     columns.push(Column::Figure(c, b.figure(&spec.key, &spec.label, spec.format.clone()).absent(absent.clone()).id()));
                 }
             }
-            Shown::Text(key) => {
-                let c = column(key)?;
+            Shown::Text(key_column) => {
+                let c = column(key_column)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Text(c, b.text(&spec.key, &spec.label).id()));
+                columns.push(Column::Text(c, keyed(b.text(&spec.key, &spec.label), key)));
             }
-            Shown::Date(key) => {
-                let c = column(key)?;
+            Shown::Date(key_column) => {
+                let c = column(key_column)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Date(c, b.date(&spec.key, &spec.label).id()));
+                columns.push(Column::Date(c, keyed(b.date(&spec.key, &spec.label), key)));
             }
             Shown::Who { name, art } => {
                 let c = column(name)?;
                 let spec = &t.columns()[c];
-                columns.push(Column::Who(c, t.column(art), b.who(&spec.key, &spec.label).id()));
+                columns.push(Column::Who(c, t.column(art), keyed(b.who(&spec.key, &spec.label), key)));
             }
+            Shown::Sorted { .. } => return Err(format!("{}: only a single shown column takes a sort key", look.missing)),
         }
     }
     if let Some((key, direction)) = look.sort {
-        match columns.iter().find(|c| c.key(t) == key) {
+        match columns.iter().find(|c| !matches!(c, Column::Key(..)) && c.key(t) == key) {
             Some(Column::Figure(_, id)) => b.sort(*id, direction),
             Some(Column::Text(_, id)) => b.sort(*id, direction),
             Some(Column::Date(_, id)) => b.sort(*id, direction),
             Some(Column::Who(_, _, id)) => b.sort(*id, direction),
-            None => return Err(look.missing.to_owned()),
+            Some(Column::Key(..)) | None => return Err(look.missing.to_owned()),
         };
     }
     match withheld(population) {
@@ -149,7 +170,7 @@ pub fn table(look: &TableLook, options: &Options, state: &State, population: &Po
         let mut r = b.row(key).who(first, who(t, i, name, paint, art));
         for c in &columns {
             r = match c {
-                Column::Figure(at, id) => r.value(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
+                Column::Figure(at, id) | Column::Key(at, id) => r.value(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
                 Column::Text(at, id) => r.text(*id, text(t, i, Some(*at)).unwrap_or_else(|| TextValue::NotRecorded(absent.clone()))),
                 Column::Date(at, id) => r.date(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
                 Column::Who(at, art, id) => r.who(*id, who(t, i, Some(*at), None, *art)),
@@ -164,7 +185,7 @@ pub fn table(look: &TableLook, options: &Options, state: &State, population: &Po
         let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
         for c in &columns {
             r = match c {
-                Column::Figure(_, id) => r.value(*id, Value::NotRecorded(none.clone())),
+                Column::Figure(_, id) | Column::Key(_, id) => r.value(*id, Value::NotRecorded(none.clone())),
                 Column::Text(_, id) => r.text(*id, TextValue::NotRecorded(none.clone())),
                 Column::Date(_, id) => r.date(*id, Value::NotRecorded(none.clone())),
                 Column::Who(_, _, id) => r.who(*id, Who::new(TextValue::NotRecorded(none.clone()))),

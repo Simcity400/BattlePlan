@@ -194,6 +194,8 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first() {
     assert_eq!(model.spec.0.form, Form::Net);
     assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
     assert_eq!(model.spec.0.caption_right.as_deref(), Some("2 short · 1 not recorded"));
+    let withheld = h0.population.refused.as_ref().expect("the undefined resource row is withheld");
+    assert_eq!(&*model.spec.0.warnings, [Arc::<str>::from(withheld.as_str())], "the bars say what the dataset withholds");
 
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["4", "2", "1", "3", "5"], "shortages largest first, then surpluses largest first, then balanced, then unrecorded");
@@ -215,6 +217,8 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first() {
     let handed = program(&qrr, h15, &h15.population, &beside15, i32::try_from(HANDOVER).unwrap()).unwrap();
     assert_eq!(handed.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Qorr Commonwealth"));
     assert_eq!(handed.spec.0.caption_right.as_deref(), Some("4 not recorded"));
+    let handed_warnings: Vec<&str> = handed.spec.0.warnings.iter().map(|w| &**w).collect();
+    assert_eq!(handed_warnings, h15.population.refused.iter().map(|w| w.as_str()).collect::<Vec<_>>());
 
     let refused = at(&states, RES_GONE);
     assert!(program(&krr, refused, &refused.population, &beside, i32::try_from(RES_GONE).unwrap()).is_err());

@@ -162,6 +162,11 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
+    pub fn sort_by<J>(mut self, key: Col<J>) -> Self {
+        self.look().sort_by = Some(key.index);
+        self
+    }
+
     pub fn widest(mut self, samples: &[&str]) -> Self {
         self.look().widest = samples.iter().map(|s| Arc::from(*s)).collect();
         self

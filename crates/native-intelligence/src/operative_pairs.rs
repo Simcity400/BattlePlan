@@ -11,7 +11,7 @@ use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub static PAIRS: Descriptor = Descriptor {
     name: "intelligence.operative-pairs",
-    version: 1,
+    version: 2,
     title: "Operative pairs",
     shape: Shape::Table,
     key: "The spy country's TAG#slot and the target country's TAG#slot (SPY#slot>TARGET#slot), or the spy's TAG#slot and ? (SPY#slot>?) for its working operatives whose target is not known; one row for every such pair holding at least one working operative abroad at the hour",
@@ -34,7 +34,7 @@ pub static PAIRS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag or OperativeMemberships is not complete; working operatives whose own country no slot holds are counted as not placed; a target that is not recorded, recorded as none, or held by no slot is counted on the spy's unknown-target row, naming why",
+    missing: "The hour is refused, naming why, while who holds each tag or OperativeMemberships is not complete; working operatives whose own country no slot holds are counted as not placed; a target recorded as none or held by no slot is counted on the spy's unknown-target row, naming why; a target that is not recorded is not counted, and makes that row's count not recorded, or a lower bound beside what is counted, naming why",
 };
 
 const MEMBER_FIELDS: [&str; 5] = ["owner_country", "assignment", "action_variant", "target_country", "operation"];
@@ -49,23 +49,49 @@ pub static DATASET: Dataset = Dataset {
 };
 
 const UNPLACED_WHY: &str = "Some working operatives could not be placed on a country because no slot holds their own country at this hour";
-const TARGET_NOT_KNOWN: &str = "An operative's target country was not recorded at this hour, or was recorded as none";
+const TARGET_NONE: &str = "An operative's target country is recorded as none at this hour";
 const TARGET_UNHELD: &str = "An operative's target country is held by no slot at this hour";
-const TARGET_BOTH: &str = "Operatives' target countries were not recorded, recorded as none, or held by no slot at this hour";
+const TARGET_UNRECORDED: &str = "An operative's target country was not recorded at this hour";
 const NO_NAME: &str = "The recording holds no name for this country";
 const UNKNOWN: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Country(u32),
+    None,
+    Unrecorded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Working {
     owner: u32,
-    target: Option<u32>,
+    target: Target,
 }
 
 #[derive(Default)]
 struct Unknown {
-    count: i64,
-    unrecorded: bool,
-    unheld: bool,
+    none: i64,
+    unheld: i64,
+    unrecorded: i64,
+}
+
+impl Unknown {
+    fn why(&self) -> String {
+        [(self.none, TARGET_NONE), (self.unheld, TARGET_UNHELD), (self.unrecorded, TARGET_UNRECORDED)].into_iter().filter(|(n, _)| *n > 0).map(|(_, why)| why).collect::<Vec<_>>().join("; ")
+    }
+
+    fn operatives(&self) -> Value {
+        let counted = self.none + self.unheld;
+        let unrecorded = |more: &str| {
+            let (n, s) = (self.unrecorded, if self.unrecorded == 1 { "" } else { "s" });
+            format!("The target country of {n}{more} working operative{s} was not recorded at this hour, so they are not counted")
+        };
+        match (counted, self.unrecorded) {
+            (n, 0) => Value::known(Fixed::from(n)),
+            (0, _) => Value::NotRecorded(reason(&unrecorded(""))),
+            (n, _) => Value::partial(Fixed::from(n), reason(&unrecorded(" more")), Bound::AtLeast),
+        }
+    }
 }
 
 fn columns() -> Vec<Column> {
@@ -131,7 +157,12 @@ impl Pairs {
         let assignment = at.number(assignment, slot).map(|v| v as u32)?;
         let variant = at.number(variant, slot).map(|v| v as u32);
         let operation = at.number(operation, slot).map(|v| v as u64);
-        working(key as u8, assignment, variant, operation).then(|| Working { owner: at.number(owner, slot).map_or(UNKNOWN, |v| v as u32), target: at.number(target, slot).map(|v| v as u32) })
+        let target = match at.number(target, slot) {
+            Some(raw) => Target::Country(raw as u32),
+            None if at.recorded(target, slot) => Target::None,
+            None => Target::Unrecorded,
+        };
+        working(key as u8, assignment, variant, operation).then(|| Working { owner: at.number(owner, slot).map_or(UNKNOWN, |v| v as u32), target })
     }
 
     fn rebuild(&mut self, holders: &Holders) {
@@ -145,19 +176,14 @@ impl Pairs {
                 unplaced = unplaced.saturating_add(1);
                 continue;
             };
-            match member.target.map(|raw| slot_of(raw).filter(|&s| holders.country(s).is_some())) {
-                Some(Some(target)) if target == spy => {}
-                Some(Some(target)) => *pairs.entry((spy, target)).or_default() += 1,
-                Some(None) => {
-                    let entry = unknown.entry(spy).or_default();
-                    entry.count += 1;
-                    entry.unheld = true;
-                }
-                None => {
-                    let entry = unknown.entry(spy).or_default();
-                    entry.count += 1;
-                    entry.unrecorded = true;
-                }
+            match member.target {
+                Target::Country(raw) => match slot_of(raw).filter(|&s| holders.country(s).is_some()) {
+                    Some(target) if target == spy => {}
+                    Some(target) => *pairs.entry((spy, target)).or_default() += 1,
+                    None => unknown.entry(spy).or_default().unheld += 1,
+                },
+                Target::None => unknown.entry(spy).or_default().none += 1,
+                Target::Unrecorded => unknown.entry(spy).or_default().unrecorded += 1,
             }
         }
         let mut kept: BTreeSet<u64> = BTreeSet::new();
@@ -173,12 +199,7 @@ impl Pairs {
         for (spy, unknown) in unknown {
             let s = who(spy);
             let id = u64::from(spy) << 32 | u64::from(UNKNOWN);
-            let why = match (unknown.unrecorded, unknown.unheld) {
-                (true, true) => TARGET_BOTH,
-                (false, true) => TARGET_UNHELD,
-                _ => TARGET_NOT_KNOWN,
-            };
-            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(why))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(Value::known(Fixed::from(unknown.count)))];
+            let cells = vec![Cell::Text(label(named(&s.cells[0], &s.cells[3]), Err(unknown.why().as_str()))), s.cells[1].clone(), s.cells[2].clone(), Cell::Value(unknown.operatives())];
             self.shown.set(id, RowKey::new(format!("{}>?", s.key.as_str())), cells);
             kept.insert(id);
         }

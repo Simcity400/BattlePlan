@@ -312,6 +312,10 @@ pub fn wanted(model: &TableModel, state: &Option<(Arc<str>, Direction)>) -> Opti
     state.as_ref().and_then(|(k, d)| model.column(k).and_then(|c| u16::try_from(c).ok()).map(|c| (c, *d)))
 }
 
+pub fn key_column(spec: &TableSpec, column: usize) -> usize {
+    spec.looks.get(column).and_then(|l| l.sort_by).map_or(column, usize::from)
+}
+
 pub fn effective_sort(spec: &TableSpec, state: Option<(u16, Direction)>) -> Option<(u16, Direction)> {
     state.or(spec.sort).filter(|(c, _)| sortable(spec, usize::from(*c)))
 }
@@ -334,7 +338,7 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
     if std::ptr::eq(model, before) {
         return o;
     }
-    let column = sort.map(|(c, _)| usize::from(c));
+    let column = sort.map(|(c, _)| key_column(model.spec(), usize::from(c)));
     let mut touched = Vec::new();
     for i in 0..now.len() {
         let (a, b) = (now.cells(i), was.cells(i));
@@ -421,7 +425,7 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
     let spec = model.spec();
     let store = &model.rows;
     let n = store.len();
-    let sorter = Sorter::new(store, sort.map(|(c, d)| (usize::from(c), d)), spec.order, ties);
+    let sorter = Sorter::new(store, sort.map(|(c, d)| (key_column(spec, usize::from(c)), d)), spec.order, ties);
     let visible = shown_rows(store, model.hour);
     let revealing = visible.is_some();
     let shown = |i: usize| visible.as_ref().is_none_or(|v| v[i]);
@@ -673,7 +677,7 @@ fn rank_all(o: &mut Ordered, sorter: &Sorter<'_>) {
 fn replace(o: &mut Ordered, model: &TableModel, rows: &[usize]) {
     let spec = model.spec();
     let ties = std::mem::take(&mut o.ties);
-    let mut sorter = Sorter { store: &model.rows, sort: o.sort.map(|(c, d)| (usize::from(c), d)), order: spec.order, tail: matches!(model.rows, Store::Tail(_)), keys: std::mem::take(&mut o.keys), ties };
+    let mut sorter = Sorter { store: &model.rows, sort: o.sort.map(|(c, d)| (key_column(spec, usize::from(c)), d)), order: spec.order, tail: matches!(model.rows, Store::Tail(_)), keys: std::mem::take(&mut o.keys), ties };
     let mut rows: Vec<usize> = rows.to_vec();
     rows.sort_unstable();
     rows.dedup();
