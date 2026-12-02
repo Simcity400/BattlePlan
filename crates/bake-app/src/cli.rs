@@ -171,9 +171,13 @@ fn execute(args: &[String]) -> io::Result<i32> {
     } else {
         let (baked_units, present_units) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
         let mut finished = None;
+        let written = bake::Written::default();
         for run in runs(&plan, &ahead) {
             let progress = |p: Progress| {
                 let (name, first, last) = (&run.instances[p.instance], p.chunk.first(), p.chunk.last());
+                if p.done == Done::Baked {
+                    written.wrote(name.to_string(), p.chunk);
+                }
                 match p.done {
                     Done::Baked => eprintln!("{name} {first}..{last} through {:?}", p.through),
                     Done::Skipped(skip) => eprintln!("{name} {first}..{last} skipped: {}", skip.described()),
@@ -186,7 +190,7 @@ fn execute(args: &[String]) -> io::Result<i32> {
                     Done::Skipped(_) | Done::Stopped => 0,
                 };
             };
-            let ran = bake::bake(&opened, &cache, &run, &progress, &STOP);
+            let ran = bake::bake_after(&opened, &cache, &run, &written, &progress, &STOP);
             let going = matches!(ran.ended, Ended::Complete | Ended::Skipped | Ended::Withheld(_));
             finished = Some(ran);
             if !going {
