@@ -1883,6 +1883,23 @@
   "timelinePreparedOpacity": 0.65,
   "timelineHoverOffset": 12,
   "timelineHoverFlip": 140,
-  "timelineHoverFont": "type-data"
+  "timelineHoverFont": "type-data",
+  "dossierHeaderButtonWidth": 56,
+  "dossierHeaderButtonGap": 4,
+  "dossierSubbarHeight": 28,
+  "dossierSwitchButtonWidth": 24,
+  "dossierPortraitWidth": 62,
+  "dossierPortraitHeight": 80,
+  "dossierFlagWidth": 22,
+  "dossierFlagHeight": 14,
+  "dossierSkillTileHeight": 42,
+  "dossierRowHeight": 22,
+  "dossierMeterHeight": 10,
+  "dossierTraitIconSize": 18,
+  "dossierSectionGap": 10,
+  "dossierCardPad": 8,
+  "dossierScrollStep": 32,
+  "dossierRetryWidth": 96,
+  "dossierRetryHeight": 28
  }
 }

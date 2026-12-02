@@ -32,6 +32,7 @@ pub mod division_name;
 pub mod division_choices;
 pub mod service_record;
 pub mod service_record_view;
+pub mod detail;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&leaders::DATASET),

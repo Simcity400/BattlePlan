@@ -9,6 +9,8 @@ use widget_table::{Icon, Kind, TableBuilder, TableModel, Who};
 
 use crate::leaders::{LEADERS, PARENT, SKILL_PARENT};
 
+pub const DETAIL: &str = crate::detail::leaders::DETAIL;
+
 const ABSENT: &str = "The dataset holds no value here for this commander at this hour.";
 const MISSING: &str = "The dataset holds no commanders";
 const NO_TRAITS_NAMED: &str = "The trait has no name in the recording";
@@ -128,7 +130,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
             _ => r.icons(strip, held.remove(key).unwrap_or_default()),
         };
         let (w, l) = (value(t, row, won), value(t, row, lost));
-        r = r.value(won_col, w.clone()).value(lost_col, l.clone()).win_rate(rate, w, l);
+        let r = r.value(won_col, w.clone()).value(lost_col, l.clone()).win_rate(rate, w, l).hour(hour).detail(DETAIL, key);
         if let Some(owner) = owner {
             r.country(&owner);
         }
