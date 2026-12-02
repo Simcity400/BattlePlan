@@ -772,13 +772,13 @@ mod tests {
 
             match h {
                 0 => {
-                    snapshot(s, TableId::NavalBattles, &[]);
-                    snapshot(s, TableId::NavalResults, &[]);
-                    snapshot(s, TableId::NavalCombats, &[]);
-                    snapshot(s, TableId::NavalCombatParticipants, &[]);
-                    snapshot(s, TableId::NavalCombatShips, &[]);
-                    snapshot(s, TableId::NavalResultObservations, &[]);
-                    snapshot(s, TableId::NavalResultCountries, &[]);
+                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
+                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
+                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
+                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
+                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
+                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
+                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
                 }
                 1 => {
                     snapshot(s, TableId::NavalBattles, &[NavalBattleRow {
@@ -790,7 +790,7 @@ mod tests {
                         defender_convoys_sunk: Recorded::Value(0),
                         ..Default::default()
                     }]);
-                    snapshot(s, TableId::NavalResults, &[]);
+                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
                     snapshot(s, TableId::NavalCombats, &[NavalCombatRow { id: 77, province: 42, ..Default::default() }]);
                     snapshot(s, TableId::NavalCombatParticipants, &[
                         NavalCombatParticipantRow { combat: 77, side: 0, battle_slot: 0, ship: 10, owner: 100, state: 0 },
@@ -799,11 +799,11 @@ mod tests {
                     snapshot(s, TableId::NavalCombatShips, &[
                         NavalCombatShipRow { combat: 77, side: 1, battle_slot: 0, ship: 20, owner: 200, state: 0x20, variant: 50, ..Default::default() },
                     ]);
-                    snapshot(s, TableId::NavalResultObservations, &[]);
-                    snapshot(s, TableId::NavalResultCountries, &[]);
+                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
+                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
                 }
                 2 => {
-                    snapshot(s, TableId::NavalBattles, &[]);
+                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
                     snapshot(s, TableId::NavalResults, &[NavalResultRow {
                         id: 900,
                         province: 42,
@@ -811,9 +811,9 @@ mod tests {
                         winning_side: 1,
                         ..Default::default()
                     }]);
-                    snapshot(s, TableId::NavalCombats, &[]);
-                    snapshot(s, TableId::NavalCombatParticipants, &[]);
-                    snapshot(s, TableId::NavalCombatShips, &[]);
+                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
+                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
+                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
                     snapshot(s, TableId::NavalResultObservations, &[NavalResultObservationRow {
                         result: 900,
                         refusal: NavalResultObservationRow::OBSERVED,
@@ -844,27 +844,27 @@ mod tests {
                         defender_convoys_sunk: Recorded::Value(0),
                         ..Default::default()
                     }]);
-                    snapshot(s, TableId::NavalResults, &[]);
+                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
                     snapshot(s, TableId::NavalCombats, &[NavalCombatRow { id: 88, province: 55, ..Default::default() }]);
                     snapshot(s, TableId::NavalCombatParticipants, &[
                         NavalCombatParticipantRow { combat: 88, side: 0, battle_slot: 0, ship: 30, owner: 100, state: 0 },
                     ]);
-                    snapshot(s, TableId::NavalCombatShips, &[]);
-                    snapshot(s, TableId::NavalResultObservations, &[]);
-                    snapshot(s, TableId::NavalResultCountries, &[]);
+                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
+                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
+                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
                 }
                 4 => {
-                    snapshot(s, TableId::NavalBattles, &[]);
-                    snapshot(s, TableId::NavalResults, &[]);
-                    snapshot(s, TableId::NavalCombats, &[]);
-                    snapshot(s, TableId::NavalCombatParticipants, &[]);
-                    snapshot(s, TableId::NavalCombatShips, &[]);
-                    snapshot(s, TableId::NavalResultObservations, &[]);
-                    snapshot(s, TableId::NavalResultCountries, &[]);
+                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
+                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
+                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
+                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
+                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
+                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
+                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
                 }
                 5 | 6 => {}
                 _ => {
-                    snapshot(s, TableId::NavalBattles, &[]);
+                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
                     snapshot(s, TableId::NavalResults, &[NavalResultRow {
                         id: 950,
                         province: 60,
@@ -873,10 +873,10 @@ mod tests {
                         winning_side: 2,
                         ..Default::default()
                     }]);
-                    snapshot(s, TableId::NavalCombats, &[]);
-                    snapshot(s, TableId::NavalCombatParticipants, &[]);
-                    snapshot(s, TableId::NavalCombatShips, &[]);
-                    snapshot(s, TableId::NavalResultObservations, &[]);
+                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
+                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
+                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
+                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
                     snapshot(s, TableId::NavalResultCountries, &[
                         NavalResultCountryRow { result: 950, list: 0, country: 200, ordinal: 0 },
                         NavalResultCountryRow { result: 950, list: 1, country: 100, ordinal: 0 },
@@ -936,6 +936,6 @@ mod tests {
         let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[2, 7], 1, "PENDING");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[2, 7], 1, "3077 bytes b91b7e209bb6187e294e9feeaba2d9e598ca9fec8417942170c2322002a548b0");
     }
 }

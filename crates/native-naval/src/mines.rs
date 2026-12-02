@@ -576,7 +576,7 @@ mod tests {
                 }
                 5 => {
                     snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 1 }]);
-                    snapshot(s, TableId::NavalRegionalMines, &[]);
+                    snapshot::<NavalRegionalMineRow>(s, TableId::NavalRegionalMines, &[]);
                 }
                 6 => {
                     snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 1 }]);
@@ -672,6 +672,6 @@ mod tests {
         let reg = Registration::Chain(&DATASET);
         let instance = MINES.instance(MINES.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[24, 48]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "PENDING");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "1746 bytes dd80e886863eeb22714f3643deaedb3a2c2c137047f0eced98c4bdc62c484993");
     }
 }

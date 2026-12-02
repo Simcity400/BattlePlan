@@ -518,6 +518,6 @@ mod tests {
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[3, 7], 1, "PENDING");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[3, 7], 1, "1291 bytes 4747c6493cb782bc8724ab9a59e530c797d81a16ce4a7d0793c9038313280778");
     }
 }

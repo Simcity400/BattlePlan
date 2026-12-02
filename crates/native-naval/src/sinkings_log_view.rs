@@ -124,6 +124,7 @@ mod tests {
     use widget_core::Text;
 
     use super::*;
+    use crate::sinkings_log::COL_COUNTRY;
 
     fn known(s: &str) -> Cell {
         Cell::Text(TextValue::Known(Text::new(s).unwrap()))
