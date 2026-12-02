@@ -356,6 +356,31 @@ impl Played {
     }
 }
 
+#[test]
+fn an_extend_finishes_and_the_window_reads_from_inside_a_gains_closure() {
+    let mut source = series_hours(0, 47, |hour, out| {
+        out.lit();
+        out.set(7, Stored::Value(i64::from(hour)));
+    });
+    let mut played = Played::open(&mut source, 0, 35, 4);
+    let appended = played.edge.append(&mut source, 40);
+    assert_eq!(appended.failed, None);
+    let gains = tagged(appended.gains, played.shift);
+    let window = Arc::clone(&played.window);
+    window.gains(None, 35, |held| {
+        assert!(
+            window.idle(),
+            "Window::gains holds the window's lock while its closure runs: a read inside the closure (series::step's values_at) queues behind an extend waiting to write, and that extend waits for the closure"
+        );
+        let extended = std::thread::scope(|s| s.spawn(|| window.extend(40, gains)).join().unwrap());
+        assert!(extended, "an extend on another thread finishes while the closure runs");
+        assert_eq!(window.through(), 40);
+        assert_eq!(window.values_at(40).and_then(|values| values.get(&7).copied()), Some(40), "a read inside the closure sees the extension");
+        assert!(held.last().is_some_and(|(hour, _)| *hour == 35), "the closure keeps the gains it was given: {:?}", held.last().map(|(hour, _)| hour));
+    });
+    assert_eq!(window.gains(Some(35), 40, |later| later.iter().map(|(hour, _)| *hour).collect::<Vec<_>>()), [36, 37, 38, 39, 40]);
+}
+
 fn score_look() -> crate::series::Look {
     crate::series::Look { measure: "Score", format: widget_core::Format::Integer, decimals: 0, step: true, absent: NO_ROW }
 }
