@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(lane_keys, ["project:1", "project:2"]);
         assert_eq!(model.runs.len(), 2, "KQB's earlier run on slot 3 must never be attributed to KQA");
         let labels: Vec<String> = (0..model.runs.len())
-            .map(|i| model.runs.cell(i, R::Label.at()).text().and_then(TextValue::text).unwrap().as_str().to_owned())
+            .map(|i| model.runs.get(i, R::Label.at()).unwrap().text().and_then(TextValue::text).unwrap().as_str().to_owned())
             .collect();
         assert_eq!(labels, ["Prism Beam", "Qarn Flux Turbine (65%)"]);
 
