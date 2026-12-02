@@ -4387,3 +4387,69 @@ fn military_at(snapshot: &Value, country: &str, hour: i64) -> Option<i64> {
         spoken.split(", ").find_map(|part| part.strip_prefix("Military "))?.split(' ').next()?.parse().ok()
     })
 }
+
+#[test]
+fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the_hour_and_is_kept_across_a_restart() {
+    use app_state::layout::Cell;
+    let run = Run::new("faction-choice");
+    let recording = run.dir.join("factions.battleplan");
+    dashboard_base::test_fixtures::bakeable_faction_recording(&recording, b"campaign-factions", 48, 30);
+    let recording = recording.to_string_lossy().into_owned();
+    let view = catalogue::view("faction-goals", "default").expect("the faction goals view is listed");
+    let mut instances = view.sources(&view.options(Vec::new()).unwrap()).unwrap();
+    instances.push(dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let registered = instances.iter().map(|instance| catalogue::dataset(instance.name()).unwrap_or_else(|| panic!("{} is registered", instance.name()))).collect();
+    let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
+    let opened = bake::open(Path::new(&recording), None, None).unwrap();
+    let plan = bake::Plan { instances, from: None, through: None, workers: 1, registered };
+    let baked = bake::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
+    assert!(matches!(baked.ended, bake::Ended::Complete), "the bake of the faction campaign failed: {:?}", baked.ended);
+    drop(opened);
+    pages_file(&run, &custom_page(vec![place_view("faction-goals", "default", 1, Cell { x: 0, y: 0, w: 8, h: 10 })]));
+    let at = |hour: i32| vec![app(json!({ "Playback": { "Seek": hour } })), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
+    let names = |snapshot: &Value| -> Vec<String> { widget(snapshot, 1)["semantics"].as_array().unwrap().iter().filter_map(|node| node["name"].as_str().map(str::to_owned)).collect() };
+    let shows = |snapshot: &Value, goal: &str| names(snapshot).iter().any(|name| name.contains(goal));
+    let spoken = |snapshot: &Value, text: &str| labels(snapshot).iter().any(|label| label.contains(text));
+
+    let steps = script([
+        opened(&recording),
+        at(10),
+        vec![json!({ "snapshot": run.path("unchosen.json") })],
+        vec![app(json!({ "Header": [0, { "Pick": { "tag": "ZZA", "slot": 7 } }] })), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("following.json") })],
+        vec![app(json!({ "Header": [0, "Follow"] })), frames(2), json!("settle"), frames(2)],
+        vec![json!({ "a11y-click": "Choose country" }), frames(2), json!({ "snapshot": run.path("opened.json") })],
+        vec![json!({ "press": "Find a faction" }), frames(1), json!({ "text": "bex" }), frames(2), json!({ "snapshot": run.path("searched.json") })],
+        vec![json!({ "press": "Bexmark Compact" }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("chosen.json") })],
+        at(40),
+    ]);
+    let gone = run.play(steps, &[]);
+    let unchosen = run.snapshot("unchosen.json");
+    assert_eq!(widget(&unchosen, 1)["body"], "choose", "with no header country and no faction the tile asks for a country: {:#}", widget(&unchosen, 1));
+    let following = run.snapshot("following.json");
+    assert_eq!(widget(&following, 1)["body"], "picture", "unset, the faction follows the header country's: {:#}", widget(&following, 1));
+    assert!(shows(&following, "zz_goal_roads") && !shows(&following, "zz_goal_ports"), "Zedland's faction's goal and only it: {:?}", names(&following));
+
+    let opened_snap = run.snapshot("opened.json");
+    assert_eq!(opened_snap["popover"].as_u64(), Some(1), "the tile's Choose country opens its chooser: {:#}", opened_snap["intents"]);
+    assert!(find(&opened_snap, "Find a faction").is_some(), "the one chooser offers the faction search beside the country's");
+    assert!(find(&opened_snap, "Zenith Accord").is_some() && find(&opened_snap, "Bexmark Compact").is_some(), "every faction of the hour is listed by its recorded name: {:?}", labels(&opened_snap));
+    let follow = find(&opened_snap, "Follow header country’s faction").expect("unset, the faction row that follows the header is offered");
+    assert!(follow["actions"].as_array().unwrap().iter().any(|action| action == "Click"), "and is a control the accessibility tree can press: {follow:#}");
+    let searched = run.snapshot("searched.json");
+    assert!(find(&searched, "Bexmark Compact").is_some() && find(&searched, "Zenith Accord").is_none(), "a search keeps only the factions whose names match: {:?}", labels(&searched));
+
+    let chosen = run.snapshot("chosen.json");
+    assert!(chosen["popover"].is_null(), "choosing one faction closes the chooser");
+    assert_eq!(widget(&chosen, 1)["body"], "picture", "the chosen faction draws without a country: {:#}", widget(&chosen, 1));
+    assert!(shows(&chosen, "zz_goal_ports") && !shows(&chosen, "zz_goal_roads"), "the chosen faction's goals, not the header's faction's: {:?}", names(&chosen));
+    assert_eq!(written_pages(&run)["pages"][0]["layouts"][0]["placements"][0]["options"]["faction"], json!({ "Row": "faction#2" }), "the saved choice is the faction's key");
+
+    assert_eq!(widget(&gone, 1)["body"], "not-recorded", "a faction dissolved by the hour is a named state: {:#}", widget(&gone, 1));
+    assert_eq!(widget(&gone, 1)["reason"], "Faction faction#2 is not in this recording at this hour, so this view draws nothing", "naming its key, and never another faction");
+    assert!(!shows(&gone, "zz_goal_roads"), "no other faction's goals stand in");
+
+    let restarted = run.play(script([opened(&recording), at(10), vec![json!({ "a11y-click": "Configure Faction goals" }), frames(2)]]), &[]);
+    assert_eq!(widget(&restarted, 1)["body"], "picture", "after a restart the choice is kept: {:#}", widget(&restarted, 1));
+    assert!(shows(&restarted, "zz_goal_ports"), "and draws the chosen faction's goals: {:?}", names(&restarted));
+    assert!(spoken(&restarted, "Bexmark Compact") && find(&restarted, "Change faction…").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
+}

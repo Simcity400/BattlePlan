@@ -1,5 +1,6 @@
 mod army_size;
 pub mod breakdown;
+pub mod choices;
 pub mod common;
 pub mod flow;
 mod factories;
@@ -23,7 +24,7 @@ use widget_bars::{BarsModel, Bind};
 use widget_core::model::Valid;
 
 pub use dataset;
-pub use options::{OptionError, OptionKind, OptionSpec, OptionValue, Options};
+pub use options::{Choices, Follow, OptionError, OptionKind, OptionSpec, OptionValue, Options, Unset};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +182,7 @@ pub enum ViewError {
     Param(ParamError),
     Option(OptionError),
     Beside { view: String, dataset: &'static str },
+    Choices { view: String, option: &'static str, why: &'static str },
 }
 
 impl fmt::Display for ViewError {
@@ -190,6 +192,7 @@ impl fmt::Display for ViewError {
             ViewError::Param(e) => e.fmt(f),
             ViewError::Option(e) => e.fmt(f),
             ViewError::Beside { view, dataset } => write!(f, "{view} reads {dataset} beside its first read, and a read beside the first is hosted as a table at the playhead: {dataset} is not a table, or the view's program takes nothing beside its first read"),
+            ViewError::Choices { view, option, why } => write!(f, "{view} offers the option {option} from the recording's rows, and {why}"),
         }
     }
 }
@@ -206,7 +209,23 @@ impl View {
     }
 
     pub fn unbound(&self, options: &Options) -> Option<Choose> {
-        self.choose.filter(|choose| options.country(choose.option).is_none())
+        let choose = self.choose?;
+        let set = |spec: &OptionSpec| options.row(spec.name).is_some() || !options.rows(spec.name).is_empty();
+        let follows = |spec: &OptionSpec| spec.kind.choices().is_some_and(|choices| matches!(choices.unset, Unset::Follow(_)));
+        let open = match self.options.iter().find(|spec| spec.name == choose.option) {
+            Some(spec) if spec.kind.choices().is_some() => !set(spec),
+            _ => options.country(choose.option).is_none() && !self.options.iter().any(|spec| follows(spec) && set(spec)),
+        };
+        open.then_some(choose)
+    }
+
+    pub fn prompt(&self, options: &Options) -> Option<widget_core::body::Choice> {
+        let choose = self.unbound(options)?;
+        let choices = self.options.iter().find(|spec| spec.name == choose.option).and_then(|spec| spec.kind.choices());
+        Some(match choices {
+            Some(choices) => widget_core::body::Choice::Row { prompt: choose.prompt.to_owned(), action: choices.choose },
+            None => widget_core::body::Choice::Country { prompt: Some(choose.prompt.to_owned()) },
+        })
     }
 
     pub fn beside(&self) -> &[Read] {
@@ -223,10 +242,13 @@ impl View {
         if let Some(read) = self.beside().get(max_beside) {
             return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
-        match self.beside().iter().find(|read| read.dataset.shape != dataset::Shape::Table) {
-            Some(read) => Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name }),
-            None => Ok(()),
+        if let Some(read) = self.beside().iter().find(|read| read.dataset.shape != dataset::Shape::Table) {
+            return Err(ViewError::Beside { view: self.id(), dataset: read.dataset.name });
         }
+        for option in self.options {
+            choices::hosted(self, option).map_err(|why| ViewError::Choices { view: self.id(), option: option.name, why })?;
+        }
+        Ok(())
     }
 
     pub fn sources(&self, options: &Options) -> Result<Vec<Instance>, ViewError> {

@@ -309,6 +309,12 @@ impl Dashboard {
             .collect()
     }
 
+    pub fn side(&self, placement: PlacementId, dataset: &dataset::Descriptor) -> Option<views::Side> {
+        let widget = self.widgets.iter().find(|widget| widget.placement == placement)?;
+        let Drawn::Engine(index) = widget.drawn else { return None };
+        self.page.as_ref()?.beside_of(index, dataset).map(|(side, _)| side.clone())
+    }
+
     pub fn source_of(&self, at: usize) -> Option<SourceId> {
         match (self.widgets.get(at).map(|widget| &widget.drawn), self.page.as_ref()) {
             (Some(Drawn::Engine(index)), Some(page)) => Some(page.hosted(*index).source()),

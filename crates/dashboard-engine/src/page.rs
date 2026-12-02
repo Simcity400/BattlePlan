@@ -289,6 +289,13 @@ impl Page {
         &*self.widgets[widget]
     }
 
+    pub fn beside_of(&self, widget: usize, dataset: &dataset::Descriptor) -> Option<(&Side, Option<i32>)> {
+        let hosted = &self.widgets[widget];
+        let at = hosted.placement().view.beside().iter().position(|read| read.dataset.name == dataset.name)?;
+        let source = *hosted.sides().get(at)?;
+        self.sides.iter().find(|(held, _)| *held == source).map(|(_, sided)| (&sided.side, sided.hour))
+    }
+
     pub fn panel_of<F: Family + 'static>(&self, widget: usize) -> Option<&Panel<F>> {
         let panel: &dyn Any = self.widgets[widget].panel();
         panel.downcast_ref()

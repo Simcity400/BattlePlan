@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use app_state::layout::{Catalogue, Cell, DefaultPage, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, ViewEntry, ViewRef};
+use app_state::layout::{Catalogue, Cell, DefaultPage, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, Unset, ViewEntry, ViewRef};
 
 const SIZE: Size = Size { w: 4, h: 10 };
 const MIN: Size = Size { w: 3, h: 6 };
@@ -12,8 +12,23 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Count { min, max, default } => OptionKind::Count { min, max, default },
         views::OptionKind::Country => OptionKind::Country,
         views::OptionKind::Countries => OptionKind::Countries,
+        views::OptionKind::Row(choices) => OptionKind::Row { unset: unset(choices) },
+        views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
     };
     OptionEntry { name: spec.name.to_owned(), label: spec.label.to_owned(), single_country: matches!(spec.kind, views::OptionKind::Country), kind }
+}
+
+fn unset(choices: &views::Choices) -> Unset {
+    match choices.unset {
+        views::Unset::Follow(_) => Unset::Follow,
+        views::Unset::Choose => Unset::Choose,
+        views::Unset::Every => Unset::Every,
+    }
+}
+
+pub fn choices(view: &ViewRef, option: &str) -> Option<(&'static views::OptionSpec, &'static views::Choices)> {
+    let spec = find(view)?.options.iter().find(|spec| spec.name == option)?;
+    Some((spec, spec.kind.choices()?))
 }
 
 pub fn view_ref(view: &views::View) -> ViewRef {
@@ -261,6 +276,8 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
             OptionValue::Count(count) => views::OptionValue::Count(*count),
             OptionValue::Country(country) => views::OptionValue::Country(country.as_deref().map(Arc::from)),
             OptionValue::Countries(countries) => views::OptionValue::Countries(countries.iter().map(|tag| Arc::from(tag.as_str())).collect()),
+            OptionValue::Row(key) => views::OptionValue::Row(key.as_deref().map(Arc::from)),
+            OptionValue::Rows(keys) => views::OptionValue::Rows(keys.iter().map(|key| Arc::from(key.as_str())).collect()),
         };
         (name.clone(), value)
     });
