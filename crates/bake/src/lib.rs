@@ -1,3 +1,4 @@
+pub mod cli;
 mod commands;
 mod drive;
 mod meter;

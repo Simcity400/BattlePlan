@@ -2,12 +2,9 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use bake::{Done, Ended, Plan, Progress};
+use crate::{Done, Ended, Plan, Progress};
 use dataset::Instance;
 use serde_json::json;
-
-#[global_allocator]
-static ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
 const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--content-cache DIR] [--join SEGMENT:PARENT]... [--branch ID] [--dataset NAME[?k=v&...]]... [--also NAME[?k=v&...]]... [--first NAME[?k=v&...]]... \
 [--from HOUR] [--through HOUR] [--workers N] [--verify] [--verify-pictures SAMPLES] [--verify-only] [--compare OTHER-CACHE] [--seed N] [--list] [--identity]
@@ -100,19 +97,20 @@ fn stop_on_interrupt() {
     }
 }
 
-fn main() {
+pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
+    STOP.store(false, std::sync::atomic::Ordering::Relaxed);
     stop_on_interrupt();
-    match run() {
-        Ok(0) => {}
-        Ok(status) => std::process::exit(status),
+    let args: Vec<String> = args.into_iter().collect();
+    match execute(&args) {
+        Ok(status) => status,
         Err(error) => {
             eprintln!("battleplan-bake: {error}");
-            std::process::exit(1);
+            1
         }
     }
 }
 
-fn skips(total: &bake::Cost) {
+fn skips(total: &crate::Cost) {
     for (count, what) in [
         (total.writer_busy, "were held by another writer and were not baked"),
         (total.in_use, "stayed in use or under eviction by another process, never settled and were not baked"),
@@ -132,8 +130,7 @@ fn interrupted_check() -> i32 {
     INTERRUPTED
 }
 
-fn run() -> io::Result<i32> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+fn execute(args: &[String]) -> io::Result<i32> {
     if args.iter().any(|a| a == "--list") {
         for d in catalogue::datasets() {
             let tables: Vec<String> = d.inputs().iter().map(|i| format!("{:?}", i.table)).collect();
@@ -149,23 +146,23 @@ fn run() -> io::Result<i32> {
         println!("{{\"identity\":\"{}\",\"bytes\":{bytes},\"cpuMs\":{:.1}}}", identity.iter().map(|b| format!("{b:02x}")).collect::<String>(), spent as f64 / 1e6);
         return Ok(0);
     }
-    let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
+    let cache_dir = value(args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     platform::refuse_overwriting(&recording, &cache_dir)?;
-    let inputs = bake::cli_inputs(&args, &recording, &cache_dir)?;
-    let named = |flag: &str| values(&args, flag).iter().map(|t| instance(t)).collect::<io::Result<Vec<Instance>>>();
+    let inputs = crate::cli_inputs(args, &recording, &cache_dir)?;
+    let named = |flag: &str| values(args, flag).iter().map(|t| instance(t)).collect::<io::Result<Vec<Instance>>>();
     let ahead = named("--first")?;
     let instances = planned(&named("--dataset")?, &named("--also")?);
     platform::meter::lower_priority();
     let opened_at = platform::meter::process_cpu_ns();
-    let opened = bake::open_with(&recording, &inputs)?;
+    let opened = crate::open_with(&recording, &inputs)?;
     let open_ns = platform::meter::process_cpu_ns() - opened_at;
     eprintln!("branch {} hours {}..{} ({} chunks), identities for {} tags", opened.branch, opened.span.first(), opened.span.last(), dataset::chunks(opened.span).len(), opened.facts.identities.len());
     let cache = timeline::Cache::new(&cache_dir, u64::MAX)?;
     let plan = Plan {
         instances,
-        from: parse(&args, "--from")?,
-        through: parse(&args, "--through")?,
-        workers: parse(&args, "--workers")?.unwrap_or(1),
+        from: parse(args, "--from")?,
+        through: parse(args, "--through")?,
+        workers: parse(args, "--workers")?.unwrap_or(1),
         registered: catalogue::datasets().collect(),
     };
     let mut withheld = false;
@@ -189,7 +186,7 @@ fn run() -> io::Result<i32> {
                     Done::Skipped(_) | Done::Stopped => 0,
                 };
             };
-            let ran = bake::bake(&opened, &cache, &run, &progress, &STOP);
+            let ran = crate::bake(&opened, &cache, &run, &progress, &STOP);
             let going = matches!(ran.ended, Ended::Complete | Ended::Skipped | Ended::Withheld(_));
             finished = Some(ran);
             if !going {
@@ -215,12 +212,12 @@ fn run() -> io::Result<i32> {
             }
         }
     };
-    let checked = bake::requested(opened.span, plan.through).ok_or_else(|| io::Error::other("--through asks for no chunk of this branch"))?;
+    let checked = crate::requested(opened.span, plan.through).ok_or_else(|| io::Error::other("--through asks for no chunk of this branch"))?;
     let mut differed = false;
     let mut verified = Vec::new();
     if args.iter().any(|a| a == "--verify") {
         for instance in &plan.instances {
-            let v = bake::verify(&opened, &cache, instance, checked, &STOP)?;
+            let v = crate::verify(&opened, &cache, instance, checked, &STOP)?;
             if v.stopped {
                 return Ok(interrupted_check());
             }
@@ -232,10 +229,10 @@ fn run() -> io::Result<i32> {
         }
     }
     let mut compared = Vec::new();
-    if let Some(other) = value(&args, "--compare") {
-        let other = bake::other_cache_root(&PathBuf::from(other));
+    if let Some(other) = value(args, "--compare") {
+        let other = crate::other_cache_root(&PathBuf::from(other));
         for instance in &plan.instances {
-            let v = bake::compare(&opened, &cache, &other, instance, checked, &STOP)?;
+            let v = crate::compare(&opened, &cache, &other, instance, checked, &STOP)?;
             if v.stopped {
                 return Ok(interrupted_check());
             }
@@ -247,8 +244,8 @@ fn run() -> io::Result<i32> {
         }
     }
     let mut pictures = None;
-    if let Some(samples) = parse::<u32>(&args, "--verify-pictures")? {
-        let p = bake::verify_pictures(&opened, &cache, samples, parse::<u64>(&args, "--seed")?.unwrap_or(0x5eed), &STOP)?;
+    if let Some(samples) = parse::<u32>(args, "--verify-pictures")? {
+        let p = crate::verify_pictures(&opened, &cache, samples, parse::<u64>(args, "--seed")?.unwrap_or(0x5eed), &STOP)?;
         if p.stopped {
             return Ok(interrupted_check());
         }
@@ -256,7 +253,7 @@ fn run() -> io::Result<i32> {
         pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference }));
     }
     let hours = dataset::hours(opened.span);
-    let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
+    let total = report.as_ref().map(crate::Report::total).unwrap_or_default();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|(name, c)| json!({
         "dataset": name, "hours": c.hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
         "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "unsettled": c.unsettled, "rebuilt": c.rebuilt, "damaged": c.damaged,
@@ -293,8 +290,8 @@ mod tests {
         super::instance(text).unwrap()
     }
 
-    fn plan(instances: Vec<Instance>) -> bake::Plan {
-        bake::Plan { instances, from: Some(40), through: None, workers: 2, registered: catalogue::datasets().collect() }
+    fn plan(instances: Vec<Instance>) -> crate::Plan {
+        crate::Plan { instances, from: Some(40), through: None, workers: 2, registered: catalogue::datasets().collect() }
     }
 
     fn labels(instances: &[Instance]) -> Vec<String> {
@@ -326,5 +323,11 @@ mod tests {
         assert_eq!(super::status(2, false), super::SKIPPED);
         assert_eq!(super::status(0, true), super::DIFFERED);
         assert_eq!(super::status(2, true), super::DIFFERED);
+    }
+
+    #[test]
+    fn cli_run_lists_datasets_and_rejects_missing_arguments() {
+        assert_eq!(super::run(["--list".to_owned()]), 0);
+        assert_eq!(super::run(std::iter::empty()), 1);
     }
 }
