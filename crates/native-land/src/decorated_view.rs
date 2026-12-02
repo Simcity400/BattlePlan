@@ -1,14 +1,18 @@
+use std::collections::HashMap;
+
 use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_core::model::{Cell, Valid};
-use widget_core::{Direction, Format, Reason, TextValue, Value};
-use widget_table::{TableBuilder, TableModel, Who};
+use widget_core::{Direction, Format, Reason, Text, TextValue, Value};
+use widget_table::{Icon, TableBuilder, TableModel, Who};
 
-use crate::decorated::DECORATED;
+use crate::decorated::{DECORATED, LEVEL_NAME, PARENT, TEMPLATE};
 
 const ABSENT: &str = "The dataset holds no value here for this division at this hour.";
 const MISSING: &str = "The dataset holds no decorated divisions";
+const NO_AWARD_ART: &str = "Medal artwork was not recorded for this division";
+const UNNAMED_MEDAL: &str = "Unnamed medal";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(text)
@@ -27,41 +31,93 @@ fn withheld(population: &Population) -> Option<String> {
 pub fn decorated(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let (name, counter, country, flag) = (at("name")?, at("counter")?, at("country")?, at("flag")?);
+    let (parent, name, template_col, counter, country, flag, level_col) = (
+        at(PARENT.key)?,
+        at("name")?,
+        at(TEMPLATE.key)?,
+        at("counter")?,
+        at("country")?,
+        at("flag")?,
+        at(LEVEL_NAME.key)?,
+    );
+    let medals_col = at("medals")?;
     let absent = reason(ABSENT);
     let text = |row: usize, column: usize| match t.cell(row, column) {
         Cell::Text(text) => text.clone(),
         _ => TextValue::NotRecorded(absent.clone()),
     };
+
+    let mut award_icons: HashMap<String, Vec<Icon>> = HashMap::new();
+    for row in 0..t.len() {
+        let Cell::Text(TextValue::Known(of)) = t.cell(row, parent) else { continue };
+        let Cell::Art(art) = t.cell(row, counter) else { continue };
+        let named = match t.cell(row, name) {
+            Cell::Text(tv) => tv.text().cloned().or_else(|| Text::new(&*art.short).ok()),
+            _ => None,
+        };
+        let label = named.unwrap_or_else(|| Text::new(UNNAMED_MEDAL).expect("fixed text"));
+        let count = t
+            .cell(row, medals_col)
+            .value()
+            .and_then(Value::measured)
+            .and_then(|v| u32::try_from(v.trunc()).ok())
+            .filter(|&n| n > 1);
+        award_icons.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name: label, count });
+    }
+
     let mut b = TableBuilder::new(hour);
     let who = b.who("division", "Division").pinned().id();
     let flags = b.flags("country", "Country").id();
+    let medals_spec = &t.columns()[medals_col];
+    let medals_id = b.figure(&medals_spec.key, &medals_spec.label, Format::Integer).absent(absent.clone()).id();
+    let awards_id = b.icons("awards", "Awards").unsortable().id();
+    let level_id = b.text("experience", "Experience").id();
     let mut figures = Vec::new();
-    for key in ["medals", "enemy-killed", "casualties"] {
+    for key in ["enemy-killed", "casualties"] {
         let c = at(key)?;
         let spec = &t.columns()[c];
         figures.push((c, b.figure(&spec.key, &spec.label, Format::Integer).absent(absent.clone()).id()));
     }
-    b.sort(figures[0].1, Direction::Descending);
+    b.sort(medals_id, Direction::Descending);
     if let Some(why) = withheld(population) {
         b.warn(&why);
     }
     let chosen = options.countries(COUNTRIES.name);
     for row in 0..t.len() {
+        if !matches!(t.cell(row, parent), Cell::Empty) {
+            continue;
+        }
         let tag = text(row, country);
         let owner = tag.text().map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag).to_owned());
         if !chosen.is_empty() && !owner.as_deref().is_some_and(|owner| chosen.iter().any(|c| &**c == owner)) {
             continue;
         }
-        let mut division = Who::new(text(row, name));
+        let div_name = text(row, name);
+        let tpl_name = text(row, template_col);
+        let mut division = Who::new(div_name.clone());
         if let Cell::Art(a) = t.cell(row, counter) {
             division = division.art(a.clone());
+        }
+        if let Some(tpl) = tpl_name.text()
+            && div_name.text().map(Text::as_str) != Some(tpl.as_str())
+        {
+            division = division.note(tpl.as_str());
         }
         let mut flagged = Who::new(tag);
         if let Cell::Art(a) = t.cell(row, flag) {
             flagged = flagged.art(a.clone());
         }
-        let mut r = b.row(t.rows()[row].key.as_str()).who(who, division).flags(flags, vec![flagged]);
+        let key = t.rows()[row].key.as_str();
+        let mut r = b
+            .row(key)
+            .who(who, division)
+            .flags(flags, vec![flagged])
+            .value(medals_id, t.cell(row, medals_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())))
+            .text(level_id, text(row, level_col));
+        match award_icons.remove(key) {
+            Some(icons) if !icons.is_empty() => r = r.icons(awards_id, icons),
+            _ => r = r.icons_missing(awards_id, reason(NO_AWARD_ART)),
+        }
         for &(c, id) in &figures {
             r = r.value(id, t.cell(row, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())));
         }

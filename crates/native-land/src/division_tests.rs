@@ -295,6 +295,13 @@ impl DefinitionSource for LandDefs {
         })
     }
 
+    fn division_name_group(&self, group: &[u8], order: i32, _ordered: bool) -> Result<String, String> {
+        match group {
+            b"ZZ_INF" => Ok(if order == 1 { "1st Zorr Foot".to_owned() } else { format!("{order}th Zorr Foot") }),
+            other => Err(format!("Unknown division name group {}", String::from_utf8_lossy(other))),
+        }
+    }
+
     fn digest(&self, _: &mut definitions::Hasher) {}
 }
 
@@ -516,7 +523,7 @@ fn training_campaign() -> Campaign {
         );
         let named = |template: u64, owner: u32, name: &str, key: Option<&str>| DivisionTemplateRow { template, owner, name: name.as_bytes().to_vec(), name_key: key.map_or(Recorded::NotRecorded, |k| Recorded::Value(k.as_bytes().to_vec())), ..Default::default() };
         snapshot(s, TableId::DivisionTemplates, &[named(500, KRR, "Zed Rifles", None), named(501, MNN, "", Some("ZZ_TPL_LINE"))]);
-        let mut icon500 = icon(500, TemplateGrids::default(), None);
+        let mut icon500 = icon(500, TemplateGrids::default(), Some(TemplateSettings { names_group: Some(b"ZZ_INF".to_vec()), ..Default::default() }));
         icon500.subunits = vec![unit(7, 2)];
         snapshot(s, TableId::DivisionTemplateIcons, &[icon500]);
         let order = |handle: u64, country: u32, template: u64, ordinal: u32, priority: u32| DeploymentConveyorRow { handle, country, template, ordinal, amount: 1, priority, ..Default::default() };
@@ -534,7 +541,10 @@ fn training_campaign() -> Campaign {
             };
             let mut lines = vec![line(2, 9001, 1, 100_000, 100_000, b"Iron Wolves", 0), line(3, 9002, 0, 30_000, 0, b"zq_scripted_name", 1)];
             if h < GRADUATED {
-                lines.push(line(1, 9001, 0, 50_000, 100_000, b"", 0));
+                let mut generated = line(1, 9001, 0, 50_000, 100_000, b"", 0);
+                generated.name_order = 1;
+                generated.custom_flag_a = 1;
+                lines.push(generated);
             }
             snapshot(s, TableId::DeploymentLines, &lines);
         }
@@ -574,9 +584,11 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(value(cell(h1, "o9001", "needed")), &whole(500));
     assert_eq!(value(cell(h1, "o9001", "ordinal")), &whole(1));
     assert_eq!(text(cell(h1, "o9001/l1", "parent")).as_deref(), Some("o9001"));
-    assert!(matches!(cell(h1, "o9001/l1", "name"), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Division 1 in training" && reason.as_str() == crate::training::GENERATED), "a generated name is not given, so the division is shown by its place, partial");
+    assert_eq!(text(cell(h1, "o9001/l1", "name")).as_deref(), Some("1st Zorr Foot"), "a generated division name is resolved from its template's name group");
     assert_eq!(text(cell(h1, "o9001/l2", "name")).as_deref(), Some("Iron Wolves"), "a division's own name is shown");
     assert!(matches!(cell(h1, "o9002/l3", "name"), Cell::Text(TextValue::Partial { reason, .. }) if reason.as_str() == crate::training::SCRIPTED));
+    let fallback = crate::training::division_name(b"", false, Ok(None), 1, true, 0, &Definitions::with_source(Arc::new(LandDefs)));
+    assert!(matches!(fallback, TextValue::Partial { text, reason, .. } if text.as_str() == "Division 1 in training" && reason.as_str().contains("name group")));
     assert_eq!(value(cell(h1, "o9001/l1", "training")), &fixed(5_000_000), "training over its maximum, in points");
     assert_eq!(value(cell(h1, "o9001/l2", "training")), &fixed(10_000_000));
     assert!(why(cell(h1, "o9002/l3", "training")).contains("Maximum training not recorded"), "training without a maximum is missing, never zero");
@@ -630,6 +642,7 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     let instance = instance(&crate::training::TRAINING_QUEUE);
     let campaign = training_campaign();
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
+    bake::carried::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 2, "7590 bytes c360965cee89b97642ddaf47a1268b6b085cbbc35edb85137492e1470fccf431");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 2, "7362 bytes ff4987ea18dc10d092e0f67b0010812607e48228cdac015ee344aace1068a40c");
 }
