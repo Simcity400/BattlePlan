@@ -29,6 +29,8 @@ pub mod contributions;
 pub mod contribution_measure;
 #[cfg(test)]
 mod contributions_tests;
+pub mod territory_transfers;
+pub mod territory_transfers_view;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&occupiers::DATASET),
@@ -44,6 +46,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&faction_rules::DATASET),
     dataset::Registration::Stream(&faction_history::DATASET),
     dataset::Registration::Chain(&contributions::DATASET),
+    dataset::Registration::Chain(&territory_transfers::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -68,6 +71,7 @@ pub static VIEWS: &[&views::View] = &[
     &faction_upgrades_card::DEFAULT,
     &faction_timeline::DEFAULT,
     &contribution_measure::MEASURE_VIEW,
+    &territory_transfers_view::TABLE,
 ];
 
 #[cfg(test)]
@@ -80,3 +84,5 @@ mod tests;
 mod casualties_tests;
 #[cfg(test)]
 mod scoreboard_tests;
+#[cfg(test)]
+mod territory_transfers_tests;
