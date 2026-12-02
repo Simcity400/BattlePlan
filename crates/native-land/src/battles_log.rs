@@ -475,7 +475,7 @@ impl Stream for BattlesLog {
                 Some(held) => {
                     if !held.ended && held.cells != cells {
                         held.cells = cells.clone();
-                        self.out.amend(Amendment { born: held.born, id: held.id, cells, children: Vec::new() });
+                        self.out.amend(Amendment { index: Vec::new(), born: held.born, id: held.id, cells, children: Vec::new() });
                     }
                 }
                 None => {
@@ -567,7 +567,7 @@ impl Stream for BattlesLog {
                     held.ended = true;
                     if held.cells != cells {
                         held.cells = cells.clone();
-                        self.out.amend(Amendment { born: held.born, id: held.id, cells, children: Vec::new() });
+                        self.out.amend(Amendment { index: Vec::new(), born: held.born, id: held.id, cells, children: Vec::new() });
                     }
                 }
                 None => {
@@ -591,7 +591,7 @@ impl Stream for BattlesLog {
                 cells[RESULT] = Cell::Text(TextValue::NotRecorded(reason(ENDED_WITHOUT_RESULT)));
                 if held.cells != cells {
                     held.cells = cells.clone();
-                    self.out.amend(Amendment { born: held.born, id: held.id, cells, children: Vec::new() });
+                    self.out.amend(Amendment { index: Vec::new(), born: held.born, id: held.id, cells, children: Vec::new() });
                 }
             }
         }

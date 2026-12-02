@@ -483,7 +483,7 @@ impl RaidLog {
         let cells = ep.cells();
         if cells != ep.last_cells {
             ep.last_cells.clone_from(&cells);
-            out.amend(Amendment { born: ep.born, id: ep.log_id, cells, children: Vec::new() });
+            out.amend(Amendment { index: Vec::new(), born: ep.born, id: ep.log_id, cells, children: Vec::new() });
         }
     }
 }
