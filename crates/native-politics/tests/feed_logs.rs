@@ -225,6 +225,7 @@ fn politics_decisions_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = DECISIONS.instance(DECISIONS.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
+    bake::carried::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
     bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 1, "PENDING");
 }
 
@@ -233,5 +234,6 @@ fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = CHOICES.instance(CHOICES.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
+    bake::carried::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
     bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 1, "PENDING");
 }
