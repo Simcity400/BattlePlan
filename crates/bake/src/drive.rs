@@ -421,7 +421,7 @@ fn io(error: Error) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-pub(crate) fn acquire(cache: &Cache, key: &CacheKey, chunk: Span, initial: impl FnOnce() -> std::sync::Arc<dataset::State>) -> Result<Result<Writer<StateCodec>, Skip>, Error> {
+pub fn acquire(cache: &Cache, key: &CacheKey, chunk: Span, initial: impl FnOnce() -> std::sync::Arc<dataset::State>) -> Result<Result<Writer<StateCodec>, Skip>, Error> {
     match cache.writer(key, chunk, || StateCodec, initial) {
         Ok(writer) => Ok(Ok(writer)),
         Err(Error::WriterBusy) => Ok(Err(Skip::WriterBusy)),

@@ -14,8 +14,8 @@ use widget_core::testing::MonoMeasure;
 use widget_core::body::{Choice, Subject};
 use widget_core::{Body, Ctx, FrameContent, Panel, TimeChip};
 
-use crate::Opened;
-use crate::verify::{fresh, sample_hours};
+use bake::Opened;
+use bake::{fresh, sample_hours};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pictures {
@@ -120,7 +120,8 @@ pub(crate) fn pictures_in(opened: &Opened, cache: &Cache, candidates: &[&'static
         }
     }
     let hours = sample_hours(opened.span.first(), opened.span.last(), samples, seed);
-    let baked: Vec<(Instance, std::collections::BTreeMap<i32, Arc<State>>)> = instances.iter().map(|i| fresh(opened, i, &hours).map(|states| (i.clone(), states))).collect::<io::Result<_>>()?;
+    let registered = crate::registered();
+    let baked: Vec<(Instance, std::collections::BTreeMap<i32, Arc<State>>)> = instances.iter().map(|i| fresh(opened, &registered, i, &hours).map(|states| (i.clone(), states))).collect::<io::Result<_>>()?;
     let mut store = Store::new(cache.clone(), opened.recording.clone(), opened.span, catalogue::dataset);
     let rect = Rect::new(0.0, 0.0, 520.0, 340.0);
     for (i, hour) in hours.into_iter().enumerate() {

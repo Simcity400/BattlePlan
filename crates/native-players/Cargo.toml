@@ -27,8 +27,12 @@ widget-timeline.workspace = true
 
 [dev-dependencies]
 bake = { workspace = true, features = ["test-support"] }
+dashboard-base.workspace = true
+dashboard-players.workspace = true
 dataset = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
+replay.workspace = true
+replay-recording.workspace = true
 timeline.workspace = true
 
 [lints]
