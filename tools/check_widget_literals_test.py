@@ -111,6 +111,7 @@ class Ratchet(unittest.TestCase):
             (root / "tools").mkdir()
             (root / "tools" / "widget-literals-ratchet.json").write_text("{}", encoding="utf-8")
             for listed in wl.NON_VISUAL:
+                (root / listed).parent.mkdir(parents=True, exist_ok=True)
                 (root / listed).write_text("pub fn digits() -> u32 { 3 }\n", encoding="utf-8")
             self.assertEqual(self.run_in(root)[0], 0)
             (root / name).write_text("pub fn digits(r: Rect) -> f32 { r.x0 + 3.0 }\n", encoding="utf-8")
