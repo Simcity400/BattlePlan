@@ -438,3 +438,28 @@ fn a_played_log_steps_by_the_hours_it_gained_not_by_every_hour_since_its_window_
     let model = page.panel_of::<widget_table::TableFamily>(0).and_then(|p| p.model()).expect("a drawn log");
     assert_eq!(model, &listed(&options, &whole, &views::Beside::NONE, shown).unwrap(), "the stepped log is the log projected from its whole window");
 }
+
+#[test]
+fn same_hour_seek_reuses_log_window() {
+    let branch = Span::new(0, 2_000).unwrap();
+    let hours = written(branch, 2, (1_200, 1_205));
+    let root = Root::new("diary-same-hour-seek", branch);
+    store_log(&root, &hours, branch.last());
+    let mut store = root.store();
+    let sc = scope(0, 50, None);
+
+    let (first, _) = spent(&mut store, |s| ask(s, 1_800, 1, sc.clone()));
+    let Found::Reading { content: Content::Window(w1), .. } = &first else { panic!("expected log window") };
+    let w1 = Arc::clone(&w1.window);
+
+    let (second, cost) = spent(&mut store, |s| ask(s, 1_800, 2, sc.clone()));
+    let Found::Reading { content: Content::Window(w2), .. } = &second else { panic!("expected log window") };
+    let w2 = Arc::clone(&w2.window);
+    assert!(Arc::ptr_eq(&w1, &w2), "same-hour seek reuses the log window");
+    assert_eq!((cost.hour_entries, cost.level_entries, cost.occurrences), (0, 0, 0), "same-hour seek reads nothing: {cost:?}");
+
+    let (third, step_cost) = spent(&mut store, |s| ask(s, 1_801, 2, sc));
+    let Found::Reading { content: Content::Window(w3), .. } = &third else { panic!("expected log window") };
+    assert!(Arc::ptr_eq(&w2, &w3.window), "playing forward after same-hour seek extends the reused log window");
+    assert_eq!((step_cost.hour_entries, step_cost.level_entries), (1, 0), "extending reads only the new hour: {step_cost:?}");
+}

@@ -11,7 +11,6 @@ use views::{Base, Gain, Scope, Slice, Window};
 use crate::core::{Content, Damage, Delivery, Found, Progress, Request};
 
 const CURSORS: usize = 2;
-pub const SERIES_STEPPERS: usize = 16;
 const MALFORMED: &str = "a stored stream record does not decode";
 
 pub trait Read {
@@ -159,6 +158,7 @@ struct Held {
 struct SeriesStepper {
     chunk: usize,
     hour: i32,
+    seen_at: i32,
     decoder: Decoder,
     population: Population,
     state: Option<Arc<State>>,
@@ -286,7 +286,9 @@ pub struct Store {
     damaged: HashMap<(Instance, usize), String>,
     streams: Streams,
     windows: HashMap<(Instance, Scope), Held>,
-    series_steppers: Vec<(Instance, SeriesStepper)>,
+    series_steppers: HashMap<Instance, SeriesStepper>,
+    last_series_hours: (Option<i32>, Option<i32>),
+    reopened_at: Option<i32>,
     refreshes: u64,
     bakes: u64,
     observed: HashMap<String, (Observed, u64)>,
@@ -335,7 +337,9 @@ impl Store {
             damaged: HashMap::new(),
             streams: HashMap::new(),
             windows: HashMap::new(),
-            series_steppers: Vec::new(),
+            series_steppers: HashMap::new(),
+            last_series_hours: (None, None),
+            reopened_at: None,
             refreshes: 0,
             bakes: 0,
             observed: HashMap::new(),
@@ -353,6 +357,8 @@ impl Store {
         self.bakes += 1;
         self.damaged.clear();
         self.series_steppers.clear();
+        self.last_series_hours = (None, None);
+        self.reopened_at = None;
         self.report_stamp = None;
         self.reread_report();
     }
@@ -486,7 +492,7 @@ impl Store {
     pub fn repaired(&mut self, damage: &Damage) {
         if let Some(at) = self.chunks.iter().position(|c| *c == damage.chunk) {
             self.damaged.remove(&(damage.instance.clone(), at));
-            self.series_steppers.retain(|(i, s)| !(i == &damage.instance && s.chunk == at));
+            self.series_steppers.retain(|i, s| !(i == &damage.instance && s.chunk == at));
         }
     }
 
@@ -563,7 +569,7 @@ impl Store {
         if stale {
             self.cursors.remove(&key);
             self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
-            self.series_steppers.retain(|(i, s)| !(i == instance && s.chunk == chunk));
+            self.series_steppers.retain(|i, s| !(i == instance && s.chunk == chunk));
             if let Some((last, _)) = self.observed.get_mut(&instance.to_string())
                 && let Some(slot) = last.chunks.get_mut(chunk)
             {
@@ -578,20 +584,22 @@ impl Store {
         self.whole.remove(&(instance.clone(), chunk));
         self.streams.retain(|(i, c, _), _| !(i == instance && *c == chunk));
         self.windows.retain(|(i, _), _| i != instance);
-        self.series_steppers.retain(|(i, _)| i != instance);
+        self.series_steppers.remove(instance);
         self.damaged.insert((instance.clone(), chunk), why);
     }
 
     fn take_stepper(&mut self, instance: &Instance) -> Option<SeriesStepper> {
-        let at = self.series_steppers.iter().position(|(i, _)| i == instance)?;
-        Some(self.series_steppers.remove(at).1)
+        self.series_steppers.remove(instance)
     }
 
     fn put_stepper(&mut self, instance: Instance, stepper: SeriesStepper) {
-        if self.series_steppers.len() >= SERIES_STEPPERS {
-            self.series_steppers.remove(0);
-        }
-        self.series_steppers.push((instance, stepper));
+        let (cur, prev) = self.last_series_hours;
+        self.series_steppers.retain(|_, s| {
+            s.state.as_ref().is_some_and(|st| {
+                Arc::strong_count(st) > 1 || (st.missing.is_some() && (Some(s.seen_at) == cur || Some(s.seen_at) == prev))
+            })
+        });
+        self.series_steppers.insert(instance, stepper);
     }
 
     fn hour_cursor(&mut self, instance: &Instance, chunk: usize) -> Result<Option<&mut StreamCursor>, timeline::Error> {
@@ -607,6 +615,9 @@ impl Store {
     }
 
     fn series_at(&mut self, instance: &Instance, request: &Request, chunk: usize, again: bool) -> Found {
+        if Some(request.hour) != self.last_series_hours.0 {
+            self.last_series_hours = (Some(request.hour), self.last_series_hours.0);
+        }
         for at in (0..=chunk).rev() {
             if let Some(why) = self.damaged.get(&(instance.clone(), at)) {
                 return Found::Damaged { chunk: self.chunks[at], why: why.clone(), bake: self.bakes };
@@ -641,14 +652,20 @@ impl Store {
             let segment = segment_start(target, span.first());
             let existing = self.take_stepper(instance);
             let (mut stepper, from, seeked) = match existing {
-                Some(s) if s.chunk == at && s.hour <= target && i64::from(segment) <= i64::from(s.hour) + 1 => {
-                    let next = s.hour.saturating_add(1);
-                    (s, next, false)
+                Some(mut s) if (s.chunk == at && s.hour <= target) || s.chunk < at => {
+                    let next = if s.chunk == at { s.hour.saturating_add(1) } else { segment };
+                    let from = next.max(segment);
+                    if s.chunk != at || from > next {
+                        s.chunk = at;
+                        s.decoder = Decoder::default();
+                    }
+                    (s, from, false)
                 }
                 _ => (
                     SeriesStepper {
                         chunk: at,
                         hour: segment,
+                        seen_at: request.hour,
                         decoder: Decoder::default(),
                         population: Population::default(),
                         state: None,
@@ -720,6 +737,7 @@ impl Store {
                     built
                 }
             };
+            stepper.seen_at = request.hour;
             self.put_stepper(instance.clone(), stepper);
             let quality = if at == chunk && target == request.hour { Quality::Exact } else { Quality::Beyond };
             return Found::Reading { shows: target, quality, content: Content::Table(state) };
@@ -854,11 +872,26 @@ impl Store {
         };
         let key = (instance.clone(), scope.clone());
         self.windows.retain(|_, held| held.window.strong_count() > 0);
-        let reuse = self.windows.get(&key).and_then(|h| h.window.upgrade().filter(|w| h.generation == request.generation && h.first == first && h.shift == shift && w.read <= hour));
+        let reuse = self.windows.get(&key).and_then(|h| {
+            let w = h.window.upgrade()?;
+            if (h.generation != request.generation && hour > w.through()) || h.first != first || w.read > hour {
+                return None;
+            }
+            if !series || h.shift == shift {
+                return Some((w, false));
+            }
+            if h.shift > shift {
+                return None;
+            }
+            let upgrade = chart_read::level_for(shift) > chart_read::level_for(h.shift)
+                && hour > w.through()
+                && self.reopened_at != Some(request.hour);
+            Some((w, upgrade))
+        });
         if reuse.is_none() {
             self.windows.remove(&key);
         }
-        let from = reuse.as_ref().map_or(first, |window| window.through() + 1);
+        let from = reuse.as_ref().map_or(first, |(window, _)| window.through() + 1);
         let shows = if from > hour {
             Some(hour)
         } else {
@@ -870,16 +903,31 @@ impl Store {
                 }
             }
         };
-        let Some(shows) = shows.or_else(|| reuse.as_ref().map(|window| window.through())) else {
+        let Some(shows) = shows.or_else(|| reuse.as_ref().map(|(window, _)| window.through())) else {
             self.windows.remove(&key);
             return Found::Nothing;
         };
         let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
         let mut cost = chart_read::Cost::default();
+        let mut upgraded = false;
         let result = match reuse {
-            Some(window) => {
+            Some((window, upgrade)) => {
                 let held = self.windows.get_mut(&key).expect("a held window");
-                Self::extend(&mut files, held, window, shows, series, &mut cost)
+                held.generation = request.generation;
+                let extended = Self::extend(&mut files, held, window, shows, series, &mut cost);
+                if upgrade && cost.hour_bytes > 0 && matches!(extended, Ok(Some(_))) {
+                    match Self::open(&mut files, first, shows, shift, series, &mut cost) {
+                        Ok(Some((mut opened, next))) => {
+                            opened.generation = request.generation;
+                            self.windows.insert(key.clone(), opened);
+                            upgraded = true;
+                            Ok(Some(next))
+                        }
+                        other => other.map(|o| o.map(|(_, w)| w)),
+                    }
+                } else {
+                    extended
+                }
             }
             None => Self::open(&mut files, first, shows, shift, series, &mut cost).map(|opened| {
                 opened.map(|(mut held, window)| {
@@ -889,6 +937,9 @@ impl Store {
                 })
             }),
         };
+        if upgraded {
+            self.reopened_at = Some(request.hour);
+        }
         let failed = files.damage();
         let lacking = std::mem::take(&mut files.lacking);
         let delivered = files.delivered.filter(|&cap| result.is_err() && failed.is_none() && cap >= first);
@@ -940,15 +991,20 @@ impl Store {
         };
         let key = (instance.clone(), scope.clone());
         self.windows.retain(|_, held| held.window.strong_count() > 0);
-        let reuse = self.windows.get(&key).and_then(|h| h.window.upgrade().filter(|w| h.generation == request.generation && w.read <= hour));
+        let reuse = self.windows.get(&key).and_then(|h| h.window.upgrade().filter(|w| (h.generation == request.generation || hour <= w.through()) && w.read <= hour));
         if reuse.is_none() {
             self.windows.remove(&key);
         }
-        let shows = match self.shown(instance, registration, first, hour) {
-            Ok(shows) => shows,
-            Err((chunk, error)) => {
-                self.windows.remove(&key);
-                return self.failure(instance, Some((chunk, error)), String::new());
+        let from = reuse.as_ref().map_or(first, |window| window.through() + 1);
+        let shows = if from > hour {
+            Some(hour)
+        } else {
+            match self.shown(instance, registration, from, hour) {
+                Ok(shows) => shows,
+                Err((chunk, error)) => {
+                    self.windows.remove(&key);
+                    return self.failure(instance, Some((chunk, error)), String::new());
+                }
             }
         };
         let Some(shows) = shows.or_else(|| reuse.as_ref().map(|window| window.through())) else {
@@ -966,11 +1022,16 @@ impl Store {
             })
         };
         let result = match reuse {
-            Some(window) => match Self::log_extend(&mut files, window, shows, ask.filter.as_ref(), &mut cost) {
-                Ok(Some(window)) => Ok(Some(window)),
-                Ok(None) => fresh(&mut files, &mut cost, &mut self.windows),
-                Err(why) => Err(why),
-            },
+            Some(window) => {
+                if let Some(held) = self.windows.get_mut(&key) {
+                    held.generation = request.generation;
+                }
+                match Self::log_extend(&mut files, window, shows, ask.filter.as_ref(), &mut cost) {
+                    Ok(Some(window)) => Ok(Some(window)),
+                    Ok(None) => fresh(&mut files, &mut cost, &mut self.windows),
+                    Err(why) => Err(why),
+                }
+            }
             None => fresh(&mut files, &mut cost, &mut self.windows),
         };
         self.log_cost.add(cost);
