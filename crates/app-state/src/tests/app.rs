@@ -371,6 +371,35 @@ fn a_map_surface_belongs_to_the_shown_recording_and_is_made_again_through_the_ma
 }
 
 #[test]
+fn the_map_holds_the_cursor_only_while_its_page_shows_a_ready_map_and_the_window_is_up() {
+    use crate::input::InputEffect;
+    use crate::map::{MapEffect, MapEvent, MapSurface};
+    let mut app = start();
+    let (role, token) = opening(&app.step(AppEvent::Load(path(0))).effects());
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let Some(made) = opened.iter().find_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { token, .. }) => Some(*token), _ => None }) else { panic!("{opened:?}") };
+    let grab = |app: &mut App| app.step(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: true }));
+    let released = |effects: Vec<AppEffect>| effects.iter().any(|e| matches!(e, AppEffect::Input(InputEffect::Grab(false))));
+    app.step(AppEvent::Input(InputEvent::Focus(Surface::Map(0))));
+    assert_eq!(grab(&mut app), Outcome::Ignored(Ignored::NotNow), "a map still being made doesn't take the cursor");
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: made }));
+    let leaving = [AppEvent::Go(Location::Analytics), AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token: made, why: "Lost.".into() }), AppEvent::Visible(false)];
+    for (at, event) in leaving.into_iter().enumerate() {
+        if at == 1 {
+            app.step(AppEvent::Go(Location::Map));
+        }
+        assert_eq!(grab(&mut app).effects(), [AppEffect::Input(InputEffect::Grab(true))]);
+        assert_eq!(app.input().grab(), Some(Surface::Map(0)));
+        assert!(released(app.step(event.clone()).effects()), "{event:?} releases the cursor");
+        assert!(app.input().grab().is_none());
+        if at == 1 {
+            let retried = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Retry)).effects();
+            let Some(again) = retried.iter().find_map(|e| match e { AppEffect::Map(_, MapEffect::Create { token, .. }) => Some(*token), _ => None }) else { panic!("{retried:?}") };
+            app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: again }));
+        }
+    }
+}
+#[test]
 fn map_surfaces_follow_what_is_shown_and_one_that_fails_leaves_the_rest_running() {
     use crate::map::{MapEffect, MapEvent, MapSurface};
     let mut app = start();

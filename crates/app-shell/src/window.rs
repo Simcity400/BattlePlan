@@ -210,6 +210,7 @@ enum Back {
     Access(egui_winit::accesskit_winit::Event),
     Resize([u32; 2]),
     Click(egui::Pos2),
+    Grab(bool),
     Exit,
 }
 
@@ -324,6 +325,16 @@ impl ApplicationHandler<Back> for Main {
                 {
                     *self.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
                     event_loop.exit();
+                }
+            }
+            Back::Grab(on) => {
+                if let Some(window) = &self.window {
+                    use winit::window::CursorGrabMode;
+                    let mode = if on { CursorGrabMode::Confined } else { CursorGrabMode::None };
+                    if window.set_cursor_grab(mode).is_err() && on {
+                        let _ = window.set_cursor_grab(CursorGrabMode::Locked);
+                    }
+                    window.set_cursor_visible(!on);
                 }
             }
             Back::Exit => event_loop.exit(),
@@ -460,6 +471,9 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
         }
         if let Some(platform) = output.platform {
             let _ = proxy.send_event(Back::Platform(Box::new(platform)));
+        }
+        if let Some(on) = shell.take_grab() {
+            let _ = proxy.send_event(Back::Grab(on));
         }
         if output.exit {
             return Ok(());

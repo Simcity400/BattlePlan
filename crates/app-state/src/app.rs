@@ -505,6 +505,24 @@ impl App {
         }
         self.follow_header(at, effects);
         self.follow_maps(effects);
+        self.follow_grab(effects);
+    }
+
+    fn map_shown(&self) -> bool {
+        self.location == Location::Map && self.maps.get(&MapSurface::Page).is_some_and(|map| matches!(map.state(), crate::map::MapView::Ready { .. }))
+    }
+
+    fn follow_grab(&mut self, effects: &mut Vec<AppEffect>) {
+        if !self.map_shown() {
+            effects.extend(self.release_grab());
+        }
+    }
+
+    fn release_grab(&mut self) -> Vec<AppEffect> {
+        match self.input.grab() {
+            Some(surface) => self.input.step(InputEvent::Grab { surface, on: false }).effects().into_iter().map(AppEffect::Input).collect(),
+            None => Vec::new(),
+        }
     }
 
     fn route(&mut self, event: AppEvent) -> Outcome<AppEffect> {
@@ -846,6 +864,7 @@ impl App {
                 Ok(effects) => Outcome::Applied(effects),
                 Err(outcome) => outcome,
             },
+            AppEvent::Input(InputEvent::Grab { on: true, .. }) if !self.map_shown() => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Input(event) => {
                 let effects = match self.input.step(event).split() {
                     Ok(effects) => effects,
@@ -874,7 +893,10 @@ impl App {
                 Outcome::none()
             }
             AppEvent::Visible(true) => Outcome::Ignored(Ignored::Unchanged),
-            AppEvent::Visible(false) => self.playback.step(PlaybackEvent::Pause).map(|never| match never {}),
+            AppEvent::Visible(false) => match (self.playback.step(PlaybackEvent::Pause).map(|never| match never {}), self.release_grab()) {
+                (paused, released) if released.is_empty() => paused,
+                (_, released) => Outcome::Applied(released),
+            },
             AppEvent::Tick(seconds) => {
                 let outcomes = [
                     self.playback.step(PlaybackEvent::Tick(seconds)).map(|never| match never {}),

@@ -1524,7 +1524,9 @@ impl Family for Taps {
 
     fn marks(_: &(), body: &Rect, s: &TapsState, _: &Ctx<'_>, out: &mut Out<u8>) {
         if !s.gone {
-            out.area(1, Rect::new(body.x0 + 10.0, body.y0 + 10.0, body.x0 + 110.0, body.y0 + 60.0));
+            let rect = Rect::new(body.x0 + 10.0, body.y0 + 10.0, body.x0 + 110.0, body.y0 + 60.0);
+            out.area(1, rect);
+            out.node(scene_marks::Node::new(scene_marks::Key::of(("taps", "row")), Role::Row, rect).name("row"));
         }
     }
 
@@ -1571,6 +1573,19 @@ fn secondary_button_events_preserve_an_outstanding_primary_capture() {
     p.release(&cx, at, Button::Secondary);
     p.release(&cx, at, Button::Primary);
     assert_eq!(p.state().log, ["press Primary Some(1)", "press Secondary Some(1)", "release Secondary Some(1)", "release Primary Some(1)"], "each button keeps the target it pressed until it is released");
+}
+
+#[test]
+fn activating_a_row_that_is_not_itself_a_target_clicks_what_is_drawn_under_it() {
+    let (k, mut p) = taps();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    p.rebuild(&cx, Fades::NONE);
+    let row = p.semantics().into_iter().find(|n| n.role == Role::Row).expect("the row node");
+    assert_eq!(p.picture().target(row.key), None, "the row's key is not a picture target");
+    p.activate(&cx, row.key);
+    assert_eq!(p.state().log, ["press Primary Some(1)", "release Primary Some(1)"], "it is clicked at its centre, as a pointer would");
+    p.activate(&cx, scene_marks::Key::of(("taps", "gone")));
+    assert_eq!(p.state().log.len(), 2, "a key with no node does nothing");
 }
 
 #[test]
