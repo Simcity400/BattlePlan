@@ -2103,6 +2103,8 @@ pub use air_history_channels::*;
 mod shared_rows;
 pub use shared_rows::*;
 
+#[cfg(any(test, feature = "capture", feature = "test-support"))]
+pub mod capture;
 pub mod ops;
 pub use ops::{RowOps, TableRow};
 

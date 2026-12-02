@@ -6,7 +6,8 @@ use replay_columnar::{
     writer::Dictionary,
 };
 use replay_data::rows::{
-    DivisionHistoryRow, Fields, Recorded, SharedDivisionHistoryRow, ShipNamingOperands, ShipRow,
+    DivisionHistoryRow, Fields, Recorded, RowCodec, SharedDivisionHistoryRow, ShipNamingOperands,
+    ShipRow, capture::Capture,
 };
 use std::sync::Arc;
 
@@ -44,7 +45,7 @@ impl<R: RowCodec + Fields> Table1<R> {
         }
     }
 
-    fn hour(&mut self, input: TableInput<'_, R>) -> Option<Changes> {
+    fn hour(&mut self, input: TableInput<'_>) -> Option<Changes> {
         self.hour += 1;
         let hour = table_hour(
             &mut self.writer,
@@ -181,7 +182,7 @@ fn ship_hours_land_in_the_walkers_columns() {
     ];
     let changes = table
         .hour(TableInput::Snapshot {
-            rows: &first,
+            rows: &Capture::new(&first),
             partial: None,
             read: true,
             sample: READ,
@@ -195,7 +196,7 @@ fn ship_hours_land_in_the_walkers_columns() {
     ];
     let changes = table
         .hour(TableInput::Changes {
-            rows: &changed,
+            rows: &Capture::new(&changed),
             removed: &[],
             read: true,
             sample: READ,
@@ -207,7 +208,7 @@ fn ship_hours_land_in_the_walkers_columns() {
     let census = [first[1].clone(), ship(9, 5, Recorded::NotRecorded, None)];
     let changes = table
         .hour(TableInput::Snapshot {
-            rows: &census,
+            rows: &Capture::new(&census),
             partial: None,
             read: true,
             sample: READ,
@@ -238,7 +239,7 @@ fn ship_hours_land_in_the_walkers_columns() {
     let read = [ship(8, 7, Some(4).into(), None)];
     let changes = table
         .hour(TableInput::Snapshot {
-            rows: &read,
+            rows: &Capture::new(&read),
             partial: Some(1),
             read: true,
             sample: READ,
@@ -262,10 +263,7 @@ impl<R: RowCodec + Fields> Both<R> {
         }
     }
 
-    fn hour<'r>(&mut self, input: impl Fn() -> TableInput<'r, R>) -> Option<Changes>
-    where
-        R: 'r,
-    {
+    fn hour<'r>(&mut self, input: impl Fn() -> TableInput<'r>) -> Option<Changes> {
         let changes = self.rows.hour(input());
         let at = self.rows.hour;
         assert_eq!(self.columns.hour(input()), changes, "hour {at}");
@@ -277,7 +275,7 @@ impl<R: RowCodec + Fields> Both<R> {
     }
 }
 
-fn snapshot<R>(rows: &[R]) -> TableInput<'_, R> {
+fn snapshot(rows: &dyn CaptureRows) -> TableInput<'_> {
     TableInput::Snapshot {
         rows,
         partial: None,
@@ -293,14 +291,17 @@ fn staging_by_column_writes_what_staging_a_row_at_a_time_writes() {
         ship(7, 100_000, Recorded::NotRecorded, Some(b"Ark".as_slice())),
         ship(8, 0, Some(4).into(), None),
     ];
+    let first = Capture::new(&first);
     ships.hour(|| snapshot(&first));
     assert!(ships.hour(|| snapshot(&first)).is_none());
     let second = [
         ship(7, 200_001, Some(2).into(), None),
         ship(8, 0, Some(4).into(), None),
     ];
-    ships.hour(|| snapshot(&second)).unwrap();
+    let second_rows = Capture::new(&second);
+    ships.hour(|| snapshot(&second_rows)).unwrap();
     let changed = [ship(9, 5, Recorded::NotRecorded, Some(b"New".as_slice()))];
+    let changed = Capture::new(&changed);
     ships.hour(|| TableInput::Changes {
         rows: &changed,
         removed: &[],
@@ -308,20 +309,23 @@ fn staging_by_column_writes_what_staging_a_row_at_a_time_writes() {
         sample: READ,
     });
     let census = [second[1].clone(), ship(9, 6, Recorded::NotRecorded, None)];
-    ships.hour(|| snapshot(&census)).unwrap();
+    let census_rows = Capture::new(&census);
+    ships.hour(|| snapshot(&census_rows)).unwrap();
     ships.hour(|| TableInput::Unavailable {
         reason: "refused",
         read: false,
         sample: READ,
     });
     let read = [ship(8, 7, Some(4).into(), None)];
+    let read_rows = Capture::new(&read);
     ships.hour(|| TableInput::Snapshot {
-        rows: &read,
+        rows: &read_rows,
         partial: Some(1),
         read: true,
         sample: READ,
     });
     let all = [read[0].clone(), census[1].clone(), ship(10, 1, Some(1).into(), None)];
+    let all = Capture::new(&all);
     ships.hour(|| snapshot(&all)).unwrap();
     ships.hour(|| snapshot(&all));
 
@@ -337,12 +341,15 @@ fn staging_by_column_writes_what_staging_a_row_at_a_time_writes() {
         })
     };
     let first = [row(1, b"First", &[3, 1]), row(2, b"Second", &[])];
-    histories.hour(|| snapshot(&first));
-    assert!(histories.hour(|| snapshot(&first)).is_none());
+    let first_rows = Capture::new(&first);
+    histories.hour(|| snapshot(&first_rows));
+    assert!(histories.hour(|| snapshot(&first_rows)).is_none());
     let renamed = [row(1, b"Renamed", &[3, 1, 4]), first[1].clone()];
-    histories.hour(|| snapshot(&renamed)).unwrap();
+    let renamed_rows = Capture::new(&renamed);
+    histories.hour(|| snapshot(&renamed_rows)).unwrap();
     let all = [renamed[0].clone(), row(2, b"Second", &[9]), row(3, b"Third", &[1])];
     let keys = [RowCodec::key(&all[1]), RowCodec::key(&all[2])];
+    let all = Capture::new(&all);
     histories.hour(|| TableInput::Keyed {
         rows: &all,
         keys: &keys,
@@ -361,19 +368,19 @@ fn changes_of_no_row_begin_no_hour() {
     swept.writer.set_sweep(Sweep::Every);
     let first = [ship(7, 100_000, Recorded::NotRecorded, Some(b"Ark".as_slice()))];
     for table in [&mut touched, &mut swept] {
-        table.hour(snapshot(&first)).unwrap();
+        table.hour(snapshot(&Capture::new(&first))).unwrap();
     }
     let begun = touched.writer.work();
     for table in [&mut touched, &mut swept] {
         let changes = TableInput::Changes {
-            rows: &[],
+            rows: &Capture::<ShipRow>::new(&[]),
             removed: &[],
             read: true,
             sample: READ,
         };
         assert!(table.hour(changes).is_none());
         let keyed = TableInput::Keyed {
-            rows: &first,
+            rows: &Capture::new(&first),
             keys: &[],
             removed: &[],
             read: false,
@@ -416,12 +423,12 @@ fn an_hour_written_again_after_a_refusal_writes_what_it_would_have() {
             std::array::from_fn(|_| Table1::staged(staging));
         tables[1].writer.set_sweep(Sweep::Every);
         for table in &mut tables {
-            table.hour(snapshot(&first)).unwrap();
+            table.hour(snapshot(&Capture::new(&first))).unwrap();
         }
         let [refused, swept, never] = &mut tables;
         for table in [&mut *refused, &mut *swept] {
             let keyed = TableInput::Keyed {
-                rows: &changed,
+                rows: &Capture::new(&changed),
                 keys: &keys,
                 removed: &[],
                 read: true,
@@ -434,13 +441,13 @@ fn an_hour_written_again_after_a_refusal_writes_what_it_would_have() {
                 &mut table.writer,
                 strings,
                 &mut table.cells,
-                snapshot(&changed),
+                snapshot(&Capture::new(&changed)),
             );
             assert!(missed.is_err());
         }
-        let changes = never.hour(snapshot(&changed));
+        let changes = never.hour(snapshot(&Capture::new(&changed)));
         for table in [refused, swept] {
-            assert_eq!(table.hour(snapshot(&changed)), changes, "{staging:?}");
+            assert_eq!(table.hour(snapshot(&Capture::new(&changed))), changes, "{staging:?}");
             assert_eq!(table.section, never.section, "{staging:?}");
             assert_eq!(table.strings, never.strings, "{staging:?}");
             let restart = never.writer.restart().unwrap();
@@ -457,28 +464,29 @@ fn paired_and_aligned_sparse_staging_matches_row_staging() {
         ship(8, 0, Some(4).into(), None),
         ship(10, 50, Some(9).into(), Some(b"Hood".as_slice())),
     ];
-    ships.hour(|| snapshot(&h1)).unwrap();
+    let h1_rows = Capture::new(&h1);
+    ships.hour(|| snapshot(&h1_rows)).unwrap();
 
     let h2 = [
         ship(7, 100_000, Recorded::NotRecorded, Some(b"Ark".as_slice())),
         ship(8, 77, Some(4).into(), None),
         ship(10, 50, Recorded::NotRecorded, Some(b"Hood".as_slice())),
     ];
+    let h2_on_h1 = Capture::paired(&h2, &h1);
     ships
         .hour(|| TableInput::Aligned {
-            rows: &h2,
-            previous: &h1,
+            rows: &h2_on_h1,
             read: true,
             sample: READ,
         })
         .unwrap();
     ships.columns.holds(&h2);
 
+    let h2_on_h2 = Capture::paired(&h2, &h2);
     assert!(
         ships
             .hour(|| TableInput::Aligned {
-                rows: &h2,
-                previous: &h2,
+                rows: &h2_on_h2,
                 read: true,
                 sample: READ,
             })
@@ -492,10 +500,10 @@ fn paired_and_aligned_sparse_staging_matches_row_staging() {
     ];
     let pairs = [Pair::new(0u32, Some(0u32)), Pair::new(2u32, None)];
     let removed = [RowCodec::key(&h2[2])];
+    let h3_on_h2 = Capture::paired(&h3, &h2);
     ships
         .hour(|| TableInput::Paired {
-            rows: &h3,
-            previous: &h2,
+            rows: &h3_on_h2,
             pairs: &pairs,
             removed: &removed,
             uniform_optional_i32: None,
@@ -518,17 +526,18 @@ fn paired_and_aligned_sparse_staging_matches_row_staging() {
         })
     };
     let a = [row(1, 1, b"First", &[3, 1]), row(2, 2, b"Second", &[])];
-    histories.hour(|| snapshot(&a)).unwrap();
+    let a_rows = Capture::new(&a);
+    histories.hour(|| snapshot(&a_rows)).unwrap();
     let b = [
         row(1, 5, b"First", &[3, 1, 9]),
         a[1].clone(),
         row(3, 7, b"Third", &[4]),
     ];
     let pairs = [Pair::new(0u32, Some(0u32)), Pair::new(2u32, None)];
+    let b_on_a = Capture::paired(&b, &a);
     histories
         .hour(|| TableInput::Paired {
-            rows: &b,
-            previous: &a,
+            rows: &b_on_a,
             pairs: &pairs,
             removed: &[],
             uniform_optional_i32: None,
