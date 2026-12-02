@@ -1505,6 +1505,16 @@
   "tabPadX": 11,
   "tabGap": 2,
   "tabTrackPad": 3,
+  "titleBarHeight": 38,
+  "headerFlagWidth": 16,
+  "headerFlagHeight": 11,
+  "timelineMarkMinWidth": 3,
+  "transportSliderMinWidth": 32,
+  "sidebarCompactWidth": 200,
+  "compactBelow": 900,
+  "minContentWidth": 200,
+  "pagePadX": 32,
+  "emptyPagePadY": 28,
   "modalWidth": 440,
   "modalPadX": 32,
   "modalPadY": 28,
@@ -1621,6 +1631,14 @@
   "negativeInk": {
    "role": "text-negative",
    "on": ["backdrop+overlayGround+overlayPlate"]
+  },
+  "warningMark": {
+   "role": "warning",
+   "on": ["overlay", "backdrop+overlayPlate"]
+  },
+  "warningInk": {
+   "role": "text-warning",
+   "on": ["overlay", "backdrop+overlayPlate"]
   },
   "noticeBand": {"role": "warning", "opacity": "noticeOpacity"},
   "noticeInk": {

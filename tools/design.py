@@ -454,7 +454,7 @@ class Gen:
         self.w("use crate::glass::ShadowLayer;")
         self.w("use crate::motion::{CubicBezier, Easing, Motion};")
         self.w("use crate::palette::RampKind;")
-        self.w("use crate::scale::{ByDensity, Scale};")
+        self.w("use crate::scale::{ByDensity, Density, Scale};")
         self.w("use crate::theme::{Anchor, Floor, FloorOn, Input, Keep, Mode, Rule, Source, ThemeInputs};")
         self.w("use crate::type_scale::TypeStyle;")
         self.w()
@@ -464,6 +464,7 @@ class Gen:
         self.type_scale()
         self.simple("SpaceRole", "Space", "space", "space-", size)
         self.grid()
+        self.control_density()
         self.simple("RadiusRole", "Radii", "radius", "radius-", lambda v, where: size(v, where, zero=True), mapped=True)
         self.strokes()
         self.simple("BlurRole", "Blurs", "blur", "blur-", lambda v, where: size(v, where, zero=True), mapped=True)
@@ -555,6 +556,21 @@ class Gen:
                 return f"Anchor::Role({self.role('ColourRole', name, where)})"
             fail(f"{where}: unknown anchor {name!r}")
 
+        def floor_expr(f, where, role):
+            on = f["on"]
+            floors.append((role, mode, on))
+            if on == "calm":
+                depend(role, calm_roles)
+                target = "FloorOn::Calm"
+            elif on == "panels":
+                depend(role, panel_roles)
+                target = "FloorOn::Panels"
+            else:
+                depend(role, [on])
+                target = f"FloorOn::Role({self.role('ColourRole', on, where)})"
+            ratio = real(f["ratio"], where, "f64")
+            return f"Floor {{ ratio: {ratio}, on: {target} }}"
+
         def rule(spec, where, role):
             unknown = set(spec) - {"from", "keep", "floor", "fade"}
             if unknown:
@@ -568,21 +584,7 @@ class Gen:
                 k = f"Keep::{pascal(keep)}({anchor(spec.get('from', ''), where, role)})"
             else:
                 fail(f"{where}: keep is fixed, offset or hue")
-            floor = "None"
-            if f := spec.get("floor"):
-                on = f["on"]
-                floors.append((role, mode, on))
-                if on == "calm":
-                    depend(role, calm_roles)
-                    target = "FloorOn::Calm"
-                elif on == "panels":
-                    depend(role, panel_roles)
-                    target = "FloorOn::Panels"
-                else:
-                    depend(role, [on])
-                    target = f"FloorOn::Role({self.role('ColourRole', on, where)})"
-                ratio = real(f["ratio"], where, "f64")
-                floor = f"Some(Floor {{ ratio: {ratio}, on: {target} }})"
+            floor = f"Some({floor_expr(f, where, role)})" if (f := spec.get("floor")) else "None"
             fade = "true" if spec.get("fade", False) is True else "false"
             return f"Rule {{ keep: {k}, floor: {floor}, fade: {fade} }}"
 
@@ -598,9 +600,9 @@ class Gen:
                     spec = spec.get(mode)
                 if value.startswith("="):
                     m = REF.fullmatch(value) or fail(f"{where}: {value!r} is not a reference")
-                    if spec is not None:
-                        fail(f"{where}: a reference follows its referent and takes no derive rule")
                     name, step, alpha = m[1], m[2], m[3]
+                    if spec is not None and not (isinstance(spec, dict) and set(spec) == {"floor"} and name in deps and step is None):
+                        fail(f"{where}: a reference follows its referent and takes no derive rule")
                     if name in INPUTS and step is None:
                         src = f"Source::Input {{ input: Input::{pascal(name)}, alpha: {alpha_opt(alpha, where)} }}"
                         self.sources[mode][role] = ("input", 1.0 if alpha is None else number(alpha, where))
@@ -616,7 +618,10 @@ class Gen:
                         if alpha is None and name in self.glass_tints():
                             fail(f"{where}: {value!r}: a colour may not alias a glass tint: appearance settings rewrite the tint and would not follow")
                         depend(role, [name])
-                        src = f"Source::Role {{ role: {self.role('ColourRole', name, where)}, alpha: {alpha_opt(alpha, where)} }}"
+                        if spec is not None:
+                            src = f"Source::Floored {{ role: {self.role('ColourRole', name, where)}, alpha: {alpha_opt(alpha, where)}, floor: {floor_expr(spec['floor'], where, role)} }}"
+                        else:
+                            src = f"Source::Role {{ role: {self.role('ColourRole', name, where)}, alpha: {alpha_opt(alpha, where)} }}"
                         self.sources[mode][role] = ("role", name, None if alpha is None else number(alpha, where))
                     else:
                         fail(f"{where}: {value!r} names nothing")
@@ -809,6 +814,21 @@ class Gen:
         self.w("        }")
         self.w("    }")
         self.w("}")
+        self.w()
+
+    def control_density(self):
+        cd = self.t["controlDensity"]
+        choice = cd["choice"]
+        if choice not in DENSITIES:
+            fail(f"controlDensity.choice: {choice!r} is not one of {', '.join(DENSITIES)}")
+        scales = {}
+        for d in DENSITIES:
+            where = f"controlDensity.scale.{d}"
+            scales[d] = (decimal(cd["scale"][d], where), positive(cd["scale"][d], where))
+        if not scales["compact"][0] <= scales["normal"][0] <= scales["comfortable"][0]:
+            fail("controlDensity.scale: give compact <= normal <= comfortable")
+        self.w(f"pub const CONTROL_DENSITY: Density = Density::{pascal(choice)};")
+        self.w(f"pub const CONTROL_DENSITY_SCALE: f32 = {scales[choice][1]};")
         self.w()
 
     def strokes(self):
@@ -1111,7 +1131,7 @@ class Gen:
         return ty, expr, None
 
     def scalar(self, kind, value, where, scaled):
-        base, _, _ = kind.partition(":")
+        base, _, sub = kind.partition(":")
         if base == "colour":
             value = self.binding(where, value)[0]
         if base in ROLE_KINDS or base == "ramp":
@@ -1137,6 +1157,8 @@ class Gen:
             return "f32", bounded(value, where, 0)
         if base in ("size", "size0"):
             text = size(value, where, zero=base == "size0")
+            if sub == "control":
+                return "f32", f"scale.px({text} * CONTROL_DENSITY_SCALE)" if scaled else text
             return "f32", f"scale.px({text})" if scaled else text
         fail(f"{where}: the schema kind {kind!r} is unknown")
 
