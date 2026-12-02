@@ -11,6 +11,17 @@ use crate::cadence::{Cadence, Clock, cadence};
 pub type SourceId = usize;
 
 pub const AHEAD: usize = 16;
+pub const PINNED_OUTSIDE: &str = "The pinned moment is not in this campaign";
+const RANGE_ORDER: &str = "A date range ends after it starts.";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TimeBind {
+    #[default]
+    Follow,
+    Campaign,
+    Pin(i32),
+    Range { from: i32, to: i32 },
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Request {
@@ -253,6 +264,7 @@ pub(crate) struct Source {
     id: SourceId,
     instance: Instance,
     scope: Option<Scope>,
+    bind: TimeBind,
     progress: Progress,
     waiting: Option<Arc<str>>,
     pub(crate) revision: u64,
@@ -267,8 +279,41 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    fn new(id: SourceId, instance: Instance, scope: Option<Scope>, late: u64) -> Self {
-        Source { id, instance, scope, progress: Progress::default(), waiting: None, revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None }
+    fn new(id: SourceId, instance: Instance, scope: Option<Scope>, bind: TimeBind, late: u64) -> Self {
+        Source { id, instance, scope, bind, progress: Progress::default(), waiting: None, revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None }
+    }
+
+    fn fixed_target(&self, extent: Option<timeline::Span>) -> Option<i32> {
+        match self.bind {
+            TimeBind::Follow => None,
+            TimeBind::Campaign => extent.map(|e| e.last()),
+            TimeBind::Pin(h) => match extent {
+                Some(e) if !e.contains(h) => None,
+                _ => Some(h),
+            },
+            TimeBind::Range { from, to } => {
+                if from > to {
+                    return None;
+                }
+                match extent {
+                    Some(e) if to < e.first() || from > e.last() => None,
+                    Some(e) => Some(to.min(e.last())),
+                    None => Some(to),
+                }
+            }
+        }
+    }
+
+    fn fixed_chip(&self, extent: Option<timeline::Span>) -> TimeChip {
+        match self.bind {
+            TimeBind::Follow => TimeChip::Live { playing: false },
+            TimeBind::Campaign => TimeChip::Campaign,
+            TimeBind::Pin(h) => {
+                let valid = extent.is_none_or(|e| e.contains(h));
+                TimeChip::Pinned { hour: valid.then_some(h) }
+            }
+            TimeBind::Range { from, to } => TimeChip::Range { span: (from <= to).then_some((from, to)) },
+        }
     }
 
     #[cfg(test)]
@@ -364,6 +409,11 @@ fn lookahead(grid: i32, stride: i32, position: f64, per_frame: f64, late: u64, l
 }
 
 fn settled(source: &mut Source, broken: &[Broken], extent: Option<timeline::Span>, cadence: Option<Cadence>, generation: u64) -> Vec<Reading> {
+    if source.bind != TimeBind::Follow {
+        let Some(at) = source.fixed_target(extent) else { return Vec::new() };
+        let failed = blocking(broken, source, extent, at).next().is_some();
+        return source.settle(at, at, 0, failed);
+    }
     let Some(c) = cadence else { return Vec::new() };
     let at = source.at(c.slot, c.hour);
     let failed = blocking(broken, source, extent, at).next().is_some();
@@ -428,12 +478,16 @@ impl Engine {
     }
 
     pub fn source(&mut self, instance: Instance, scope: Option<Scope>) -> SourceId {
-        if let Some(live) = self.sources.iter().find(|s| s.instance == instance && s.scope == scope) {
+        self.source_bound(instance, scope, TimeBind::Follow)
+    }
+
+    pub fn source_bound(&mut self, instance: Instance, scope: Option<Scope>, bind: TimeBind) -> SourceId {
+        if let Some(live) = self.sources.iter().find(|s| s.instance == instance && s.scope == scope && s.bind == bind) {
             return live.id;
         }
         let id = self.next;
         self.next += 1;
-        self.sources.push(Source::new(id, instance, scope, self.floor));
+        self.sources.push(Source::new(id, instance, scope, bind, self.floor));
         id
     }
 
@@ -525,6 +579,9 @@ impl Engine {
         if clock.generation != self.generation {
             self.generation = clock.generation;
             for source in &mut self.sources {
+                if source.bind != TimeBind::Follow {
+                    continue;
+                }
                 source.asked.clear();
                 source.answers.clear();
                 source.ahead.clear();
@@ -564,6 +621,30 @@ impl Engine {
         let (broken, extent) = (&self.broken, self.extent);
         for source in &mut self.sources {
             let id = source.id;
+            if source.bind != TimeBind::Follow {
+                let Some(at) = source.fixed_target(extent) else {
+                    source.answers.clear();
+                    source.asked.clear();
+                    source.ahead.clear();
+                    continue;
+                };
+                let failed = blocking(broken, source, extent, at).next().is_some();
+                out.due.extend(source.settle(at, at, 0, failed).into_iter().map(|r| (id, r)));
+                source.answers.retain(|a| a.hour == at);
+                source.verdict.take_if(|f| f.hour != at);
+                source.asked.retain(|a| a.hour == at);
+                source.ahead.retain(|r| r.hour == at);
+                if source.quiet {
+                    continue;
+                }
+                let wanted = !source.presentable(at, 0);
+                if blocking(broken, source, extent, at).next().is_none() && source.needs(at, wanted) {
+                    self.serials += 1;
+                    source.asked.push(Asked { hour: at, serial: self.serials, issued: source.revision, shown });
+                    out.requests.push(Request { source: id, hour: at, generation: 0, serial: self.serials, window: source.scope.clone() });
+                }
+                continue;
+            }
             let at = source.at(cadence.slot, cadence.hour);
             let failed = blocking(broken, source, extent, at).next().is_some();
             out.due.extend(source.settle(at, cadence.hour, generation, failed).into_iter().map(|r| (id, r)));
@@ -665,11 +746,12 @@ impl Engine {
         let asked = source.asked.swap_remove(at);
         self.wanted.drop_serial(asked.serial);
         source.late = source.late.max(self.shown - asked.shown);
+        let source_gen = if source.bind == TimeBind::Follow { generation } else { 0 };
         let answer = match found {
             Found::Reading { shows, quality, content } => {
                 let shown = |b: &Broken| shows >= b.damage.chunk.last() && if source.scope.is_some() { b.damage.blocks(source, extent, request.hour) } else { b.damage.chunk.contains(shows) };
                 self.broken.retain(|b| !(b.asking && shown(b)));
-                Answer::Reading(Reading { hour: request.hour, shows, quality, content, generation })
+                Answer::Reading(Reading { hour: request.hour, shows, quality, content, generation: source_gen })
             }
             Found::Nothing => Answer::Nothing,
             Found::Outside => Answer::Outside,
@@ -716,6 +798,9 @@ impl Engine {
 
     pub fn decide(&self, source: SourceId, playing: bool) -> Decision {
         let source = self.get(source);
+        if source.bind != TimeBind::Follow {
+            return self.decide_fixed(source);
+        }
         let cadence = self.cadence.unwrap_or(Cadence { stride: 1, hour: 0, slot: 0, next: None, fraction: 0.0 });
         let (hour, generation) = (source.at(cadence.slot, cadence.hour), self.generation);
         let failed = |why: String| widget_core::body::Failure { reason: Some(why.clone()), detail: why };
@@ -780,6 +865,103 @@ impl Engine {
                 hour: r.shows,
                 generation: Some(r.generation),
                 ..waiting
+            };
+        }
+        if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried)) {
+            return waiting;
+        }
+        Decision { body: Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false }, progress: None, waiting: None, ..waiting }
+    }
+
+    fn decide_fixed(&self, source: &Source) -> Decision {
+        let extent = self.extent;
+        let fixed_chip = source.fixed_chip(extent);
+        let base = |hour: i32, chip: TimeChip, body: Body, generation: Option<u64>| Decision {
+            body,
+            chip,
+            now: None,
+            next: None,
+            hour,
+            next_hour: None,
+            at: hour,
+            fraction: 0.0,
+            progress: None,
+            waiting: None,
+            generation,
+        };
+        let covers = extent.map(|e| widget_core::body::Span { first: e.first(), last: e.last() });
+        match source.bind {
+            TimeBind::Pin(h) if extent.is_some_and(|e| !e.contains(h)) => {
+                return base(h, TimeChip::Pinned { hour: None }, Body::NotRecorded { reason: Some(PINNED_OUTSIDE.into()), span: None }, Some(0));
+            }
+            TimeBind::Range { from, to } if from > to => {
+                return base(from, TimeChip::Range { span: None }, Body::NotRecorded { reason: Some(RANGE_ORDER.into()), span: None }, Some(0));
+            }
+            TimeBind::Range { from, to } if extent.is_some_and(|e| to < e.first() || from > e.last()) => {
+                return base(from, fixed_chip, Body::OutsideRecording { covers }, Some(0));
+            }
+            _ => {}
+        }
+        let Some(hour) = source.fixed_target(extent) else {
+            return base(0, fixed_chip, Body::OutsideRecording { covers }, Some(0));
+        };
+        let failed = |why: String| widget_core::body::Failure { reason: Some(why.clone()), detail: why };
+        let waiting = Decision {
+            body: Body::Waiting,
+            chip: TimeChip::Reading { hour, spinner: true },
+            now: None,
+            next: None,
+            hour,
+            next_hour: None,
+            at: hour,
+            fraction: 0.0,
+            progress: Some(source.progress),
+            waiting: source.waiting.clone(),
+            generation: None,
+        };
+        let broken = |failure: widget_core::body::Failure| Decision {
+            body: Body::Failed { failure, retry: widget_core::body::Retry::Local },
+            chip: fixed_chip,
+            progress: None,
+            waiting: None,
+            generation: Some(0),
+            ..waiting.clone()
+        };
+        if let Some(damage) = blocking(&self.broken, source, extent, hour).min_by_key(|b| b.damage.chunk.first()) {
+            return broken(damage.failure());
+        }
+        match source.answer(hour).map(|a| &a.answer) {
+            Some(Answer::Failed(why)) => return broken(failed(why.clone())),
+            Some(Answer::Damaged(damage)) => return broken(self.failure(damage)),
+            _ => {}
+        }
+        match source.verdict_for(hour, 0) {
+            Some(Verdict::Outside) => {
+                return base(hour, fixed_chip, Body::OutsideRecording { covers }, Some(0));
+            }
+            Some(Verdict::NotRecorded(r)) => {
+                return base(hour, fixed_chip, Body::NotRecorded { reason: r.content.missing(), span: None }, Some(0));
+            }
+            None => {}
+        }
+        if let Some(r) = &source.picture
+            && r.generation == 0
+            && r.is_exact()
+            && r.hour == hour
+            && source.answer(hour).is_none_or(|a| matches!(&a.answer, Answer::Reading(cur) if cur.is_exact()))
+        {
+            return Decision {
+                body: Body::Picture,
+                chip: fixed_chip,
+                now: Some(r.content.clone()),
+                next: None,
+                next_hour: None,
+                hour,
+                at: hour,
+                fraction: 0.0,
+                progress: None,
+                waiting: None,
+                generation: Some(0),
             };
         }
         if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried)) {

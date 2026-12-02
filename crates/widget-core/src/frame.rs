@@ -36,6 +36,16 @@ pub struct ViewSwitch {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StaticTime {
+    Live { playing: bool },
+    Campaign,
+    Pinned { hour: Option<i32> },
+    Range { span: Option<(i32, i32)> },
+    Held { hour: i32 },
+    Reading { hour: i32, spinner: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TimeChip {
     Live { playing: bool },
     Campaign,
@@ -43,6 +53,7 @@ pub enum TimeChip {
     Range { span: Option<(i32, i32)> },
     Held { hour: i32 },
     Reading { hour: i32, spinner: bool },
+    Static(StaticTime),
 }
 
 pub const LIVE: &str = "Live";
@@ -53,8 +64,36 @@ pub const HELD: &str = "Held";
 pub const READING: &str = "Reading";
 
 impl TimeChip {
+    pub fn as_static(self) -> Self {
+        match self {
+            TimeChip::Live { playing } => TimeChip::Static(StaticTime::Live { playing }),
+            TimeChip::Campaign => TimeChip::Static(StaticTime::Campaign),
+            TimeChip::Pinned { hour } => TimeChip::Static(StaticTime::Pinned { hour }),
+            TimeChip::Range { span } => TimeChip::Static(StaticTime::Range { span }),
+            TimeChip::Held { hour } => TimeChip::Static(StaticTime::Held { hour }),
+            TimeChip::Reading { hour, spinner } => TimeChip::Static(StaticTime::Reading { hour, spinner }),
+            TimeChip::Static(inner) => TimeChip::Static(inner),
+        }
+    }
+
+    pub fn is_static(self) -> bool {
+        matches!(self, TimeChip::Static(_))
+    }
+
+    fn unwrapped(self) -> Self {
+        match self {
+            TimeChip::Static(StaticTime::Live { playing }) => TimeChip::Live { playing },
+            TimeChip::Static(StaticTime::Campaign) => TimeChip::Campaign,
+            TimeChip::Static(StaticTime::Pinned { hour }) => TimeChip::Pinned { hour },
+            TimeChip::Static(StaticTime::Range { span }) => TimeChip::Range { span },
+            TimeChip::Static(StaticTime::Held { hour }) => TimeChip::Held { hour },
+            TimeChip::Static(StaticTime::Reading { hour, spinner }) => TimeChip::Reading { hour, spinner },
+            other => other,
+        }
+    }
+
     pub fn label(&self) -> String {
-        match *self {
+        match self.unwrapped() {
             TimeChip::Live { .. } => LIVE.to_owned(),
             TimeChip::Campaign => WHOLE_CAMPAIGN.to_owned(),
             TimeChip::Pinned { hour: Some(h) } => format!("{PINNED} · {}", format_day(h)),
@@ -63,45 +102,49 @@ impl TimeChip {
             TimeChip::Range { span: None } => DATE_RANGE.to_owned(),
             TimeChip::Held { hour } => format_chip(Chip::Held, hour),
             TimeChip::Reading { hour, .. } => format_chip(Chip::Reading, hour),
+            TimeChip::Static(_) => unreachable!(),
         }
     }
 
     pub(crate) fn short(&self) -> String {
-        match self {
+        match self.unwrapped() {
             TimeChip::Live { .. } | TimeChip::Reading { spinner: true, .. } => String::new(),
             TimeChip::Reading { spinner: false, .. } => READING.to_owned(),
             TimeChip::Campaign => WHOLE_CAMPAIGN.to_owned(),
             TimeChip::Pinned { .. } => PINNED.to_owned(),
             TimeChip::Range { .. } => DATE_RANGE.to_owned(),
-            TimeChip::Held { hour } => match (date_parts(*hour), format_hour_of_day(*hour)) {
+            TimeChip::Held { hour } => match (date_parts(hour), format_hour_of_day(hour)) {
                 (Some(date), Some(time)) => format!("{HELD} {} {time}", date.day_month),
                 _ => self.shortest(),
             },
+            TimeChip::Static(_) => unreachable!(),
         }
     }
 
     pub(crate) fn shortest(&self) -> String {
-        match self {
-            TimeChip::Held { hour } => format_hour_of_day(*hour).map_or_else(|| HELD.to_owned(), |time| format!("{HELD} {time}")),
+        match self.unwrapped() {
+            TimeChip::Held { hour } => format_hour_of_day(hour).map_or_else(|| HELD.to_owned(), |time| format!("{HELD} {time}")),
             other => other.short(),
         }
     }
 
     fn compact_label(&self) -> String {
-        match self {
+        match self.unwrapped() {
             TimeChip::Live { .. } | TimeChip::Campaign | TimeChip::Pinned { .. } | TimeChip::Range { .. } | TimeChip::Reading { spinner: true, .. } => String::new(),
             TimeChip::Reading { spinner: false, .. } => READING.to_owned(),
             TimeChip::Held { .. } => self.short(),
+            TimeChip::Static(_) => unreachable!(),
         }
     }
 
     fn mark(&self) -> Mark {
-        match self {
+        match self.unwrapped() {
             TimeChip::Live { .. } => Mark::Dot,
             TimeChip::Pinned { .. } => Mark::Ring,
             TimeChip::Campaign | TimeChip::Range { .. } | TimeChip::Held { .. } => Mark::Clock,
             TimeChip::Reading { spinner: true, .. } => Mark::Spinner,
             TimeChip::Reading { spinner: false, .. } => Mark::None,
+            TimeChip::Static(_) => unreachable!(),
         }
     }
 }
@@ -219,6 +262,21 @@ impl Measure<'_, '_> {
     fn time(&self, t: &TimeChip, compact: bool) -> f32 {
         let f = &self.cx.styles.frame;
         let label = if compact { t.compact_label() } else { t.label() };
+        if t.is_static() {
+            if compact && label.is_empty() {
+                return f.control_height;
+            }
+            let mut parts: Vec<f32> = Vec::new();
+            let ms = mark_size(t.mark(), f);
+            if ms > 0.0 {
+                parts.push(ms);
+            }
+            if !label.is_empty() {
+                parts.push(self.w(&label, f.time_font));
+            }
+            let gaps = parts.len().saturating_sub(1) as f32 * f.time_gap;
+            return (f.time_gap + parts.iter().sum::<f32>() + gaps + f.time_gap).ceil();
+        }
         let mut parts: Vec<f32> = Vec::new();
         let ms = mark_size(t.mark(), f);
         if ms > 0.0 {
@@ -266,7 +324,7 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
     let has_views = content.views.as_ref().is_some_and(|v| v.choices.len() > 1);
     let menu_only = content.views.as_ref().is_some_and(|v| v.choices.len() > f.view_segment_count as usize);
     let has_summary = show_summary && content.summary.as_deref().is_some_and(|s| !s.is_empty());
-    let live_compact = matches!(content.time, Some(TimeChip::Live { .. } | TimeChip::Reading { spinner: true, .. }));
+    let live_compact = content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Live { .. } | TimeChip::Reading { spinner: true, .. }));
 
     let grip_w = if content.editing { f.grip_width } else { 0.0 };
     let icon_w = if content.icon.is_some() { f.icon_size } else { 0.0 };
@@ -440,9 +498,19 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
                 Form::Compact => t.compact_label(),
             };
             let size = mark_size(t.mark(), f);
-            let mark = (size > 0.0).then(|| centred_box(rect.x0 + f.time_pad_left, size, size));
+            let is_static = t.is_static();
+            let mark = (size > 0.0).then(|| {
+                let x = if is_static && label.is_empty() {
+                    (rect.centre().x - f32::midpoint(size, 0.0)).round()
+                } else if is_static {
+                    rect.x0 + f.time_gap
+                } else {
+                    rect.x0 + f.time_pad_left
+                };
+                centred_box(x, size, size)
+            });
             let text = (!label.is_empty()).then(|| cx.shape(&label, f.time_font, None));
-            Placed { control, rect, hit, name: format!("{title}: time, {}", t.label()), look: Look::Chip { text, flag: None, chevron: true, mark } }
+            Placed { control, rect, hit, name: format!("{title}: time, {}", t.label()), look: Look::Chip { text, flag: None, chevron: !is_static, mark } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
         FrameControl::Grip | FrameControl::Icon | FrameControl::Title => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
@@ -563,10 +631,13 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 continue;
             }
             Look::Chip { text, flag, chevron, mark } => {
-                let held = matches!((p.control, content.time), (FrameControl::Time, Some(TimeChip::Held { .. })));
-                let fill = if hovered || held { f.chip_hover_band } else { f.chip_band };
-                let pill_radius = cx.radius(f.chip_radius).min(f32::midpoint(p.rect.height(), 0.0));
-                out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(pill_radius));
+                let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
+                let held = p.control == FrameControl::Time && content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Held { .. }));
+                if !is_static_time {
+                    let fill = if hovered || held { f.chip_hover_band } else { f.chip_band };
+                    let pill_radius = cx.radius(f.chip_radius).min(f32::midpoint(p.rect.height(), 0.0));
+                    out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(pill_radius));
+                }
                 let (pad_left, part_gap, chevron_gap) = match p.control {
                     FrameControl::Country => (
                         if flag.is_some() { f.country_pad_left } else { f.view_menu_pad_left },
@@ -574,6 +645,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                         if text.is_some() { f.country_chevron_gap } else { f.country_compact_gap },
                     ),
                     FrameControl::ViewMenu => (f.view_menu_pad_left, f.view_menu_gap, f.view_menu_gap),
+                    FrameControl::Time if is_static_time => (f.time_gap, f.time_gap, f.time_gap),
                     FrameControl::Time => (f.time_pad_left, f.time_gap, f.time_gap),
                     _ => (f.view_menu_pad_left, f.view_menu_gap, f.view_menu_gap),
                 };
@@ -591,8 +663,8 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 if let Some(r) = mark {
                     match content.time.map(|t| t.mark()) {
                         Some(Mark::Dot) => {
-                            let dot_ink = cx.ink(if hovered { f.live_hover_mark } else { f.live_mark });
-                            if matches!(content.time, Some(TimeChip::Live { playing: true })) {
+                            let dot_ink = cx.ink(if hovered && !is_static_time { f.live_hover_mark } else { f.live_mark });
+                            if content.time.is_some_and(|t| matches!(t.unwrapped(), TimeChip::Live { playing: true })) {
                                 let halo = r.inset(-f.live_pulse_inset);
                                 out.pulse(Pulse {
                                     key: key.child("pulse"),
@@ -628,6 +700,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 if let Some(t) = text {
                     let ink = match p.control {
                         FrameControl::ViewMenu => f.view_menu_ink,
+                        FrameControl::Time if is_static_time => f.summary_ink,
                         _ if held => f.chip_held_ink,
                         _ => f.chip_ink,
                     };
@@ -647,11 +720,16 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                 icons::draw(out, key, p.rect.centred(f.icon_size, f.icon_size), Icon::Settings, cx.ink(ink));
             }
         }
-        out.hit_frame(p.control, p.hit);
-        let mut node = Node::new(node_of(p.control), Role::Button, p.rect).name(p.name.clone());
-        if let (FrameControl::Country, Some(c)) = (p.control, &content.country) {
-            node = node.value(c.label.clone(), c.label.clone());
+        let is_static_time = p.control == FrameControl::Time && content.time.is_some_and(TimeChip::is_static);
+        if is_static_time {
+            out.node(Node::new(node_of(p.control), Role::Label, p.rect).name(p.name.clone()));
+        } else {
+            out.hit_frame(p.control, p.hit);
+            let mut node = Node::new(node_of(p.control), Role::Button, p.rect).name(p.name.clone());
+            if let (FrameControl::Country, Some(c)) = (p.control, &content.country) {
+                node = node.value(c.label.clone(), c.label.clone());
+            }
+            out.node(node);
         }
-        out.node(node);
     }
 }

@@ -1,3 +1,4 @@
+pub mod calendar;
 pub mod picker;
 
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};

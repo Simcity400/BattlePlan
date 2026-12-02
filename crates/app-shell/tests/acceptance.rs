@@ -3158,6 +3158,17 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("components/picker.rs", "picker_row", PLATE, &[]),
     ("components/picker.rs", "picker", PLATE, &[]),
     ("components/picker.rs", "chosen_row", PLATE, &[]),
+    ("popovers.rs", "time_segmented", PLATE, &[]),
+    ("components/calendar.rs", "date_time_picker", PLATE, &[]),
+    ("components/calendar.rs", "date_time_trigger", CHROME, &[]),
+    ("components/calendar.rs", "date_time_trigger", PLATE, &[]),
+    ("components/calendar.rs", "calendar_nav", PLATE, &[]),
+    ("components/calendar.rs", "calendar_arrow_button", PLATE, &[]),
+    ("components/calendar.rs", "calendar_select_button", PLATE, &[]),
+    ("components/calendar.rs", "calendar_grid", PLATE, &[]),
+    ("components/calendar.rs", "calendar_time_row", PLATE, &[]),
+    ("components/calendar.rs", "calendar_footer", PLATE, &[]),
+    ("components/calendar.rs", "calendar_shortcut_button", PLATE, &[]),
     ("settings_page.rs", "page", PAGE, &[]),
     ("settings_page.rs", "folders", PAGE, &[]),
     ("settings_page.rs", "choice", PAGE, &[]),
@@ -4718,4 +4729,73 @@ fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() 
     assert_eq!(chip_value(&removed).as_deref(), Some("Bexmark"));
 
     assert_eq!(chip_value(&end).as_deref(), Some("Top 10"), "switching to All clears the chosen countries");
+}
+
+#[test]
+fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
+    let run = Run::new("time-menu-modes");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    run.baked(&recording);
+    let steps = script([
+        opened(&recording),
+        vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "snapshot": run.path("open-live.json") })],
+        vec![json!({ "press": "Pinned" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("pinned.json") })],
+        vec![json!({ "press": "Date range" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("range.json") })],
+        vec![
+            app(json!({ "Frames": { "Set": [1, { "Time": { "Range": { "from": 4, "to": 24 } } }] } })),
+            frames(2),
+            json!("settle"),
+            frames(2),
+            json!({ "snapshot": run.path("range-set.json") }),
+        ],
+        vec![json!({ "press": "Whole campaign" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("campaign.json") })],
+        vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "press": "Live" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("back-live.json") })],
+        vec![
+            app(json!({ "Frames": { "Set": [1, { "Time": { "Pin": 9999 } }] } })),
+            frames(2),
+            json!("settle"),
+            frames(2),
+            json!({ "snapshot": run.path("outside-pin.json") }),
+        ],
+        vec![
+            app(json!({ "Frames": { "Set": [1, { "Time": { "Range": { "from": 4, "to": 24 } } }] } })),
+            frames(2),
+            json!("settle"),
+            frames(2),
+            app(json!({ "Frames": { "Set": [1, { "Time": { "Range": { "from": 30, "to": 10 } } }] } })),
+            frames(2),
+            json!("settle"),
+            frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    let open_live = run.snapshot("open-live.json");
+    assert_eq!(open_live["popover"].as_u64(), Some(1));
+    assert!(find(&open_live, "Live").is_some() && find(&open_live, "Whole campaign").is_some() && find(&open_live, "Pinned").is_some() && find(&open_live, "Date range").is_some(), "{:?}", labels(&open_live));
+
+    let pinned = run.snapshot("pinned.json");
+    assert_eq!(pinned["popover"].as_u64(), Some(1), "choosing Pinned keeps the time popover open");
+    assert!(find(&pinned, "Pin to now").is_some(), "{:?}", labels(&pinned));
+
+    let range = run.snapshot("range.json");
+    assert_eq!(range["popover"].as_u64(), Some(1), "choosing Date range keeps the time popover open");
+    assert!(labels(&range).iter().any(|l| l.starts_with("From:")), "{:?}", labels(&range));
+    assert!(labels(&range).iter().any(|l| l.starts_with("To:")), "{:?}", labels(&range));
+
+    let range_set = run.snapshot("range-set.json");
+    assert_eq!(widget(&range_set, 1)["body"], "picture");
+
+    let campaign = run.snapshot("campaign.json");
+    assert!(campaign["popover"].is_null(), "choosing Whole campaign closes the time popover");
+
+    let back_live = run.snapshot("back-live.json");
+    assert!(back_live["popover"].is_null(), "choosing Live closes the time popover");
+
+    let outside_pin = run.snapshot("outside-pin.json");
+    assert_eq!(widget(&outside_pin, 1)["body"], "not-recorded");
+    assert_eq!(widget(&outside_pin, 1)["reason"], dashboard_engine::PINNED_OUTSIDE);
+
+    assert_eq!(written_pages(&run)["pages"][0]["layouts"][0]["placements"][0]["time"], json!({ "Range": { "from": 4, "to": 24 } }));
+    assert_eq!(widget(&end, 1)["body"], "picture");
 }

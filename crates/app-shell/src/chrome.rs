@@ -1316,8 +1316,9 @@ fn breadcrumb(ui: &mut egui::Ui, kit: &Kit, bar: egui::Rect, section: app_state:
 
 fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let app = shown.app;
+    let gaps: Vec<(i32, i32)> = app.campaigns().shown().map(|(_, branch)| branch.gaps.iter().map(|g| (g.first, g.last)).collect()).unwrap_or_default();
     let mut chosen = Vec::new();
-    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &mut |ui| history(ui, kit, app, &mut chosen), acts);
+    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &gaps, &mut |ui| history(ui, kit, app, &mut chosen), acts);
     acts.extend(chosen);
 }
 
@@ -1363,11 +1364,12 @@ fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     response.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.as_str()));
 }
 
-fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
+fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, gaps: &[(i32, i32)], history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
     ui.horizontal_centered(|ui| {
         let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
         let hour = sample.map_or(first, |sample| sample.hour());
         let playing = sample.is_some_and(|sample| sample.playing);
+        crate::components::calendar::header_date_picker(ui, kit, sample, extent, gaps, acts);
         ui.add_enabled_ui(sample.is_some(), |ui| {
             if kit_ui::mark(ui, kit, Mark::Back, PREVIOUS_HOUR, sample.is_some() && hour > first).clicked() {
                 acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourBack))));
@@ -1382,8 +1384,6 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
             crate::popovers::speed_menu(ui, kit, current, acts);
         });
         history(ui);
-        let date = sample.map_or_else(|| "No campaign".to_owned(), |sample| widget_core::date::format_date_time(sample.hour()));
-        ui.label(kit.text(date, kit.c.date_font, kit.c.button_ink));
     });
 }
 
@@ -1597,10 +1597,10 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, false));
         let mut acts = Vec::new();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &mut |_| {}, &mut acts));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &mut |_| {}, &mut acts));
         for _ in 0..2 {
             out.textures_delta.clear();
-            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &mut |_| {}, &mut acts));
+            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &mut |_| {}, &mut acts));
         }
         out.textures_delta.clear();
         let status: Vec<egui::Color32> = out
