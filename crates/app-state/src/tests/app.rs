@@ -1546,3 +1546,69 @@ fn a_last_campaign_that_cannot_be_opened_is_named_and_its_place_is_kept() {
     let left = app.step(AppEvent::Leave(Leave::Close)).effects();
     assert_eq!(notes_written(&left).map_or_else(|| app.notes().value().last.clone(), |notes| notes.last), Some(last), "the saved place is kept for when the file comes back");
 }
+
+#[test]
+fn aircraft_selection_persists_per_campaign_and_role_or_revision_switch_never_leaks_the_old_model() {
+    use crate::map::{AircraftState, AircraftStatus, CameraMode, MapEffect, MapEvent, MapSurface, ViewerChange};
+    use crate::session::NoteEdit;
+    let mut app = start();
+    let role_a = open(&mut app, 0);
+    let id_a = app.campaigns().shown().map(|(recording, _)| recording.id.clone()).unwrap();
+    let token_a = match app.map(MapSurface::Page).unwrap().state() {
+        crate::map::MapView::Creating { token, .. } => *token,
+        other => panic!("expected creating page map: {other:?}"),
+    };
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: token_a }));
+
+    let camera = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly).with_aircraft(Some("zz_kestrel_entity".into()));
+    let effects = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera))).effects();
+    let written = notes_written(&effects).expect("selecting an aircraft persists through NoteEdit::Aircraft");
+    assert_eq!(written.of(&id_a).and_then(|notes| notes.aircraft.as_deref()), Some("zz_kestrel_entity"));
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Configure { camera, .. }) if camera.aircraft.as_deref() == Some("zz_kestrel_entity"))));
+    let gen_a = app.map(MapSurface::Page).unwrap().generation();
+    app.step(AppEvent::Map(
+        MapSurface::Page,
+        MapEvent::Changed {
+            token: token_a,
+            generation: gen_a,
+            change: ViewerChange::Aircraft(AircraftStatus { aircraft: Some("zz_kestrel_entity".into()), state: AircraftState::Ready }),
+        },
+    ));
+    assert!(app.map(MapSurface::Page).unwrap().feedback().aircraft.is_some());
+
+    let role_b = open(&mut app, 1);
+    let id_b = app.campaigns().slot(role_b).and_then(|slot| slot.shown()).map(|(recording, _)| recording.id.clone()).unwrap();
+    app.step(AppEvent::Note(NoteEdit::Aircraft(id_b.clone(), Some("zz_falcon_entity".into()))));
+
+    let switched = app.step(AppEvent::Show(role_b)).effects();
+    let created_b = switched
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Map(MapSurface::Page, MapEffect::Create { token, camera, .. }) => Some((*token, camera.clone())),
+            _ => None,
+        })
+        .expect("role switch recreates the page map for the new campaign");
+    assert_eq!(created_b.1.aircraft.as_deref(), Some("zz_falcon_entity"), "role switch passes the target campaign's aircraft to Create and never leaks the previous campaign's model");
+    assert_eq!(app.map(MapSurface::Page).unwrap().feedback().aircraft, None, "role switch clears previous campaign's aircraft feedback");
+    assert!(!switched.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Configure { token, .. }) if *token == token_a)), "dying campaign map receives no spurious Configure");
+
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: created_b.0 }));
+    let ejected = app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(app.map(MapSurface::Page).unwrap().camera().with_aircraft(None)))).effects();
+    assert_eq!(app.notes().value().of(&id_b).and_then(|notes| notes.aircraft.as_deref()), None, "eject clears saved aircraft for the active campaign");
+    assert_eq!(app.notes().value().of(&id_a).and_then(|notes| notes.aircraft.as_deref()), Some("zz_kestrel_entity"), "ejecting in campaign B preserves campaign A's saved aircraft");
+    assert!(ejected.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Configure { camera, .. }) if camera.aircraft.is_none())));
+
+    let back = app.step(AppEvent::Show(role_a)).effects();
+    let created_back = back
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Map(MapSurface::Page, MapEffect::Create { camera, .. }) => Some(camera.clone()),
+            _ => None,
+        })
+        .expect("switching back to role A recreates map with A's aircraft");
+    assert_eq!(created_back.aircraft.as_deref(), Some("zz_kestrel_entity"));
+
+    let rev_role = revision_at(&mut app, "/recordings/rev-two.battleplan", "rev-2", 48);
+    let rev_switch = app.step(AppEvent::Show(rev_role)).effects();
+    assert!(rev_switch.iter().any(|effect| matches!(effect, AppEffect::Map(MapSurface::Page, MapEffect::Create { camera, showing, .. }) if showing.revision == "rev-2" && camera.aircraft.is_none())), "switching to a different recording revision recreates the map with its own saved aircraft");
+}
