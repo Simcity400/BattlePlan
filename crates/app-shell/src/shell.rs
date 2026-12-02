@@ -2180,7 +2180,7 @@ impl Shell {
         }
         self.menus.retain(|id, _| self.app.details().window(*id).is_some());
         let view = pixels(self.central, self.pixels_per_point);
-        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
+        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
             self.battles.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision, lent, self.map.is_open())
         });
@@ -2330,7 +2330,7 @@ impl Shell {
                 }
             }
             egui::Event::MouseWheel { unit, delta, .. } => {
-                let line = crate::details::layout::ROW * ppp;
+                let line = self.styles.chrome.detail_row_height;
                 let by = match unit {
                     egui::MouseWheelUnit::Point => -delta.y * ppp,
                     egui::MouseWheelUnit::Line => -delta.y * line,
@@ -2349,7 +2349,7 @@ impl Shell {
         use egui::Key;
         let nudge = app_state::details::NUDGE;
         let rows = self.details.facts(id).map_or(0, |facts| facts.rows.len());
-        let line = crate::details::layout::ROW * self.pixels_per_point;
+        let line = self.styles.chrome.detail_row_height;
         let focused = self.details.focused(id);
         let menu = self.menus.contains_key(&id);
         match key {
