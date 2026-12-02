@@ -22,23 +22,15 @@ path = "src/bin/battleplan-bake-check.rs"
 
 [dependencies]
 content-reader-layers.workspace = true
-dashboard-air.workspace = true
 dashboard-base.workspace = true
 dashboard-core.workspace = true
-dashboard-economy.workspace = true
 dashboard-engine.workspace = true
-dashboard-intelligence.workspace = true
 dashboard-land.workspace = true
-dashboard-naval.workspace = true
 dashboard-players.workspace = true
 dashboard-politics.workspace = true
-dashboard-production.workspace = true
-dashboard-research.workspace = true
-dashboard-wars.workspace = true
 dashboard-world.workspace = true
 blake3.workspace = true
 dataset.workspace = true
-engine-executable.workspace = true
 engine-heap.workspace = true
 game-model.workspace = true
 platform.workspace = true
