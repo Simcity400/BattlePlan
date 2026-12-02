@@ -31,26 +31,8 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&produced::DATASET),
     dataset::Registration::Chain(&stockpile::DATASET),
     dataset::Registration::Chain(&losses::DATASET),
-];
-
-pub static VIEWS: &[&views::View] = &[
-    &rings::MILITARY_PRODUCTION,
-    &rings::MILITARY_FACTORY,
-    &rings::DOCKYARDS,
-    &rings::CONSTRUCTION_SPENDING,
-    &spending_forms::DOCKYARDS_MOSAIC,
-    &spending_forms::DOCKYARDS_PARTS,
-    &spending_forms::MILITARY_FACTORY_MOSAIC,
-    &spending_forms::MILITARY_FACTORY_PARTS,
-    &lines_view::DEFAULT,
-    &designs_view::DEFAULT,
-    &organisations_view::DEFAULT,
-    &produced_view::LINES,
-    &produced_view::RACE,
-    &stockpile_view::BARS,
-    &stockpile_view::TIME,
-    &losses_view::DEFAULT,
-];
     dataset::Registration::Stream(&months::DATASET),
     dataset::Registration::Stream(&construction_log::DATASET),
-pub static VIEWS: &[&views::View] = &[&rings::MILITARY_PRODUCTION, &rings::MILITARY_FACTORY, &rings::DOCKYARDS, &rings::CONSTRUCTION_SPENDING, &months_view::DOCKYARD_MONTHS, &months_view::FACTORY_MONTHS, &construction_log_view::CONSTRUCTION_LOG];
+];
+
+pub static VIEWS: &[&views::View] = &[&rings::MILITARY_PRODUCTION, &rings::MILITARY_FACTORY, &rings::DOCKYARDS, &rings::CONSTRUCTION_SPENDING, &spending_forms::DOCKYARDS_MOSAIC, &spending_forms::DOCKYARDS_PARTS, &spending_forms::MILITARY_FACTORY_MOSAIC, &spending_forms::MILITARY_FACTORY_PARTS, &lines_view::DEFAULT, &designs_view::DEFAULT, &organisations_view::DEFAULT, &produced_view::LINES, &produced_view::RACE, &stockpile_view::BARS, &stockpile_view::TIME, &losses_view::DEFAULT, &months_view::DOCKYARD_MONTHS, &months_view::FACTORY_MONTHS, &construction_log_view::CONSTRUCTION_LOG];
