@@ -1,0 +1,217 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::State;
+use dataset::rows::reason;
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::series::{LABELS, Labels, OPTIONS};
+use views::{Beside, Family, Options, Population, Program, Read, Side, View};
+use widget_core::model::{Cell, Paint, Valid};
+use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
+
+use crate::operative_pairs::PAIRS;
+
+pub const UNHELD: &str = "No country holds this tag at this hour.";
+const UNKNOWN_COL: &str = "unknown";
+const UNKNOWN_LABEL: &str = "Target not known";
+const TARGET_MISSING: &str = "An operative's target country was not recorded or could not be resolved at this hour";
+const NO_OPERATIVES: &str = "No working operatives in this target at this hour";
+
+const READS: &[Read] = &[Read { dataset: &PAIRS, params: &[] }, LABELS];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Axis {
+    Held(u64),
+    Unheld(Arc<str>),
+}
+
+struct End {
+    key: String,
+    axis: Axis,
+    head: Head,
+    sort: String,
+}
+
+fn slot_of(part: &str) -> Option<u64> {
+    part.rsplit_once('#').and_then(|(_, s)| s.parse().ok())
+}
+
+fn data_paint(paint: Option<Paint>) -> Option<Paint> {
+    match paint {
+        Some(Paint::Role(_)) | None => None,
+        Some(other) => Some(other),
+    }
+}
+
+fn meta(beside: &Beside<'_>) -> HashMap<u64, (String, Option<String>)> {
+    let Some(Side::Read(state)) = beside.of(&dataset::countries::COUNTRIES) else { return HashMap::new() };
+    if state.missing.is_some() {
+        return HashMap::new();
+    }
+    let tag = state.table.column(dataset::TAG.key);
+    state
+        .table
+        .rows()
+        .iter()
+        .enumerate()
+        .filter_map(|(at, row)| {
+            let short = tag.and_then(|c| state.table.cell(at, c).text()).and_then(TextValue::text).map(|t| t.as_str().to_owned());
+            Some((slot_of(row.key.as_str())?, (row.key.as_str().to_owned(), short)))
+        })
+        .collect()
+}
+
+fn held(slot: u64, labels: &Labels, meta: &HashMap<u64, (String, Option<String>)>) -> End {
+    let (name, paint, art) = labels.who(slot);
+    let (key, short) = meta.get(&slot).cloned().unwrap_or_else(|| (format!("#{slot}"), None));
+    let sort = name.text().map(|t| t.as_str().to_owned()).or_else(|| short.clone()).unwrap_or_else(|| key.clone());
+    let mut head = Head::new(name);
+    if let Some(art) = art {
+        head = head.art(art);
+    }
+    if let Some(paint) = data_paint(paint) {
+        head = head.paint(paint);
+    }
+    if let Some(short) = short.as_deref() {
+        head = head.short(short);
+    }
+    End { key, axis: Axis::Held(slot), head, sort }
+}
+
+fn unheld(tag: &str) -> End {
+    let head = Head::new(TextValue::from_option(Some(tag), reason(UNHELD))).short(tag);
+    End { key: format!("unheld:{tag}"), axis: Axis::Unheld(Arc::from(tag)), head, sort: tag.to_owned() }
+}
+
+fn reason_of(cell: &Cell) -> Arc<str> {
+    match cell {
+        Cell::Text(TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason)) => Arc::from(reason.as_str()),
+        _ => Arc::from(TARGET_MISSING),
+    }
+}
+
+fn count_of(cell: &Cell) -> Option<i64> {
+    let v = cell.value()?.measured()?;
+    i64::try_from(v.trunc()).ok()
+}
+
+pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let name_col = state.table.column("name").ok_or_else(|| "intelligence.operative-pairs is missing column name".to_owned())?;
+    let ops_col = state.table.column("operatives").ok_or_else(|| "intelligence.operative-pairs is missing column operatives".to_owned())?;
+
+    let mut pairs: BTreeMap<(u64, u64), Value> = BTreeMap::new();
+    let mut unknown: BTreeMap<u64, (i64, Arc<str>)> = BTreeMap::new();
+    let mut activity: HashMap<u64, i64> = HashMap::new();
+
+    for (at, row) in state.table.rows().iter().enumerate() {
+        let Some((left, right)) = row.key.as_str().split_once('>') else { continue };
+        let Some(spy) = slot_of(left) else { continue };
+        let cell = state.table.cell(at, ops_col);
+        let n = count_of(cell).unwrap_or(0);
+        if right == "?" {
+            let why = reason_of(state.table.cell(at, name_col));
+            unknown.insert(spy, (n, why));
+            *activity.entry(spy).or_default() += n;
+        } else if let Some(target) = slot_of(right) {
+            let value = cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(TARGET_MISSING)));
+            pairs.insert((spy, target), value);
+            *activity.entry(spy).or_default() += n;
+            *activity.entry(target).or_default() += n;
+        }
+    }
+
+    let labels = Labels::of(beside);
+    let chosen = options.countries(COUNTRIES.name);
+    let mut slots: BTreeSet<u64> = BTreeSet::new();
+    let mut tags: BTreeSet<Arc<str>> = BTreeSet::new();
+    let add = |tag: &str, slots: &mut BTreeSet<u64>, tags: &mut BTreeSet<Arc<str>>| match labels.slots(tag).as_slice() {
+        [] => {
+            tags.insert(Arc::from(tag));
+        }
+        held => slots.extend(held),
+    };
+    if chosen.is_empty() {
+        let mut candidates: Vec<u64> = activity.keys().copied().collect();
+        if let Some(limit) = options.count(TOP.name) {
+            candidates.sort_by(|a, b| activity.get(b).copied().unwrap_or(0).cmp(&activity.get(a).copied().unwrap_or(0)).then_with(|| a.cmp(b)));
+            candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        }
+        slots.extend(candidates);
+    } else {
+        chosen.iter().for_each(|tag| add(tag, &mut slots, &mut tags));
+    }
+    if let Some(tag) = options.country(FOLLOW.name) {
+        add(tag, &mut slots, &mut tags);
+    }
+
+    let meta = meta(beside);
+    let mut ends: Vec<End> = slots.into_iter().map(|slot| held(slot, &labels, &meta)).chain(tags.iter().map(|tag| unheld(tag))).collect();
+    ends.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.key.cmp(&b.key)));
+
+    let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
+
+    let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer));
+    b.corner("Spy ↓ · target →").own("Own country").wide();
+    for end in &ends {
+        b.column(&end.key, end.head.clone());
+    }
+    if has_unknown {
+        b.column(UNKNOWN_COL, Head::new(TextValue::Partial { text: Text::new(UNKNOWN_LABEL).expect("fixed unknown label"), reason: reason(TARGET_MISSING), bound: Bound::Partial }).short("?"));
+    }
+
+    for from in &ends {
+        let mut row = b.row(&from.key, from.head.clone());
+        let absent = match &from.axis {
+            Axis::Held(slot) => match unknown.get(slot) {
+                Some((_, why)) => Value::NotRecorded(reason(why)),
+                None => Value::NotApplicable(reason(NO_OPERATIVES)),
+            },
+            Axis::Unheld(_) => Value::NotRecorded(reason(UNHELD)),
+        };
+        row = row.absent(Entry::value(absent));
+        for to in ends.iter().filter(|to| to.key != from.key) {
+            match (&from.axis, &to.axis) {
+                (Axis::Held(_), Axis::Unheld(_)) => row = row.cell(&to.key, Entry::value(Value::NotRecorded(reason(UNHELD)))),
+                (Axis::Held(a), Axis::Held(z)) => {
+                    if let Some(val) = pairs.get(&(*a, *z)) {
+                        row = row.cell(&to.key, Entry::value(val.clone()));
+                    }
+                }
+                (Axis::Unheld(_), _) => {}
+            }
+        }
+        if has_unknown {
+            match &from.axis {
+                Axis::Held(slot) => match unknown.get(slot) {
+                    Some((count, why)) => {
+                        row = row.cell(UNKNOWN_COL, Entry::value(Value::partial(Fixed::from(*count), reason(why), Bound::Partial)));
+                    }
+                    None => {
+                        row = row.cell(UNKNOWN_COL, Entry::value(Value::NotApplicable(reason(NO_OPERATIVES))));
+                    }
+                },
+                Axis::Unheld(_) => {
+                    row = row.cell(UNKNOWN_COL, Entry::value(Value::NotRecorded(reason(UNHELD))));
+                }
+            }
+        }
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+pub static MATRIX_VIEW: View = View {
+    kind: "who-spies-on-whom",
+    view: "matrix",
+    title: "Who spies on whom",
+    group: "Intelligence",
+    label: "Matrix",
+    family: Family::HeatMatrix,
+    reads: READS,
+    options: OPTIONS,
+    choose: None,
+    program: Program::HeatMatrix(project),
+};

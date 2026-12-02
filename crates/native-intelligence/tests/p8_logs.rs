@@ -1,0 +1,401 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, State as DefState, TokenOf};
+use dataset::log::Filter;
+use dataset::log_read::Ask;
+use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::{Facts, Identities, Identity, NameSource, Names, Registration};
+use native_intelligence::operations_log::{self, OPERATIONS_LOG, STATUS_COMPLETED, STATUS_ENDED, STATUS_PREPARING, STATUS_RUNNING};
+use native_intelligence::operations_log_view;
+use native_intelligence::raid_log::{
+    self, OUTCOME_CANCELED, OUTCOME_FAILURE, OUTCOME_LIMITED_SUCCESS, PHASE_ASSEMBLING, PHASE_PREPARED, PHASE_PREPARING, RAID_LOG, STATUS_CRITICAL_SUCCESS, STATUS_FAILED, STATUS_IN_PROGRESS,
+    STATUS_PREPARED, STATUS_PREPARING as RAID_PREPARING, STATUS_SUCCEEDED,
+};
+use native_intelligence::raid_log_view;
+use replay_data::rows::{
+    CountryLinkRow, LexicalTokenRow, OperationCompletionRow, OperationRow, ProvinceRow, RaidRow, RaidScope, RaidTargetRow, StateRow, TableId, TagNameRow,
+};
+use timeline::Span;
+use views::{Beside, OptionValue, Program, Side};
+use widget_core::model::{Cell, Paint};
+use widget_core::{Text, TextValue};
+
+fn identities() -> Identities {
+    let mut identities = Identities::default();
+    identities.known(0, 1_000);
+    for (tag, name, index) in [("KRR", "Korr Republic", 0), ("MNN", "Menn Directorate", 1), ("PQQ", "Peqq Freeholds", 2)] {
+        identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+    }
+    identities
+}
+
+struct LogNames;
+
+impl NameSource for LogNames {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(match key {
+            "zz_op_heist" => Some("Vault Heist".to_owned()),
+            "zz_op_probe" => Some("Border Probe".to_owned()),
+            "raid_type_zz_raid_pier" => Some("Pier Strike".to_owned()),
+            "ZZ_STATE_ZEDMERE" => Some("Zedmere".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"p8-intelligence-log-names-v1");
+    }
+}
+
+struct LogDefs;
+
+impl DefinitionSource for LogDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, token: &str) -> Result<Option<Operation>, String> {
+        Ok(match token {
+            "zz_op_heist" => Some(Operation { name_key: "zz_op_heist".to_owned(), icon: Some("GFX_zz_op_heist".to_owned()) }),
+            "zz_op_probe" => Some(Operation { name_key: "zz_op_probe".to_owned(), icon: None }),
+            _ => None,
+        })
+    }
+
+    fn state(&self, id: u32) -> Result<Option<DefState>, String> {
+        Ok(match id {
+            50 => Some(DefState { name_key: Ok("ZZ_STATE_ZEDMERE".to_owned()) }),
+            _ => None,
+        })
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"p8-intelligence-log-defs-v1");
+    }
+}
+
+fn facts() -> Facts {
+    Facts {
+        identities: Arc::new(identities()),
+        names: Arc::new(Names::with_source(Arc::new(LogNames))),
+        definitions: Arc::new(Definitions::with_source(Arc::new(LogDefs))),
+        ..Facts::default()
+    }
+}
+
+fn all() -> Ask {
+    Ask { offset: 0, limit: 20, filter: None }
+}
+
+fn named(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Text(t) => t.text().map(|s| s.as_str()),
+        _ => None,
+    }
+}
+
+fn operations_campaign() -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[
+            TagNameRow { number: 0, tag: b"KRR".to_vec() },
+            TagNameRow { number: 1, tag: b"MNN".to_vec() },
+            TagNameRow { number: 2, tag: b"PQQ".to_vec() },
+        ]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("PQQ", 2, 2, 102)]);
+        snapshot(synthetic, TableId::CountryLinks, &[
+            CountryLinkRow { id: 100, canonical_slot: 0 },
+            CountryLinkRow { id: 101, canonical_slot: 1 },
+            CountryLinkRow { id: 102, canonical_slot: 2 },
+        ]);
+        snapshot(synthetic, TableId::LexicalTokens, &[
+            LexicalTokenRow { token: 901, literal: b"zz_op_heist".to_vec() },
+            LexicalTokenRow { token: 902, literal: b"zz_op_probe".to_vec() },
+        ]);
+        let ops: Vec<OperationRow> = match hour {
+            0 | 1 => vec![
+                OperationRow { id: 10, owner: 100, target: 101, definition_token: 901, preparation_current: 50_000, preparation_required: 100_000, ..Default::default() },
+                OperationRow { id: 20, owner: 101, target: 102, definition_token: 902, preparation_current: 20_000, preparation_required: 100_000, ..Default::default() },
+            ],
+            2 | 3 => vec![
+                OperationRow { id: 10, owner: 100, target: 101, definition_token: 901, start_hour: 2, duration_days: 10, phase_count: 2, assigned_slots: 2, ..Default::default() },
+                OperationRow { id: 20, owner: 101, target: 102, definition_token: 902, preparation_current: 40_000, preparation_required: 100_000, ..Default::default() },
+            ],
+            4 => vec![OperationRow { id: 20, owner: 101, target: 102, definition_token: 902, preparation_current: 40_000, preparation_required: 100_000, ..Default::default() }],
+            5 => Vec::new(),
+            7 | 8 => vec![OperationRow { id: 30, owner: 102, target: 100, definition_token: 901, preparation_current: 10_000, preparation_required: 100_000, ..Default::default() }],
+            12..=15 => vec![OperationRow { id: 30, owner: 102, target: 100, definition_token: 901, start_hour: 12, duration_days: 5, ..Default::default() }],
+            _ => Vec::new(),
+        };
+        if hour != 6 {
+            snapshot(synthetic, TableId::Operations, &ops);
+        }
+        let comps: Vec<OperationCompletionRow> = match hour {
+            4 => vec![OperationCompletionRow {
+                owner: 100,
+                sequence: 1,
+                id: 10,
+                target: 101,
+                definition_token: 901,
+                completion_hour: 4,
+                terminal: 1,
+                bonus: 1,
+                detected: 0,
+                effect_description: b"Blueprints taken".to_vec(),
+                description_error: 0,
+                description_required: 16,
+            }],
+            7 => vec![OperationCompletionRow {
+                owner: 102,
+                sequence: 2,
+                id: 99,
+                target: 101,
+                definition_token: 902,
+                completion_hour: 7,
+                terminal: 1,
+                bonus: 0,
+                detected: 1,
+                effect_description: b"Signals intercepted".to_vec(),
+                description_error: 0,
+                description_required: 19,
+            }],
+            _ => Vec::new(),
+        };
+        snapshot(synthetic, TableId::OperationCompletions, &comps);
+    });
+    Campaign { facts: facts(), recording, stretches: vec![(0, 0, 8), (0, 12, 15)], span: Span::new(0, 15).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn operations_log_records_lifecycle_completions_orphans_blind_and_gaps() {
+    let campaign = operations_campaign();
+    let mut baked = bake::testing::log(&campaign, Registration::Stream(&operations_log::DATASET), &OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults()));
+
+    let h1 = baked.page(1, all());
+    assert_eq!(h1.total, 2);
+    let op10 = h1.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Vault Heist")).unwrap();
+    assert_eq!(named(&op10.occurrence.cells[operations_log::STATUS]), Some(STATUS_PREPARING));
+    assert_eq!(op10.occurrence.cells[operations_log::ART], Cell::Art(dataset::art::sprite("GFX_zz_op_heist", "zz_op_heist")));
+
+    let h2 = baked.page(2, all());
+    let op10_run = h2.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Vault Heist")).unwrap();
+    assert_eq!(named(&op10_run.occurrence.cells[operations_log::STATUS]), Some(STATUS_RUNNING));
+    assert_eq!(op10_run.occurrence.cells[operations_log::DURATION_DAYS], Cell::Int(10));
+
+    let h5 = baked.page(5, all());
+    let op10_done = h5.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Vault Heist")).unwrap();
+    assert_eq!(named(&op10_done.occurrence.cells[operations_log::STATUS]), Some(STATUS_COMPLETED));
+    assert_eq!(named(&op10_done.occurrence.cells[operations_log::OUTCOME]), Some("Blueprints taken · Bonus"));
+    let op20_ended = h5.rows.iter().find(|r| named(&r.occurrence.cells[operations_log::OPERATION]) == Some("Border Probe")).unwrap();
+    assert_eq!(named(&op20_ended.occurrence.cells[operations_log::STATUS]), Some(STATUS_ENDED));
+
+    let h7 = baked.page(7, all());
+    assert_eq!(h7.total, 4, "two initial operations, one orphan completion, one new operation");
+    assert!(h7.bounded, "blind hour 6 makes count a lower bound");
+    assert!(h7.rows.iter().any(|r| named(&r.occurrence.cells[operations_log::OUTCOME]) == Some("Signals intercepted · Detected")));
+
+    let filtered = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter { column: operations_log::COUNTRY as u8, value: 0 }) });
+    assert_eq!(filtered.total, 2, "Korr (slot 0) participated in op 10 and op 30");
+
+    let h12 = baked.page(12, all());
+    assert_eq!(h12.total, 5, "operation continuing in new session begins again after gap");
+    assert!(h12.gaps.iter().any(|g| g.first == 9 && g.last == 11));
+}
+
+#[test]
+fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filter() {
+    let campaign = operations_campaign();
+    let mut baked = bake::testing::log(&campaign, Registration::Stream(&operations_log::DATASET), &OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults()));
+    let countries = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+
+    let view = &operations_log_view::DEFAULT;
+    assert_eq!(view.hosted(), Ok(()));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("espionage-log", "default", "Espionage operations", "Table", "Intelligence"));
+    let Program::Log(program) = view.program else { panic!("espionage-log is Program::Log") };
+    let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR#0"))))]).unwrap();
+    assert_eq!((program.filter)(&opts), Some(Filter { column: operations_log::COUNTRY as u8, value: 0 }));
+
+    let page = baked.page(5, all());
+    let sides = [Side::Read(Arc::new(countries[&5].clone()))];
+    let beside = Beside::new(view.beside(), &sides);
+    let all_opts = view.options([]).unwrap();
+    let model = (program.project)(&all_opts, &page, &beside, 5).unwrap();
+    assert_eq!(model.rows().len(), 2);
+}
+
+#[test]
+fn operations_log_is_a_function_of_the_recording_and_pinned() {
+    let campaign = operations_campaign();
+    let registration = Registration::Stream(&operations_log::DATASET);
+    let instance = OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[4, 10]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[4, 10], 1, "1943 bytes 1160633309a7852c34d13abb1230f060f2bb5fbb33e961091c461529a1099477");
+}
+
+fn raid_campaign() -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[
+            TagNameRow { number: 0, tag: b"KRR".to_vec() },
+            TagNameRow { number: 1, tag: b"MNN".to_vec() },
+            TagNameRow { number: 2, tag: b"PQQ".to_vec() },
+        ]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("PQQ", 2, 2, 102)]);
+        snapshot(synthetic, TableId::CountryLinks, &[
+            CountryLinkRow { id: 100, canonical_slot: 0 },
+            CountryLinkRow { id: 101, canonical_slot: 1 },
+            CountryLinkRow { id: 102, canonical_slot: 2 },
+        ]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 801, literal: b"zz_raid_pier".to_vec() }]);
+        snapshot(synthetic, TableId::Provinces, &[ProvinceRow { id: 500, state: 50, controller: 101, ..Default::default() }]);
+        snapshot(synthetic, TableId::States, &[
+            StateRow { id: 50, controller: 101, ..Default::default() },
+            StateRow { id: 51, controller: 102, custom_name: b"Bexholm".to_vec(), ..Default::default() },
+        ]);
+        let targets = vec![
+            RaidTargetRow {
+                reference_type: 1,
+                id: 1,
+                scope: RaidScope { province: 500, ..Default::default() },
+                raid_type: 801,
+                detected: 0,
+            },
+            RaidTargetRow {
+                reference_type: 1,
+                id: 2,
+                scope: RaidScope { state: 51, building_type: 2, building_country: 102, ..Default::default() },
+                raid_type: 801,
+                detected: 0,
+            },
+        ];
+        snapshot(synthetic, TableId::RaidTargets, &targets);
+        let raids: Vec<RaidRow> = match hour {
+            0 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: PHASE_PREPARING, outcome: 0, preparation_hours: 48, ..Default::default() }],
+            1 => vec![
+                RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: PHASE_PREPARED, outcome: 0, preparation_hours: 72, ..Default::default() },
+                RaidRow { reference_type: 1, id: 2, parent_slot: 1, phase: PHASE_ASSEMBLING, outcome: 0, ..Default::default() },
+            ],
+            2 => vec![
+                RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: 4, outcome: 0, travelled: Some(10), ..Default::default() },
+                RaidRow { reference_type: 1, id: 2, parent_slot: 1, phase: 5, outcome: OUTCOME_FAILURE, ..Default::default() },
+            ],
+            3 => vec![RaidRow {
+                reference_type: 1,
+                id: 1,
+                parent_slot: 0,
+                phase: 5,
+                outcome: 3,
+                end_hour: Some(3),
+                completion_country: Some(101),
+                completion_recorded: RaidRow::END_HOUR_RECORDED | RaidRow::COMPLETION_COUNTRY_RECORDED,
+                ..Default::default()
+            }],
+            4 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: PHASE_PREPARING, outcome: 0, preparation_hours: 12, ..Default::default() }],
+            6 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: 5, outcome: 4, ..Default::default() }],
+            10..=12 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 2, phase: 4, outcome: 0, ..Default::default() }],
+            _ => Vec::new(),
+        };
+        if hour != 5 {
+            snapshot(synthetic, TableId::Raids, &raids);
+        }
+    });
+    Campaign { facts: facts(), recording, stretches: vec![(0, 0, 6), (0, 10, 12)], span: Span::new(0, 12).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn raid_log_records_phases_outcomes_targets_places_victims_restarts_blind_and_gaps() {
+    assert_eq!(raid_log::raid_status(5, OUTCOME_LIMITED_SUCCESS).text().map(|t| t.as_str()), Some("Limited success"));
+    assert_eq!(raid_log::raid_status(5, OUTCOME_CANCELED).text().map(|t| t.as_str()), Some("Cancelled"));
+    assert!(matches!(raid_log::raid_status(5, 99), TextValue::NotRecorded(r) if r.as_str().contains("Unsupported raid outcome")));
+    assert!(matches!(raid_log::raid_status(99, 0), TextValue::NotRecorded(r) if r.as_str().contains("Unsupported raid phase")));
+
+    let campaign = raid_campaign();
+    let mut baked = bake::testing::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
+
+    let h0 = baked.page(0, all());
+    assert_eq!(h0.total, 1);
+    let r1 = &h0.rows[0].occurrence;
+    assert_eq!(named(&r1.cells[raid_log::RAID_TYPE]), Some("Pier Strike"));
+    assert_eq!(named(&r1.cells[raid_log::PLACE]), Some("Zedmere"));
+    assert_eq!(r1.cells[raid_log::RAIDER], Cell::Int(0));
+    assert_eq!(r1.cells[raid_log::VICTIM], Cell::Int(1));
+    assert_eq!(named(&r1.cells[raid_log::STATUS]), Some(RAID_PREPARING));
+
+    let h1 = baked.page(1, all());
+    assert_eq!(h1.total, 2);
+    assert_eq!(named(&h1.rows[1].occurrence.cells[raid_log::STATUS]), Some(STATUS_PREPARED));
+    assert_eq!(named(&h1.rows[0].occurrence.cells[raid_log::PLACE]), Some("Bexholm"));
+    assert_eq!(h1.rows[0].occurrence.cells[raid_log::VICTIM], Cell::Int(2));
+
+    let h2 = baked.page(2, all());
+    assert_eq!(named(&h2.rows[1].occurrence.cells[raid_log::STATUS]), Some(STATUS_IN_PROGRESS));
+    assert_eq!(named(&h2.rows[0].occurrence.cells[raid_log::STATUS]), Some(STATUS_FAILED));
+
+    let h3 = baked.page(3, all());
+    assert_eq!(named(&h3.rows[1].occurrence.cells[raid_log::STATUS]), Some(STATUS_SUCCEEDED));
+
+    let h6 = baked.page(6, all());
+    assert_eq!(h6.total, 3, "backwards phase at hour 4 started a new raid episode");
+    assert!(h6.bounded, "blind hour 5 makes count a lower bound");
+    assert_eq!(named(&h6.rows[0].occurrence.cells[raid_log::STATUS]), Some(STATUS_CRITICAL_SUCCESS));
+
+    let filtered = baked.page(6, Ask { offset: 0, limit: 20, filter: Some(Filter { column: raid_log::COUNTRY as u8, value: 2 }) });
+    assert_eq!(filtered.total, 1, "Peqq (slot 2) was target of raid 2");
+
+    let h10 = baked.page(10, all());
+    assert_eq!(h10.total, 4);
+    assert!(h10.gaps.iter().any(|g| g.first == 7 && g.last == 9));
+}
+
+#[test]
+fn raid_log_view_projects_dates_flags_type_place_preparation_status_and_filter() {
+    let campaign = raid_campaign();
+    let mut baked = bake::testing::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
+    let countries = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+
+    let view = &raid_log_view::DEFAULT;
+    assert_eq!(view.hosted(), Ok(()));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-log", "default", "Raid log", "Table", "Intelligence"));
+    let Program::Log(program) = view.program else { panic!("raid-log is Program::Log") };
+    let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("PQQ#2"))))]).unwrap();
+    assert_eq!((program.filter)(&opts), Some(Filter { column: raid_log::COUNTRY as u8, value: 2 }));
+
+    let page = baked.page(3, all());
+    let sides = [Side::Read(Arc::new(countries[&3].clone()))];
+    let beside = Beside::new(view.beside(), &sides);
+    let all_opts = view.options([]).unwrap();
+    let model = (program.project)(&all_opts, &page, &beside, 3).unwrap();
+    assert_eq!(model.rows().len(), 2);
+}
+
+#[test]
+fn raid_log_is_a_function_of_the_recording_and_pinned() {
+    let campaign = raid_campaign();
+    let registration = Registration::Stream(&raid_log::DATASET);
+    let instance = RAID_LOG.instance(RAID_LOG.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[3, 8]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 8], 1, "1608 bytes f7ce4d76b29a5f18322f089cb51637ab662dc8cc438a57b7a60a21b8c8db82b9");
+}
