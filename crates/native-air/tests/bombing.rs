@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bake::testing::{assert_pin, check_dataset, states};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, State as StateDef, TokenOf};
 use dataset::parts;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_air::bombing::{
-    self, BOMBING, BUILDING_UNSPELLED, DIRECTION, GAP_BEFORE, STATE_DEFS_WHY, UNATTRIBUTED_DEALT, UNSUPPORTED_CAUSE,
+    self, BOMBING, BUILDING_UNSPELLED, DIRECTION, GAP_BEFORE, UNATTRIBUTED_DEALT, UNSUPPORTED_CAUSE,
 };
 use native_air::bombing_view;
 use replay_data::rows::{BuildingBombingDamageCause, BuildingBombingDamageRow, CountryLinkRow, LexicalTokenRow, StateRow, TableId, TagNameRow};
@@ -19,6 +20,27 @@ const KRR_ID: u32 = 100;
 const MNN_ID: u32 = 101;
 const PQQ_ID: u32 = 102;
 
+struct StateDefs;
+
+impl DefinitionSource for StateDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+
+    fn state(&self, id: u32) -> Result<Option<StateDef>, String> {
+        Ok((id == 43).then(|| StateDef { name_key: Ok("ZZ_STATE_43".to_owned()) }))
+    }
+
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"air-bombing-defs/v1");
+    }
+}
+
 fn facts() -> Facts {
     let mut identities = Identities::default();
     identities.known(0, 1_000);
@@ -27,7 +49,13 @@ fn facts() -> Facts {
     }
     let mut names = Names::default();
     names.insert("zq_airstrip", "Zeqq Airstrip");
-    Facts { identities: Arc::new(identities), names: Arc::new(names), ..Facts::default() }
+    names.insert("ZZ_STATE_43", "Sunken Fen");
+    Facts {
+        identities: Arc::new(identities),
+        names: Arc::new(names),
+        definitions: Arc::new(Definitions::with_source(Arc::new(StateDefs))),
+        ..Facts::default()
+    }
 }
 
 fn event(id: u64, game_hour: i32, attacker: Option<u32>, victim: u32, state: u32, building_type: u32, cause: BuildingBombingDamageCause, amount_raw: i64) -> BuildingBombingDamageRow {
@@ -131,9 +159,10 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
         cell(t2, "KRR#0/building:11", parts::NAME.key),
         Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Building 11" && reason.as_str() == BUILDING_UNSPELLED
     ));
+    assert_eq!(cell(t2, "KRR#0/building:11/state:43", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Sunken Fen").unwrap())));
     assert!(matches!(
-        cell(t2, "KRR#0/building:11/state:43", parts::NAME.key),
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "State 43" && reason.as_str() == STATE_DEFS_WHY
+        bombing::state_template_name(99, &facts().names, &facts().definitions),
+        TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("absent")
     ));
     assert_eq!(cell(&dealt[&2], "MNN#1", parts::VALUE), &Cell::Value(Value::known(Fixed::new(31_000_000, 7).unwrap())));
 
@@ -207,6 +236,6 @@ fn bombing_dataset_is_a_function_of_the_recording_and_pinned() {
     let dealt_inst = BOMBING.instance(BOMBING.params([(DIRECTION.name, "dealt")]).unwrap());
     check_dataset(&campaign, reg, &taken_inst, &[3, 7]).unwrap();
     check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
-    assert_pin(&campaign, reg, &taken_inst, &[3, 7], 1, "11767 bytes ebd781f7a5f4ac178b1f6f69d271bfd8e5b8f786e7f426823d754be47555d6cc");
-    assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 1, "11852 bytes a4a33eb9cfd0b21f368676e60116fcb6353dc38765d7021ec7c6e657debc1b5a");
+    assert_pin(&campaign, reg, &taken_inst, &[3, 7], 2, "11434 bytes fa2b2e6c8243b638f461fde9bdaecf7b559bf1648bd82f60ab1726457af2fd2b");
+    assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 2, "11556 bytes f72b1f728f6a3e5140b87813fc936ad7567e1a0024466d549f040fe9890a39a3");
 }
