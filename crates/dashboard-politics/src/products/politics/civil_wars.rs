@@ -137,13 +137,7 @@ impl Product for CivilWars {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Listing {
-    pub a: u32,
-    pub b: u32,
-    pub first: i32,
-    pub last: i32,
-}
+pub(crate) use game_model::civil_wars::Listing;
 
 type HolderRuns = BTreeMap<u32, Vec<(i32, i32, i64)>>;
 
@@ -412,28 +406,8 @@ pub(crate) fn answer_at(evidence: &Evidence, params: &CivilWarsParams, timeline_
 
 type Tags = BTreeMap<u32, Vec<HolderTag>>;
 
-pub(crate) fn episodes(mut listings: Vec<Listing>, tags: &Tags, exists: &HolderRuns, annexations: &[Annexation]) -> Vec<CivilWar> {
-    listings.sort_by_key(|listing| (listing.first, listing.a, listing.b));
-    let mut groups: Vec<Vec<Listing>> = Vec::new();
-    for listing in listings {
-        let joined: Vec<usize> = groups
-            .iter()
-            .enumerate()
-            .filter(|(_, group)| {
-                group.iter().any(|other| {
-                    (other.a == listing.a || other.a == listing.b || other.b == listing.a || other.b == listing.b)
-                        && other.first <= listing.last.saturating_add(1)
-                        && listing.first <= other.last.saturating_add(1)
-                })
-            })
-            .map(|(index, _)| index)
-            .collect();
-        let mut merged = vec![listing];
-        for index in joined.into_iter().rev() {
-            merged.extend(groups.remove(index));
-        }
-        groups.push(merged);
-    }
+pub(crate) fn episodes(listings: Vec<Listing>, tags: &Tags, exists: &HolderRuns, annexations: &[Annexation]) -> Vec<CivilWar> {
+    let groups = game_model::civil_wars::group_episodes(listings);
     let mut wars: Vec<CivilWar> = groups.into_iter().map(|group| war(group, tags, exists, annexations)).collect();
     wars.sort_by_key(|war| (war.first_hour, war.id.clone()));
     wars
@@ -456,24 +430,15 @@ fn predicate(listing: &Listing, exists: &HolderRuns) -> Vec<(i32, i32)> {
     let b = exists.get(&listing.b).unwrap_or(&none);
     pieces(listing.first, listing.last, &[a, b])
         .into_iter()
-        .filter(|&(from, _)| value_at(a, from) == Some(1) || value_at(b, from) == Some(1))
+        .filter(|&(from, _)| game_model::civil_wars::is_at_war(value_at(a, from), value_at(b, from)))
         .collect()
 }
 
-fn war(mut group: Vec<Listing>, tags: &Tags, exists: &HolderRuns, annexations: &[Annexation]) -> CivilWar {
-    group.sort_by_key(|listing| (listing.first, listing.a, listing.b));
+fn war(group: Vec<Listing>, tags: &Tags, exists: &HolderRuns, annexations: &[Annexation]) -> CivilWar {
     let first = group.iter().map(|listing| listing.first).min().unwrap_or(0);
     let last = group.iter().map(|listing| listing.last).max().unwrap_or(0);
-    let mut spans = BTreeMap::<u32, (i32, i32)>::new();
-    for listing in &group {
-        for holder in [listing.a, listing.b] {
-            let span = spans.entry(holder).or_insert((listing.first, listing.last));
-            span.0 = span.0.min(listing.first);
-            span.1 = span.1.max(listing.last);
-        }
-    }
-    let mut order: Vec<u32> = spans.keys().copied().collect();
-    order.sort_by_key(|holder| (spans[holder].0, *holder));
+    let spans = game_model::civil_wars::side_spans(&group);
+    let order = game_model::civil_wars::side_order(&spans);
     let index: BTreeMap<u32, u32> = order.iter().enumerate().map(|(index, holder)| (*holder, index as u32)).collect();
     let tags_of = |holder: u32| tags.get(&holder).map(Vec::as_slice).unwrap_or(&[]);
     let existed = |holder: u32| tags_of(holder).first().is_some_and(|entry| entry.hour < first);
@@ -549,5 +514,5 @@ fn war(mut group: Vec<Listing>, tags: &Tags, exists: &HolderRuns, annexations: &
             _ => joined.push(HourSpan { first_hour: from, last_hour: to }),
         }
     }
-    CivilWar { id: format!("{first}:{}", order.first().copied().unwrap_or(0)), first_hour: first, last_hour: last, at_war: joined, sides, outcome }
+    CivilWar { id: game_model::civil_wars::episode_id(first, order.first().copied().unwrap_or(0)), first_hour: first, last_hour: last, at_war: joined, sides, outcome }
 }

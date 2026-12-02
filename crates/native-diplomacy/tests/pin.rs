@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Names};
-use replay_data::rows::{AutonomyRow, CountryLinkRow, CountryRow, CountryWargoalRow, LexicalTokenRow, MilitaryAidRow, Recorded, RelationOpinionRow, RelationTupleRow, SliceReadRow, StateRow, SubjectRow, TableId, TagHolderRow, TagNameRow, WarOwnedRelationRow, WargoalJustificationRow, WargoalTargetRow};
+use replay_data::rows::{AutonomyRow, CountryCivilWarRow, CountryCounterInputRow, CountryLinkRow, CountryRow, CountryWargoalRow, LexicalTokenRow, MilitaryAidRow, Recorded, RelationOpinionRow, RelationTupleRow, SliceReadRow, StateRow, SubjectRow, TableId, TagHolderRow, TagNameRow, WarOwnedRelationRow, WargoalJustificationRow, WargoalTargetRow};
 use timeline::Span;
 
 #[test]
@@ -262,4 +262,46 @@ fn diplomacy_pact_kinds_stored_bytes_and_version_pin() {
     let instance = native_diplomacy::pacts::PACT_KINDS.instance(native_diplomacy::pacts::PACT_KINDS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4032 bytes 2db80cbaf146087c3dc40cf0a32e2b352be67d03996e4cdf3917d84bd6d9277b");
+}
+
+fn synthetic_civil_wars_campaign(countries: u32, hours: u32) -> Campaign {
+    let tags: Vec<String> = (0..countries).map(|i| format!("C{i:02}")).collect();
+    let rec = recording(hours, |s, h| {
+        snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
+        snapshot(s, TableId::TagHolders, &tags.iter().zip(0..).map(|(t, i)| holder(t, i + 1, i, 5000 + i)).collect::<Vec<_>>());
+        let mut wars = Vec::new();
+        let mut states = Vec::new();
+        for a in 0..countries {
+            let owned = if a % 6 == 0 && (h / 24) % 2 == 1 { 0 } else { 2 };
+            states.push(CountryCounterInputRow { country: 5000 + a, owned_state_count: owned, ..CountryCounterInputRow::default() });
+            if a % 4 == 0 && a + 1 < countries {
+                let b = a + 1;
+                if h >= 12 {
+                    wars.push(CountryCivilWarRow { country: 5000 + a, ordinal: 0, target: 5000 + b });
+                    wars.push(CountryCivilWarRow { country: 5000 + b, ordinal: 0, target: 5000 + a });
+                }
+                if a + 2 < countries && (24..60).contains(&h) {
+                    wars.push(CountryCivilWarRow { country: 5000 + b, ordinal: 1, target: 5000 + a + 2 });
+                }
+            }
+        }
+        snapshot(s, TableId::CountryCivilWars, &wars);
+        snapshot(s, TableId::CountryCounterInputs, &states);
+    });
+    Campaign {
+        facts: Facts::default(),
+        recording: rec,
+        stretches: vec![(0, 0, hours as i32 - 1)],
+        span: Span::new(0, hours as i32 - 1).unwrap(),
+        witnessed: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn diplomacy_civil_wars_stored_bytes_and_version_pin() {
+    let campaign = synthetic_civil_wars_campaign(12, 72);
+    let registration = dataset::Registration::Stream(&native_diplomacy::civil_wars::DATASET);
+    let instance = native_diplomacy::civil_wars::CIVIL_WARS.instance(native_diplomacy::civil_wars::CIVIL_WARS.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "633 bytes b9434ff0f325472af38d71c5bed9c6868b78231655812886528487c0bbaac3f6");
 }
