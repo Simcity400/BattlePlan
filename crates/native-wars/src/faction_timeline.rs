@@ -366,7 +366,7 @@ mod tests {
 
     fn campaign(base: u32) -> Campaign {
         let recording = recording(1, |s, h| {
-            let holders: Vec<_> = (0..5).map(|slot| holder(&tag(tag_of(slot, h)), slot, tag_of(slot, h), id(base, slot, h))).collect();
+            let holders: Vec<_> = (0..5).map(|slot| holder(&tag(tag_of(slot, h)), tag_of(slot, h), slot, id(base, slot, h))).collect();
             snapshot(s, TableId::TagHolders, &holders);
             let tags: Vec<TagNameRow> = (0..=5).map(|n| TagNameRow { number: n, tag: tag(n).into_bytes() }).collect();
             snapshot(s, TableId::TagNames, &tags);
