@@ -189,11 +189,16 @@ fn main_chain(recording: &Path) -> Result<(u64, Segments), String> {
     Ok((id, query.timeline.stretches.iter().map(|stretch| (stretch.run, stretch.first, stretch.last)).collect()))
 }
 
-fn first_unit(cache: &timeline::Cache, recording: &Path, instance: &Instance) -> Result<(timeline::CacheKey, timeline::Span), String> {
+fn first_chunk(cache: &timeline::Cache, recording: &Path) -> Result<(dataset::Manifest, timeline::Span), String> {
     let identity = dataset::recording_identity(recording).map_err(|error| error.to_string())?;
     let (branch, segments) = main_chain(recording)?;
     let manifest = baked(cache, &identity, branch, Some(&segments)).map_err(|error| error.to_string())?.ok_or("This recording has nothing baked.")?;
     let chunk = *dataset::chunks(manifest.span).first().ok_or("The baked branch holds no hours.")?;
+    Ok((manifest, chunk))
+}
+
+fn first_unit(cache: &timeline::Cache, recording: &Path, instance: &Instance) -> Result<(timeline::CacheKey, timeline::Span), String> {
+    let (manifest, chunk) = first_chunk(cache, recording)?;
     Ok((dataset::cache_key(&manifest.recording, instance, chunk), chunk))
 }
 
@@ -214,23 +219,41 @@ pub fn hold_writer(guard: &Guard, cache: &Path, recording: &Path, instance: &Ins
 
 pub fn damage(guard: &Guard, cache: &Path, recording: &Path, instance: &Instance) -> Result<PathBuf, String> {
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| error.to_string())?;
-    let (key, _) = first_unit(&cache, recording, instance)?;
-    let path = cache.path(&key);
-    guard.check(&path)?;
-    let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let mut at = HEADER_BYTES;
-    let mut broken = 0;
-    while let Some(found) = bytes.get(at..).and_then(|rest| rest.windows(RECORD_MAGIC.len()).position(|window| window == RECORD_MAGIC)) {
-        let start = at + found;
-        bytes[start..start + BROKEN_MAGIC.len()].copy_from_slice(BROKEN_MAGIC);
-        at = start + RECORD_MAGIC.len();
-        broken += 1;
+    let registration = catalogue::dataset(instance.name()).ok_or_else(|| format!("No dataset is named {}.", instance.name()))?;
+    let (manifest, chunk) = first_chunk(&cache, recording)?;
+    let keys = dataset::unit_keys(&manifest.recording, registration, instance, chunk);
+    let mut damaged = Vec::new();
+    if let Some(key) = &keys.chain {
+        let path = cache.path(key);
+        guard.check(&path)?;
+        let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let mut at = HEADER_BYTES;
+        let mut broken = 0;
+        while let Some(found) = bytes.get(at..).and_then(|rest| rest.windows(RECORD_MAGIC.len()).position(|window| window == RECORD_MAGIC)) {
+            let start = at + found;
+            bytes[start..start + BROKEN_MAGIC.len()].copy_from_slice(BROKEN_MAGIC);
+            at = start + RECORD_MAGIC.len();
+            broken += 1;
+        }
+        if broken == 0 {
+            return Err(format!("{} holds no record to damage.", path.display()));
+        }
+        std::fs::write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        damaged.push(path);
     }
-    if broken == 0 {
-        return Err(format!("{} holds no record to damage.", path.display()));
+    for (_, key) in &keys.streams {
+        let path = cache.stream_path(key);
+        guard.check(&path)?;
+        let mut bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let index = (HEADER_BYTES + key.canonical().len()).next_multiple_of(8);
+        if bytes.len() <= index {
+            return Err(format!("{} holds no hour to damage.", path.display()));
+        }
+        bytes[index..].iter_mut().for_each(|byte| *byte = !*byte);
+        std::fs::write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        damaged.push(path);
     }
-    std::fs::write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(path)
+    damaged.into_iter().next().ok_or_else(|| format!("{instance} is baked into no file to damage."))
 }
 
 pub const CHANGED_WHILE_OPENING: &str = "The recording changed on disk while it was being opened, so it was not opened; open it again";
@@ -512,7 +535,7 @@ mod manifest_tests {
         let span = timeline::Span::new(0, 719).unwrap();
         let variant = |byte: u8| dataset::Recording { identity: identity.clone(), branch: 4, segments: segments.clone(), content: Some(([byte; 32], "english".into())) };
         let (shown, newer) = (variant(1), variant(2));
-        let descriptor = dataset::all().find(|descriptor| catalogue::dataset(descriptor.name).is_some() && descriptor.params(std::iter::empty()).is_ok()).expect("a registered dataset without parameters");
+        let descriptor = catalogue::datasets().map(dataset::Registration::descriptor).find(|descriptor| descriptor.params(std::iter::empty()).is_ok()).expect("a registered dataset without parameters");
         let instance = descriptor.instance(descriptor.params(std::iter::empty()).unwrap());
         let registration = catalogue::dataset(instance.name()).unwrap();
         let chunk = *dataset::chunks(span).first().unwrap();

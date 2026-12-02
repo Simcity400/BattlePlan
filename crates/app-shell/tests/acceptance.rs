@@ -756,6 +756,14 @@ mod fixture {
     pub fn install(run: &super::Run) {
         super::pages_file(run, &document());
     }
+
+    pub fn of(views: &[(&str, &str)]) -> PagesDocument {
+        let catalogue = app_shell::catalogue::build();
+        page(views.iter().zip(0u16..).map(|(&(kind, view), at)| {
+            let entry = catalogue.view(&ViewRef { kind: kind.to_owned(), view: view.to_owned() }).unwrap_or_else(|| panic!("{kind}/{view} is in the catalogue"));
+            catalogue.placement(&entry.view, PlacementId(u32::from(at) + 1), Some(cell(usize::from(at)))).unwrap()
+        }))
+    }
 }
 
 #[test]
@@ -893,6 +901,28 @@ fn a_bake_child_exit_refreshes_the_store_then_the_page() {
     assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the ordinary bake child wrote it again and its end was delivered: {:#}", end["rebakes"]);
     let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
     assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget comes back with no user action once the child has baked: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
+}
+
+#[test]
+fn a_damaged_unit_of_a_domain_stream_is_discarded_rebuilt_and_shown_again() {
+    let run = Run::new("stream-damage");
+    let recording = run.recording("campaign");
+    pages_file(&run, &fixture::of(&[("nuclear-arsenal", "race")]));
+    let Some(baker) = real_baker().filter(|_| run.baked(&recording)) else { return };
+    let guard = app_shell::io::Guard(app_shell::publish::Protection::default());
+    let cache = run.data().join(platform::Layout::CURRENT.app_folder());
+    let descriptor = catalogue::dataset("world.nuclear-arsenal").unwrap().descriptor();
+    app_shell::io::damage(&guard, &cache, Path::new(&recording), &descriptor.instance(descriptor.defaults())).unwrap();
+    let settle = || vec![json!("settle"), frames(1)];
+    let steps = script([opened(&recording), settle(), vec![json!("wait-bakes")], settle(), settle(), settle(), vec![json!("wait-bakes")], settle(), vec![json!("settle"), frames(2)]]);
+    let end = run.play(steps, &["--baker", &baker]);
+    let failed: Vec<&str> = end["failedSeen"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(failed.iter().any(|f| f.contains("world.nuclear-arsenal") && f.contains("damaged")), "the damage was named: {failed:?}");
+    assert!(!notices(&end).iter().any(|n| n.contains("No dataset is named")), "repair knows every registered dataset: {:?}", notices(&end));
+    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "the damaged unit was discarded: {:#} {:?}", end["rebakes"], notices(&end));
+    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "and baked again: {:#}", end["rebakes"]);
+    let shown = widget(&end, 1);
+    assert!((shown["body"] == "picture" || shown["body"] == "not-recorded") && !shown["reason"].as_str().unwrap_or_default().contains("damaged"), "the widget shows its reading of the recording again: {shown:#} {:?}", notices(&end));
 }
 
 #[test]
