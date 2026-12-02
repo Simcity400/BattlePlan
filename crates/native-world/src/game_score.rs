@@ -26,7 +26,7 @@ pub static LINES: View = View {
     view: "lines",
     title: "Game score",
     group: "World",
-    label: "Lines",
+    label: "Lines over time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &SCORE, params: &[] }, views::series::LABELS],
     options: views::series::OPTIONS,

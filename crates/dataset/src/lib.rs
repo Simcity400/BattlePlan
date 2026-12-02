@@ -2,6 +2,7 @@ pub mod army;
 pub mod art;
 pub mod catalogue;
 pub mod chart_read;
+pub mod commands;
 pub mod countries;
 pub mod definitions;
 pub mod country_series;
@@ -23,6 +24,7 @@ pub mod stream_replay;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
+pub use commands::Commands;
 pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamError, ParamSpec, Params, Shape, TAG};
 pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};
 pub use stream::{Kind, Registration, Stream, StreamDataset};
