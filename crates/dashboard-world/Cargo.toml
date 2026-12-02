@@ -42,6 +42,7 @@ dashboard-text = { workspace = true }
 engine-allocation = { workspace = true }
 engine-executable = { workspace = true }
 engine-stability = { workspace = true }
+game-model = { workspace = true }
 png = { workspace = true }
 recording-upgrade = { workspace = true }
 replay-columnar = { workspace = true }
