@@ -10,6 +10,7 @@ pub mod dashboard;
 pub mod export_nv12;
 pub mod header;
 pub mod headless;
+pub mod icons;
 pub mod input;
 pub mod io;
 pub mod lane;

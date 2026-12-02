@@ -1,12 +1,13 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::hash::Hash;
 
-use scene_marks::{Glass, GlassSource, Key, Node, Point, Rect, RectStyle, Role, Shadow, ShapedText};
-use scene_style::{GlassSurface, GlassTier, RadiusRole, SpaceRole, TypeRole};
+use scene_marks::{Color, Glass, GlassSource, Key, Node, Point, Rect, RectStyle, Role, Shadow, ShapedText};
+use scene_style::{FrameStyle, GlassSurface, GlassTier, RadiusRole, TypeRole};
 
 use crate::art::{Art, art};
-use crate::ctx::{Ctx, baseline};
+use crate::ctx::{Ctx, baseline, mix};
 use crate::date::{Chip, date_parts, format_chip, format_date_range, format_day, format_hour_of_day};
+use crate::icons::{self, Icon};
 use crate::out::{Out, Pulse};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -86,11 +87,21 @@ impl TimeChip {
         }
     }
 
+    fn compact_label(&self) -> String {
+        match self {
+            TimeChip::Live { .. } | TimeChip::Campaign | TimeChip::Pinned { .. } | TimeChip::Range { .. } | TimeChip::Reading { spinner: true, .. } => String::new(),
+            TimeChip::Reading { spinner: false, .. } => READING.to_owned(),
+            TimeChip::Held { .. } => self.short(),
+        }
+    }
+
     fn mark(&self) -> Mark {
         match self {
             TimeChip::Live { .. } => Mark::Dot,
+            TimeChip::Pinned { .. } => Mark::Ring,
+            TimeChip::Campaign | TimeChip::Range { .. } | TimeChip::Held { .. } => Mark::Clock,
             TimeChip::Reading { spinner: true, .. } => Mark::Spinner,
-            _ => Mark::None,
+            TimeChip::Reading { spinner: false, .. } => Mark::None,
         }
     }
 }
@@ -99,6 +110,8 @@ impl TimeChip {
 enum Mark {
     None,
     Dot,
+    Ring,
+    Clock,
     Spinner,
 }
 
@@ -144,6 +157,28 @@ pub struct FrameLayout {
     pub controls: Vec<Placed>,
 }
 
+fn country_icon(c: &CountryChip) -> Option<Icon> {
+    c.art.as_ref().and_then(|a| Icon::from_handle(&a.handle))
+}
+
+fn country_art_size(c: &CountryChip, f: &FrameStyle) -> Option<(f32, f32)> {
+    if country_icon(c).is_some() {
+        Some((f.chip_icon_size, f.chip_icon_size))
+    } else if c.art.is_some() {
+        Some((f.chip_flag_w, f.chip_flag_h))
+    } else {
+        None
+    }
+}
+
+fn mark_size(mark: Mark, f: &FrameStyle) -> f32 {
+    match mark {
+        Mark::Dot | Mark::Ring => f.live_dot_size,
+        Mark::Clock => f.time_icon_size,
+        Mark::Spinner => f.spinner_size,
+        Mark::None => 0.0,
+    }
+}
 
 struct Measure<'a, 'b> {
     cx: &'a Ctx<'b>,
@@ -154,37 +189,47 @@ impl Measure<'_, '_> {
         self.cx.text.width(text, &self.cx.ty(role))
     }
 
-    fn pad(&self) -> f32 {
-        self.cx.space(SpaceRole::Md)
-    }
-
-    fn gap(&self) -> f32 {
-        self.cx.space(SpaceRole::Sm)
-    }
-
-    fn chip(&self, text: Option<&str>, flag: bool, chevron: bool, mark: Mark) -> f32 {
+    fn country(&self, c: &CountryChip, compact: bool) -> f32 {
         let f = &self.cx.styles.frame;
-        let mut parts: Vec<f32> = Vec::new();
-        if flag {
-            parts.push(f.chip_flag_w);
+        let art = country_art_size(c, f);
+        if compact && let Some((aw, _)) = art {
+            return (f.country_pad_left + aw + f.country_compact_gap + f.chevron_size + f.country_compact_pad_right).ceil();
         }
-        match mark {
-            Mark::Dot => parts.push(f.live_dot_size),
-            Mark::Spinner => parts.push(f.spinner_size),
-            Mark::None => {}
-        }
-        if let Some(t) = text.filter(|t| !t.is_empty()) {
-            parts.push(self.w(t, TypeRole::Ui));
-        }
-        if chevron {
-            parts.push(f.chevron_size);
-        }
-        let gaps = parts.len().saturating_sub(1) as f32 * self.gap();
-        (self.pad() + parts.iter().sum::<f32>() + gaps + self.pad()).ceil()
+        let pad_l = if art.is_some() { f.country_pad_left } else { f.view_menu_pad_left };
+        let art_w = art.map_or(0.0, |(w, _)| w + f.country_gap);
+        (pad_l + art_w + self.w(&c.label, TypeRole::Ui) + f.country_chevron_gap + f.chevron_size + f.country_pad_right).ceil()
+    }
+
+    fn view_menu(&self, label: &str) -> f32 {
+        let f = &self.cx.styles.frame;
+        (f.view_menu_pad_left + self.w(label, TypeRole::Ui) + f.view_menu_gap + f.chevron_size + f.view_menu_pad_right).ceil()
     }
 
     fn segments(&self, v: &ViewSwitch) -> Vec<f32> {
-        v.choices.iter().map(|c| (self.pad() + self.w(c, TypeRole::Ui) + self.pad()).ceil()).collect()
+        let pad = self.cx.styles.frame.view_segment_pad_x;
+        v.choices.iter().map(|c| (pad + self.w(c, TypeRole::Ui) + pad).ceil()).collect()
+    }
+
+    fn segments_track(&self, v: &ViewSwitch) -> f32 {
+        let segs = self.segments(v);
+        let pad = self.cx.styles.frame.view_segment_pad;
+        pad + segs.iter().sum::<f32>() + segs.len().saturating_sub(1) as f32 * pad + pad
+    }
+
+    fn time(&self, t: &TimeChip, compact: bool) -> f32 {
+        let f = &self.cx.styles.frame;
+        let label = if compact { t.compact_label() } else { t.label() };
+        let mut parts: Vec<f32> = Vec::new();
+        let ms = mark_size(t.mark(), f);
+        if ms > 0.0 {
+            parts.push(ms);
+        }
+        if !label.is_empty() {
+            parts.push(self.w(&label, f.time_font));
+        }
+        parts.push(f.chevron_size);
+        let gaps = parts.len().saturating_sub(1) as f32 * f.time_gap;
+        (f.time_pad_left + parts.iter().sum::<f32>() + gaps + f.time_pad_right).ceil()
     }
 }
 
@@ -192,137 +237,150 @@ impl Measure<'_, '_> {
 enum Form {
     Full,
     Compact,
-    Hidden,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DropStage {
+    Full = 0,
+    NoSummary,
+    ViewMenu,
+    Compact,
+    Tight,
 }
 
 struct Stage {
+    kind: DropStage,
     summary: bool,
     view: Form,
     country: Form,
     time: Form,
 }
 
-fn full(_: bool) -> Stage {
-    Stage { summary: true, view: Form::Full, country: Form::Full, time: Form::Full }
-}
-
-fn no_summary(_: bool) -> Stage {
-    Stage { summary: false, ..full(false) }
-}
-
-fn view_menu(_: bool) -> Stage {
-    Stage { view: Form::Compact, ..no_summary(false) }
-}
-
-fn compact(live: bool) -> Stage {
-    Stage { country: Form::Compact, time: if live { Form::Compact } else { Form::Full }, ..view_menu(live) }
-}
-
-fn folded(_: bool) -> Stage {
-    Stage { summary: false, view: Form::Hidden, country: Form::Hidden, time: Form::Compact }
-}
-
-const LADDER: &[fn(bool) -> Stage] = &[full, no_summary, view_menu, compact, folded];
-
 pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: bool, cx: &Ctx<'_>) -> FrameLayout {
     let f = &cx.styles.frame;
     let m = Measure { cx };
     let header = Rect::new(0.0, 0.0, width, f.header_height);
-    let inner = (width - f.header_pad_left - f.header_pad_right).max(0.0);
-    let mut left = f.header_pad_left;
+    let available = (width - f.header_pad_left - f.header_pad_right).max(0.0);
+
+    let has_views = content.views.as_ref().is_some_and(|v| v.choices.len() > 1);
+    let menu_only = content.views.as_ref().is_some_and(|v| v.choices.len() > f.view_segment_count as usize);
+    let has_summary = show_summary && content.summary.as_deref().is_some_and(|s| !s.is_empty());
+    let live_compact = matches!(content.time, Some(TimeChip::Live { .. } | TimeChip::Reading { spinner: true, .. }));
+
+    let grip_w = if content.editing { f.grip_width } else { 0.0 };
+    let icon_w = if content.icon.is_some() { f.icon_size } else { 0.0 };
+    let title_w = m.w(&content.title, f.title_font);
+    let subtitle_w = content.subtitle.as_deref().filter(|s| !s.is_empty()).map_or(0.0, |s| m.w(s, f.subtitle_font));
+    let title_full = title_w.max(subtitle_w);
+    let summary_w = content.summary.as_deref().filter(|_| has_summary).map_or(0.0, |s| m.w(s, f.summary_font));
+
+    let country_full = content.country.as_ref().map_or(0.0, |c| m.country(c, false));
+    let country_compact = content.country.as_ref().map_or(0.0, |c| m.country(c, true));
+    let (view_full, view_menu) = match content.views.as_ref().filter(|v| v.choices.len() > 1) {
+        Some(v) => {
+            let current = v.choices.get(usize::from(v.current)).map_or("", String::as_str);
+            let menu_w = m.view_menu(current);
+            let full_w = if menu_only { menu_w } else { m.segments_track(v) };
+            (full_w, menu_w)
+        }
+        None => (0.0, 0.0),
+    };
+    let time_full = content.time.as_ref().map_or(0.0, |t| m.time(t, false));
+    let time_compact = content.time.as_ref().map_or(0.0, |t| m.time(t, true));
+
+    let right_count = usize::from(content.country.is_some()) + usize::from(has_views) + usize::from(content.time.is_some()) + 1;
+    let leading_gaps = (usize::from(content.editing) + usize::from(content.icon.is_some())) as f32 * f.title_gap;
+    let controls_gaps = right_count.saturating_sub(1) as f32 * f.control_gap;
+    let base = grip_w + icon_w + f.menu_width + leading_gaps + f.title_gap + controls_gaps;
+
+    let default_view = if menu_only { Form::Compact } else { Form::Full };
+    let live_time = if live_compact { Form::Compact } else { Form::Full };
+
+    let stage0 = base + if has_summary { f.title_gap + summary_w } else { 0.0 } + title_full + view_full + country_full + time_full;
+    let stage1 = base + title_full + view_full + country_full + time_full;
+    let stage2 = base + title_full + view_menu + country_full + time_full;
+    let stage3 = base + title_full + view_menu + country_compact + if live_compact { time_compact } else { time_full };
+
+    let st = if stage0 <= available {
+        Stage { kind: DropStage::Full, summary: true, view: default_view, country: Form::Full, time: Form::Full }
+    } else if has_summary && stage1 <= available {
+        Stage { kind: DropStage::NoSummary, summary: false, view: default_view, country: Form::Full, time: live_time }
+    } else if has_views && !menu_only && stage2 <= available {
+        Stage { kind: DropStage::ViewMenu, summary: false, view: Form::Compact, country: Form::Full, time: live_time }
+    } else if stage3 <= available {
+        Stage { kind: DropStage::Compact, summary: false, view: Form::Compact, country: Form::Compact, time: live_time }
+    } else {
+        Stage { kind: DropStage::Tight, summary: false, view: Form::Compact, country: Form::Compact, time: Form::Compact }
+    };
+
+    let tight = st.kind == DropStage::Tight;
+    let pad_left = if tight { f.tight_pad_left } else { f.header_pad_left };
+    let pad_right = if tight { f.tight_pad_right } else { f.header_pad_right };
+    let header_gap = if tight { f.tight_gap } else { f.title_gap };
+    let control_gap = if tight { f.tight_control_gap } else { f.control_gap };
+
+    let mut left = pad_left;
     let grip = content.editing.then(|| {
-        let r = Rect::from_size(left, header.centre().y - f32::midpoint(f.icon_size, 0.0), f.icon_size, f.icon_size).round();
-        left = r.x1 + f.title_gap;
+        let r = Rect::from_size(left, (header.centre().y - f32::midpoint(f.grip_height, 0.0)).round(), f.grip_width, f.grip_height).round();
+        left = r.x1 + header_gap;
         r
     });
     let icon = content.icon.as_ref().map(|_| {
-        let r = Rect::from_size(left, header.centre().y - f32::midpoint(f.icon_size, 0.0), f.icon_size, f.icon_size).round();
-        left = r.x1 + f.title_gap;
+        let r = Rect::from_size(left, (header.centre().y - f32::midpoint(f.icon_size, 0.0)).round(), f.icon_size, f.icon_size).round();
+        left = r.x1 + header_gap;
         r
     });
-    let fixed = left - f.header_pad_left;
-    let title_w = m.w(&content.title, f.title_font);
-    let subtitle_w = content.subtitle.as_deref().map_or(0.0, |s| m.w(s, f.summary_font) + f.title_gap);
-    let summary_w = content.summary.as_deref().filter(|_| show_summary).map_or(0.0, |s| m.w(s, f.summary_font) + f.title_gap);
-    let title_need = (title_w + subtitle_w).min(inner * f.title_keep_ratio);
-    let live = matches!(content.time, Some(TimeChip::Live { .. } | TimeChip::Reading { .. }));
 
-    let widths = |st: &Stage| -> Vec<(FrameControl, f32)> {
-        let mut out = Vec::new();
-        if let Some(c) = &content.country {
-            match st.country {
-                Form::Full => out.push((FrameControl::Country, m.chip(Some(&c.label), c.art.is_some(), true, Mark::None))),
-                Form::Compact => out.push((FrameControl::Country, m.chip(if c.art.is_some() { None } else { Some(&c.label) }, c.art.is_some(), false, Mark::None))),
-                Form::Hidden => {}
-            }
+    let mut placed_widths = Vec::new();
+    if let Some(c) = &content.country {
+        placed_widths.push((FrameControl::Country, m.country(c, st.country == Form::Compact)));
+    }
+    if let Some(v) = content.views.as_ref().filter(|v| v.choices.len() > 1) {
+        let current = v.choices.get(usize::from(v.current)).map_or("", String::as_str);
+        match st.view {
+            Form::Full => placed_widths.push((FrameControl::View(0), m.segments_track(v))),
+            Form::Compact => placed_widths.push((FrameControl::ViewMenu, m.view_menu(current))),
         }
-        if let Some(v) = content.views.as_ref().filter(|v| v.choices.len() > 1) {
-            let current = v.choices.get(usize::from(v.current)).map_or("", String::as_str);
-            let form = if st.view == Form::Full && v.choices.len() > f.view_segment_count as usize { Form::Compact } else { st.view };
-            match form {
-                Form::Full => out.push((FrameControl::View(0), m.segments(v).iter().sum())),
-                Form::Compact => out.push((FrameControl::ViewMenu, m.chip(Some(current), false, true, Mark::None))),
-                Form::Hidden => {}
-            }
-        }
-        if let Some(t) = &content.time {
-            match st.time {
-                Form::Full => out.push((FrameControl::Time, m.chip(Some(&t.label()), false, false, t.mark()))),
-                Form::Compact => out.push((FrameControl::Time, m.chip(Some(&t.short()), false, false, t.mark()))),
-                Form::Hidden => out.push((FrameControl::Time, m.chip(Some(&t.shortest()), false, false, t.mark()))),
-            }
-        }
-        out.push((FrameControl::Menu, f.menu_width));
-        out
-    };
-    let total = |ws: &[(FrameControl, f32)]| ws.iter().map(|(_, w)| w).sum::<f32>() + ws.len() as f32 * f.control_gap;
+    }
+    if let Some(t) = &content.time {
+        placed_widths.push((FrameControl::Time, m.time(t, st.time == Form::Compact)));
+    }
+    placed_widths.push((FrameControl::Menu, f.menu_width));
 
-    let last = LADDER.len() - 1;
-    let chosen = LADDER
-        .iter()
-        .position(|stage| {
-            let st = stage(live);
-            fixed + title_need + if st.summary { summary_w } else { 0.0 } + total(&widths(&st)) <= inner
-        })
-        .unwrap_or(last);
-    let st = LADDER[chosen](live);
-    let chosen = u8::try_from(chosen).unwrap_or(u8::MAX);
-    let placed_widths = widths(&st);
     let chip_top = (header.centre().y - f32::midpoint(f.control_height, 0.0)).round();
-    let mut x = width - f.header_pad_right;
+    let menu_top = (header.centre().y - f32::midpoint(f.menu_height, 0.0)).round();
+    let mut x = width - pad_right;
     let mut controls = Vec::new();
     for (control, w) in placed_widths.iter().rev() {
-        let rect = Rect::new(x - w, chip_top, x, chip_top + f.control_height);
-        x = rect.x0 - f.control_gap;
+        let rect = if *control == FrameControl::Menu {
+            Rect::new(x - w, menu_top, x, menu_top + f.menu_height)
+        } else {
+            Rect::new(x - w, chip_top, x, chip_top + f.control_height)
+        };
+        x = rect.x0 - control_gap;
         controls.push(place(content, *control, rect, &st, cx));
     }
     controls.reverse();
-    let controls_left = x;
+    let controls_left = controls.first().map_or(width - pad_right, |p| p.rect.x0 - header_gap);
 
     let room = (controls_left - left).max(0.0);
     let title = cx.shape(&content.title, f.title_font, Some(room));
-    let mut cursor = left + title.width;
-    let subtitle = content.subtitle.as_deref().and_then(|s| {
-        let rest = controls_left - cursor - f.title_gap;
+    let subtitle = content.subtitle.as_deref().filter(|s| !s.is_empty()).map(|s| (left, cx.shape(s, f.subtitle_font, Some(room))));
+    let title_block_w = title.width.max(subtitle.as_ref().map_or(0.0, |(_, s)| s.width));
+    let cursor = left + title_block_w;
+    let summary = content.summary.as_deref().filter(|s| show_summary && st.summary && !s.is_empty()).and_then(|s| {
+        let rest = controls_left - cursor - header_gap;
         (rest > f.icon_size).then(|| {
             let t = cx.shape(s, f.summary_font, Some(rest));
-            let at = cursor + f.title_gap;
-            cursor = at + t.width;
-            (at, t)
-        })
-    });
-    let summary = content.summary.as_deref().filter(|_| show_summary && st.summary).and_then(|s| {
-        let rest = controls_left - cursor - f.title_gap;
-        (rest > f.icon_size).then(|| {
-            let t = cx.shape(s, f.summary_font, Some(rest));
-            (cursor + f.title_gap, t)
+            (cursor + header_gap, t)
         })
     });
     let body = Rect::new(f.body_pad_x, f.header_height + f.body_pad_top, width - f.body_pad_x, height - f.body_pad_bottom);
     FrameLayout {
         width,
         height,
-        stage: chosen,
+        stage: st.kind as u8,
         body,
         grip,
         icon,
@@ -342,21 +400,21 @@ fn hit_of(rect: Rect, min: f32, header: f32) -> Rect {
 
 fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, cx: &Ctx<'_>) -> Placed {
     let f = &cx.styles.frame;
-    let pad = cx.space(SpaceRole::Md);
     let title = &content.title;
     let hit = hit_of(rect, f.hit_target, f.header_height);
-    let mark_rect = |x: f32, size: f32| Rect::from_size(x, (rect.centre().y - f32::midpoint(size, 0.0)).round(), size, size);
+    let centred_box = |x: f32, w: f32, h: f32| Rect::from_size(x, (rect.centre().y - f32::midpoint(h, 0.0)).round(), w, h);
     match control {
         FrameControl::View(_) => {
             let v = content.views.as_ref().expect("view switch");
             let m = Measure { cx };
-            let mut x = rect.x0;
+            let pad = f.view_segment_pad;
+            let mut x = rect.x0 + pad;
             let segs = m
                 .segments(v)
                 .into_iter()
                 .map(|w| {
-                    let r = Rect::new(x, rect.y0, x + w, rect.y1);
-                    x += w;
+                    let r = Rect::new(x, rect.y0 + pad, x + w, rect.y1 - pad);
+                    x = r.x1 + pad;
                     r
                 })
                 .collect();
@@ -371,32 +429,27 @@ fn place(content: &FrameContent, control: FrameControl, rect: Rect, st: &Stage, 
         FrameControl::Country => {
             let c = content.country.as_ref().expect("country chip");
             let compact = st.country == Form::Compact;
-            let flag = c.art.as_ref().map(|_| Rect::from_size(rect.x0 + pad, (rect.centre().y - f32::midpoint(f.chip_flag_h, 0.0)).round(), f.chip_flag_w, f.chip_flag_h));
+            let flag = country_art_size(c, f).map(|(w, h)| centred_box(rect.x0 + f.country_pad_left, w, h));
             let text = (!compact || flag.is_none()).then(|| cx.shape(&c.label, TypeRole::Ui, None));
-            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: !compact, mark: None } }
+            Placed { control, rect, hit, name: format!("{title}: choose countries"), look: Look::Chip { text, flag, chevron: true, mark: None } }
         }
         FrameControl::Time => {
             let t = content.time.expect("time chip");
             let label = match st.time {
                 Form::Full => t.label(),
-                Form::Compact => t.short(),
-                Form::Hidden => t.shortest(),
+                Form::Compact => t.compact_label(),
             };
-            let size = match t.mark() {
-                Mark::Dot => f.live_dot_size,
-                Mark::Spinner => f.spinner_size,
-                Mark::None => 0.0,
-            };
-            let mark = (size > 0.0).then(|| mark_rect(rect.x0 + pad, size));
-            let text = (!label.is_empty()).then(|| cx.shape(&label, TypeRole::Ui, None));
-            Placed { control, rect, hit, name: format!("{title}: time, {}", t.label()), look: Look::Chip { text, flag: None, chevron: false, mark } }
+            let size = mark_size(t.mark(), f);
+            let mark = (size > 0.0).then(|| centred_box(rect.x0 + f.time_pad_left, size, size));
+            let text = (!label.is_empty()).then(|| cx.shape(&label, f.time_font, None));
+            Placed { control, rect, hit, name: format!("{title}: time, {}", t.label()), look: Look::Chip { text, flag: None, chevron: true, mark } }
         }
         FrameControl::Menu => Placed { control, rect, hit, name: format!("Configure {title}"), look: Look::Menu },
         FrameControl::Grip | FrameControl::Icon | FrameControl::Title => Placed { control, rect, hit, name: title.clone(), look: Look::Menu },
     }
 }
 
-pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, lit: bool, cx: &Ctx<'_>, out: &mut Out<T>) {
+pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Option<FrameControl>, _lit: bool, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = &cx.styles.frame;
     let panel = Rect::new(0.0, 0.0, l.width, l.height);
     let full = cx.tokens.glass(GlassTier::Full, GlassSurface::Panel);
@@ -427,19 +480,39 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     out.b.node(Node::new(root, Role::Region, panel).name(content.title.clone()));
     out.set_root(root);
     let header = (0.0, f.header_height);
+    let chip_radius = cx.radius(RadiusRole::Chip);
     let node_of = |control: FrameControl| Key::of(("hit", crate::out::Target::<T>::Frame(control)));
     if let Some(g) = l.grip {
-        dots(out, Key::of(("frame", "grip")), g, true, cx.ink(cx.styles.frame.grip_mark), cx);
+        let hovered = hover == Some(FrameControl::Grip);
+        if hovered {
+            out.b.rect(Key::of(("frame", "grip", "wash")), g, &RectStyle::fill(cx.ink(f.chip_band)).radius(chip_radius));
+        }
+        let ink = if hovered { cx.ink(f.grip_hover_mark) } else { cx.ink(f.grip_mark) };
+        icons::draw(out, Key::of(("frame", "grip")), g.centred(f.icon_size, f.icon_size), Icon::Grip, ink);
         out.hit_frame(FrameControl::Grip, hit_of(g, f.hit_target, f.header_height));
         out.node(Node::new(node_of(FrameControl::Grip), Role::Button, g).name(format!("Move {}", content.title)));
     }
     if let (Some(r), Some(a)) = (l.icon, &content.icon) {
-        art(out, Key::of(("frame", "icon")), r, a, cx.radius(RadiusRole::Mark), cx);
+        if let Some(icon) = Icon::from_handle(&a.handle) {
+            let panel_bg: Color = flat.tint.into();
+            let ink = mix(panel_bg, cx.ink(f.icon_mark), f.icon_opacity);
+            icons::draw(out, Key::of(("frame", "icon")), r.centred(f.icon_glyph_size, f.icon_glyph_size), icon, ink);
+        } else {
+            art(out, Key::of(("frame", "icon")), r, a, cx.radius(RadiusRole::Mark), cx);
+        }
         out.hit_frame(FrameControl::Icon, hit_of(r, f.hit_target, f.header_height));
         out.node(Node::new(node_of(FrameControl::Icon), Role::Image, r).name(content.title.clone()));
     }
     if let Some((x, t)) = &l.title {
-        out.b.text(Key::of(("frame", "title")), Point::new(*x, baseline(header.0, header.1, t)), t, cx.ink(cx.styles.frame.title_ink));
+        let title_y = if l.subtitle.is_some() {
+            let th = cx.ty(f.title_font).line_height;
+            let sh = cx.ty(f.subtitle_font).line_height;
+            let top = f32::midpoint(f.header_height, -(th + sh));
+            baseline(top, th, t)
+        } else {
+            baseline(header.0, header.1, t)
+        };
+        out.b.text(Key::of(("frame", "title")), Point::new(*x, title_y), t, cx.ink(f.title_ink));
         if t.truncated {
             let r = Rect::new(*x, 0.0, x + t.width, f.header_height);
             out.hit_frame(FrameControl::Title, r);
@@ -447,36 +520,39 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         }
     }
     if let (Some((x, t)), Some(text)) = (&l.subtitle, &content.subtitle) {
-        out.b.text(Key::of(("frame", "subtitle")), Point::new(x.round(), baseline(header.0, header.1, t)), t, cx.ink(cx.styles.frame.subtitle_ink));
-        out.node(Node::new(Key::of(("frame", "subtitle")), Role::Label, Rect::new(*x, 0.0, x + t.width, f.header_height)).name(text.clone()));
+        let th = cx.ty(f.title_font).line_height;
+        let sh = cx.ty(f.subtitle_font).line_height;
+        let top = f32::midpoint(f.header_height, -(th + sh)) + th;
+        out.b.text(Key::of(("frame", "subtitle")), Point::new(x.round(), baseline(top, sh, t)), t, cx.ink(f.subtitle_ink));
+        out.node(Node::new(Key::of(("frame", "subtitle")), Role::Label, Rect::new(*x, top, x + t.width, top + sh)).name(text.clone()));
     }
     if let (Some((x, t)), Some(text)) = (&l.summary, &content.summary) {
         out.b.text(Key::of(("frame", "summary")), Point::new(x.round(), baseline(header.0, header.1, t)), t, cx.ink(f.summary_ink));
         out.node(Node::new(Key::of(("frame", "summary")), Role::Label, Rect::new(*x, 0.0, x + t.width, f.header_height)).name(text.clone()));
     }
-    let chip_radius = cx.radius(RadiusRole::Chip);
     for p in &l.controls {
         let key = Key::of(("frame", p.control));
         let hovered = hover == Some(p.control);
         match &p.look {
             Look::Segments(segs) => {
                 let v = content.views.as_ref().expect("view switch");
-                out.b.rect(Key::of(("frame", "views")), p.rect, &RectStyle::fill(cx.ink(cx.styles.frame.chip_band)).radius(chip_radius));
+                out.b.rect(Key::of(("frame", "views")), p.rect, &RectStyle::fill(cx.ink(f.chip_band)).radius(chip_radius));
                 let group = out.node(Node::new(Key::of(("frame", "views", "group")), Role::Group, p.rect).name(v.label.clone()));
+                let seg_radius = (chip_radius - f.view_segment_pad).max(0.0);
                 for (i, (r, label)) in segs.iter().zip(&v.choices).enumerate() {
                     let index = u16::try_from(i).unwrap_or(u16::MAX);
                     let control = FrameControl::View(index);
                     let k = Key::of(("frame", control));
                     let selected = index == v.current;
                     if selected {
-                        let inset = cx.space(SpaceRole::Hair);
-                        let lifted = Rect::new(r.x0 + inset, r.y0 + inset, r.x1 - inset, r.y1 - inset);
-                        out.b.rect(k.child("wash"), lifted, &RectStyle::fill(cx.ink(cx.styles.frame.chip_selected_band)).radius((chip_radius - inset).max(0.0)));
-                    } else if hover == Some(control) {
-                        out.b.rect(k.child("wash"), *r, &RectStyle::fill(cx.ink(cx.styles.frame.chip_hover_band)).radius(chip_radius));
+                        out.b.rect(
+                            k.child("wash"),
+                            *r,
+                            &RectStyle::fill(cx.ink(f.chip_selected_band)).radius(seg_radius).stroke(cx.hairline(), cx.ink(f.view_selected_edge)),
+                        );
                     }
                     let t = cx.shape(label, TypeRole::Ui, None);
-                    let ink = if selected { cx.styles.frame.view_selected_ink } else { cx.styles.frame.view_ink };
+                    let ink = if selected || hover == Some(control) { f.view_selected_ink } else { f.view_ink };
                     out.b.text(k, Point::new((r.centre().x - f32::midpoint(t.width, 0.0)).round(), baseline(r.y0, r.height(), &t)), &t, cx.ink(ink));
                     out.hit_frame(control, hit_of(*r, f.hit_target, f.header_height));
                     out.node(Node::new(Key::of(("hit", crate::out::Target::<T>::Frame(control))), Role::Button, *r).parent(group).name(label.clone()).value(
@@ -488,59 +564,87 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             }
             Look::Chip { text, flag, chevron, mark } => {
                 let held = matches!((p.control, content.time), (FrameControl::Time, Some(TimeChip::Held { .. })));
-                let plate = hovered || held || p.control != FrameControl::Time;
-                if plate {
-                    let fill = if hovered || held { cx.styles.frame.chip_hover_band } else { cx.styles.frame.chip_band };
-                    let radius = if p.control == FrameControl::ViewMenu { cx.radius(f.view_menu_radius).min(f32::midpoint(p.rect.height(), 0.0)) } else { chip_radius };
-                    out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(radius));
-                }
-                let pad = cx.space(SpaceRole::Md);
-                let gap = cx.space(SpaceRole::Sm);
-                let mut x = p.rect.x0 + pad;
+                let fill = if hovered || held { f.chip_hover_band } else { f.chip_band };
+                let pill_radius = cx.radius(f.chip_radius).min(f32::midpoint(p.rect.height(), 0.0));
+                out.b.rect(key, p.rect, &RectStyle::fill(cx.ink(fill)).radius(pill_radius));
+                let (pad_left, part_gap, chevron_gap) = match p.control {
+                    FrameControl::Country => (
+                        if flag.is_some() { f.country_pad_left } else { f.view_menu_pad_left },
+                        f.country_gap,
+                        if text.is_some() { f.country_chevron_gap } else { f.country_compact_gap },
+                    ),
+                    FrameControl::ViewMenu => (f.view_menu_pad_left, f.view_menu_gap, f.view_menu_gap),
+                    FrameControl::Time => (f.time_pad_left, f.time_gap, f.time_gap),
+                    _ => (f.view_menu_pad_left, f.view_menu_gap, f.view_menu_gap),
+                };
+                let mut x = p.rect.x0 + pad_left;
                 if let (Some(r), Some(c)) = (flag, &content.country)
                     && let Some(a) = &c.art
                 {
-                    art(out, key.child("flag"), *r, a, cx.radius(RadiusRole::Mark), cx);
-                    x = r.x1 + gap;
+                    if let Some(icon) = Icon::from_handle(&a.handle) {
+                        icons::draw(out, key.child("icon"), *r, icon, cx.ink(f.time_mark));
+                    } else {
+                        art(out, key.child("flag"), *r, a, f.chip_flag_radius, cx);
+                    }
+                    x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
                 if let Some(r) = mark {
                     match content.time.map(|t| t.mark()) {
                         Some(Mark::Dot) => {
-                            out.pulse(Pulse { key: key.child("pulse"), low: f.pulse_low_opacity, high: 1.0, period: crate::pose::seconds(f.pulse_ms), only_playing: true });
-                            out.b.rect(key.child("dot"), *r, &RectStyle::fill(cx.ink(cx.styles.frame.live_mark)).radius(r.width()));
-                            out.still();
+                            let dot_ink = cx.ink(if hovered { f.live_hover_mark } else { f.live_mark });
+                            if matches!(content.time, Some(TimeChip::Live { playing: true })) {
+                                let halo = r.inset(-f.live_pulse_inset);
+                                out.pulse(Pulse {
+                                    key: key.child("pulse"),
+                                    low: 0.0,
+                                    high: f.live_pulse_opacity,
+                                    period: crate::pose::seconds(f.pulse_ms),
+                                    only_playing: true,
+                                });
+                                out.b.rect(key.child("halo"), halo, &RectStyle::fill(dot_ink).radius(halo.width()));
+                                out.still();
+                            }
+                            out.b.rect(key.child("dot"), *r, &RectStyle::fill(dot_ink).radius(r.width()));
+                        }
+                        Some(Mark::Ring) => {
+                            out.b.rect(
+                                key.child("ring"),
+                                *r,
+                                &RectStyle::fill(Color::TRANSPARENT).radius(r.width()).stroke(f.pinned_dot_stroke, cx.ink(f.time_mark)),
+                            );
+                        }
+                        Some(Mark::Clock) => {
+                            icons::draw(out, key.child("clock"), *r, Icon::Clock, cx.ink(f.time_mark));
                         }
                         Some(Mark::Spinner) => {
                             let c = r.centre();
                             let outer = f32::midpoint(r.width(), 0.0);
-                            out.b.sector(key.child("spinner"), c, (outer - f.spinner_stroke, outer), (0.0, PI + FRAC_PI_2), 0.0, cx.ink(cx.styles.frame.spinner_mark));
+                            out.b.sector(key.child("spinner"), c, (outer - f.spinner_stroke, outer), (0.0, PI + FRAC_PI_2), 0.0, cx.ink(f.spinner_mark));
                         }
                         _ => {}
                     }
-                    x = r.x1 + gap;
+                    x = r.x1 + if text.is_some() { part_gap } else { chevron_gap };
                 }
                 if let Some(t) = text {
                     let ink = match p.control {
-                        FrameControl::ViewMenu => cx.styles.frame.view_menu_ink,
-                        _ if held => cx.styles.frame.chip_held_ink,
-                        _ => cx.styles.frame.chip_ink,
+                        FrameControl::ViewMenu => f.view_menu_ink,
+                        _ if held => f.chip_held_ink,
+                        _ => f.chip_ink,
                     };
                     out.b.text(key.child("text"), Point::new(x.round(), baseline(p.rect.y0, p.rect.height(), t)), t, cx.ink(ink));
-                    x += t.width + gap;
+                    x += t.width + chevron_gap;
                 }
                 if *chevron {
-                    let h = f32::midpoint(f.chevron_size, 0.0);
-                    chevron_mark(out, key.child("chevron"), Rect::from_size(x, (p.rect.centre().y - f32::midpoint(h, 0.0)).round(), f.chevron_size, h), cx);
+                    let ch = Rect::from_size(x, (p.rect.centre().y - f32::midpoint(f.chevron_size, 0.0)).round(), f.chevron_size, f.chevron_size);
+                    icons::draw(out, key.child("chevron"), ch, Icon::ChevronDown, cx.ink(f.chevron_mark));
                 }
             }
             Look::Menu => {
-                let ink = if hovered { cx.styles.frame.menu_hover_mark } else { cx.styles.frame.menu_mark };
                 if hovered {
-                    out.b.rect(key.child("wash"), p.rect, &RectStyle::fill(cx.ink(cx.styles.frame.chip_hover_band)).radius(chip_radius));
+                    out.b.rect(key.child("wash"), p.rect, &RectStyle::fill(cx.ink(f.chip_band)).radius(chip_radius));
                 }
-                if lit || hovered {
-                    dots(out, key, p.rect, false, cx.ink(ink), cx);
-                }
+                let ink = if hovered { f.menu_hover_mark } else { f.menu_mark };
+                icons::draw(out, key, p.rect.centred(f.icon_size, f.icon_size), Icon::Settings, cx.ink(ink));
             }
         }
         out.hit_frame(p.control, p.hit);
@@ -550,31 +654,4 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         }
         out.node(node);
     }
-}
-
-fn dots<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, grid: bool, ink: scene_marks::Color, cx: &Ctx<'_>) {
-    let f = &cx.styles.frame;
-    let d = f.menu_dot_size;
-    let step = d + f.menu_dot_gap;
-    let c = rect.centre();
-    let cols: &[f32] = if grid { &[-1.0, 1.0] } else { &[-1.0, 0.0, 1.0] };
-    let rows: &[f32] = if grid { &[-1.0, 0.0, 1.0] } else { &[0.0] };
-    let half = f32::midpoint(d, 0.0);
-    let spread = if grid { f32::midpoint(step, 0.0) } else { step };
-    for (i, &cxo) in cols.iter().enumerate() {
-        for (j, &cyo) in rows.iter().enumerate() {
-            let x = c.x + cxo * spread - half;
-            let y = c.y + cyo * step - half;
-            out.b.rect(key.child((i, j)), Rect::from_size(x.round(), y.round(), d, d), &RectStyle::fill(ink).radius(d));
-        }
-    }
-}
-
-fn chevron_mark<T: Hash + Clone>(out: &mut Out<T>, key: Key, r: Rect, cx: &Ctx<'_>) {
-    let f = &cx.styles.frame;
-    let ink = cx.ink(cx.styles.frame.chevron_mark);
-    let mid = r.centre();
-    let (top, bottom) = (r.y0, r.y1);
-    out.b.line(key, (Point::new(r.x0, top), Point::new(mid.x, bottom)), f.chevron_stroke, ink);
-    out.b.line(key.child("b"), (Point::new(mid.x, bottom), Point::new(r.x1, top)), f.chevron_stroke, ink);
 }
