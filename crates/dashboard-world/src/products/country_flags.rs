@@ -443,7 +443,11 @@ impl ShieldStyle {
         }
     }
 
-    pub(crate) fn sets(&self) -> &'static [FlagSet] {
+    pub fn shield(&self) -> &dashboard_base::catalogue::MaskedShield {
+        &self.shield
+    }
+
+    pub fn sets(&self) -> &'static [FlagSet] {
         if self.shield.small() {
             &[FlagSet::Small]
         } else {
@@ -451,7 +455,7 @@ impl ShieldStyle {
         }
     }
 
-    fn draw(
+    pub fn draw(
         &self,
         layers: &content_reader_layers::ResolvedLayers,
         flags: &[&Rgba8Image],

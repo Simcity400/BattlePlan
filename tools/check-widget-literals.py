@@ -61,6 +61,7 @@ CHROME = (
     "crates/app-shell/src/map_controls.rs",
     "crates/app-shell/src/popovers.rs",
     "crates/app-shell/src/settings_page.rs",
+    "crates/app-shell/src/shield_flag.rs",
     "crates/app-shell/src/style.rs",
 )
 NON_VISUAL = {
