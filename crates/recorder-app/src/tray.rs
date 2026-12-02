@@ -1,31 +1,53 @@
 use crate::{
-    panel,
+    host::{AppEvent, Host},
+    panel::Area,
     snapshot::{Light, Phase, Snapshot},
-    worker::Recorder,
 };
-use std::sync::{
-    Arc, Mutex, PoisonError,
-    atomic::{AtomicBool, Ordering},
-};
-use tauri::{
-    AppHandle, Manager, Wry,
-    image::Image,
-    menu::{ContextMenu, IsMenuItem, Menu, MenuItem, Submenu},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSubMenu, HMENU, MENUINFO, MIM_STYLE, MNS_NOCHECK, SetMenuInfo,
+use std::cell::RefCell;
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC, HGDIOBJ, ReleaseDC},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{
+        Shell::{
+            NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+            NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+        },
+        WindowsAndMessaging::{
+            AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HICON, HMENU,
+            ICONINFO, MENUINFO, MF_GRAYED, MF_POPUP, MF_STRING, MIM_STYLE, MNS_NOCHECK, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetMenuInfo,
+            SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NULL, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+            WS_POPUP,
+        },
+    },
 };
 
-pub const TRAY_ID: &str = "recorder";
-const OPEN: &str = "open";
-const START: &str = "start";
-const SAVE: &str = "save";
-const DISCARD: &str = "discard";
-const QUIT: &str = "quit";
-const RECORD_AT: usize = 1;
 const TOOLTIP_UNITS: usize = 127;
 const ICON_SIZE: u32 = 32;
+const ICON_ID: u32 = 1;
+const CALLBACK: u32 = WM_APP + 1;
+const CLASS: &str = "BattlePlanRecorderTray";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Open,
+    Start,
+    Save,
+    Discard,
+    Quit,
+}
+
+impl Item {
+    const ALL: [Item; 5] = [Item::Open, Item::Start, Item::Save, Item::Discard, Item::Quit];
+
+    fn id(self) -> usize {
+        self as usize + 1
+    }
+
+    fn from_id(id: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.id() == id)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tray {
@@ -56,61 +78,279 @@ fn newer(wanted: &mut Tray, next: Tray) -> bool {
     true
 }
 
-pub struct TrayMenu {
-    menu: Menu<Wry>,
-    start: MenuItem<Wry>,
-    stop: Submenu<Wry>,
-    wanted: Mutex<Tray>,
-    drawn: Mutex<(Light, bool, String)>,
-    stop_shown: AtomicBool,
-}
-
-impl TrayMenu {
-    fn follow(&self, app: &AppHandle) -> tauri::Result<()> {
-        let Tray { light, tooltip, can_start, can_stop, .. } = self.wanted.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            let light_taskbar = crate::startup::light_taskbar();
-            let mut drawn = self.drawn.lock().unwrap_or_else(PoisonError::into_inner);
-            if (drawn.0, drawn.1) != (light, light_taskbar) {
-                tray.set_icon(Some(icon(light, light_taskbar)))?;
-                (drawn.0, drawn.1) = (light, light_taskbar);
-            }
-            if drawn.2 != tooltip {
-                tray.set_tooltip(Some(&tooltip))?;
-                drawn.2 = tooltip;
-            }
-        }
-        if self.stop_shown.load(Ordering::Relaxed) != can_stop {
-            let (shown, hidden): (&dyn IsMenuItem<Wry>, &dyn IsMenuItem<Wry>) = if can_stop {
-                (&self.stop, &self.start)
-            } else {
-                (&self.start, &self.stop)
-            };
-            self.menu.remove(hidden)?;
-            self.menu.insert(shown, RECORD_AT)?;
-            if can_stop {
-                without_check_column(unsafe {
-                    GetSubMenu(self.menu.hpopupmenu()? as HMENU, RECORD_AT as i32)
-                });
-            }
-            self.stop_shown.store(can_stop, Ordering::Relaxed);
-        }
-        self.start.set_enabled(can_start)
+pub fn show(host: &Host, next: Tray) {
+    if newer(&mut host.tray(), next) {
+        host.send(AppEvent::Tray);
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Item(Item, bool),
+    Stop,
+}
+
+pub fn menu(tray: &Tray) -> [Entry; 3] {
+    let record = if tray.can_stop { Entry::Stop } else { Entry::Item(Item::Start, tray.can_start) };
+    [Entry::Item(Item::Open, true), record, Entry::Item(Item::Quit, true)]
+}
+
+fn label(item: Item) -> &'static str {
+    match item {
+        Item::Open => "Open",
+        Item::Start => "Start recording",
+        Item::Save => "Save",
+        Item::Discard => "Discard",
+        Item::Quit => "Quit",
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+struct Context {
+    send: Box<dyn Fn(AppEvent)>,
+    shown: RefCell<Shown>,
+    taskbar_created: u32,
+}
+
+struct Shown {
+    tray: Tray,
+    light_taskbar: bool,
+    icon: HICON,
+}
+
+pub struct NotifyIcon {
+    hwnd: HWND,
+    context: Box<Context>,
+}
+
+fn data(hwnd: HWND) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: ICON_ID, ..NOTIFYICONDATAW::default() }
+}
+
+fn with_tip(data: &mut NOTIFYICONDATAW, text: &str) {
+    let units: Vec<u16> = text.encode_utf16().take(TOOLTIP_UNITS).collect();
+    data.szTip[..units.len()].copy_from_slice(&units);
+    data.uFlags |= NIF_TIP | NIF_SHOWTIP;
+}
+
+fn add(hwnd: HWND, shown: &Shown) -> std::io::Result<()> {
+    let mut added = data(hwnd);
+    added.uFlags = NIF_MESSAGE | NIF_ICON;
+    added.uCallbackMessage = CALLBACK;
+    added.hIcon = shown.icon;
+    with_tip(&mut added, &shown.tray.tooltip);
+    // SAFETY: the structure is fully initialised and sized for the call.
+    if unsafe { Shell_NotifyIconW(NIM_ADD, &raw const added) } == 0 {
+        return Err(std::io::Error::other("Windows refused the notification-area icon"));
+    }
+    added.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+    // SAFETY: as above; only the version is read.
+    unsafe { Shell_NotifyIconW(NIM_SETVERSION, &raw const added) };
+    Ok(())
+}
+
+impl NotifyIcon {
+    pub fn create(send: Box<dyn Fn(AppEvent)>) -> std::io::Result<Self> {
+        let class = wide(CLASS);
+        // SAFETY: a null name asks for this executable's own module.
+        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        let registered = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: class.as_ptr(), ..WNDCLASSEXW::default() };
+        // SAFETY: the class structure and its name outlive the call.
+        if unsafe { RegisterClassExW(&raw const registered) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the class was registered above. The window is top-level and hidden, so it hears the broadcast Explorer sends when it restarts.
+        let hwnd = unsafe { CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null()) };
+        if hwnd.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let name = wide("TaskbarCreated");
+        let tray = Tray::default();
+        let light_taskbar = crate::startup::light_taskbar();
+        let icon = icon(tray.light, light_taskbar);
+        // SAFETY: the name is a valid wide string.
+        let taskbar_created = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+        let context = Box::new(Context { send, shown: RefCell::new(Shown { tray, light_taskbar, icon }), taskbar_created });
+        // SAFETY: the context is boxed and outlives the window, which `drop` destroys first.
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&raw const *context) as isize) };
+        let notify = Self { hwnd, context };
+        add(hwnd, &notify.context.shown.borrow())?;
+        Ok(notify)
+    }
+
+    pub fn follow(&self, wanted: &Tray) {
+        let light_taskbar = crate::startup::light_taskbar();
+        let mut shown = self.context.shown.borrow_mut();
+        let mut changed = data(self.hwnd);
+        if (shown.tray.light, shown.light_taskbar) != (wanted.light, light_taskbar) {
+            let icon = icon(wanted.light, light_taskbar);
+            changed.uFlags |= NIF_ICON;
+            changed.hIcon = icon;
+            if !shown.icon.is_null() {
+                // SAFETY: the previous icon was made by this module and is replaced below.
+                unsafe { DestroyIcon(shown.icon) };
+            }
+            shown.icon = icon;
+            shown.light_taskbar = light_taskbar;
+        }
+        if shown.tray.tooltip != wanted.tooltip {
+            with_tip(&mut changed, &wanted.tooltip);
+        }
+        shown.tray = wanted.clone();
+        // SAFETY: the structure is fully initialised and sized for the call.
+        if changed.uFlags != 0 && unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const changed) } == 0 {
+            eprintln!("Tray icon could not change: {}", std::io::Error::last_os_error());
+        }
+    }
+
+    pub fn anchor(&self) -> Option<Area> {
+        anchor(self.hwnd)
+    }
+}
+
+impl Drop for NotifyIcon {
+    fn drop(&mut self) {
+        let removed = data(self.hwnd);
+        // SAFETY: the icon and window were made by `create`; the window forgets its context before it is destroyed.
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &raw const removed);
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(self.hwnd);
+            let icon = self.context.shown.borrow().icon;
+            if !icon.is_null() {
+                DestroyIcon(icon);
+            }
+        }
+    }
+}
+
+fn anchor(hwnd: HWND) -> Option<Area> {
+    let identifier = NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: hwnd, uID: ICON_ID, ..NOTIFYICONIDENTIFIER::default() };
+    let mut rect = RECT::default();
+    // SAFETY: both structures are valid for the call.
+    let found = unsafe { Shell_NotifyIconGetRect(&raw const identifier, &raw mut rect) } >= 0;
+    found.then(|| Area { x: rect.left, y: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top })
+}
+
 fn without_check_column(menu: HMENU) {
-    let style = MENUINFO {
-        cbSize: size_of::<MENUINFO>() as u32,
-        fMask: MIM_STYLE,
-        dwStyle: MNS_NOCHECK,
-        ..MENUINFO::default()
-    };
+    let style = MENUINFO { cbSize: size_of::<MENUINFO>() as u32, fMask: MIM_STYLE, dwStyle: MNS_NOCHECK, ..MENUINFO::default() };
+    // SAFETY: the menu handle is live and the structure sized for the call.
     if unsafe { SetMenuInfo(menu, &raw const style) } == 0 {
-        eprintln!(
-            "Tray menu kept its check mark column: {}",
-            std::io::Error::last_os_error()
-        );
+        eprintln!("Tray menu kept its check mark column: {}", std::io::Error::last_os_error());
+    }
+}
+
+fn append(menu: HMENU, item: Item, enabled: bool) {
+    let text = wide(label(item));
+    let flags = if enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
+    // SAFETY: the menu is live and the text outlives the call, which copies it.
+    unsafe { AppendMenuW(menu, flags, item.id(), text.as_ptr()) };
+}
+
+fn choose(hwnd: HWND, tray: &Tray, at: POINT) -> Option<Item> {
+    // SAFETY: menus made here are destroyed below, after the modal choice returns; a submenu attached to its parent is destroyed with it.
+    unsafe {
+        let menu = CreatePopupMenu();
+        let stop = CreatePopupMenu();
+        if menu.is_null() || stop.is_null() {
+            return None;
+        }
+        let mut attached = false;
+        for entry in self::menu(tray) {
+            match entry {
+                Entry::Item(item, enabled) => append(menu, item, enabled),
+                Entry::Stop => {
+                    append(stop, Item::Save, true);
+                    append(stop, Item::Discard, true);
+                    let text = wide("Stop recording");
+                    AppendMenuW(menu, MF_STRING | MF_POPUP, stop as usize, text.as_ptr());
+                    attached = true;
+                }
+            }
+        }
+        without_check_column(menu);
+        without_check_column(stop);
+        SetForegroundWindow(hwnd);
+        let chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, hwnd, std::ptr::null());
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        if !attached {
+            DestroyMenu(stop);
+        }
+        DestroyMenu(menu);
+        usize::try_from(chosen).ok().and_then(Item::from_id)
+    }
+}
+
+fn signed_words(value: usize) -> POINT {
+    POINT { x: i32::from(value as u16 as i16), y: i32::from((value >> 16) as u16 as i16) }
+}
+
+extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: the pointer is the boxed context `create` stored, or null before and after its life.
+    let context = unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Context).as_ref() };
+    let Some(context) = context else {
+        // SAFETY: the default procedure accepts any message for this window.
+        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+    };
+    if message == context.taskbar_created {
+        if let Err(error) = add(hwnd, &context.shown.borrow()) {
+            eprintln!("The tray icon couldn’t come back after Explorer restarted: {error}");
+        }
+        return 0;
+    }
+    match message {
+        CALLBACK => {
+            let event = (lparam & 0xffff) as u32;
+            if event == NIN_SELECT {
+                (context.send)(AppEvent::Toggle(anchor(hwnd)));
+            } else if event == NIN_SELECT | NINF_KEY {
+                (context.send)(AppEvent::Menu(Item::Open));
+            } else if event == WM_CONTEXTMENU {
+                let tray = context.shown.borrow().tray.clone();
+                if let Some(item) = choose(hwnd, &tray, signed_words(wparam)) {
+                    (context.send)(AppEvent::Menu(item));
+                }
+            }
+            0
+        }
+        WM_SETTINGCHANGE => {
+            (context.send)(AppEvent::Tray);
+            // SAFETY: as above.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        // SAFETY: as above.
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+fn icon(light: Light, light_taskbar: bool) -> HICON {
+    let pixels = icon_pixels(light, ICON_SIZE, light_taskbar);
+    let side = ICON_SIZE as i32;
+    let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side, biHeight: -side, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..BITMAPINFOHEADER::default() };
+    let info = BITMAPINFO { bmiHeader: header, ..BITMAPINFO::default() };
+    let mask = vec![0_u8; (ICON_SIZE.div_ceil(16) * 2 * ICON_SIZE) as usize];
+    // SAFETY: the bitmap's bits are written within the size the section was made with, and every handle made here is released before returning.
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let mut bits = std::ptr::null_mut();
+        let colour = CreateDIBSection(screen, &raw const info, DIB_RGB_COLORS, &raw mut bits, std::ptr::null_mut(), 0);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        if colour.is_null() || bits.is_null() {
+            return std::ptr::null_mut();
+        }
+        let out = std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixels.len());
+        for (to, from) in out.chunks_exact_mut(4).zip(pixels.chunks_exact(4)) {
+            to.copy_from_slice(&[from[2], from[1], from[0], from[3]]);
+        }
+        let mask = CreateBitmap(side, side, 1, 1, mask.as_ptr().cast());
+        let made = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: colour };
+        let icon = CreateIconIndirect(&raw const made);
+        DeleteObject(colour as HGDIOBJ);
+        DeleteObject(mask as HGDIOBJ);
+        icon
     }
 }
 
@@ -229,79 +469,6 @@ pub fn icon_pixels(light: Light, size: u32, light_taskbar: bool) -> Vec<u8> {
     pixels
 }
 
-fn icon(light: Light, light_taskbar: bool) -> Image<'static> {
-    Image::new_owned(
-        icon_pixels(light, ICON_SIZE, light_taskbar),
-        ICON_SIZE,
-        ICON_SIZE,
-    )
-}
-
-pub fn create(app: &AppHandle, recorder: Arc<Recorder>) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, OPEN, "Open", true, None::<&str>)?;
-    let start = MenuItem::with_id(app, START, "Start recording", false, None::<&str>)?;
-    let save = MenuItem::with_id(app, SAVE, "Save", true, None::<&str>)?;
-    let discard = MenuItem::with_id(app, DISCARD, "Discard", true, None::<&str>)?;
-    let stop = Submenu::with_items(app, "Stop recording", true, &[&save, &discard])?;
-    let quit = MenuItem::with_id(app, QUIT, "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &start, &quit])?;
-    without_check_column(menu.hpopupmenu()? as HMENU);
-    let shown = Tray::default();
-    let light_taskbar = crate::startup::light_taskbar();
-    app.manage(TrayMenu {
-        menu: menu.clone(),
-        start,
-        stop,
-        wanted: Mutex::new(shown.clone()),
-        drawn: Mutex::new((shown.light, light_taskbar, shown.tooltip.clone())),
-        stop_shown: AtomicBool::new(false),
-    });
-    TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon(shown.light, light_taskbar))
-        .tooltip(&shown.tooltip)
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(move |app, event| match event.id().as_ref() {
-            OPEN => panel::open(app, None, false),
-            START => recorder.record(),
-            SAVE => recorder.save(app),
-            DISCARD => recorder.ask_discard(app),
-            QUIT => recorder.quit(app),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                rect,
-                ..
-            } = event
-            {
-                panel::toggle(tray.app_handle(), rect);
-            }
-        })
-        .build(app)?;
-    Ok(())
-}
-
-pub fn show(app: &AppHandle, next: Tray) {
-    let Some(menu) = app.try_state::<TrayMenu>() else {
-        return;
-    };
-    if !newer(&mut menu.wanted.lock().unwrap_or_else(PoisonError::into_inner), next) {
-        return;
-    }
-    let handle = app.clone();
-    let queued = app.run_on_main_thread(move || {
-        if let Err(error) = handle.state::<TrayMenu>().follow(&handle) {
-            eprintln!("Tray icon could not change: {error}");
-        }
-    });
-    if let Err(error) = queued {
-        eprintln!("Tray icon could not change: {error}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +482,20 @@ mod tests {
         assert_eq!(wanted, question, "and the tray keeps the question");
         let saving = Snapshot { phase: Phase::Waiting, ..Snapshot::default() };
         assert_eq!(tooltip_for(&saving, true), format!("{}\nSaving a recording, then quitting", app_update::recorder_name()));
+    }
+
+    #[test]
+    fn the_menu_offers_start_only_when_permitted_and_stop_with_save_and_discard_only_while_recording() {
+        let idle = Tray { can_start: false, ..Tray::default() };
+        assert_eq!(menu(&idle), [Entry::Item(Item::Open, true), Entry::Item(Item::Start, false), Entry::Item(Item::Quit, true)]);
+        let ready = Tray { can_start: true, ..Tray::default() };
+        assert_eq!(menu(&ready)[1], Entry::Item(Item::Start, true));
+        let recording = Tray { can_stop: true, ..Tray::default() };
+        assert_eq!(menu(&recording)[1], Entry::Stop, "Stop recording opens Save and Discard");
+        for item in Item::ALL {
+            assert_eq!(Item::from_id(item.id()), Some(item), "every chosen command maps back to its item");
+        }
+        assert_eq!(Item::from_id(0), None, "a menu closed without a choice chooses nothing");
     }
 
     #[test]
