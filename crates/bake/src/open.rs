@@ -111,12 +111,16 @@ fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>
     let (span, _coverage) = extent(chosen.first_hour, chosen.last_hour, &stretches).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
     drop(query);
     let identity = snapshot_identity(&source)?;
+    let commands_source = Arc::clone(&source);
+    let commands_stretches = stretches.clone();
     let facts = Facts {
         identities: Arc::new(dashboard_world::datasets::identities(&source, &load, branch)),
         groups: Arc::new(dashboard_land::products::army::groups(&source, &load)),
         names: Arc::new(dashboard_base::content::names(&source, load.content.as_ref())),
         definitions: Arc::new(dashboard_base::content::definitions(&source, load.content.as_ref())),
-        commands: Arc::new(crate::commands::load(&source, branch, &stretches)),
+        commands: Arc::new(dataset::Commands::lazy(move || {
+            commands_source.in_scope(|| crate::commands::load(&commands_source, branch, &commands_stretches))
+        })),
         tenures: Arc::new(dataset::tenures::Tenures::read(source.replay_ref().recording(), &stretches)),
     };
     let content = content_key(&load, |options| resolved_key(&source, options, &facts))?;

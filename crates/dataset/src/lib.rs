@@ -18,6 +18,7 @@ pub mod log;
 pub mod log_read;
 mod names;
 pub mod parts;
+pub mod resources;
 pub mod rows;
 mod state;
 mod store;

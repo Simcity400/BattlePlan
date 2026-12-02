@@ -160,6 +160,14 @@ struct RecordedDefinitions {
     states: Loaded<content_reader_states::states::States>,
     buildings: Loaded<content_reader_key_names::buildings::Buildings>,
     sprites: Loaded<content_reader_gfx::gfx::SpriteSet>,
+    ideologies: Loaded<content_reader_key_names::ideologies::Ideologies>,
+    power_balances: Loaded<content_reader_politics::power_balance::Database>,
+    equipment: Loaded<Arc<content_reader_key_names::equipment::Database>>,
+    sub_units: Loaded<content_reader_script::sub_units::SubUnits>,
+    sub_unit_needs: Loaded<content_reader_key_names::unit_leader::needs::SubUnitNeeds>,
+    air_orders: Loaded<std::collections::BTreeMap<String, u32>>,
+    naval_orders: Loaded<std::collections::BTreeMap<String, u32>>,
+    guis: Loaded<Arc<content_reader_gui::gui::native::Guis>>,
 }
 
 fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
@@ -195,6 +203,14 @@ impl RecordedDefinitions {
             states: Default::default(),
             buildings: Default::default(),
             sprites: Default::default(),
+            ideologies: Default::default(),
+            power_balances: Default::default(),
+            equipment: Default::default(),
+            sub_units: Default::default(),
+            sub_unit_needs: Default::default(),
+            air_orders: Default::default(),
+            naval_orders: Default::default(),
+            guis: Default::default(),
         }
     }
 
@@ -273,6 +289,132 @@ impl RecordedDefinitions {
         })
     }
 
+    fn decisions(&self) -> Result<&Arc<content_reader_politics::decisions::Database>, String> {
+        loaded(&self.decisions, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_politics::decisions::read_shared(layers))
+                .map_err(|error| format!("The recording's decisions are unreadable: {error}"))
+        })
+    }
+
+    fn goals(&self) -> Result<&Arc<content_reader_politics::faction_goals::Catalog>, String> {
+        loaded(&self.goals, || content_reader_politics::faction_goals::cached(self.layers()?))
+    }
+
+    fn sprites(&self) -> Result<&content_reader_gfx::gfx::SpriteSet, String> {
+        loaded(&self.sprites, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_gfx::gfx::read(layers))
+                .map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
+        })
+    }
+
+    fn equipment(&self) -> Result<&Arc<content_reader_key_names::equipment::Database>, String> {
+        loaded(&self.equipment, || {
+            let layers = self.layers()?;
+            let db = self
+                .source
+                .in_scope(|| content_reader_key_names::equipment::Database::shared_complete(layers))
+                .map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
+            if let Some(why) = &db.lost {
+                return Err(format!("The recording's equipment definitions are refused: {why}"));
+            }
+            Ok(db)
+        })
+    }
+
+    fn sub_units(&self) -> Result<&content_reader_script::sub_units::SubUnits, String> {
+        loaded(&self.sub_units, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_key_names::unit_leader::sub_units(layers))
+                .map_err(|error| format!("The recording's sub-unit definitions are unreadable: {error}"))
+        })
+    }
+
+    fn sub_unit_needs(&self) -> Result<&content_reader_key_names::unit_leader::needs::SubUnitNeeds, String> {
+        loaded(&self.sub_unit_needs, || {
+            let layers = self.layers()?;
+            let equipment = self.equipment()?;
+            self.source
+                .in_scope(|| content_reader_key_names::unit_leader::needs::SubUnitNeeds::read(layers, equipment))
+                .map_err(|error| format!("The recording's sub-unit equipment needs are unreadable: {error}"))
+        })
+    }
+
+    fn air_orders(&self) -> Result<&std::collections::BTreeMap<String, u32>, String> {
+        use content_reader_key_names::unit_leader::AirWings as _;
+        loaded(&self.air_orders, || {
+            let units = self.sub_units()?;
+            if let Some(gap) = units.gap() {
+                return Err(format!("The recording's sub-unit content order is uncertain: {gap}"));
+            }
+            let equipment = self.equipment()?;
+            let mut orders = std::collections::BTreeMap::new();
+            let mut next = 0u32;
+            for unit in units.in_content_order() {
+                if !units.air_wing_sizes(unit, equipment).is_ok_and(|sizes| sizes.iter().any(|&size| size != 0)) {
+                    continue;
+                }
+                let Some(required) = units.air_wing(unit).ok().and_then(|wing| wing.first_requirement.as_ref()) else {
+                    continue;
+                };
+                let Some(at) = equipment.get(required) else {
+                    continue;
+                };
+                let archetype = if equipment.equipment[at].is_archetype {
+                    at
+                } else {
+                    let Some(arch) = equipment.equipment[at].archetype else { continue };
+                    arch
+                };
+                if let Ok(name) = equipment.equipment[archetype].name_str() {
+                    orders.entry(name.to_ascii_lowercase()).or_insert_with(|| {
+                        let ordinal = next;
+                        next = next.saturating_add(1);
+                        ordinal
+                    });
+                }
+            }
+            Ok(orders)
+        })
+    }
+
+    fn naval_orders(&self) -> Result<&std::collections::BTreeMap<String, u32>, String> {
+        loaded(&self.naval_orders, || {
+            let units = self.sub_units()?;
+            if let Some(gap) = units.gap() {
+                return Err(format!("The recording's sub-unit content order is uncertain: {gap}"));
+            }
+            let mut orders = std::collections::BTreeMap::new();
+            let mut next = 0u32;
+            for unit in units.in_content_order() {
+                if units.naval(unit) != Ok(true) {
+                    continue;
+                }
+                if let Ok(name) = std::str::from_utf8(unit) {
+                    orders.entry(name.to_ascii_lowercase()).or_insert_with(|| {
+                        let ordinal = next;
+                        next = next.saturating_add(1);
+                        ordinal
+                    });
+                }
+            }
+            Ok(orders)
+        })
+    }
+
+    fn guis(&self) -> Result<&Arc<content_reader_gui::gui::native::Guis>, String> {
+        loaded(&self.guis, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_gui::gui::native::read_shared_layers(layers, None))
+                .map_err(|error| format!("The recording's interface definitions are unreadable: {error}"))
+        })
+    }
+
     fn bound(&self, bound: &content_reader_script::localization_binding::BoundLocalization, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<String, String> {
         if bound.is_empty() {
             return Ok(String::new());
@@ -312,10 +454,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn decision(&self, token: &str) -> Result<Option<dataset::definitions::Decision>, String> {
-        let decisions = loaded(&self.decisions, || {
-            let layers = self.layers()?;
-            self.source.in_scope(|| content_reader_politics::decisions::read_shared(layers)).map_err(|error| format!("The recording's decisions are unreadable: {error}"))
-        })?;
+        let decisions = self.decisions()?;
         match decisions.decision(token.as_bytes())? {
             Some(decision) => Ok(Some(dataset::definitions::Decision { category: text_of(&decision.category, "The decision's category")? })),
             None => Ok(None),
@@ -342,7 +481,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn faction_goal(&self, goal: &str, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> {
-        let goals = loaded(&self.goals, || content_reader_politics::faction_goals::cached(self.layers()?))?;
+        let goals = self.goals()?;
         let Some(definition) = goals.get(goal)? else { return Ok(None) };
         let name = self.bound(&definition.name, token_of).map_err(|why| format!("Faction goal {goal:?}: {why}"));
         let term = definition.category.as_deref().map(|term| text_of(term, "The faction goal's term")).transpose()?;
@@ -461,16 +600,216 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn sprite(&self, name: &str) -> Result<Option<dataset::definitions::Sprite>, String> {
-        let sprites = loaded(&self.sprites, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_gfx::gfx::read(layers))
-                .map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
-        })?;
+        let sprites = self.sprites()?;
         Ok(sprites.find(name)?.map(|sprite| dataset::definitions::Sprite {
             texture: sprite.texture.clone(),
             frames: sprite.frames,
         }))
+    }
+
+    fn ideology(&self, token: &str) -> Result<Option<dataset::definitions::Ideology>, String> {
+        let ideologies = loaded(&self.ideologies, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_key_names::ideologies::read(layers))
+                .map(|(ideologies, _)| ideologies)
+                .map_err(|error| format!("The recording's ideology definitions are unreadable: {error}"))
+        })?;
+        let found = ideologies.get(token).map_err(|gap| format!("Ideology {token}: {gap}"))?;
+        let Some(group) = found else { return Ok(None) };
+        let (groups, _) = ideologies.groups();
+        let order = groups
+            .iter()
+            .position(|candidate| candidate.token.eq_ignore_ascii_case(&group.token))
+            .and_then(|at| u32::try_from(at).ok())
+            .unwrap_or(u32::MAX);
+        let color = group
+            .color
+            .as_ref()
+            .map(|rgba| {
+                let byte = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+                [byte(rgba[0]), byte(rgba[1]), byte(rgba[2])]
+            })
+            .map_err(Clone::clone);
+        Ok(Some(dataset::definitions::Ideology {
+            name_key: group.token.clone(),
+            color,
+            order,
+        }))
+    }
+
+    fn power_balance(&self, token: &str) -> Result<Option<dataset::definitions::PowerBalance>, String> {
+        let balances = loaded(&self.power_balances, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_politics::power_balance::read_descriptions(layers))
+                .map_err(|error| format!("The recording's power balance definitions are unreadable: {error}"))
+        })?;
+        let Some(def) = balances.definition(token.as_bytes()) else { return Ok(None) };
+        let side = |bytes: &[u8], what: &str| {
+            if bytes.is_empty() {
+                Ok(None)
+            } else {
+                text_of(bytes, what).map(Some)
+            }
+        };
+        let left = side(&def.left, "The power balance's left side")?;
+        let right = side(&def.right, "The power balance's right side")?;
+        let ranges = balances
+            .ranges(token.as_bytes())
+            .unwrap_or_default()
+            .iter()
+            .map(|range| {
+                let id = if range.id.is_empty() {
+                    String::new()
+                } else {
+                    text_of(&range.id, "The power balance range's id")?
+                };
+                Ok::<_, String>(dataset::definitions::PowerBalanceRange { id, min: range.min, max: range.max })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(dataset::definitions::PowerBalance { left, right, ranges }))
+    }
+
+    fn sub_unit(&self, token: &str) -> Result<Option<dataset::definitions::SubUnit>, String> {
+        let units = self.sub_units()?;
+        let index = match units.get(token) {
+            content_reader_script::sub_units::SubUnit::Index(index) => index,
+            content_reader_script::sub_units::SubUnit::Unknown => return Ok(None),
+            content_reader_script::sub_units::SubUnit::Uncertain(why) => return Err(format!("Sub-unit {token}: {why}")),
+        };
+        let registered = units
+            .name(index)
+            .transpose()?
+            .ok_or_else(|| format!("Sub-unit {token}: registered name unavailable"))?;
+        let order = units
+            .in_content_order()
+            .position(|candidate| candidate.eq_ignore_ascii_case(registered.as_bytes()))
+            .and_then(|at| u32::try_from(at).ok())
+            .unwrap_or(index);
+        let group = units.group(registered.as_bytes())?.map(str::to_owned);
+        let naval = units.naval(registered.as_bytes());
+        let naval_order = self.naval_orders().ok().and_then(|orders| orders.get(&registered.to_ascii_lowercase()).copied());
+        let requirements = self.sub_unit_needs()?.get(registered).map(<[_]>::to_vec).unwrap_or_default();
+        Ok(Some(dataset::definitions::SubUnit {
+            group,
+            order,
+            naval,
+            naval_order,
+            requirements,
+        }))
+    }
+
+    fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
+        let equipment = self.equipment()?;
+        match content_reader_key_names::unit_leader::needs::archetype(equipment, token) {
+            Some(result) => result.map(Some).map_err(|error| error.to_string()),
+            None => Ok(None),
+        }
+    }
+
+    fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {
+        Ok(self.air_orders()?.get(&archetype.to_ascii_lowercase()).copied())
+    }
+
+    fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
+        let sprites = self.sprites()?;
+        let tag = tag.filter(|t| !t.is_empty());
+        let probe = |name: &str| -> Result<Option<String>, String> {
+            if let Some(tag) = tag {
+                let candidate = format!("GFX_{tag}_{name}_medium");
+                if sprites.find(&candidate)?.is_some() {
+                    return Ok(Some(candidate));
+                }
+            }
+            let generic = format!("GFX_{name}_medium");
+            if sprites.find(&generic)?.is_some() {
+                return Ok(Some(generic));
+            }
+            Ok(None)
+        };
+        if let Some(found) = probe(archetype)? {
+            return Ok(Some(found));
+        }
+        let equipment = self.equipment()?;
+        if let Some(at) = equipment.get(archetype) {
+            for child in &equipment.equipment {
+                if child.is_archetype || child.archetype != Some(at) {
+                    continue;
+                }
+                if let Ok(name) = child.name_str()
+                    && let Some(found) = probe(name)?
+                {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn gui_button_tooltip(&self, window: &str, button: &str) -> Result<Option<String>, String> {
+        let guis = self.guis()?;
+        let mut warnings = Vec::new();
+        content_reader_gui::gui::native::window_button_tooltip(guis, window, button, &mut warnings)
+            .map(Some)
+            .map_err(|error| error.to_string())
+    }
+
+    fn idea_name(&self, query: dataset::definitions::IdeaNameQuery<'_>) -> Result<Option<dataset::definitions::IdeaName>, String> {
+        let politics = self.politics()?;
+        if politics.idea(query.token)?.is_none() {
+            return Ok(None);
+        }
+        let localisation = self.localisation()?;
+        let civil_war = match query.civil_war {
+            Some(flag) => Ok(flag),
+            None => Err("whether the country is in a civil war is not recorded"),
+        };
+        let country = dashboard_text::idea_names::IdeaCountry {
+            tag: query.tag,
+            slot: query.slot,
+            look: Some(dashboard_text::idea_names::CountryLook {
+                name_tag: query.name_tag,
+                original_or_own_tag: Ok(query.original_or_own_tag),
+                cosmetic_tag: query.cosmetic_tag,
+                civil_war,
+            }),
+        };
+        match dashboard_text::idea_names::idea_name(&politics.ideas, &politics.names, localisation, query.token, country)? {
+            dashboard_text::idea_names::IdeaName::Key(key) => Ok(Some(dataset::definitions::IdeaName::Key(key))),
+            dashboard_text::idea_names::IdeaName::Generated(name) => Ok(Some(dataset::definitions::IdeaName::Generated(name))),
+        }
+    }
+
+    fn leader_trait_name_key(&self, token: &str, tag: &str) -> Result<Option<String>, String> {
+        let traits = &self.leaders()?.traits;
+        let localisation = self.localisation()?;
+        traits
+            .name_key(token, tag, |key| localisation.get(key).is_some())
+            .map_err(str::to_owned)
+    }
+
+    fn decision_name_key(&self, token: &str, tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
+        let decisions = self.decisions()?;
+        let Some(decision) = decisions.decision(token.as_bytes())? else { return Ok(None) };
+        let localisation = self.localisation()?;
+        decision
+            .name_key(tag, cosmetic, ruling_group, |key| localisation.get(key).is_some())
+            .map(Some)
+    }
+
+    fn faction_goal_icon(&self, goal: &str) -> Result<Option<String>, String> {
+        let goals = self.goals()?;
+        let Some(definition) = goals.get(goal)? else { return Ok(None) };
+        let Some(group) = definition.group.as_deref() else {
+            return Err(format!("Faction goal {goal:?} artwork: group is not authored"));
+        };
+        let group = text_of(group, "Faction goal artwork group")?;
+        let sprite = format!("GFX_{group}");
+        match self.sprites()?.find(&sprite)? {
+            Some(_) => Ok(Some(sprite)),
+            None => Err(format!("Faction goal {goal:?} artwork: sprite {sprite} is not declared in the recording's content")),
+        }
     }
 
     fn digest(&self, hash: &mut blake3::Hasher) {
@@ -620,6 +959,8 @@ mod tests {
                 ("common/unit_leader/00_zz.txt", "leader_traits={ zz_sharp_eye={ type=operative } }\nleader_skills={ 1={ type=operative cost=100 } 2={ type=operative cost=250 } }\n"),
                 ("common/operations/00_zz.txt", "zz_op_heist={ name=ZZ_OP_HEIST_NAME map_icon=GFX_zz_op_icon }\n"),
                 ("interface/zz_sprites.gfx", "spriteTypes={ spriteType={ name=\"GFX_KQA_ace_Vex_Tarn\" texturefile=\"gfx/aces/vex.dds\" noOfFrames=2 } spriteType={ name=\"GFX_zz_bad\" noOfFrames=-1 } }\n"),
+                ("common/ideologies/00_zz.txt", "ideologies = { zz_solar = { color = { 210 80 40 } } zz_lunar = { color = { 30 90 220 } } }\n"),
+                ("common/bop/00_zz.txt", "zz_council_bop = { initial_value = 0.0 left_side = zz_left_guild right_side = zz_right_crown range = { id = zz_mid_range min = -0.2 max = 0.2 } side = { id = zz_left_guild range = { id = zz_left_range min = -1.2 max = -0.2 } } side = { id = zz_right_crown range = { id = zz_right_range min = 0.2 max = 1.0 } } }\n"),
             ],
         );
         let key = crate::SourceKey { source_id: "definitions-places-test".into(), revision: path.display().to_string() };
@@ -666,6 +1007,164 @@ mod tests {
         assert_eq!((sprite.texture.as_deref(), sprite.frames), (Some("gfx/aces/vex.dds"), 2));
         assert_eq!(defs.sprite("GFX_zz_absent").unwrap(), None);
         assert!(defs.sprite("GFX_zz_bad").is_err());
+
+        let solar = defs.ideology("zz_solar").unwrap().unwrap();
+        assert_eq!((solar.name_key.as_str(), solar.color, solar.order), ("zz_solar", Ok([210, 80, 40]), 0));
+        let lunar = defs.ideology("ZZ_LUNAR").unwrap().unwrap();
+        assert_eq!((lunar.name_key.as_str(), lunar.color, lunar.order), ("zz_lunar", Ok([30, 90, 220]), 1));
+        assert_eq!(defs.ideology("zz_absent").unwrap(), None);
+
+        let bop = defs.power_balance("zz_council_bop").unwrap().unwrap();
+        assert_eq!((bop.left.as_deref(), bop.right.as_deref()), (Some("zz_left_guild"), Some("zz_right_crown")));
+        assert_eq!(
+            bop.ranges,
+            vec![
+                dataset::definitions::PowerBalanceRange { id: "zz_mid_range".to_owned(), min: -20_000, max: 20_000 },
+                dataset::definitions::PowerBalanceRange { id: "zz_left_range".to_owned(), min: -120_000, max: -20_000 },
+                dataset::definitions::PowerBalanceRange { id: "zz_right_range".to_owned(), min: 20_000, max: 100_000 },
+            ]
+        );
+        assert_eq!(defs.power_balance("zz_absent").unwrap(), None);
+
+        drop(source);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recorded_sub_unit_icon_gui_name_rule_and_goal_icon_definitions_are_read_from_the_recordings_own_content() {
+        crate::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-defs-n4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (path, options) = crate::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                ("common/defines/zz.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23},NCharacter={OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU={}}}"),
+                (
+                    "common/units/equipment/00_zz.txt",
+                    "equipments = {\n\
+                        zz_pike_eq = { is_archetype = yes type = infantry }\n\
+                        zz_pike_eq_0 = { archetype = zz_pike_eq }\n\
+                        zz_glider_eq = { is_archetype = yes type = fighter }\n\
+                        zz_glider_eq_1 = { archetype = zz_glider_eq }\n\
+                        zz_blimp_eq = { is_archetype = yes type = tactical_bomber }\n\
+                        zz_blimp_eq_1 = { archetype = zz_blimp_eq }\n\
+                        zz_lantern_eq = { is_archetype = yes type = infantry }\n\
+                        zz_lantern_eq_0 = { archetype = zz_lantern_eq }\n\
+                    }\n",
+                ),
+                (
+                    "common/units/00_zz.txt",
+                    "sub_units = {\n\
+                        zz_pikemen = { group = zz_line type = { infantry } need = { zz_pike_eq_0 = 80 } }\n\
+                        zz_skiff = { type = { screen_ship } }\n\
+                        zz_barge = { type = { capital_ship } }\n\
+                        zz_wing_glider = { type = { fighter } need = { zz_glider_eq_1 = 1 } }\n\
+                        zz_wing_blimp = { type = { tactical_bomber } need = { zz_blimp_eq_1 = 1 } }\n\
+                    }\n",
+                ),
+                (
+                    "interface/zz_icons.gfx",
+                    "spriteTypes = {\n\
+                        spriteType = { name = \"GFX_KQA_zz_pike_eq_medium\" texturefile = \"gfx/zz/kqa_pike.dds\" }\n\
+                        spriteType = { name = \"GFX_zz_pike_eq_medium\" texturefile = \"gfx/zz/pike.dds\" }\n\
+                        spriteType = { name = \"GFX_zz_lantern_eq_0_medium\" texturefile = \"gfx/zz/lantern0.dds\" }\n\
+                        spriteType = { name = \"GFX_zz_goal_banner\" texturefile = \"gfx/zz/banner.dds\" }\n\
+                    }\n",
+                ),
+                (
+                    "interface/zz_deploy.gui",
+                    "guiTypes = { containerWindowType = { name = \"military_deployment_conveyor_view\"\n\
+                        buttonType = { name = \"low_prio\" pdx_tooltip = \"ZZ_PRIO_LOW\" }\n\
+                        buttonType = { name = \"medium_prio\" pdx_tooltip = \"ZZ_PRIO_MED\" }\n\
+                        buttonType = { name = \"high_prio\" pdx_tooltip = \"ZZ_PRIO_HIGH\" }\n\
+                    } }\n",
+                ),
+                ("common/idea_tags/zz.txt", "idea_categories = { zz_cabinet = { slot = zz_minister } }"),
+                ("common/ideas/zz.txt", "ideas = { zz_minister = { zz_charter_idea = { } zz_unnamed_counsel = { } } }"),
+                ("common/names/00_zz.txt", "default = { male = { names = { \"Tarin\" } surnames = { \"Vex\" } } }"),
+                ("common/unit_leader/00_zz.txt", "leader_traits = { zz_keen_eye = { type = land } }"),
+                ("common/decisions/categories/zz.txt", "ZZ_ACTS = { }"),
+                ("common/decisions/zz.txt", "ZZ_ACTS = { zz_muster_act = { allowed = { always = yes } } }"),
+                (
+                    "common/factions/goals/zz.txt",
+                    "zz_banner_goal = { name = ZZ_GOAL_ONE group = zz_goal_banner }\n\
+                     zz_missing_sprite_goal = { name = ZZ_GOAL_TWO group = zz_goal_ghost }\n\
+                     zz_groupless_goal = { name = ZZ_GOAL_THREE }\n",
+                ),
+                (
+                    "localisation/english/zz_l_english.yml",
+                    "\u{feff}l_english:\n\
+                     POLITICS_ADVISOR_NAME_PATTERN:0 \"$NAME$ $SURNAME$\"\n\
+                     KQA_zz_charter_idea:0 \"Korr Charter\"\n\
+                     zz_charter_idea:0 \"Plain Charter\"\n\
+                     KQA_zz_keen_eye:0 \"Korr Keen Eye\"\n\
+                     zz_keen_eye:0 \"Keen Eye\"\n\
+                     KQA_COS_zz_muster_act_zz_solar:0 \"Solar Cosmetic Muster\"\n\
+                     KQA_zz_muster_act:0 \"Korr Muster\"\n\
+                     zz_muster_act:0 \"Plain Muster\"\n",
+                ),
+            ],
+        );
+        let key = crate::SourceKey { source_id: "definitions-n4-test".into(), revision: path.display().to_string() };
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let defs = super::definitions(&source, Some(&options));
+
+        let pike = defs.sub_unit("zz_pikemen").unwrap().unwrap();
+        assert_eq!(pike.group.as_deref(), Some("zz_line"));
+        assert_eq!(pike.order, 0);
+        assert_eq!(pike.naval, Ok(false));
+        assert_eq!(pike.naval_order, None);
+        assert_eq!(pike.requirements, vec![("zz_pike_eq".to_owned(), 8_000_000)]);
+        let skiff = defs.sub_unit("zz_skiff").unwrap().unwrap();
+        let barge = defs.sub_unit("zz_barge").unwrap().unwrap();
+        assert_eq!((skiff.naval, skiff.naval_order), (Ok(true), Some(0)));
+        assert_eq!((barge.naval, barge.naval_order), (Ok(true), Some(1)));
+        assert_eq!(defs.sub_unit("zz_absent").unwrap(), None);
+
+        assert_eq!(defs.equipment_archetype("zz_pike_eq_0").unwrap().as_deref(), Some("zz_pike_eq"));
+        assert_eq!(defs.equipment_archetype("zz_absent").unwrap(), None);
+
+        assert_eq!(defs.air_archetype_order("zz_glider_eq").unwrap(), Some(0));
+        assert_eq!(defs.air_archetype_order("zz_blimp_eq").unwrap(), Some(1));
+        assert_eq!(defs.air_archetype_order("zz_absent").unwrap(), None);
+
+        assert_eq!(defs.equipment_type_icon("zz_pike_eq", Some("KQA")).unwrap().as_deref(), Some("GFX_KQA_zz_pike_eq_medium"));
+        assert_eq!(defs.equipment_type_icon("zz_pike_eq", Some("ZZB")).unwrap().as_deref(), Some("GFX_zz_pike_eq_medium"));
+        assert_eq!(defs.equipment_type_icon("zz_lantern_eq", Some("KQA")).unwrap().as_deref(), Some("GFX_zz_lantern_eq_0_medium"));
+        assert_eq!(defs.equipment_type_icon("zz_blimp_eq", Some("KQA")).unwrap(), None);
+
+        assert_eq!(defs.gui_button_tooltip("military_deployment_conveyor_view", "low_prio").unwrap().as_deref(), Some("ZZ_PRIO_LOW"));
+        assert_eq!(defs.gui_button_tooltip("military_deployment_conveyor_view", "high_prio").unwrap().as_deref(), Some("ZZ_PRIO_HIGH"));
+        assert!(defs.gui_button_tooltip("military_deployment_conveyor_view", "zz_no_button").is_err());
+
+        let query = |token, tag| dataset::definitions::IdeaNameQuery {
+            token,
+            tag,
+            slot: 2,
+            cosmetic_tag: "",
+            name_tag: "",
+            original_or_own_tag: tag,
+            civil_war: None,
+        };
+        assert_eq!(defs.idea_name(query("zz_charter_idea", "KQA")).unwrap(), Some(dataset::definitions::IdeaName::Key("KQA_zz_charter_idea".to_owned())));
+        assert_eq!(defs.idea_name(query("zz_charter_idea", "ZZB")).unwrap(), Some(dataset::definitions::IdeaName::Key("zz_charter_idea".to_owned())));
+        assert_eq!(defs.idea_name(query("zz_unnamed_counsel", "KQA")).unwrap(), Some(dataset::definitions::IdeaName::Generated("Tarin Vex".to_owned())));
+        assert_eq!(defs.idea_name(query("zz_absent", "KQA")).unwrap(), None);
+
+        assert_eq!(defs.leader_trait_name_key("zz_keen_eye", "KQA").unwrap().as_deref(), Some("KQA_zz_keen_eye"));
+        assert_eq!(defs.leader_trait_name_key("zz_keen_eye", "ZZB").unwrap().as_deref(), Some("zz_keen_eye"));
+        assert_eq!(defs.leader_trait_name_key("zz_absent", "KQA").unwrap(), None);
+
+        assert_eq!(defs.decision_name_key("zz_muster_act", "KQA", "KQA_COS", "zz_solar").unwrap().as_deref(), Some("KQA_COS_zz_muster_act_zz_solar"));
+        assert_eq!(defs.decision_name_key("zz_muster_act", "KQA", "", "zz_lunar").unwrap().as_deref(), Some("KQA_zz_muster_act"));
+        assert_eq!(defs.decision_name_key("zz_muster_act", "ZZB", "", "").unwrap().as_deref(), Some("zz_muster_act"));
+        assert_eq!(defs.decision_name_key("zz_absent", "KQA", "", "").unwrap(), None);
+
+        assert_eq!(defs.faction_goal_icon("zz_banner_goal").unwrap().as_deref(), Some("GFX_zz_goal_banner"));
+        assert!(defs.faction_goal_icon("zz_missing_sprite_goal").is_err());
+        assert!(defs.faction_goal_icon("zz_groupless_goal").is_err());
+        assert_eq!(defs.faction_goal_icon("zz_absent").unwrap(), None);
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
