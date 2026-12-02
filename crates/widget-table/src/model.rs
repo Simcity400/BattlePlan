@@ -296,7 +296,7 @@ impl Default for TableSpec {
             sort: None,
             order: Order::Sorted,
             ranks: Ranks::Off,
-            density: Density::Normal,
+            density: scene_style::CONTROL_DENSITY,
             bars: BarsMode::All,
             narrow: NarrowMode::Hide,
             media: false,

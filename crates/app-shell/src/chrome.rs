@@ -167,6 +167,28 @@ pub struct A11y {
     pub actions: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChromeLayout {
+    pub title_height: f32,
+    pub sidebar_width: f32,
+    pub transport_height: f32,
+    pub content_width: f32,
+    pub slider_min_width: f32,
+}
+
+pub fn chrome_layout(c: &scene_style::ChromeStyle, screen_width: f32, sidebar_shown: bool, preferred_sidebar: f32) -> ChromeLayout {
+    let target = if screen_width < c.compact_below { preferred_sidebar.min(c.sidebar_compact_width) } else { preferred_sidebar };
+    let sidebar_width = if sidebar_shown { target.min((screen_width - c.min_content_width).max(0.0)).max(0.0) } else { 0.0 };
+    let content_width = (screen_width - sidebar_width).max(0.0);
+    ChromeLayout {
+        title_height: c.title_bar_height,
+        sidebar_width,
+        transport_height: c.transport_height,
+        content_width,
+        slider_min_width: c.transport_slider_min_width.min(content_width),
+    }
+}
+
 pub struct Out {
     pub acts: Vec<Act>,
     pub scroll: f32,
@@ -303,16 +325,16 @@ impl Chrome {
         let scroll_by = std::mem::take(&mut self.scroll_by);
         let mut scroll = 0.0;
         let output = self.ctx.run_ui(raw, |ui| {
-            title(ui, shown, &kit, &mut acts);
             let app = shown.app;
-            if app.settings().value().sidebar.shown {
-                let width = f32::from(app.settings().value().sidebar.width);
-                egui::Panel::left("sidebar").exact_size(width).resizable(false).show(ui, |ui| match app.location() {
+            let layout = chrome_layout(&kit.c, screen.width(), app.settings().value().sidebar.shown, f32::from(app.settings().value().sidebar.width));
+            title(ui, shown, &kit, layout.title_height, &mut acts);
+            if layout.sidebar_width > 0.0 {
+                egui::Panel::left("sidebar").exact_size(layout.sidebar_width).resizable(false).show(ui, |ui| match app.location() {
                     Location::Settings(_) => crate::settings_page::nav(ui, &kit, app, &mut acts),
                     Location::Map | Location::Analytics => sidebar(ui, &kit, shown, search, &mut acts),
                 });
             }
-            egui::Panel::top("transport").exact_size(kit.c.transport_height).show(ui, |ui| transport(ui, &kit, shown, &mut acts));
+            egui::Panel::top("transport").exact_size(layout.transport_height).show(ui, |ui| transport(ui, &kit, shown, layout.slider_min_width, &mut acts));
             notices(ui, shown, &kit, &mut acts);
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
@@ -434,7 +456,7 @@ fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, acts: &mut
     use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER};
     match &header.flag {
         Some(Ok(texture)) => {
-            ui.add(egui::Image::new((*texture, egui::vec2(kit.c.tooltip_swatch_size + kit.c.tooltip_swatch_size, kit.c.tooltip_swatch_size + kit.c.tab_track_pad))));
+            ui.add(egui::Image::new((*texture, egui::vec2(kit.c.header_flag_width, kit.c.header_flag_height))));
         }
         Some(Err(why)) => {
             ui.label(kit.text("□", TypeRole::Body, kit.c.quiet_ink)).on_hover_text(why);
@@ -442,7 +464,7 @@ fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, acts: &mut
         None => {}
     }
     let label = header.chosen.as_ref().map_or_else(|| PLAYER.to_owned(), crate::header::Country::label);
-    let response = ui.menu_button(format!("{HEADER}: {label}"), |ui| {
+    let response = ui.menu_button(kit.text(format!("{HEADER}: {label}"), kit.c.button_font, kit.c.button_ink), |ui| {
         let id = egui::Id::new(("header search", header.role.0));
         let mut query = crate::arrange::drafted(ui, id, String::new());
         kit_ui::field(ui, kit, &mut query, FIND_COUNTRY, id);
@@ -465,8 +487,8 @@ fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, acts: &mut
     response.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{HEADER}: {label}")));
 }
 
-fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
-    egui::Panel::top("title").exact_size(kit.bar).show(ui, |ui| {
+fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, height: f32, acts: &mut Vec<Act>) {
+    egui::Panel::top("title").exact_size(height).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             kit_ui::heading(ui, kit, app_name());
             if let Some(name) = recording_name(shown.app) {
@@ -583,22 +605,26 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     let shown = app.campaigns().shown_role();
     for (role, slot) in app.campaigns().roles() {
         let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        ui.horizontal(|ui| {
+        let row_height = kit.c.tab_height.max(kit.c.button_small_height);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_height), Layout::right_to_left(Align::Center), |ui| {
+            if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, "Close").on_hover_text(format!("Close {name}")).clicked() {
+                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Close)));
+            }
+            if matches!(slot.state(), Campaign::Failed { .. }) && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() {
+                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)));
+            }
             let label = match slot.state() {
                 Campaign::Opening { .. } => format!("{name} · opening…"),
                 Campaign::Failed { .. } => format!("{name} · couldn’t open"),
                 Campaign::Open { recording, .. } => app.notes().value().name(recording).to_owned(),
                 Campaign::Empty => name.clone(),
             };
-            if kit_ui::tab(ui, kit, shown == Some(role), &label).clicked() {
-                acts.push(Act::app(AppEvent::Show(role)));
-            }
-            if matches!(slot.state(), Campaign::Failed { .. }) && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() {
-                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)));
-            }
-            if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, "Close").on_hover_text(format!("Close {name}")).clicked() {
-                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Close)));
-            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                if kit_ui::tab(ui, kit, shown == Some(role), &label).clicked() {
+                    acts.push(Act::app(AppEvent::Show(role)));
+                }
+            });
         });
         if let Campaign::Failed { why, .. } = slot.state() {
             ui.label(kit.text(why, TypeRole::Body, kit.c.quiet_ink));
@@ -606,11 +632,11 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     }
 }
 
-fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
+fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32, acts: &mut Vec<Act>) {
     let app = shown.app;
     let marks = app.campaigns().shown().map(|(_, branch)| marks(branch)).unwrap_or_default();
     let mut chosen = Vec::new();
-    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &marks, &mut |ui| history(ui, kit, app, &mut chosen), acts);
+    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &marks, slider_min_width, &mut |ui| history(ui, kit, app, &mut chosen), acts);
     acts.extend(chosen);
 }
 
@@ -622,7 +648,7 @@ fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     }
     let labels = history_labels(&recording.branches);
     let title = format!("{HISTORY}: {}", labels.get(&branch.id).cloned().unwrap_or_default());
-    let response = ui.menu_button(title.as_str(), |ui| {
+    let response = ui.menu_button(kit.text(title.as_str(), kit.c.button_font, kit.c.button_ink), |ui| {
         ui.set_max_width(kit.c.notice_max_width);
         for other in &recording.branches {
             if kit_ui::row(ui, kit, other.id == branch.id, &history_row(other, &labels)).clicked() {
@@ -657,7 +683,7 @@ fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
 }
 
 #[expect(clippy::too_many_arguments, reason = "the transport's whole input, each part from a different owner")]
-fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, marks: &[(i32, i32, String)], history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
+fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, marks: &[(i32, i32, String)], slider_min_width: f32, history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
     ui.horizontal_centered(|ui| {
         let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
         let hour = sample.map_or(first, |sample| sample.hour());
@@ -673,7 +699,7 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
             if kit_ui::mark(ui, kit, Mark::On, NEXT_HOUR, sample.is_some() && hour < last).clicked() {
                 acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourOn))));
             }
-            egui::ComboBox::from_id_salt("speed").selected_text(current.label()).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("speed").selected_text(kit.text(current.label(), kit.c.button_font, kit.c.button_ink)).show_ui(ui, |ui| {
                 for speed in Speed::all() {
                     if kit_ui::row(ui, kit, speed == current, &speed.label()).clicked() && speed != current {
                         acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(speed))));
@@ -688,7 +714,7 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
             let mut position = sample.map_or(f64::from(first), |sample| sample.position);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let label = ui.label(kit.text(TIMELINE, kit.c.group_font, kit.c.group_ink));
-                ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x).max(ui.spacing().interact_size.x);
+                ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x).max(slider_min_width);
                 let response = ui.add(egui::Slider::new(&mut position, f64::from(first)..=f64::from(last)).show_value(false)).labelled_by(label.id);
                 let enabled = sample.is_some();
                 response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
@@ -706,7 +732,7 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
                 let span = f64::from(last - first).max(1.0);
                 let at = |hour: i32| rect.left() + (f64::from(hour - first) / span) as f32 * rect.width();
                 for (from, to, text) in marks {
-                    let (left, right) = (at(*from), at(*to).max(at(*from) + kit.c.tab_track_pad));
+                    let (left, right) = (at(*from), at(*to).max(at(*from) + kit.c.timeline_mark_min_width));
                     let area = egui::Rect::from_x_y_ranges(left..=right, rect.y_range());
                     ui.painter().rect_filled(area, 0.0, kit.ink(kit.c.quiet_ink));
                     let mark = ui.interact(area, ui.id().with(("timeline mark", from, to)), egui::Sense::hover()).on_hover_text(text.as_str());
@@ -777,7 +803,7 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
             }
         });
         if !rest.is_empty() {
-            ui.menu_button(format!("{} {NOTICES_MORE}", rest.len()), |ui| {
+            ui.menu_button(kit.text(format!("{} {NOTICES_MORE}", rest.len()), kit.c.button_font, kit.c.button_ink), |ui| {
                 ui.set_max_width(kit.c.notice_max_width);
                 for (text, tone, act) in rest {
                     let label = act.as_ref().map(|(label, _)| *label);
@@ -815,7 +841,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let open = app.campaigns().shown().is_some();
     let message = |ui: &mut egui::Ui, title: &str, detail: &str| {
         ui.vertical_centered(|ui| {
-            ui.add_space(kit.c.modal_pad_y);
+            ui.add_space(kit.c.empty_page_pad_y);
             kit_ui::heading(ui, kit, title);
             ui.label(kit.text(detail, TypeRole::Body, kit.c.quiet_ink));
         });
@@ -892,10 +918,10 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, false));
         let mut acts = Vec::new();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &mut |_| {}, &mut acts));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], kit.c.transport_slider_min_width, &mut |_| {}, &mut acts));
         for _ in 0..2 {
             out.textures_delta.clear();
-            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &mut |_| {}, &mut acts));
+            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], kit.c.transport_slider_min_width, &mut |_| {}, &mut acts));
         }
         out.textures_delta.clear();
         let status: Vec<egui::Color32> = out
@@ -910,5 +936,106 @@ mod tests {
         assert!(!status.is_empty(), "the status text is drawn");
         let ink = kit.ink(kit.c.button_ink);
         assert!(status.iter().all(|&colour| colour == ink), "the status text is drawn at full opacity in its declared ink {ink:?}: {:?}", status.first());
+    }
+
+    #[test]
+    fn style_owners_header_flag_is_decoupled_from_tooltip_and_tab_track() {
+        let settings = app_state::settings::Settings::default();
+        let styled = crate::style::styled(&crate::style::theme(&settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap();
+        let mut kit = Kit::new(&styled.tokens, &styled.styles, false);
+        kit.c.tooltip_swatch_size *= 3.0;
+        kit.c.tab_track_pad *= 4.0;
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, false));
+        let flag_id = egui::TextureId::Managed(1);
+        let header = HeaderShown {
+            role: Role(0),
+            chosen: None,
+            flag: Some(Ok(flag_id)),
+            list: Arc::from([]),
+        };
+        let mut acts = Vec::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 120.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            header_country(ui, &kit, &header, &mut acts);
+        });
+        output.textures_delta.clear();
+
+        let mut flag_rect = None;
+        for clipped in &output.shapes {
+            if let egui::Shape::Rect(rect) = &clipped.shape
+                && rect.fill_texture_id() == flag_id
+            {
+                flag_rect = Some(rect.rect);
+            }
+        }
+        let flag_rect = flag_rect.expect("header flag rect drawn");
+        assert!(
+            (flag_rect.width() - kit.c.header_flag_width).abs() < 0.05
+                && (flag_rect.height() - kit.c.header_flag_height).abs() < 0.05,
+            "header flag {:?} must use header_flag_width ({}) x header_flag_height ({}), independent of tooltip_swatch_size ({}) and tab_track_pad ({})",
+            flag_rect.size(),
+            kit.c.header_flag_width,
+            kit.c.header_flag_height,
+            kit.c.tooltip_swatch_size,
+            kit.c.tab_track_pad
+        );
+
+        let sample = playback_clock::Sample {
+            branch: 0,
+            position: 10.0,
+            playing: false,
+            hours_per_second: 1.0,
+            generation: 0,
+        };
+        let extent = playback_clock::Extent { first: 0, last: 100 };
+        let marks = vec![(10, 10, "Fork".to_owned())];
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 60.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            playback(ui, &kit, Some(sample), Some(extent), Speed::DEFAULT, &marks, kit.c.transport_slider_min_width, &mut |_| {}, &mut acts);
+        });
+        output.textures_delta.clear();
+        let quiet = kit.ink(kit.c.quiet_ink);
+        let mark_rect = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == quiet && rect.rect.width() > 0.0 && rect.rect.height() > 0.0 => Some(rect.rect),
+                _ => None,
+            })
+            .expect("timeline mark rect drawn");
+        assert!(
+            (mark_rect.width() - kit.c.timeline_mark_min_width).abs() < 0.05,
+            "timeline mark width {} must use timeline_mark_min_width ({}), independent of tab_track_pad ({})",
+            mark_rect.width(),
+            kit.c.timeline_mark_min_width,
+            kit.c.tab_track_pad
+        );
+
+        let wide = chrome_layout(&kit.c, 1280.0, true, 232.0);
+        assert_eq!(wide.sidebar_width, 232.0);
+        assert_eq!(wide.content_width, 1048.0);
+        assert_eq!(wide.title_height, kit.c.title_bar_height);
+        assert_eq!(wide.slider_min_width, kit.c.transport_slider_min_width);
+
+        let narrow = chrome_layout(&kit.c, 800.0, true, 232.0);
+        assert_eq!(narrow.sidebar_width, kit.c.sidebar_compact_width);
+        assert_eq!(narrow.sidebar_width + narrow.content_width, 800.0);
+
+        let cramped = chrome_layout(&kit.c, 320.0, true, 232.0);
+        assert_eq!(cramped.content_width, kit.c.min_content_width);
+        assert_eq!(cramped.sidebar_width + cramped.content_width, 320.0);
+
+        let hidden = chrome_layout(&kit.c, 800.0, false, 232.0);
+        assert_eq!(hidden.sidebar_width, 0.0);
+        assert_eq!(hidden.content_width, 800.0);
     }
 }
