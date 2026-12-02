@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(lane_keys, ["slot:0", "slot:1"]);
         assert_eq!(model.runs.len(), 2, "KQB's earlier run on slot 3 must never be attributed to KQA");
         let labels: Vec<String> = (0..model.runs.len())
-            .map(|i| model.runs.cell(i, R::Label.at()).text().and_then(TextValue::text).unwrap().as_str().to_owned())
+            .map(|i| model.runs.get(i, R::Label.at()).unwrap().text().and_then(TextValue::text).unwrap().as_str().to_owned())
             .collect();
         assert_eq!(labels[0], "Optic Relay");
         assert!(labels[1].starts_with("Coil Lattice (") && labels[1].ends_with("%)"), "active run carries live progress figure: {}", labels[1]);

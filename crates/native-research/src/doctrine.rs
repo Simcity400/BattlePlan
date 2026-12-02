@@ -111,7 +111,7 @@ fn known_text(words: &str) -> TextValue {
 }
 
 fn fixed5(raw: i64) -> Value {
-    Fixed::from_i64(raw, 5).map_or_else(|| Value::NotRecorded(reason("Doctrine figure overflowed fixed range")), Value::known)
+    Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason("Doctrine figure overflowed fixed range")), Value::known)
 }
 
 fn spell_name(lexicon: &Lexicon, tokens: &In<'_>, names: &Names, token: u32) -> (TextValue, TextValue) {
@@ -523,7 +523,7 @@ pub(crate) mod tests {
         assert_eq!(s0.table.cell(t0, col(COL_FOLDER_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Field Manual"));
         assert_eq!(s0.table.cell(t0, col(COL_GRAND_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Spearhead Line"));
         assert_eq!(s0.table.cell(t0, col(COL_SUB_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Drill"));
-        assert_eq!(s0.table.cell(t0, col(COL_MASTERY)).value().and_then(Value::measured), Fixed::from_i64(12_500_000, 5));
+        assert_eq!(s0.table.cell(t0, col(COL_MASTERY)).value().and_then(Value::measured), Fixed::from_i64(12_500_000, 5).ok());
 
         let t2 = s0.table.position(&RowKey::from("KQA#0/f/0/t/2")).expect("unlocalised mod subdoctrine");
         assert!(matches!(s0.table.cell(t2, col(COL_SUB_NAME)), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "zz_mod_sub"));
