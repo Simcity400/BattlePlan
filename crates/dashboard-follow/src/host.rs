@@ -50,9 +50,9 @@ impl WaitGate {
     }
 
     fn stop(&self) {
-        self.version.fetch_add(1, Ordering::Release);
         let mut stopped = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         *stopped = true;
+        self.version.fetch_add(1, Ordering::Release);
         drop(stopped);
         self.cv.notify_all();
     }
