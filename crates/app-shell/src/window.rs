@@ -483,6 +483,7 @@ pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::scrip
     }
 }
 
+#[cfg(windows)]
 static NATIVE: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
 
 #[cfg(windows)]
