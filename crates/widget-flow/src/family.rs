@@ -22,6 +22,10 @@ impl Family for Flow {
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
+    fn retime(_: &FlowModel, _: &FlowLayout, hour: i32) -> Option<crate::model::FlowDelta> {
+        Some(crate::model::FlowDelta { hour: Some(hour), ..crate::model::FlowDelta::default() })
+    }
+
     fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, body: Rect, cx: &Ctx<'_>) -> FlowLayout {
         layout::layout(model, next, state, body, cx)
     }

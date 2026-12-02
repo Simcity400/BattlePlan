@@ -252,6 +252,30 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn retime(&mut self, hour: i32, next: Option<i32>) -> bool {
+        let Some(laid) = self.laid.as_ref().filter(|l| l.inputs.is_none()) else { return false };
+        let Some(model) = self.model.as_ref().filter(|_| next.is_some() == self.next.is_some()) else { return false };
+        let Some(now) = F::retime(model, &laid.layout, hour) else { return false };
+        let ahead = match (self.next.as_ref(), next) {
+            (Some(n), Some(h)) => match F::retime(n, &laid.layout, h) {
+                Some(delta) => Some(delta),
+                None => return false,
+            },
+            _ => None,
+        };
+        if self.model.as_mut().is_none_or(|m| m.apply(&now).is_err()) {
+            return false;
+        }
+        if let (Some(n), Some(delta)) = (self.next.as_mut(), ahead)
+            && n.apply(&delta).is_err()
+        {
+            self.next = None;
+            self.dirty = true;
+        }
+        self.scene.set_clock(hour);
+        true
+    }
+
     pub fn model(&self) -> Option<&Valid<F::Model>> {
         self.model.as_ref()
     }

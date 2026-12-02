@@ -66,7 +66,8 @@ pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ct
     out.still();
     let c = clips(l);
     let name = model.spec.0.corner.as_deref().unwrap_or_default();
-    out.node(Node::new(table_key(), Role::Table, g.grid).name(name).hour(model.hour));
+    out.clock(model.hour);
+    out.node(Node::new(table_key(), Role::Table, g.grid).name(name).clocked());
     out.group(Key::of(("heat-matrix", "chrome")), l.chrome, |out| chrome(l, cx, out));
     out.group(Key::of(("heat-matrix", "under")), l.overlay, |out| under(model, l, state, &c, cx, out));
     out.group(Key::of(("heat-matrix", "columns")), l.heads, |out| columns(l, &c, cx, out));

@@ -356,6 +356,7 @@ pub struct Build {
     pub(crate) nodes: Vec<BuiltNode>,
     pub(crate) items: Vec<BuiltItem>,
     pub(crate) faults: Vec<Fault>,
+    pub(crate) clock: Option<i32>,
     pub(crate) fresh: Vec<u32>,
     pub(crate) groups: u32,
     pub(crate) kept: u32,
@@ -410,6 +411,7 @@ impl Build {
         self.nodes.clear();
         self.items.clear();
         self.faults.clear();
+        self.clock = None;
         self.fresh.clear();
         self.groups = 0;
         self.kept = 0;
@@ -1455,6 +1457,10 @@ impl SceneBuilder {
             return;
         }
         self.build.hits.push(BuiltHit { key, slot: self.pick.slot.id as u16, clip: self.pick.clip.id as u16, rect });
+    }
+
+    pub fn clock(&mut self, hour: i32) {
+        self.build.clock = Some(hour);
     }
 
     pub fn node(&mut self, node: Node) -> NodeId {

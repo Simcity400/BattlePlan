@@ -152,8 +152,12 @@ fn sorted_names(model: &TableModel, state: &TableState) -> Vec<String> {
 }
 
 fn five() -> TableModel {
+    five_at(10)
+}
+
+fn five_at(hour: i32) -> TableModel {
     scoreboard(
-        10,
+        hour,
         &[
             ("GER", "German Reich", known(293), known(120)),
             ("USA", "United States", Value::partial(Fixed::integer(300), reason("1 state unread"), Bound::Partial), known(80)),
@@ -1577,6 +1581,45 @@ fn table_panel() -> widget_core::Panel<TableFamily> {
 
 fn line_keys(l: &TableLayout) -> Vec<String> {
     l.order.lines.iter().map(|x| x.key.as_str().to_owned()).collect()
+}
+
+#[test]
+fn a_quiet_hour_retimes_a_plain_table_with_no_rebuild_and_its_tree_and_tooltip_read_as_a_full_rebuild() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let shown = |m: TableModel| {
+        let mut p = table_panel();
+        p.set_model(widget_core::model::Valid::new(m).unwrap(), None);
+        p.rebuild(&cx, Fades::NONE);
+        p.patch();
+        p
+    };
+    let mut kept = shown(five_at(10));
+    assert!(kept.retime(34, None), "a plain table moves only its hour");
+    assert!(!kept.needs_rebuild(&cx), "a retimed panel has nothing to rebuild");
+    assert!(kept.patch().is_empty(), "a retimed panel patches nothing");
+    assert_eq!(kept.model().map(|m| m.hour()), Some(34));
+    let mut direct = shown(five_at(34));
+    assert_eq!(kept.semantics(), direct.semantics(), "the tree reads the stamped hour as a full rebuild at that hour does");
+    assert!(kept.semantics().iter().filter(|n| n.role == Role::Cell).all(|c| c.hour == Some(34)));
+    let row = kept.semantics().into_iter().find(|n| n.role == Role::Row && n.name == "German Reich").unwrap().bounds.centre();
+    kept.pointer_move(&cx, row);
+    direct.pointer_move(&cx, row);
+    let tip = kept.tooltip().expect("the row's tooltip");
+    assert_eq!(Some(&tip), direct.tooltip().as_ref());
+    assert_eq!(tip.hour, Some(34));
+    assert!(!kept.retime(58, Some(59)), "a lookahead the panel does not hold is a change");
+    let gapped = |last: i32| {
+        let mut t = TableBuilder::log(100, None);
+        let n = t.text("n", "Event").id();
+        t.row("e").label(n, "Plain").hour(97);
+        t.gap(90, last, reason("Collector stopped"));
+        shown(t.build().unwrap().into_model())
+    };
+    assert!(gapped(92).retime(124, None), "a gap that closed before both hours does not move with the hour");
+    let mut open = gapped(110);
+    assert!(!open.retime(124, None), "an open gap's span runs to the hour, so the hour is a change");
+    assert_eq!(open.model().map(|m| m.hour()), Some(100), "a refused retime leaves the model as it was");
 }
 
 #[test]

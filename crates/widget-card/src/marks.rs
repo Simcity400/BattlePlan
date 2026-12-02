@@ -41,7 +41,8 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
     let body = l.body;
     let clip = out.b.clip(body);
     out.b.set_clip(clip);
-    out.node(Node::new(list_key(), Role::List, body).hour(model.hour));
+    out.clock(model.hour);
+    out.node(Node::new(list_key(), Role::List, body).clocked());
     let offset = l.content_top();
     let head = &l.head;
     if head.height > 0.0 {

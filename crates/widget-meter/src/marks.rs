@@ -16,7 +16,8 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     let bottom = l.rows_top + l.viewport;
     let clip = out.b.clip(Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom));
     out.b.set_clip(clip);
-    out.node(Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom)).hour(model.hour));
+    out.clock(model.hour);
+    out.node(Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, bottom)).clocked());
     let offset = l.rows_top - l.scroll;
     let inset = cx.hairline();
     let x0 = (l.body.x0 + st.pad_x).min(l.body.x1);
