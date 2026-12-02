@@ -361,10 +361,10 @@ fn a_series_is_answered_as_a_window_read_from_its_levels_and_an_hour_ahead_is_on
     let mut store = root.store();
     let scope = Scope { trailing: None, px: 512, zoom: None, log: None };
     let at = branch.last() - 100;
-    let found = ask(&mut store, &scores(), at, scope);
+    let found = ask(&mut store, &scores(), at, scope.clone());
     let (slice, shows, quality) = window(&found);
     assert_eq!((shows, quality, slice.through), (at, Quality::Exact, at));
-    let (first, shift) = window_at(branch, scope, at);
+    let (first, shift) = window_at(branch, &scope, at);
     assert_eq!((first, slice.window.shift(), shift), (branch.first(), shift, crate::store::shift_for(i64::from(at - first + 1), 512)));
     assert!(shift >= LEVELS[0], "three years at 512 px read a stored level, not hours: shift {shift}");
     let read = store.cost();
@@ -373,7 +373,7 @@ fn a_series_is_answered_as_a_window_read_from_its_levels_and_an_hour_ahead_is_on
     let views::Base::Series(held) = &slice.window.base else { panic!("a series base") };
     assert_eq!(held.closed, direct.closed, "the stored levels answer what the hour stream bucketed answers");
     assert_eq!(held.entered, direct.entered);
-    let ahead = ask(&mut store, &scores(), at + 6, scope);
+    let ahead = ask(&mut store, &scores(), at + 6, scope.clone());
     let (next, shows, _) = window(&ahead);
     assert_eq!(shows, at + 6);
     assert!(Arc::ptr_eq(&next.window, &slice.window), "an hour ahead is the same window, extended");
@@ -634,7 +634,7 @@ impl Read for Both {
     fn read(&mut self, instance: &Instance, request: &Request) -> crate::core::Delivery {
         if instance.descriptor.shape == Shape::Table {
             let state = if instance.name() == dataset::countries::COUNTRIES.name { countries_state() } else { army_state(request.hour) };
-            return crate::core::Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state) } };
+            return crate::core::Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state) } };
         }
         self.store.read(instance, request)
     }
@@ -1030,7 +1030,7 @@ fn a_window_blocked_by_an_earlier_chunk_waits_for_its_repair() {
     let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
     let hour = 5_000;
     let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
-    let (_, shift) = window_at(branch, scope, hour);
+    let (_, shift) = window_at(branch, &scope, hour);
     let level = chart_read::level_for(shift).map_or(Level::Hour, |l| Level::Shift(LEVELS[l]));
     let early = dataset::chunks(branch)[0];
     let path = root.cache.stream_path(&stream_key(&root.recording, &scores(), early, level));
@@ -1098,7 +1098,7 @@ fn an_invalid_history_record_names_its_chunk_for_rebake() {
     root.write(&scores(), &lines, branch.last(), true);
     let late = dataset::chunks(branch)[1];
     let scope = Scope { trailing: None, px: 512, zoom: None, log: None };
-    let (_, shift) = window_at(branch, scope, 5_000);
+    let (_, shift) = window_at(branch, &scope, 5_000);
     let edge = i32::try_from(dataset::level::bucket_start(dataset::level::bucket_of(5_000, shift), shift)).unwrap();
     let mut bad = lines;
     let at = bad.iter().position(|(h, _)| *h == edge + 1).unwrap();
@@ -1361,7 +1361,7 @@ fn evicting_an_unopened_level_invalidates_completion_and_wakes_the_paused_chart_
     assert_eq!((whole.hours_baked, whole.days_baked), (whole.hours, whole.days), "the unit is whole before any chart opens it");
     let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
     let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
-    let (_, shift) = window_at(branch, scope, branch.last());
+    let (_, shift) = window_at(branch, &scope, branch.last());
     let level = chart_read::level_for(shift).map(|l| Level::Shift(LEVELS[l])).expect("the chart reads a stored level");
     let chunk = dataset::chunks(branch)[0];
     assert!(root.cache.discard_stream(&stream_key(&root.recording, &scores(), chunk, level)).unwrap(), "eviction removes the level nothing has opened");
@@ -1413,7 +1413,7 @@ fn a_bad_history_record_inside_a_short_read_still_names_its_unit() {
     bad[200].1.push(0xff);
     rewrite_hours(&root, &pairs(), early, &bad);
     let scope = Scope { trailing: None, px: 0, zoom: None, log: None };
-    let found = ask(&mut damaged, &pairs(), 500, scope);
+    let found = ask(&mut damaged, &pairs(), 500, scope.clone());
     assert_eq!(damaged_chunk(&found), Some(early), "a record that does not decode in the hours that arrived is damage of its unit, however short the read: {found:?}");
     rewrite_hours(&root, &pairs(), early, &partial);
     let found = ask(&mut clean, &pairs(), 500, scope);
@@ -1467,8 +1467,8 @@ fn played(page: &mut Page, store: &mut Store, kit: &Kit, clock: &Clock, frames: 
         let frame = page.frame(clock);
         reports.extend(frame.damaged);
         for request in frame.requests {
-            asked.push(request);
             let delivery = store.read(page.engine().instance(request.source), &request);
+            asked.push(request);
             page.deliver(delivery);
         }
         page.update(&kit.cx(), clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
@@ -1515,7 +1515,7 @@ fn a_paused_unit_rebuilt_into_identical_bad_bytes_stops_requesting_repairs() {
     let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
     let hour = 5_000;
     let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
-    let (_, shift) = window_at(branch, scope, hour);
+    let (_, shift) = window_at(branch, &scope, hour);
     let level = chart_read::level_for(shift).map_or(Level::Hour, |l| Level::Shift(LEVELS[l]));
     let early = dataset::chunks(branch)[0];
     let path = root.cache.stream_path(&stream_key(&root.recording, &scores(), early, level));
@@ -1690,7 +1690,7 @@ fn a_level_rebuilt_between_progress_polls_wakes_the_paused_chart() {
     let mut store = root.store();
     let rect = Rect::new(0.0, 0.0, 640.0, 300.0);
     let scope = crate::page::scope(&CHART, &CHART.options(Vec::new()).unwrap(), &scores(), rect).unwrap();
-    let (_, shift) = window_at(branch, scope, branch.last());
+    let (_, shift) = window_at(branch, &scope, branch.last());
     let level = chart_read::level_for(shift).map(|l| Level::Shift(LEVELS[l])).expect("the chart reads a stored level");
     let kit = Kit::new();
     let mut page = page(&[(&CHART, rect)], branch);

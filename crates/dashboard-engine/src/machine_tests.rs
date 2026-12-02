@@ -51,11 +51,11 @@ fn within(unit: Span, hour: i32) -> bool {
     (unit.first()..=unit.last()).contains(&hour)
 }
 
-fn touched(scope: Option<Scope>, hour: i32) -> (i32, i32) {
+fn touched(scope: Option<&Scope>, hour: i32) -> (i32, i32) {
     scope.map_or((hour, hour), |scope| reach(Span::new(FIRST, LAST).unwrap(), scope, hour))
 }
 
-fn blocked(unit: Span, scope: Option<Scope>, hour: i32) -> bool {
+fn blocked(unit: Span, scope: Option<&Scope>, hour: i32) -> bool {
     let (first, last) = touched(scope, hour);
     unit.first() <= last && unit.last() >= first
 }
@@ -203,14 +203,14 @@ impl World {
     fn window(&mut self, generation: u64, quality: Quality, hour: i32, through: i32, scope: Scope) -> Content {
         let grade = grade(quality);
         let memory = self.streams.entry((generation, grade)).or_insert_with(|| coded(generation, grade));
-        let (first, shift) = window_at(Span::new(FIRST, LAST).unwrap(), scope, hour);
+        let (first, shift) = window_at(Span::new(FIRST, LAST).unwrap(), &scope, hour);
         let key = (generation, grade, scope);
         let reuse = self.windows.get(&key).is_some_and(|(w, _, f, s)| *f == first && *s == shift && w.read <= through);
         if !reuse {
             let mut read = chart_read::read(memory, None, first, through, shift).unwrap();
             let gains = tagged(std::mem::take(&mut read.gains), shift);
             let edge = read.edge.clone();
-            self.windows.insert(key, (Window::new(Base::Series(Box::new(read)), first, through, gains), edge, first, shift));
+            self.windows.insert(key.clone(), (Window::new(Base::Series(Box::new(read)), first, through, gains), edge, first, shift));
         }
         let (window, edge, _, shift) = self.windows.get_mut(&key).unwrap();
         if through > window.through() {
@@ -249,11 +249,11 @@ impl World {
         if !recorded(hour) {
             return Found::Outside;
         }
-        if let Some(unit) = damaged.iter().filter(|u| blocked(**u, request.window, hour)).min_by_key(|u| u.first()) {
+        if let Some(unit) = damaged.iter().filter(|u| blocked(**u, request.window.as_ref(), hour)).min_by_key(|u| u.first()) {
             let wound = self.wounds.get(&unit.first()).copied().unwrap_or(0);
             return Found::Damaged { chunk: *unit, why: format!("synthetic damage {wound} of hours {} to {}", unit.first(), unit.last()), bake: 0 };
         }
-        if let Some(scope) = request.window {
+        if let Some(scope) = request.window.clone() {
             if hour <= at.fine {
                 return Found::Reading { shows: hour, quality: Quality::Exact, content: self.window(generation, Quality::Exact, hour, hour, scope) };
             }
@@ -279,7 +279,7 @@ impl World {
 impl Read for World {
     fn read(&mut self, _: &Instance, request: &Request) -> Delivery {
         let found = self.answer(self.now, request);
-        Delivery { request: *request, found }
+        Delivery { request: request.clone(), found }
     }
 
     fn progress(&mut self, _: &Instance) -> Progress {
@@ -505,7 +505,7 @@ impl Run {
     fn known_damaged(&self, source: usize, hour: i32) -> Option<Span> {
         let instance = self.page.engine().instance(source);
         let scope = self.page.engine().scope(source);
-        self.reports.iter().map(|d| (&d.instance, d.chunk)).chain(self.owed.iter().map(|(i, c)| (i, *c))).filter(|(i, c)| *i == instance && blocked(*c, scope, hour)).map(|(_, c)| c).min_by_key(|c| c.first())
+        self.reports.iter().map(|d| (&d.instance, d.chunk)).chain(self.owed.iter().map(|(i, c)| (i, *c))).filter(|(i, c)| *i == instance && blocked(*c, scope.as_ref(), hour)).map(|(_, c)| c).min_by_key(|c| c.first())
     }
 
     fn told(&self, source: usize, hour: i32) -> Option<&Told> {
@@ -576,7 +576,7 @@ impl Run {
             .into_iter()
             .map(|request| {
                 self.tags += 1;
-                self.live.insert(self.tags, (request, self.revision(request.source)));
+                self.live.insert(self.tags, (request.clone(), self.revision(request.source)));
                 self.pending.push(Pending { tag: self.tags, request, then: snapshot, damaged: self.world.damaged.clone() });
                 self.tags
             })
@@ -693,7 +693,7 @@ impl Run {
             How::Then => self.world.answer_with(then, &damaged, &request),
             How::Fail => Found::Failed(FAILURE.into()),
             How::Damage(pick) => {
-                let (first, last) = touched(request.window, request.hour);
+                let (first, last) = touched(request.window.as_ref(), request.hour);
                 let hour = first + i32::try_from(pick % usize::try_from(last - first + 1).unwrap_or(1)).unwrap_or(0);
                 if recorded(request.hour) && recorded(hour) && !self.world.damaged.contains(&unit_of(hour)) {
                     self.world.damaged.push(unit_of(hour));
@@ -703,7 +703,7 @@ impl Run {
             }
         };
         let live = self.live.remove(&tag).filter(|(r, _)| r.generation == self.clock.generation);
-        let taken = self.page.deliver(Delivery { request, found: found.clone() });
+        let taken = self.page.deliver(Delivery { request: request.clone(), found: found.clone() });
         match (taken, live) {
             (true, None) => return Err(format!("a reply to {request:?} was taken although the asking it answers was abandoned, superseded, retried, repaired or released")),
             (true, Some((_, issued))) => {

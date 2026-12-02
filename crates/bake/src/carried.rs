@@ -78,7 +78,7 @@ fn job(cache: &Cache, campaign: &Campaign, units: &[(Registration, Instance)], c
                 lanes.push(lane);
             }
             if registration.streams().is_some() {
-                let mut lane = StreamLane::new(unit, stream_keys(instance, *chunk), *chunk);
+                let mut lane = StreamLane::of(*registration, unit, stream_keys(instance, *chunk), *chunk);
                 lane.commit = commit;
                 streams.push(lane);
             }
@@ -160,7 +160,11 @@ pub fn check(campaign: &Campaign, units: &[(Registration, Instance)], carrying: 
                     if stored[0] != straight {
                         return Err(format!("the carried hour stream of {instance} {}..{} is what a bake seeded at the chunk writes", chunk.first(), chunk.last()));
                     }
-                    if stored[1..] != dataset::level::build(chunk, &straight).unwrap()[..] {
+                    let expected = match registration.streams() {
+                        Some(dataset::Kind::Log) => dataset::log::build(chunk, &straight).unwrap(),
+                        _ => dataset::level::build(chunk, &straight).unwrap(),
+                    };
+                    if stored[1..] != expected[..] {
                         return Err(format!("the carried levels of {instance} {}..{} are what a bake seeded at the chunk writes", chunk.first(), chunk.last()));
                     }
                 }
