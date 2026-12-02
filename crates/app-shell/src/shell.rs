@@ -2765,7 +2765,7 @@ impl Shell {
         }
         match self.app.location() {
             Location::Map if self.map.is_open() => Surface::Map(0),
-            Location::Analytics if crate::arrange::editing(&self.app).is_some() => Surface::Chrome,
+            Location::Analytics if crate::arrange::editing(&self.app).is_some() || self.dashboard.widgets().is_empty() => Surface::Chrome,
             Location::Analytics if self.app.campaigns().shown().is_some() => {
                 let px = [at.x * self.pixels_per_point, at.y * self.pixels_per_point];
                 self.dashboard.widget_at(px).and_then(|index| self.dashboard.widgets().get(index)).map_or(Surface::Dashboard, |widget| Surface::Widget(widget.placement))

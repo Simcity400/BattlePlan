@@ -715,7 +715,7 @@ mod fixture {
     ];
     const ACROSS: u16 = 3;
     const WIDE: u16 = 4;
-    const TALL: u16 = 10;
+    const TALL: u16 = 8;
 
     pub fn view(at: usize) -> ViewRef {
         ViewRef { kind: VIEWS[at].0.to_owned(), view: VIEWS[at].1.to_owned() }
@@ -3929,7 +3929,7 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
     let mut command = Command::new(battleplan());
-    command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(&library).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+    command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(&library).arg("--game").arg(run.path("no-game")).arg("--user").arg(run.path("no-user")).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
     }
@@ -4547,7 +4547,7 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
         vec![json!({ "press": twin }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("opened.json") })],
         vec![json!({ "press": app_shell::chrome::SEARCH }), frames(1), json!({ "text": "zz-none" }), frames(2), json!({ "snapshot": run.path("nomatch.json") })],
     ]);
-    run.play(steps, &["--library", &lib]);
+    run.play(steps, &["--library", &lib, "--game", &run.path("no-game"), "--user", &run.path("no-user")]);
     let listed = run.snapshot("listed.json");
     let readable: Vec<&str> = listed["app"]["library"]["entries"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap()).collect();
     assert_eq!(readable, ["north", "north"], "both healthy recordings are listed beside the bad file: {:#}", listed["app"]["library"]);

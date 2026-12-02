@@ -416,12 +416,13 @@ fn naval_battle_keeps_hulls_and_convoys_separate_reports_unknown_result_and_scro
     assert!(def_val.contains("Ships: 8"), "ships remain known when convoys are missing: {def_val}");
     assert!(def_val.contains(CONVOYS_NOT_RECORDED), "missing convoys name their refusal: {def_val}");
     assert!(nodes.iter().any(|n| n.name == "First Battle Fleet"));
-    assert!(nodes.iter().any(|n| n.name == "BNS Ship 39"), "all 40 named ships are listed");
-    assert!(bench.battles.get(id).unwrap().max_scroll() > 0.0, "long named-ship list scrolls");
+    assert!(!nodes.iter().any(|n| n.name.starts_with("BNS Ship")), "no ship is listed before the hour it was known to be lost");
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(120.0);
     bench.sync();
     let access = bench.battles.access(&bench.details, 1.0);
+    assert!(access[0].nodes.iter().any(|n| n.name == "BNS Ship 39"), "all 40 named ships are listed once the clock has passed their losses");
+    assert!(bench.battles.get(id).unwrap().max_scroll() > 0.0, "long named-ship list scrolls");
     assert!(
         access[0]
             .nodes
