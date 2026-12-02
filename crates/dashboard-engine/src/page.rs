@@ -59,6 +59,7 @@ pub struct FrameStats {
     pub rebuilt: usize,
     pub patch_bytes: usize,
     pub restamps: usize,
+    pub retimes: u64,
     pub placements_visited: usize,
     pub placements_touched: usize,
     pub projections: u64,
@@ -549,6 +550,7 @@ impl Page {
             let delta = widget.work().delta(before);
             stats.projections += delta.projections;
             stats.stepped += delta.stepped;
+            stats.retimes += delta.retimed;
             stats.rows_projected += delta.rows_projected;
             stats.rows_stepped += delta.rows_stepped;
             stats.rows_labeled += delta.rows_labeled;

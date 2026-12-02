@@ -142,5 +142,5 @@ pub static TABLE: View = View {
     reads: &[Read { dataset: &DECORATED, params: &[] }],
     options: &[COUNTRIES],
     choose: None,
-    program: Program::Table(program),
+    program: Program::Stamped(views::Stamped::Table(program)),
 };

@@ -577,5 +577,5 @@ pub static DOSSIER: View = View {
     reads: DOSSIER_READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Card(dossier),
+    program: Program::Stamped(views::Stamped::Card(dossier)),
 };

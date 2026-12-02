@@ -20,6 +20,10 @@ impl Family for Meters {
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
+    fn retime(_: &MeterModel, _: &MeterLayout, hour: i32) -> Option<crate::model::MeterDelta> {
+        Some(crate::model::MeterDelta { hour: Some(hour), ..crate::model::MeterDelta::default() })
+    }
+
     fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>) -> MeterLayout {
         layout::layout(model, next, state, body, cx)
     }

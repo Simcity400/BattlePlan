@@ -1270,27 +1270,65 @@ fn labels(name: &str) -> Arc<State> {
     Arc::new(State::new(table))
 }
 
+fn stamped_at(page: &mut Page, kit: &Kit, hour: i32, army: &Arc<State>, side: &Arc<State>) -> ((u64, u64, Body, Option<i32>), (usize, usize, usize)) {
+    let paused = clock(f64::from(hour), 0.0, false, 0);
+    for request in page.requests(&paused) {
+        let content = if page.engine().instance(request.source).descriptor.name == catalogue::ARMY.name { army } else { side };
+        page.deliver(Delivery { request, found: Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Table(Arc::clone(content)) } });
+    }
+    let mut patch = 0;
+    let stats = page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, p| patch += p.bytes());
+    let shown = page.panel_of::<widget_table::TableFamily>(0).and_then(|p| p.model()).map(|m| m.hour());
+    ((stats.projections, stats.rows_visited(), page.hosted(0).body().clone(), shown), (stats.rebuilt, stats.placements_touched, patch))
+}
+
+fn stamped_page() -> Page {
+    Page::new(vec![Placement { key: 1, view: &STAMPED, options: STAMPED.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 360.0) }], timeline::Span::new(0, 5_000).unwrap()).unwrap()
+}
+
 #[test]
 fn a_stamped_table_on_the_same_table_and_sides_restamps_and_any_change_projects_again() {
     let kit = Kit::new();
-    let mut page = Page::new(vec![Placement { key: 1, view: &STAMPED, options: STAMPED.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 360.0) }], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let mut page = stamped_page();
     let (first, second) = (army_parts(100), army_parts(172));
     let gap = Arc::new(State::with_missing(Table::new(Vec::new()), Arc::from("The army was not read at this hour")));
     let (alpha, renamed) = (labels("Alpha"), labels("Renamed"));
-    let mut at = |hour: i32, army: &Arc<State>, side: &Arc<State>| {
-        let paused = clock(f64::from(hour), 0.0, false, 0);
-        for request in page.requests(&paused) {
-            let content = if page.engine().instance(request.source).descriptor.name == catalogue::ARMY.name { army } else { side };
-            page.deliver(Delivery { request, found: Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Table(Arc::clone(content)) } });
-        }
-        let stats = page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
-        let shown = page.panel_of::<widget_table::TableFamily>(0).and_then(|p| p.model()).map(|m| m.hour());
-        (stats.projections, stats.rows_visited(), page.hosted(0).body().clone(), shown)
-    };
+    let mut at = |hour: i32, army: &Arc<State>, side: &Arc<State>| stamped_at(&mut page, &kit, hour, army, side).0;
     assert_eq!(at(100, &first, &alpha), (1, 3, Body::Picture, Some(100)));
     assert_eq!(at(124, &first, &alpha), (0, 0, Body::Picture, Some(124)), "the same table and sides at a later hour are the same model stamped with the hour");
     assert_eq!(at(148, &first, &renamed), (1, 3, Body::Picture, Some(148)), "a side that changed is a change");
     assert_eq!(at(172, &second, &renamed), (1, 3, Body::Picture, Some(172)), "a table that changed is a change");
     assert_eq!(at(196, &gap, &renamed).2, Body::NotRecorded { reason: Some("The army was not read at this hour".to_owned()), span: None }, "a gap is shown as not recorded");
     assert_eq!(at(220, &second, &renamed), (1, 3, Body::Picture, Some(220)), "after the gap the table is projected again, never restamped across it");
+}
+
+#[test]
+fn a_quiet_hour_moves_only_the_stamp_and_its_tooltip_and_tree_read_as_a_full_rebuild_at_that_hour() {
+    use crate::page::Input;
+    let kit = Kit::new();
+    let mut page = stamped_page();
+    let (first, second) = (army_parts(100), army_parts(172));
+    let (alpha, renamed) = (labels("Alpha"), labels("Renamed"));
+    let ((_, _, body, _), (rebuilt, touched, _)) = stamped_at(&mut page, &kit, 100, &first, &alpha);
+    assert_eq!((body, rebuilt, touched), (Body::Picture, 1, 1));
+    let (shown, quiet) = stamped_at(&mut page, &kit, 124, &first, &alpha);
+    assert_eq!(shown, (0, 0, Body::Picture, Some(124)));
+    assert_eq!(quiet, (0, 0, 0), "a quiet hour rebuilds nothing, touches no placement and patches nothing");
+    let mut direct = stamped_page();
+    stamped_at(&mut direct, &kit, 124, &first, &alpha);
+    let tree = page.hosted(0).semantics();
+    assert_eq!(tree, direct.hosted(0).semantics(), "the tree after a stamp is the tree of a full rebuild at that hour");
+    assert!(tree.iter().any(|n| n.role == scene_marks::Role::Table && n.hour == Some(124)), "the table node reads the stamped hour");
+    assert_eq!(page.hosted(0).drawn(), direct.hosted(0).drawn());
+    let row = tree.iter().find(|n| n.role == scene_marks::Role::Row).expect("a row node").bounds.centre();
+    for p in [&mut page, &mut direct] {
+        p.input(0, &kit.cx(), Input::Move(row));
+    }
+    let tip = page.hosted(0).tooltip().expect("a row tooltip");
+    assert_eq!(Some(&tip), direct.hosted(0).tooltip().as_ref(), "the tooltip after a stamp is the tooltip of a full rebuild at that hour");
+    assert_eq!(tip.hour, Some(124));
+    let (_, moved) = stamped_at(&mut page, &kit, 148, &first, &renamed);
+    assert_eq!((moved.0, moved.1), (1, 1), "a side that changed rebuilds what shows it");
+    let (_, changed) = stamped_at(&mut page, &kit, 172, &second, &renamed);
+    assert_eq!((changed.0, changed.1), (1, 1), "a table that changed rebuilds what shows it");
 }

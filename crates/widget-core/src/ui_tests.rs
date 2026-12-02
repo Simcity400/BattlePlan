@@ -828,6 +828,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
         }),
         ("want_art", |out| out.want_art(&Arc::from("flag:1"))),
         ("wake_after", |out| out.wake_after(250)),
+        ("clock", |out| out.clock(7)),
     ]
 }
 
@@ -885,6 +886,7 @@ fn every_declaration_through_out_survives_a_kept_group() {
     assert_eq!(scene.last_reconcile().groups_kept, 1);
     let mut full = Scene::new();
     full.reconcile_from(&mut fresh.b, Fades::NONE);
+    assert_eq!((scene.clock(), full.clock()), (Some(7), Some(7)), "clock");
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
     let (mut pk, mut pf) = (Pose::new(), Pose::new());
     pk.apply(kept.picture(), &Clock::still(1.0), &tokens, &mut scene);

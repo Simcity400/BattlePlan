@@ -75,7 +75,8 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     let rows_bottom = l.rows_top + l.viewport;
     let table_rect = Rect::new(l.body.x0, l.head.map_or(l.rows_top, |h| h.y0), l.body.x1, rows_bottom);
     let title = spec.title.as_deref().unwrap_or("Table");
-    let mut table = Node::new(table_key(), Role::Table, table_rect).name(title).hour(l.hour);
+    out.clock(model.hour);
+    let mut table = Node::new(table_key(), Role::Table, table_rect).name(title).clocked();
     if let Some(why) = l.order.unranked.as_deref().filter(|_| l.fit.rank_w > 0.0) {
         table = table.value(String::new(), why);
     }
