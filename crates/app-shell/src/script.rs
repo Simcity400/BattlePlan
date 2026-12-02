@@ -65,6 +65,7 @@ pub enum Step {
     DownOn(String),
     MoveBy { dx: f32, dy: f32 },
     UpHere,
+    Draw(bool),
 }
 
 pub fn down(at: egui::Pos2) -> Vec<egui::Event> {
@@ -109,6 +110,7 @@ pub enum Action {
     Resize([u32; 2]),
     Shot(PathBuf),
     Snapshot(PathBuf),
+    Draw(bool),
 }
 
 pub const CONFINED: &str = "A script step only touches files under the data folder or the scratch folder its script names first";
@@ -149,7 +151,8 @@ impl Action {
             | Action::WaitInput
             | Action::Resize(_)
             | Action::Shot(_)
-            | Action::Snapshot(_) => None,
+            | Action::Snapshot(_)
+            | Action::Draw(_) => None,
         }
     }
 }
@@ -230,6 +233,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::DownOn(label) => Action::DownOn(label),
         Step::MoveBy { dx, dy } => Action::MoveBy { dx, dy },
         Step::UpHere => Action::UpHere,
+        Step::Draw(on) => Action::Draw(on),
         Step::Wheel { x, y, dx, dy, unit } => {
             let unit = match unit.unwrap_or(WheelUnit::Point) {
                 WheelUnit::Point => egui::MouseWheelUnit::Point,
@@ -300,6 +304,7 @@ mod tests {
             Action::Visible(false),
             Action::Snapshot(PathBuf::from("out.json")),
             Action::Shot(PathBuf::from("out.png")),
+            Action::Draw(false),
         ];
         for step in &user_steps {
             assert!(allow(step, false).is_ok(), "user/record step allowed without --data");
