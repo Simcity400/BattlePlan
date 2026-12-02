@@ -516,12 +516,12 @@ impl Model {
     }
 
     fn update_press(&mut self) -> Vec<Effect> {
-        let state = self.update.as_ref();
-        let action = words::update_action(state);
         self.clear_error();
         if self.update_pending {
             return Vec::new();
         }
+        let state = self.update.as_ref();
+        let action = words::update_action(state);
         let work = match action {
             Some(Action::Check) => UpdateWork::Check,
             Some(Action::Download) if state.is_some_and(|state| state.available_version.is_some()) => UpdateWork::Download { from: self.view },
