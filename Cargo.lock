@@ -284,6 +284,7 @@ version = "0.1.0"
 dependencies = [
  "app-harness",
  "app-state",
+ "app-update-linux",
  "bake",
  "blake3",
  "catalogue",
