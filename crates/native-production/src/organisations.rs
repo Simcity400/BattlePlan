@@ -239,8 +239,12 @@ pub(crate) fn filter_country_rows(state: &State, tag: &str) -> Result<State, Str
         return Err(why.to_string());
     }
     let t = &state.table;
-    let owner_of = |key: &str| key.split_once('/').map_or(key, |(owner, _)| owner);
-    let tag_of = |owner: &str| owner.split_once('#').map_or(owner, |(t, _)| t);
+    fn owner_of(key: &str) -> &str {
+        key.split_once('/').map_or(key, |(owner, _)| owner)
+    }
+    fn tag_of(owner: &str) -> &str {
+        owner.split_once('#').map_or(owner, |(t, _)| t)
+    }
     let rows: Vec<usize> = (0..t.len()).filter(|&i| tag_of(owner_of(t.rows()[i].key.as_str())) == tag).collect();
     let mut owners: Vec<&str> = rows.iter().map(|&i| owner_of(t.rows()[i].key.as_str())).collect();
     owners.sort_unstable();
