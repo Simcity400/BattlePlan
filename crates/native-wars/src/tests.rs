@@ -2,11 +2,12 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, State as StateDef, TokenOf};
 use dataset::fold::{Dataset, Facts, Fold, Hour};
 use dataset::level::Held;
 use dataset::stream::{Dark, Reading, Stream, StreamDataset};
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Instance, Registration, State};
+use dataset::{Instance, Names, Registration, State};
 use replay_data::rows::{CountryLinkRow, OccupierTotalRow, Recorded, StateResistanceRow, StateRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
@@ -97,6 +98,37 @@ fn levels(state: u32, h: u32) -> (i64, i64) {
     (i64::from(state) * 500_000 + i64::from(h) * 1_000, i64::from(state) * 100_000 + i64::from(h) * 500)
 }
 
+struct StateDefs;
+
+impl DefinitionSource for StateDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+
+    fn state(&self, id: u32) -> Result<Option<StateDef>, String> {
+        Ok((id == 5).then(|| StateDef { name_key: Ok("ZZ_STATE_5".to_owned()) }))
+    }
+
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"wars-occupied-state-defs/v1");
+    }
+}
+
+fn state_facts() -> Facts {
+    let mut names = Names::default();
+    names.insert("ZZ_STATE_5", "Ashford Vale");
+    Facts {
+        names: Arc::new(names),
+        definitions: Arc::new(Definitions::with_source(Arc::new(StateDefs))),
+        ..Facts::default()
+    }
+}
+
 fn campaign(variant: Variant) -> Campaign {
     let recording = recording(1, |synthetic, h| {
         let holders: Vec<TagHolderRow> = (0..COUNT).map(|slot| holder(&tag(number(slot, h)), number(slot, h), slot, id(variant, slot, h))).collect();
@@ -114,7 +146,7 @@ fn campaign(variant: Variant) -> Campaign {
         }
     });
     let last = i32::try_from(HOURS).unwrap() - 1;
-    Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+    Campaign { facts: state_facts(), recording, stretches: vec![(0, 0, 44), (0, 50, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
 }
 
 fn defaults(registration: Registration) -> Instance {
@@ -532,8 +564,9 @@ fn occupied_states_show_each_state_with_active_resistance_hour_by_hour() {
     assert_eq!(seven, expected, "a row for every state whose resistance is active against an occupied country; none for an inactive one or one with no occupied country");
     assert_eq!(text(cell(at(7), "state#2", "name")), Some(("Northmarch".to_owned(), true)), "the custom name the game stored");
     assert_eq!(text(cell(at(7), "state#3", "name")), Some(("Vale of Osk".to_owned(), true)), "else the name its owner gave it");
-    assert_eq!(text(cell(at(7), "state#5", "name")), Some(("State 5".to_owned(), false)), "else the state's id, marked as not named");
-    assert!(why(cell(at(7), "state#5", "name")).is_some_and(|why| why.contains("content template")), "and it says why");
+    assert_eq!(text(cell(at(7), "state#5", "name")), Some(("Ashford Vale".to_owned(), true)), "else the localised template name from the recording's state definitions");
+    assert_eq!(text(cell(at(7), "state#6", "name")), Some(("State 6".to_owned(), false)), "else the state's id, marked as partial");
+    assert!(why(cell(at(7), "state#6", "name")).is_some_and(|why| why.contains("absent")), "and it says why");
     assert_eq!(text(cell(at(7), "state#1", "owner")).map(|t| t.0), Some(tag(owner_of(1))), "the owner is named through its country link and slot");
     assert_eq!(text(cell(at(7), "state#1", "occupier")).map(|t| t.0), Some(tag(occupier_of(1, 7))), "the occupier is the state's controller");
     assert!(matches!(cell(at(7), "state#1", "owner-art"), Some(Cell::Art(_)) | Some(Cell::Empty)), "the owner's flag sits beside its name");
@@ -555,7 +588,7 @@ fn occupied_states_are_keyed_by_state_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::occupied_states::DATASET);
     assert_eq!(stored(registration, Variant { ids: 7000, ..ORDINARY }), stored(registration, ORDINARY), "countries are named through their slots, so other ids on the same slots store the same bytes");
     assert_eq!(stored(registration, Variant { alias: true, ..ORDINARY }), stored(registration, ORDINARY), "a controller named through another link of the same slot is the same occupier");
-    pinned(registration, 1, "49596 bytes a2114b7d67b49460b444c02d14ba1331d035abd63a7d6eb874d2e384c04cf536");
+    pinned(registration, 2, "40107 bytes 8fb5f431f4a70a7dfb54a610b1e408d2eebb9e7e7e5ce9c67071444cfdda4fb8");
 }
 
 #[test]
