@@ -10,7 +10,7 @@ use widget_core::{Fixed, Format, Reason, Text, TextValue, Value};
 
 pub static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",
-    version: 2,
+    version: 3,
     title: "Intelligence agencies",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with a created intelligence agency at the hour",
@@ -39,6 +39,8 @@ pub static AGENCIES: Descriptor = Descriptor {
         .label("Counter-intelligence"),
         ColumnSpec::new("active", CellKind::Value, "Active operatives in the agency").label("Active operatives"),
         ColumnSpec::new("maximum", CellKind::Value, "Maximum operatives the agency screen shows, as recorded").label("Maximum operatives"),
+        ColumnSpec::new("defense-level", CellKind::Value, "The recorded counter-intelligence level as a number, the one the defense text formats; not recorded when the level was not recorded")
+            .label("Counter-intelligence level"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -78,6 +80,13 @@ const DEFENSE_BLANK: &str = "AGENCY_DEFENSE_LEVEL rendered an empty value";
 const ACTIVE_NOT_RECORDED: &str = "Active operative count was not recorded at this hour";
 const MAXIMUM_NOT_RECORDED: &str = "Maximum operative count was not recorded at this hour";
 const FIGURES: usize = 4;
+
+fn defense_level_cell(raw: Option<i64>) -> Cell {
+    match raw.map(|raw| Fixed::new(i128::from(raw), 5)) {
+        Some(Ok(level)) => Cell::Value(Value::known(level)),
+        Some(Err(_)) | None => Cell::Value(Value::NotRecorded(reason(DEFENSE_NOT_RECORDED))),
+    }
+}
 
 struct DefenseTemplate {
     prefix: String,
@@ -133,6 +142,7 @@ fn columns(defense_label: &str) -> Vec<Column> {
         .iter()
         .map(|c| match c.key {
             "defense" => Column::new(c.key, defense_label),
+            "defense-level" => Column::new(c.key, c.label).format(Format::Amount),
             _ if c.kind == CellKind::Value => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         })
@@ -318,6 +328,7 @@ impl Agencies {
             self.defense_cell(agency.defense_raw),
             int_cell(agency.active, ACTIVE_NOT_RECORDED),
             int_cell(agency.maximum, MAXIMUM_NOT_RECORDED),
+            defense_level_cell(agency.defense_raw),
         ];
         if whole || !self.shown.has(slot) {
             let mut cells = Vec::with_capacity(FIGURES + values.len());

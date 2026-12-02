@@ -45,6 +45,7 @@ pub struct BarsSpec {
     pub followed: Option<RowKey>,
     pub unranked: Option<Arc<str>>,
     pub unsplit: Option<Arc<str>>,
+    pub warnings: Arc<[Arc<str>]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +107,7 @@ pub mod col {
     pub const PAINT: &str = "paint";
     pub const SECTION: &str = "section";
     pub const ACTION: &str = "action";
+    pub const COUNTRY: &str = "country";
     pub const RANK: &str = "rank";
     pub const VALUE: &str = "value";
     pub const TARGET: &str = "target";
@@ -282,6 +284,11 @@ impl RowMut<'_> {
         self.set(col::ACTION, cell, "detail")
     }
 
+    pub fn country(self, tag: &str) -> Self {
+        let cell = Text::new(tag).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+        self.set(col::COUNTRY, cell, "country")
+    }
+
     pub fn in_out(self, inflow: Value, outflow: Value) -> Self {
         self.set(col::IN, Cell::Value(inflow), "in_out").set(col::OUT, Cell::Value(outflow), "in_out")
     }
@@ -387,7 +394,7 @@ fn admits(form: Form, t: &Table, was: Form, d: &TableDelta) -> Result<(), BuildE
 }
 
 fn base_columns() -> Vec<Column> {
-    [col::NAME, col::ART, col::PAINT, col::SECTION, col::ACTION, col::RANK].into_iter().map(|k| Column::new(k, k)).collect()
+    [col::NAME, col::ART, col::PAINT, col::SECTION, col::ACTION, col::COUNTRY, col::RANK].into_iter().map(|k| Column::new(k, k)).collect()
 }
 
 impl BarsBuilder {
@@ -412,6 +419,7 @@ impl BarsBuilder {
                 followed: None,
                 unranked: None,
                 unsplit: None,
+                warnings: Arc::from([]),
             },
             table: Table::new(columns),
             error: None,
@@ -633,6 +641,15 @@ impl BarsBuilder {
         self
     }
 
+    pub fn warn(&mut self, warning: &str) -> &mut Self {
+        if !self.spec.warnings.iter().any(|w| &**w == warning) {
+            let mut warnings = self.spec.warnings.to_vec();
+            warnings.push(warning.into());
+            self.spec.warnings = warnings.into();
+        }
+        self
+    }
+
     pub fn unranked(&mut self, why: &str) -> &mut Self {
         self.spec.unranked = Some(why.into());
         self
@@ -732,6 +749,7 @@ impl Codec for BarsSpec {
         w.opt(&self.followed, |w, k| k.encode(w));
         w.opt(&self.unranked, |w, s| w.str(s));
         w.opt(&self.unsplit, |w, s| w.str(s));
+        w.list(&self.warnings, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -752,7 +770,8 @@ impl Codec for BarsSpec {
         let followed = r.opt(RowKey::decode)?;
         let unranked = r.opt(Reader::str)?;
         let unsplit = r.opt(Reader::str)?;
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit })
+        let warnings = r.list(Reader::str)?.into();
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, warnings })
     }
 }
 

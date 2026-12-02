@@ -41,10 +41,11 @@ impl Family for Bars {
             match e {
                 ListEvent::Activate(target) => {
                     let row = target.row();
-                    if let Some(i) = model.rows.position(row)
-                        && let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text)
-                    {
+                    let Some(i) = model.rows.position(row) else { continue };
+                    if let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text) {
                         intents.push(Intent::OpenDetail { detail: Arc::from(detail.as_str()), subject: row.0.clone() });
+                    } else if let Some(tag) = cell(&model.rows, i, layout.cols.country).text().and_then(TextValue::text) {
+                        intents.push(Intent::ShowCountry { tag: Arc::from(tag.as_str()) });
                     }
                 }
                 ListEvent::Menu { target, at } => {

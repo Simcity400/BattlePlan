@@ -155,6 +155,7 @@ pub struct Look {
     pub icon: Option<Art>,
     pub missing: Option<Reason>,
     pub partial: Option<Reason>,
+    pub sort_by: Option<u16>,
 }
 
 impl Look {
@@ -178,6 +179,7 @@ impl Look {
             icon: None,
             missing: None,
             partial: None,
+            sort_by: None,
         }
     }
 }
@@ -1092,6 +1094,7 @@ impl Codec for Look {
         w.opt(&self.icon, |w, a| a.encode(w));
         w.opt(&self.missing, |w, m| m.encode(w));
         w.opt(&self.partial, |w, m| m.encode(w));
+        w.opt(&self.sort_by, |w, c| put_u16(w, *c));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1118,6 +1121,7 @@ impl Codec for Look {
             icon: r.opt(Art::decode)?,
             missing: r.opt(Reason::decode)?,
             partial: r.opt(Reason::decode)?,
+            sort_by: r.opt(u16_of)?,
         })
     }
 }

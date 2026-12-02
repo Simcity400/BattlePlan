@@ -547,11 +547,8 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
 
     let mut y = body.y0;
-    let mut warning_rects = Vec::with_capacity(spec.warnings.len());
-    for _ in spec.warnings.iter() {
-        warning_rects.push(Rect::new(body.x0, y, body.x1, y + st.warning_height));
-        y += st.warning_height;
-    }
+    let warning_rects = widget_core::states::warning_rects(spec.warnings.len(), body, y, cx);
+    y = warning_rects.last().map_or(y, |r| r.y1);
     let notice = noticed.map(|(drawn, spoken)| {
         let r = Rect::new(body.x0, y, body.x1, y + st.gap_row_height);
         y += st.gap_row_height;
@@ -602,7 +599,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                     (cx.shape(&f.drawn, TypeRole::BodyStrong, Some(pane_w - st.flag_w - st.flag_gap)), pane.art.clone(), ink)
                 });
             }
-            let warnings = spec.warnings.iter().zip(&warning_rects).map(|(w, r)| (*r, cx.shape(w, TypeRole::Label, Some(body.width())))).collect();
+            let warnings = spec.warnings.iter().zip(&warning_rects).map(|(w, r)| (*r, widget_core::states::warning_text(w, body, cx))).collect();
             let mut heads = Vec::new();
             if let Some(h) = head {
                 for p in &panes {
