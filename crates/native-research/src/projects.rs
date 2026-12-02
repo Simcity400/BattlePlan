@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::definitions::{Definitions, LEXICON, Lexicon};
+use dataset::definitions::{Definitions, LEXICON, Lexicon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
@@ -9,7 +9,7 @@ use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
 use widget_core::model::{Cell, Column, Paint, RowKey};
-use widget_core::{Fixed, Format, Text, TextValue, Value};
+use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const COL_OWNER: &str = "owner";
 pub const COL_LOCAL: &str = "local";
@@ -21,6 +21,7 @@ pub const COL_PROGRESS: &str = "progress";
 pub const COL_SCIENTIST: &str = "scientist";
 pub const COL_SCIENTIST_ART: &str = "scientist-art";
 pub const COL_COMPLETED_AT: &str = "completed-at";
+pub const COL_SPECIALIZATION: &str = "specialization";
 
 pub const STATE_RUNNING: &str = "Running";
 pub const STATE_PAUSED: &str = "Paused";
@@ -30,8 +31,8 @@ pub const STATE_UNKNOWN: &str = "Unknown";
 
 pub const NOT_RECORDED_AT_DATE: &str = "Special projects were not recorded at this date.";
 pub const COMPLETION_DATE_MISSING: &str = "The completion date was not recorded";
+pub const ALREADY_COMPLETE: &str = "Already complete when the project was first recorded";
 pub const NO_SCIENTIST: &str = "No scientist";
-pub const AUTHORED_SCIENTIST_UNAVAILABLE: &str = "The scientist's authored name comes from character definitions, which the bake definitions do not read yet";
 pub const UNKNOWN_PROGRAM_REF: &str = "The project program reference has an unknown native type";
 pub const UNKNOWN_SCIENTIST_REF: &str = "The scientist reference has an unknown native type";
 
@@ -65,6 +66,7 @@ pub static PROJECTS: Descriptor = Descriptor {
         ColumnSpec::new(COL_SCIENTIST, CellKind::Text, "The assigned scientist's name, not applicable when unassigned, or not recorded naming why").label("Scientist"),
         ColumnSpec::new(COL_SCIENTIST_ART, CellKind::Art, "The assigned scientist's large portrait handle; empty when unassigned or unavailable"),
         ColumnSpec::new(COL_COMPLETED_AT, CellKind::Value, "The completion game hour from ProjectHistory for completed projects; not recorded when undated; empty otherwise").label("Completed"),
+        ColumnSpec::new(COL_SPECIALIZATION, CellKind::Text, "The special project's specialization name from the recording's content definitions; empty when unauthored").label("Specialization"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -91,7 +93,12 @@ pub static PROJECT_NAMES: Descriptor = Descriptor {
     title: "Special project names",
     shape: Shape::Table,
     key: "#{definition_id} for every special project definition seen in Projects from the stretch's first hour through the hour",
-    columns: &[NAME, PAINT, ART],
+    columns: &[
+        NAME,
+        PAINT,
+        ART,
+        ColumnSpec::new(COL_SPECIALIZATION, CellKind::Text, "The special project's specialization name from the recording's content definitions").label("Specialization"),
+    ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -110,7 +117,7 @@ const PROJECT_FIELDS: [&str; 6] = [
 ];
 const HISTORY_ENTRY_FIELDS: [&str; 3] = ["prototype_reward_handle", "option_handle", "date"];
 const PROGRAM_FIELDS: [&str; 1] = ["scientist"];
-const CHARACTER_FIELDS: [&str; 1] = ["token"];
+const CHARACTER_FIELDS: [&str; 2] = ["token", "name_token_id"];
 const PORTRAIT_FIELDS: [&str; 1] = ["portraits"];
 
 pub static DATASET: Dataset = Dataset {
@@ -128,7 +135,7 @@ pub static DATASET: Dataset = Dataset {
         LEXICON,
     ],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::RunStart,
     series: false,
     open: |_, facts| fold::lent(Projects::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
@@ -282,7 +289,15 @@ fn known_text(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
 
-fn resolve_project_name(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
+fn partial_text(words: &str, why: &str) -> TextValue {
+    let r = reason(why);
+    match Text::new(words) {
+        Ok(text) => TextValue::Partial { text, reason: r, bound: Bound::Partial },
+        Err(_) => TextValue::NotRecorded(r),
+    }
+}
+
+fn fallback_project_name(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
     if let Some(tag) = tag {
         let prefixed = format!("{tag}_{token}");
         if let Ok(Some(localised)) = names.get(&prefixed)
@@ -294,7 +309,7 @@ fn resolve_project_name(names: &Names, tag: Option<&str>, token: &str) -> TextVa
     names.text(token)
 }
 
-fn resolve_project_art(definitions: &Definitions, tag: Option<&str>, token: &str, name: &TextValue) -> Cell {
+fn fallback_project_art(definitions: &Definitions, tag: Option<&str>, token: &str, name: &TextValue) -> Cell {
     let prefix = if token.starts_with("GFX_") { "" } else { "GFX_" };
     let short: String = name.text().map_or(token, |t| t.as_str()).chars().take(12).collect();
     if let Some(tag) = tag {
@@ -311,6 +326,41 @@ fn resolve_project_art(definitions: &Definitions, tag: Option<&str>, token: &str
         return Cell::Art(dataset::art::sprite(PLACEHOLDER_ICON, short));
     }
     Cell::Empty
+}
+
+fn resolve_project(names: &Names, definitions: &Definitions, tag: Option<&str>, token: &str) -> (TextValue, Cell, Cell) {
+    match definitions.special_project(token, tag) {
+        Ok(Some(info)) => {
+            let name = names.text(&info.name_key);
+            let short: String = name.text().map_or(token, |t| t.as_str()).chars().take(12).collect();
+            let art = match info.icon {
+                Ok(Some(sprite)) => Cell::Art(dataset::art::sprite(&sprite, short)),
+                Ok(None) | Err(_) => Cell::Empty,
+            };
+            let spec = match info.specialization_key {
+                Ok(Some(key)) => Cell::Text(names.text(&key)),
+                Ok(None) => Cell::Empty,
+                Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+            };
+            (name, art, spec)
+        }
+        Ok(None) => {
+            let fallback = fallback_project_name(names, tag, token);
+            let why = format!("Special project {token} is absent from the recording's content definitions");
+            let name = match fallback {
+                TextValue::Known(t) => TextValue::Partial { text: t, reason: reason(&why), bound: Bound::Partial },
+                other => other,
+            };
+            let art = fallback_project_art(definitions, tag, token, &name);
+            (name, art, Cell::Empty)
+        }
+        Err(why) if why == NOT_OPENED => {
+            let name = fallback_project_name(names, tag, token);
+            let art = fallback_project_art(definitions, tag, token, &name);
+            (name, art, Cell::Empty)
+        }
+        Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty, Cell::Empty),
+    }
 }
 
 fn holder_tag<'a>(holders: &'a Holders, slot: u32) -> Option<&'a str> {
@@ -339,13 +389,14 @@ pub struct Projects {
     project_cols: [usize; 6],
     history_cols: [usize; 3],
     program_col: usize,
-    character_col: usize,
+    character_cols: [usize; 2],
     portrait_col: usize,
     links_by_slot: BTreeMap<u32, BTreeSet<u32>>,
     link_slot_of: HashMap<u32, u32>,
     projects: BTreeMap<(u32, u32), RawProject>,
     projects_by_owner: HashMap<u32, BTreeSet<u32>>,
     completions: BTreeMap<(u32, u32, u32), CompletionEntry>,
+    first_state: HashMap<(u32, u32), ProjectPhase>,
     history_complete: bool,
     emitted: HashMap<u32, Vec<RowId>>,
     refused: bool,
@@ -364,13 +415,14 @@ impl Projects {
             project_cols: PROJECT_FIELDS.map(|f| fold::column(TableId::Projects, f)),
             history_cols: HISTORY_ENTRY_FIELDS.map(|f| fold::column(TableId::ProjectHistory, f)),
             program_col: fold::column(TableId::ProjectPrograms, PROGRAM_FIELDS[0]),
-            character_col: fold::column(TableId::Characters, CHARACTER_FIELDS[0]),
+            character_cols: CHARACTER_FIELDS.map(|f| fold::column(TableId::Characters, f)),
             portrait_col: fold::column(TableId::CharacterPortraits, PORTRAIT_FIELDS[0]),
             links_by_slot: BTreeMap::new(),
             link_slot_of: HashMap::new(),
             projects: BTreeMap::new(),
             projects_by_owner: HashMap::new(),
             completions: BTreeMap::new(),
+            first_state: HashMap::new(),
             history_complete: false,
             emitted: HashMap::new(),
             refused: false,
@@ -429,7 +481,7 @@ impl Projects {
         }
     }
 
-    fn scientist_cells(&self, program_ref: u64, programs: &In<'_>, characters: &In<'_>, portraits: &In<'_>) -> (Cell, Cell) {
+    fn scientist_cells(&self, program_ref: u64, programs: &In<'_>, characters: &In<'_>, portraits: &In<'_>, tokens: &In<'_>) -> (Cell, Cell) {
         if program_ref == 0 {
             return (Cell::Text(TextValue::NotApplicable(reason(NO_SCIENTIST))), Cell::Empty);
         }
@@ -454,12 +506,33 @@ impl Projects {
         let name_cell = if !characters.complete() {
             Cell::Text(TextValue::NotRecorded(reason(&characters.refusal(TableId::Characters))))
         } else if let Some(c_slot) = characters.find(u128::from(char_id)) {
-            match characters.text(self.character_col, c_slot) {
+            match characters.text(self.character_cols[0], c_slot) {
                 Some(bytes) if !bytes.is_empty() => match std::str::from_utf8(bytes) {
-                    Ok(saved) => Cell::Text(self.names.text(saved)),
+                    Ok(saved) => Cell::Text(match self.names.get(saved) {
+                        Ok(Some(localised)) => known_text(&localised),
+                        Ok(None) => known_text(saved),
+                        Err(why) => partial_text(saved, &why),
+                    }),
                     Err(_) => Cell::Text(TextValue::NotRecorded(reason("The scientist's recorded name key is not text"))),
                 },
-                _ => Cell::Text(TextValue::NotRecorded(reason(AUTHORED_SCIENTIST_UNAVAILABLE))),
+                _ => match characters.number(self.character_cols[1], c_slot).and_then(|v| u32::try_from(v).ok()).filter(|&tid| tid != 0) {
+                    Some(tid) => match self.lexicon.spelling(tokens, tid) {
+                        Ok(Some(script_token)) => match self.definitions.character_info(script_token) {
+                            Ok(Some(info)) => Cell::Text(match info.name_key {
+                                Ok(Some(key)) => self.names.text(&key),
+                                Ok(None) => self.names.text(script_token),
+                                Err(why) => TextValue::NotRecorded(reason(&why)),
+                            }),
+                            Ok(None) => Cell::Text(self.names.text(script_token)),
+                            Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+                        },
+                        Ok(None) => Cell::Text(TextValue::NotRecorded(reason(&format!(
+                            "Scientist script token {tid} is not recorded in LexicalTokens"
+                        )))),
+                        Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+                    },
+                    None => Cell::Text(TextValue::NotRecorded(reason("The scientist's character has no recorded name or script token"))),
+                },
             }
         } else {
             Cell::Text(TextValue::NotRecorded(reason(&format!("Character {char_id} was not recorded"))))
@@ -480,11 +553,16 @@ impl Projects {
     }
 
     fn completion_cell(&self, owner: u32, local: u32, slices: &In<'_>, hour: i32) -> Cell {
+        let missing_why = if self.first_state.get(&(owner, local)) == Some(&ProjectPhase::Completed) {
+            ALREADY_COMPLETE
+        } else {
+            COMPLETION_DATE_MISSING
+        };
         if !self.history_complete {
-            return Cell::Value(Value::NotRecorded(reason(COMPLETION_DATE_MISSING)));
+            return Cell::Value(Value::NotRecorded(reason(missing_why)));
         }
         let Some(hist_read) = self.slice_hour(slices, HISTORY_TABLE, owner).filter(|&h| h <= hour) else {
-            return Cell::Value(Value::NotRecorded(reason(COMPLETION_DATE_MISSING)));
+            return Cell::Value(Value::NotRecorded(reason(missing_why)));
         };
         let latest = self
             .completions
@@ -494,7 +572,7 @@ impl Projects {
             .max();
         match latest {
             Some(date) => Cell::Value(Value::known(Fixed::integer(i128::from(date)))),
-            None => Cell::Value(Value::NotRecorded(reason(COMPLETION_DATE_MISSING))),
+            None => Cell::Value(Value::NotRecorded(reason(missing_why))),
         }
     }
 
@@ -525,20 +603,18 @@ impl Projects {
                     continue;
                 }
                 let phase = classify_phase(row.phase, row.started, row.program_ref, row.not_completed);
+                self.first_state.entry((owner, local)).or_insert(phase);
                 let progress = progress_value(row.phase, row.not_completed, row.prototype_progress);
-                let (name, art) = match self.lexicon.spelling(&tables.tokens, row.definition_id) {
-                    Ok(Some(token)) => {
-                        let name = resolve_project_name(&self.names, tag, token);
-                        let art = resolve_project_art(&self.definitions, tag, token, &name);
-                        (name, art)
-                    }
+                let (name, art, spec) = match self.lexicon.spelling(&tables.tokens, row.definition_id) {
+                    Ok(Some(token)) => resolve_project(&self.names, &self.definitions, tag, token),
                     Ok(None) => (
                         TextValue::NotRecorded(reason(&format!("Project definition {} is not recorded in LexicalTokens", row.definition_id))),
                         Cell::Empty,
+                        Cell::Empty,
                     ),
-                    Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty),
+                    Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty, Cell::Empty),
                 };
-                let (scientist_cell, scientist_art) = self.scientist_cells(row.program_ref, &tables.programs, &tables.characters, &tables.portraits);
+                let (scientist_cell, scientist_art) = self.scientist_cells(row.program_ref, &tables.programs, &tables.characters, &tables.portraits, &tables.tokens);
                 let completed_cell = if phase == ProjectPhase::Completed {
                     self.completion_cell(owner, local, &tables.slices, hour)
                 } else {
@@ -560,6 +636,7 @@ impl Projects {
                         scientist_cell,
                         scientist_art,
                         completed_cell,
+                        spec,
                     ],
                 );
                 keys.push(id);
@@ -571,6 +648,9 @@ impl Projects {
 
 impl Fold for Projects {
     fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.first_state.clear();
+        }
         let holders = at.holders();
         let links = at.input(2);
         let slices = at.input(3);
@@ -793,6 +873,7 @@ impl Fold for Projects {
 
     fn gap(&mut self, reason: &str) {
         self.clear_cache();
+        self.first_state.clear();
         self.shown.clear();
         self.shown.refuse(Some(Arc::from(reason)));
         self.refused = true;
@@ -1028,20 +1109,21 @@ impl ProjectNames {
         if self.seen.get(&def_id) == Some(&spelling) {
             return;
         }
-        let (name, art) = match &spelling {
-            Ok(Some(tok)) => {
-                let name = resolve_project_name(&self.names, None, tok);
-                let art = resolve_project_art(&self.definitions, None, tok, &name);
-                (name, art)
-            }
+        let (name, art, spec) = match &spelling {
+            Ok(Some(tok)) => resolve_project(&self.names, &self.definitions, None, tok),
             Ok(None) => (
                 TextValue::NotRecorded(reason(&format!("Project definition {def_id} is not recorded in LexicalTokens"))),
                 Cell::Empty,
+                Cell::Empty,
             ),
-            Err(why) => (TextValue::NotRecorded(reason(why)), Cell::Empty),
+            Err(why) => (TextValue::NotRecorded(reason(why)), Cell::Empty, Cell::Empty),
         };
         self.seen.insert(def_id, spelling);
-        self.shown.set(def_id, RowKey::new(format!("#{def_id}")), vec![Cell::Text(name), Cell::Paint(Paint::Series((def_id % 10) as u8)), art]);
+        self.shown.set(
+            def_id,
+            RowKey::new(format!("#{def_id}")),
+            vec![Cell::Text(name), Cell::Paint(Paint::Series((def_id % 10) as u8)), art, spec],
+        );
     }
 }
 
@@ -1111,7 +1193,9 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
+    use dataset::definitions::{
+        CharacterInfo, Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, SpecialProjectInfo, Sprite, TokenOf,
+    };
     use dataset::testing::{Campaign, holder, recording, snapshot};
     use dataset::{Facts, Names};
     use replay_data::rows::{
@@ -1137,6 +1221,29 @@ pub(crate) mod tests {
             Ok((name == "GFX_zz_sp_prism" || name == "GFX_KQA_zz_sp_turbine")
                 .then(|| Sprite { texture: Some("gfx/syn_sp.png".to_owned()), frames: 1 }))
         }
+        fn character_info(&self, script_token: &str) -> Result<Option<CharacterInfo>, String> {
+            Ok((script_token == "zz_sci_authored").then(|| CharacterInfo {
+                name_key: Ok(Some("ZZ_SCI_AUTHORED_NAME".to_owned())),
+                small_portrait: Ok(None),
+            }))
+        }
+        fn special_project(&self, token: &str, tag: Option<&str>) -> Result<Option<SpecialProjectInfo>, String> {
+            match token {
+                "zz_sp_prism" => Ok(Some(SpecialProjectInfo {
+                    name_key: "ZZ_SP_PRISM_CUSTOM".to_owned(),
+                    specialization: Some("zz_spec_optics".to_owned()),
+                    specialization_key: Ok(Some("zz_spec_optics".to_owned())),
+                    icon: Ok(Some("GFX_zz_sp_prism".to_owned())),
+                })),
+                "zz_sp_turbine" => Ok(Some(SpecialProjectInfo {
+                    name_key: if tag == Some("KQA") { "KQA_zz_sp_turbine" } else { "zz_sp_turbine" }.to_owned(),
+                    specialization: Some("zz_spec_propulsion".to_owned()),
+                    specialization_key: Ok(Some("zz_spec_propulsion".to_owned())),
+                    icon: Ok(Some(if tag == Some("KQA") { "GFX_KQA_zz_sp_turbine" } else { "GFX_zz_sp_turbine" }.to_owned())),
+                })),
+                _ => Ok(None),
+            }
+        }
         fn digest(&self, hash: &mut Hasher) {
             hash.update(b"syn-projects-defs");
         }
@@ -1144,10 +1251,13 @@ pub(crate) mod tests {
 
     pub(crate) fn projects_campaign() -> Campaign {
         let mut names = Names::default();
-        names.insert("zz_sp_prism", "Prism Beam");
+        names.insert("ZZ_SP_PRISM_CUSTOM", "Prism Beam");
         names.insert("KQA_zz_sp_turbine", "Qarn Flux Turbine");
         names.insert("zz_sp_turbine", "Flux Turbine");
+        names.insert("zz_spec_optics", "Optics Lab");
+        names.insert("zz_spec_propulsion", "Propulsion Works");
         names.insert("zz_sci_maren", "Dr. Maren Kolv");
+        names.insert("ZZ_SCI_AUTHORED_NAME", "Prof. Taro Veln");
         let rec = recording(36, |s, h| {
             let hour = h as i32;
             snapshot(
@@ -1167,6 +1277,7 @@ pub(crate) mod tests {
                 &[
                     LexicalTokenRow { token: 50, literal: b"zz_sp_prism".to_vec() },
                     LexicalTokenRow { token: 51, literal: b"zz_sp_turbine".to_vec() },
+                    LexicalTokenRow { token: 52, literal: b"zz_sci_authored".to_vec() },
                 ],
             );
             snapshot(
@@ -1181,9 +1292,25 @@ pub(crate) mod tests {
                 return;
             }
             let prog_ref = (u64::from(900u32) << 32) | u64::from(PROGRAM_REFERENCE);
+            let prog_auth_ref = (u64::from(901u32) << 32) | u64::from(PROGRAM_REFERENCE);
             let sci_ref = (u64::from(77u32) << 32) | u64::from(CHARACTER_REFERENCE);
-            snapshot(s, TableId::ProjectPrograms, &[ProjectProgramRow { id: 900, owner: 100, scientist: sci_ref, ..Default::default() }]);
-            snapshot(s, TableId::Characters, &[CharacterRow { id: 77, token: b"zz_sci_maren".to_vec(), ..Default::default() }]);
+            let sci_auth_ref = (u64::from(78u32) << 32) | u64::from(CHARACTER_REFERENCE);
+            snapshot(
+                s,
+                TableId::ProjectPrograms,
+                &[
+                    ProjectProgramRow { id: 900, owner: 100, scientist: sci_ref, ..Default::default() },
+                    ProjectProgramRow { id: 901, owner: 100, scientist: sci_auth_ref, ..Default::default() },
+                ],
+            );
+            snapshot(
+                s,
+                TableId::Characters,
+                &[
+                    CharacterRow { id: 77, token: b"zz_sci_maren".to_vec(), ..Default::default() },
+                    CharacterRow { id: 78, token: Vec::new(), name_token_id: 52, ..Default::default() },
+                ],
+            );
             snapshot(
                 s,
                 TableId::CharacterPortraits,
@@ -1218,7 +1345,7 @@ pub(crate) mod tests {
                 owner: 100,
                 local_id: 2,
                 definition_id: 51,
-                program_reference: prog_ref,
+                program_reference: prog_auth_ref,
                 started: 1,
                 state: ProjectState {
                     current_offset: PHASE_PAUSED,
@@ -1235,6 +1362,15 @@ pub(crate) mod tests {
                 program_reference: 0,
                 started: 0,
                 state: ProjectState { current_offset: PHASE_ACTIVE, not_completed: 1, ..Default::default() },
+                ..Default::default()
+            });
+            projs.push(ProjectRow {
+                owner: 100,
+                local_id: 4,
+                definition_id: 50,
+                program_reference: 0,
+                started: 1,
+                state: ProjectState { current_offset: PHASE_COMPLETED, not_completed: 0, prototype_progress: 100, ..Default::default() },
                 ..Default::default()
             });
             snapshot(s, TableId::Projects, &projs);
@@ -1280,7 +1416,12 @@ pub(crate) mod tests {
         let p2 = s10.table.position(&RowKey::from("KQA#0/p/100/2")).expect("paused project");
         assert_eq!(s10.table.cell(p2, col(s10, COL_STATE)).text().and_then(TextValue::text).map(|t| t.as_str()), Some(STATE_PAUSED));
         assert_eq!(s10.table.cell(p2, col(s10, COL_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Qarn Flux Turbine"));
+        assert_eq!(s10.table.cell(p2, col(s10, COL_SCIENTIST)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Prof. Taro Veln"));
+        assert_eq!(s10.table.cell(p2, col(s10, COL_SPECIALIZATION)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Propulsion Works"));
         assert!(matches!(s10.table.cell(p2, col(s10, COL_ART)), Cell::Art(a) if a.handle.contains("GFX_KQA_zz_sp_turbine")));
+
+        let p4 = s10.table.position(&RowKey::from("KQA#0/p/100/4")).expect("already completed project");
+        assert!(matches!(s10.table.cell(p4, col(s10, COL_COMPLETED_AT)), Cell::Value(Value::NotRecorded(r)) if r.as_str() == ALREADY_COMPLETE));
 
         assert!(s10.table.position(&RowKey::from("KQA#0/p/100/3")).is_none(), "unstarted template is not visible");
 

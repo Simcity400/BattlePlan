@@ -13,8 +13,8 @@ use widget_core::{Art, Text, TextValue, Value};
 use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
 use crate::projects::{
-    COL_ART, COL_COMPLETED_AT, COL_LOCAL, COL_NAME, COL_OWNER, COL_PROGRESS, COL_STATE, PROJECT_HISTORY, PROJECT_NAMES, PROJECTS, STATE_COMPLETED,
-    STATE_PAUSED, STATE_RUNNING, project_lane_local, project_lane_slot,
+    COL_ART, COL_COMPLETED_AT, COL_LOCAL, COL_NAME, COL_OWNER, COL_PROGRESS, COL_SPECIALIZATION, COL_STATE, PROJECT_HISTORY, PROJECT_NAMES, PROJECTS,
+    STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, project_lane_local, project_lane_slot,
 };
 
 pub const CHOOSE: &str = "Choose a country to see its special projects.";
@@ -122,6 +122,7 @@ fn whole(cell: &Cell) -> Option<i64> {
 struct LiveProject {
     name: TextValue,
     art: Option<Art>,
+    specialization: Option<String>,
     state: String,
     progress: Option<i64>,
     completed_at: Option<i32>,
@@ -129,14 +130,20 @@ struct LiveProject {
 
 impl LiveProject {
     fn subtitle(&self) -> Option<TextValue> {
-        match self.state.as_str() {
-            STATE_RUNNING => self.progress.map(|p| known(&format!("In progress \u{00b7} {p}%"))).or_else(|| Some(known("In progress"))),
-            STATE_PAUSED => self.progress.map(|p| known(&format!("Paused \u{00b7} {p}%"))).or_else(|| Some(known("Paused"))),
+        let status = match self.state.as_str() {
+            STATE_RUNNING => self.progress.map(|p| format!("In progress \u{00b7} {p}%")).or_else(|| Some("In progress".to_owned())),
+            STATE_PAUSED => self.progress.map(|p| format!("Paused \u{00b7} {p}%")).or_else(|| Some("Paused".to_owned())),
             STATE_COMPLETED => match self.completed_at {
-                Some(h) => Some(known(&format!("Completed \u{00b7} {}", format_day(h)))),
-                None => Some(known("Completed")),
+                Some(h) => Some(format!("Completed \u{00b7} {}", format_day(h))),
+                None => Some("Completed".to_owned()),
             },
             _ => None,
+        };
+        match (self.specialization.as_deref(), status.as_deref()) {
+            (Some(spec), Some(st)) => Some(known(&format!("{spec} \u{00b7} {st}"))),
+            (Some(spec), None) => Some(known(spec)),
+            (None, Some(st)) => Some(known(st)),
+            (None, None) => None,
         }
     }
 }
@@ -160,6 +167,7 @@ fn live_projects_for(beside: &Beside<'_>, tag: &str) -> BTreeMap<u32, LiveProjec
     ) else {
         return map;
     };
+    let spec_c = state.table.column(COL_SPECIALIZATION);
     for key in holders(&state.table, tag) {
         let Some(at) = state.table.position(key) else { continue };
         let cells = &state.table.rows()[at].cells;
@@ -177,9 +185,10 @@ fn live_projects_for(beside: &Beside<'_>, tag: &str) -> BTreeMap<u32, LiveProjec
             Cell::Art(a) => Some(a.clone()),
             _ => None,
         };
+        let specialization = spec_c.and_then(|c| cells[c].text()).and_then(TextValue::text).map(|t| t.as_str().to_owned());
         let progress = whole(&cells[prog_c]);
         let completed_at = whole(&cells[comp_c]).and_then(|v| i32::try_from(v).ok());
-        map.insert(local, LiveProject { name, art, state: st, progress, completed_at });
+        map.insert(local, LiveProject { name, art, specialization, state: st, progress, completed_at });
     }
     map
 }
@@ -449,13 +458,18 @@ mod tests {
                     known_cell("Dr. Maren Kolv"),
                     Cell::Empty,
                     Cell::Empty,
+                    known_cell("Propulsion Works"),
                 ],
             )
             .unwrap();
 
         let mut names_table = Table::new(names_columns());
-        names_table.push(RowKey::from("#50"), vec![known_cell("Prism Beam"), Cell::Paint(Paint::Series(0)), Cell::Empty]).unwrap();
-        names_table.push(RowKey::from("#51"), vec![known_cell("Flux Turbine"), Cell::Paint(Paint::Series(1)), Cell::Empty]).unwrap();
+        names_table
+            .push(RowKey::from("#50"), vec![known_cell("Prism Beam"), Cell::Paint(Paint::Series(0)), Cell::Empty, known_cell("Optics Lab")])
+            .unwrap();
+        names_table
+            .push(RowKey::from("#51"), vec![known_cell("Flux Turbine"), Cell::Paint(Paint::Series(1)), Cell::Empty, known_cell("Propulsion Works")])
+            .unwrap();
 
         let sides = [
             Side::Read(Arc::new(h_state)),

@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
+use dataset::definitions::{
+    CharacterInfo, Decision, DefinitionSource, Definitions, DoctrineChoice, DoctrineFolderInfo, DoctrineReward, DoctrineSubInfo, Focus, Goal, Hasher,
+    Idea, LeaderTrait, Operation, ResearchFolder, SpecialProjectInfo, Sprite, TechnologyDetails, TokenOf,
+};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Names};
 use replay_data::rows::{
@@ -26,6 +29,87 @@ impl DefinitionSource for PinDefs {
         Ok(matches!(name, "GFX_zz_optic_relay_medium" | "GFX_zz_coil_lattice_medium" | "GFX_zz_sp_prism" | "GFX_P00_zz_sp_turbine")
             .then(|| Sprite { texture: Some("gfx/syn_pin.png".to_owned()), frames: 1 }))
     }
+    fn research_folders(&self) -> Result<Vec<ResearchFolder>, String> {
+        Ok(vec![
+            ResearchFolder { key: "zz_optics_folder".to_owned(), available: Some(true) },
+            ResearchFolder { key: "zz_coil_folder".to_owned(), available: Some(true) },
+        ])
+    }
+    fn technology_details(&self, token: &str, _database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
+        match token {
+            "zz_optic_relay" => Ok(Some(TechnologyDetails {
+                name_key: Ok("zz_optic_relay".to_owned()),
+                folder: Ok(Some("zz_optics_folder".to_owned())),
+                icon: Ok(Some("GFX_zz_optic_relay_medium".to_owned())),
+            })),
+            "zz_coil_lattice" => Ok(Some(TechnologyDetails {
+                name_key: Ok("zz_coil_lattice".to_owned()),
+                folder: Ok(Some("zz_coil_folder".to_owned())),
+                icon: Ok(Some("GFX_zz_coil_lattice_medium".to_owned())),
+            })),
+            _ => Ok(None),
+        }
+    }
+    fn doctrine_folders(&self) -> Result<Vec<String>, String> {
+        Ok(vec!["zz_land_manual".to_owned(), "zz_air_manual".to_owned()])
+    }
+    fn doctrine_folder(&self, token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
+        match token {
+            "zz_land_manual" | "zz_air_manual" => Ok(Some(DoctrineFolderInfo {
+                name_key: Ok(Some(token.to_owned())),
+                icon: Ok(None),
+            })),
+            _ => Ok(None),
+        }
+    }
+    fn doctrine_grand(&self, token: &str) -> Result<Option<DoctrineChoice>, String> {
+        Ok((token == "zz_grand_spear").then(|| DoctrineChoice {
+            name_key: Ok(Some("zz_grand_spear".to_owned())),
+            icon: Ok(None),
+        }))
+    }
+    fn doctrine_track_name_key(&self, grand_token: &str, track_ordinal: usize) -> Result<Option<String>, String> {
+        if grand_token != "zz_grand_spear" {
+            return Ok(None);
+        }
+        Ok(match track_ordinal {
+            0 => Some("zz_track_van".to_owned()),
+            1 => Some("zz_track_flank".to_owned()),
+            _ => None,
+        })
+    }
+    fn doctrine_sub(&self, token: &str) -> Result<Option<DoctrineSubInfo>, String> {
+        Ok((token == "zz_sub_flank").then(|| DoctrineSubInfo {
+            choice: DoctrineChoice { name_key: Ok(Some("zz_sub_flank".to_owned())), icon: Ok(None) },
+            rewards: Ok(vec![
+                DoctrineReward { token: "step_a".to_owned(), name_key: "zz_sub_flank_step_a".to_owned(), threshold_fixed5: Ok(10_000_000) },
+                DoctrineReward { token: "step_b".to_owned(), name_key: "zz_sub_flank_step_b".to_owned(), threshold_fixed5: Ok(15_000_000) },
+            ]),
+        }))
+    }
+    fn character_info(&self, script_token: &str) -> Result<Option<CharacterInfo>, String> {
+        Ok((script_token == "zz_sci_maren").then(|| CharacterInfo {
+            name_key: Ok(Some("zz_sci_maren".to_owned())),
+            small_portrait: Ok(None),
+        }))
+    }
+    fn special_project(&self, token: &str, tag: Option<&str>) -> Result<Option<SpecialProjectInfo>, String> {
+        match token {
+            "zz_sp_prism" => Ok(Some(SpecialProjectInfo {
+                name_key: "zz_sp_prism".to_owned(),
+                specialization: Some("zz_spec_optics".to_owned()),
+                specialization_key: Ok(Some("zz_spec_optics".to_owned())),
+                icon: Ok(Some("GFX_zz_sp_prism".to_owned())),
+            })),
+            "zz_sp_turbine" => Ok(Some(SpecialProjectInfo {
+                name_key: if tag == Some("P00") { "P00_zz_sp_turbine" } else { "zz_sp_turbine" }.to_owned(),
+                specialization: Some("zz_spec_propulsion".to_owned()),
+                specialization_key: Ok(Some("zz_spec_propulsion".to_owned())),
+                icon: Ok((tag == Some("P00")).then(|| "GFX_P00_zz_sp_turbine".to_owned())),
+            })),
+            _ => Ok(None),
+        }
+    }
     fn digest(&self, hash: &mut Hasher) {
         hash.update(b"syn-research-pin-defs");
     }
@@ -38,6 +122,8 @@ fn synthetic_research_campaign(countries: u32, hours: u32) -> Campaign {
     let mut names = Names::default();
     names.insert("zz_optic_relay", "Optic Relay");
     names.insert("zz_coil_lattice", "Coil Lattice");
+    names.insert("zz_optics_folder", "Optics");
+    names.insert("zz_coil_folder", "Coils");
     let rec = recording(hours, |s, h| {
         let day = (h / 24) as i32;
         snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
@@ -169,6 +255,10 @@ fn synthetic_doctrine_campaign(countries: u32, hours: u32) -> Campaign {
     names.insert("zz_grand_spear", "Spearhead Line");
     names.insert("zz_sub_flank", "Flank Drill");
     names.insert("zz_air_manual", "Sky Manual");
+    names.insert("zz_track_van", "Vanguard Column");
+    names.insert("zz_track_flank", "Flank Wing");
+    names.insert("zz_sub_flank_step_a", "Rapid Advance");
+    names.insert("zz_sub_flank_step_b", "Deep Pursuit");
     let rec = recording(hours, |s, h| {
         let day = i64::from(h / 24);
         snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
@@ -215,7 +305,7 @@ fn synthetic_doctrine_campaign(countries: u32, hours: u32) -> Campaign {
         snapshot(s, TableId::DoctrineTracks, &tracks);
     });
     Campaign {
-        facts: Facts { names: Arc::new(names), ..Facts::default() },
+        facts: Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(PinDefs))), ..Facts::default() },
         recording: rec,
         stretches: vec![(0, 0, hours as i32 - 1)],
         span: Span::new(0, hours as i32 - 1).unwrap(),
@@ -229,7 +319,16 @@ fn research_slots_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::slots::DATASET);
     let instance = native_research::slots::SLOTS.instance(native_research::slots::SLOTS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4066 bytes 81fffefbd9b6e726667f4b76b18555bfba07995fcf763d7c3e4f2dd89b22fe14");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4784 bytes fd20ea20ddeeacce0a03d905b2d64ec0938674656d291b6f86d1fda9922e2b56");
+}
+
+#[test]
+fn research_folders_stored_bytes_and_version_pin() {
+    let campaign = synthetic_research_campaign(8, 72);
+    let registration = dataset::Registration::Chain(&native_research::slots::FOLDERS_DATASET);
+    let instance = native_research::slots::FOLDERS.instance(native_research::slots::FOLDERS.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "654 bytes 419eab1e941e04151a945a08fdbca1c729146572f31fa2b74cc7c32c0cc3f5d7");
 }
 
 #[test]
@@ -248,7 +347,7 @@ fn research_technologies_stored_bytes_and_version_pin() {
     let instance = native_research::history::TECHNOLOGIES.instance(native_research::history::TECHNOLOGIES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1272 bytes 02833e8fc529a8f09da13e21e67c2062d5267f2189034cbc3f55dee4e022588d");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1830 bytes bb12fc0a00453720e3c7dc43f8ac857c3ce144799228657c9cfe7debad17be36");
 }
 
 #[test]
@@ -257,7 +356,16 @@ fn research_doctrine_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::doctrine::DATASET);
     let instance = native_research::doctrine::DOCTRINE.instance(native_research::doctrine::DOCTRINE.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "6018 bytes 6b6a0a5cac81dd92dff4cfee6a9ca26843575e70be55e1a17582b02f653efb44");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "11682 bytes 015e49044235c6bd33eb7394359562a39d09b8782c9ee2408e7756802a6ad7a1");
+}
+
+#[test]
+fn research_doctrine_folders_stored_bytes_and_version_pin() {
+    let campaign = synthetic_doctrine_campaign(8, 72);
+    let registration = dataset::Registration::Chain(&native_research::doctrine::DOCTRINE_FOLDERS_DATASET);
+    let instance = native_research::doctrine::DOCTRINE_FOLDERS.instance(native_research::doctrine::DOCTRINE_FOLDERS.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "648 bytes d91cc95b5fdf1c55250c30c13af78e907aa2dfeaeb3b77b37fb2f7e12d3c92b7");
 }
 
 fn synthetic_projects_campaign(countries: u32, hours: u32) -> Campaign {
@@ -268,6 +376,8 @@ fn synthetic_projects_campaign(countries: u32, hours: u32) -> Campaign {
     names.insert("zz_sp_prism", "Prism Beam");
     names.insert("P00_zz_sp_turbine", "Qarn Flux Turbine");
     names.insert("zz_sp_turbine", "Flux Turbine");
+    names.insert("zz_spec_optics", "Optics Lab");
+    names.insert("zz_spec_propulsion", "Propulsion Works");
     names.insert("zz_sci_maren", "Dr. Maren Kolv");
     let rec = recording(hours, |s, h| {
         let hour = h as i32;
@@ -375,7 +485,8 @@ fn research_projects_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::projects::DATASET);
     let instance = native_research::projects::PROJECTS.instance(native_research::projects::PROJECTS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "7193 bytes a502a48e1beafa7bb279ceabef3f3ed3cf139352cdd71bcc6aa6da6bf546e9ac");
+    bake::carried::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "7746 bytes 740d05f5c6712aed15c66f60c3bec887b87058611b98fec82b852762ceb61aef");
 }
 
 #[test]
@@ -394,5 +505,5 @@ fn research_project_names_stored_bytes_and_version_pin() {
     let instance = native_research::projects::PROJECT_NAMES.instance(native_research::projects::PROJECT_NAMES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "790 bytes 6e6e3a1989df819e7ed9e31f09939d288e960dbf82801c94b66c9022d0d0e679");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "1186 bytes ba6d5a576cf55b21adc43ab5f4b2c53b14084679a601c7c60206475277ca848e");
 }

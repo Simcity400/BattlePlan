@@ -57,6 +57,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&war_history::LABELS),
     dataset::Registration::Chain(&territory_transfers::DATASET),
     dataset::Registration::Chain(&casualty_breakdown::DATASET),
+    dataset::Registration::Chain(&factions::NAMES_DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[

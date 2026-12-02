@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::definitions::{self, Lexicon};
+use dataset::definitions::{self, Definitions, Lexicon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
@@ -9,6 +9,7 @@ use replay_data::rows::TableId;
 use widget_core::model::{Cell, RowKey};
 use widget_core::{Bound, Fixed, Reason, Text, TextValue, Value};
 
+use crate::faction_pools::reject_scripted;
 use crate::factions::{FACTION, columns, key, link, text};
 
 pub const SECTION: ColumnSpec = ColumnSpec::new("section", CellKind::Text, "Which section of the card the row belongs to: rule or upgrade");
@@ -22,9 +23,6 @@ pub const UPGRADES_STATUS_KEY: &str = "status/upgrades";
 
 pub const SINCE_BEFORE: &str = "Held when the recording began, so when it began is not recorded";
 pub const SINCE_UNRECORDED: &str = "It began during an unrecorded stretch, so when is not recorded";
-pub const UPGRADE_DEF_FALLBACK: &str = "Faction upgrade definitions are not in Facts.definitions yet, so this upgrade is named from its token";
-pub const GROUP_DEF_FALLBACK: &str = "Faction upgrade group definitions are not in Facts.definitions yet, so this group is named from its token";
-pub const PROJECT_DEF_FALLBACK: &str = "Special project definitions are not in Facts.definitions yet, so this shared programme is named from its definition token";
 
 pub static FACTION_RULES: Descriptor = Descriptor {
     name: "wars.faction-rules",
@@ -138,6 +136,7 @@ pub struct FactionRules {
     shown: Shown<KeyId>,
     fields: Fields,
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     lexicon: Lexicon,
     tracked: BTreeMap<TrackKey, (TrackVal, SinceState)>,
     prev_rules: bool,
@@ -171,6 +170,7 @@ impl FactionRules {
             shown: Shown::new(columns(&FACTION_RULES)),
             fields,
             names: Arc::clone(&facts.names),
+            definitions: Arc::clone(&facts.definitions),
             lexicon: Lexicon::default(),
             tracked: BTreeMap::new(),
             prev_rules: false,
@@ -192,32 +192,66 @@ impl FactionRules {
         self.prev_members = false;
     }
 
+    fn partial_spelling(spelling: &str, why: &str) -> TextValue {
+        match Text::new(spelling) {
+            Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
+            Err(_) => TextValue::NotRecorded(reason(why)),
+        }
+    }
+
     fn plain_name(&self, tokens: &In<'_>, token: u32, what: &str) -> TextValue {
         match self.lexicon.spelling(tokens, token) {
-            Ok(Some(spelling)) => self.names.text(spelling),
+            Ok(Some(spelling)) => reject_scripted(self.names.text(spelling), &format!("{what} {spelling}")),
             Ok(None) => TextValue::NotRecorded(reason(&format!("{what} token {token} has no recorded spelling"))),
             Err(why) => TextValue::NotRecorded(reason(&why)),
         }
     }
 
-    fn fallback_name(&self, tokens: &In<'_>, token: u32, what: &str, fallback_reason: &str) -> TextValue {
+    fn doctrine_name(&self, tokens: &In<'_>, token: u32) -> TextValue {
         let spelling = match self.lexicon.spelling(tokens, token) {
             Ok(Some(spelling)) => spelling,
-            Ok(None) => return TextValue::NotRecorded(reason(&format!("{what} token {token} has no recorded spelling"))),
+            Ok(None) => return TextValue::NotRecorded(reason(&format!("Shared doctrine token {token} has no recorded spelling"))),
             Err(why) => return TextValue::NotRecorded(reason(&why)),
         };
-        match self.names.text(spelling) {
-            TextValue::Known(text) | TextValue::Partial { text, .. } => TextValue::Partial { text, reason: reason(fallback_reason), bound: Bound::Partial },
-            TextValue::Pending(why) => TextValue::Pending(why),
-            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => match Text::new(spelling) {
-                Ok(text) => TextValue::Partial { text, reason: reason(fallback_reason), bound: Bound::Partial },
-                Err(_) => TextValue::NotRecorded(reason(fallback_reason)),
+        let resolved = match self.definitions.doctrine_folder(spelling) {
+            Ok(Some(info)) => match info.name_key {
+                Ok(Some(key)) => self.names.text(&key),
+                Ok(None) => self.names.text(spelling),
+                Err(why) => Self::partial_spelling(spelling, &why),
             },
-        }
+            Ok(None) => self.names.text(spelling),
+            Err(why) if why == NOT_OPENED => self.names.text(spelling),
+            Err(why) => Self::partial_spelling(spelling, &why),
+        };
+        reject_scripted(resolved, &format!("Shared doctrine {spelling}"))
+    }
+
+    fn upgrade_name(&self, tokens: &In<'_>, token: u32) -> TextValue {
+        let spelling = match self.lexicon.spelling(tokens, token) {
+            Ok(Some(spelling)) => spelling,
+            Ok(None) => return TextValue::NotRecorded(reason(&format!("Faction upgrade token {token} has no recorded spelling"))),
+            Err(why) => return TextValue::NotRecorded(reason(&why)),
+        };
+        let resolved = match self.definitions.faction_upgrade_name_key(spelling) {
+            Ok(Some(key)) => self.names.text(&key),
+            Ok(None) => Self::partial_spelling(spelling, &format!("Faction upgrade {spelling} is not in the recording's content")),
+            Err(why) => Self::partial_spelling(spelling, &why),
+        };
+        reject_scripted(resolved, &format!("Faction upgrade {spelling}"))
     }
 
     fn group_text(&self, tokens: &In<'_>, group: u32) -> LabelPart {
-        match self.fallback_name(tokens, group, "Faction upgrade group", GROUP_DEF_FALLBACK) {
+        let spelling = match self.lexicon.spelling(tokens, group) {
+            Ok(Some(spelling)) => spelling,
+            Ok(None) => return LabelPart::Degraded("Upgrade group not recorded".to_owned(), reason(&format!("Faction upgrade group token {group} has no recorded spelling"))),
+            Err(why) => return LabelPart::Degraded("Upgrade group not recorded".to_owned(), reason(&why)),
+        };
+        let resolved = match self.definitions.faction_upgrade_group_name_key(spelling) {
+            Ok(Some(key)) => reject_scripted(self.names.text(&key), &format!("Faction upgrade group {spelling}")),
+            Ok(None) => Self::partial_spelling(spelling, &format!("Faction upgrade group {spelling} is not in the recording's content")),
+            Err(why) => Self::partial_spelling(spelling, &why),
+        };
+        match resolved {
             TextValue::Known(t) => LabelPart::Known(t.as_str().to_owned()),
             TextValue::Partial { text, reason, .. } => LabelPart::Degraded(text.as_str().to_owned(), reason),
             TextValue::Pending(why) => LabelPart::Pending(why),
@@ -277,19 +311,12 @@ impl FactionRules {
         } else {
             None
         };
-        let resolved = country_tag
-            .map(|tag| format!("{tag}_{spelling}"))
-            .map(|k| self.names.text(&k))
-            .filter(|tv| matches!(tv, TextValue::Known(_)))
-            .unwrap_or_else(|| self.names.text(spelling));
-        let named = match resolved {
-            TextValue::Known(text) | TextValue::Partial { text, .. } => TextValue::Partial { text, reason: reason(PROJECT_DEF_FALLBACK), bound: Bound::Partial },
-            TextValue::Pending(why) => TextValue::Pending(why),
-            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => match Text::new(spelling) {
-                Ok(text) => TextValue::Partial { text, reason: reason(PROJECT_DEF_FALLBACK), bound: Bound::Partial },
-                Err(_) => TextValue::NotRecorded(reason(PROJECT_DEF_FALLBACK)),
-            },
+        let resolved = match self.definitions.special_project(spelling, country_tag.as_deref()) {
+            Ok(Some(info)) => self.names.text(&info.name_key),
+            Ok(None) => Self::partial_spelling(spelling, &format!("Shared project definition {spelling} is absent from recorded content")),
+            Err(why) => Self::partial_spelling(spelling, &why),
         };
+        let named = reject_scripted(resolved, &format!("Shared project {spelling}"));
         Some((Some(def_id), named))
     }
 
@@ -437,7 +464,7 @@ impl Fold for FactionRules {
                 let since = self.since_for(&tk, &tv, self.prev_minimums, at.fresh, at.hour);
                 next_tracked.insert(tk, (tv, since));
                 let fk = key(faction);
-                let name = self.fallback_name(&tokens_in, token, "Faction upgrade", UPGRADE_DEF_FALLBACK);
+                let name = self.upgrade_name(&tokens_in, token);
                 let sub = Self::subtitle("Faction minimum", None, self.group_text(&tokens_in, group));
                 rows.insert(
                     (3, faction, group, 0, 0),
@@ -473,7 +500,7 @@ impl Fold for FactionRules {
                     let tv = TrackVal::Token(token);
                     let since = self.since_for(&tk, &tv, self.prev_members, at.fresh, at.hour);
                     next_tracked.insert(tk, (tv, since));
-                    let name = self.fallback_name(&tokens_in, token, "Faction upgrade", UPGRADE_DEF_FALLBACK);
+                    let name = self.upgrade_name(&tokens_in, token);
                     let sub = match &member {
                         LabelPart::Known(label) => Self::subtitle(label, None, self.group_text(&tokens_in, group)),
                         LabelPart::Degraded(label, why) => Self::subtitle(label, Some(why), self.group_text(&tokens_in, group)),
@@ -497,7 +524,7 @@ impl Fold for FactionRules {
                 let since = self.since_for(&tk, &tv, self.prev_doctrines, at.fresh, at.hour);
                 next_tracked.insert(tk, (tv, since));
                 let fk = key(faction);
-                let name = self.plain_name(&tokens_in, token, "Shared doctrine");
+                let name = self.doctrine_name(&tokens_in, token);
                 rows.insert(
                     (5, faction, ordinal, 0, 0),
                     (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared doctrine"), since.cell()]),

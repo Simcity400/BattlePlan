@@ -8,8 +8,8 @@ use widget_core::model::{Cell, Valid};
 use widget_core::{Fixed, Format, TextValue, Value};
 
 use crate::projects::{
-    COL_ART, COL_COMPLETED_AT, COL_LOCAL, COL_NAME, COL_OWNER, COL_PROGRESS, COL_SCIENTIST, COL_STATE, COMPLETION_DATE_MISSING, NO_SCIENTIST, PROJECTS,
-    STATE_CANCELLED, STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, STATE_UNKNOWN,
+    COL_ART, COL_COMPLETED_AT, COL_LOCAL, COL_NAME, COL_OWNER, COL_PROGRESS, COL_SCIENTIST, COL_SPECIALIZATION, COL_STATE, COMPLETION_DATE_MISSING,
+    NO_SCIENTIST, PROJECTS, STATE_CANCELLED, STATE_COMPLETED, STATE_PAUSED, STATE_RUNNING, STATE_UNKNOWN,
 };
 
 pub const CHOOSE: &str = "Choose a country to see its special projects.";
@@ -27,6 +27,7 @@ struct Columns {
     progress: usize,
     scientist: usize,
     completed_at: usize,
+    specialization: Option<usize>,
 }
 
 impl Columns {
@@ -41,7 +42,18 @@ impl Columns {
             progress: at(COL_PROGRESS)?,
             scientist: at(COL_SCIENTIST)?,
             completed_at: at(COL_COMPLETED_AT)?,
+            specialization: state.table.column(COL_SPECIALIZATION),
         })
+    }
+}
+
+fn subtitle_of(cells: &[Cell], spec_col: Option<usize>, extra: Option<&str>) -> Option<TextValue> {
+    let spec = spec_col.and_then(|col| cells[col].text()).and_then(TextValue::text).map(|t| t.as_str());
+    match (spec, extra) {
+        (Some(s), Some(e)) => Some(known(&format!("{s} \u{00b7} {e}"))),
+        (Some(s), None) => Some(known(s)),
+        (None, Some(e)) => Some(known(e)),
+        (None, None) => None,
     }
 }
 
@@ -133,8 +145,11 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
             }
+            if let Some(sub) = subtitle_of(cells, c.specialization, paused.then_some("Paused")) {
+                item = item.sub(sub);
+            }
             if paused {
-                let _ = item.sub(known("Paused")).state(StateMark::Waiting, known("Paused"));
+                let _ = item.state(StateMark::Waiting, known("Paused"));
             } else {
                 let _ = item.state(StateMark::Running, known("In progress"));
             }
@@ -151,6 +166,9 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
             }
+            if let Some(sub) = subtitle_of(cells, c.specialization, None) {
+                item = item.sub(sub);
+            }
             let _ = item;
         }
     }
@@ -164,6 +182,9 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             let mut item = b.item(&format!("done:{key}"), title).date(date).figure("Scientist", scientist_text(&cells[c.scientist])).state(StateMark::Ended, known("Completed"));
             if let Cell::Art(art) = &cells[c.art] {
                 item = item.art(art.clone());
+            }
+            if let Some(sub) = subtitle_of(cells, c.specialization, None) {
+                item = item.sub(sub);
             }
             let _ = item;
         }
@@ -180,6 +201,9 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                     .state(StateMark::Ended, known("Completed"));
                 if let Cell::Art(art) = &cells[c.art] {
                     item = item.art(art.clone());
+                }
+                if let Some(sub) = subtitle_of(cells, c.specialization, None) {
+                    item = item.sub(sub);
                 }
                 let _ = item;
             }
@@ -216,7 +240,7 @@ mod tests {
 
     use super::*;
     use crate::projects::tests::projects_campaign;
-    use crate::projects::{DATASET, NOT_RECORDED_AT_DATE};
+    use crate::projects::{ALREADY_COMPLETE, DATASET, NOT_RECORDED_AT_DATE};
 
     #[test]
     fn special_projects_live_card_orders_active_and_completed_projects_with_scientists_and_dates() {
@@ -242,13 +266,20 @@ mod tests {
 
         let m10 = project_at(Some("KQA"), 10).unwrap();
         let keys10: Vec<&str> = m10.rows.rows().iter().map(|r| r.key.as_str()).collect();
-        assert_eq!(keys10, ["__running", "running:KQA#0/p/100/1", "running:KQA#0/p/100/2"]);
+        assert_eq!(
+            keys10,
+            ["__running", "running:KQA#0/p/100/1", "running:KQA#0/p/100/2", "__completed", "__undated", "done:KQA#0/p/100/4"]
+        );
         let title_col = m10.rows.column(col::TITLE).unwrap();
         let fig_col = m10.rows.column(col::FIGURE).unwrap();
         let sub_col = m10.rows.column(col::SUB).unwrap();
+        let date_col = m10.rows.column(col::DATE).unwrap();
         assert_eq!(m10.rows.cell(1, title_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Prism Beam"));
         assert_eq!(m10.rows.cell(1, fig_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Dr. Maren Kolv"));
-        assert_eq!(m10.rows.cell(2, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Paused"));
+        assert_eq!(m10.rows.cell(1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optics Lab"));
+        assert_eq!(m10.rows.cell(2, fig_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Prof. Taro Veln"));
+        assert_eq!(m10.rows.cell(2, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Propulsion Works \u{00b7} Paused"));
+        assert!(matches!(m10.rows.cell(5, date_col), Cell::Text(TextValue::NotRecorded(r)) if r.as_str() == ALREADY_COMPLETE));
 
         let m24 = project_at(Some("KQA"), 24).unwrap();
         let done_row = m24.rows.position(&RowKey::from("done:KQA#0/p/100/1")).expect("completed prism beam");

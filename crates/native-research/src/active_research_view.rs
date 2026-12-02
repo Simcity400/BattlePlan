@@ -1,8 +1,8 @@
-use dataset::State;
 use dataset::rows::{holders, reason};
+use dataset::{NAME, State};
 use views::common::COUNTRY;
 use views::series::LABELS;
-use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
+use views::{Beside, Choices, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
 use widget_core::date::format_day;
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Cell, Valid};
@@ -10,14 +10,31 @@ use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_meter::{MeterBuilder, MeterModel, Who};
 
 use crate::slots::{
-    COL_ART, COL_BANKED_DAYS, COL_DAYS_LEFT, COL_NAME, COL_PROGRESS, COL_READ_HOUR, COL_SLOT, COL_STATUS, DAYS_LEFT_NOT_RECORDED, IDLE_NOT_APPLICABLE,
-    PROGRESS_NOT_RECORDED, SLOTS, STATUS_IDLE, STATUS_RESEARCHING,
+    COL_ART, COL_BANKED_DAYS, COL_DAYS_LEFT, COL_FOLDER_KEY, COL_FOLDER_NAME, COL_NAME, COL_PROGRESS, COL_READ_HOUR, COL_SLOT, COL_STATUS,
+    DAYS_LEFT_NOT_RECORDED, FOLDERS, IDLE_NOT_APPLICABLE, PROGRESS_NOT_RECORDED, SLOTS, STATUS_IDLE, STATUS_RESEARCHING,
 };
 
 pub const CHOOSE: &str = "Choose a country to see its research.";
 
-const READS: &[Read] = &[Read { dataset: &SLOTS, params: &[] }, LABELS];
-const OPTIONS: &[OptionSpec] = &[COUNTRY];
+pub static FOLDER_CHOICES: Choices = Choices {
+    dataset: &FOLDERS,
+    key: "",
+    label: NAME.key,
+    art: None,
+    group: None,
+    choose: "Choose folders",
+    find: "Find a research folder",
+    unset: Unset::Every,
+};
+
+pub const FOLDERS_OPTION: OptionSpec = OptionSpec {
+    name: "folders",
+    label: "Folders",
+    kind: OptionKind::Rows(&FOLDER_CHOICES),
+};
+
+const READS: &[Read] = &[Read { dataset: &SLOTS, params: &[] }, LABELS, Read { dataset: &FOLDERS, params: &[] }];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION];
 
 struct Columns {
     slot: usize,
@@ -28,6 +45,8 @@ struct Columns {
     days_left: usize,
     banked: usize,
     read_hour: usize,
+    folder_key: Option<usize>,
+    folder_name: Option<usize>,
 }
 
 impl Columns {
@@ -42,6 +61,8 @@ impl Columns {
             days_left: at(COL_DAYS_LEFT)?,
             banked: at(COL_BANKED_DAYS)?,
             read_hour: at(COL_READ_HOUR)?,
+            folder_key: state.table.column(COL_FOLDER_KEY),
+            folder_name: state.table.column(COL_FOLDER_NAME),
         })
     }
 }
@@ -84,13 +105,26 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         return Err(format!("No country holds {tag} at this hour."));
     }
     let c = Columns::of(state)?;
+    let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() {
+        None
+    } else {
+        Some(views::choices::any(options, beside, &FOLDERS_OPTION)?)
+    };
     let table = &state.table;
     let mut slot_rows: Vec<(u32, &str, &[Cell])> = Vec::new();
     for key in holders(table, tag) {
         let Some(at) = table.position(key) else { continue };
         let cells = table.rows()[at].cells.as_slice();
         match whole(&cells[c.slot]).and_then(|n| u32::try_from(n).ok()) {
-            Some(index) => slot_rows.push((index, key.as_str(), cells)),
+            Some(index) => {
+                if let Some(picks) = &chosen_folders {
+                    let folder = c.folder_key.and_then(|col| cells[col].text()).and_then(TextValue::text).map(|t| t.as_str());
+                    if !folder.is_some_and(|f| picks.holds(f)) {
+                        continue;
+                    }
+                }
+                slot_rows.push((index, key.as_str(), cells));
+            }
             None => {
                 if let Some(TextValue::NotRecorded(why)) = cells[c.status].text() {
                     return Err(why.as_str().to_owned());
@@ -120,10 +154,17 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     let slots_text = format!("{researching} of {total} {}", if total == 1 { "slot" } else { "slots" });
     let count_text = if unread > 0 { format!("{slots_text} \u{00b7} {unread} not recorded") } else { slots_text };
     let mut section = b.section("researching", known("Researching")).count(known(&count_text));
+    let mut caption_parts: Vec<String> = Vec::new();
     if let Some(oldest) = oldest_read
         && hour - oldest >= 24
     {
-        section = section.caption(known(&format!("As of {}", format_day(oldest))));
+        caption_parts.push(format!("As of {}", format_day(oldest)));
+    }
+    if let Some(gone) = chosen_folders.as_ref().and_then(|picks| picks.gone.as_ref()) {
+        caption_parts.push(gone.clone());
+    }
+    if !caption_parts.is_empty() {
+        section = section.caption(known(&caption_parts.join(" \u{00b7} ")));
     }
     let _ = section;
 
@@ -137,9 +178,13 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 if let Cell::Art(art) = &cells[c.art] {
                     who = who.art(art.clone());
                 }
+                let sub = match c.folder_name.and_then(|col| cells[col].text()).and_then(TextValue::text) {
+                    Some(folder) => known(&format!("Slot {} \u{00b7} {}", index + 1, folder.as_str())),
+                    None => slot_label,
+                };
                 let progress = cells[c.progress].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(PROGRESS_NOT_RECORDED)));
                 let days = cells[c.days_left].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(DAYS_LEFT_NOT_RECORDED)));
-                b.meter(key, who, progress, hundred.clone()).sub(slot_label).note(days_note(&days));
+                b.meter(key, who, progress, hundred.clone()).sub(sub).note(days_note(&days));
             }
             Some(TextValue::Known(t)) if t.as_str() == STATUS_IDLE => {
                 let who = Who::new(known(STATUS_IDLE));
@@ -187,7 +232,7 @@ mod tests {
 
     use super::*;
     use crate::slots::tests::slots_campaign;
-    use crate::slots::{DATASET, NO_COVERAGE};
+    use crate::slots::{DATASET, FOLDERS_DATASET, NO_COVERAGE};
 
     #[test]
     fn active_research_view_shows_progress_days_left_idle_saved_days_and_stale_caption() {
@@ -200,13 +245,22 @@ mod tests {
             dataset::Registration::Chain(&dataset::countries::DATASET),
             &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()),
         );
+        let folders = bake::testing::states(&campaign, dataset::Registration::Chain(&FOLDERS_DATASET), &FOLDERS.instance(FOLDERS.defaults()));
 
-        let project_at = |tag: Option<&str>, hour: i32| {
-            let options = DEFAULT.options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))))).unwrap();
-            let sides = [Side::Read(Arc::new(countries[&hour].clone()))];
+        let project_with = |tag: Option<&str>, chosen: Vec<&str>, hour: i32| {
+            let mut entries = Vec::new();
+            if let Some(t) = tag {
+                entries.push(("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))));
+            }
+            if !chosen.is_empty() {
+                entries.push(("folders".to_owned(), OptionValue::Rows(chosen.into_iter().map(Arc::from).collect())));
+            }
+            let options = DEFAULT.options(entries).unwrap();
+            let sides = [Side::Read(Arc::new(countries[&hour].clone())), Side::Read(Arc::new(folders[&hour].clone()))];
             let beside = Beside::new(DEFAULT.beside(), &sides);
             project(&options, &slots[&hour], &Population::default(), &beside, hour)
         };
+        let project_at = |tag: Option<&str>, hour: i32| project_with(tag, Vec::new(), hour);
 
         assert_eq!(project_at(None, start).unwrap_err(), CHOOSE);
         assert!(project_at(Some("KZZ"), start).unwrap_err().contains("No country holds KZZ"));
@@ -216,15 +270,24 @@ mod tests {
         let keys: Vec<&str> = m0.rows.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys, ["researching", "KQA#0/s/0", "KQA#0/s/1"]);
         let name_col = m0.rows.column(col::NAME).unwrap();
+        let sub_col = m0.rows.column(col::SUB).unwrap();
         let note_col = m0.rows.column(col::NOTE).unwrap();
         let caption_col = m0.rows.column(col::CAPTION).unwrap();
         let count_col = m0.rows.column(col::COUNT).unwrap();
         assert_eq!(m0.rows.cell(0, count_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("1 of 2 slots"));
         assert_eq!(m0.rows.cell(0, caption_col), &Cell::Empty);
-        assert_eq!(m0.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay"));
+        assert_eq!(m0.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay Mk I"));
+        assert_eq!(m0.rows.cell(1, sub_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Slot 1 \u{00b7} Optics"));
         assert_eq!(m0.rows.cell(1, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("2 days left"));
         assert_eq!(m0.rows.cell(2, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Idle"));
         assert_eq!(m0.rows.cell(2, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("12.5 days saved"));
+
+        let filtered = project_with(Some("KQA"), vec!["zz_optics_folder"], start).unwrap();
+        let f_keys: Vec<&str> = filtered.rows.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(f_keys, ["researching", "KQA#0/s/0"]);
+        let filtered_other = project_with(Some("KQA"), vec!["zz_chassis_folder"], start).unwrap();
+        assert_eq!(filtered_other.rows.len(), 1);
+        assert!(project_with(Some("KQA"), vec!["zz_nonexistent"], start).unwrap_err().contains("zz_nonexistent"));
 
         let m24 = project_at(Some("KQA"), start + 24).unwrap();
         let row0 = m24.rows.position(&RowKey::from("KQA#0/s/0")).unwrap();

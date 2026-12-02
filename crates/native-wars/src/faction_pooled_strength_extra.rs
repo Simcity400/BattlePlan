@@ -1,13 +1,14 @@
 use dataset::rows::reason;
 use dataset::State;
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
+use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_bars::{AxisChoice, BarsBuilder, BarsModel, Readout, Who};
-use widget_core::model::{Cell, Paint, RowKey, Valid};
+use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Format, NumberFormat, Text, TextValue, Value};
 
-use crate::faction_pooled_strength::{NO_COUNTRY, membership};
-use crate::faction_pools::{AMOUNT, DOCTRINE_POOL, DOCTRINE_STATUS_KEY, FACTION_POOLS, NO_RESEARCH_ROW, POOL, RESEARCH_POOL, RESEARCH_STATUS_KEY, research_key};
+use crate::faction_goals_table::FACTION_OPTION;
+use crate::faction_pooled_strength::{NO_COUNTRY, exact_resource_readout, pick_faction, status_refusal};
+use crate::faction_pools::{AMOUNT, DOCTRINE_POOL, DOCTRINE_STATUS_KEY, FACTION_POOLS, NO_RESEARCH_ROW, POOL, RESEARCH_POOL, RESEARCH_STATUS_KEY, UNLOCKS_STATUS_KEY, research_key};
 use crate::factions::{FACTION, FACTIONS};
 
 pub const NO_RESEARCH_POOL: &str = "The recording holds no research sharing pool for this faction at this hour: no research row, and no record of whether the pool was unlocked";
@@ -16,6 +17,7 @@ const NO_NAME: &str = "The recording holds no name for this entry.";
 const SHARING_NO_VALUE: &str = "Research sharing membership has no numeric bar value";
 const DOCTRINE_NO_VALUE: &str = "Shared doctrines have no numeric bar value";
 const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
 fn known_str(state: &State, row: usize, col: Option<usize>) -> Option<&str> {
     match col.map(|c| state.table.cell(row, c)) {
@@ -45,29 +47,21 @@ fn who(state: &State, row: usize) -> Who {
     }
 }
 
-fn pool_refusal(state: &State, status_key: &str, amount_col: Option<usize>) -> Option<String> {
-    let pos = state.table.position(&RowKey::from(status_key))?;
-    match amount_col.map(|c| state.table.cell(pos, c)) {
-        Some(Cell::Value(Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why))) => Some(why.as_str().to_owned()),
-        _ => None,
-    }
-}
-
 fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let faction = membership(options, beside)?;
+    let faction = pick_faction(options, beside)?;
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
     let t = &state.table;
     let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(AMOUNT.key));
-    if let Some(why) = pool_refusal(state, RESEARCH_STATUS_KEY, at) {
+    if let Some(why) = status_refusal(state, RESEARCH_STATUS_KEY, at) {
         return Err(why);
     }
-    let header_key = research_key(&faction.faction);
+    let header_key = research_key(&faction.key);
     let mut header_val: Option<Value> = None;
     let mut members: Vec<(&str, Who)> = Vec::new();
     for row in 0..t.len() {
-        if known_str(state, row, owner) != Some(faction.faction.as_str()) || known_str(state, row, kind) != Some(RESEARCH_POOL) {
+        if known_str(state, row, owner) != Some(faction.key.as_str()) || known_str(state, row, kind) != Some(RESEARCH_POOL) {
             continue;
         }
         let key = t.rows()[row].key.as_str();
@@ -81,7 +75,12 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
         members.push((key, who(state, row)));
     }
     let base_val = match header_val {
-        None => return Err(NO_RESEARCH_POOL.to_owned()),
+        None => {
+            if let Some(why) = status_refusal(state, UNLOCKS_STATUS_KEY, at) {
+                return Err(why);
+            }
+            return Err(NO_RESEARCH_POOL.to_owned());
+        }
         Some(Value::NotApplicable(why)) => return Err(why.as_str().to_owned()),
         Some(Value::NotRecorded(why)) if members.is_empty() && why.as_str() == NO_RESEARCH_ROW => return Err(why.as_str().to_owned()),
         Some(v) => v,
@@ -91,7 +90,12 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     let summary = format!("{} sharing", members.len());
     b.caption(faction.name, Some(&summary));
     b.section("sec:base", "Research pool");
-    b.row(&header_key, Who::unpainted(known_text("Scientist base")), base_val);
+    let exact_base = exact_resource_readout(&base_val);
+    let mut base_row = b.row(&header_key, Who::unpainted(known_text("Scientist base")), base_val);
+    if let Some(readout) = exact_base {
+        base_row = base_row.readout(readout);
+    }
+    let _ = base_row;
     if !members.is_empty() {
         b.section("sec:members", "Sharing members");
         for (key, member_who) in members {
@@ -102,18 +106,18 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
 }
 
 fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let faction = membership(options, beside)?;
+    let faction = pick_faction(options, beside)?;
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
     let t = &state.table;
     let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(AMOUNT.key));
-    if let Some(why) = pool_refusal(state, DOCTRINE_STATUS_KEY, at) {
+    if let Some(why) = status_refusal(state, DOCTRINE_STATUS_KEY, at) {
         return Err(why);
     }
     let mut doctrines: Vec<(&str, Who)> = Vec::new();
     for row in 0..t.len() {
-        if known_str(state, row, owner) != Some(faction.faction.as_str()) || known_str(state, row, kind) != Some(DOCTRINE_POOL) {
+        if known_str(state, row, owner) != Some(faction.key.as_str()) || known_str(state, row, kind) != Some(DOCTRINE_POOL) {
             continue;
         }
         doctrines.push((t.rows()[row].key.as_str(), who(state, row)));
@@ -139,7 +143,7 @@ pub static RESEARCH_VIEW: View = View {
     label: "Research",
     family: Family::Bars,
     reads: READS,
-    options: &[COUNTRY],
+    options: OPTIONS,
     program: Program::Stamped(views::Stamped::Bars(research)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
@@ -152,7 +156,7 @@ pub static DOCTRINE_VIEW: View = View {
     label: "Doctrine",
     family: Family::Bars,
     reads: READS,
-    options: &[COUNTRY],
+    options: OPTIONS,
     program: Program::Stamped(views::Stamped::Bars(doctrine)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
@@ -166,7 +170,7 @@ mod tests {
     use dataset::testing::{Campaign, holder, recording, snapshot};
     use dataset::{Names, Registration};
     use replay_data::rows::{
-        CountryLinkRow, FactionDoctrineRow, FactionManpowerRow, FactionMemberRow, FactionResearchRow, FactionResourceRow, FactionRow, FactionUnlockRow, LexicalTokenRow, ResourceDefinitionRow, TableId, TagNameRow,
+        CountryLinkRow, FactionDoctrineRow, FactionManpowerRow, FactionMemberRow, FactionResearchRow, FactionResourceRow, FactionRow, FactionUnlockRow, LexicalTokenRow, ReservedCountryNamingRow, ResourceDefinitionRow, TableId, TagNameRow,
     };
     use timeline::Span;
     use views::{Beside, OptionValue, Side};
@@ -206,8 +210,11 @@ mod tests {
             let spelled = |token: u32, lit: &str| LexicalTokenRow { token, literal: lit.as_bytes().to_vec() };
             snapshot(s, TableId::LexicalTokens, &[spelled(11, "zz_ore"), spelled(31, "zz_doc_lance"), spelled(32, "zz_doc_unknown")]);
             snapshot(s, TableId::FactionUnlocks, &[FactionUnlockRow { faction: SOLAR, research: 1, manpower: 1 }, FactionUnlockRow { faction: LUNAR, research: 0, manpower: 1 }]);
-            snapshot(s, TableId::FactionManpower, &[FactionManpowerRow { faction: SOLAR, ordinal: 0, country: 5500, value: 500 }]);
-            snapshot(s, TableId::FactionResources, &[FactionResourceRow { faction: SOLAR, ordinal: 1, token: 11, raw: 100_000 }]);
+            snapshot(s, TableId::ReservedCountryNaming, &[ReservedCountryNamingRow { tag: b"ZZR".to_vec(), ..Default::default() }]);
+            snapshot(s, TableId::FactionManpower, &[FactionManpowerRow { faction: SOLAR, ordinal: 0, country: 5500, value: 500 }, FactionManpowerRow { faction: SOLAR, ordinal: 1, country: 0, value: 120 }]);
+            if !(25..28).contains(&h) {
+                snapshot(s, TableId::FactionResources, &[FactionResourceRow { faction: SOLAR, ordinal: 1, token: 11, raw: 100_000 }]);
+            }
             if !(20..23).contains(&h) {
                 snapshot(s, TableId::FactionResearch, &[FactionResearchRow { faction: SOLAR, ordinal: 0, scientist_base_raw: 250_000, countries: vec![5500, 5501], bonus_raw: 0 }]);
                 snapshot(s, TableId::FactionDoctrine, &[FactionDoctrineRow { faction: SOLAR, ordinal: 0, token: 31 }, FactionDoctrineRow { faction: SOLAR, ordinal: 1, token: 32 }]);
@@ -266,5 +273,23 @@ mod tests {
         assert!(matches!(d10.rows.cell(d1, name_col), Cell::Text(TextValue::Partial { .. })), "unlocalised doctrine spelling stays marked partial");
         assert_eq!(run(&DOCTRINE_VIEW, 10, "W02").unwrap_err(), NO_DOCTRINES);
         assert!(run(&DOCTRINE_VIEW, 21, "W00").unwrap_err().contains("doctrine"), "unread FactionDoctrine refuses doctrine view");
+
+        let direct_run = |v: &'static View, h: i32, faction_id: u64| {
+            let Program::Stamped(views::Stamped::Bars(f)) = v.program else { panic!("bars") };
+            let sides = [Side::Read(Arc::new(members[&h].clone()))];
+            let beside = Beside::new(v.beside(), &sides);
+            let opts = v.options(vec![("faction".into(), OptionValue::Row(Some(Arc::from(crate::factions::key(faction_id)))))]).unwrap();
+            assert!(v.unbound(&opts).is_none());
+            f(&opts, &pools[&h], &Population::default(), &beside, h)
+        };
+        assert!(direct_run(&RESEARCH_VIEW, 10, SOLAR).is_ok(), "direct faction picker works on research view");
+        assert!(direct_run(&DOCTRINE_VIEW, 10, SOLAR).is_ok(), "direct faction picker works on doctrine view");
+        let mp26 = direct_run(&crate::faction_pooled_strength::MANPOWER_VIEW, 26, SOLAR).expect("missing FactionResources must not withhold manpower pool");
+        let mp_names: Vec<&str> = (0..mp26.rows.len()).filter_map(|i| mp26.rows.cell(i, mp26.rows.column(col::NAME).unwrap()).text().and_then(TextValue::text).map(|t| t.as_str())).collect();
+        assert!(mp_names.contains(&"ZZR"), "country zero contributor resolves via ReservedCountryNaming: {mp_names:?}");
+        assert!(
+            direct_run(&crate::faction_pooled_strength::RESOURCES_VIEW, 26, SOLAR).unwrap_err().contains("resources"),
+            "missing FactionResources refuses only resources view"
+        );
     }
 }

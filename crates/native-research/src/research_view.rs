@@ -12,20 +12,22 @@ use widget_core::value::Reason;
 use widget_core::{Format, Text, TextValue, Value};
 use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
+use crate::active_research_view::FOLDERS_OPTION;
 use crate::history::{HISTORY, TECHNOLOGIES, lane_holder_slot, lane_slot_index, run_tech_id};
-use crate::slots::{COL_PROGRESS, COL_SLOT, COL_STATUS, SLOTS, STATUS_RESEARCHING};
+use crate::slots::{COL_FOLDER_KEY, COL_PROGRESS, COL_SLOT, COL_STATUS, FOLDERS, SLOTS, STATUS_RESEARCHING};
 
 pub const CHOOSE: &str = "Choose a country to see its research.";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION];
 const READS: &[Read] = &[
     Read { dataset: &HISTORY, params: &[] },
     HOLDERS,
     Read { dataset: &TECHNOLOGIES, params: &[] },
     Read { dataset: &SLOTS, params: &[] },
+    Read { dataset: &FOLDERS, params: &[] },
 ];
 
 fn safe_reason(text: &str) -> Reason {
@@ -182,11 +184,38 @@ fn clip_run_to_stints(run: &Run, stints: &[(u32, i32, i32)], hour: i32) -> Vec<C
     out
 }
 
+fn tech_folders_map(beside: &Beside<'_>) -> BTreeMap<u64, String> {
+    let mut map = BTreeMap::new();
+    let Some(Side::Read(state)) = beside.of(&TECHNOLOGIES) else {
+        return map;
+    };
+    if state.missing.is_some() {
+        return map;
+    }
+    let Some(col) = state.table.column(COL_FOLDER_KEY) else {
+        return map;
+    };
+    for row in state.table.rows() {
+        let Some(id) = row.key.as_str().strip_prefix('#').and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        if let Some(folder) = row.cells[col].text().and_then(TextValue::text) {
+            map.insert(id, folder.as_str().to_owned());
+        }
+    }
+    map
+}
+
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
     if !matches!(slice.window.base, Base::History { .. }) {
         return Err(NOT_HISTORY.to_owned());
     }
     let (tag, labels, country) = resolve_viewer(options, beside)?;
+    let chosen_folders = if options.rows(FOLDERS_OPTION.name).is_empty() {
+        None
+    } else {
+        Some(views::choices::any(options, beside, &FOLDERS_OPTION)?)
+    };
     let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
@@ -202,20 +231,51 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let runs = replay.shown(first).runs;
 
     let (open_slots, live_progress) = live_slots_for(beside, &tag);
+    let tech_folders = tech_folders_map(beside);
+    let mut used_folders: BTreeSet<String> = BTreeSet::new();
     let mut by_slot: BTreeMap<u32, Vec<ClippedRun>> = BTreeMap::new();
     for slot_index in open_slots {
         by_slot.entry(slot_index).or_default();
     }
     for run in runs {
+        let tech = run_tech_id(run.id);
+        let folder = tech_folders.get(&tech);
+        if let Some(picks) = &chosen_folders
+            && !folder.is_some_and(|f| picks.holds(f))
+        {
+            continue;
+        }
         let slot_index = lane_slot_index(run.lane);
         let clipped = clip_run_to_stints(&run, &stints, hour);
         if !clipped.is_empty() {
+            if let Some(f) = folder {
+                used_folders.insert(f.clone());
+            }
             by_slot.entry(slot_index).or_default().extend(clipped);
         }
     }
 
     let tech_labels = Labels::from(beside, &TECHNOLOGIES);
     let mut b = TimelineBuilder::new(hour, first);
+    if !used_folders.is_empty()
+        && let Some(Side::Read(folder_state)) = beside.of(&FOLDERS)
+        && folder_state.missing.is_none()
+        && let Some(name_col) = folder_state.table.column(dataset::NAME.key)
+    {
+        let paint_col = folder_state.table.column(dataset::PAINT.key);
+        for row in folder_state.table.rows() {
+            if !used_folders.contains(row.key.as_str()) {
+                continue;
+            }
+            if let Some(label) = row.cells[name_col].text().cloned() {
+                let paint = paint_col.and_then(|c| match &row.cells[c] {
+                    widget_core::model::Cell::Paint(p) => data_paint(Some(*p)),
+                    _ => None,
+                });
+                b.legend(label, paint);
+            }
+        }
+    }
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }
@@ -311,7 +371,7 @@ mod tests {
 
     use super::*;
     use crate::history::{pack_run_id, research_lane, technologies_columns};
-    use crate::slots::{STATUS_RESEARCHING, table_columns};
+    use crate::slots::{STATUS_RESEARCHING, folders_columns, table_columns};
 
     fn holders_state(entries: &[(u32, &str, &str, i32, Option<i32>)]) -> State {
         let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
@@ -370,8 +430,40 @@ mod tests {
 
         let mut tech_table = Table::new(technologies_columns());
         let known_cell = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
-        tech_table.push(RowKey::from("#22"), vec![known_cell("Optic Relay"), Cell::Paint(Paint::Series(2)), Cell::Empty, known_cell("zz_optic_relay")]).unwrap();
-        tech_table.push(RowKey::from("#33"), vec![known_cell("Coil Lattice"), Cell::Paint(Paint::Series(3)), Cell::Empty, known_cell("zz_coil_lattice")]).unwrap();
+        tech_table
+            .push(
+                RowKey::from("#22"),
+                vec![
+                    known_cell("Optic Relay"),
+                    Cell::Paint(Paint::Series(0)),
+                    Cell::Empty,
+                    known_cell("zz_optic_relay"),
+                    known_cell("zz_optics_folder"),
+                    known_cell("Optics"),
+                ],
+            )
+            .unwrap();
+        tech_table
+            .push(
+                RowKey::from("#33"),
+                vec![
+                    known_cell("Coil Lattice"),
+                    Cell::Paint(Paint::Series(1)),
+                    Cell::Empty,
+                    known_cell("zz_coil_lattice"),
+                    known_cell("zz_coil_folder"),
+                    known_cell("Coils"),
+                ],
+            )
+            .unwrap();
+
+        let mut folders_table = Table::new(folders_columns());
+        folders_table
+            .push(RowKey::from("zz_optics_folder"), vec![known_cell("Optics"), Cell::Paint(Paint::Series(0)), Cell::Value(Value::known(Fixed::integer(0)))])
+            .unwrap();
+        folders_table
+            .push(RowKey::from("zz_coil_folder"), vec![known_cell("Coils"), Cell::Paint(Paint::Series(1)), Cell::Value(Value::known(Fixed::integer(1)))])
+            .unwrap();
 
         let mut slots_table = Table::new(table_columns());
         slots_table
@@ -387,6 +479,8 @@ mod tests {
                     Cell::Value(Value::Zero),
                     Cell::Value(Value::known(Fixed::integer(20))),
                     known_cell("zz_coil_lattice"),
+                    known_cell("zz_coil_folder"),
+                    known_cell("Coils"),
                 ],
             )
             .unwrap();
@@ -395,6 +489,7 @@ mod tests {
             Side::Read(Arc::new(holders_state)),
             Side::Read(Arc::new(State::new(tech_table))),
             Side::Read(Arc::new(State::new(slots_table))),
+            Side::Read(Arc::new(State::new(folders_table))),
         ];
         let beside = Beside::new(DEFAULT.beside(), &sides);
 
@@ -412,6 +507,19 @@ mod tests {
             .collect();
         assert_eq!(labels[0], "Optic Relay");
         assert!(labels[1].starts_with("Coil Lattice (") && labels[1].ends_with("%)"), "active run carries live progress figure: {}", labels[1]);
+
+        let filtered_opts = DEFAULT
+            .options([
+                ("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA")))),
+                ("folders".to_owned(), OptionValue::Rows(vec![Arc::from("zz_optics_folder")])),
+            ])
+            .unwrap();
+        let filtered = project(&filtered_opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, 20).unwrap();
+        assert_eq!(filtered.runs.len(), 1);
+        assert_eq!(
+            filtered.runs.get(0, R::Label.at()).unwrap().text().and_then(TextValue::text).map(|t| t.as_str()),
+            Some("Optic Relay")
+        );
 
         let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 12 }, &beside, 12).unwrap();
         step(&opts, &Slice { window: Arc::clone(&window), through: 20 }, &beside, &mut stepped, &gains, 20).unwrap();

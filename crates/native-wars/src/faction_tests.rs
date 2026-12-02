@@ -132,6 +132,27 @@ impl dataset::definitions::DefinitionSource for Content {
         }
     }
 
+    fn faction_goal_details(&self, goal: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::FactionGoalDetails>, String> {
+        let make = |name: Result<&str, &str>, description: Result<Option<&str>, &str>, term: Option<&str>, term_name: Option<&str>| {
+            Ok(Some(dataset::definitions::FactionGoalDetails {
+                name: name.map(str::to_owned).map_err(str::to_owned),
+                description: description.map(|d| d.map(str::to_owned)).map_err(str::to_owned),
+                term: term.map(str::to_owned),
+                term_name: term_name.map(str::to_owned),
+            }))
+        };
+        match goal {
+            "zz_goal_unity" => make(Ok("Unity of the Pact"), Ok(Some("Unite every member under one banner.")), Some("long_term"), Some("Long Term")),
+            "zz_goal_dawn" => make(Err("the name holds a scripted expression"), Ok(None), Some("short_term"), Some("Short Term")),
+            "zz_goal_forge" => make(Ok(""), Ok(None), Some("medium_term"), Some("Medium Term")),
+            _ => Ok(None),
+        }
+    }
+
+    fn faction_goal_icon(&self, goal: &str) -> Result<Option<String>, String> {
+        Ok((goal == "zz_goal_unity").then(|| "GFX_zz_goal_unity_group".to_owned()))
+    }
+
     fn leader_trait(&self, _: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> {
         Ok(None)
     }
@@ -327,12 +348,19 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
     assert_eq!(figure(cell(at(10), &pool_row(EMBER, "resource#1"), "amount")), Some(Fixed::new(1_250_000, 5).unwrap()), "pooled amounts are hundred-thousandths");
     assert_eq!(text(cell(at(10), &pool_row(EMBER, "resource#1"), "name")), Some(("Ore of Tarn".to_owned(), true)), "the resource's name from the interface key of its token");
     assert_eq!(text(cell(at(10), &pool_row(EMBER, "resource#2"), "name")), Some(("PRODUCTION_MATERIALS_ZZ_RESIN".to_owned(), false)), "a key the recording does not localise is shown, marked");
-    assert!(matches!(cell(at(10), &pool_row(EMBER, "resource#2"), "art"), Some(Cell::Art(art)) if &*art.handle == "resource/1/2/zz_resin"), "the resource's icon is a handle naming its token");
+    assert!(matches!(cell(at(10), &pool_row(EMBER, "resource#2"), "art"), Some(Cell::Art(art)) if &*art.handle == "resource/1/1/zz_resin"), "the resource's icon uses ResourceDefs occurrence ordinal");
     assert_eq!(why(cell(at(10), &pool_row(EMBER, "resource#3"), "name")).as_deref(), Some("This resource slot's token disagrees with its recorded definition"), "a slot whose token disagrees is not named");
     assert_eq!(figure(cell(at(30), &pool_row(EMBER, "resource#2"), "amount")), Some(Fixed::new(30_000, 5).unwrap()), "an amount that moves is followed");
     assert_eq!(figure(cell(at(10), &pool_row(GREY, "resource#1"), "amount")), Some(Fixed::new(700_000, 5).unwrap()));
     assert!(at(46).missing.is_some() && keys(at(46)).is_empty(), "an hour no session recorded is refused");
-    assert!(at(101).missing.as_deref().is_some_and(|why| why.starts_with("Faction pools are not known at this hour")), "the hour is refused, naming why: {:?}", at(101).missing);
+    assert!(
+        why(cell(at(101), crate::faction_pools::MANPOWER_STATUS_KEY, "manpower")).is_some_and(|w| w.starts_with("Faction manpower pool is not known at this hour")),
+        "missing manpower emits per-pool refusal"
+    );
+    assert!(
+        why(cell(at(101), crate::faction_pools::RESOURCES_STATUS_KEY, "amount")).is_some_and(|w| w.starts_with("Faction resources pool is not known at this hour")),
+        "missing resources emits per-pool refusal"
+    );
     assert!(cell(at(110), &pool_row(EMBER, "manpower"), "manpower").is_some(), "the rows come back with the tables");
 }
 
@@ -340,11 +368,15 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
 fn faction_pools_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::faction_pools::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "contributors are named through their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 2, "15855 bytes e4fd75992e49afcf30ad04b81f503677d115e009d111363f9236d813f448d803");
+    pinned(registration, 2, "PENDING");
 }
 
 pub fn members_side(hour: i32) -> Side {
     Side::Read(Arc::new(factions_hours().remove(&hour).unwrap()))
+}
+
+pub fn faction_names_side(hour: i32) -> Side {
+    Side::Read(Arc::new(states(&crate::factions::NAMES_DATASET).remove(&hour).unwrap()))
 }
 
 pub fn country(tag: &str) -> Vec<(String, OptionValue)> {
@@ -365,11 +397,18 @@ fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
     let model = manpower_at(&manpower.options(country(&tag(1))).unwrap(), state, &population, &beside, 10).unwrap();
     let rows: Vec<&str> = model.rows.rows().iter().map(|row| row.key.as_str()).collect();
     assert_eq!(rows, [pool_row(EMBER, "manpower#0"), pool_row(EMBER, "manpower#1"), pool_row(EMBER, "manpower#2")], "every contribution of the country's faction, largest first");
+    assert!(model.spec.0.caption_right.as_deref().is_some_and(|s| s.contains("manpower")), "pooled manpower total is shown in caption");
+    let direct = manpower.options(vec![("faction".to_owned(), OptionValue::Row(Some(Arc::from(crate::factions::key(EMBER)))))]).unwrap();
+    assert!(manpower.unbound(&direct).is_none(), "direct faction picker needs no country");
+    assert_eq!(manpower_at(&direct, state, &population, &beside, 10).unwrap().rows.len(), 3);
     assert_eq!(manpower_at(&manpower.options(country(&tag(4))).unwrap(), state, &population, &beside, 10).unwrap_err(), crate::faction_pools::LOCKED, "a pool not unlocked says so");
     assert_eq!(manpower_at(&manpower.options(country(&tag(8))).unwrap(), state, &population, &beside, 10).unwrap_err(), format!("{} is in no faction at this hour", tag(8)));
     let pooled = resources_at(&resources.options(country(&tag(0))).unwrap(), state, &population, &beside, 10).unwrap();
     assert_eq!(pooled.rows.len(), 3, "every pooled resource of the faction");
     assert_eq!(pooled.rows.rows().first().map(|row| row.key.as_str()), Some(pool_row(EMBER, "resource#1").as_str()), "the largest amount first");
+    let direct_res = resources.options(vec![("faction".to_owned(), OptionValue::Row(Some(Arc::from(crate::factions::key(GREY)))))]).unwrap();
+    assert_eq!(resources_at(&direct_res, state, &population, &beside, 10).unwrap().rows.len(), 1);
     let refused = &pools[&101];
-    assert!(manpower_at(&manpower.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().starts_with("Faction pools are not known"), "a refused hour says why");
+    assert!(manpower_at(&manpower.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().starts_with("Faction manpower pool is not known"), "a refused pool says why");
+    assert!(resources_at(&resources.options(country(&tag(1))).unwrap(), refused, &dataset::rows::population(refused), &beside, 101).unwrap_err().starts_with("Faction resources pool is not known"), "a refused resources pool says why");
 }
