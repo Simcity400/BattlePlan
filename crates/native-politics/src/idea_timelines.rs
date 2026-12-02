@@ -5,29 +5,82 @@ use dataset::stream::{Dark, Record};
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use views::common::COUNTRY;
 use views::series::{HOLDERS, Labels};
-use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
-use widget_core::model::{Cell, Darkness, RowKey, Valid};
+use views::{Base, Beside, Choose, Choices, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, Unset, View};
+use widget_core::date::format_day;
+use widget_core::model::{Cell, Darkness, Paint, RowKey, Valid};
 use widget_core::value::Reason;
-use widget_core::{Text, TextValue};
+use widget_core::{Art, Text, TextValue};
 use widget_timeline::{Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
 
-use crate::ideas::{CATEGORY_AT, IDEAS, KIND_AT, NAMES, SLOT_AT, is_spirit, run_idea, run_slot};
+use crate::ideas::{
+    CAT_NAME_AT, CAT_ORDER_AT, CAT_PARENT_AT, CAT_SEATS_AT, CAT_SLOT_AT, CAT_SLOT_NAME_AT, CATEGORIES, IDEAS, KIND_AT, NAME_AT, NAMES, NAMES_ART_AT, NAMES_CATEGORY_KEY_AT, NAMES_SLOT_KEY_AT,
+    advisor_character_id, is_spirit, run_idea, run_slot,
+};
 
 pub const SPIRITS_CHOOSE: &str = "Choose a country to see its national spirits over time.";
 pub const IDEAS_CHOOSE: &str = "Choose a country to see its laws, advisors and other ideas over time.";
 pub const NO_SPIRITS: &str = "No national spirits recorded yet.";
-pub const NO_IDEAS: &str = "No laws, advisors or other slotted ideas recorded yet.";
+pub const NO_ACTIVE_SPIRITS: &str = "No active national spirits at this date.";
+pub const NO_IDEAS: &str = "No political-screen idea slots defined in this recording.";
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
 const UNREASONED: &str = "The recording gives no reason.";
 const UNNAMED: &str = "politics.idea-names holds no row for this idea at this hour";
 const NOT_READ: &str = "This timeline reads no idea names (politics.idea-names), so its ideas are not named.";
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY];
-const READS: &[Read] = &[Read { dataset: &IDEAS, params: &[] }, HOLDERS, Read { dataset: &NAMES, params: &[] }];
+pub const ENDED: OptionSpec = OptionSpec {
+    name: "ended",
+    label: "Ended spirits",
+    kind: OptionKind::Choice { choices: &[("shown", "Shown"), ("hidden", "Hidden")], default: "shown" },
+};
+
+fn first_category(_country: &str, state: &State) -> Result<String, String> {
+    let mut best: Option<(i64, usize, &str)> = None;
+    for (idx, row) in state.table.rows().iter().enumerate() {
+        if matches!(row.cells.get(CAT_NAME_AT), None | Some(Cell::Empty)) {
+            continue;
+        }
+        let order = match row.cells.get(CAT_ORDER_AT) {
+            Some(Cell::Value(v)) => v.exact().and_then(|f| i64::try_from(f.trunc()).ok()).unwrap_or(i64::MAX),
+            _ => i64::MAX,
+        };
+        let candidate = (order, idx, row.key.as_str());
+        if best.is_none_or(|cur| candidate < cur) {
+            best = Some(candidate);
+        }
+    }
+    best.map(|(_, _, key)| key.to_owned()).ok_or_else(|| NO_IDEAS.to_owned())
+}
+
+pub static CATEGORY_CHOICES: Choices = Choices {
+    dataset: &CATEGORIES,
+    key: "",
+    label: "name",
+    art: None,
+    group: None,
+    choose: "Choose an idea category",
+    find: "Find a category",
+    unset: Unset::Follow(first_category),
+};
+
+pub const CATEGORY: OptionSpec = OptionSpec {
+    name: "category",
+    label: "Category",
+    kind: OptionKind::Row(&CATEGORY_CHOICES),
+};
+
+const SPIRIT_OPTIONS: &[OptionSpec] = &[COUNTRY, ENDED];
+const SPIRIT_READS: &[Read] = &[Read { dataset: &IDEAS, params: &[] }, HOLDERS, Read { dataset: &NAMES, params: &[] }];
+
+const IDEA_OPTIONS: &[OptionSpec] = &[COUNTRY, CATEGORY];
+const IDEA_READS: &[Read] = &[Read { dataset: &IDEAS, params: &[] }, HOLDERS, Read { dataset: &NAMES, params: &[] }, Read { dataset: &CATEGORIES, params: &[] }];
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
+}
+
+fn known_text(text: &str) -> TextValue {
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(UNREASONED)), TextValue::Known)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,39 +99,57 @@ impl Shown {
 }
 
 struct Names<'a> {
-    labels: Labels,
     state: Option<&'a State>,
     why: Option<String>,
 }
 
 impl<'a> Names<'a> {
     fn of(beside: &'a Beside<'_>) -> Names<'a> {
-        let labels = Labels::from(beside, &NAMES);
         match beside.of(&NAMES) {
-            Some(Side::Read(state)) if state.missing.is_none() => Names { labels, state: Some(state.as_ref()), why: None },
-            Some(Side::Read(state)) => Names { labels, state: None, why: state.missing.as_deref().map(str::to_owned) },
-            Some(Side::Without(why)) => Names { labels, state: None, why: Some(why.to_string()) },
-            None => Names { labels, state: None, why: Some(NOT_READ.to_owned()) },
+            Some(Side::Read(state)) if state.missing.is_none() => Names { state: Some(state.as_ref()), why: None },
+            Some(Side::Read(state)) => Names { state: None, why: state.missing.as_deref().map(str::to_owned) },
+            Some(Side::Without(why)) => Names { state: None, why: Some(why.to_string()) },
+            None => Names { state: None, why: Some(NOT_READ.to_owned()) },
         }
     }
 
-    fn name(&self, idea: u32) -> TextValue {
-        self.labels.who(u64::from(idea)).0
+    fn row(&self, tag: &str, idea: u32, character: Option<u32>) -> Option<usize> {
+        let table = &self.state?.table;
+        if let Some(cid) = character
+            && let Some(pos) = table.position(&RowKey::new(format!("{tag}/{idea}@{cid}")))
+        {
+            return Some(pos);
+        }
+        if let Some(pos) = table.position(&RowKey::new(format!("{tag}/{idea}"))) {
+            return Some(pos);
+        }
+        table.position(&RowKey::new(format!("#{idea}")))
     }
 
-    fn cell(&self, idea: u32, at: usize) -> TextValue {
+    fn text(&self, tag: &str, idea: u32, character: Option<u32>, at: usize) -> TextValue {
         let Some(state) = self.state else { return TextValue::NotRecorded(reason(self.why.as_deref().unwrap_or(NOT_READ))) };
-        match state.table.position(&RowKey::new(format!("#{idea}"))).map(|row| state.table.cell(row, at)) {
+        match self.row(tag, idea, character).map(|row| state.table.cell(row, at)) {
             Some(Cell::Text(text)) => text.clone(),
             _ => TextValue::NotRecorded(reason(UNNAMED)),
         }
     }
-}
 
-fn plain(text: &TextValue) -> String {
-    match text {
-        TextValue::Known(text) | TextValue::Partial { text, .. } => text.as_str().to_owned(),
-        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why) => why.as_str().to_owned(),
+    fn art(&self, tag: &str, idea: u32, character: Option<u32>) -> Option<Art> {
+        let state = self.state?;
+        let row = self.row(tag, idea, character)?;
+        match state.table.cell(row, NAMES_ART_AT) {
+            Cell::Art(art) => Some(art.clone()),
+            _ => None,
+        }
+    }
+
+    fn key_text(&self, tag: &str, idea: u32, character: Option<u32>, at: usize) -> Option<&str> {
+        let state = self.state?;
+        let row = self.row(tag, idea, character)?;
+        match state.table.cell(row, at) {
+            Cell::Text(TextValue::Known(text)) => Some(text.as_str()),
+            _ => None,
+        }
     }
 }
 
@@ -149,6 +220,7 @@ fn replay(slice: &Slice, hour: i32) -> (Vec<Run>, Vec<Gap>) {
 
 struct Held {
     idea: u32,
+    character: Option<u32>,
     start: i32,
     end: Option<i32>,
     since: Since,
@@ -170,10 +242,18 @@ fn clipped(runs: &[Run], stints: &[(u64, i32, i32)], hour: i32) -> Vec<Held> {
             let end = if cut_end { Some(z) } else { end };
             let since = if start > run.start || run.held_before { Since::HeldBefore } else { Since::Seen };
             let until = if !cut_end && run.unseen { Until::Unseen } else { Until::Seen };
-            held.push(Held { idea: run_idea(run.key), start, end, since, until, id: format!("{}@{}#{}", run.key, start, run.id) });
+            held.push(Held {
+                idea: run_idea(run.key),
+                character: advisor_character_id(run.id),
+                start,
+                end,
+                since,
+                until,
+                id: format!("{}@{}#{}", run.key, start, run.id),
+            });
         }
     }
-    held.sort_by_key(|h| (h.start, h.idea));
+    held.sort_by_key(|h| (h.start, h.idea, h.character));
     held
 }
 
@@ -225,32 +305,61 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32, sho
     let stints = tenancy.stints(country, first, hour);
     let (runs, gaps) = replay(slice, hour);
     let names = Names::of(beside);
+    let merged_gaps = merged(gaps.into_iter().chain(unheld(&stints, first, hour, tag)).collect(), first);
+    let dark_now = merged_gaps.iter().any(|g| g.first <= hour && g.last.is_none_or(|l| l >= hour));
     let mut b = TimelineBuilder::new(hour, first);
-    for g in merged(gaps.into_iter().chain(unheld(&stints, first, hour, tag)).collect(), first) {
+    for g in merged_gaps {
         b.gap(g.first, g.last, g.kind, g.reason);
     }
-    let held: Vec<Held> = clipped(&runs, &stints, hour).into_iter().filter(|h| is_spirit(&names.cell(h.idea, KIND_AT)) == (shown == Shown::Spirits)).collect();
-    let empty = held.is_empty();
+    let held: Vec<Held> = clipped(&runs, &stints, hour).into_iter().filter(|h| is_spirit(&names.text(tag, h.idea, h.character, KIND_AT)) == (shown == Shown::Spirits)).collect();
     match shown {
-        Shown::Spirits => spirit_lanes(&mut b, &names, held),
-        Shown::Slotted => slot_lanes(&mut b, &names, held),
-    }
-    if empty {
-        let sentence = match shown {
-            Shown::Spirits => NO_SPIRITS,
-            Shown::Slotted => NO_IDEAS,
-        };
-        b.empty(Text::new(sentence).map_err(|e| e.to_string())?);
+        Shown::Spirits => {
+            let show_ended = options.choice(ENDED.name) != "hidden";
+            let had_any = !held.is_empty();
+            let count = spirit_lanes(&mut b, &names, tag, held, show_ended);
+            if count == 0 {
+                let sentence = if had_any { NO_ACTIVE_SPIRITS } else { NO_SPIRITS };
+                b.empty(Text::new(sentence).map_err(|e| e.to_string())?);
+            }
+        }
+        Shown::Slotted => {
+            let picked = views::choices::one(options, beside, &CATEGORY)?;
+            let count = slot_lanes(&mut b, &names, tag, &picked, held, dark_now);
+            if count == 0 {
+                b.empty(Text::new(NO_IDEAS).map_err(|e| e.to_string())?);
+            }
+        }
     }
     b.build().map_err(|e| e.to_string())
 }
 
-fn add_run(b: &mut TimelineBuilder, lane: &str, h: &Held, label: TextValue) {
-    let r = if h.end.is_some_and(|e| e == h.start) { b.event(lane, &h.id, h.start) } else { b.run(lane, &h.id, h.start, h.end) };
-    r.label(label).since(h.since).until(h.until);
+fn add_run(b: &mut TimelineBuilder, lane: &str, h: &Held, label: TextValue, paint: Option<Paint>) {
+    let mut r = if h.end.is_some_and(|e| e == h.start) { b.event(lane, &h.id, h.start) } else { b.run(lane, &h.id, h.start, h.end) };
+    r = r.label(label).since(h.since).until(h.until);
+    if let Some(paint) = paint {
+        r = r.paint(paint);
+    }
+    let _ = r;
 }
 
-fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, held: Vec<Held>) {
+fn spirit_sub(kind: TextValue, runs: &[Held]) -> TextValue {
+    if !matches!(kind, TextValue::Known(_)) {
+        return kind;
+    }
+    let Some(last) = runs.last() else { return kind };
+    match last.end {
+        None => match last.since {
+            Since::HeldBefore => known_text(&format!("Held before {}", format_day(last.start))),
+            Since::Seen | Since::By => known_text(&format!("Active since {}", format_day(last.start))),
+        },
+        Some(end) => match last.until {
+            Until::Seen => known_text(&format!("Ended {}", format_day(end.saturating_add(1)))),
+            Until::Unseen => known_text(&format!("Last recorded {}", format_day(end))),
+        },
+    }
+}
+
+fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, held: Vec<Held>, show_ended: bool) -> usize {
     let mut lanes: BTreeMap<u32, Vec<Held>> = BTreeMap::new();
     let mut order: Vec<u32> = Vec::new();
     for h in held {
@@ -259,49 +368,125 @@ fn spirit_lanes(b: &mut TimelineBuilder, names: &Names<'_>, held: Vec<Held>) {
         }
         lanes.entry(h.idea).or_default().push(h);
     }
+    let mut shown = 0;
     for idea in order {
-        let key = format!("idea:{idea}");
-        let name = names.name(idea);
-        b.lane(&key, name.clone()).sub(names.cell(idea, KIND_AT));
-        for h in &lanes[&idea] {
-            add_run(b, &key, h, name.clone());
+        let runs = &lanes[&idea];
+        let active = runs.last().is_some_and(|h| h.end.is_none());
+        if !show_ended && !active {
+            continue;
         }
+        let key = format!("idea:{idea}");
+        let name = names.text(tag, idea, None, NAME_AT);
+        let kind = names.text(tag, idea, None, KIND_AT);
+        let mut lane = b.lane(&key, name.clone()).sub(spirit_sub(kind, runs));
+        if let Some(art) = names.art(tag, idea, None) {
+            lane = lane.icon(art);
+        }
+        let _ = lane;
+        for h in runs {
+            add_run(b, &key, h, name.clone(), None);
+        }
+        shown += 1;
     }
+    shown
 }
 
-fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, held: Vec<Held>) {
-    let mut categories: BTreeMap<String, (TextValue, BTreeMap<String, (TextValue, Vec<Held>)>)> = BTreeMap::new();
-    for h in held {
-        let category = names.cell(h.idea, CATEGORY_AT);
-        let slot = names.cell(h.idea, SLOT_AT);
-        let slots = &mut categories.entry(plain(&category)).or_insert_with(|| (category, BTreeMap::new())).1;
-        slots.entry(plain(&slot)).or_insert_with(|| (slot, Vec::new())).1.push(h);
+struct CategorySlot {
+    token: String,
+    name: TextValue,
+    seats: usize,
+    order: i64,
+}
+
+fn category_slots(picked: &views::choices::Picked<'_>) -> Vec<CategorySlot> {
+    let mut raw = Vec::new();
+    for row in picked.state.table.rows() {
+        let Some(Cell::Text(TextValue::Known(parent))) = row.cells.get(CAT_PARENT_AT) else { continue };
+        if parent.as_str() != picked.key {
+            continue;
+        }
+        let Some(Cell::Text(TextValue::Known(token))) = row.cells.get(CAT_SLOT_AT) else { continue };
+        let name = match row.cells.get(CAT_SLOT_NAME_AT) {
+            Some(Cell::Text(t)) => t.clone(),
+            _ => known_text(token.as_str()),
+        };
+        let seats = match row.cells.get(CAT_SEATS_AT) {
+            Some(Cell::Value(v)) => v.exact().and_then(|f| usize::try_from(f.trunc()).ok()).unwrap_or(1).max(1),
+            _ => 1,
+        };
+        let order = match row.cells.get(CAT_ORDER_AT) {
+            Some(Cell::Value(v)) => v.exact().and_then(|f| i64::try_from(f.trunc()).ok()).unwrap_or(i64::MAX),
+            _ => i64::MAX,
+        };
+        raw.push(CategorySlot { token: token.as_str().to_owned(), name, seats, order });
     }
-    for (category_key, (category, slots)) in categories {
-        let group = format!("category:{category_key}");
-        b.group(&group, category).opens(true);
-        for (slot_key, (slot, held)) in slots {
-            let mut seats: Vec<(Option<i32>, Vec<Held>)> = Vec::new();
-            for h in held {
-                let free = seats.iter().position(|(last, _)| last.is_some_and(|l| l < h.start));
-                let end = h.end;
-                match free {
-                    Some(at) => {
-                        seats[at].0 = end;
-                        seats[at].1.push(h);
-                    }
-                    None => seats.push((end, vec![h])),
-                }
-            }
-            for (n, (_, seat)) in seats.iter().enumerate() {
-                let key = format!("slot:{category_key}/{slot_key}#{n}");
-                b.lane(&key, slot.clone()).within(&group);
-                for h in seat {
-                    add_run(b, &key, h, names.name(h.idea));
-                }
-            }
+    raw.sort_by_key(|s| s.order);
+    let mut slots: Vec<CategorySlot> = Vec::new();
+    for slot in raw {
+        if let Some(existing) = slots.iter_mut().find(|s| s.token == slot.token) {
+            existing.seats = existing.seats.saturating_add(slot.seats);
+        } else {
+            slots.push(slot);
         }
     }
+    slots
+}
+
+fn slot_lanes(b: &mut TimelineBuilder, names: &Names<'_>, tag: &str, picked: &views::choices::Picked<'_>, held: Vec<Held>, dark_now: bool) -> usize {
+    let slots = category_slots(picked);
+    if slots.is_empty() {
+        return 0;
+    }
+    let group = format!("category:{}", picked.key);
+    b.group(&group, picked.label(&CATEGORY_CHOICES)).opens(true);
+    let mut by_slot: BTreeMap<String, Vec<Held>> = BTreeMap::new();
+    for h in held {
+        let Some(slot_key) = names.key_text(tag, h.idea, h.character, NAMES_SLOT_KEY_AT) else { continue };
+        let in_cat = slots.iter().any(|s| s.token == slot_key) || names.key_text(tag, h.idea, h.character, NAMES_CATEGORY_KEY_AT) == Some(picked.key.as_str());
+        if in_cat {
+            by_slot.entry(slot_key.to_owned()).or_default().push(h);
+        }
+    }
+    let mut total_lanes = 0;
+    for (slot_idx, slot) in slots.iter().enumerate() {
+        let paint = Paint::Series((slot_idx % 20) as u8);
+        let runs = by_slot.remove(&slot.token).unwrap_or_default();
+        let mut seats: Vec<(Option<i32>, Option<u32>, Vec<Held>)> = (0..slot.seats).map(|_| (None, None, Vec::new())).collect();
+        for h in runs {
+            let same_char = h.character.and_then(|cid| seats.iter().position(|(last, who, list)| !list.is_empty() && *who == Some(cid) && last.is_some_and(|l| l < h.start)));
+            let free = same_char.or_else(|| seats.iter().position(|(last, _, list)| list.is_empty() || last.is_some_and(|l| l < h.start)));
+            let end = h.end;
+            let character = h.character;
+            match free {
+                Some(at) => {
+                    seats[at].0 = end;
+                    seats[at].1 = character;
+                    seats[at].2.push(h);
+                }
+                None => seats.push((end, character, vec![h])),
+            }
+        }
+        for (n, (_, _, seat_runs)) in seats.into_iter().enumerate() {
+            let key = format!("slot:{}/{}#{n}", picked.key, slot.token);
+            let mut lane = b.lane(&key, slot.name.clone()).within(&group);
+            if let Some(current) = seat_runs.last().filter(|h| h.end.is_none()) {
+                lane = lane.sub(names.text(tag, current.idea, current.character, NAME_AT));
+                if let Some(art) = names.art(tag, current.idea, current.character) {
+                    lane = lane.icon(art);
+                }
+            } else if dark_now {
+                lane = lane.sub(TextValue::NotRecorded(reason("Not recorded at this date")));
+            } else {
+                lane = lane.sub(known_text("Empty"));
+            }
+            let _ = lane;
+            for h in &seat_runs {
+                add_run(b, &key, h, names.text(tag, h.idea, h.character, NAME_AT), Some(paint));
+            }
+            total_lanes += 1;
+        }
+    }
+    total_lanes
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32, shown: Shown) -> Result<(), String> {
@@ -354,8 +539,8 @@ pub static SPIRIT_HISTORY: View = View {
     group: "Politics",
     label: "Timeline",
     family: Family::Timeline,
-    reads: READS,
-    options: OPTIONS,
+    reads: SPIRIT_READS,
+    options: SPIRIT_OPTIONS,
     choose: Some(Choose { option: "country", prompt: SPIRITS_CHOOSE }),
     program: Program::Timeline(Stepping { project: project_spirits, step: step_spirits, trailing: |_| None }),
 };
@@ -367,8 +552,8 @@ pub static IDEA_TIMELINE: View = View {
     group: "Politics",
     label: "Timeline",
     family: Family::Timeline,
-    reads: READS,
-    options: OPTIONS,
+    reads: IDEA_READS,
+    options: IDEA_OPTIONS,
     choose: Some(Choose { option: "country", prompt: IDEAS_CHOOSE }),
     program: Program::Timeline(Stepping { project: project_ideas, step: step_ideas, trailing: |_| None }),
 };
