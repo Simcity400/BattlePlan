@@ -6,7 +6,7 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, In, Input
 use dataset::rows::{Population, reason};
 use dataset::stream::Dark;
 use dataset::stream_out::HistoryOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, NAME, Names, Shape, Shown, State, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Shown, State, Stream, StreamDataset};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
