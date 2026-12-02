@@ -16,6 +16,10 @@ pub mod produced;
 pub mod produced_view;
 pub mod stockpile;
 pub mod stockpile_view;
+pub mod months;
+pub mod months_view;
+pub mod construction_log;
+pub mod construction_log_view;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&spending::DATASET),
@@ -47,3 +51,6 @@ pub static VIEWS: &[&views::View] = &[
     &stockpile_view::TIME,
     &losses_view::DEFAULT,
 ];
+    dataset::Registration::Stream(&months::DATASET),
+    dataset::Registration::Stream(&construction_log::DATASET),
+pub static VIEWS: &[&views::View] = &[&rings::MILITARY_PRODUCTION, &rings::MILITARY_FACTORY, &rings::DOCKYARDS, &rings::CONSTRUCTION_SPENDING, &months_view::DOCKYARD_MONTHS, &months_view::FACTORY_MONTHS, &construction_log_view::CONSTRUCTION_LOG];
