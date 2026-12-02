@@ -293,3 +293,97 @@ fn a_log_still_baking_shows_what_is_stored_damage_is_named_and_a_rebake_is_read_
         other => panic!("a damaged index is reported, not {other:?}"),
     }
 }
+
+fn listed(_: &views::Options, page: &dataset::log_read::Page, _: &views::Beside<'_>, hour: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
+    let mut t = widget_table::TableBuilder::log(hour, None);
+    let date = t.date("date", "Date").id();
+    for row in &page.rows {
+        t.row(&format!("{}-{}", row.occurrence.born, row.occurrence.id)).at(date, row.occurrence.born);
+    }
+    t.build().map_err(|e| e.to_string())
+}
+
+static CHOSEN_DIARY: views::View = views::View {
+    kind: "test",
+    view: "diary",
+    title: "Synthetic diary",
+    group: "Test",
+    label: "Diary",
+    family: views::Family::Table,
+    reads: &[views::Read { dataset: &DIARY, params: &[] }],
+    options: &[views::common::COUNTRY],
+    program: views::Program::Log(views::log::LogProgram { project: listed, filter: |o| views::log::country(&DIARY, "country", o, views::common::COUNTRY.name) }),
+    choose: None,
+};
+
+struct Holders {
+    store: Store,
+}
+
+impl Read for Holders {
+    fn read(&mut self, instance: &Instance, request: &Request) -> crate::core::Delivery {
+        if instance.name() != dataset::holders::HOLDERS.name {
+            return self.store.read(instance, request);
+        }
+        use widget_core::model::{Column, RowKey, Table};
+        use widget_core::{Fixed, Reason, TextValue, Value};
+        let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let n = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+        for (tag, slot, first, last) in [("KQA", 7, 0, Some(23)), ("KQD", 5, 0, None), ("KQA", 3, 24, None)] {
+            let text = |t: &str| Cell::Text(TextValue::from_option(Some(t), Reason::new("no name").unwrap()));
+            table.push(RowKey::new(format!("{tag}#{slot}@{first}")), vec![text(tag), Cell::Empty, Cell::Empty, text(tag), n(slot), n(first), last.map_or(Cell::Empty, n)]).unwrap();
+        }
+        let content = Content::Table(Arc::new(dataset::State::new(table)));
+        crate::core::Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content } }
+    }
+
+    fn progress(&mut self, instance: &Instance) -> crate::core::Progress {
+        self.store.progress(instance)
+    }
+}
+
+#[test]
+fn a_page_with_a_country_chosen_in_the_chooser_filters_its_log_to_every_slot_the_country_held() {
+    let branch = Span::new(0, 99).unwrap();
+    let mut out = LogOut::new(&DIARY);
+    let hours: Vec<(i32, Vec<u8>)> = branch_hours(branch)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            let slot = match hour {
+                10 => Some(7),
+                20 => Some(5),
+                30 => Some(3),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                out.born(Birth { id: u64::try_from(hour).unwrap(), index: vec![(1, slot)], cells: vec![Cell::Int(i64::from(hour)), Cell::Empty], children: Vec::new() });
+            }
+            let mut bytes = Vec::new();
+            if hour == branch.first() {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let root = Root::new("diary-chooser", branch);
+    store_log(&root, &hours, branch.last());
+    let mut store = Holders { store: root.store() };
+    let options = CHOSEN_DIARY.options([(views::common::COUNTRY.name.to_owned(), views::OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
+    let placement = crate::page::Placement { key: 0, view: &CHOSEN_DIARY, options, rect: scene_marks::Rect::new(0.0, 0.0, 480.0, 300.0) };
+    let mut page = crate::page::Page::new(vec![placement], branch).unwrap();
+    let kit = crate::stream_tests::Kit::new();
+    let clock = crate::cadence::Clock { position: 40.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    for _ in 0..6 {
+        page.read(&mut store, &clock);
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, scene_marks::Fades::NONE, |_, _| {});
+    }
+    assert_eq!(page.hosted(0).body(), &widget_core::Body::Picture, "the chosen country's log is drawn");
+    let (content, _) = page.hosted(0).shows().expect("the log is drawn from a window");
+    let shown = views::log::page(content.slice().expect("a log window"), 40).unwrap();
+    assert_eq!(shown.ask.filter, Some(Filter::new(1, [3, 7])), "the plain tag the chooser writes is read as the country in both slots it held");
+    assert_eq!((shown.total, shown.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>()), (2, vec![30, 10]), "its rows before and after it changed slot, and no other country's");
+}

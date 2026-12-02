@@ -121,8 +121,10 @@ impl OptionSpec {
     }
 }
 
+pub(crate) type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Options(Vec<(&'static str, OptionValue)>);
+pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>);
 
 impl Options {
     pub fn of(schema: &'static [OptionSpec], given: impl IntoIterator<Item = (String, OptionValue)>) -> Result<Options, OptionError> {
@@ -131,11 +133,11 @@ impl Options {
             let at = schema.iter().position(|s| s.name == name).ok_or_else(|| OptionError::Unknown(name.clone()))?;
             values[at].1 = schema[at].check(value)?;
         }
-        Ok(Options(values))
+        Ok(Options(values, None))
     }
 
     pub fn defaults(schema: &'static [OptionSpec]) -> Options {
-        Options(schema.iter().map(|s| (s.name, s.default_value())).collect())
+        Options(schema.iter().map(|s| (s.name, s.default_value())).collect(), None)
     }
 
     pub fn get(&self, name: &str) -> Option<&OptionValue> {
@@ -186,5 +188,21 @@ impl Options {
             Some(OptionValue::Rows(keys)) => keys,
             _ => &[],
         }
+    }
+
+    pub(crate) fn plain_tags(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.0.iter().flat_map(|(_, value)| match value {
+            OptionValue::Country(tag) => tag.as_slice(),
+            OptionValue::Countries(tags) => tags.as_slice(),
+            _ => &[],
+        }).filter(|tag| !tag.contains('#'))
+    }
+
+    pub(crate) fn holding(&self, held: Arc<Held>) -> Options {
+        Options(self.0.clone(), Some(held))
+    }
+
+    pub(crate) fn held(&self, tag: &str) -> &[u64] {
+        self.1.as_ref().and_then(|held| held.get(tag)).map_or(&[], Vec::as_slice)
     }
 }
