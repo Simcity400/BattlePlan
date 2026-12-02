@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const WIDTH: f64 = 360.0;
 pub const OPENING_HEIGHT: f64 = 120.0;
@@ -59,7 +59,7 @@ impl Prompts {
 pub struct State {
     pub instance: u64,
     pub anchor: Option<Area>,
-    pub closed_at: Option<Instant>,
+    pub closed_at: Option<Duration>,
     pub compact: bool,
     pub moved: Option<(i32, i32)>,
     pub placed: Option<(i32, i32)>,
@@ -77,8 +77,8 @@ impl State {
         self.instance
     }
 
-    pub fn closed_recently(&self, now: Instant) -> bool {
-        self.closed_at.is_some_and(|closed| now.saturating_duration_since(closed) < REOPEN_GUARD)
+    pub fn closed_recently(&self, now: Duration) -> bool {
+        self.closed_at.is_some_and(|closed| now.saturating_sub(closed) < REOPEN_GUARD)
     }
 
     pub fn dismissing(&mut self) -> bool {
@@ -104,7 +104,7 @@ impl State {
         }
     }
 
-    pub fn retire(&mut self, now: Instant) -> bool {
+    pub fn retire(&mut self, now: Duration) -> bool {
         self.closed_at = Some(now);
         self.focused = false;
         self.shown = false;
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(click(true, false), Click::Close);
         assert_eq!(click(false, false), Click::Open);
         let mut state = State::default();
-        let now = Instant::now();
+        let now = Duration::from_secs(60);
         state.retire(now);
         assert!(state.closed_recently(now + Duration::from_millis(100)));
         assert!(!state.closed_recently(now + REOPEN_GUARD));
@@ -383,11 +383,11 @@ mod tests {
     fn a_click_away_dismisses_the_panel_so_its_prompt_waits_without_taking_focus_back() {
         let mut state = State { shown: true, focused: true, ..State::default() };
         assert!(state.focus_lost(), "a click away closes the panel");
-        assert!(state.retire(Instant::now()), "and counts as the user dismissing it, so its prompt doesn’t reopen another panel");
-        assert!(!state.retire(Instant::now()), "a dismissal is taken once");
+        assert!(state.retire(Duration::from_secs(60)), "and counts as the user dismissing it, so its prompt doesn’t reopen another panel");
+        assert!(!state.retire(Duration::from_secs(60)), "a dismissal is taken once");
         let mut state = State { shown: true, focused: false, ..State::default() };
         assert!(!state.focus_lost());
-        assert!(!state.retire(Instant::now()), "a panel that closed itself wasn’t dismissed");
+        assert!(!state.retire(Duration::from_secs(60)), "a panel that closed itself wasn’t dismissed");
     }
 
     #[test]
