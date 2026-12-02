@@ -1082,3 +1082,241 @@ fn live_glass_whose_quad_begins_at_x_223_75_on_a_224_pixel_target_asks_for_no_ca
     let _ = off.shot(&gpu);
     assert_eq!(off.renderer.blur_stats().live.passes - a, 0, "glass covering no pixel centre was captured and blurred");
 }
+
+#[test]
+fn checked_target_and_layout_validation_refuses_invalid_dimensions_and_computes_exact_4k_bytes() {
+    use app_harness::capture::{
+        CaptureError, ExportOutputKind, NV12_4K_TIGHT_BYTES, Nv12Layout, RGBA8_4K_TIGHT_BYTES, RenderTarget, Rgba8Layout,
+        STILL_4K_BASE_GPU_BYTES, UHD_4K_SIZE, VIDEO_4K_BASE_GPU_BYTES, estimate_export_base_bytes,
+    };
+    let gpu = gpu();
+    let rgba_4k = Rgba8Layout::checked(UHD_4K_SIZE).expect("4K RGBA8 layout");
+    assert_eq!(rgba_4k.tight_bytes, RGBA8_4K_TIGHT_BYTES);
+    assert_eq!(rgba_4k.padded_bytes, RGBA8_4K_TIGHT_BYTES);
+    let nv12_4k = Nv12Layout::checked(UHD_4K_SIZE).expect("4K NV12 layout");
+    assert_eq!(nv12_4k.tight_bytes, NV12_4K_TIGHT_BYTES);
+    assert_eq!(nv12_4k.padded_bytes, NV12_4K_TIGHT_BYTES);
+    let video = estimate_export_base_bytes(UHD_4K_SIZE, ExportOutputKind::VideoNv12).expect("4K video base");
+    assert_eq!(video.total_gpu_bytes, VIDEO_4K_BASE_GPU_BYTES);
+    let still = estimate_export_base_bytes(UHD_4K_SIZE, ExportOutputKind::StillRgba8).expect("4K still base");
+    assert_eq!(still.total_gpu_bytes, STILL_4K_BASE_GPU_BYTES);
+    assert_eq!(still.host_shot_bytes, RGBA8_4K_TIGHT_BYTES);
+
+    assert_eq!(Rgba8Layout::checked([0, 100]), Err(CaptureError::EmptyDimensions { width: 0, height: 100 }));
+    assert_eq!(Nv12Layout::checked([1921, 1080]), Err(CaptureError::OddNv12Dimensions { width: 1921, height: 1080 }));
+    let too_wide = gpu.device.limits().max_texture_dimension_2d + 1;
+    assert!(matches!(
+        RenderTarget::new(&gpu.device, [too_wide, 64], FORMAT, wgpu::TextureUsages::empty()),
+        Err(CaptureError::DimensionBeyondDevice { .. })
+    ));
+    assert!(matches!(
+        RenderTarget::new(&gpu.device, [64, 64], wgpu::TextureFormat::Depth24Plus, wgpu::TextureUsages::empty()),
+        Err(CaptureError::UnsupportedTextureFormat(wgpu::TextureFormat::Depth24Plus))
+    ));
+    let target = RenderTarget::new(&gpu.device, [64, 32], FORMAT, wgpu::TextureUsages::empty()).expect("valid target");
+    assert!(target.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING));
+    assert_eq!(target.gpu_bytes(), 64 * 32 * 4);
+}
+
+#[test]
+fn one_slot_async_readback_cancels_held_mapping_retains_charge_until_retirement_and_accepts_zero_frames() {
+    use app_harness::capture::{FrameKey, PollMode, ReadbackPoll, ReadbackSlot, ReadbackState, RenderTarget};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    let gpu = gpu();
+    let target = RenderTarget::new(&gpu.device, [128, 64], FORMAT, wgpu::TextureUsages::empty()).expect("target");
+    let wakes = Arc::new(AtomicU64::new(0));
+    let wake_count = Arc::clone(&wakes);
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        wake_count.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut slot = ReadbackSlot::for_rgba8(&gpu.device, target.size(), Arc::clone(&wake)).expect("slot");
+    let staging_bytes = slot.capacity_bytes();
+    assert_eq!(slot.charged_bytes(), staging_bytes);
+
+    let hold = slot.hold_completions();
+    let frame = FrameKey::new(7, 3, 10, 0.5, 1);
+    let token = slot.submit_texture_readback(&gpu.device, &gpu.queue, target.texture(), frame).expect("submit");
+    assert_eq!(slot.state(), ReadbackState::InFlight { token, frame });
+
+    let polled = slot.poll_shot(&gpu.device, PollMode::Finite(Duration::from_secs(5))).expect("poll");
+    assert_eq!(polled, ReadbackPoll::Pending { token, frame });
+    assert_eq!(hold.held_count(), 1);
+    assert_eq!(slot.accepted_count(), 0);
+    assert_eq!(slot.charged_bytes(), staging_bytes);
+
+    assert_eq!(slot.cancel(), Some(token));
+    assert_eq!(slot.state(), ReadbackState::Cancelling { token, frame });
+    assert_eq!(slot.charged_bytes(), staging_bytes);
+    assert_eq!(
+        slot.poll_shot(&gpu.device, PollMode::NonBlocking).expect("poll while cancelling"),
+        ReadbackPoll::Cancelling { token, frame }
+    );
+    assert_eq!(slot.accepted_count(), 0);
+
+    assert_eq!(hold.release_all(), 1);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    let cancelled = slot.poll_shot(&gpu.device, PollMode::NonBlocking).expect("poll after late callback");
+    assert_eq!(cancelled, ReadbackPoll::Cancelled { token, frame });
+    assert_eq!(slot.accepted_count(), 0);
+    assert_eq!(slot.cancelled_count(), 1);
+    assert!(slot.late_callbacks_discarded() >= 1);
+    assert_eq!(slot.state(), ReadbackState::Retired);
+    assert_eq!(slot.charged_bytes(), 0);
+    assert_eq!(slot.poll_shot(&gpu.device, PollMode::NonBlocking).expect("poll retired"), ReadbackPoll::Retired);
+
+    let mut lost_slot = ReadbackSlot::for_rgba8(&gpu.device, target.size(), wake).expect("second slot");
+    let lost_hold = lost_slot.hold_completions();
+    let lost_frame = FrameKey::new(7, 4, 11, 0.0, 1);
+    let lost_token = lost_slot.submit_texture_readback(&gpu.device, &gpu.queue, target.texture(), lost_frame).expect("submit");
+    assert_eq!(lost_slot.poll_shot(&gpu.device, PollMode::Finite(Duration::from_secs(5))).expect("poll"), ReadbackPoll::Pending { token: lost_token, frame: lost_frame });
+    assert_eq!(lost_slot.cancel(), Some(lost_token));
+    assert_eq!(lost_slot.charged_bytes(), staging_bytes);
+    assert_eq!(lost_slot.on_device_lost("injected loss"), Some((lost_token, lost_frame)));
+    assert_eq!(lost_slot.state(), ReadbackState::Retired);
+    assert_eq!(lost_slot.charged_bytes(), 0);
+    assert_eq!(lost_hold.release_all(), 1);
+    assert_eq!(lost_slot.poll_shot(&gpu.device, PollMode::NonBlocking).expect("late after device loss"), ReadbackPoll::Retired);
+    assert_eq!(lost_slot.accepted_count(), 0);
+}
+
+#[test]
+fn buffer_readback_slot_reuses_host_allocation_for_planar_nv12_payload() {
+    use app_harness::capture::{FrameKey, Nv12Layout, PollMode, ReadbackLayout, ReadbackPoll, ReadbackSlot};
+    use std::time::Duration;
+
+    let gpu = gpu();
+    let layout = Nv12Layout::checked_for_device(&gpu.device, [256, 128]).expect("nv12 layout");
+    let expected: Vec<u8> = (0..layout.padded_bytes as usize).map(|i| ((i * 31 + 7) & 0xff) as u8).collect();
+    let source = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("nv12 synthetic source"),
+        size: layout.padded_bytes,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&source, 0, &expected);
+
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let mut slot = ReadbackSlot::for_nv12(&gpu.device, [256, 128], wake).expect("nv12 slot");
+    let mut host = Vec::with_capacity(layout.padded_bytes as usize);
+    let initial_cap = host.capacity();
+    for index in 0..2u64 {
+        let frame = FrameKey::new(9, index, 10 + index as i32, 0.0, 1);
+        let token = slot
+            .submit_buffer_readback(&gpu.device, &gpu.queue, &source, 0, ReadbackLayout::Nv12 { layout }, frame)
+            .expect("submit nv12");
+        let ready = slot
+            .poll_bytes_into(&gpu.device, PollMode::Finite(Duration::from_secs(5)), &mut host)
+            .expect("poll nv12");
+        assert_eq!(
+            ready,
+            ReadbackPoll::Ready(app_harness::capture::CapturedBuffer {
+                token,
+                frame,
+                layout: ReadbackLayout::Nv12 { layout },
+                bytes_len: expected.len(),
+            })
+        );
+        assert_eq!(host, expected);
+        assert_eq!(host.capacity(), initial_cap);
+    }
+    assert_eq!(slot.accepted_count(), 2);
+    assert!(slot.retire());
+    assert_eq!(slot.charged_bytes(), 0);
+}
+
+#[test]
+fn budget_ledger_separates_gpu_categories_tracks_phases_and_enforces_one_gb_admission() {
+    use app_harness::capture::{
+        AdmissionDecision, AdmissionEstimate, BudgetLedger, EXPORT_MEMORY_BUDGET_BYTES, ExportPhase, GpuResourceKind,
+        PhaseEstimate, PhaseSample, UHD_4K_SIZE, check_admission, check_admission_with_fallback,
+    };
+    use std::collections::BTreeMap;
+
+    let mut ledger = BudgetLedger::new("synthetic-4k", "test-adapter", UHD_4K_SIZE, EXPORT_MEMORY_BUDGET_BYTES, 64_000_000);
+    let scene_mem = scene_render::GpuMemory {
+        records: 1000,
+        backdrop: 2000,
+        live_blur: 3000,
+        glyph_atlas: 4000,
+        art_atlas: 5000,
+        ..Default::default()
+    };
+    ledger.gpu.record_scene_renderer("compositor", &scene_mem);
+    let depth_id = ledger.gpu.charge(GpuResourceKind::Depth, "map-depth", 10_000);
+    let by_kind = ledger.gpu.by_kind();
+    assert_eq!(by_kind.get(&GpuResourceKind::Blur), Some(&5000));
+    assert_eq!(by_kind.get(&GpuResourceKind::Atlas), Some(&9000));
+    assert_eq!(by_kind.get(&GpuResourceKind::Retained), Some(&1000));
+    assert_eq!(by_kind.get(&GpuResourceKind::Depth), Some(&10_000));
+    assert_eq!(ledger.gpu.tracked_total(), 25_000);
+    assert_eq!(ledger.gpu.release(depth_id), 10_000);
+    assert_eq!(ledger.gpu.tracked_total(), 15_000);
+    assert_eq!(ledger.gpu.peak_tracked_bytes(), 25_000);
+
+    let sample = |phase: ExportPhase, total: u64| PhaseSample {
+        phase,
+        label: phase.label().to_owned(),
+        app_private_bytes: total / 2,
+        app_peak_private_bytes: total / 2,
+        app_working_set_bytes: total / 2,
+        children_private_bytes: total / 4,
+        children_working_set_bytes: total / 4,
+        live_children: 1,
+        gpu_tracked_bytes: total - total / 2 - total / 4,
+        gpu_by_kind: BTreeMap::new(),
+        gpu_allocator: None,
+        gpu_effective_bytes: total - total / 2 - total / 4,
+        host_staging_bytes: 0,
+        simultaneous_total_bytes: total,
+    };
+    ledger.record_manual_sample(sample(ExportPhase::Probe, 200_000_000));
+    ledger.record_manual_sample(sample(ExportPhase::Bake, 500_000_000));
+    ledger.record_manual_sample(sample(ExportPhase::RenderEncode, 750_000_000));
+    ledger.record_manual_sample(sample(ExportPhase::Finalise, 400_000_000));
+    let report = ledger.report();
+    assert_eq!(report.overall_peak_bytes, 750_000_000);
+    assert_eq!(report.limiting_phase, Some(ExportPhase::RenderEncode));
+    assert!(report.within_budget());
+    let summary = report.format_summary();
+    assert!(summary.contains("synthetic-4k") && summary.contains("3840x2160") && summary.contains("render/encode"));
+
+    let tight = AdmissionEstimate {
+        phases: vec![
+            PhaseEstimate { phase: ExportPhase::Bake, app_private_bytes: 300_000_000, children_private_bytes: 250_000_000, gpu_bytes: 50_000_000, host_scratch_bytes: 0 },
+            PhaseEstimate { phase: ExportPhase::RenderEncode, app_private_bytes: 400_000_000, children_private_bytes: 200_000_000, gpu_bytes: 380_000_000, host_scratch_bytes: 0 },
+        ],
+    };
+    assert!(matches!(
+        check_admission(&tight, EXPORT_MEMORY_BUDGET_BYTES, 64_000_000),
+        AdmissionDecision::Refused { limiting_phase: ExportPhase::RenderEncode, suggested_size: None, .. }
+    ));
+
+    let decision = check_admission_with_fallback(
+        [3840, 2160],
+        &[[2560, 1440], [1920, 1080], [1280, 720]],
+        EXPORT_MEMORY_BUDGET_BYTES,
+        50_000_000,
+        |size| {
+            let gpu_bytes = u64::from(size[0]) * u64::from(size[1]) * 60;
+            AdmissionEstimate {
+                phases: vec![PhaseEstimate {
+                    phase: ExportPhase::RenderEncode,
+                    app_private_bytes: 500_000_000,
+                    children_private_bytes: 100_000_000,
+                    gpu_bytes,
+                    host_scratch_bytes: 0,
+                }],
+            }
+        },
+    );
+    assert!(matches!(
+        decision,
+        AdmissionDecision::Refused {
+            limiting_phase: ExportPhase::RenderEncode,
+            suggested_size: Some([2560, 1440]),
+            ..
+        }
+    ));
+}
