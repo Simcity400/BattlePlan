@@ -556,7 +556,8 @@ impl ConvoyFold {
         }
 
         let old_rows: BTreeSet<u64> = self.shown.ids().collect();
-        for stale in old_rows.difference(&live.keys().copied().collect()) {
+        let live_keys: BTreeSet<u64> = live.keys().copied().collect();
+        for stale in old_rows.difference(&live_keys) {
             self.shown.remove(*stale);
         }
         for (&key, reading) in &live {
