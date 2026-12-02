@@ -502,6 +502,13 @@ impl Dashboard {
         }
     }
 
+    pub fn shown_hour(&self, at: usize) -> Option<dashboard_engine::Shown> {
+        match &self.widgets.get(at)?.drawn {
+            Drawn::Engine(index) => self.page.as_ref()?.hosted(*index).shown(),
+            Drawn::Alone(_) => None,
+        }
+    }
+
     pub fn drawn(&self, at: usize) -> Vec<widget_core::fact::Drawn> {
         let Some(widget) = self.widgets.get(at) else { return Vec::new() };
         match &widget.drawn {
