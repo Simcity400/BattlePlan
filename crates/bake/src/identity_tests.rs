@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dashboard_engine::{Clock, Page, Placement, Store};
+use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, Terrain, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot, subject_row};
 use dataset::{Facts, Identities, Identity, Instance, Registration};
 use replay_data::rows::{
@@ -62,6 +63,47 @@ fn share(id: u32, hour: i32) -> i64 {
     }
 }
 
+struct Seas;
+
+impl DefinitionSource for Seas {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> {
+        Ok(None)
+    }
+    fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+        Ok((id == REGION).then(|| StrategicRegion { name_key: "ZZ_SEA_9".to_owned(), sea: Ok(true), naval_terrain: Some("zz_flat".to_owned()) }))
+    }
+    fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {
+        Ok((name == "zz_flat").then_some(Terrain { minimum_seazone_dominance: 0 }))
+    }
+    fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
+        if section == "NNavy" && name == "DOMINANCE_CONTROLLED_THRESHOLD_RATIO" { Ok(50_000) } else { Err(format!("NDefines.{section}.{name} is absent")) }
+    }
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"identity-seas/v1");
+    }
+}
+
 fn campaign() -> Campaign {
     let ids = [KQA, KQB, KQC, KQD];
     let recorded = recording(1, |s, ordinal| {
@@ -114,7 +156,8 @@ fn campaign() -> Campaign {
         identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(u8::try_from(index).unwrap()), art: None });
     }
     let tenures = dataset::tenures::Tenures::read(&recorded, &stretches);
-    let facts = Facts { identities: Arc::new(identities), tenures: Arc::new(tenures), ..Facts::default() };
+    let definitions = Arc::new(dataset::definitions::Definitions::with_source(Arc::new(Seas)));
+    let facts = Facts { identities: Arc::new(identities), tenures: Arc::new(tenures), definitions, ..Facts::default() };
     Campaign { facts, recording: recorded, stretches, span: Span::new(0, LAST).unwrap(), witnessed: BTreeMap::new() }
 }
 
@@ -268,9 +311,9 @@ fn naval_supremacy_follows_the_chosen_country_through_its_slots() {
     let tile_at = |hour: i32| {
         model.runs.rows().filter_map(|r| r.cells.first()).find(|run| run.start <= hour && run.end.is_none_or(|e| e >= hour)).map(|run| run.tile.clone())
     };
-    let level = |percent: i64| Some(widget_heat::Tile::Level(Value::known(Fixed::from_i64(percent * 100, 2).unwrap())));
-    assert_eq!(tile_at(10), level(75), "before the move, KQA's own share from its slot-7 rows, not KQB's 20% in slot 3");
-    assert_eq!(tile_at(30), level(60), "after the move, KQA's share from its slot-3 rows, not KQC's 10% in slot 7");
+    let friendly = Some(widget_heat::Tile::Category(Arc::from("friendly")));
+    assert_eq!(tile_at(10), friendly, "before the move, KQA's own control from its slot-7 rows (75% friendly), not KQB's in slot 3 (20%)");
+    assert_eq!(tile_at(30), friendly, "after the move, KQA's control from its slot-3 rows (60% friendly), not KQC's in slot 7 (10%)");
 }
 
 #[test]
