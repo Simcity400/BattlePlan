@@ -19,8 +19,6 @@ pub const INPUTS: [Input; 3] = [
 ];
 
 pub const NOT_LOCALISED: &str = "The province's recorded name is not a name the recording's localisation holds";
-pub const NO_STATE: &str = "This province belongs to no state, and the recording's definitions do not yet map a province to its strategic region";
-const STATE_NOT_TEXT: &str = "The state's recorded name is not text";
 
 pub struct Places {
     names: Arc<Names>,
@@ -123,26 +121,15 @@ impl Places {
             }
         }
         if state == 0 {
-            return not_recorded(NO_STATE);
+            return match dataset::definitions::province_region_name(province, &self.names, &self.definitions) {
+                Ok(name) => text(name.as_bytes(), NOT_LOCALISED),
+                Err(why) => partial(&format!("Province {province}"), &why),
+            };
         }
         let Some(row) = state_row else {
-            return not_recorded(&if states.complete() { format!("Not in this recording: state {state} at this hour") } else { states.refusal(TableId::States) });
+            let why = if states.complete() { format!("Not in this recording: state {state} at this hour") } else { states.refusal(TableId::States) };
+            return partial(&format!("State {state}"), &why);
         };
-        let custom = [states.text(self.custom, row), states.text(self.owner_name, row)].into_iter().flatten().find(|name| !name.is_empty());
-        if let Some(name) = custom {
-            return text(name, STATE_NOT_TEXT);
-        }
-        match self.definitions.state(state) {
-            Ok(Some(definition)) => match definition.name_key {
-                Ok(key) => match self.names.text(&key) {
-                    TextValue::Known(name) => TextValue::Known(name),
-                    TextValue::Pending(reason) => TextValue::Pending(reason),
-                    TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => TextValue::NotRecorded(reason),
-                },
-                Err(why) => not_recorded(&why),
-            },
-            Ok(None) => not_recorded(&format!("State {state} is absent from the recording's content definitions")),
-            Err(why) => not_recorded(&why),
-        }
+        dataset::definitions::state_name(state, states.text(self.custom, row), states.text(self.owner_name, row), &self.names, &self.definitions)
     }
 }

@@ -12,7 +12,7 @@ use replay_data::rows::{LandEquipmentLoss, TableId, TagHolderRow};
 use widget_core::model::{Cell, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::division_log::resolve_place;
+use crate::division_log::{PlaceTables, resolve_place};
 use crate::template;
 
 pub const DATE: usize = 0;
@@ -100,7 +100,7 @@ const INPUTS: [Input; 12] = [
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
     Input { table: TableId::Provinces, columns: &["state"], keyed: true },
     Input { table: TableId::ProvinceNames, columns: &["name"], keyed: true },
-    Input { table: TableId::States, columns: &["custom_name", "owner_name"], keyed: true },
+    Input { table: TableId::States, columns: &["owner", "custom_name", "owner_name"], keyed: true },
     Input { table: TableId::VariantStats, columns: &[BUILD_COST_FIELD], keyed: true },
     Input { table: TableId::LandBattles, columns: &["start_hour", "peak_attackers", "peak_defenders"], keyed: false },
     Input { table: TableId::LandBattleEnds, columns: &END_FIELDS, keyed: false },
@@ -225,6 +225,7 @@ struct Fields {
     link: usize,
     province_state: usize,
     province_name: usize,
+    state_owner_country: usize,
     state_custom: usize,
     state_owner: usize,
     build_cost: usize,
@@ -267,6 +268,7 @@ impl Fields {
             link: fold::column(TableId::CountryLinks, "canonical_slot"),
             province_state: fold::column(TableId::Provinces, "state"),
             province_name: fold::column(TableId::ProvinceNames, "name"),
+            state_owner_country: fold::column(TableId::States, "owner"),
             state_custom: fold::column(TableId::States, "custom_name"),
             state_owner: fold::column(TableId::States, "owner_name"),
             build_cost: fold::column(TableId::VariantStats, BUILD_COST_FIELD),
@@ -425,18 +427,20 @@ impl Stream for BattlesLog {
             }
             let combat_row = combats.complete().then(|| combats.find(u128::from(combat))).flatten();
             let province = combat_row.and_then(|r| combats.number(self.fields.combat_province, r)).and_then(|v| u32::try_from(v).ok());
-            let place = resolve_place(
-                province,
-                &provinces,
-                self.fields.province_state,
-                &province_names,
-                self.fields.province_name,
-                &states,
-                self.fields.state_custom,
-                self.fields.state_owner,
-                &self.names,
-                &self.definitions,
-            );
+            let place_tables = PlaceTables {
+                holding: &self.holding,
+                links: &links,
+                link_col: self.fields.link,
+                provinces: &provinces,
+                province_state_col: self.fields.province_state,
+                province_names: &province_names,
+                province_name_col: self.fields.province_name,
+                states: &states,
+                state_owner_country_col: self.fields.state_owner_country,
+                state_custom_col: self.fields.state_custom,
+                state_owner_col: self.fields.state_owner,
+            };
+            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
             let div_a = combat_row
                 .and_then(|r| distinct_u64(combats.u64s(self.fields.combat_attackers, r)))
                 .or_else(|| battles.number(self.fields.battle_peak_a, row).and_then(|v| u32::try_from(v).ok()));
@@ -516,18 +520,20 @@ impl Stream for BattlesLog {
                 self.seen_ends.insert((combat, start));
             }
             let province = ends.number(self.fields.end_province, row).and_then(|v| u32::try_from(v).ok());
-            let place = resolve_place(
-                province,
-                &provinces,
-                self.fields.province_state,
-                &province_names,
-                self.fields.province_name,
-                &states,
-                self.fields.state_custom,
-                self.fields.state_owner,
-                &self.names,
-                &self.definitions,
-            );
+            let place_tables = PlaceTables {
+                holding: &self.holding,
+                links: &links,
+                link_col: self.fields.link,
+                provinces: &provinces,
+                province_state_col: self.fields.province_state,
+                province_names: &province_names,
+                province_name_col: self.fields.province_name,
+                states: &states,
+                state_owner_country_col: self.fields.state_owner_country,
+                state_custom_col: self.fields.state_custom,
+                state_owner_col: self.fields.state_owner,
+            };
+            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
             let resulted = ends.number(self.fields.end_result_read, row) == Some(1) || result_only;
             let winners = ends.number(self.fields.end_winners, row);
             let result_text = match (resulted, winners) {

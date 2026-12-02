@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Hour, In, Input, Seed};
 use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use game_model::battle_link::NavalBattleKey;
 use replay_data::rows::{NavalResultObservationRow, TableId};
 use widget_core::model::{Cell, RowKey};
@@ -42,7 +43,6 @@ pub const STATUS_ENDED: &str = "Ended";
 
 pub const LIVE_LOSSES_BOUND: &str = "Observed losses so far: a lower bound until the battle result is recorded";
 pub const LOCATION_MISSING: &str = "Battle location was not recorded";
-pub const PROVINCE_REGION_MISSING: &str = "Recorded definitions do not map provinces to strategic regions yet";
 pub const SHIPS_MISSING: &str = "Engaged ships were not recorded";
 pub const CONVOYS_MISSING: &str = "Engaged convoys were not recorded";
 pub const SUNK_MISSING: &str = "Ships sunk were not recorded";
@@ -58,7 +58,7 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
     key: "One occurrence for every live naval combat incarnation or standalone naval battle result witnessed in the stretch, amended as losses and the final result arrive",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the battle started, or its result hour when only the result was recorded").label("Date"),
-        ColumnSpec::new("battle", CellKind::Text, "Battle sea zone (and port-strike marker when flagged), partial with the recorded province id until recorded definitions map provinces to strategic regions").label("Battle"),
+        ColumnSpec::new("battle", CellKind::Text, "Battle sea zone (and port-strike marker when flagged) resolved from the recording's strategic regions and localisation; partial with the recorded province id and reason when unavailable").label("Battle"),
         ColumnSpec::new("attacker", CellKind::Value, "Lead attacker's canonical holder slot; empty when no attacker country was recorded on a complete roster, or not recorded with the reason").label("Attacker"),
         ColumnSpec::new("defender", CellKind::Value, "Lead defender's canonical holder slot; empty when no defender country was recorded on a complete roster, or not recorded with the reason").label("Defender"),
         ColumnSpec::new("attacker_ships", CellKind::Value, "Ships engaged on the attacker side").label("Attacker ships"),
@@ -76,7 +76,7 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("battle_key", CellKind::Text, "Canonical naval battle key identifying the recorded combat incarnation or standalone result (combat:<combat>:<first_hour> or result:<result_id>)"),
     ],
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[],
     missing: "An hour whose NavalBattles or NavalResults table is not complete is marked dark and placed as a gap; missing ancillary tables (NavalCombats, NavalCombatParticipants, NavalCombatShips, VariantStats, NavalResultObservations, NavalResultCountries, CountryLinks) withhold only the affected columns by name while keeping the battle; session gaps reset open battles and emit darkness",
 };
@@ -127,8 +127,8 @@ pub static DATASET: StreamDataset = StreamDataset {
     open,
 };
 
-fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
-    Box::new(BattlesFold::new())
+fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
+    Box::new(BattlesFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,20 +236,27 @@ fn ic_cell(value: Option<i64>, lower_bound: bool) -> Cell {
     })
 }
 
-fn battle_text(province: Option<u32>, port_strike: bool) -> Cell {
+fn battle_text(province: Option<u32>, port_strike: bool, names: &Names, definitions: &Definitions) -> Cell {
     let Some(province) = province.filter(|&p| p != 0) else {
         return Cell::Text(TextValue::NotRecorded(reason(LOCATION_MISSING)));
     };
-    let label = if port_strike {
-        format!("Port strike · Sea zone {province}")
-    } else {
-        format!("Sea zone {province}")
-    };
-    Cell::Text(TextValue::Partial {
-        text: Text::new(label).expect("province label non-empty"),
-        reason: reason(PROVINCE_REGION_MISSING),
-        bound: Bound::Partial,
-    })
+    match dataset::definitions::province_region_name(province, names, definitions) {
+        Ok(region) => {
+            let label = if port_strike { format!("Port strike · {region}") } else { region };
+            match Text::new(label) {
+                Ok(text) => Cell::Text(TextValue::Known(text)),
+                Err(_) => Cell::Text(TextValue::NotRecorded(reason(LOCATION_MISSING))),
+            }
+        }
+        Err(why) => {
+            let label = if port_strike { format!("Port strike · Sea zone {province}") } else { format!("Sea zone {province}") };
+            Cell::Text(TextValue::Partial {
+                text: Text::new(label).expect("province label non-empty"),
+                reason: reason(&why),
+                bound: Bound::Partial,
+            })
+        }
+    }
 }
 
 fn side_cell(countries: &[u32], missing: &Option<String>) -> Cell {
@@ -294,11 +301,11 @@ struct BattleState {
 }
 
 impl BattleState {
-    fn cells(&self) -> Vec<Cell> {
+    fn cells(&self, names: &Names, definitions: &Definitions) -> Vec<Cell> {
         let lower_bound = self.result_id.is_none();
         vec![
             Cell::Int(i64::from(self.date)),
-            battle_text(self.province, self.port_strike),
+            battle_text(self.province, self.port_strike, names, definitions),
             side_cell(&self.countries[0], &self.countries_missing[0]),
             side_cell(&self.countries[1], &self.countries_missing[1]),
             count_cell(self.ships[0], false, SHIPS_MISSING),
@@ -330,6 +337,8 @@ impl BattleState {
 
 struct BattlesFold {
     out: LogOut,
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
     fields: Fields,
     next_id: u64,
     live_ids: HashMap<(u64, i32), u64>,
@@ -339,9 +348,11 @@ struct BattlesFold {
 }
 
 impl BattlesFold {
-    fn new() -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             out: LogOut::new(&BATTLES_LOG),
+            names,
+            definitions,
             fields: Fields::new(),
             next_id: 0,
             live_ids: HashMap::new(),
@@ -387,7 +398,7 @@ impl BattlesFold {
 
     fn publish_battle(&mut self, id: u64) {
         let Some(state) = self.battles.get_mut(&id) else { return };
-        let cells = state.cells();
+        let cells = state.cells(&self.names, &self.definitions);
         if state.last_cells.as_ref() == Some(&cells) {
             return;
         }
@@ -759,6 +770,7 @@ impl Stream for BattlesFold {
 
 #[cfg(test)]
 mod tests {
+    use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
     use dataset::log::Filter;
     use dataset::log_read::Ask;
     use dataset::testing::{Campaign, recording, snapshot};
@@ -769,6 +781,47 @@ mod tests {
     use timeline::Span;
 
     use super::*;
+
+    struct BattleDefs;
+
+    impl DefinitionSource for BattleDefs {
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+            Ok(match id {
+                1 => Some(StrategicRegion { name_key: "ZZ_SEA_SOLVIK".to_owned(), sea: Ok(true), naval_terrain: None }),
+                2 => Some(StrategicRegion { name_key: "ZZ_SEA_BEX".to_owned(), sea: Ok(true), naval_terrain: None }),
+                _ => None,
+            })
+        }
+        fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
+            Ok(match province {
+                42 => Some(1),
+                60 => Some(2),
+                _ => None,
+            })
+        }
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"naval-battles-test-defs/v1");
+        }
+    }
+
+    fn test_facts() -> Facts {
+        let mut names = Names::default();
+        names.insert("ZZ_SEA_SOLVIK", "Solvik Sound");
+        names.insert("ZZ_SEA_BEX", "Bex Bay");
+        Facts {
+            names: Arc::new(names),
+            definitions: Arc::new(Definitions::with_source(Arc::new(BattleDefs))),
+            ..Facts::default()
+        }
+    }
 
     fn campaign() -> Campaign {
         let rec = recording(1, |s, h| {
@@ -896,7 +949,7 @@ mod tests {
             }
         });
         Campaign {
-            facts: Facts::default(),
+            facts: test_facts(),
             recording: rec,
             stretches: vec![(0, 0, 5), (0, 7, 9)],
             span: Span::new(0, 9).unwrap(),
@@ -915,6 +968,7 @@ mod tests {
         assert_eq!(at1.total, 1);
         let live = &at1.rows[0].occurrence;
         assert_eq!(battle_key(live), Some(NavalBattleKey::Live { combat: 77, first_hour: 1 }));
+        assert_eq!(live.cells[COL_BATTLE], known_text("Solvik Sound"));
         assert_eq!(live.cells[COL_RESULT], known_text(STATUS_ONGOING));
         assert!(matches!(&live.cells[COL_DEFENDER_SUNK], Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })));
         assert!(matches!(&live.cells[COL_DEFENDER_IC], Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::from_i64(350_000, FIXED5).unwrap()));
@@ -929,6 +983,10 @@ mod tests {
 
         let at4 = baked.page(4, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at4.total, 2);
+        assert!(matches!(
+            &at4.rows[0].occurrence.cells[COL_BATTLE],
+            Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Sea zone 55" && reason.as_str().contains("absent")
+        ));
         assert_eq!(at4.rows[0].occurrence.cells[COL_RESULT], known_text(STATUS_ENDED));
 
         let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None });
@@ -937,7 +995,7 @@ mod tests {
         let strike = &at9.rows[0].occurrence;
         assert_eq!(battle_key(strike), Some(NavalBattleKey::Result { id: 950 }));
         assert_eq!(strike.cells[COL_RESULT], known_text(STATUS_DEFENDER_WON));
-        assert!(matches!(&strike.cells[COL_BATTLE], Cell::Text(TextValue::Partial { text, .. }) if text.as_str().contains("Port strike")));
+        assert_eq!(strike.cells[COL_BATTLE], known_text("Port strike · Bex Bay"));
 
         let slot2 = baked.page(4, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)) });
         assert_eq!(slot2.total, 1);
@@ -950,6 +1008,6 @@ mod tests {
         let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[2, 7], 1, "3141 bytes ce9559509570f1462250434ca3e0e46234ab8eecb078109d5cf24f728a403549");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[2, 7], 1, "2926 bytes 9dfa48caf98c10fc75be6ab55b09ddcf9a65724f3ef963dbf673b9f91194179c");
     }
 }

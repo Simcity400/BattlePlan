@@ -64,7 +64,6 @@ pub const NO_ITEM: &str = "This kind of event names no item";
 pub const NO_ROLE: &str = "No country in this role";
 pub const NOT_AN_EFFECT: &str = "Not applicable to an event's detail";
 pub const NOT_A_FIGURE: &str = "This detail is not a figure";
-pub const PROVINCE_NAME: &str = "Province names are not read by the feed; shown by the province's number";
 pub const NO_STATE: &str = "The struck province has no state, so no owner";
 pub const NO_PRESENTATION: &str = "The window's content was not recorded";
 pub const DATED_FROM_READ: &str = "Dated at the read that saw it; the recording dates its start separately";
@@ -1214,8 +1213,24 @@ impl Feed {
         let launcher = self.country(strikes.opaque::<EventFeedCountry>(f.launcher, at), "launching country");
         let owner = if state == 0 { Party::Nobody } else { self.country(strikes.opaque::<EventFeedCountry>(f.owner, at), "struck state's owner") };
         let mut details = Vec::new();
-        if let Some(province) = n(f.province) {
-            details.push(Detail::text(date, "Province", partial(&format!("Province {province}"), PROVINCE_NAME)));
+        if let Some(province) = n(f.province).and_then(|province| u32::try_from(province).ok()) {
+            let vp_tag = owner.slot().and_then(|slot| {
+                self.unique_tag_at(slot, date).or_else(|| match self.holding.holder(slot)? {
+                    Holder::One { tag, .. } => Some(tag),
+                    Holder::Many(_) => None,
+                })
+            });
+            let place = dataset::definitions::province_name(
+                dataset::definitions::ProvinceNameQuery {
+                    province,
+                    vp_tag,
+                    state: (state != 0).then_some(state),
+                    ..Default::default()
+                },
+                &self.names,
+                &self.definitions,
+            );
+            details.push(Detail::text(date, "Province", place));
         }
         details.push(Detail::text(date, "State", if state == 0 { TextValue::NotApplicable(reason(NO_STATE)) } else { self.state_name(state) }));
         let refusals = strikes.opaque::<Vec<NuclearStrikeRefusal>>(f.refusals, at);

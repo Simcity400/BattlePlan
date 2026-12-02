@@ -16,7 +16,7 @@ use replay_data::rows::{DivisionEventRow, SunkShipEntry, TableId, TagHolderRow};
 use widget_core::model::{Cell, RowKey};
 use widget_core::{Text, TextValue, Value};
 
-use crate::division_log::{CREATED_LABEL, event_status, resolve_place};
+use crate::division_log::{CREATED_LABEL, PlaceTables, event_status, resolve_place};
 use crate::division_name;
 use crate::template;
 
@@ -107,7 +107,7 @@ const INPUTS: [Input; 13] = [
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
     Input { table: TableId::Provinces, columns: &["state"], keyed: true },
     Input { table: TableId::ProvinceNames, columns: &["name"], keyed: true },
-    Input { table: TableId::States, columns: &["custom_name", "owner_name"], keyed: true },
+    Input { table: TableId::States, columns: &["owner", "custom_name", "owner_name"], keyed: true },
     Input { table: TableId::Divisions, columns: &["roster_owner", "expeditionary_owner"], keyed: true },
     Input { table: TableId::DivisionHistory, columns: &HISTORY_FIELDS, keyed: false },
     Input { table: TableId::LandBattles, columns: &["start_hour"], keyed: true },
@@ -141,6 +141,7 @@ struct Fields {
     link: usize,
     province_state: usize,
     province_name: usize,
+    state_owner_country: usize,
     state_custom: usize,
     state_owner: usize,
     div_roster: usize,
@@ -159,6 +160,7 @@ impl Fields {
             link: fold::column(TableId::CountryLinks, "canonical_slot"),
             province_state: fold::column(TableId::Provinces, "state"),
             province_name: fold::column(TableId::ProvinceNames, "name"),
+            state_owner_country: fold::column(TableId::States, "owner"),
             state_custom: fold::column(TableId::States, "custom_name"),
             state_owner: fold::column(TableId::States, "owner_name"),
             div_roster: fold::column(TableId::Divisions, "roster_owner"),
@@ -287,21 +289,23 @@ impl ServiceRecord {
             Some(Err(why)) => return TextValue::NotRecorded(reason(&format!("History provinces are unreadable: {why}"))),
             None => Vec::new(),
         };
+        let place_tables = PlaceTables {
+            holding: &self.holding,
+            links,
+            link_col: self.fields.link,
+            provinces,
+            province_state_col: self.fields.province_state,
+            province_names,
+            province_name_col: self.fields.province_name,
+            states,
+            state_owner_country_col: self.fields.state_owner_country,
+            state_custom_col: self.fields.state_custom,
+            state_owner_col: self.fields.state_owner,
+        };
         let prov_names: Vec<String> = prov_ids
             .iter()
             .map(|&id| {
-                let resolved = resolve_place(
-                    Some(id),
-                    provinces,
-                    self.fields.province_state,
-                    province_names,
-                    self.fields.province_name,
-                    states,
-                    self.fields.state_custom,
-                    self.fields.state_owner,
-                    &self.names,
-                    &self.definitions,
-                );
+                let resolved = resolve_place(Some(id), &place_tables, &self.names, &self.definitions);
                 resolved.text().map_or_else(|| format!("Province {id}"), |t| t.as_str().to_owned())
             })
             .collect();
@@ -412,18 +416,20 @@ impl Stream for ServiceRecord {
             } else {
                 (None, None)
             };
-            let place = resolve_place(
-                province,
-                &provinces,
-                self.fields.province_state,
-                &province_names,
-                self.fields.province_name,
-                &states,
-                self.fields.state_custom,
-                self.fields.state_owner,
-                &self.names,
-                &self.definitions,
-            );
+            let place_tables = PlaceTables {
+                holding: &self.holding,
+                links: &links,
+                link_col: self.fields.link,
+                provinces: &provinces,
+                province_state_col: self.fields.province_state,
+                province_names: &province_names,
+                province_name_col: self.fields.province_name,
+                states: &states,
+                state_owner_country_col: self.fields.state_owner_country,
+                state_custom_col: self.fields.state_custom,
+                state_owner_col: self.fields.state_owner,
+            };
+            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
             let battle_key = LandBattleKey { combat: combat_id, start_hour, result_only_hour: None }.encode();
             for (col, other_slot) in [(self.fields.combat[1], att_other), (self.fields.combat[2], def_other)] {
                 let Some(Ok(participants)) = combats.u64s(col, combat_slot) else { continue };
@@ -522,19 +528,21 @@ impl Stream for ServiceRecord {
             } else {
                 let title = self.describe_career(&history, slot, &links, &provinces, &province_names, &states);
                 let first_province = history.u32s(self.fields.hist[12], slot).and_then(Result::ok).and_then(|list| list.first().copied()).filter(|&p| p != 0);
+                let place_tables = PlaceTables {
+                    holding: &self.holding,
+                    links: &links,
+                    link_col: self.fields.link,
+                    provinces: &provinces,
+                    province_state_col: self.fields.province_state,
+                    province_names: &province_names,
+                    province_name_col: self.fields.province_name,
+                    states: &states,
+                    state_owner_country_col: self.fields.state_owner_country,
+                    state_custom_col: self.fields.state_custom,
+                    state_owner_col: self.fields.state_owner,
+                };
                 let place = match first_province {
-                    Some(p) => resolve_place(
-                        Some(p),
-                        &provinces,
-                        self.fields.province_state,
-                        &province_names,
-                        self.fields.province_name,
-                        &states,
-                        self.fields.state_custom,
-                        self.fields.state_owner,
-                        &self.names,
-                        &self.definitions,
-                    ),
+                    Some(p) => resolve_place(Some(p), &place_tables, &self.names, &self.definitions),
                     None => TextValue::NotRecorded(reason(NO_PROVINCE)),
                 };
                 let cells = vec![
@@ -567,18 +575,20 @@ impl Stream for ServiceRecord {
             let owner_slot = events.number(self.fields.event[2], slot).and_then(|v| u32::try_from(v).ok()).filter(|&s| s != TagHolderRow::NONE);
             let killer_slot = events.number(self.fields.event[8], slot).and_then(|v| u32::try_from(v).ok()).filter(|&s| s != TagHolderRow::NONE);
             let province = events.number(self.fields.event[4], slot).and_then(|v| u32::try_from(v).ok()).filter(|&p| p != 0);
-            let place = resolve_place(
-                province,
-                &provinces,
-                self.fields.province_state,
-                &province_names,
-                self.fields.province_name,
-                &states,
-                self.fields.state_custom,
-                self.fields.state_owner,
-                &self.names,
-                &self.definitions,
-            );
+            let place_tables = PlaceTables {
+                holding: &self.holding,
+                links: &links,
+                link_col: self.fields.link,
+                provinces: &provinces,
+                province_state_col: self.fields.province_state,
+                province_names: &province_names,
+                province_name_col: self.fields.province_name,
+                states: &states,
+                state_owner_country_col: self.fields.state_owner_country,
+                state_custom_col: self.fields.state_custom,
+                state_owner_col: self.fields.state_owner,
+            };
+            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
             let counter = template::counter(
                 events.number(self.fields.event[5], slot).unwrap_or(0),
                 events.text(self.fields.event[7], slot).unwrap_or_default(),
