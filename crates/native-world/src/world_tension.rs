@@ -1,0 +1,580 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use dataset::fold::{self, Hour, In, Input, Seed};
+use dataset::rows::reason;
+use dataset::stream::{Dark, Reading};
+use dataset::stream_out::SeriesOut;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, State, Stream, StreamDataset};
+use replay_data::rows::TableId;
+use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::series::{self, HOLDERS, KEY, LABELS, Labels, Lines, Look, OPTIONS, part_key, split};
+use views::{Beside, Family, Gain, Options, Population, Program, Read, Slice, Stepping, View};
+use widget_bars::{BarsBuilder, BarsModel, Who as BarWho};
+use widget_core::model::{Paint, Valid};
+use widget_core::{Direction, Format, NumberFormat, Percent, TextValue, Value};
+use widget_time_chart::{Form, TimeChartModel};
+
+pub const PART_CONTRIBUTION: u32 = 0;
+pub const PART_TOTAL: u32 = 1;
+pub const WORLD_SLOT: u64 = 0;
+pub const WORLD_SCALE_FACTOR: i64 = 100;
+pub const FIXED5: u8 = 5;
+
+pub const ABSENT: &str = "ThreatCountryAggregates holds no row for this country at this hour";
+pub const CONTRIBUTION_MISSING: &str = "The country's threat contribution was not recorded at this hour";
+pub const TOTAL_MISSING: &str = "World tension was not recorded at this hour";
+pub const NO_WORLD_ROW: &str = "WorldTension held no row at this hour";
+pub const OVERFLOW: &str = "World tension overflows the stored percentage-point scale";
+const NOT_SERIES_STATE: &str = "This race reads a series at the playhead, and its table holds no series keys";
+const NO_COUNTRY_READING: &str = "The recording holds no world tension contribution for this country at this hour.";
+
+pub const CONTRIBUTION: ColumnSpec = ColumnSpec::new("contribution", CellKind::Value, "Signed threat contribution of the country in this holder slot, in percentage points (hundred-thousandths)")
+    .label("Contribution to world tension")
+    .unit("%")
+    .decimals(FIXED5);
+
+pub const TOTAL: ColumnSpec = ColumnSpec::new("total", CellKind::Value, "World tension shown by the game, scaled to percentage points (hundred-thousandths, 100 times WorldTension.total_raw)")
+    .label("World tension")
+    .unit("%")
+    .decimals(FIXED5);
+
+pub static TENSION: Descriptor = Descriptor {
+    name: "world.tension",
+    version: 1,
+    title: "World tension and country contributions",
+    shape: Shape::Series,
+    key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total",
+    columns: &[CONTRIBUTION, TOTAL],
+    cadence: Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "An hour whose ThreatCountryAggregates table is not complete, or that no session recorded, is dark; when WorldTension is not complete or holds no row while ThreatCountryAggregates is complete, part 1 is marked not recorded naming why; a country without a row in ThreatCountryAggregates is absent, never zero",
+};
+
+const INPUTS: [Input; 2] = [
+    Input { table: TableId::ThreatCountryAggregates, columns: &["total_raw"], keyed: false },
+    Input { table: TableId::WorldTension, columns: &["total_raw"], keyed: false },
+];
+
+pub static DATASET: StreamDataset = StreamDataset {
+    descriptor: &TENSION,
+    inputs: &INPUTS,
+    kind: Kind::Series,
+    seed: Seed::HourBefore,
+    open,
+};
+
+fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
+    Box::new(WorldTensionStream::new())
+}
+
+struct WorldTensionStream {
+    out: SeriesOut,
+    agg_total: usize,
+    world_total: usize,
+}
+
+impl WorldTensionStream {
+    fn new() -> Self {
+        Self {
+            out: SeriesOut::new(ABSENT),
+            agg_total: fold::column(TableId::ThreatCountryAggregates, "total_raw"),
+            world_total: fold::column(TableId::WorldTension, "total_raw"),
+        }
+    }
+
+    fn set_contribution(&mut self, agg: &In<'_>, row: u32, key: u128) {
+        let slot = u64::from(key as u32);
+        let reading = match agg.number(self.agg_total, row) {
+            Some(v) => Reading::Value(v),
+            None => Reading::Missing(Arc::from(CONTRIBUTION_MISSING)),
+        };
+        self.out.set(part_key(slot, PART_CONTRIBUTION), reading);
+    }
+
+    fn set_world(&mut self, world: &In<'_>) {
+        let key = part_key(WORLD_SLOT, PART_TOTAL);
+        if !world.complete() {
+            self.out.set(key, Reading::Missing(Arc::from(world.refusal(TableId::WorldTension))));
+            return;
+        }
+        let rows = world.rows();
+        let found = rows.iter().find(|&&(_, k)| k == 0).or_else(|| rows.first()).copied();
+        let reading = match found {
+            None => Reading::Missing(Arc::from(NO_WORLD_ROW)),
+            Some((row, _)) => match world.number(self.world_total, row) {
+                Some(raw) => match raw.checked_mul(WORLD_SCALE_FACTOR) {
+                    Some(scaled) => Reading::Value(scaled),
+                    None => Reading::Missing(Arc::from(OVERFLOW)),
+                },
+                None => Reading::Missing(Arc::from(TOTAL_MISSING)),
+            },
+        };
+        self.out.set(key, reading);
+    }
+}
+
+impl Stream for WorldTensionStream {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        let agg = at.input(0);
+        let world = at.input(1);
+        if !agg.complete() {
+            self.out.dark(Dark::Blind(Arc::from(agg.refusal(TableId::ThreatCountryAggregates))));
+            return;
+        }
+        let lit_or_whole = self.out.lit() || agg.whole;
+        if lit_or_whole {
+            let listed = agg.rows();
+            let present: BTreeSet<u64> = listed.iter().map(|&(_, k)| part_key(u64::from(k as u32), PART_CONTRIBUTION)).collect();
+            let gone: Vec<u64> = self.out.keys().filter(|&k| split(k).1 == PART_CONTRIBUTION && !present.contains(&k)).collect();
+            for k in gone {
+                self.out.gone(k);
+            }
+            for (row, key) in listed {
+                self.set_contribution(&agg, row, key);
+            }
+        } else {
+            for &(_, key) in agg.deleted() {
+                self.out.gone(part_key(u64::from(key as u32), PART_CONTRIBUTION));
+            }
+            for (row, key) in agg.touched() {
+                self.set_contribution(&agg, row, key);
+            }
+        }
+        if lit_or_whole || world.whole || world.moved || !world.quiet() {
+            self.set_world(&world);
+        }
+    }
+
+    fn gap(&mut self, hour: i32, why: &str) {
+        self.out.begin(hour);
+        self.out.dark(Dark::Gap(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+}
+
+const SIGNED_PERCENT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, signed: true, percent: Percent::Points, unit: None });
+
+pub const LINES_LOOK: Look = Look { measure: "Contribution to world tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+
+pub const STACK_LOOK: Look = Look { measure: "World tension", format: SIGNED_PERCENT, decimals: FIXED5, step: true, absent: ABSENT };
+
+const HISTORY_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, HOLDERS];
+const RACE_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, LABELS];
+
+fn lines_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    series::chart(&LINES_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, hour)
+}
+
+fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    series::step(&LINES_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, model, gains, hour)
+}
+
+fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    let mut model = series::chart(&STACK_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, hour)?.into_model();
+    model.spec.0.form = Form::Stacked;
+    model.spec.0.area = true;
+    model.spec.0.legend = true;
+    Valid::new(model).map_err(|e| e.to_string())
+}
+
+fn stack_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    series::step(&STACK_LOOK, &Lines::part(options, beside, PART_CONTRIBUTION), slice, model, gains, hour)
+}
+
+fn data_paint(paint: Option<Paint>) -> Option<Paint> {
+    match paint {
+        Some(Paint::Role(_)) | None => None,
+        Some(other) => Some(other),
+    }
+}
+
+fn bar_who(labels: &Labels, slot: u64) -> BarWho {
+    let (name, paint, art) = labels.who(slot);
+    let who = match data_paint(paint) {
+        Some(paint) => BarWho::new(name, paint),
+        None => BarWho::unpainted(name),
+    };
+    match art {
+        Some(art) => who.art(art),
+        None => who,
+    }
+}
+
+pub fn race_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let t = &state.table;
+    let key_col = t.column(KEY).ok_or(NOT_SERIES_STATE)?;
+    let val_col = t.column(CONTRIBUTION.key).ok_or(NOT_SERIES_STATE)?;
+    let mut by_slot: BTreeMap<u64, Value> = BTreeMap::new();
+    for row in t.rows() {
+        let Some(raw) = row.cells[key_col].int().map(|k| k as u64) else { continue };
+        let (slot, part) = split(raw);
+        if part != PART_CONTRIBUTION {
+            continue;
+        }
+        let val = row.cells[val_col].value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(CONTRIBUTION_MISSING)));
+        by_slot.insert(slot, val);
+    }
+    let labels = Labels::of(beside);
+    let chosen = options.countries(COUNTRIES.name);
+    let follow = options.country(FOLLOW.name);
+    let mut requested: Vec<&str> = Vec::new();
+    for tag in chosen.iter().map(|s| &**s).chain(follow) {
+        if !requested.contains(&tag) {
+            requested.push(tag);
+        }
+    }
+    let mut kept_slots: BTreeSet<u64> = BTreeSet::new();
+    let mut missing_rows: Vec<(String, Value)> = Vec::new();
+    let mut followed_key: Option<String> = None;
+    let mut followed_slot: Option<u64> = None;
+    for tag in requested {
+        let held = labels.slots(tag);
+        let present: Vec<u64> = held.into_iter().filter(|slot| by_slot.contains_key(slot)).collect();
+        let resolved = match present.as_slice() {
+            [one] => {
+                kept_slots.insert(*one);
+                if follow == Some(tag) {
+                    followed_slot = Some(*one);
+                }
+                labels.row_key(*one).unwrap_or_else(|| format!("#{one}"))
+            }
+            [] => {
+                missing_rows.push((tag.to_owned(), Value::NotRecorded(reason(NO_COUNTRY_READING))));
+                tag.to_owned()
+            }
+            many => {
+                let names: Vec<String> = many.iter().map(|s| labels.row_key(*s).unwrap_or_else(|| format!("#{s}"))).collect();
+                let why = format!("{tag} is held by {} countries at this hour ({}); choose one of them.", many.len(), names.join(", "));
+                missing_rows.push((tag.to_owned(), Value::NotApplicable(reason(&why))));
+                tag.to_owned()
+            }
+        };
+        if follow == Some(tag) {
+            followed_key = Some(resolved);
+        }
+    }
+    let slots: Vec<u64> = if chosen.is_empty() {
+        by_slot
+            .iter()
+            .filter(|&(&slot, val)| Some(slot) == followed_slot || !matches!(val.measured(), Some(n) if n.is_zero()))
+            .map(|(&slot, _)| slot)
+            .collect()
+    } else {
+        kept_slots.into_iter().collect()
+    };
+    let mut b = BarsBuilder::net(hour, "Contribution to world tension", SIGNED_PERCENT, ("In", "Out"), Format::Integer);
+    b.sorted(Direction::Descending).ranked();
+    if chosen.is_empty()
+        && let Some(top) = options.count(TOP.name)
+    {
+        b.top(top);
+    }
+    if let Some(ref key) = followed_key {
+        b.follow(key);
+    }
+    for slot in slots {
+        let row_key = labels.row_key(slot).unwrap_or_else(|| format!("#{slot}"));
+        let who = bar_who(&labels, slot);
+        b.row(&row_key, who, by_slot[&slot].clone());
+    }
+    for (tag, val) in missing_rows {
+        let who = BarWho::unpainted(TextValue::from_option(Some(tag.as_str()), reason(NO_COUNTRY_READING)));
+        b.row(&tag, who, val);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+pub static LINES: View = View {
+    kind: "world-tension",
+    view: "lines",
+    title: "World tension",
+    group: "Diplomacy",
+    label: "Contributions over time",
+    family: Family::TimeChart,
+    reads: HISTORY_READS,
+    options: OPTIONS,
+    choose: None,
+    program: Program::TimeChart(Stepping { project: lines_project, step: lines_step, trailing: |_| None }),
+};
+
+pub static RACE: View = View {
+    kind: "world-tension",
+    view: "race",
+    title: "World tension",
+    group: "Diplomacy",
+    label: "Contributions race",
+    family: Family::Bars,
+    reads: RACE_READS,
+    options: OPTIONS,
+    choose: None,
+    program: Program::BarsAt(race_bars),
+};
+
+pub static TENSION_STACK: View = View {
+    kind: "world-tension",
+    view: "tension",
+    title: "World tension",
+    group: "Diplomacy",
+    label: "World tension",
+    family: Family::TimeChart,
+    reads: HISTORY_READS,
+    options: OPTIONS,
+    choose: None,
+    program: Program::TimeChart(Stepping { project: stack_project, step: stack_step, trailing: |_| None }),
+};
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use dataset::level::{Held, RECORDED};
+    use dataset::testing::{Campaign, holder, recording, snapshot};
+    use dataset::{Registration, State};
+    use replay_data::rows::{TableId, TagNameRow, ThreatCountryAggregateRow, WorldTensionRow};
+    use timeline::Span;
+    use views::{Base, Beside, Family, Gain, OptionValue, Side, Slice, Window};
+    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_core::{Fixed, Text, TextValue, Value};
+
+    use super::*;
+
+    fn campaign() -> Campaign {
+        let recording = recording(1, |synthetic, h| {
+            let holders = if h < 12 {
+                vec![holder("K00", 0, 0, 100), holder("K01", 1, 1, 101), holder("K02", 2, 2, 102)]
+            } else {
+                vec![holder("K03", 3, 0, 103), holder("K01", 1, 1, 101), holder("K02", 2, 2, 102)]
+            };
+            snapshot(synthetic, TableId::TagHolders, &holders);
+            snapshot(synthetic, TableId::TagNames, &[
+                TagNameRow { number: 0, tag: b"K00".to_vec() },
+                TagNameRow { number: 1, tag: b"K01".to_vec() },
+                TagNameRow { number: 2, tag: b"K02".to_vec() },
+                TagNameRow { number: 3, tag: b"K03".to_vec() },
+            ]);
+            if h == 7 {
+                return;
+            }
+            let mut aggs = vec![
+                ThreatCountryAggregateRow { country_slot: 0, total_raw: 1_500_000 + i64::from(h) * 50_000 },
+                ThreatCountryAggregateRow { country_slot: 1, total_raw: -350_000 },
+            ];
+            if h < 10 {
+                aggs.push(ThreatCountryAggregateRow { country_slot: 2, total_raw: 0 });
+            }
+            snapshot(synthetic, TableId::ThreatCountryAggregates, &aggs);
+            if h != 5 {
+                let total_raw = if h == 6 { i64::MAX } else { 11_500 + i64::from(h) * 500 };
+                snapshot(synthetic, TableId::WorldTension, &[WorldTensionRow { total_raw, source_count: 2, country_aggregate_count: 2 }]);
+            }
+        });
+        let stretches = vec![(0, 0, 14), (0, 17, 21)];
+        Campaign { facts: dataset::Facts::default(), recording, stretches, span: Span::new(0, 21).unwrap(), witnessed: BTreeMap::new() }
+    }
+
+    fn instance() -> Instance {
+        TENSION.instance(TENSION.defaults())
+    }
+
+    #[test]
+    fn world_tension_dataset_records_signed_contributions_world_total_refusals_and_gaps() {
+        let campaign = campaign();
+        let series = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance());
+
+        assert_eq!(series.dark(0), None);
+        assert_eq!(series.at(0, part_key(0, PART_CONTRIBUTION)), Held::Value(1_500_000));
+        assert_eq!(series.at(0, part_key(1, PART_CONTRIBUTION)), Held::Value(-350_000));
+        assert_eq!(series.at(0, part_key(2, PART_CONTRIBUTION)), Held::Value(0));
+        assert_eq!(series.at(0, part_key(WORLD_SLOT, PART_TOTAL)), Held::Value(1_150_000));
+
+        assert_eq!(series.dark(5), None, "missing WorldTension does not blind country contributions");
+        assert_eq!(series.at(5, part_key(0, PART_CONTRIBUTION)), Held::Value(1_750_000));
+        assert!(matches!(series.at(5, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.contains("World tension not recorded")));
+
+        assert!(matches!(series.at(6, part_key(WORLD_SLOT, PART_TOTAL)), Held::Missing(why) if why.as_ref() == OVERFLOW));
+
+        assert!(matches!(series.dark(7), Some(Dark::Blind(why)) if why.contains("Threat country aggregates not recorded")), "incomplete ThreatCountryAggregates blinds the hour: {:?}", series.dark(7));
+
+        assert_eq!(series.at(11, part_key(2, PART_CONTRIBUTION)), Held::Absent, "deleted country row becomes absent");
+
+        assert!(matches!(series.dark(15), Some(Dark::Gap(_))), "session gap is dark");
+    }
+
+    struct Hours {
+        chunks: Vec<Span>,
+        hours: Vec<(i32, Vec<u8>)>,
+        levels: [Vec<(i32, Vec<u8>)>; dataset::level::LEVELS.len()],
+    }
+
+    impl dataset::chart_read::Source for Hours {
+        fn chunks(&self) -> &[Span] {
+            &self.chunks
+        }
+
+        fn hours(&mut self, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+            let shows = through.min(self.chunks[0].last());
+            self.hours.iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
+            Ok(shows)
+        }
+
+        fn level(&mut self, level: usize, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+            let span = dataset::level::level_span(self.chunks[0], dataset::level::LEVELS[level]);
+            let shows = through.min(span.last());
+            self.levels[level].iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
+            Ok(shows)
+        }
+    }
+
+    fn series_source(last: i32) -> Hours {
+        let mut out = SeriesOut::new(ABSENT);
+        let hours: Vec<(i32, Vec<u8>)> = (0..=last)
+            .map(|h| {
+                out.begin(h);
+                out.lit();
+                out.set(part_key(0, PART_CONTRIBUTION), Reading::Value(1_000_000 + i64::from(h) * 100_000));
+                out.set(part_key(1, PART_CONTRIBUTION), Reading::Value(-250_000));
+                out.set(part_key(WORLD_SLOT, PART_TOTAL), Reading::Value(750_000 + i64::from(h) * 100_000));
+                let mut bytes = Vec::new();
+                if h == 0 {
+                    out.take(&mut Vec::new());
+                    out.seed(&mut bytes);
+                } else {
+                    out.take(&mut bytes);
+                }
+                (h, bytes)
+            })
+            .collect();
+        let chunk = Span::new(0, last).unwrap();
+        let levels = dataset::level::build(chunk, &hours).unwrap();
+        Hours { chunks: vec![chunk], hours, levels }
+    }
+
+    fn holders_state() -> Arc<State> {
+        let mut t = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let known = |text: &str| TextValue::Known(Text::new(text).unwrap());
+        let int = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+        let row = |name: &str, paint: u8, tag: &str, slot: i64, first: i64, last: Option<i64>| {
+            vec![
+                Cell::Text(known(name)),
+                Cell::Paint(Paint::Series(paint)),
+                Cell::Art(dataset::art::flag([tag], tag)),
+                Cell::Text(known(tag)),
+                int(slot),
+                int(first),
+                last.map_or(Cell::Empty, int),
+            ]
+        };
+        t.push(RowKey::from("K00#0@0"), row("Kandor", 1, "K00", 0, 0, Some(5))).unwrap();
+        t.push(RowKey::from("K03#0@6"), row("Covet", 3, "K03", 0, 6, None)).unwrap();
+        t.push(RowKey::from("K01#1@0"), row("Brell", 2, "K01", 1, 0, None)).unwrap();
+        Arc::new(State::new(t))
+    }
+
+    fn countries_state() -> Arc<State> {
+        let mut t = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let known = |text: &str| TextValue::Known(Text::new(text).unwrap());
+        for (key, name, paint, tag) in [("K00#0", "Kandor", 1, "K00"), ("K01#1", "Brell", 2, "K01"), ("K02#2", "Dren", 4, "K02")] {
+            t.push(RowKey::from(key), vec![Cell::Text(known(name)), Cell::Paint(Paint::Series(paint)), Cell::Art(dataset::art::flag([tag], tag)), Cell::Text(known(tag))]).unwrap();
+        }
+        Arc::new(State::new(t))
+    }
+
+    #[test]
+    fn world_tension_lines_and_stacked_views_follow_holders_over_time_and_step_identically() {
+        assert_eq!((LINES.kind, LINES.view, LINES.title, LINES.label, LINES.group, LINES.family), ("world-tension", "lines", "World tension", "Contributions over time", "Diplomacy", Family::TimeChart));
+        assert_eq!((TENSION_STACK.kind, TENSION_STACK.view, TENSION_STACK.title, TENSION_STACK.label, TENSION_STACK.group, TENSION_STACK.family), ("world-tension", "tension", "World tension", "World tension", "Diplomacy", Family::TimeChart));
+        assert_eq!(LINES.hosted(), Ok(()));
+        assert_eq!(TENSION_STACK.hosted(), Ok(()));
+
+        let mut source = series_source(10);
+        let read = dataset::chart_read::read(&mut source, None, 0, 9, 0).unwrap();
+        let gain_at_10 = Gain::Series(dataset::chart_read::Gain::Hour {
+            hour: 10,
+            changes: vec![(part_key(0, PART_CONTRIBUTION), Held::Value(2_000_000)), (part_key(WORLD_SLOT, PART_TOTAL), Held::Value(1_750_000))],
+        });
+        let window = Window::new(Base::Series(Box::new(read)), 0, 9, Vec::new());
+        assert!(window.extend(10, vec![(10, gain_at_10.clone())]));
+        let slice = Slice { window, through: 10 };
+        let sides = [Side::Read(holders_state())];
+        let beside = Beside::new(LINES.beside(), &sides);
+        let options = LINES.options([]).unwrap();
+
+        let lines_m = lines_project(&options, &slice, &beside, 9).unwrap();
+        assert_eq!(lines_m.spec.0.form, Form::Lines);
+        assert!(lines_m.has_line(&RowKey::from("K00")), "early slot-0 holder keeps its own line");
+        assert!(lines_m.has_line(&RowKey::from("K03")), "later slot-0 holder gets its own line");
+        assert!(lines_m.has_line(&RowKey::from("K01")), "negative contributor is drawn");
+        assert_eq!(lines_m.looks.len(), 3, "world total part 1 is not mixed into country lines");
+
+        let mut stacked = stack_project(&options, &slice, &beside, 9).unwrap();
+        assert_eq!(stacked.spec.0.form, Form::Stacked);
+        assert!(stacked.spec.0.area);
+        assert!(stacked.spec.0.legend);
+        assert_eq!(stacked.looks.len(), 3);
+        stack_step(&options, &slice, &beside, &mut stacked, &[(10, gain_at_10)], 10).unwrap();
+        let direct = stack_project(&options, &slice, &beside, 10).unwrap();
+        assert_eq!(stacked.hour(), direct.hour());
+        assert_eq!(stacked.looks.len(), direct.looks.len());
+    }
+
+    #[test]
+    fn world_tension_race_draws_signed_bars_in_net_form_and_drops_unchosen_zeros() {
+        assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.label, RACE.group, RACE.family), ("world-tension", "race", "World tension", "Contributions race", "Diplomacy", Family::Bars));
+        assert_eq!(RACE.hosted(), Ok(()));
+
+        let held: BTreeMap<u64, Held> = [
+            (RECORDED, Held::Value(1)),
+            (part_key(0, PART_CONTRIBUTION), Held::Value(1_500_000)),
+            (part_key(1, PART_CONTRIBUTION), Held::Value(-350_000)),
+            (part_key(2, PART_CONTRIBUTION), Held::Value(0)),
+            (part_key(WORLD_SLOT, PART_TOTAL), Held::Value(1_150_000)),
+        ]
+        .into();
+        let sides = [Side::Read(countries_state())];
+        let beside = Beside::new(RACE.beside(), &sides);
+        let state = series::label_state(&series::state(&TENSION, &held), &beside);
+        let options = RACE.options([]).unwrap();
+        let model = race_bars(&options, &state, &Population::default(), &beside, 10).unwrap();
+        assert_eq!(model.spec.0.form, widget_bars::Form::Net, "signed race uses two-sided Net form");
+        let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["K00#0", "K01#1"], "unchosen 0% contributor and world total part are excluded; negative contributor stays");
+        let val_col = model.rows.column(widget_bars::col::VALUE).unwrap();
+        assert_eq!(model.rows.cell(0, val_col).value().and_then(Value::measured), Some(Fixed::from_i64(1_500_000, FIXED5).unwrap()));
+        assert_eq!(model.rows.cell(1, val_col).value().and_then(Value::measured), Some(Fixed::from_i64(-350_000, FIXED5).unwrap()));
+
+        let chosen = RACE.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K02"), Arc::from("KZZ")]))]).unwrap();
+        let filtered = race_bars(&chosen, &state, &Population::default(), &beside, 10).unwrap();
+        let fkeys: Vec<&str> = filtered.rows.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(fkeys, ["K02#2", "KZZ"], "chosen 0% contributor is shown and absent tag is named missing");
+        assert_eq!(filtered.rows.cell(0, val_col).value().and_then(Value::measured), Some(Fixed::from_i64(0, FIXED5).unwrap()));
+        assert!(matches!(filtered.rows.cell(1, val_col).value(), Some(Value::NotRecorded(_))));
+
+        let dark_held: BTreeMap<u64, Held> = [(RECORDED, Held::Dark(Dark::Blind(Arc::from("Threat country aggregates not recorded"))))].into();
+        let dark_state = series::label_state(&series::state(&TENSION, &dark_held), &beside);
+        assert!(race_bars(&options, &dark_state, &Population::default(), &beside, 10).is_err());
+    }
+
+    #[test]
+    fn world_tension_is_a_function_of_the_recording_and_pinned() {
+        let campaign = campaign();
+        let reg = Registration::Stream(&DATASET);
+        let inst = instance();
+        bake::testing::check_dataset(&campaign, reg, &inst, &[5, 11, 18]).unwrap();
+        bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
+        bake::testing::assert_pin(&campaign, reg, &inst, &[5, 11, 18], 1, "PENDING");
+    }
+}
