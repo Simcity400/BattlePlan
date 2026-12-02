@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Registration, State};
-use replay_data::rows::{AirForcePartRow, AirForceTotalRow, CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyTotalRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
+use replay_data::rows::{AirForcePartRow, AirForceTotalRow, CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyClassRow, NavyTotalRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -684,6 +684,157 @@ fn air_force_size_mix_projects_shares_from_baked_parts_and_matches_its_widget() 
     let k05 = model.rows.position(&RowKey::from("K05#5")).unwrap();
     assert_eq!(integer(model.rows.cell(k05, whole)), Some(40));
     assert!(not_recorded(model.rows.cell(k05, skyblade)).is_some_and(|why| why.contains("reconcile")));
+    let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K06")]))]).unwrap();
+    let model = widget_bars::project_population(&bind_fn(&only), &at10.table, &bars_pop, 10).unwrap();
+    assert_eq!(model.rows.len(), 1);
+    assert_eq!(model.rows.rows()[0].key.as_str(), "K06#6");
+}
+
+fn navy_mix_campaign(count: u32, hours: u32, variant: Variant, include_classes: bool) -> Campaign {
+    let id = move |slot: u32| variant.ids + slot;
+    let recording = recording(hours.div_ceil(720), |synthetic, h| {
+        let number = |slot: u32| if slot == 5 && h >= 60 { count } else { slot };
+        let holders: Vec<TagHolderRow> = (0..count).filter(|&slot| slot != 3 || !(30..50).contains(&h)).map(|slot| holder(&tag(number(slot)), number(slot), slot, id(slot))).collect();
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        let names: Vec<TagNameRow> = (0..=count).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
+        snapshot(synthetic, TableId::TagNames, &names);
+        let tokens = [
+            LexicalTokenRow { token: 20, literal: b"zq_skiff".to_vec() },
+            LexicalTokenRow { token: 21, literal: b"zq_dreadhull".to_vec() },
+            LexicalTokenRow { token: 22, literal: b"zq_ironbarge".to_vec() },
+        ];
+        snapshot(synthetic, TableId::LexicalTokens, &tokens);
+        let step = h / 24;
+        let mut navy = Vec::new();
+        let mut classes = Vec::new();
+        for slot in 0..count {
+            let total = match slot {
+                0 => value(18 + step * 2),
+                1 => value(0),
+                2 if (h / 10) % 3 == 1 => Recorded::NotRecorded,
+                2 => value(12 + step),
+                4 => value(9),
+                5 => value(20),
+                6 => value(7),
+                7 => value(5),
+                _ => value(4 + slot + step),
+            };
+            navy.push(NavyTotalRow { slot, roster_ships: total, ..Default::default() });
+            match slot {
+                0 => {
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 20, ships: i64::from(12 + step), strength_raw: Recorded::NotRecorded });
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 21, ships: i64::from(6 + step), strength_raw: Recorded::NotRecorded });
+                    classes.push(NavyClassRow { slot, ownership: 1, class: 21, ships: 55, strength_raw: Recorded::NotRecorded });
+                }
+                1 | 4 => {}
+                2 => {
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 20, ships: i64::from(12 + step), strength_raw: Recorded::NotRecorded });
+                }
+                5 => {
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 20, ships: 15, strength_raw: Recorded::NotRecorded });
+                }
+                6 => {
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 999, ships: 7, strength_raw: Recorded::NotRecorded });
+                }
+                7 => {
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 22, ships: 5, strength_raw: Recorded::NotRecorded });
+                }
+                _ => {
+                    classes.push(NavyClassRow { slot, ownership: 0, class: 20, ships: i64::from(4 + slot + step), strength_raw: Recorded::NotRecorded });
+                }
+            }
+        }
+        snapshot(synthetic, TableId::NavyTotals, &navy);
+        if include_classes {
+            snapshot(synthetic, TableId::NavyClasses, &classes);
+        }
+    });
+    let last = i32::try_from(hours).unwrap() - 1;
+    let stretches = if last >= 50 { vec![(0, 0, 44), (0, 50, last)] } else { vec![(0, 0, last)] };
+    let facts = dataset::Facts { names: Arc::new(mix_names()), ..dataset::Facts::default() };
+    Campaign { facts, recording, stretches, span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
+    let registration = Registration::Chain(&crate::navy_classes::DATASET);
+    let instance = defaults(registration);
+    let ordinary = navy_mix_campaign(12, 120, ORDINARY, true);
+    let states = bake::testing::states(&ordinary, registration, &instance);
+    let at10 = &states[&10];
+    assert_eq!(at10.missing, None);
+    let col = |key: &str| at10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    assert_eq!(&*at10.table.columns()[col("part:class:zq_skiff")].label, "Skiff");
+    assert_eq!(&*at10.table.columns()[col("part:class:zq_dreadhull")].label, "Dreadhull");
+    assert_eq!(&*at10.table.columns()[col("part:class:zq_ironbarge")].label, crate::navy_classes::UNAVAILABLE);
+    assert_eq!(&*at10.table.columns()[col("part::ship/999")].label, crate::navy_classes::UNAVAILABLE);
+    let row = |key: &str| at10.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key}"));
+    let k00 = row("K00#0");
+    assert_eq!(integer(at10.table.cell(k00, col("ships"))), Some(18));
+    assert_eq!(integer(at10.table.cell(k00, col("part:class:zq_skiff"))), Some(12));
+    assert_eq!(integer(at10.table.cell(k00, col("part:class:zq_dreadhull"))), Some(6), "logical-ownership rows are excluded from roster mix");
+    assert_eq!(at10.table.cell(k00, col("composition")), &Cell::Empty);
+    let k01 = row("K01#1");
+    assert_eq!(integer(at10.table.cell(k01, col("ships"))), Some(0));
+    assert_eq!(integer(at10.table.cell(k01, col("part:class:zq_skiff"))), Some(0));
+    assert_eq!(at10.table.cell(k01, col("composition")), &Cell::Empty);
+    let k04 = row("K04#4");
+    assert!(not_recorded(at10.table.cell(k04, col("part:class:zq_skiff"))).is_some_and(|why| why.contains("not recorded")));
+    assert!(matches!(at10.table.cell(k04, col("composition")), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == crate::air_force_parts::NOT_SPLIT));
+    let k05 = row("K05#5");
+    assert!(not_recorded(at10.table.cell(k05, col("part:class:zq_skiff"))).is_some_and(|why| why.contains("reconcile")));
+    assert!(matches!(at10.table.cell(k05, col("composition")), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == crate::air_force_parts::NOT_RECONCILED));
+    let k06 = row("K06#6");
+    assert_eq!(integer(at10.table.cell(k06, col("part::ship/999"))), Some(7));
+    let k07 = row("K07#7");
+    assert_eq!(integer(at10.table.cell(k07, col("part:class:zq_ironbarge"))), Some(5));
+    let at15 = &states[&15];
+    let k02 = at15.table.position(&RowKey::from("K02#2")).unwrap();
+    assert!(not_recorded(at15.table.cell(k02, at15.table.column("ships").unwrap())).is_some());
+    assert!(states[&35].table.position(&RowKey::from("K03#3")).is_none());
+    assert_eq!(states[&35].population.unplaced, 1);
+    assert!(states[&47].missing.is_some());
+    assert!(states[&65].table.position(&RowKey::from("K12#5")).is_some());
+    let no_classes = bake::testing::states(&navy_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
+    let unsplit = &no_classes[&10];
+    assert_eq!(unsplit.missing, None);
+    assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str().contains("Navy classes not recorded")), "{:?}", unsplit.population.breakdown);
+    assert!(unsplit.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)));
+    let fixed = bake::testing::fixed_campaign();
+    let blind = bake::testing::states(&fixed, registration, &instance);
+    let recorded = &blind[&fixed.stretches[0].1];
+    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Navy totals are not known at this hour")));
+    let rekeyed = bake::testing::stored_digest(&navy_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance, &[33, 70]);
+    assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "naval.navy-classes is keyed by holder slot");
+    bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
+    bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 1, "16116 bytes 8c898648bccfce3afe8022123906aab3dfc6800b090cadfd8f4df0da9abe09e0");
+}
+
+#[test]
+fn navy_size_mix_projects_shares_from_baked_classes_and_matches_its_widget() {
+    let view = &crate::navy_classes::MIX;
+    let lines = &crate::lines::NAVY_LINES;
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), (lines.kind, "mix", lines.title, "Mix", "Navy", views::Family::Bars));
+    assert_eq!(view.hosted(), Ok(()));
+    let Program::Bars(bind_fn) = view.program else { panic!("navy-size/mix is a bars view") };
+    let registration = Registration::Chain(&crate::navy_classes::DATASET);
+    let states = bake::testing::states(&navy_mix_campaign(12, 120, ORDINARY, true), registration, &defaults(registration));
+    let at10 = &states[&10];
+    let pop = dataset::rows::population(at10);
+    let bars_pop = widget_bars::Population { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown };
+    let options = view.options([("top".to_owned(), OptionValue::Count(Some(12)))]).unwrap();
+    let model = widget_bars::project_population(&bind_fn(&options), &at10.table, &bars_pop, 10).unwrap();
+    assert_eq!(model.spec.0.form, widget_bars::Form::Shares);
+    let skiff = model.rows.columns().iter().position(|c| &*c.label == "Skiff").expect("Skiff part column");
+    let dreadhull = model.rows.columns().iter().position(|c| &*c.label == "Dreadhull").expect("Dreadhull part column");
+    let whole = model.rows.column(widget_bars::col::WHOLE).unwrap();
+    let k00 = model.rows.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!(integer(model.rows.cell(k00, whole)), Some(18));
+    assert_eq!(integer(model.rows.cell(k00, skiff)), Some(12));
+    assert_eq!(integer(model.rows.cell(k00, dreadhull)), Some(6));
+    let k05 = model.rows.position(&RowKey::from("K05#5")).unwrap();
+    assert!(not_recorded(model.rows.cell(k05, skiff)).is_some_and(|why| why.contains("reconcile")));
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K06")]))]).unwrap();
     let model = widget_bars::project_population(&bind_fn(&only), &at10.table, &bars_pop, 10).unwrap();
     assert_eq!(model.rows.len(), 1);
