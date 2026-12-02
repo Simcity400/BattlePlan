@@ -216,6 +216,18 @@ impl Page {
         self.widgets[widget].set_views(views);
     }
 
+    pub fn set_presentation(&mut self, widget: usize, presentation: crate::hosted::Presentation) {
+        self.widgets[widget].set_presentation(presentation);
+    }
+
+    pub fn activate(&mut self, widget: usize, cx: &Ctx<'_>, key: scene_marks::Key) -> Vec<Intent> {
+        let intents = self.widgets[widget].activate(cx, key);
+        if intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
+            self.retry(widget);
+        }
+        intents
+    }
+
     pub fn show(&mut self, widget: usize, shown: bool) {
         let key = self.widgets[widget].placement().key;
         let was = !self.hidden.contains(&key);
