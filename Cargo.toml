@@ -77,6 +77,7 @@ scene-text = { path = "crates/scene-text" }
 scene-render = { path = "crates/scene-render" }
 timeline = { path = "crates/timeline" }
 dataset = { path = "crates/dataset" }
+fold-shapes = { path = "crates/fold-shapes" }
 views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
 dashboard-engine = { path = "crates/dashboard-engine" }
