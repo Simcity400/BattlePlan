@@ -99,28 +99,33 @@ class ReleaseSmokeWindowsTests(unittest.TestCase):
         self.assertTrue(any("ProductName" in p for p in problems), problems)
 
     def test_disposable_install_script_has_valid_powershell_syntax(self):
-        script = ROOT / "packaging" / "windows" / "disposable-install-check.ps1"
-        self.assertTrue(script.is_file())
+        scripts = [
+            ROOT / "packaging" / "windows" / "disposable-install-check.ps1",
+            ROOT / "packaging" / "windows" / "disposable-migration-check.ps1",
+        ]
+        for script in scripts:
+            self.assertTrue(script.is_file(), str(script))
         if os.name != "nt":
             self.skipTest("PowerShell syntax check runs on Windows")
-        ps = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                (
-                    "$errors = $null; "
-                    "[System.Management.Automation.Language.Parser]::ParseFile("
-                    f"'{script}', [ref]$null, [ref]$errors) | Out-Null; "
-                    "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }"
-                ),
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        self.assertEqual(ps.returncode, 0, ps.stderr)
+        for script in scripts:
+            ps = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    (
+                        "$errors = $null; "
+                        "[System.Management.Automation.Language.Parser]::ParseFile("
+                        f"'{script}', [ref]$null, [ref]$errors) | Out-Null; "
+                        "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }"
+                    ),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(ps.returncode, 0, f"{script.name}: {ps.stderr}")
 
 
 if __name__ == "__main__":
