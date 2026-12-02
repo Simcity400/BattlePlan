@@ -76,10 +76,24 @@ pub struct Gpu<'a> {
     pub whole: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UploadReceipt {
+    pub uploads: u64,
+    pub bytes: u64,
+    pub draws: u64,
+    pub instances: u64,
+    pub carried: bool,
+}
+
 pub trait Installs: Send {
     fn name(&self) -> &'static str;
 
     fn install(&mut self, gpu: &mut Gpu<'_>, through: Option<Hour>, composed: u64) -> io::Result<()>;
+
+    fn install_counted(&mut self, through: Option<Hour>, composed: u64) -> io::Result<UploadReceipt> {
+        let _ = (through, composed);
+        Ok(UploadReceipt::default())
+    }
 
     fn shown(&self) -> Option<Hour>;
 
@@ -248,6 +262,10 @@ pub trait Layer: Send {
     fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
         let _ = gpu;
         Ok(())
+    }
+
+    fn upload_counted(&mut self) -> io::Result<UploadReceipt> {
+        Ok(UploadReceipt::default())
     }
 
     fn timed(&self) -> bool {
@@ -759,9 +777,10 @@ impl Dirty {
         self.list.first().map(|&(_, frame)| frame)
     }
 
-    pub fn settle(&mut self, mut each: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+    pub fn settle_bounded(&mut self, limit: usize, mut each: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+        let target = self.list.len().min(limit);
         let mut done = 0;
-        while done < self.list.len() {
+        while done < target {
             let (entity, _) = self.list[done];
             self.marked[entity as usize / 64] &= !(1 << (entity % 64));
             done += 1;
@@ -769,6 +788,11 @@ impl Dirty {
         }
         self.list.drain(..done);
         Ok(())
+    }
+
+    pub fn settle(&mut self, each: impl FnMut(u32) -> io::Result<()>) -> io::Result<()> {
+        let limit = viewer_runtime::frame_budget::layer_entity_limit().unwrap_or(usize::MAX);
+        self.settle_bounded(limit, each)
     }
 
     pub fn clear(&mut self) {

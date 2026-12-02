@@ -1658,10 +1658,86 @@ fn layer_costs(layers: &Value) -> std::collections::BTreeMap<String, Value> {
     layers["layers"].as_array().into_iter().flatten().filter_map(|layer| Some((layer["name"].as_str()?.to_owned(), layer.clone()))).collect()
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "standalone Package 3 frame comparison entry point wired into Package 1 runner later"))]
+pub(crate) fn compare_frame_publication(
+    frame: &crate::playhead_host::Frame,
+    layer_names: &[&str],
+    required_layers: &[&str],
+    overlay_hour: Option<replay_data::Hour>,
+    branch: replay_data::BranchId,
+    generation: u64,
+    requested_hour: replay_data::Hour,
+    max_lag_hours: i32,
+) -> Vec<viewer_layer_core::playhead_host::fixed_turn::TurnFailure> {
+    use viewer_layer_core::playhead_host::fixed_turn::{PublicationStamp, StampExpectation, evaluate_stamp};
+
+    let mut failures = Vec::new();
+    let expected = StampExpectation {
+        frame: frame.made,
+        branch,
+        generation,
+        requested_hour,
+        max_lag_hours,
+        allowance: 1,
+        admitted: 1,
+    };
+    for &required in required_layers {
+        let pos = layer_names.iter().position(|&name| name == required);
+        let stamp = match pos.and_then(|at| frame.layers.get(at)) {
+            Some(part) => PublicationStamp {
+                name: required.to_owned(),
+                is_overlay: false,
+                branch: Some(branch),
+                generation: Some(generation),
+                requested_hour,
+                installed_hour: part.shown,
+                drawn_hour: part.shown,
+                valid_from: part.shown,
+                valid_through: part.shown,
+                lag_hours: None,
+                withheld_reason: part.shown.is_none().then(|| format!("layer {required} had no shown hour")),
+                carried: u64::from(part.upload_carried) + part.dirty as u64,
+            },
+            None => PublicationStamp {
+                name: required.to_owned(),
+                is_overlay: false,
+                branch: None,
+                generation: None,
+                requested_hour,
+                installed_hour: None,
+                drawn_hour: None,
+                valid_from: None,
+                valid_through: None,
+                lag_hours: None,
+                withheld_reason: Some(format!("required layer {required} absent from frame")),
+                carried: 0,
+            },
+        };
+        let _ = evaluate_stamp(expected, stamp, &mut failures);
+    }
+    let overlay = PublicationStamp {
+        name: "overlay".to_owned(),
+        is_overlay: true,
+        branch: overlay_hour.map(|_| branch),
+        generation: overlay_hour.map(|_| generation),
+        requested_hour,
+        installed_hour: overlay_hour,
+        drawn_hour: overlay_hour,
+        valid_from: overlay_hour,
+        valid_through: overlay_hour,
+        lag_hours: None,
+        withheld_reason: overlay_hour.is_none().then(|| "overlay had no published hour".to_owned()),
+        carried: 0,
+    };
+    let _ = evaluate_stamp(expected, overlay, &mut failures);
+    failures
+}
+
 #[cfg(test)]
 mod seek_record_tests {
-    use super::Layered;
+    use super::{Layered, compare_frame_publication};
     use crate::playhead_host::{Frame, LayerFrame};
+    use viewer_layer_core::playhead_host::fixed_turn::TurnFailureKind;
 
     fn frame(sought: bool, swapped: bool, fresh: [bool; 2], drawn: i32) -> Frame {
         Frame {
@@ -1697,5 +1773,24 @@ mod seek_record_tests {
         assert_eq!(mark("all_content"), (Some(5), Some(110.0)));
         assert_eq!(seek["frames_to_shown"], 3);
         assert_eq!(seek["compose_ms"]["snow"], 5.0);
+    }
+
+    #[test]
+    fn frame_publication_comparison_flags_carried_layer_stale_overlay_and_missing_required() {
+        let mut built = frame(false, false, [true, true], 264);
+        built.layers[1].upload_carried = true;
+        let failures = compare_frame_publication(
+            &built,
+            &["political", "weather"],
+            &["political", "weather", "intel"],
+            Some(216),
+            1,
+            1,
+            264,
+            24,
+        );
+        assert!(failures.iter().any(|f| f.kind == TurnFailureKind::CarriedLayer && f.name == "weather"));
+        assert!(failures.iter().any(|f| f.kind == TurnFailureKind::MissingRequiredPicture && f.name == "intel"));
+        assert!(failures.iter().any(|f| f.kind == TurnFailureKind::StaleOverlay && f.name == "overlay"));
     }
 }
