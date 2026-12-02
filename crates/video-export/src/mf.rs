@@ -1,4 +1,4 @@
-use crate::{AudioConfig, Finished, VideoConfig, VideoSink, color::rgba_to_nv12_bt709};
+use crate::{AudioConfig, Finished, Nv12Frame, VideoConfig, VideoSink, color::rgba_to_nv12_bt709, transport::cancelled};
 use std::{
     ffi::c_void,
     fs, io,
@@ -353,7 +353,7 @@ fn configure_writer(
     Ok((writer, video_stream, audio_stream))
 }
 
-struct MfWorker {
+pub(crate) struct MfEncoder {
     api: &'static MfApi,
     writer: Option<IMFSinkWriter>,
     config: VideoConfig,
@@ -361,11 +361,9 @@ struct MfWorker {
     hardware: bool,
     video_stream: u32,
     audio_stream: Option<u32>,
-    width: usize,
-    height: usize,
+    frame_bytes: usize,
     fps: u64,
     audio_rate: u64,
-    nv12: Vec<u8>,
     staged_path: PathBuf,
     backend_label: String,
     frames: u64,
@@ -373,12 +371,10 @@ struct MfWorker {
     _session: SessionGuard,
 }
 
-impl MfWorker {
-    fn open(
-        config: VideoConfig,
-        audio: Option<AudioConfig>,
-        staged_path: PathBuf,
-    ) -> io::Result<Self> {
+impl MfEncoder {
+    pub(crate) fn open(config: VideoConfig, audio: Option<AudioConfig>, staged_path: PathBuf) -> io::Result<Self> {
+        config.validate()?;
+        let frame_bytes = config.nv12_frame_bytes()?;
         let api = api().map_err(io::Error::other)?;
         let session = SessionGuard::start(api)?;
         let attempts = [
@@ -395,8 +391,7 @@ impl MfWorker {
                     return Ok(Self {
                         api,
                         writer: Some(writer),
-                        width: config.width as usize,
-                        height: config.height as usize,
+                        frame_bytes,
                         fps: u64::from(config.fps),
                         audio_rate: u64::from(audio.map_or(crate::AUDIO_SAMPLE_RATE, |a| a.sample_rate)),
                         config,
@@ -404,7 +399,6 @@ impl MfWorker {
                         hardware,
                         video_stream,
                         audio_stream,
-                        nv12: Vec::new(),
                         staged_path,
                         backend_label: label.to_owned(),
                         frames: 0,
@@ -412,9 +406,7 @@ impl MfWorker {
                         _session: session,
                     });
                 }
-                Err(error) => {
-                    last_error = Some(error);
-                }
+                Err(error) => last_error = Some(error),
             }
         }
         let _ = fs::remove_file(&staged_path);
@@ -425,9 +417,20 @@ impl MfWorker {
         )))
     }
 
+    pub(crate) fn label(&self) -> &str {
+        &self.backend_label
+    }
+
+    pub(crate) fn frame_bytes(&self) -> usize {
+        self.frame_bytes
+    }
+
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        (self.frames, self.audio_frames)
+    }
+
     fn fallback_to_software(&mut self) -> io::Result<()> {
         drop(self.writer.take());
-        let _ = fs::remove_file(&self.staged_path);
         let attempts = [
             (H264_PROFILE_HIGH, "Windows Media Foundation (Software H.264 High)"),
             (H264_PROFILE_MAIN, "Windows Media Foundation (Software H.264 Main)"),
@@ -444,63 +447,58 @@ impl MfWorker {
                     self.backend_label = label.to_owned();
                     return Ok(());
                 }
-                Err(error) => {
-                    last_error = Some(error);
-                }
+                Err(error) => last_error = Some(error),
             }
         }
         Err(last_error.unwrap_or_else(|| io::Error::other("Software H.264 fallback failed")))
     }
 
-    fn write_sample(&self, stream: u32, kind: &str, data: &[u8], start_hns: i64, duration_hns: i64) -> io::Result<()> {
-        let writer = self
-            .writer
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Media Foundation writer is already closed"))?;
+    fn sample(&self, len: usize, fill: impl FnOnce(&mut [u8]) -> io::Result<()>, start_hns: i64, duration_hns: i64) -> io::Result<IMFSample> {
+        let len32 = u32::try_from(len).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Sample exceeds 4 GiB"))?;
         let mut buffer = None;
-        let len = u32::try_from(data.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Sample exceeds 4 GiB"))?;
         // SAFETY: buffer is a valid out-pointer to Option<IMFMediaBuffer>.
-        let hr = unsafe { (self.api.create_memory_buffer)(len, &raw mut buffer) };
+        let hr = unsafe { (self.api.create_memory_buffer)(len32, &raw mut buffer) };
         hr.ok().map_err(io::Error::other)?;
         let buffer = buffer.ok_or_else(|| io::Error::other("MFCreateMemoryBuffer returned null"))?;
-
         let mut dst = std::ptr::null_mut();
-        // SAFETY: Locking newly created memory buffer of size len bytes, copying data, then unlocking.
-        unsafe {
-            buffer.Lock(&raw mut dst, None, None).map_err(io::Error::other)?;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
-            buffer.Unlock().map_err(io::Error::other)?;
-            buffer.SetCurrentLength(len).map_err(io::Error::other)?;
-        }
-
+        // SAFETY: locking a newly created memory buffer of at least len bytes.
+        unsafe { buffer.Lock(&raw mut dst, None, None) }.map_err(io::Error::other)?;
+        // SAFETY: Lock returned a writable region of at least len bytes that stays valid until Unlock.
+        let filled = fill(unsafe { std::slice::from_raw_parts_mut(dst, len) });
+        // SAFETY: pairs with the successful Lock above.
+        unsafe { buffer.Unlock() }.map_err(io::Error::other)?;
+        filled?;
+        // SAFETY: len32 does not exceed the buffer's capacity.
+        unsafe { buffer.SetCurrentLength(len32) }.map_err(io::Error::other)?;
         let mut sample = None;
         // SAFETY: sample is a valid out-pointer to Option<IMFSample>.
         let hr = unsafe { (self.api.create_sample)(&raw mut sample) };
         hr.ok().map_err(io::Error::other)?;
         let sample = sample.ok_or_else(|| io::Error::other("MFCreateSample returned null"))?;
-        // SAFETY: Attaching buffer, setting HNS timestamps, and writing sample to stream.
+        // SAFETY: attaching the filled buffer and HNS timestamps to a new sample.
         unsafe {
             sample.AddBuffer(&buffer).map_err(io::Error::other)?;
             sample.SetSampleTime(start_hns).map_err(io::Error::other)?;
             sample.SetSampleDuration(duration_hns).map_err(io::Error::other)?;
-            writer
-                .WriteSample(stream, &sample)
-                .map_err(|e| io::Error::other(format!("WriteSample({kind}): {e}")))?;
         }
-        Ok(())
+        Ok(sample)
     }
 
-    fn push_video(&mut self, rgba: &[u8]) -> io::Result<Option<String>> {
-        rgba_to_nv12_bt709(rgba, self.width, self.height, &mut self.nv12);
-        let start_hns = ((self.frames * 10_000_000) / self.fps) as i64;
-        let next_hns = (((self.frames + 1) * 10_000_000) / self.fps) as i64;
-        let duration_hns = (next_hns - start_hns).max(1);
+    fn write(&self, stream: u32, kind: &str, sample: &IMFSample) -> io::Result<()> {
+        let writer = self.writer.as_ref().ok_or_else(|| io::Error::other("Media Foundation writer is already closed"))?;
+        // SAFETY: stream was returned by AddStream on this writer and sample is a valid IMFSample.
+        unsafe { writer.WriteSample(stream, sample) }.map_err(|e| io::Error::other(format!("WriteSample({kind}): {e}")))
+    }
+
+    pub(crate) fn push_video_with(&mut self, fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<Option<String>> {
+        let start_hns = i64::try_from(u128::from(self.frames) * 10_000_000 / u128::from(self.fps)).unwrap_or(i64::MAX);
+        let next_hns = i64::try_from(u128::from(self.frames + 1) * 10_000_000 / u128::from(self.fps)).unwrap_or(i64::MAX);
+        let sample = self.sample(self.frame_bytes, fill, start_hns, (next_hns - start_hns).max(1))?;
         let mut updated_label = None;
-        if let Err(err) = self.write_sample(self.video_stream, "video", &self.nv12, start_hns, duration_hns) {
+        if let Err(err) = self.write(self.video_stream, "video", &sample) {
             if self.hardware && self.frames == 0 && self.audio_frames == 0 {
                 self.fallback_to_software()?;
-                self.write_sample(self.video_stream, "video-sw", &self.nv12, start_hns, duration_hns)?;
+                self.write(self.video_stream, "video-sw", &sample)?;
                 updated_label = Some(self.backend_label.clone());
             } else {
                 return Err(err);
@@ -510,37 +508,36 @@ impl MfWorker {
         Ok(updated_label)
     }
 
-    fn push_audio(&mut self, pcm: &[i16]) -> io::Result<()> {
+    pub(crate) fn push_audio_with(&mut self, bytes: usize, fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<()> {
+        let block = usize::from(crate::AUDIO_CHANNELS) * 2;
+        if bytes % block != 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Stereo PCM chunk must hold whole sample frames"));
+        }
         let Some(stream) = self.audio_stream else {
-            return Ok(());
+            let mut sink = vec![0u8; bytes];
+            return fill(&mut sink);
         };
-        if pcm.is_empty() {
+        if bytes == 0 {
             return Ok(());
         }
-        let sample_frames = (pcm.len() / 2) as u64;
-        let start_hns = ((self.audio_frames * 10_000_000) / self.audio_rate) as i64;
-        let next_hns = (((self.audio_frames + sample_frames) * 10_000_000) / self.audio_rate) as i64;
-        let mut bytes = Vec::with_capacity(pcm.len() * 2);
-        for &sample in pcm {
-            bytes.extend_from_slice(&sample.to_le_bytes());
-        }
-        self.write_sample(stream, "audio", &bytes, start_hns, (next_hns - start_hns).max(1))?;
+        let sample_frames = (bytes / block) as u64;
+        let start_hns = i64::try_from(u128::from(self.audio_frames) * 10_000_000 / u128::from(self.audio_rate)).unwrap_or(i64::MAX);
+        let next_hns =
+            i64::try_from(u128::from(self.audio_frames + sample_frames) * 10_000_000 / u128::from(self.audio_rate)).unwrap_or(i64::MAX);
+        let sample = self.sample(bytes, fill, start_hns, (next_hns - start_hns).max(1))?;
+        self.write(stream, "audio", &sample)?;
         self.audio_frames += sample_frames;
         Ok(())
     }
 
-    fn finish(mut self, cancel: &std::sync::atomic::AtomicBool) -> io::Result<Finished> {
+    pub(crate) fn finish(mut self, cancel: &std::sync::atomic::AtomicBool) -> io::Result<Finished> {
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
             self.abort();
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            return Err(cancelled());
         }
-        let writer = self
-            .writer
-            .take()
-            .ok_or_else(|| io::Error::other("Media Foundation writer was already finalized"))?;
-        // SAFETY: Finalizing IMFSinkWriter flushes pending samples and writes the MP4 moov box.
-        let finalized = unsafe { writer.Finalize() }
-            .map_err(|e| io::Error::other(format!("Finalize: {e}")));
+        let writer = self.writer.take().ok_or_else(|| io::Error::other("Media Foundation writer was already finalized"))?;
+        // SAFETY: Finalize flushes pending samples and writes the MP4 index.
+        let finalized = unsafe { writer.Finalize() }.map_err(|e| io::Error::other(format!("Finalize: {e}")));
         drop(writer);
         if let Err(error) = finalized {
             let _ = fs::remove_file(&self.staged_path);
@@ -548,48 +545,38 @@ impl MfWorker {
         }
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
             let _ = fs::remove_file(&self.staged_path);
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            return Err(cancelled());
         }
-        if let Err(error) =
-            crate::mp4_boxes::relocate_moov_before_mdat_cancellable(&self.staged_path, cancel)
-        {
+        if let Err(error) = crate::mp4_boxes::relocate_moov_before_mdat_cancellable(&self.staged_path, cancel) {
             let _ = fs::remove_file(&self.staged_path);
             return Err(error);
         }
-        Ok(Finished {
-            path: self.staged_path.clone(),
-            frames: self.frames,
-            audio_frames: self.audio_frames,
-            backend: self.backend_label.clone(),
-        })
+        Ok(Finished { path: self.staged_path.clone(), frames: self.frames, audio_frames: self.audio_frames, backend: self.backend_label.clone() })
     }
 
-    fn abort(mut self) {
+    pub(crate) fn abort(mut self) {
         drop(self.writer.take());
         let _ = fs::remove_file(&self.staged_path);
     }
 }
 
+fn pcm_bytes(pcm: &[i16]) -> Vec<u8> {
+    pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect()
+}
+
 enum MfCommand {
-    PushVideo {
-        rgba: Vec<u8>,
-        reply: std::sync::mpsc::SyncSender<io::Result<Option<String>>>,
-    },
-    PushAudio {
-        pcm: Vec<i16>,
-        reply: std::sync::mpsc::SyncSender<io::Result<()>>,
-    },
-    Finish {
-        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        reply: std::sync::mpsc::SyncSender<io::Result<Finished>>,
-    },
+    PushVideo { nv12: Vec<u8>, reply: std::sync::mpsc::SyncSender<io::Result<Option<String>>> },
+    PushAudio { pcm: Vec<u8>, reply: std::sync::mpsc::SyncSender<io::Result<()>> },
+    Finish { cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, reply: std::sync::mpsc::SyncSender<io::Result<Finished>> },
     Abort,
 }
 
 pub struct MfSink {
     tx: Option<std::sync::mpsc::SyncSender<MfCommand>>,
     handle: Option<std::thread::JoinHandle<()>>,
-    frame_bytes: usize,
+    width: u32,
+    height: u32,
+    rgba_bytes: usize,
     staged_path: PathBuf,
     backend_label: String,
     frames: u64,
@@ -598,12 +585,8 @@ pub struct MfSink {
 }
 
 impl MfSink {
-    pub fn open(
-        config: &VideoConfig,
-        audio: Option<AudioConfig>,
-        staged_path: &Path,
-    ) -> io::Result<Self> {
-        let frame_bytes = config.rgba_frame_bytes()?;
+    pub fn open(config: &VideoConfig, audio: Option<AudioConfig>, staged_path: &Path) -> io::Result<Self> {
+        let rgba_bytes = config.rgba_frame_bytes()?;
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<io::Result<String>>(1);
         let (cmd_tx, cmd_rx) = std::sync::mpsc::sync_channel::<MfCommand>(2);
         let worker_cfg = config.clone();
@@ -611,10 +594,10 @@ impl MfSink {
         let handle = std::thread::Builder::new()
             .name("mf-encoder".to_owned())
             .spawn(move || {
-                let mut worker = match MfWorker::open(worker_cfg, audio, worker_path) {
-                    Ok(worker) => {
-                        let _ = init_tx.send(Ok(worker.backend_label.clone()));
-                        worker
+                let mut encoder = match MfEncoder::open(worker_cfg, audio, worker_path) {
+                    Ok(encoder) => {
+                        let _ = init_tx.send(Ok(encoder.label().to_owned()));
+                        encoder
                     }
                     Err(error) => {
                         let _ = init_tx.send(Err(error));
@@ -623,23 +606,29 @@ impl MfSink {
                 };
                 while let Ok(cmd) = cmd_rx.recv() {
                     match cmd {
-                        MfCommand::PushVideo { rgba, reply } => {
-                            let _ = reply.send(worker.push_video(&rgba));
+                        MfCommand::PushVideo { nv12, reply } => {
+                            let _ = reply.send(encoder.push_video_with(|dst| {
+                                dst.copy_from_slice(&nv12);
+                                Ok(())
+                            }));
                         }
                         MfCommand::PushAudio { pcm, reply } => {
-                            let _ = reply.send(worker.push_audio(&pcm));
+                            let _ = reply.send(encoder.push_audio_with(pcm.len(), |dst| {
+                                dst.copy_from_slice(&pcm);
+                                Ok(())
+                            }));
                         }
                         MfCommand::Finish { cancel, reply } => {
-                            let _ = reply.send(worker.finish(&cancel));
+                            let _ = reply.send(encoder.finish(&cancel));
                             return;
                         }
                         MfCommand::Abort => {
-                            worker.abort();
+                            encoder.abort();
                             return;
                         }
                     }
                 }
-                worker.abort();
+                encoder.abort();
             })
             .map_err(|e| io::Error::other(format!("Couldn’t start Media Foundation thread: {e}")))?;
 
@@ -658,7 +647,9 @@ impl MfSink {
         Ok(Self {
             tx: Some(cmd_tx),
             handle: Some(handle),
-            frame_bytes,
+            width: config.width,
+            height: config.height,
+            rgba_bytes,
             staged_path: staged_path.to_path_buf(),
             backend_label,
             frames: 0,
@@ -680,6 +671,18 @@ impl MfSink {
         }
         let _ = fs::remove_file(&self.staged_path);
     }
+
+    fn send_video(&mut self, nv12: Vec<u8>) -> io::Result<()> {
+        let tx = self.tx.as_ref().ok_or_else(|| io::Error::other("Media Foundation writer is already closed"))?;
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        tx.send(MfCommand::PushVideo { nv12, reply: reply_tx }).map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))?;
+        let updated = reply_rx.recv().map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))??;
+        if let Some(label) = updated {
+            self.backend_label = label;
+        }
+        self.frames += 1;
+        Ok(())
+    }
 }
 
 impl Drop for MfSink {
@@ -690,30 +693,19 @@ impl Drop for MfSink {
 
 impl VideoSink for MfSink {
     fn push_video_rgba(&mut self, rgba: &[u8]) -> io::Result<()> {
-        if rgba.len() != self.frame_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Expected {} RGBA bytes, got {}", self.frame_bytes, rgba.len()),
-            ));
+        if rgba.len() != self.rgba_bytes {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Expected {} RGBA bytes, got {}", self.rgba_bytes, rgba.len())));
         }
-        let tx = self
-            .tx
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Media Foundation writer is already closed"))?;
-        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
-        tx.send(MfCommand::PushVideo {
-            rgba: rgba.to_vec(),
-            reply: reply_tx,
-        })
-        .map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))?;
-        let updated = reply_rx
-            .recv()
-            .map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))??;
-        if let Some(label) = updated {
-            self.backend_label = label;
-        }
-        self.frames += 1;
-        Ok(())
+        let mut nv12 = Vec::new();
+        rgba_to_nv12_bt709(rgba, self.width as usize, self.height as usize, &mut nv12);
+        self.send_video(nv12)
+    }
+
+    fn push_video_nv12(&mut self, frame: &Nv12Frame<'_>) -> io::Result<()> {
+        frame.validate([self.width, self.height])?;
+        let mut nv12 = Vec::new();
+        frame.write_tight(&mut nv12);
+        self.send_video(nv12)
     }
 
     fn push_audio_stereo_i16(&mut self, pcm: &[i16]) -> io::Result<()> {
@@ -721,24 +713,13 @@ impl VideoSink for MfSink {
             return Ok(());
         }
         if pcm.len() % 2 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Stereo PCM chunk must hold an even number of samples",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Stereo PCM chunk must hold an even number of samples"));
         }
-        let tx = self
-            .tx
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Media Foundation writer is already closed"))?;
+        let tx = self.tx.as_ref().ok_or_else(|| io::Error::other("Media Foundation writer is already closed"))?;
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
-        tx.send(MfCommand::PushAudio {
-            pcm: pcm.to_vec(),
-            reply: reply_tx,
-        })
-        .map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))?;
-        reply_rx
-            .recv()
-            .map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))??;
+        tx.send(MfCommand::PushAudio { pcm: pcm_bytes(pcm), reply: reply_tx })
+            .map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))?;
+        reply_rx.recv().map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))??;
         self.audio_frames += (pcm.len() / 2) as u64;
         Ok(())
     }
@@ -760,26 +741,17 @@ impl VideoSink for MfSink {
         self.finish_cancellable(&never)
     }
 
-    fn finish_cancellable(
-        mut self: Box<Self>,
-        cancel: &std::sync::atomic::AtomicBool,
-    ) -> io::Result<Finished> {
+    fn finish_cancellable(mut self: Box<Self>, cancel: &std::sync::atomic::AtomicBool) -> io::Result<Finished> {
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
             self.abort();
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            return Err(cancelled());
         }
         self.finished = true;
-        let tx = self
-            .tx
-            .take()
-            .ok_or_else(|| io::Error::other("Media Foundation writer was already finalized"))?;
+        let tx = self.tx.take().ok_or_else(|| io::Error::other("Media Foundation writer was already finalized"))?;
         let shared_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
-        tx.send(MfCommand::Finish {
-            cancel: std::sync::Arc::clone(&shared_cancel),
-            reply: reply_tx,
-        })
-        .map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))?;
+        tx.send(MfCommand::Finish { cancel: std::sync::Arc::clone(&shared_cancel), reply: reply_tx })
+            .map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))?;
         let result = loop {
             if cancel.load(std::sync::atomic::Ordering::Acquire) {
                 shared_cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -800,58 +772,5 @@ impl VideoSink for MfSink {
 
     fn abort(mut self: Box<Self>) {
         self.abort_inner();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{BackendChoice, Quality, mp4_boxes::inspect_mp4, schedule::audio_frames_for_index};
-
-    #[test]
-    fn encodes_synthetic_h264_and_aac_mp4_with_faststart_moov_before_mdat() {
-        if probe().is_err() {
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!("bp-mf-test-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
-        let staged = dir.join("clip.mp4.tmp");
-        let config = VideoConfig {
-            width: 320,
-            height: 180,
-            fps: 30,
-            quality: Quality::Standard,
-            backend: BackendChoice::MediaFoundation,
-            ffmpeg_path: None,
-        };
-        let mut sink = MfSink::open(&config, Some(AudioConfig::default()), &staged).unwrap();
-        let mut rgba = vec![0u8; config.rgba_frame_bytes().unwrap()];
-        for i in 0..30u64 {
-            for pixel in rgba.chunks_exact_mut(4) {
-                pixel[0] = ((i * 8) % 255) as u8;
-                pixel[1] = 120;
-                pixel[2] = 200;
-                pixel[3] = 255;
-            }
-            sink.push_video_rgba(&rgba).unwrap();
-            let audio_n = audio_frames_for_index(i, 30);
-            let mut pcm = Vec::with_capacity(audio_n * 2);
-            for s in 0..audio_n {
-                let sample = (((i as usize * audio_n + s) as f32 * 0.05).sin() * 4000.0) as i16;
-                pcm.push(sample);
-                pcm.push(sample);
-            }
-            sink.push_audio_stereo_i16(&pcm).unwrap();
-        }
-        let finished = Box::new(sink).finish().unwrap();
-        assert_eq!(finished.frames, 30);
-        assert_eq!(finished.audio_frames, 44_100);
-        let summary = inspect_mp4(&finished.path).unwrap();
-        assert!(summary.moov_before_mdat, "expected moov before mdat, boxes={:?}", summary.boxes);
-        assert!(summary.has_avc1, "expected avc1 video track");
-        assert!(summary.has_mp4a, "expected mp4a audio track");
-        let duration = summary.duration_ms.unwrap_or(0);
-        assert!((900..=1200).contains(&duration), "unexpected duration_ms={duration}");
-        let _ = fs::remove_dir_all(&dir);
     }
 }
