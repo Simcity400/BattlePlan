@@ -1980,6 +1980,7 @@ pub mod tests {
                     frame,
                     &mut streamed_epoch,
                     &mut streamed_budget,
+                    None,
                     |slot, shown| streamed_queue.push((id, slot, shown)),
                 );
                 collected_queue.extend(
@@ -2091,6 +2092,7 @@ pub mod tests {
                 frame,
                 &mut eager_epoch,
                 &mut eager_budget,
+                None,
                 |slot, shown| queue.push((slot, shown)),
             );
             eager.finalize_shown(frame, &eager_budget);
@@ -2126,6 +2128,7 @@ pub mod tests {
                     frame,
                     &mut lazy_epoch,
                     &mut lazy_budget,
+                    None,
                     |slot, shown| queue.push((slot, shown)),
                 );
                 lazy.finalize_shown(frame, &lazy_budget);
@@ -2506,7 +2509,7 @@ pub mod tests {
                 center: [5.0, 5.0],
                 height: 50.0,
                 map: viewer_gpu::camera::MapSize { width: 64, height: 64 },
-                defines: viewer_gpu::camera::MapDefines::default(),
+                defines: viewer_gpu::camera::MapDefines::test(),
                 pose: viewer_gpu::camera::Pose::Map,
             };
             let mut trace: Vec<(ActorTurnStats, Vec<usize>)> = Vec::new();
