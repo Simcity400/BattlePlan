@@ -51,12 +51,30 @@ pub const CLEAR_COUNTRY: &str = "Clear";
 pub const CLEAR_COUNTRIES: &str = "Clear selection";
 pub const CHANGE_COUNTRY: &str = "Change country…";
 pub const CHANGE_COUNTRIES: &str = "Change countries…";
+pub const CHOICES: &str = "Choices";
+pub const NOT_READ_YET: &str = "The choices come with this widget’s reading of the hour; it has not been read yet.";
+pub const NOTHING_TO_CHOOSE: &str = "Nothing to choose at this hour.";
 const CANCELLED: &str = "drag cancelled";
 const TRAVEL: &str = "drag travel";
 
 pub struct CountryChooser<'a> {
     pub list: &'a [crate::header::Country],
     pub flags: &'a BTreeMap<std::sync::Arc<str>, egui::TextureId>,
+    pub rows: Option<&'a RowChoices>,
+}
+
+pub type Listed = Result<std::sync::Arc<[views::choices::Listed]>, String>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowChoices {
+    pub placement: PlacementId,
+    pub options: BTreeMap<String, Listed>,
+}
+
+impl CountryChooser<'_> {
+    fn listed(&self, placement: PlacementId, option: &str) -> Option<&Listed> {
+        self.rows.filter(|rows| rows.placement == placement).and_then(|rows| rows.options.get(option))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -516,12 +534,15 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
     let response = egui::Area::new(Id::new("popover")).order(Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
         kit_ui::overlay(ui, kit, kit.overlay(), |ui| {
             ui.set_width(c.popover_width);
-            kit_ui::heading(ui, kit, &format!("{} · {}", spot.title, popover_name(popover)));
+            let shown = app.pages().catalogue().view(&placement.view);
+            let rows = shown.is_some_and(|entry| entry.options.iter().any(|option| matches!(option.kind, OptionKind::Row { .. } | OptionKind::Rows { .. })));
+            let name = |each: Popover| if each == Popover::Countries && rows { CHOICES } else { popover_name(each) };
+            kit_ui::heading(ui, kit, &format!("{} · {}", spot.title, name(popover)));
             kit_ui::tabs(ui, kit, |ui| {
-                let has_countries = app.pages().catalogue().view(&placement.view).is_some_and(|entry| country_options(entry).next().is_some());
+                let has_countries = shown.is_some_and(|entry| country_options(entry).next().is_some());
                 let has_views = crate::catalogue::kin(&placement.view.kind).len() > 1;
                 for each in [Popover::Settings, Popover::View, Popover::Countries, Popover::Time].into_iter().filter(|each| (*each != Popover::Countries || has_countries) && (*each != Popover::View || has_views)) {
-                    if kit_ui::tab(ui, kit, each == popover, popover_name(each)).clicked() && each != popover {
+                    if kit_ui::tab(ui, kit, each == popover, name(each)).clicked() && each != popover {
                         acts.push(frames(FramesEvent::Open(id, each)));
                     }
                 }
@@ -590,6 +611,22 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
                     }
                 });
             }
+            OptionKind::Row { unset } | OptionKind::Rows { unset } => {
+                kit_ui::group(ui, kit, &option.label);
+                let listed = chooser.listed(id, &option.name).and_then(|listed| listed.as_ref().ok());
+                let label_of = |key: &str| listed.and_then(|rows| rows.iter().find(|row| row.key == key)).map_or_else(|| key.to_owned(), |row| row.label.clone());
+                let summary = match placement.options.get(&option.name) {
+                    Some(OptionValue::Row(Some(key))) => label_of(key),
+                    Some(OptionValue::Rows(keys)) if !keys.is_empty() => keys.iter().map(|key| label_of(key)).collect::<Vec<_>>().join(", "),
+                    _ => unset_summary(unset, &option.label),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(kit.text(summary, scene_style::TypeRole::Body, c.overlay_quiet_ink));
+                    if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &format!("Change {}…", option.label.to_lowercase())).clicked() {
+                        acts.push(frames(FramesEvent::Open(id, Popover::Countries)));
+                    }
+                });
+            }
             _ => {
                 if let Some(value) = option_control(ui, kit, option, placement.options.get(&option.name)) {
                     acts.push(set(Change::Option(option.name.clone(), value)));
@@ -631,7 +668,15 @@ pub fn option_control(ui: &mut Ui, kit: &Kit, option: &OptionEntry, value: Optio
         OptionKind::Choice { choices, default } => choice_option(ui, kit, choices, default, value),
         OptionKind::Toggle { default } => toggle_option(ui, &option.label, *default, value),
         OptionKind::Count { min, max, default } => count_option(ui, &option.label, *min, *max, *default, value),
-        OptionKind::Country | OptionKind::Countries => None,
+        OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. } => None,
+    }
+}
+
+fn unset_summary(unset: app_state::layout::Unset, label: &str) -> String {
+    match unset {
+        app_state::layout::Unset::Follow => format!("{FOLLOW_HEADER}’s {}", label.to_lowercase()),
+        app_state::layout::Unset::Choose => "None".to_owned(),
+        app_state::layout::Unset::Every => "All".to_owned(),
     }
 }
 
@@ -687,114 +732,161 @@ pub fn keep(ui: &Ui, id: Id, text: &str) {
 pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
 
 fn country_options(entry: &ViewEntry) -> impl Iterator<Item = &OptionEntry> {
-    entry.options.iter().filter(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries))
+    entry.options.iter().filter(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries | OptionKind::Row { .. } | OptionKind::Rows { .. }))
 }
 
-fn country_row(ui: &mut Ui, kit: &Kit, country: &crate::header::Country, flags: &BTreeMap<std::sync::Arc<str>, egui::TextureId>, selected: bool) -> bool {
+struct Item<'a> {
+    key: &'a str,
+    label: std::borrow::Cow<'a, str>,
+    art: Option<&'a std::sync::Arc<str>>,
+}
+
+enum Picked {
+    Unset,
+    Key(String),
+}
+
+struct Chooser<'a> {
+    salt: (u32, &'a str),
+    find: &'a str,
+    items: Vec<Item<'a>>,
+    rows: Result<(), String>,
+    chosen: Vec<&'a str>,
+    multi: bool,
+    unset: &'a str,
+    gone: &'a dyn Fn(&str) -> String,
+    unknown: &'a dyn Fn(&str) -> String,
+    nothing: &'a str,
+}
+
+fn country_row(ui: &mut Ui, kit: &Kit, item: &Item<'_>, flags: &BTreeMap<std::sync::Arc<str>, egui::TextureId>, selected: bool) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
-        if let Some(texture) = country.art.as_ref().and_then(|art| flags.get(art)) {
+        if let Some(texture) = item.art.and_then(|art| flags.get(art)) {
             ui.add(egui::Image::new((*texture, Vec2::new(kit.c.tooltip_row_flag_width, kit.c.tooltip_row_flag_height))));
         }
-        clicked = kit_ui::row(ui, kit, selected, &country.label()).clicked();
+        clicked = kit_ui::row(ui, kit, selected, &item.label).clicked();
     });
     clicked
+}
+
+fn choose(ui: &mut Ui, kit: &Kit, chooser: Chooser<'_>, flags: &BTreeMap<std::sync::Arc<str>, egui::TextureId>) -> Option<Picked> {
+    let c = &kit.c;
+    let quiet = |ui: &mut Ui, text: String| {
+        ui.label(kit.text(text, scene_style::TypeRole::Body, c.overlay_quiet_ink));
+    };
+    let search_id = Id::new(("country search", chooser.salt.0, chooser.salt.1));
+    let mut query = drafted(ui, search_id, String::new());
+    kit_ui::field(ui, kit, &mut query, chooser.find, search_id);
+    keep(ui, search_id, &query);
+    let needle = query.trim().to_lowercase();
+    let mut picked = None;
+    if (!chooser.multi || !chooser.chosen.is_empty()) && kit_ui::row(ui, kit, !chooser.multi && chooser.chosen.is_empty(), chooser.unset).clicked() && !chooser.chosen.is_empty() {
+        picked = Some(Picked::Unset);
+    }
+    if let Err(why) = chooser.rows {
+        quiet(ui, why);
+        return picked;
+    }
+    if !chooser.items.is_empty() {
+        for key in chooser.chosen.iter().filter(|key| !chooser.items.iter().any(|item| item.key == **key)) {
+            quiet(ui, (chooser.gone)(*key));
+        }
+    }
+    let filtered: Vec<&Item<'_>> = chooser.items.iter().filter(|item| needle.is_empty() || item.label.to_lowercase().contains(&needle) || item.key.to_lowercase().contains(&needle)).collect();
+    if filtered.is_empty() {
+        quiet(ui, if query.trim().is_empty() { chooser.nothing.to_owned() } else { (chooser.unknown)(query.trim()) });
+        return picked;
+    }
+    egui::ScrollArea::vertical().id_salt(("countries", chooser.salt.0, chooser.salt.1)).max_height(c.picker_height).show_rows(ui, c.row_height, filtered.len(), |ui, range| {
+        for item in &filtered[range] {
+            if country_row(ui, kit, item, flags, chooser.chosen.contains(&item.key)) {
+                picked = Some(Picked::Key(item.key.to_owned()));
+            }
+        }
+    });
+    picked
+}
+
+fn named(row: &views::choices::Listed) -> std::borrow::Cow<'_, str> {
+    match &row.group {
+        Some(group) => std::borrow::Cow::Owned(format!("{} · {group}", row.label)),
+        None => std::borrow::Cow::Borrowed(row.label.as_str()),
+    }
+}
+
+fn value(picked: Picked, multi: bool, chosen: &[&str], one: fn(Option<String>) -> OptionValue, many: fn(Vec<String>) -> OptionValue) -> OptionValue {
+    match (picked, multi) {
+        (Picked::Unset, false) => one(None),
+        (Picked::Unset, true) => many(Vec::new()),
+        (Picked::Key(key), false) => one(Some(key)),
+        (Picked::Key(key), true) => {
+            let mut next: Vec<String> = chosen.iter().map(|chosen| (*chosen).to_owned()).collect();
+            match next.iter().position(|chosen| *chosen == key) {
+                Some(at) => {
+                    next.remove(at);
+                }
+                None => next.push(key),
+            }
+            many(next)
+        }
+    }
 }
 
 fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = &kit.c;
     let mut offered = false;
+    let country_gone = |tag: &str| format!("{tag} isn’t in this recording at this date.");
     for option in country_options(entry) {
         offered = true;
         kit_ui::group(ui, kit, &option.label);
-        let search_id = Id::new(("country search", placement.id.0, option.name.as_str()));
-        let mut query = drafted(ui, search_id, String::new());
-        kit_ui::field(ui, kit, &mut query, crate::header::FIND_COUNTRY, search_id);
-        keep(ui, search_id, &query);
-        let needle = query.trim().to_lowercase();
-        let filtered: Vec<&crate::header::Country> = chooser
-            .list
-            .iter()
-            .filter(|country| needle.is_empty() || country.label().to_lowercase().contains(&needle) || country.tag.to_lowercase().contains(&needle))
-            .collect();
-        match option.kind {
-            OptionKind::Country => {
-                let current = match placement.options.get(&option.name) {
-                    Some(OptionValue::Country(Some(tag))) => Some(tag.as_str()),
-                    _ => None,
-                };
-                let unset = if option.name == app_state::layout::COUNTRY_OPTION { FOLLOW_HEADER } else { CLEAR_COUNTRY };
-                if kit_ui::row(ui, kit, current.is_none(), unset).clicked() && current.is_some() {
-                    acts.push(set(Change::Option(option.name.clone(), OptionValue::Country(None))));
-                }
-                if let Some(tag) = current
-                    && !chooser.list.is_empty()
-                    && !chooser.list.iter().any(|country| country.tag == tag)
-                {
-                    ui.label(kit.text(format!("{tag} isn’t in this recording at this date."), scene_style::TypeRole::Body, c.overlay_quiet_ink));
-                }
-                if filtered.is_empty() {
-                    let message = if query.trim().is_empty() {
-                        "No countries at this date.".to_owned()
-                    } else {
-                        format!("{} isn’t in this recording at this date.", query.trim())
-                    };
-                    ui.label(kit.text(message, scene_style::TypeRole::Body, c.overlay_quiet_ink));
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("countries", placement.id.0, option.name.as_str()))
-                        .max_height(c.picker_height)
-                        .show_rows(ui, c.row_height, filtered.len(), |ui, range| {
-                            for country in &filtered[range] {
-                                let selected = current == Some(country.tag.as_str());
-                                if country_row(ui, kit, country, chooser.flags, selected) {
-                                    acts.push(set(Change::Option(option.name.clone(), OptionValue::Country(Some(country.tag.clone())))));
-                                }
-                            }
-                        });
-                }
-            }
-            OptionKind::Countries => {
-                let chosen: Vec<String> = match placement.options.get(&option.name) {
-                    Some(OptionValue::Countries(tags)) => tags.clone(),
+        let salt = (placement.id.0, option.name.as_str());
+        let saved = placement.options.get(&option.name);
+        let picked = match option.kind {
+            OptionKind::Country | OptionKind::Countries => {
+                let multi = option.kind == OptionKind::Countries;
+                let chosen: Vec<&str> = match saved {
+                    Some(OptionValue::Country(Some(tag))) => vec![tag.as_str()],
+                    Some(OptionValue::Countries(tags)) => tags.iter().map(String::as_str).collect(),
                     _ => Vec::new(),
                 };
-                if !chosen.is_empty() && kit_ui::row(ui, kit, false, CLEAR_COUNTRIES).clicked() {
-                    acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(Vec::new()))));
-                }
-                if !chooser.list.is_empty() {
-                    for tag in chosen.iter().filter(|tag| !chooser.list.iter().any(|country| country.tag == **tag)) {
-                        ui.label(kit.text(format!("{tag} isn’t in this recording at this date."), scene_style::TypeRole::Body, c.overlay_quiet_ink));
-                    }
-                }
-                if filtered.is_empty() {
-                    let message = if query.trim().is_empty() {
-                        "No countries at this date.".to_owned()
-                    } else {
-                        format!("{} isn’t in this recording at this date.", query.trim())
-                    };
-                    ui.label(kit.text(message, scene_style::TypeRole::Body, c.overlay_quiet_ink));
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("countries", placement.id.0, option.name.as_str()))
-                        .max_height(c.picker_height)
-                        .show_rows(ui, c.row_height, filtered.len(), |ui, range| {
-                            for country in &filtered[range] {
-                                let selected = chosen.iter().any(|tag| tag == &country.tag);
-                                if country_row(ui, kit, country, chooser.flags, selected) {
-                                    let mut next = chosen.clone();
-                                    if let Some(at) = next.iter().position(|tag| tag == &country.tag) {
-                                        next.remove(at);
-                                    } else {
-                                        next.push(country.tag.clone());
-                                    }
-                                    acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(next))));
-                                }
-                            }
-                        });
-                }
+                let unset = match (multi, option.name == app_state::layout::COUNTRY_OPTION) {
+                    (true, _) => CLEAR_COUNTRIES,
+                    (false, true) => FOLLOW_HEADER,
+                    (false, false) => CLEAR_COUNTRY,
+                };
+                let items = chooser.list.iter().map(|country| Item { key: &country.tag, label: country.label().into(), art: country.art.as_ref() }).collect();
+                let asked = Chooser { salt, find: crate::header::FIND_COUNTRY, items, rows: Ok(()), chosen: chosen.clone(), multi, unset, gone: &country_gone, unknown: &country_gone, nothing: "No countries at this date." };
+                choose(ui, kit, asked, chooser.flags).map(|picked| value(picked, multi, &chosen, OptionValue::Country, OptionValue::Countries))
             }
-            _ => {}
+            OptionKind::Row { unset } | OptionKind::Rows { unset } => {
+                let Some((spec, choices)) = crate::catalogue::choices(&placement.view, &option.name) else { continue };
+                let multi = matches!(option.kind, OptionKind::Rows { .. });
+                let chosen: Vec<&str> = match saved {
+                    Some(OptionValue::Row(Some(key))) => vec![key.as_str()],
+                    Some(OptionValue::Rows(keys)) => keys.iter().map(String::as_str).collect(),
+                    _ => Vec::new(),
+                };
+                let follow = unset_summary(app_state::layout::Unset::Follow, &option.label);
+                let unset = match (multi, unset) {
+                    (true, _) => CLEAR_COUNTRIES,
+                    (false, app_state::layout::Unset::Follow) => follow.as_str(),
+                    (false, _) => CLEAR_COUNTRY,
+                };
+                let (items, rows) = match chooser.listed(placement.id, &option.name) {
+                    Some(Ok(listed)) => (listed.iter().map(|row| Item { key: &row.key, label: named(row), art: row.art.as_ref().map(|art| &art.handle) }).collect(), Ok(())),
+                    Some(Err(why)) => (Vec::new(), Err(why.clone())),
+                    None => (Vec::new(), Err(NOT_READ_YET.to_owned())),
+                };
+                let gone = |key: &str| format!("{}.", views::choices::absent(spec, &[key]));
+                let unknown = |query: &str| format!("{query} isn’t among the choices at this hour.");
+                let asked = Chooser { salt, find: choices.find, items, rows, chosen: chosen.clone(), multi, unset, gone: &gone, unknown: &unknown, nothing: NOTHING_TO_CHOOSE };
+                choose(ui, kit, asked, chooser.flags).map(|picked| value(picked, multi, &chosen, OptionValue::Row, OptionValue::Rows))
+            }
+            _ => None,
+        };
+        if let Some(value) = picked {
+            acts.push(set(Change::Option(option.name.clone(), value)));
         }
     }
     if !offered {

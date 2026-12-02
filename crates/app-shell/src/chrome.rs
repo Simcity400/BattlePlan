@@ -137,6 +137,7 @@ pub struct Shown<'a> {
     pub tooltips: &'a [(widget_core::Tooltip, egui::Rect)],
     pub tooltip_art: &'a BTreeMap<Arc<str>, egui::TextureId>,
     pub country_flags: &'a BTreeMap<Arc<str>, egui::TextureId>,
+    pub row_choices: Option<&'a crate::arrange::RowChoices>,
     pub columns: &'a [(f32, f32)],
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
@@ -335,7 +336,7 @@ impl Chrome {
             }
             let ctx = ui.ctx().clone();
             if analytics {
-                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags };
+                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags, rows: shown.row_choices };
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
