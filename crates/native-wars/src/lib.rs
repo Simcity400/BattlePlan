@@ -9,6 +9,12 @@ pub mod occupation_trend;
 pub mod occupied_states;
 pub mod occupied_states_table;
 pub mod occupiers;
+pub mod casualty_totals;
+pub mod casualties;
+pub mod casualty_pairs;
+pub mod casualties_between;
+pub mod scoreboard;
+pub mod scoreboard_table;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&occupiers::DATASET),
@@ -17,6 +23,9 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&faction_pools::DATASET),
     dataset::Registration::Chain(&faction_goals::DATASET),
     dataset::Registration::Stream(&faction_strength::DATASET),
+    dataset::Registration::Chain(&casualty_totals::DATASET),
+    dataset::Registration::Chain(&casualty_pairs::DATASET),
+    dataset::Registration::Chain(&scoreboard::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -27,6 +36,11 @@ pub static VIEWS: &[&views::View] = &[
     &faction_pooled_strength::RESOURCES_VIEW,
     &faction_goals_table::TABLE,
     &faction_strength_lines::LINES,
+    &casualties::BUTTERFLY,
+    &casualties::RACE,
+    &casualties_between::MATRIX,
+    &casualties_between::OPPONENTS,
+    &scoreboard_table::TABLE,
 ];
 
 #[cfg(test)]
@@ -35,3 +49,7 @@ mod goals_strength_tests;
 mod faction_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod casualties_tests;
+#[cfg(test)]
+mod scoreboard_tests;
