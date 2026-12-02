@@ -179,6 +179,7 @@ pub struct HeaderShown {
     pub pending: bool,
     pub error: Option<String>,
     pub flag: Option<Result<egui::TextureId, String>>,
+    pub shield: Option<crate::shield_flag::Shield>,
     pub flag_reasons: BTreeMap<Arc<str>, String>,
     pub list: Arc<[crate::header::Country]>,
 }
@@ -543,14 +544,15 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
         },
         None => (PLAYER, None, None),
     };
-    let flag_look = match &header.flag {
-        Some(Ok(texture)) => Some(FlagLook::Loaded(*texture)),
-        Some(Err(why)) => Some(FlagLook::Missing {
+    let flag_look = match (header.shield, &header.flag) {
+        (Some(shield), _) => Some(FlagLook::Shield(shield)),
+        (None, Some(Ok(texture))) => Some(FlagLook::Loaded(*texture)),
+        (None, Some(Err(why))) => Some(FlagLook::Missing {
             tag: shown_country.map_or("", |country| country.tag.as_str()),
             reason: Some(why.as_str()),
         }),
-        None if shown_country.is_some() => Some(FlagLook::Pending),
-        None => None,
+        (None, None) if shown_country.is_some() => Some(FlagLook::Pending),
+        (None, None) => None,
     };
     let trigger = picker::header_trigger(
         ui,
@@ -2159,6 +2161,7 @@ mod tests {
             pending: false,
             error: None,
             flag: Some(Ok(flag_id)),
+            shield: None,
             flag_reasons: BTreeMap::new(),
             list: Arc::from([]),
         };

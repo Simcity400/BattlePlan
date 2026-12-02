@@ -18,6 +18,7 @@ const COUNTRIES_STATUS_KEY: &str = "battleplan picker countries status";
 #[derive(Clone, Copy, Debug)]
 pub enum FlagLook<'a> {
     Loaded(egui::TextureId),
+    Shield(crate::shield_flag::Shield),
     Pending,
     Missing { tag: &'a str, reason: Option<&'a str> },
 }
@@ -169,6 +170,7 @@ pub fn flag_tile(ui: &mut Ui, kit: &Kit, rect: Rect, radius: CornerRadius, look:
             }
             ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.faded(c.overlay_ink, c.flag_border_opacity)), StrokeKind::Inside);
         }
+        FlagLook::Shield(shield) => crate::shield_flag::paint(ui.painter(), rect, shield),
         FlagLook::Pending => {
             ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.faded(c.overlay_ink, c.flag_highlight_opacity)), StrokeKind::Inside);
         }

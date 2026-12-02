@@ -1493,7 +1493,13 @@ fn without_a_game_folder_every_flag_is_a_named_placeholder_the_renderer_knows() 
     let flags = &end["flags"];
     assert!(flags["placeholders"].as_u64().unwrap() > 0, "rows carry flags: {flags:#}");
     assert_eq!(flags["loaded"], 0, "{flags:#}");
-    assert!(flags["reasons"].as_object().unwrap().keys().all(|reason| reason == app_shell::art::NO_GAME_FOLDER), "{flags:#}");
+    let shielded = format!("{}: {}", app_shell::shield_flag::SHIELD, app_shell::art::NO_GAME_FOLDER);
+    assert!(flags["reasons"].as_object().unwrap().keys().all(|reason| *reason == app_shell::art::NO_GAME_FOLDER || *reason == shielded), "{flags:#}");
+    let shield = &flags["headerShield"];
+    match shield["state"].as_str() {
+        Some("refused") => assert_eq!(shield["reason"], shielded.as_str(), "the header names why it shows the plain flag: {flags:#}"),
+        state => assert_eq!(state, Some("none"), "without a game folder the header never draws a shield: {flags:#}"),
+    }
     assert!(!notices(&end).iter().any(|text| text.contains("Art")), "the renderer refused no art: {:?}", notices(&end));
     assert!(end["dashboard"]["widgets"].as_array().unwrap().iter().all(|w| w["faults"].is_null()));
 }
