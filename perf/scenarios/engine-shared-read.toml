@@ -2,8 +2,11 @@ schema = 1
 scenario = "engine-shared-read"
 tier = "intake"
 package = "app-harness"
-target = "performance"
+target = { kind = "test", name = "performance" }
 test = "perf_engine_shared_read"
+definition = ["fixture", "placement", "warm", "play"]
+phases = { warm = 1, play = 16 }
+owners = "placements"
 
 [fixture]
 generator = "bake::testing::countries_campaign"

@@ -28,6 +28,7 @@ struct Case {
     revision: String,
     profile: String,
     fixture: Fixture,
+    #[serde(rename = "placement")]
     placements: Vec<Placed>,
     warm: Warm,
     play: Play,
