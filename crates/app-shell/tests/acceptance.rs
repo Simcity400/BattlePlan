@@ -377,7 +377,7 @@ fn an_unstartable_bake_names_the_os_reason_and_starts_when_retried() {
     let steps = script([
         opened(&recording),
         vec![json!("settle"), frames(2), json!({ "snapshot": run.path("refused.json") })],
-        vec![json!({ "rename": [ready, target.clone()] }), json!({ "press": app_shell::chrome::TRY_AGAIN }), json!("settle"), json!("wait-bakes"), json!("settle"), frames(2)],
+        vec![json!({ "rename": [ready, target] }), json!({ "press": app_shell::chrome::TRY_AGAIN }), json!("settle"), json!("wait-bakes"), json!("settle"), frames(2)],
     ]);
     let end = run.play(steps, &["--baker", target.to_str().unwrap()]);
     let refused = run.snapshot("refused.json");
