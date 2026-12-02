@@ -36,7 +36,7 @@ pub fn instances() -> io::Result<Vec<Instance>> {
     let mut out = Vec::new();
     for oracle in ORACLES {
         let registration = catalogue::dataset(oracle.name).ok_or_else(|| io::Error::other(format!("oracle {} is not a catalogued dataset", oracle.name)))?;
-        out.extend(crate::instances_of(registration.descriptor()));
+        out.extend(bake::instances_of(registration.descriptor()));
     }
     Ok(out)
 }
@@ -84,14 +84,14 @@ mod tests {
     }
 
     #[test]
-    fn fold_of_resolves_catalogued_domain_chains_and_refuses_streams() {
+    fn chain_of_resolves_catalogued_domain_chains_and_refuses_streams() {
         let elections = catalogue::dataset("politics.elections").expect("politics.elections is catalogued");
         let instance = elections.descriptor().instance(elections.descriptor().defaults());
-        assert_eq!(crate::fold_of(&instance).unwrap().descriptor.name, "politics.elections");
+        assert_eq!(bake::chain_of(&crate::registered(), &instance).unwrap().descriptor.name, "politics.elections");
 
         let air = catalogue::dataset("air.force-size").expect("air.force-size is catalogued");
         let stream_instance = air.descriptor().instance(air.descriptor().defaults());
-        let why = crate::fold_of(&stream_instance).err().expect("stream dataset has no table fold").to_string();
+        let why = bake::chain_of(&crate::registered(), &stream_instance).err().expect("stream dataset has no table fold").to_string();
         assert!(why.contains("air.force-size") && why.contains("stream"), "unexpected refusal: {why}");
     }
 
@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn politics_elections_oracle_matches_native_fold_on_synthetic_recording() {
         dashboard_base::test_fixtures::game::enter();
-        let root = crate::testing::dir();
+        let root = bake::testing::dir();
         std::fs::create_dir_all(&root.0).unwrap();
         let last = engine_hour(GameDate { year: 1936, month: 1, day: 1, hour: 1 }).unwrap();
         let cached = engine_hour(GameDate { year: 1939, month: 6, day: 15, hour: 1 }).unwrap();
@@ -157,17 +157,18 @@ mod tests {
         let (options, identity) = game_folder(&root.0, &[names]);
         let path = root.0.join("campaign.battleplan");
         write_with_facts(&path, &options, &identity, snapshot_records(1, frames));
-        let opened = crate::open(&path, None, None).unwrap();
-        let context = Context { source: Arc::clone(&opened.source), load: opened.load(), branch: opened.branch, identities: Arc::clone(&opened.facts.identities) };
+        let sourced = crate::sourced(&path, None, None).unwrap();
+        let opened = &sourced.opened;
+        let context = Context { source: Arc::clone(&sourced.source), load: sourced.load(), branch: opened.branch, identities: Arc::clone(&opened.facts.identities) };
         let registration = catalogue::dataset("politics.elections").expect("politics.elections is catalogued");
         let instance = registration.descriptor().instance(registration.descriptor().defaults());
-        let evaluator = opened.source.in_scope(|| evaluate(&context, &instance)).unwrap();
+        let evaluator = sourced.source.in_scope(|| evaluate(&context, &instance)).unwrap();
         let hours = vec![100, 102, 104, 105];
-        let fresh = crate::fresh(&opened, &instance, &hours).unwrap();
+        let fresh = bake::fresh(opened, &crate::registered(), &instance, &hours).unwrap();
         assert_eq!(fresh.len(), hours.len());
 
         for (&hour, new) in &fresh {
-            let old = opened.source.in_scope(|| evaluator.cold(hour));
+            let old = sourced.source.in_scope(|| evaluator.cold(hour));
             assert_eq!(old.missing, new.missing, "hour {hour}: missing mismatch");
             assert_eq!(old.table.len(), new.table.len(), "hour {hour}: row count mismatch");
             for row in old.table.rows() {

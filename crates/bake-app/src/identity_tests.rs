@@ -162,7 +162,7 @@ fn campaign() -> Campaign {
 }
 
 struct Seen {
-    baked: crate::testing::Baked,
+    baked: bake::testing::Baked,
     store: Store,
 }
 
@@ -183,7 +183,7 @@ fn baked(campaign: &Campaign, views: &[(&'static View, &views::Options)]) -> See
             }
         }
     }
-    let baked = crate::testing::bake_campaign(campaign, &units).unwrap();
+    let baked = bake::testing::bake_campaign(campaign, &units).unwrap();
     let store = Store::new(baked.cache.clone(), baked.recording.clone(), baked.span, catalogue::dataset);
     Seen { baked, store }
 }

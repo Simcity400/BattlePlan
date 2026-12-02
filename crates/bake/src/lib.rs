@@ -1,11 +1,7 @@
-pub mod cli;
-pub mod data;
-mod commands;
+pub mod commands;
 mod drive;
 mod meter;
-mod open;
-pub mod oracles;
-mod pictures;
+mod opened;
 mod plan;
 mod streams;
 mod verify;
@@ -22,8 +18,7 @@ use dataset::{Instance, Recording, StateCodec};
 use timeline::{Cache, Span};
 
 pub use meter::{Cost, Report};
-pub use open::{Content, Inputs, Opened, cli_inputs, facts_key, open, open_with};
-pub use pictures::{Pictures, verify_pictures};
+pub use opened::{Opened, extent, facts_key, recording, snapshot_identity, snapshot_identity_of};
 pub use plan::{Plan, Unit, instances_of, requested, units, units_of};
 pub use dataset::{stream_frontier, stream_keys};
 pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only, sample_hours, sampled, verify};
@@ -34,13 +29,13 @@ pub mod testing;
 #[cfg(any(test, feature = "test-support"))]
 pub mod carried;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_fold;
+
 pub(crate) const COMMIT_HOURS: i32 = dataset::CHUNK_HOURS / 4;
 
 #[cfg(test)]
 pub(crate) use drive::acquire;
-
-#[cfg(test)]
-mod test_fold;
 
 #[cfg(test)]
 mod resume_tests;
@@ -49,19 +44,7 @@ mod resume_tests;
 mod fold_property;
 
 #[cfg(test)]
-mod facts_tests;
-
-#[cfg(test)]
-mod identity_tests;
-
-#[cfg(test)]
 mod stream_tests;
-
-#[cfg(test)]
-mod present_tests;
-
-#[cfg(test)]
-mod seed_tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
@@ -358,12 +341,12 @@ fn io(error: timeline::Error) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-pub(crate) fn registration_of(registered: &[dataset::Registration], instance: &Instance) -> io::Result<dataset::Registration> {
+pub fn registration_of(registered: &[dataset::Registration], instance: &Instance) -> io::Result<dataset::Registration> {
     registered.iter().copied().find(|r| r.name() == instance.name()).ok_or_else(|| fault(format!("no fold is registered for {}", instance.name())))
 }
 
-fn fold_of(instance: &Instance) -> io::Result<&'static dataset::Dataset> {
-    match catalogue::dataset(instance.name()) {
+pub fn chain_of(registered: &[dataset::Registration], instance: &Instance) -> io::Result<&'static dataset::Dataset> {
+    match registered.iter().copied().find(|r| r.name() == instance.name()) {
         Some(dataset::Registration::Chain(dataset)) => Ok(dataset),
         Some(dataset::Registration::Stream(_)) => Err(io::Error::other(format!("{} is a stream dataset, not a table chain", instance.name()))),
         None => Err(io::Error::other(format!("no fold is registered for {}", instance.name()))),
@@ -446,7 +429,7 @@ fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, stop: &Atomic
     };
     let fold_of = |unit: &Unit| held.iter().position(|&at| at == unit.instance).unwrap_or(0);
     let mut folds: Vec<drive::Folding> = held.iter().zip(&registered).map(|(&at, r)| drive::Folding::open(*r, &plan.instances[at], &opened.facts)).collect();
-    let recording = opened.source.replay_ref().recording();
+    let recording = opened.replay_ref().recording();
     let mut feed = drive::Readers::new(recording, &opened.recording.segments, &registered, &opened.facts);
     let chunks = job.chunks();
     let mut out = Vec::with_capacity(job.units.len());
@@ -484,7 +467,7 @@ fn run_job(opened: &Opened, cache: &Cache, plan: &Plan, job: &Job, stop: &Atomic
 }
 
 fn rebuild_unit(opened: &Opened, cache: &Cache, (unit, registration, instance): (&Unit, dataset::Registration, &Instance), chunk: Span, stop: &AtomicBool, withheld: &Withheld) -> (Cost, io::Result<Done>) {
-    let mut feed = drive::Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[registration], &opened.facts);
+    let mut feed = drive::Readers::new(opened.replay_ref().recording(), &opened.recording.segments, &[registration], &opened.facts);
     let mut lanes = unit_lanes(&opened.recording, registration, instance, chunk, 0);
     let mut folds = [drive::Folding::open(registration, instance, &opened.facts)];
     let mut chain: Vec<drive::Lane> = lanes.chain.take().into_iter().collect();
@@ -645,7 +628,7 @@ pub fn bake(opened: &Opened, cache: &Cache, plan: &Plan, progress: &(dyn Fn(Prog
             return Vec::new();
         }
         match started.get_or_init(|| dataset::write_discovery(cache, &manifest).map_err(|error| format!("the bake could not record that it started: {error}"))) {
-            Ok(()) => opened.source.in_scope(|| run_job(opened, cache, plan, &job, stop, &withheld)),
+            Ok(()) => opened.in_scope(|| run_job(opened, cache, plan, &job, stop, &withheld)),
             Err(why) => job.units.iter().map(|unit| (unit.clone(), Cost::default(), Err(io::Error::other(why.clone())))).collect(),
         }
     };

@@ -14,7 +14,7 @@ use views::{Base, Beside, LogAsk, Scope, Side};
 use widget_core::model::{Cell, Paint};
 use widget_core::{Bound, TextValue, Value};
 
-use crate::{Done, Ended, Plan, Progress};
+use bake::{Done, Ended, Plan, Progress};
 
 pub const COMMAND: &str = "data";
 
@@ -427,7 +427,7 @@ pub fn needs(instance: &Instance) -> Vec<Instance> {
     wanted
 }
 
-fn bake(opened: &crate::Opened, cache: &timeline::Cache, wanted: &[Instance]) -> Result<(), Refused> {
+fn bake(opened: &bake::Opened, cache: &timeline::Cache, wanted: &[Instance]) -> Result<(), Refused> {
     let plan = Plan { instances: crate::cli::planned(&[], wanted), from: None, through: None, workers: 1, registered: catalogue::datasets().collect() };
     let stop = AtomicBool::new(false);
     let mut finished = None;
@@ -437,7 +437,7 @@ fn bake(opened: &crate::Opened, cache: &timeline::Cache, wanted: &[Instance]) ->
                 eprintln!("battleplan data: {} hours {}..{} skipped: {}", run.instances[p.instance], p.chunk.first(), p.chunk.last(), skip.described());
             }
         };
-        let ran = crate::bake(opened, cache, &run, &progress, &stop);
+        let ran = bake::bake(opened, cache, &run, &progress, &stop);
         let going = matches!(ran.ended, Ended::Complete | Ended::Skipped | Ended::Withheld(_));
         finished = Some(ran);
         if !going {

@@ -13,7 +13,7 @@ use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::testing::{Begin, Campaign, Coverage, HourPlan, Op, Plan, RunPlan, holder, recording, snapshot};
 use dataset::{Dataset, Fold, Instance, Kind, Level, Registration, State, StateCodec};
 use replay_data::identity::{CaptureMode, Identity, Roster, SampleBoundary, Verification};
-use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CampaignRow, CountryFactoriesRow, CountryLinkRow, LexicalTokenRow, Recorded, TableId, TagHolderRow, TagNameRow};
+use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, CountryLinkRow, LexicalTokenRow, Recorded, TableId, TagHolderRow, TagNameRow};
 use timeline::{Cache, CacheKey, Quality, Span, StreamCursor, ViewKey};
 
 use crate::drive::{self, Feed, Finished, Folding, Lane, Readers};
@@ -21,8 +21,9 @@ use crate::streams::{self, StreamLane};
 use crate::verify::describe;
 use crate::{Cost, Done};
 
+pub use crate::drive::acquire;
 pub use crate::plan::instances_of;
-pub use dashboard_players::products::campaign_clock::{CampaignClockParams, CampaignClockReply};
+pub use crate::streams::verify_unit;
 pub use dataset::level::Held;
 pub use dataset::stream::Dark;
 pub use replay_data::identity::SessionStart;
@@ -207,7 +208,7 @@ pub(crate) fn same(what: &str, name: &Instance, hour: i32, a: &State, b: &State)
     Err(format!("{what} at hour {hour} for {name}: {}", describe(a, b)))
 }
 
-pub(crate) struct Dir(pub(crate) PathBuf);
+pub struct Dir(pub PathBuf);
 
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -215,7 +216,7 @@ impl Drop for Dir {
     }
 }
 
-pub(crate) fn dir() -> Dir {
+pub fn dir() -> Dir {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     Dir(std::env::temp_dir().join(format!("bake-property-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
 }
@@ -1104,76 +1105,6 @@ pub fn command_campaign(
     with_commands(campaign, sessions, controls, branch)
 }
 
-pub fn campaign_clock_oracle(
-    stretches: &[(i32, i32)],
-    sessions: &[SessionStart],
-    controls: &[ControlRecord],
-    branch: u64,
-    first_hour: i32,
-    last_hour: i32,
-) -> CampaignClockReply {
-    use replay_data::identity::IdentityCodec;
-    let max_hour = stretches.iter().map(|s| s.1).max().unwrap_or(0).max(last_hour).max(0);
-    let units = u32::try_from(max_hour + 1).unwrap().div_ceil(720).max(1);
-    let default_session = command_session(1, 1);
-    let identity = sessions.first().map_or(&default_session.identity, |s| &s.identity);
-    let mut content = Vec::new();
-    identity.encode(&mut content).unwrap();
-    let bytes = dataset::testing::recording_bytes(units, content, |synthetic, ordinal| {
-        let hour = i32::try_from(ordinal).unwrap();
-        if stretches.iter().any(|&(a, b)| a <= hour && hour <= b) {
-            snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"fold tests".to_vec() }]);
-        }
-    });
-    let root = dir();
-    std::fs::create_dir_all(&root.0).unwrap();
-    let path = root.0.join("oracle.battleplan");
-    std::fs::write(&path, &bytes).unwrap();
-    let rec = replay_recording::columnar_frames::Recording::open_path(&path).unwrap();
-    let kept_sessions = if sessions.is_empty() { vec![default_session] } else { sessions.to_vec() };
-    let records = replay_recording::records::Records {
-        sessions: kept_sessions,
-        ..Default::default()
-    };
-    replay::campaign::writer::revise(
-        &path,
-        &rec,
-        &replay::campaign::writer::Addition { records: Some(&records), facts: None },
-        true,
-        1,
-    )
-    .unwrap();
-    drop(rec);
-    let mut replay = replay::campaign::Replay::open_path(&path).unwrap();
-    replay.controls = controls.to_vec();
-    replay.index = (0..units)
-        .map(|page| replay::campaign::BlockIndex {
-            branch,
-            first_hour: i32::try_from(page * 720).unwrap(),
-            last_hour: i32::try_from((page + 1) * 720 - 1).unwrap(),
-            run: 0,
-            page,
-        })
-        .collect();
-    let cancelled = AtomicBool::new(false);
-    let source = dashboard_base::Source::from_replay(
-        dashboard_base::SourceKey { source_id: "oracle".into(), revision: "1".into() },
-        PathBuf::from("synthetic.battleplan"),
-        Arc::new(replay),
-        &cancelled,
-    )
-    .unwrap();
-    let index = replay::campaign::commands::index_branch(source.replay_ref(), branch, || Ok(())).unwrap();
-    let coverage = dashboard_players::products::campaign_clock::RecordedCoverage::for_branch(&source, branch, &cancelled).unwrap();
-    dashboard_players::products::campaign_clock::query(
-        &index,
-        &coverage,
-        &CampaignClockParams { branch_id: branch.to_string(), first_hour, last_hour },
-        &cancelled,
-    )
-    .unwrap()
-}
-
 #[cfg(test)]
 mod driver_tests {
     use std::collections::BTreeMap;
@@ -1224,7 +1155,7 @@ mod driver_tests {
             span: Span::new(0, 4).unwrap(),
             witnessed: BTreeMap::new(),
         };
-        let registration = catalogue::dataset("air.force-size").expect("air.force-size is catalogued");
+        let registration = Registration::Stream(&native_world::air_force::DATASET);
         let descriptor = registration.descriptor();
         let instance = descriptor.instance(descriptor.defaults());
         let read = series(&campaign, registration, &instance);

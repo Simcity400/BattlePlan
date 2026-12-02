@@ -5,7 +5,7 @@ use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_fa
 use dataset::{Instance, Registration, Seed};
 use timeline::Cache;
 
-use crate::{Ended, Plan};
+use bake::{Ended, Plan};
 
 struct Dir(PathBuf);
 
@@ -17,7 +17,7 @@ impl Drop for Dir {
 
 struct Campaign {
     root: Dir,
-    opened: crate::Opened,
+    opened: bake::Opened,
 }
 
 fn campaign(name: &str, hours: i32) -> Campaign {
@@ -48,7 +48,7 @@ fn bake_as_the_app(campaign: &Campaign, cache: &str, instances: &[Instance], reg
     let cache = Cache::new(campaign.root.0.join(cache), u64::MAX).unwrap();
     let whole = Plan { instances: instances.to_vec(), from: Some(from), through: None, workers: 1, registered: registered.to_vec() };
     [Plan { instances: first.to_vec(), ..whole.clone() }, whole].map(|run| {
-        let baked = crate::bake(&campaign.opened, &cache, &run, &|_| {}, &AtomicBool::new(false));
+        let baked = bake::bake(&campaign.opened, &cache, &run, &|_| {}, &AtomicBool::new(false));
         assert!(matches!(baked.ended, Ended::Complete | Ended::Withheld(_) | Ended::Skipped), "{:?}", baked.ended);
         let total = baked.report.total();
         Counted { folded: total.hours, table_hours: total.table_hours }
@@ -65,8 +65,8 @@ fn seek(campaign: &Campaign, cache: &str, instances: &[Instance], registered: &[
     let plan = Plan { instances: shown.to_vec(), from: Some(from), through: None, workers: 1, registered: registered.to_vec() };
     let stop = AtomicBool::new(false);
     let done = std::sync::Mutex::new(0usize);
-    let progress = |p: crate::Progress| {
-        if p.chunk == chunk && p.done == crate::Done::Baked {
+    let progress = |p: bake::Progress| {
+        if p.chunk == chunk && p.done == bake::Done::Baked {
             let mut done = done.lock().unwrap();
             *done += 1;
             if *done == shown.len() {
@@ -74,7 +74,7 @@ fn seek(campaign: &Campaign, cache: &str, instances: &[Instance], registered: &[
             }
         }
     };
-    let baked = crate::bake(&campaign.opened, &cache, &plan, &progress, &stop);
+    let baked = bake::bake(&campaign.opened, &cache, &plan, &progress, &stop);
     assert_eq!(*done.lock().unwrap(), shown.len(), "{:?}", baked.ended);
     let _ = instances;
     let total = baked.report.total();
@@ -103,12 +103,12 @@ fn measure_a_five_year_stretch_baked_as_the_app_bakes_it() {
     eprintln!("without them ({} instances), a page of factories and army shown: shown first {first:?}, then the rest {rest:?} = {:.2} per instance-hour", without.len(), per(first.folded + rest.folded, without.len()));
 }
 
-fn beside(campaign: &Campaign, cache: &str, from: Option<i32>) -> crate::Report {
+fn beside(campaign: &Campaign, cache: &str, from: Option<i32>) -> bake::Report {
     let cache = Cache::new(campaign.root.0.join(cache), u64::MAX).unwrap();
     let registered: Vec<Registration> = catalogue::datasets().collect();
     let instances = ["world.factories", "politics.power-spending", "intelligence.raids"].map(|name| catalogue::dataset(name).map(|r| r.descriptor().instance(r.descriptor().defaults())).unwrap_or_else(|| panic!("{name} is catalogued")));
     let plan = Plan { instances: instances.to_vec(), from, through: None, workers: 1, registered };
-    let baked = crate::bake(&campaign.opened, &cache, &plan, &|_| {}, &AtomicBool::new(false));
+    let baked = bake::bake(&campaign.opened, &cache, &plan, &|_| {}, &AtomicBool::new(false));
     assert!(matches!(baked.ended, Ended::Complete), "{:?}", baked.ended);
     baked.report
 }

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use dashboard_base::Source;
 use dataset::commands::{ActorTimeline, Commands, Counts, HourCounts, Observation, Placement, Span, TimelineInput};
+use replay::campaign::Replay;
 use replay::campaign::commands::{self, CountSeries, Index};
 use replay_columnar::manifest::Status;
 use replay_data::rows::TableId;
@@ -262,8 +262,7 @@ pub(crate) fn from_index(recording: &Recording, stretches: &[(u32, i32, i32)], i
     Commands::new(index.analysis.recorded, timelines, placements)
 }
 
-pub(crate) fn load(source: &Source, branch: u64, stretches: &[(u32, i32, i32)]) -> Commands {
-    let replay = source.replay_ref();
+pub fn load(replay: &Replay, branch: u64, stretches: &[(u32, i32, i32)]) -> Commands {
     match commands::index_branch(replay, branch, || Ok(())) {
         Ok(index) => from_index(replay.recording(), stretches, &index),
         Err(error) => Commands::unavailable(format!("Command index could not be read: {error}")),
