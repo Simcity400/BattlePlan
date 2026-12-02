@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::parts;
@@ -8,7 +9,7 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{EquipmentDomain, OutputPurpose, ProductionCoverageRow, ProductionTotalRow, TableId};
 use widget_core::model::Paint;
-use widget_core::{Bound, Fixed, TextValue, Value};
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::tree::{self, Id, Part, Tree, Whole, ic, not_recorded};
 
@@ -28,7 +29,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
-    version: 1,
+    version: 2,
     title: "Production spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
@@ -75,7 +76,7 @@ pub static DATASET: Dataset = Dataset {
     series: false,
     open: |instance, facts| {
         let scope = Scope::of(instance.params.get(SCOPE.name).unwrap_or(SCOPE.default));
-        fold::lent(Spending::new(scope, Arc::clone(&facts.names)), facts, DATASET.inputs)
+        fold::lent(Spending::new(scope, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
     },
 };
 
@@ -322,6 +323,7 @@ pub(crate) fn design_part(designs: &mut Designs, at: &Hour<'_>, holders: &Holder
 pub struct Spending {
     scope: Scope,
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     designs: Designs,
     kinds: Kinds,
     fields: Fields,
@@ -330,8 +332,24 @@ pub struct Spending {
 }
 
 impl Spending {
-    fn new(scope: Scope, names: Arc<Names>) -> Self {
-        Spending { scope, designs: Designs::new(Arc::clone(&names), FIRST), names, kinds: Kinds::new(), fields: Fields::new(), shown: Shown::new(tree::columns(&COLUMNS)), refused: true }
+    fn new(scope: Scope, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        Spending { scope, designs: Designs::new(Arc::clone(&names), FIRST), names, definitions, kinds: Kinds::new(), fields: Fields::new(), shown: Shown::new(tree::columns(&COLUMNS)), refused: true }
+    }
+
+    fn rocket_name(&self) -> TextValue {
+        let partial = |why: &str| TextValue::Partial { text: Text::new("Rocket sites").expect("non-empty fallback"), reason: reason(why), bound: Bound::Partial };
+        match self.definitions.rocket_building() {
+            Ok(Some(building)) => match self.names.get(&building.name_key) {
+                Ok(Some(name)) => match Text::new(name.as_str()) {
+                    Ok(text) => TextValue::Known(text),
+                    Err(_) => partial(&format!("The recording holds an empty localised name for {}", building.name_key)),
+                },
+                Ok(None) => partial(&format!("The recording holds no localised name for {}", building.name_key)),
+                Err(why) => partial(&why),
+            },
+            Ok(None) => partial("No rocket building is defined in the recorded content"),
+            Err(why) => partial(&why),
+        }
     }
 
     fn refuse(&mut self, why: &str) {
@@ -480,7 +498,7 @@ impl Spending {
             }
         }
         if scope == Scope::Military {
-            let rocket = top(3, "rocket", "Rocket sites", true);
+            let rocket = Part { code: 3, key: "rocket".to_owned(), name: self.rocket_name(), paint: Some(Paint::Series(2)), art: None };
             match rocket_total {
                 Err(why) => tree.add(&[rocket], &not_recorded(why)),
                 Ok(_) => {

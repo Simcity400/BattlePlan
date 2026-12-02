@@ -16,6 +16,7 @@ const TABLE_LOOK: TableLook = TableLook {
     countries: false,
     shown: &[
         Shown::Figure("skill"),
+        Shown::Text("traits"),
         Shown::Text("mission"),
         Shown::Who { name: "target", art: "target-art" },
         Shown::Text("state"),

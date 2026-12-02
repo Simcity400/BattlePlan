@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
@@ -29,7 +30,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(VALUE_SPEC);
 
 pub static BOMBING: Descriptor = Descriptor {
     name: "air.bombing",
-    version: 1,
+    version: 2,
     title: "Bombing damage breakdown",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage in this stretch",
@@ -37,7 +38,7 @@ pub static BOMBING: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[DIRECTION],
-    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in this stretch, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become partial with their named reason (or not recorded when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name show State <id> as partial until state definitions are in Facts",
+    missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in this stretch, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become partial with their named reason (or not recorded when no attributed damage was witnessed); building tokens missing from LexicalTokens show Building <id> as partial; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing",
 };
 
 const BOMBING_FIELDS: [&str; 6] = ["attacker", "victim", "state", "building_type", "cause", "amount_raw"];
@@ -61,7 +62,7 @@ pub static DATASET: Dataset = Dataset {
     series: false,
     open: |instance, facts| {
         let dealt = instance.params.get(DIRECTION.name) == Some("dealt");
-        fold::lent(Bombing::new(dealt, Arc::clone(&facts.names)), facts, DATASET.inputs)
+        fold::lent(Bombing::new(dealt, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
     },
 };
 
@@ -70,7 +71,6 @@ pub const UNSUPPORTED_CAUSE: &str = "Some of this country's building damage has 
 pub const UNATTRIBUTED_TAKEN: &str = "Some bombing damage had no resolved victim";
 pub const UNATTRIBUTED_DEALT: &str = "Some bombing damage had no recorded attacker";
 pub const BUILDING_UNSPELLED: &str = "Building type is not spelled by the recorded lexical dictionary";
-pub const STATE_DEFS_WHY: &str = "State definitions are not in Facts yet";
 const STATE_NOT_TEXT: &str = "State name is not valid UTF-8 text";
 const DAMAGE_OUT_OF_RANGE: &str = "Bombing damage could not be represented as a fixed-point number";
 
@@ -106,14 +106,32 @@ fn fixed7(raw: i128, partial: Option<&str>) -> Value {
     }
 }
 
-pub fn state_name(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>) -> TextValue {
+pub fn state_template_name(state: u32, names: &Names, definitions: &Definitions) -> TextValue {
+    let fallback = |why: &str| partial_text(&format!("State {state}"), why);
+    match definitions.state(state) {
+        Ok(Some(def)) => match def.name_key {
+            Ok(key) => match names.text(&key) {
+                TextValue::Known(text) => TextValue::Known(text),
+                TextValue::Partial { reason, .. }
+                | TextValue::NotRecorded(reason)
+                | TextValue::NotApplicable(reason)
+                | TextValue::Pending(reason) => fallback(reason.as_str()),
+            },
+            Err(why) => fallback(&why),
+        },
+        Ok(None) => fallback(&format!("State {state} is absent from the recording's content definitions")),
+        Err(why) => fallback(&why),
+    }
+}
+
+pub fn state_name(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &Names, definitions: &Definitions) -> TextValue {
     match [custom, owner].into_iter().flatten().find(|name| !name.is_empty()) {
         Some(name) => std::str::from_utf8(name)
             .ok()
             .filter(|text| !text.chars().any(char::is_control))
             .and_then(|text| Text::new(text.trim()).ok())
             .map_or_else(|| partial_text(&format!("State {state}"), STATE_NOT_TEXT), TextValue::Known),
-        None => partial_text(&format!("State {state}"), STATE_DEFS_WHY),
+        None => state_template_name(state, names, definitions),
     }
 }
 
@@ -167,6 +185,8 @@ impl Fields {
 pub struct Bombing {
     dealt: bool,
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    state_names: HashMap<u32, TextValue>,
     shown: Shown<RowId>,
     fields: Fields,
     damage: HashMap<u32, CountryDamage>,
@@ -182,10 +202,12 @@ pub struct Bombing {
 }
 
 impl Bombing {
-    pub fn new(dealt: bool, names: Arc<Names>) -> Self {
+    pub fn new(dealt: bool, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             dealt,
             names,
+            definitions,
+            state_names: HashMap::new(),
             shown: Shown::new(state_columns()),
             fields: Fields::new(),
             damage: HashMap::new(),
@@ -269,7 +291,7 @@ impl Bombing {
         (!reasons.is_empty()).then(|| reasons.join("; "))
     }
 
-    fn resolve_state_name(&self, states: &In<'_>, state: u32) -> TextValue {
+    fn resolve_state_name(&mut self, states: &In<'_>, state: u32) -> TextValue {
         if state == 0 {
             return known_text("State unknown");
         }
@@ -279,7 +301,24 @@ impl Bombing {
         let Some(row_slot) = states.find(u128::from(state)) else {
             return partial_text(&format!("State {state}"), &format!("Not in this recording: state {state} at this hour"));
         };
-        state_name(state, states.text(self.fields.custom_name, row_slot), states.text(self.fields.owner_name, row_slot))
+        let custom = states.text(self.fields.custom_name, row_slot);
+        let owner = states.text(self.fields.owner_name, row_slot);
+        if custom.is_some_and(|n| !n.is_empty()) || owner.is_some_and(|n| !n.is_empty()) {
+            return state_name(state, custom, owner, &self.names, &self.definitions);
+        }
+        if let Some(cached) = self.state_names.get(&state) {
+            return cached.clone();
+        }
+        let resolved = state_template_name(state, &self.names, &self.definitions);
+        self.state_names.insert(state, resolved.clone());
+        resolved
+    }
+
+    fn building_name(&self, token: &str) -> TextValue {
+        match self.definitions.building(token) {
+            Ok(Some(building)) => self.names.text(&building.name_key),
+            _ => self.names.text(token),
+        }
     }
 
     fn emit_slot(&mut self, slot: u32, holders: &Holders, states: &In<'_>) {
@@ -349,7 +388,7 @@ impl Bombing {
 
         for (ordinal, (building_id, building_sum, state_rows)) in buildings.into_iter().enumerate() {
             let (part_key, building_name) = match self.tokens.get(&building_id) {
-                Some(token) => (format!("building:{token}"), self.names.text(token)),
+                Some(token) => (format!("building:{token}"), self.building_name(token)),
                 None => (format!("building:{building_id}"), partial_text(&format!("Building {building_id}"), BUILDING_UNSPELLED)),
             };
             let paint = Paint::Series(u8::try_from(ordinal % 10).unwrap_or(0));
