@@ -239,6 +239,7 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert!(active[&6].missing.as_deref().is_some_and(|why| why.starts_with("Ideas are not known at this hour")), "an unread hour is refused, naming why");
     assert_eq!(number(cell(&active[&7], &held(7, "synth_spirit_mill"), ideas::SINCE_AT)), Some(3), "a holding read on both sides of an unread hour keeps its start");
     assert_eq!((number(cell(&active[&7], &held(7, "synth_spirit_dawn"), ideas::SINCE_AT)), number(cell(&active[&7], &held(7, "synth_spirit_dawn"), ideas::HELD_BEFORE_AT))), (Some(7), Some(1)), "an idea first seen after an unread hour was held before");
+    assert_eq!(active[&10].missing, None, "the first recorded hour after a session gap is not refused");
     assert_eq!(number(cell(&active[&10], &held(10, "synth_spirit_mill"), ideas::HELD_BEFORE_AT)), Some(1), "a new stretch begins every holding as held before");
     assert_eq!(number(cell(&active[&13], &held(13, "synth_spirit_rain"), ideas::SINCE_AT)), Some(12), "the slot's new holder's idea is its own holding");
     assert!(active[&13].table.rows().iter().all(|row| !row.key.as_str().starts_with("KRR")), "the old holder's ideas leave with it");
@@ -405,5 +406,5 @@ fn politics_active_ideas_holds_the_bakes_property_and_its_pin() {
     let instance = ACTIVE.instance(ACTIVE.defaults());
     bake::testing::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "10557 bytes 11a3290ebb7285e68412c24ce84bddf9bb0cea465e9051b0cac290efe2d390f3");
 }
