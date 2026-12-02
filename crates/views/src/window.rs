@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dataset::chart_read::{self, Read};
 use dataset::level::{Held, RECORDED};
@@ -42,10 +42,22 @@ pub enum Gain {
 
 pub type Values = Arc<BTreeMap<u64, i64>>;
 
-#[derive(Debug, Default)]
+type Gains = Arc<Vec<(i32, Gain)>>;
+
+#[derive(Debug)]
 struct Log {
     through: i32,
-    gains: Vec<(i32, Gain)>,
+    gains: Gains,
+    later: Vec<(i32, Gain)>,
+}
+
+impl Log {
+    fn settle(&mut self, through: i32) {
+        let Some(&(next, _)) = self.later.first() else { return };
+        if next <= through || Arc::get_mut(&mut self.gains).is_some() {
+            Arc::make_mut(&mut self.gains).append(&mut self.later);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -53,13 +65,13 @@ pub struct Window {
     pub base: Base,
     pub first: i32,
     pub read: i32,
-    log: RwLock<Log>,
+    log: Mutex<Log>,
     values: Mutex<Vec<(i32, Values)>>,
 }
 
 impl Window {
     pub fn new(base: Base, first: i32, read: i32, gains: Vec<(i32, Gain)>) -> Arc<Window> {
-        Arc::new(Window { base, first, read, log: RwLock::new(Log { through: read, gains }), values: Mutex::new(Vec::new()) })
+        Arc::new(Window { base, first, read, log: Mutex::new(Log { through: read, gains: Arc::new(gains), later: Vec::new() }), values: Mutex::new(Vec::new()) })
     }
 
     pub fn shift(&self) -> u32 {
@@ -69,39 +81,46 @@ impl Window {
         }
     }
 
+    fn log(&self) -> MutexGuard<'_, Log> {
+        self.log.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn snapshot(&self, through: i32) -> (i32, Gains) {
+        let mut log = self.log();
+        log.settle(through);
+        (log.through, Arc::clone(&log.gains))
+    }
+
     pub fn through(&self) -> i32 {
-        self.log.read().unwrap_or_else(PoisonError::into_inner).through
+        self.log().through
     }
 
     pub fn extend(&self, through: i32, gains: Vec<(i32, Gain)>) -> bool {
-        let mut log = self.log.write().unwrap_or_else(PoisonError::into_inner);
+        let mut log = self.log();
         if through <= log.through || gains.iter().any(|(hour, _)| *hour <= log.through || *hour > through) {
             return false;
         }
-        log.gains.extend(gains);
+        log.later.extend(gains);
         log.through = through;
+        log.settle(i32::MIN);
         true
     }
 
     pub fn gains<R>(&self, after: Option<i32>, through: i32, f: impl FnOnce(&[(i32, Gain)]) -> R) -> R {
-        let log = self.log.read().unwrap_or_else(PoisonError::into_inner);
-        let from = after.map_or(0, |after| log.gains.partition_point(|(hour, _)| *hour <= after));
-        let to = log.gains.partition_point(|(hour, _)| *hour <= through);
-        f(&log.gains[from..to.max(from)])
+        let (_, gains) = self.snapshot(through);
+        f(between(&gains, after, through))
     }
 
     pub fn values_at(&self, hour: i32) -> Option<Values> {
         let Base::Series(read) = &self.base else { return None };
-        let log = self.log.read().unwrap_or_else(PoisonError::into_inner);
-        let hour = hour.min(log.through);
+        let (through, gains) = self.snapshot(hour);
+        let hour = hour.min(through);
         let mut memo = self.values.lock().unwrap_or_else(PoisonError::into_inner);
         let (from, values) = match memo.iter().filter(|(at, _)| *at <= hour).max_by_key(|(at, _)| *at) {
             Some((at, values)) => (Some(*at), Arc::clone(values)),
             None => (None, Arc::new(read.entered.iter().filter_map(|(key, held)| ranked(*key, held)).collect())),
         };
-        let start = from.map_or(0, |at| log.gains.partition_point(|(h, _)| *h <= at));
-        let end = log.gains.partition_point(|(h, _)| *h <= hour);
-        let values = advanced(values, log.gains[start..end.max(start)].iter());
+        let values = advanced(values, between(&gains, from, hour).iter());
         kept(&mut memo, hour, &values);
         Some(values)
     }
@@ -116,11 +135,11 @@ impl Window {
 
     #[cfg(test)]
     pub(crate) fn idle(&self) -> bool {
-        self.log.try_write().is_ok() && self.values.try_lock().is_ok()
+        self.log.try_lock().is_ok() && self.values.try_lock().is_ok()
     }
 
     pub fn memory(&self) -> usize {
-        let log = self.log.read().unwrap_or_else(PoisonError::into_inner);
+        let log = self.log();
         let gain = |g: &Gain| match g {
             Gain::Series(chart_read::Gain::Hour { changes, .. }) => changes.capacity() * size_of::<(u64, dataset::level::Held)>(),
             Gain::Series(chart_read::Gain::Closed { .. }) => 0,
@@ -132,11 +151,18 @@ impl Window {
             Base::History { .. } => 0,
             Base::Log(page) => page.rows.capacity() * size_of::<dataset::log_read::Row>(),
         };
-        size_of::<Window>() + base + log.gains.capacity() * size_of::<(i32, Gain)>() + log.gains.iter().map(|(_, g)| gain(g)).sum::<usize>()
+        let held = (log.gains.capacity() + log.later.capacity()) * size_of::<(i32, Gain)>();
+        size_of::<Window>() + base + held + log.gains.iter().chain(&log.later).map(|(_, g)| gain(g)).sum::<usize>()
     }
 }
 
 const KEPT: usize = 4;
+
+fn between(gains: &[(i32, Gain)], after: Option<i32>, through: i32) -> &[(i32, Gain)] {
+    let from = after.map_or(0, |after| gains.partition_point(|(hour, _)| *hour <= after));
+    let to = gains.partition_point(|(hour, _)| *hour <= through);
+    &gains[from..to.max(from)]
+}
 
 fn kept(memo: &mut Vec<(i32, Values)>, hour: i32, values: &Values) {
     memo.retain(|(at, _)| *at != hour);
