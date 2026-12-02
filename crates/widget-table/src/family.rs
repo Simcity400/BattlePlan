@@ -355,7 +355,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     }
     for column in 1..model.columns().len() {
         let look = model.look(column);
-        if matches!(look.kind, Kind::Mark | Kind::Action) {
+        if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) {
             continue;
         }
         if model.columns()[column].label.is_empty() && look.kind != Kind::Date {

@@ -13,7 +13,7 @@ use replay_data::rows::{
 use timeline::Span;
 use views::{Beside, OptionValue, Population, Program};
 use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Direction, Fixed, Text, TextValue, Value};
+use widget_core::{Bound, Direction, Fixed, Text, TextValue, Value};
 
 const MISSION: u32 = 3;
 const OPERATION: u32 = 4;
@@ -186,7 +186,26 @@ fn op(id: u64, roster: u32, assignment: u32, name: &'static [u8]) -> Op {
 }
 
 fn members(hour: u32) -> Vec<OperativeMembershipRow> {
-    let ops = [
+    rows_of(ops(hour).into_iter())
+}
+
+fn pair_members(hour: u32) -> Vec<OperativeMembershipRow> {
+    let more = [
+        Op { variant: Some(1), target: Recorded::Value(None), ..op(12, 100, MISSION, b"Dim Crow") },
+        Op { variant: Some(1), target: Recorded::NotRecorded, ..op(13, 100, MISSION, b"Mute Stoat") },
+        Op { variant: Some(1), target: Recorded::Value(Some(999)), ..op(14, 102, MISSION, b"Far Heron") },
+    ];
+    rows_of(ops(hour).into_iter().chain(more))
+}
+
+fn rows_of(ops: impl Iterator<Item = Op>) -> Vec<OperativeMembershipRow> {
+    let mut rows: Vec<OperativeMembershipRow> = ops.map(|o| o.row()).collect();
+    rows.sort_by_key(|r| (u128::from(r.id) << 40) | (u128::from(r.roster_country) << 8) | u128::from(r.roster_kind));
+    rows
+}
+
+fn ops(hour: u32) -> [Op; 11] {
+    [
         Op { skill: Some(if hour >= 6 { 4 } else { 3 }), variant: Some(1), target: Recorded::Value(Some(101)), ..op(1, 100, MISSION, b"Ash Vole") },
         Op { skill: None, capturer: 101, captured_hour: 0, target: Recorded::NotRecorded, ..op(2, 100, 0, b"") },
         Op { skill: Some(2), operation: Recorded::Value(Some(55)), target: Recorded::Value(Some(102)), ..op(3, 100, OPERATION, b"ZZ_OPERATIVE_KEY") },
@@ -198,13 +217,14 @@ fn members(hour: u32) -> Vec<OperativeMembershipRow> {
         Op { variant: Some(2), target: Recorded::NotRecorded, ..op(9, 101, MISSION, b"Blind Hare") },
         Op { skill: Some(5), variant: Some(1), target: Recorded::Value(Some(101)), ..op(10, 100, MISSION, b"Pale Lynx") },
         Op { operation: Recorded::Value(None), target: Recorded::Value(Some(100)), ..op(11, 101, OPERATION, b"Idle Newt") },
-    ];
-    let mut rows: Vec<OperativeMembershipRow> = ops.iter().map(Op::row).collect();
-    rows.sort_by_key(|r| (u128::from(r.id) << 40) | (u128::from(r.roster_country) << 8) | u128::from(r.roster_kind));
-    rows
+    ]
 }
 
 fn campaign() -> Campaign {
+    campaign_with(members)
+}
+
+fn campaign_with(members: fn(u32) -> Vec<OperativeMembershipRow>) -> Campaign {
     let recording = recording(1, |synthetic, hour| {
         let names = vec![TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"PQQ".to_vec() }, TagNameRow { number: 3, tag: b"QRR".to_vec() }];
         snapshot(synthetic, TableId::TagNames, &names);
@@ -349,7 +369,7 @@ fn operatives_are_a_function_of_the_recording_and_pinned() {
 }
 
 fn pair_states() -> BTreeMap<i32, State> {
-    bake::testing::states(&campaign(), Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()))
+    bake::testing::states(&campaign_with(pair_members), Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()))
 }
 
 #[test]
@@ -358,7 +378,7 @@ fn operative_pairs_count_working_operatives_abroad_by_spy_and_target() {
     let h0 = &states[&0];
     assert_eq!(h0.missing, None);
     let keys: Vec<&str> = h0.table.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, ["KRR#0>MNN#1", "KRR#0>PQQ#2", "MNN#1>?"], "home counter-intelligence, cooldowns, captives and an unnamed operation are no pair");
+    assert_eq!(keys, ["KRR#0>MNN#1", "KRR#0>PQQ#2", "KRR#0>?", "MNN#1>?", "PQQ#2>?"], "home counter-intelligence, cooldowns, captives and an unnamed operation are no pair");
     assert_eq!(h0.population.unplaced, 1);
     assert_eq!(cell(h0, "KRR#0>MNN#1", "name"), &known("Korr Republic → Menn Directorate"));
     assert_eq!(cell(h0, "KRR#0>MNN#1", "paint"), &Cell::Paint(Paint::Series(0)));
@@ -366,7 +386,15 @@ fn operative_pairs_count_working_operatives_abroad_by_spy_and_target() {
     assert_eq!(cell(h0, "KRR#0>MNN#1", "operatives"), &number(2));
     assert_eq!(cell(h0, "KRR#0>PQQ#2", "operatives"), &number(1));
     assert!(matches!(cell(h0, "MNN#1>?", "name"), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Menn Directorate → Target not known" && reason.as_str().contains("not recorded")));
-    assert_eq!(cell(h0, "MNN#1>?", "operatives"), &number(1));
+    assert!(says(cell(h0, "MNN#1>?", "operatives"), "target country of 1 working operative was not recorded"), "an unrecorded target is not counted as none: {:?}", cell(h0, "MNN#1>?", "operatives"));
+    assert!(matches!(cell(h0, "KRR#0>?", "name"), Cell::Text(TextValue::Partial { reason, .. }) if reason.as_str().contains("recorded as none") && reason.as_str().contains("not recorded")));
+    assert!(
+        matches!(cell(h0, "KRR#0>?", "operatives"), Cell::Value(Value::Partial { value, reason, bound: Bound::AtLeast }) if *value == Fixed::from(1i64) && reason.as_str().contains("1 more working operative")),
+        "the target recorded as none is counted, the unrecorded one is not: {:?}",
+        cell(h0, "KRR#0>?", "operatives")
+    );
+    assert!(matches!(cell(h0, "PQQ#2>?", "name"), Cell::Text(TextValue::Partial { reason, .. }) if reason.as_str().contains("held by no slot") && !reason.as_str().contains("not recorded")));
+    assert_eq!(cell(h0, "PQQ#2>?", "operatives"), &number(1));
 
     assert!(states[&10].missing.is_some());
     assert!(states[&12].missing.is_some());
@@ -384,16 +412,16 @@ fn who_spies_on_whom_pairs_are_bars_of_operatives_most_first() {
     let model = widget_bars::project_population(&bind(&options), &states[&0].table, &widget_bars::Population::default(), 0).unwrap();
     let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(order[0], "KRR#0>MNN#1");
-    assert_eq!(order.len(), 3);
+    assert_eq!(order.len(), 5);
 }
 
 #[test]
 fn operative_pairs_are_a_function_of_the_recording_and_pinned() {
-    let campaign = campaign();
+    let campaign = campaign_with(pair_members);
     let registration = Registration::Chain(&operative_pairs::DATASET);
     let instance = PAIRS.instance(PAIRS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "5558 bytes 04aeb03a279b90b7333d2d3e7766d902e3b5fe064bb31886fe484889809c4796");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "PENDING");
 }
 
 #[test]

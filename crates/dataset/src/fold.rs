@@ -204,6 +204,12 @@ impl<'a> In<'a> {
         self.reader.view().number(column, slot)
     }
 
+    pub fn recorded(&self, column: usize, slot: u32) -> bool {
+        self.declared(column);
+        let view = self.reader.view();
+        view.key(slot).is_some() && view.recorded(column, slot)
+    }
+
     pub fn text(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
         self.declared(column);
         let view = self.reader.view();

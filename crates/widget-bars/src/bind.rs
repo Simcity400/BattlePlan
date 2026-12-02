@@ -32,6 +32,7 @@ pub struct Bind {
     pub name: Arc<str>,
     pub paint: Arc<str>,
     pub art: Arc<str>,
+    pub country: Arc<str>,
     pub label: Option<Arc<str>>,
     pub format: Option<Format>,
     pub unit: Option<Arc<str>>,
@@ -50,6 +51,7 @@ impl Bind {
             name: Arc::from("name"),
             paint: Arc::from("paint"),
             art: Arc::from("art"),
+            country: Arc::from("tag"),
             label: None,
             format: None,
             unit: None,
@@ -325,6 +327,14 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     let mut followed_rank: Option<(RowKey, i64)> = None;
     let chosen = choose(bind, table);
     let follow = chosen.followed.clone();
+    let absent: std::collections::HashSet<RowKey> = chosen
+        .picks
+        .iter()
+        .filter_map(|p| match p {
+            Pick::Missing { key, .. } => Some(key.clone()),
+            Pick::Row(_) => None,
+        })
+        .collect();
     let mut unranked: Option<String> = match (&population.refused, population.unplaced) {
         (Some(why), _) => Some(why.as_str().to_owned()),
         (None, 0) => None,
@@ -441,7 +451,9 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
                 match pick {
                     Pick::Row(i) => {
                         let cells = &table.rows()[i].cells;
-                        b.sides_row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), value_of(&cells[l]), value_of(&cells[r]));
+                        let (first, second) = (value_of(&cells[l]), value_of(&cells[r]));
+                        let (left, right) = if *stacked { (second, first) } else { (first, second) };
+                        b.sides_row(table.rows()[i].key.as_str(), who(table, i, name, paint, art), left, right);
                     }
                     Pick::Missing { key, value } => {
                         b.sides_row(key.as_str(), absent_who(&key), value.clone(), value);
@@ -513,6 +525,19 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         builder.follow(followed.as_str());
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
+    if let (Some(tags), Some(country)) = (table.column(&bind.country), model.rows.column(crate::model::col::COUNTRY)) {
+        for i in 0..model.rows.len() {
+            let key = &model.rows.rows()[i].key;
+            let tag = match table.position(key) {
+                Some(at) => table.cell(at, tags).text().and_then(TextValue::text).cloned(),
+                None if absent.contains(key) => widget_core::Text::new(key.as_str()).ok(),
+                None => None,
+            };
+            if let Some(tag) = tag.and_then(|t| widget_core::Text::new(t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag)).ok()) {
+                model.rows.set(i, country, Cell::Text(TextValue::Known(tag)));
+            }
+        }
+    }
     if let (Some((key, rank)), Some(column)) = (followed_rank, model.rows.column(crate::model::col::RANK)) {
         let at = model.rows.position(&key);
         let known = at.is_some_and(|i| model.rows.cell(i, model.rows.column(crate::model::col::VALUE).unwrap_or(0)).value().and_then(Value::measured).is_some());

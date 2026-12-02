@@ -125,12 +125,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
 fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
     let spec = model.spec();
-    for (i, (rect, text)) in l.warnings.iter().enumerate() {
-        let key = Key::of(("table", "warning", i));
-        out.b.text(key, Point::new(rect.x0, baseline(rect.y0, rect.height(), text)), text, cx.ink(st.warning_ink));
-        let words = spec.warnings.get(i).map_or_else(String::new, ToString::to_string);
-        out.b.node_in(Node::new(key, Role::Alert, *rect).name(words), table_key());
-    }
+    widget_core::states::warning_marks("table", &l.warnings, &spec.warnings, Some(table_key()), cx, out);
     if let Some((r, text, name)) = &l.notice {
         let key = Key::of(("table", "notice"));
         let band = Rect::new(r.x0 + st.row_margin_x, r.y0 + cx.hairline(), r.x1 - st.row_margin_x, r.y1 - cx.hairline());

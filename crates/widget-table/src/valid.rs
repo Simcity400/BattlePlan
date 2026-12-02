@@ -72,6 +72,13 @@ pub fn schema(spec: &TableSpec, columns: &[Column]) -> Result<(), Invalid> {
     if spec.sort.is_some_and(|(c, _)| usize::from(c) == INFO || usize::from(c) >= spec.looks.len()) {
         return Err(Invalid::Sort);
     }
+    for (c, look) in spec.looks.iter().enumerate() {
+        if let Some(by) = look.sort_by.map(usize::from)
+            && (by == INFO || by == c || spec.looks.get(by).is_none_or(|key| key.sort_by.is_some() || !key.kind.sortable()))
+        {
+            return Err(Invalid::Sort);
+        }
+    }
     let mut firsts: Vec<i32> = spec.gaps.iter().map(|g| g.first).collect();
     firsts.sort_unstable();
     match firsts.iter().zip(firsts.iter().skip(1)).find(|(a, b)| a == b) {
