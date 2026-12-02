@@ -287,7 +287,7 @@ impl WarContributions {
 }
 
 fn identity_cells(war: &War, side: usize) -> [Cell; 4] {
-    let text = Text::new(&war.id.text()).map_or_else(|_| TextValue::NotRecorded(reason("The war has no name")), TextValue::Known);
+    let text = Text::new(war.id.text()).map_or_else(|_| TextValue::NotRecorded(reason("The war has no name")), TextValue::Known);
     let attacks = match war.viewpoint_attacks {
         Some(viewpoint) => Value::known(Fixed::integer(i128::from((side == 0) == viewpoint))),
         None => Value::NotRecorded(reason(NO_ORIENTATION)),
