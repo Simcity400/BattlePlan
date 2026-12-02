@@ -194,14 +194,14 @@ pub fn model(shape: Shape, hour: i32) -> Valid<FlowModel> {
 }
 
 pub fn frame(shape: Shape, playing: bool) -> FrameContent {
-    let (title, summary) = match shape {
-        Shape::Licences | Shape::HoverNode => ("Production licences", "Arvenia"),
-        Shape::TradeMany | Shape::TradeMissing | Shape::HoverRibbon => ("Trade flows", "Arvenia"),
-        Shape::Volunteers => ("Volunteers & expeditionaries", "Every country"),
+    let (title, summary, icon) = match shape {
+        Shape::Licences | Shape::HoverNode => ("Production licences", "Arvenia", widget_core::Icon::Factory),
+        Shape::TradeMany | Shape::TradeMissing | Shape::HoverRibbon => ("Trade flows", "Arvenia", widget_core::Icon::Flows),
+        Shape::Volunteers => ("Volunteers & expeditionaries", "Every country", widget_core::Icon::Flows),
     };
     FrameContent {
         title: title.into(),
-        icon: Some(Art::new(format!("icon:{title}"), title.chars().next().map(String::from).unwrap_or_default())),
+        icon: Some(icon.art()),
         subtitle: None,
         summary: Some(summary.into()),
         country: None,

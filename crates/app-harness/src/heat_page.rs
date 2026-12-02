@@ -325,18 +325,18 @@ pub fn lanes(kind: HeatKind, hour: i32) -> Option<Valid<LanesModel>> {
 }
 
 pub fn frame(kind: HeatKind, playing: bool) -> FrameContent {
-    let (title, summary) = match kind {
-        HeatKind::TradeFlows => ("Trade flows", "Per day"),
-        HeatKind::Relations => ("Diplomatic relations", "Opinion"),
-        HeatKind::Coverage => ("Intel network coverage", "Share covered"),
-        HeatKind::Spies => ("Who spies on whom", "Operatives"),
-        HeatKind::Air => ("Air superiority timeline", "By region"),
-        HeatKind::Weather => ("Weather by region", "Conditions"),
-        HeatKind::Convoys => ("Convoy health", "Efficiency"),
+    let (title, summary, icon) = match kind {
+        HeatKind::TradeFlows => ("Trade flows", "Per day", widget_core::Icon::Flows),
+        HeatKind::Relations => ("Diplomatic relations", "Opinion", widget_core::Icon::Handshake),
+        HeatKind::Coverage => ("Intel network coverage", "Share covered", widget_core::Icon::Eye),
+        HeatKind::Spies => ("Who spies on whom", "Operatives", widget_core::Icon::Target),
+        HeatKind::Air => ("Air superiority timeline", "By region", widget_core::Icon::Plane),
+        HeatKind::Weather => ("Weather by region", "Conditions", widget_core::Icon::Cloud),
+        HeatKind::Convoys => ("Convoy health", "Efficiency", widget_core::Icon::Anchor),
     };
     FrameContent {
         title: title.into(),
-        icon: Some(Art::new(format!("icon:{title}"), title.chars().next().map(String::from).unwrap_or_default())),
+        icon: Some(icon.art()),
         subtitle: None,
         summary: Some(summary.into()),
         country: None,

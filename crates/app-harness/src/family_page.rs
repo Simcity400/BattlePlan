@@ -175,27 +175,30 @@ pub fn model(kind: Kind, hour: i32) -> Option<Valid<BarsModel>> {
 }
 
 pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
-    let (title, summary) = match kind {
-        Kind::Race => ("Army size", "Ranked by divisions"),
-        Kind::Need => ("Fuel by branch", "Against need"),
-        Kind::Shares => ("Air superiority by region", "Share of air wings"),
-        Kind::Stacked => ("Supply", "Share of divisions"),
-        Kind::Butterfly => ("Lend-lease balance", "Industry"),
-        Kind::Opponents => ("Casualties between countries", "Both sides"),
-        Kind::Net => ("Resource balance", "Net a day"),
-        Kind::Pair => ("Air kills & losses", "Planes"),
-        Kind::Gap => ("Naval losses", "Ships"),
-        Kind::Waiting => ("Army size", "Reading"),
-        Kind::Chart(c) => c.title(),
+    let (title, summary, icon) = match kind {
+        Kind::Race => ("Army size", "Ranked by divisions", widget_core::Icon::Shield),
+        Kind::Need => ("Fuel by branch", "Against need", widget_core::Icon::Droplet),
+        Kind::Shares => ("Air superiority by region", "Share of air wings", widget_core::Icon::Plane),
+        Kind::Stacked => ("Supply", "Share of divisions", widget_core::Icon::Shield),
+        Kind::Butterfly => ("Lend-lease balance", "Industry", widget_core::Icon::ChartBars),
+        Kind::Opponents => ("Casualties between countries", "Both sides", widget_core::Icon::Target),
+        Kind::Net => ("Resource balance", "Net a day", widget_core::Icon::Layers),
+        Kind::Pair => ("Air kills & losses", "Planes", widget_core::Icon::Target),
+        Kind::Gap => ("Naval losses", "Ships", widget_core::Icon::Shield),
+        Kind::Waiting => ("Army size", "Reading", widget_core::Icon::Shield),
+        Kind::Chart(c) => {
+            let (t, s) = c.title();
+            (t, s, widget_core::Icon::ChartLine)
+        }
         Kind::State(s) => match s {
-            StateKind::Loading => ("Naval losses", ""),
-            StateKind::Outside => ("Factories", ""),
-            StateKind::NotRecorded => ("Spy networks", ""),
-            StateKind::NotApplicable => ("Navy size", ""),
-            StateKind::Refused => ("Convoy routes", ""),
-            StateKind::Failed => ("Army losses", ""),
-            StateKind::Empty => ("Land battles", ""),
-            StateKind::Choose => ("Division templates", ""),
+            StateKind::Loading => ("Naval losses", "", widget_core::Icon::Shield),
+            StateKind::Outside => ("Factories", "", widget_core::Icon::Factory),
+            StateKind::NotRecorded => ("Spy networks", "", widget_core::Icon::Eye),
+            StateKind::NotApplicable => ("Navy size", "", widget_core::Icon::Flows),
+            StateKind::Refused => ("Convoy routes", "", widget_core::Icon::Anchor),
+            StateKind::Failed => ("Army losses", "", widget_core::Icon::ChartLine),
+            StateKind::Empty => ("Land battles", "", widget_core::Icon::Swords),
+            StateKind::Choose => ("Division templates", "", widget_core::Icon::Grid),
         },
     };
     let time = match kind {
@@ -205,7 +208,7 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
     };
     FrameContent {
         title: title.into(),
-        icon: Some(Art::new(format!("icon:{title}"), title.chars().next().map(String::from).unwrap_or_default())),
+        icon: Some(icon.art()),
         subtitle: None,
         summary: (!summary.is_empty()).then(|| summary.into()),
         country: matches!(kind, Kind::Race | Kind::Need).then(|| CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])) }),

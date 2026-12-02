@@ -9,6 +9,7 @@ pub mod components;
 pub mod dashboard;
 pub mod header;
 pub mod headless;
+pub mod icons;
 pub mod input;
 pub mod io;
 pub mod lane;

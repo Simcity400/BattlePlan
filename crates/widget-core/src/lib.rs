@@ -7,6 +7,7 @@ pub mod family;
 pub mod fixed;
 pub mod format;
 pub mod frame;
+pub mod icons;
 pub mod list;
 pub mod model;
 pub mod out;
@@ -30,6 +31,7 @@ pub use format::{
     Format, FormatError, FormatOptions, Formatted, Look, NumberFormat, Percent, format_value,
 };
 pub use frame::{CountryChip, FrameContent, FrameControl, TimeChip, ViewSwitch};
+pub use icons::Icon;
 pub use model::{Cell, Codec, Column, Model, Paint, Refusal, RowKey, Scalars, Spec, Table, Valid};
 pub use list::{ListEvent, ListRules, ListState, Rows};
 pub use out::{Axis, AxisKey, Moving, Out, Picture, Pulse, Target, Wants};

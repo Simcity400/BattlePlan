@@ -546,7 +546,12 @@ impl<F: Family> Panel<F> {
         let over = self.pick(at);
         let pressed = self.pressed.of(button).take().filter(|p| !p.lost).and_then(|p| p.target);
         let primary = button == Button::Primary;
+        let secondary = button == Button::Secondary;
         match over.as_ref().map(|h| &h.target) {
+            Some(Target::Frame(FrameControl::Icon)) if secondary && pressed == Some(Target::Frame(FrameControl::Icon)) => vec![Intent::Menu {
+                at: Some((at.x.round() as i32, at.y.round() as i32)),
+                subject: Some(std::sync::Arc::from("icon")),
+            }],
             Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![match *c {
                 FrameControl::View(i) => Intent::SetView(i),
                 other => Intent::Control(other),

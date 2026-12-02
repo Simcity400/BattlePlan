@@ -242,17 +242,17 @@ pub fn model(kind: MeterKind, hour: i32) -> Valid<MeterModel> {
 }
 
 pub fn frame(kind: MeterKind, playing: bool) -> FrameContent {
-    let (title, summary) = match kind {
-        MeterKind::Plain => ("Autonomy", "6 subjects"),
-        MeterKind::Thresholds => ("Doctrine mastery", "3 tracks active"),
-        MeterKind::LowerBound => ("Autonomy", "Partly read"),
-        MeterKind::Missing => ("Autonomy", "4 subjects"),
-        MeterKind::OverMax => ("Active research", "5 slots"),
-        MeterKind::Compact => ("Decryption", "1 broken \u{b7} 2 decrypting \u{b7} 1 not known"),
+    let (title, summary, icon) = match kind {
+        MeterKind::Plain => ("Autonomy", "6 subjects", widget_core::Icon::Link),
+        MeterKind::Thresholds => ("Doctrine mastery", "3 tracks active", widget_core::Icon::Flask),
+        MeterKind::LowerBound => ("Autonomy", "Partly read", widget_core::Icon::Link),
+        MeterKind::Missing => ("Autonomy", "4 subjects", widget_core::Icon::Link),
+        MeterKind::OverMax => ("Active research", "5 slots", widget_core::Icon::Flask),
+        MeterKind::Compact => ("Decryption", "1 broken \u{b7} 2 decrypting \u{b7} 1 not known", widget_core::Icon::Lock),
     };
     FrameContent {
         title: title.into(),
-        icon: Some(Art::new(format!("icon:{title}"), title.chars().next().map(String::from).unwrap_or_default())),
+        icon: Some(icon.art()),
         subtitle: None,
         summary: Some(summary.into()),
         country: None,
