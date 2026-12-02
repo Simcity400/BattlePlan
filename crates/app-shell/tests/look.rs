@@ -56,7 +56,7 @@ impl Run {
 
     fn baked(&self, data_sub: &str, recording: &str) {
         let cache = self.config(data_sub);
-        let status = Command::new(env!("CARGO_BIN_EXE_battleplan"))
+        let status = Command::new(battleplan())
             .arg(app_shell::bake::WORKER)
             .arg(recording)
             .arg("--cache")
@@ -74,7 +74,7 @@ impl Run {
         let end = self.dir.join(format!("end-{data_sub}.json"));
         std::fs::write(&script, serde_json::to_vec(&Value::Array(steps)).unwrap()).unwrap();
         let elsewhere = self.dir.join("elsewhere");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+        let mut command = Command::new(battleplan());
         command
             .arg("--headless")
             .arg("--data")
@@ -149,7 +149,7 @@ fn golden(name: &str, path: &Path, failures: &mut Vec<String>) {
         std::fs::create_dir_all(&dir).unwrap();
         shot.write_png(&dir.join(format!("{name}.png"))).expect("write capture");
     }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("goldens");
+    let dir = manifest_dir().join("goldens");
     let target = dir.join(format!("{name}.png"));
     if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
         std::fs::create_dir_all(&dir).unwrap();
@@ -240,4 +240,17 @@ fn first_run_dashboard_and_settings_match_their_goldens_in_both_themes_and_width
         golden(&format!("settings_wide_{mode}"), &settings_wide, &mut failures);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR when it runs a test"))
+}
+
+fn battleplan() -> String {
+    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan") {
+        return path.to_string_lossy().into_owned();
+    }
+    let test = std::env::current_exe().expect("the test knows its own path");
+    let profile = test.parent().and_then(std::path::Path::parent).expect("a test runs from target/<profile>/deps");
+    profile.join(format!("battleplan{}", std::env::consts::EXE_SUFFIX)).to_string_lossy().into_owned()
 }
