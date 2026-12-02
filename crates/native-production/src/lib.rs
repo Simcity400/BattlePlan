@@ -4,11 +4,29 @@ pub mod rings;
 pub mod spending;
 mod tree;
 pub mod spending_forms;
+pub mod designs;
+pub mod designs_view;
+pub mod lines;
+pub mod lines_view;
+pub mod organisations;
+pub mod organisations_view;
+pub mod losses;
+pub mod losses_view;
+pub mod produced;
+pub mod produced_view;
+pub mod stockpile;
+pub mod stockpile_view;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&spending::DATASET),
     dataset::Registration::Chain(&repairs::DATASET),
     dataset::Registration::Chain(&construction::DATASET),
+    dataset::Registration::Chain(&lines::DATASET),
+    dataset::Registration::Chain(&designs::DATASET),
+    dataset::Registration::Chain(&organisations::DATASET),
+    dataset::Registration::Stream(&produced::DATASET),
+    dataset::Registration::Chain(&stockpile::DATASET),
+    dataset::Registration::Chain(&losses::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -20,4 +38,12 @@ pub static VIEWS: &[&views::View] = &[
     &spending_forms::DOCKYARDS_PARTS,
     &spending_forms::MILITARY_FACTORY_MOSAIC,
     &spending_forms::MILITARY_FACTORY_PARTS,
+    &lines_view::DEFAULT,
+    &designs_view::DEFAULT,
+    &organisations_view::DEFAULT,
+    &produced_view::LINES,
+    &produced_view::RACE,
+    &stockpile_view::BARS,
+    &stockpile_view::TIME,
+    &losses_view::DEFAULT,
 ];
