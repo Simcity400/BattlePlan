@@ -1,0 +1,640 @@
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use dataset::definitions::{Definitions, LEXICON, Lexicon};
+use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::log::{Amendment, Birth, LogOut};
+use dataset::rows::reason;
+use dataset::stream::{Dark, Kind, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape};
+use game_model::raids::{OUTCOME_CRITICAL_SUCCESS, OUTCOME_SUCCESS, PHASE_ENDED, PHASE_IN_PROGRESS};
+use replay_data::rows::{RaidRow, RaidScope, TableId};
+use widget_core::model::Cell;
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
+
+pub static RAID_LOG: Descriptor = Descriptor {
+    name: "intelligence.raid-log",
+    version: 1,
+    title: "Raid log",
+    shape: Shape::Log,
+    key: "One occurrence for every raid episode observed in Raids within a stretch; a change of raider or backwards phase starts a new episode",
+    columns: &[
+        ColumnSpec::new("date", CellKind::Value, "The raid's current milestone game hour: first seen while active, end hour when ended, or disappearance hour when no longer seen").label("Date"),
+        ColumnSpec::new("raid-type", CellKind::Text, "The raid type's localised name from RaidTargets.raid_type, LexicalTokens and raid_type_<spelling> in recorded names; partial or not recorded naming why").label("Raid"),
+        ColumnSpec::new("raider", CellKind::Value, "The raiding country's canonical holder slot from Raids.parent_slot").label("Raider"),
+        ColumnSpec::new("victim", CellKind::Value, "The target country's canonical holder slot from completion_country, fixed building_country, leader_country, or target province/state controller; not recorded naming why when absent").label("Target"),
+        ColumnSpec::new("place", CellKind::Text, "The target state's recorded or content-defined name; partial or not recorded naming why when only a province id or no target is recorded").label("Place"),
+        ColumnSpec::new("preparation", CellKind::Value, "Recorded preparation hours while preparing or ready to launch; not applicable once under way or ended; not recorded when absent").label("Preparation").unit("h"),
+        ColumnSpec::new("status", CellKind::Text, "Assembling, Preparing, Ready to launch, In progress, Succeeded, Critical success, Limited success, Failed, Cancelled, or not recorded naming why").label("Status"),
+        ColumnSpec::new("country", CellKind::Value, "The raider and target country holder slots known when the raid was born: the indexed column a view filters on").indexed(),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "An hour where Raids is not complete, or that no session recorded, is dark and placed as a gap; raids open while Raids is blind become not recorded until seen again or closed as outcome not recorded; raids open when a session ends keep their last state beside the gap and begin again in the next session",
+};
+
+pub const DATE: usize = 0;
+pub const RAID_TYPE: usize = 1;
+pub const RAIDER: usize = 2;
+pub const VICTIM: usize = 3;
+pub const PLACE: usize = 4;
+pub const PREPARATION: usize = 5;
+pub const STATUS: usize = 6;
+pub const COUNTRY: usize = 7;
+
+pub const PHASE_ASSEMBLING: i32 = 1;
+pub const PHASE_PREPARING: i32 = 2;
+pub const PHASE_PREPARED: i32 = 3;
+
+pub const OUTCOME_NONE: i32 = 0;
+pub const OUTCOME_FAILURE: i32 = 1;
+pub const OUTCOME_LIMITED_SUCCESS: i32 = 2;
+pub const OUTCOME_CANCELED: i32 = 5;
+
+pub const STATUS_ASSEMBLING: &str = "Assembling";
+pub const STATUS_PREPARING: &str = "Preparing";
+pub const STATUS_PREPARED: &str = "Ready to launch";
+pub const STATUS_IN_PROGRESS: &str = "In progress";
+pub const STATUS_FAILED: &str = "Failed";
+pub const STATUS_LIMITED_SUCCESS: &str = "Limited success";
+pub const STATUS_SUCCEEDED: &str = "Succeeded";
+pub const STATUS_CRITICAL_SUCCESS: &str = "Critical success";
+pub const STATUS_CANCELLED: &str = "Cancelled";
+
+const TYPE_NOT_RECORDED: &str = "The raid's type is not recorded";
+const TARGET_NOT_RECORDED: &str = "The raid's target country is not recorded";
+const PLACE_NOT_RECORDED: &str = "The raid's target place is not recorded";
+const NOT_PREPARING: &str = "Not preparing";
+const OUTCOME_NOT_RECORDED: &str = "Raid outcome was not recorded";
+const BLIND_ENDED: &str = "Raid outcome was not recorded while raids were not recorded";
+const NOT_TEXT: &str = "The state's recorded name is not text";
+
+const RAID_FIELDS: [&str; 7] = ["parent_slot", "phase", "outcome", "preparation_hours", "end_hour", "completion_country", "completion_recorded"];
+const TARGET_FIELDS: [&str; 9] = [
+    "scope.province",
+    "scope.state",
+    "scope.leader_province",
+    "scope.building_type",
+    "scope.building_location",
+    "scope.building_flags",
+    "scope.building_country",
+    "scope.leader_country",
+    "raid_type",
+];
+const PROVINCE_FIELDS: [&str; 2] = ["state", "controller"];
+const STATE_FIELDS: [&str; 3] = ["controller", "custom_name", "owner_name"];
+
+const INPUTS: [Input; 8] = [
+    HOLDER_TABLES[0],
+    HOLDER_TABLES[1],
+    Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
+    LEXICON,
+    Input { table: TableId::Raids, columns: &RAID_FIELDS, keyed: false },
+    Input { table: TableId::RaidTargets, columns: &TARGET_FIELDS, keyed: true },
+    Input { table: TableId::Provinces, columns: &PROVINCE_FIELDS, keyed: true },
+    Input { table: TableId::States, columns: &STATE_FIELDS, keyed: true },
+];
+
+pub static DATASET: StreamDataset = StreamDataset {
+    descriptor: &RAID_LOG,
+    inputs: &INPUTS,
+    kind: Kind::Log,
+    seed: Seed::RunStart,
+    open: |_, facts| Box::new(RaidLog::new(facts)),
+};
+
+fn known_text(s: &str) -> TextValue {
+    TextValue::Known(Text::new(s).expect("fixed raid word"))
+}
+
+pub fn raid_status(phase: i32, outcome: i32) -> TextValue {
+    if phase == PHASE_ENDED {
+        match outcome {
+            OUTCOME_FAILURE => known_text(STATUS_FAILED),
+            OUTCOME_LIMITED_SUCCESS => known_text(STATUS_LIMITED_SUCCESS),
+            OUTCOME_SUCCESS => known_text(STATUS_SUCCEEDED),
+            OUTCOME_CRITICAL_SUCCESS => known_text(STATUS_CRITICAL_SUCCESS),
+            OUTCOME_CANCELED => known_text(STATUS_CANCELLED),
+            OUTCOME_NONE => TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED)),
+            other => TextValue::NotRecorded(reason(&format!("Unsupported raid outcome ({other})"))),
+        }
+    } else {
+        match phase {
+            PHASE_ASSEMBLING => known_text(STATUS_ASSEMBLING),
+            PHASE_PREPARING => known_text(STATUS_PREPARING),
+            PHASE_PREPARED => known_text(STATUS_PREPARED),
+            PHASE_IN_PROGRESS => known_text(STATUS_IN_PROGRESS),
+            other => TextValue::NotRecorded(reason(&format!("Unsupported raid phase ({other})"))),
+        }
+    }
+}
+
+fn partial_state(state: u32, why: &str) -> TextValue {
+    match Text::new(format!("State {state}")) {
+        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
+        Err(_) => TextValue::NotRecorded(reason(why)),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RawRaid {
+    raider: u32,
+    phase: i32,
+    outcome: i32,
+    preparation_hours: Option<i32>,
+    end_hour: Option<i32>,
+    completion_country: Option<u32>,
+    completion_recorded: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RaidEpisode {
+    born: i32,
+    log_id: u64,
+    raider: u32,
+    phase: i32,
+    ended: bool,
+    went_blind: bool,
+    date: i32,
+    raid_type: Cell,
+    victim: Cell,
+    place: Cell,
+    place_known: bool,
+    preparation: Cell,
+    status: Cell,
+    last_cells: Vec<Cell>,
+}
+
+impl RaidEpisode {
+    fn cells(&self) -> Vec<Cell> {
+        vec![
+            Cell::Int(i64::from(self.date)),
+            self.raid_type.clone(),
+            Cell::Int(i64::from(self.raider)),
+            self.victim.clone(),
+            self.place.clone(),
+            self.preparation.clone(),
+            self.status.clone(),
+            Cell::Empty,
+        ]
+    }
+}
+
+pub struct RaidLog {
+    out: LogOut,
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    lexicon: Lexicon,
+    link_col: usize,
+    raid_cols: [usize; 7],
+    target_cols: [usize; 9],
+    province_cols: [usize; 2],
+    state_cols: [usize; 3],
+    links: HashMap<u32, u32>,
+    links_complete: bool,
+    live_raids: BTreeMap<u128, RawRaid>,
+    raids_complete: bool,
+    open: HashMap<u128, RaidEpisode>,
+    state_names: HashMap<u32, TextValue>,
+    next_id: u64,
+}
+
+impl RaidLog {
+    pub fn new(facts: &Facts) -> Self {
+        Self {
+            out: LogOut::new(&RAID_LOG),
+            names: Arc::clone(&facts.names),
+            definitions: Arc::clone(&facts.definitions),
+            lexicon: Lexicon::default(),
+            link_col: fold::column(TableId::CountryLinks, "canonical_slot"),
+            raid_cols: RAID_FIELDS.map(|name| fold::column(TableId::Raids, name)),
+            target_cols: TARGET_FIELDS.map(|name| fold::column(TableId::RaidTargets, name)),
+            province_cols: PROVINCE_FIELDS.map(|name| fold::column(TableId::Provinces, name)),
+            state_cols: STATE_FIELDS.map(|name| fold::column(TableId::States, name)),
+            links: HashMap::new(),
+            links_complete: false,
+            live_raids: BTreeMap::new(),
+            raids_complete: false,
+            open: HashMap::new(),
+            state_names: HashMap::new(),
+            next_id: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.lexicon.forget();
+        self.links.clear();
+        self.links_complete = false;
+        self.live_raids.clear();
+        self.raids_complete = false;
+        self.open.clear();
+        self.next_id = 0;
+    }
+
+    fn update_links(&mut self, links_in: &In<'_>) {
+        if !links_in.complete() {
+            self.links.clear();
+            self.links_complete = false;
+            return;
+        }
+        if links_in.whole || !self.links_complete {
+            self.links.clear();
+            for (slot, key) in links_in.rows() {
+                if let Some(canonical) = links_in.number(self.link_col, slot).and_then(|v| u32::try_from(v).ok()) {
+                    self.links.insert(key as u32, canonical);
+                }
+            }
+            self.links_complete = true;
+            return;
+        }
+        for &(_, key) in links_in.deleted() {
+            self.links.remove(&(key as u32));
+        }
+        for (slot, key) in links_in.touched() {
+            let id = key as u32;
+            match links_in.number(self.link_col, slot).and_then(|v| u32::try_from(v).ok()) {
+                Some(v) => {
+                    self.links.insert(id, v);
+                }
+                None => {
+                    self.links.remove(&id);
+                }
+            }
+        }
+    }
+
+    fn resolve_country(&self, holding: &Holding, raw: u32) -> (Cell, Option<u64>) {
+        if raw == 0 {
+            return (Cell::Text(TextValue::NotRecorded(reason(TARGET_NOT_RECORDED))), None);
+        }
+        if let Some(why) = holding.refused() {
+            return (Cell::Text(TextValue::NotRecorded(reason(why))), None);
+        }
+        let slot = self
+            .links_complete
+            .then(|| self.links.get(&raw).copied().filter(|&s| holding.held(s)))
+            .flatten()
+            .or_else(|| holding.slots_of_id(raw).find(|&s| holding.held(s)));
+        match slot {
+            Some(slot) => (Cell::Int(i64::from(slot)), Some(u64::from(slot))),
+            None => (Cell::Text(TextValue::NotRecorded(reason(TARGET_NOT_RECORDED))), None),
+        }
+    }
+
+    fn state_name(&mut self, state_id: u32, states: &In<'_>) -> TextValue {
+        if states.complete()
+            && let Some(slot) = states.find(u128::from(state_id))
+        {
+            let custom = states.text(self.state_cols[1], slot);
+            let owner = states.text(self.state_cols[2], slot);
+            if let Some(bytes) = [custom, owner].into_iter().flatten().find(|b| !b.is_empty()) {
+                return std::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|s| Text::new(s).ok())
+                    .map_or_else(|| partial_state(state_id, NOT_TEXT), TextValue::Known);
+            }
+        }
+        if let Some(cached) = self.state_names.get(&state_id) {
+            return cached.clone();
+        }
+        let resolved = match self.definitions.state(state_id) {
+            Ok(Some(def)) => match def.name_key {
+                Ok(key) => match self.names.text(&key) {
+                    TextValue::Known(t) => TextValue::Known(t),
+                    TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                        partial_state(state_id, reason.as_str())
+                    }
+                },
+                Err(why) => partial_state(state_id, &why),
+            },
+            Ok(None) => partial_state(state_id, &format!("State {state_id} is absent from the recording's content definitions")),
+            Err(why) => partial_state(state_id, &why),
+        };
+        self.state_names.insert(state_id, resolved.clone());
+        resolved
+    }
+
+    fn resolve_target(
+        &mut self,
+        key: u128,
+        raw: &RawRaid,
+        holding: &Holding,
+        tokens: &In<'_>,
+        targets: &In<'_>,
+        provinces: &In<'_>,
+        states: &In<'_>,
+    ) -> (Cell, (Cell, Option<u64>), (Cell, bool)) {
+        let mut raid_type_cell = Cell::Text(TextValue::NotRecorded(reason(TYPE_NOT_RECORDED)));
+        let mut place_cell = Cell::Text(TextValue::NotRecorded(reason(PLACE_NOT_RECORDED)));
+        let mut place_known = false;
+        let mut victim_raw: Option<u32> = None;
+
+        if raw.phase == PHASE_ENDED && (raw.completion_recorded & RaidRow::COMPLETION_COUNTRY_RECORDED != 0) {
+            victim_raw = raw.completion_country;
+        }
+
+        if targets.complete()
+            && let Some(slot) = targets.find(key)
+        {
+            let [c_prov, c_state, c_lprov, c_btype, c_bloc, c_bflags, c_bcntry, c_lcntry, c_rtype] = self.target_cols;
+            if let Some(token) = targets.number(c_rtype, slot).and_then(|v| u32::try_from(v).ok()).filter(|&t| t != 0) {
+                raid_type_cell = match self.lexicon.spelling(tokens, token) {
+                    Ok(Some(spelling)) => {
+                        let key_name = format!("raid_type_{spelling}");
+                        match self.names.text(&key_name) {
+                            TextValue::Known(t) => Cell::Text(TextValue::Known(t)),
+                            TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => match Text::new(spelling) {
+                                Ok(text) => Cell::Text(TextValue::Partial { text, reason, bound: Bound::Partial }),
+                                Err(_) => Cell::Text(TextValue::NotRecorded(reason)),
+                            },
+                        }
+                    }
+                    Ok(None) => Cell::Text(TextValue::NotRecorded(reason(&format!("Lexical tokens lack raid type token {token}")))),
+                    Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+                };
+            }
+
+            let scope = RaidScope {
+                province: targets.number(c_prov, slot).unwrap_or(0) as u32,
+                state: targets.number(c_state, slot).unwrap_or(0) as u32,
+                leader_reference: 0,
+                leader_province: targets.number(c_lprov, slot).unwrap_or(0) as u32,
+                building_type: targets.number(c_btype, slot).unwrap_or(0) as u32,
+                building_location: targets.number(c_bloc, slot).unwrap_or(0) as u32,
+                building_flags: targets.number(c_bflags, slot).unwrap_or(0) as u32,
+                building_country: targets.number(c_bcntry, slot).unwrap_or(0) as i32,
+                leader_country: targets.number(c_lcntry, slot).map(|v| v as i32),
+            };
+
+            let [p_state_col, p_ctrl_col] = self.province_cols;
+            let s_ctrl_col = self.state_cols[0];
+            let province_state = |p: u32| -> Result<u32, ()> {
+                Ok(if provinces.complete()
+                    && let Some(pslot) = provinces.find(u128::from(p))
+                {
+                    provinces.number(p_state_col, pslot).and_then(|v| u32::try_from(v).ok()).unwrap_or(0)
+                } else {
+                    0
+                })
+            };
+            let province_controller = |p: u32| -> Result<u32, ()> {
+                Ok(if provinces.complete()
+                    && let Some(pslot) = provinces.find(u128::from(p))
+                {
+                    provinces.number(p_ctrl_col, pslot).and_then(|v| u32::try_from(v).ok()).unwrap_or(0)
+                } else {
+                    0
+                })
+            };
+            let state_controller = |st: u32| -> Result<u32, ()> {
+                Ok(if states.complete()
+                    && let Some(sslot) = states.find(u128::from(st))
+                {
+                    states.number(s_ctrl_col, sslot).and_then(|v| u32::try_from(v).ok()).unwrap_or(0)
+                } else {
+                    0
+                })
+            };
+
+            let resolved_state = scope.state_with(province_state).ok().flatten();
+            let fallback_prov = if scope.province != 0 {
+                Some(scope.province)
+            } else if scope.leader_province != 0 {
+                Some(scope.leader_province)
+            } else if scope.building_type != 0 && (scope.building_flags & 1 != 0) && scope.building_location != 0 {
+                Some(scope.building_location)
+            } else {
+                None
+            };
+
+            if let Some(st) = resolved_state {
+                place_cell = Cell::Text(self.state_name(st, states));
+                place_known = true;
+            } else if let Some(p) = fallback_prov {
+                let why = "The raid's target state was not recorded";
+                place_cell = Cell::Text(match Text::new(format!("Province {p}")) {
+                    Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
+                    Err(_) => TextValue::NotRecorded(reason(why)),
+                });
+                place_known = true;
+            }
+
+            if victim_raw.is_none() {
+                victim_raw = scope.country_with(province_controller, state_controller).ok().flatten();
+            }
+        }
+
+        let victim = match victim_raw {
+            Some(raw_id) => self.resolve_country(holding, raw_id),
+            None => (Cell::Text(TextValue::NotRecorded(reason(TARGET_NOT_RECORDED))), None),
+        };
+        (raid_type_cell, victim, (place_cell, place_known))
+    }
+
+    fn read_raid(&self, raids: &In<'_>, slot: u32) -> Option<RawRaid> {
+        let [c_raider, c_phase, c_outcome, c_prep, c_end, c_comp_cntry, c_comp_rec] = self.raid_cols;
+        let raider = raids.number(c_raider, slot).and_then(|v| u32::try_from(v).ok())?;
+        let phase = raids.number(c_phase, slot).and_then(|v| i32::try_from(v).ok())?;
+        let outcome = raids.number(c_outcome, slot).and_then(|v| i32::try_from(v).ok())?;
+        Some(RawRaid {
+            raider,
+            phase,
+            outcome,
+            preparation_hours: raids.number(c_prep, slot).and_then(|v| i32::try_from(v).ok()),
+            end_hour: raids.number(c_end, slot).and_then(|v| i32::try_from(v).ok()),
+            completion_country: raids.number(c_comp_cntry, slot).and_then(|v| u32::try_from(v).ok()),
+            completion_recorded: raids.number(c_comp_rec, slot).map_or(0, |v| v as u8),
+        })
+    }
+
+    fn update_raids(&mut self, raids: &In<'_>) {
+        if !raids.complete() {
+            self.live_raids.clear();
+            self.raids_complete = false;
+            return;
+        }
+        if raids.whole || raids.moved || !self.raids_complete {
+            self.live_raids.clear();
+            for (slot, key) in raids.rows() {
+                if let Some(raw) = self.read_raid(raids, slot) {
+                    self.live_raids.insert(key, raw);
+                }
+            }
+            self.raids_complete = true;
+            return;
+        }
+        for &(_, key) in raids.deleted() {
+            self.live_raids.remove(&key);
+        }
+        for (slot, key) in raids.touched() {
+            match self.read_raid(raids, slot) {
+                Some(raw) => {
+                    self.live_raids.insert(key, raw);
+                }
+                None => {
+                    self.live_raids.remove(&key);
+                }
+            }
+        }
+    }
+
+    fn emit_if_changed(out: &mut LogOut, ep: &mut RaidEpisode) {
+        let cells = ep.cells();
+        if cells != ep.last_cells {
+            ep.last_cells.clone_from(&cells);
+            out.amend(Amendment { born: ep.born, id: ep.log_id, cells, children: Vec::new() });
+        }
+    }
+}
+
+impl Stream for RaidLog {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        if at.fresh {
+            self.reset();
+        }
+        let holding = at.holders().holding();
+        let links_in = at.input(2);
+        let tokens = at.input(3);
+        let raids = at.input(4);
+        let targets = at.input(5);
+        let provinces = at.input(6);
+        let states = at.input(7);
+
+        self.lexicon.hour(&tokens);
+        self.update_links(&links_in);
+        self.update_raids(&raids);
+
+        if !self.raids_complete {
+            let why = format!("Raids are not known at this hour: {}", raids.refusal(TableId::Raids));
+            self.out.dark(Dark::Blind(Arc::from(why.as_str())));
+            let mut keys: Vec<u128> = self.open.keys().copied().collect();
+            keys.sort_unstable();
+            for key in keys {
+                if let Some(ep) = self.open.get_mut(&key)
+                    && !ep.ended
+                {
+                    ep.went_blind = true;
+                    ep.status = Cell::Text(TextValue::NotRecorded(reason(&why)));
+                    Self::emit_if_changed(&mut self.out, ep);
+                }
+            }
+            return;
+        }
+        self.out.lit();
+
+        let keys: Vec<u128> = self.live_raids.keys().copied().collect();
+        for key in keys {
+            let raw = self.live_raids[&key];
+            let restart = self.open.get(&key).is_some_and(|ep| ep.raider != raw.raider || raw.phase < ep.phase);
+            if restart {
+                if let Some(mut old) = self.open.remove(&key)
+                    && !old.ended
+                {
+                    old.date = at.hour;
+                    old.status = Cell::Text(TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED)));
+                    old.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
+                    Self::emit_if_changed(&mut self.out, &mut old);
+                }
+            }
+
+            let ended = raw.phase == PHASE_ENDED;
+            let status_cell = Cell::Text(raid_status(raw.phase, raw.outcome));
+            let prep_cell = if matches!(raw.phase, PHASE_PREPARING | PHASE_PREPARED) {
+                match raw.preparation_hours {
+                    Some(h) if h >= 0 => Cell::Value(Value::known(Fixed::integer(i128::from(h)))),
+                    _ => Cell::Value(Value::NotRecorded(reason("Preparation hours were not recorded"))),
+                }
+            } else {
+                Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)))
+            };
+            let (raid_type_cell, (victim_cell, victim_slot), (place_cell, place_known)) = self.resolve_target(key, &raw, holding, &tokens, &targets, &provinces, &states);
+
+            if let Some(ep) = self.open.get_mut(&key) {
+                ep.phase = raw.phase;
+                ep.went_blind = false;
+                if ended && !ep.ended {
+                    ep.ended = true;
+                    ep.date = if raw.completion_recorded & RaidRow::END_HOUR_RECORDED != 0 {
+                        raw.end_hour.unwrap_or(at.hour)
+                    } else {
+                        at.hour
+                    };
+                }
+                if !matches!(raid_type_cell, Cell::Text(TextValue::NotRecorded(_))) {
+                    ep.raid_type = raid_type_cell;
+                }
+                if victim_slot.is_some() || (ended && raw.completion_recorded & RaidRow::COMPLETION_COUNTRY_RECORDED != 0) {
+                    ep.victim = victim_cell;
+                }
+                if place_known && !ep.place_known {
+                    ep.place = place_cell;
+                    ep.place_known = true;
+                }
+                ep.preparation = prep_cell;
+                ep.status = status_cell;
+                Self::emit_if_changed(&mut self.out, ep);
+            } else {
+                let date = if ended && raw.completion_recorded & RaidRow::END_HOUR_RECORDED != 0 {
+                    raw.end_hour.unwrap_or(at.hour)
+                } else {
+                    at.hour
+                };
+                let log_id = self.next_id;
+                self.next_id += 1;
+                let mut index = vec![(COUNTRY as u8, u64::from(raw.raider))];
+                if let Some(vslot) = victim_slot {
+                    index.push((COUNTRY as u8, vslot));
+                }
+                let mut ep = RaidEpisode {
+                    born: at.hour,
+                    log_id,
+                    raider: raw.raider,
+                    phase: raw.phase,
+                    ended,
+                    went_blind: false,
+                    date,
+                    raid_type: raid_type_cell,
+                    victim: victim_cell,
+                    place: place_cell,
+                    place_known,
+                    preparation: prep_cell,
+                    status: status_cell,
+                    last_cells: Vec::new(),
+                };
+                let cells = ep.cells();
+                ep.last_cells.clone_from(&cells);
+                self.out.born(Birth { id: log_id, index, cells, children: Vec::new() });
+                self.open.insert(key, ep);
+            }
+        }
+
+        let mut gone: Vec<u128> = self.open.keys().copied().filter(|key| !self.live_raids.contains_key(key)).collect();
+        gone.sort_unstable();
+        for key in gone {
+            let Some(mut ep) = self.open.remove(&key) else { continue };
+            if ep.ended {
+                continue;
+            }
+            ep.date = at.hour;
+            ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
+            ep.status = Cell::Text(TextValue::NotRecorded(reason(if ep.went_blind { BLIND_ENDED } else { OUTCOME_NOT_RECORDED })));
+            Self::emit_if_changed(&mut self.out, &mut ep);
+        }
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.out.begin(hour);
+        self.reset();
+        self.out.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out)
+    }
+}
