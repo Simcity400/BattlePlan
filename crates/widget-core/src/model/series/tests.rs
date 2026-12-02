@@ -466,7 +466,7 @@ fn damaged_reading_bytes_are_refused_without_overflow_and_a_block_holds_at_most_
     let mut w = Writer::default();
     w.u8(0);
     w.i128(i128::MAX);
-    let mut prev = 1i64;
+    let mut prev = 1i128;
     assert_eq!(history::read_reading(&mut Reader::new(&w.bytes), &mut prev, 0), Err(CodecError::BadNumber));
     let mut w = Writer::default();
     w.usize(1);
@@ -671,4 +671,38 @@ fn adding_new_countries_in_one_step_uses_linear_key_lookups() {
     assert!(probes <= 2 * 1_500, "1,500 new keys in one step cost {probes} key probes");
     let delta = step.finish();
     assert_eq!(delta.appended.len(), 1_500);
+}
+
+#[test]
+fn series_round_trips_exact_binary_scaled_readings_above_the_i64_decimal_limit() {
+    let scale = Scale::Binary(15);
+    let lo_raw = 50_000 * 32_768 + 1;
+    let hi_raw = 1_000_000 * 32_768 + 32_767;
+    let huge_raw = i64::MAX;
+    let lo = scale.fixed(lo_raw).unwrap();
+    let hi = scale.fixed(hi_raw).unwrap();
+    let huge = scale.fixed(huge_raw).unwrap();
+    assert!(i64::try_from(lo.units()).is_err(), "above the old 9,223 fuel i64 decimal limit");
+
+    let mut s = Series::new(ORIGIN, ORIGIN + 31).unwrap();
+    let sum = Summary::held(Some(&Reading::Value { units: lo.units(), scale: lo.scale(), bound: None, reason: 0 }))
+        .then(Summary::held(Some(&Reading::Value { units: hi.units(), scale: hi.scale(), bound: None, reason: 0 })));
+    let exact = Exact::scaled(scale, vec![(lo_raw, hi_raw)]);
+    let enter = Value::known(hi);
+    let line = s.add_window(key(0), 4, ORIGIN, vec![sum], Some(exact), Some((ORIGIN + 15, &enter))).unwrap();
+    s.record(line, ORIGIN + 16, &Value::known(huge)).unwrap();
+    s.finish();
+
+    assert_eq!(s.lines()[0].history.prefix().unwrap().extent(0), Some((lo, hi)));
+    assert_eq!(s.value_at(&key(0), ORIGIN + 16), Some((ORIGIN + 16, Value::known(huge))));
+    let back = Series::from_bytes(&s.to_bytes()).unwrap();
+    assert_eq!(back, s);
+    assert_eq!(back.lines()[0].history.prefix().unwrap().extent(0), Some((lo, hi)));
+    assert_eq!(back.value_at(&key(0), ORIGIN + 16), Some((ORIGIN + 16, Value::known(huge))));
+
+    let mut step = s.step(ORIGIN + 32).unwrap();
+    step.reading(&key(0), ORIGIN + 32, &Value::known(lo)).unwrap();
+    let delta = SeriesDelta::from_bytes(&step.finish().to_bytes()).unwrap();
+    s.change(&delta).unwrap();
+    assert_eq!(s.value_at(&key(0), ORIGIN + 32), Some((ORIGIN + 32, Value::known(lo))));
 }
