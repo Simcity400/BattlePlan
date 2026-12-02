@@ -17,12 +17,14 @@ use dashboard_world::products::{
     army_windows::windows,
     holder_tags::{HolderTags, Identity},
 };
+pub use game_model::casualties::{Grouping, Lifetime, NO_WAR, SEVERAL_WARS};
+use game_model::casualties::{RelationMembership, grouping_at};
 use replay_columnar::manifest::Status;
-use replay_data::rows::{CasualtyLifetimeRow, TableId};
+use replay_data::rows::TableId;
 use replay_lanes::lanes::{self, Cell, History, Keys, Reading, StatusRun, Step};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     io,
     sync::atomic::AtomicBool,
 };
@@ -36,27 +38,11 @@ fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
-pub const SEVERAL_WARS: &str = "The native view places this relation in multiple war episodes.";
-pub const NO_WAR: &str = "The native war grouping was not recorded for this relation observation.";
 const NOT_OBSERVED: &str = "War casualties were not recorded at this hour";
 const READ_IN_PART: &str = "The game's war casualty list was read only in part";
 const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
 const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
 const CONTENT_STACK_WARNING: &str = "War names are Not recorded until the recorded content stack is resolved.";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Lifetime {
-    pub a: Identity,
-    pub b: Identity,
-    pub start: i32,
-}
-
-impl Lifetime {
-    pub fn of(key: u128) -> Self {
-        let field = |shift: u32| (key >> shift) as u32 & CasualtyLifetimeRow::FIELD;
-        Self { a: (field(104), field(80)), b: (field(56), field(32)), start: key as u32 as i32 }
-    }
-}
 
 fn holder_key((slot, id): Identity) -> u128 {
     dashboard_declare::Key::Holder.of(slot, id)
@@ -84,55 +70,11 @@ pub fn run_ends(source: &Source, run: u32) -> io::Result<EndedCounters> {
     Ok(out)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Grouping {
-    pub first: i32,
-    pub last: i32,
-    pub war: Option<String>,
-    pub ambiguous: bool,
-}
-
 pub(crate) fn lifetime_groupings<'a>(wars: impl IntoIterator<Item = (&'a str, &'a [WarRelationMembership])>, keys: &HashSet<u128>) -> HashMap<u128, Vec<Grouping>> {
-    let mut changes: HashMap<u128, BTreeMap<i64, Vec<(&'a str, i32)>>> = HashMap::new();
-    for (war, held) in wars {
-        for membership in held {
-            let key = membership.key.lifetime();
-            if keys.contains(&key) {
-                let at = changes.entry(key).or_default();
-                at.entry(i64::from(membership.first_hour)).or_default().push((war, 1));
-                at.entry(i64::from(membership.last_hour) + 1).or_default().push((war, -1));
-            }
-        }
-    }
-    changes
-        .into_iter()
-        .map(|(key, at)| {
-            let mut active: BTreeMap<&str, i32> = BTreeMap::new();
-            let mut groupings = Vec::new();
-            let mut at = at.into_iter().peekable();
-            while let Some((first, events)) = at.next() {
-                for (war, delta) in events {
-                    let count = active.entry(war).or_default();
-                    *count += delta;
-                    if *count == 0 {
-                        active.remove(war);
-                    }
-                }
-                let Some(&(next, _)) = at.peek() else { continue };
-                let war = match active.len() {
-                    1 => active.keys().next().map(|war| (*war).to_owned()),
-                    _ => None,
-                };
-                groupings.push(Grouping { first: first as i32, last: (next - 1) as i32, war, ambiguous: active.len() > 1 });
-            }
-            (key, groupings)
-        })
-        .collect()
-}
-
-fn grouping_at(groupings: &[Grouping], hour: i32) -> Option<&Grouping> {
-    let at = groupings.partition_point(|run| run.last < hour);
-    groupings.get(at).filter(|run| run.first <= hour)
+    let memberships = wars.into_iter().flat_map(|(war, held)| {
+        held.iter().map(move |membership| (war.to_owned(), RelationMembership { key: membership.key.lifetime(), first_hour: membership.first_hour, last_hour: membership.last_hour }))
+    });
+    game_model::casualties::lifetime_groupings(memberships, keys)
 }
 
 fn manifest(query: &Query<'_>) -> io::Result<Vec<HourSpan>> {

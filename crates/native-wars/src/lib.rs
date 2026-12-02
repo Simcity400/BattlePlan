@@ -33,6 +33,7 @@ pub mod territory_transfers;
 pub mod territory_transfers_view;
 pub mod war_choice;
 pub mod contribution_sides;
+pub mod casualty_breakdown;
 #[cfg(test)]
 mod territory_transfers_tests;
 #[cfg(test)]
@@ -55,6 +56,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&war_history::HISTORY),
     dataset::Registration::Chain(&war_history::LABELS),
     dataset::Registration::Chain(&territory_transfers::DATASET),
+    dataset::Registration::Chain(&casualty_breakdown::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -83,6 +85,7 @@ pub static VIEWS: &[&views::View] = &[
     &war_histories::COUNTRIES,
     &territory_transfers_view::TABLE,
     &contribution_sides::SIDES_VIEW,
+    &casualty_breakdown::DEFAULT,
 ];
 
 #[cfg(test)]
@@ -97,3 +100,5 @@ mod casualties_tests;
 mod scoreboard_tests;
 #[cfg(test)]
 mod war_histories_tests;
+#[cfg(test)]
+mod casualty_breakdown_tests;
