@@ -355,7 +355,7 @@ fn country(tag: &str) -> (&'static str, OptionValue) {
 }
 
 fn project(view: &'static View, options: &views::Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    let Program::Breakdown(program) = view.program else { panic!("{} is a ring", view.id()) };
+    let (Program::Breakdown(program) | Program::Stamped(views::Stamped::Breakdown(program))) = view.program else { panic!("{} is a ring", view.id()) };
     program(options, state, &Population::default(), beside, hour)
 }
 

@@ -84,7 +84,7 @@ pub static MILITARY_PRODUCTION: View = View {
     reads: &[Read { dataset: &SPENDING, params: &[("scope", Param::Option("factories"))] }],
     options: &[COUNTRY, FACTORIES],
     choose: Some(Choose { option: COUNTRY.name, prompt: PRODUCTION_CHOOSE }),
-    program: Program::Breakdown(production),
+    program: Program::Stamped(views::Stamped::Breakdown(production)),
 };
 
 pub static MILITARY_FACTORY: View = View {
@@ -97,7 +97,7 @@ pub static MILITARY_FACTORY: View = View {
     reads: FACTORY_READS,
     options: &[COUNTRY, EQUIPMENT],
     choose: Some(Choose { option: COUNTRY.name, prompt: FACTORY_CHOOSE }),
-    program: Program::Breakdown(factory),
+    program: Program::Stamped(views::Stamped::Breakdown(factory)),
 };
 
 pub static DOCKYARDS: View = View {
@@ -110,7 +110,7 @@ pub static DOCKYARDS: View = View {
     reads: DOCKYARD_READS,
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: DOCKYARD_CHOOSE }),
-    program: Program::Breakdown(dockyard),
+    program: Program::Stamped(views::Stamped::Breakdown(dockyard)),
 };
 
 pub static CONSTRUCTION_SPENDING: View = View {
@@ -123,5 +123,5 @@ pub static CONSTRUCTION_SPENDING: View = View {
     reads: &[Read { dataset: &CONSTRUCTION, params: &[] }],
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: BUILDING_CHOOSE }),
-    program: Program::Breakdown(construction),
+    program: Program::Stamped(views::Stamped::Breakdown(construction)),
 };

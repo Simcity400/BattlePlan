@@ -205,7 +205,7 @@ fn bombing_view_projects_suffered_and_inflicted_rings_through_shared_breakdown()
     let taken = states(&campaign, reg, &taken_inst);
     let dealt = states(&campaign, reg, &dealt_inst);
 
-    let Program::Breakdown(project) = bombing_view::DEFAULT.program else { panic!("expected breakdown program") };
+    let Program::Stamped(views::Stamped::Breakdown(project)) = bombing_view::DEFAULT.program else { panic!("expected breakdown program") };
     let unbound = bombing_view::DEFAULT.options([]).unwrap();
     assert!(project(&unbound, &taken[&2], &taken[&2].population, &Beside::NONE, 2).is_err());
 

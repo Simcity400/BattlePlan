@@ -36,5 +36,5 @@ pub static TABLE: View = View {
     reads: &[Read { dataset: &OCCUPIED_STATES, params: &[] }],
     options: &[],
     choose: None,
-    program: Program::Table(states),
+    program: Program::Stamped(views::Stamped::Table(states)),
 };

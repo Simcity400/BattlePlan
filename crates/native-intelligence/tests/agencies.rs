@@ -307,7 +307,7 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
 #[test]
 fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     let view = &agency_comparison::DEFAULT;
-    let Program::Table(program) = view.program else { panic!("agency comparison is a table view") };
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("agency comparison is a table view") };
     let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
     let defense_why = Reason::new("Counter-intelligence requires the recorded AGENCY_DEFENSE_LEVEL format template").unwrap();
     let mut table = Table::new(vec![

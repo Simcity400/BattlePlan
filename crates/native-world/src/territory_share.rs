@@ -314,5 +314,5 @@ pub static SHARE: View = View {
     reads: &[Read { dataset: &TERRITORY_SHARE, params: &[("measure", Param::Option("measure")), ("rule", Param::Option("rule"))] }],
     options: SHARE_OPTIONS,
     choose: None,
-    program: Program::Breakdown(project),
+    program: Program::Stamped(views::Stamped::Breakdown(project)),
 };

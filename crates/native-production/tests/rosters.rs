@@ -310,7 +310,7 @@ fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
 fn project(view: &'static View, tag: Option<&str>, state: &State, hour: i32) -> Result<Valid<TableModel>, String> {
     let given: Vec<(String, OptionValue)> = tag.into_iter().map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))).collect();
     let options = view.options(given).unwrap();
-    let Program::Table(f) = view.program else { panic!("expected table view") };
+    let (Program::Table(f) | Program::Stamped(views::Stamped::Table(f))) = view.program else { panic!("expected table view") };
     f(&options, state, &Population::default(), &Beside::NONE, hour)
 }
 

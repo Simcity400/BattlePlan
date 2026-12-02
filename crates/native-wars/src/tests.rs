@@ -594,7 +594,7 @@ fn occupied_states_are_keyed_by_state_a_function_of_the_recording_and_pinned() {
 #[test]
 fn the_occupied_states_table_sorts_by_resistance_and_shows_owner_and_occupier_with_their_flags() {
     let view: &View = &crate::occupied_states_table::TABLE;
-    let Program::Table(program) = view.program else { panic!("occupied states is a table") };
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("occupied states is a table") };
     let state = states_hours(&campaign(ORDINARY)).remove(&7).unwrap();
     let model = program(&view.options(Vec::new()).unwrap(), &state, &dataset::rows::population(&state), &views::Beside::NONE, 7).unwrap();
     let columns: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();

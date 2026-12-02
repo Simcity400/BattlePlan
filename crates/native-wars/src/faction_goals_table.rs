@@ -66,7 +66,7 @@ pub static TABLE: View = View {
     family: Family::Table,
     reads: &[Read { dataset: &FACTION_GOALS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }],
     options: &[COUNTRY, FACTION_OPTION],
-    program: Program::Table(goals),
+    program: Program::Stamped(views::Stamped::Table(goals)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
 
@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn a_chosen_faction_shows_its_own_goals_an_unset_one_follows_the_country_and_one_gone_by_the_hour_is_named() {
         let view = &super::TABLE;
-        let Program::Table(program) = view.program else { panic!("faction goals is a table") };
+        let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("faction goals is a table") };
         assert_eq!(view.hosted(), Ok(()), "the faction's choices are read beside the goals");
         let state = states(&crate::faction_goals::DATASET).remove(&10).unwrap();
         let sides = [members_side(10)];

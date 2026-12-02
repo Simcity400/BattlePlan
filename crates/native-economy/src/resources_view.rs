@@ -114,5 +114,5 @@ pub static BARS_VIEW: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
-    program: Program::BarsAt(resource_bars),
+    program: Program::Stamped(views::Stamped::Bars(resource_bars)),
 };

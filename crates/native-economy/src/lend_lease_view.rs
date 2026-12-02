@@ -41,5 +41,5 @@ pub static LEND_LEASE_VIEW: View = View {
     reads: READS,
     options: &[],
     choose: None,
-    program: Program::Table(lend_lease_table),
+    program: Program::Stamped(views::Stamped::Table(lend_lease_table)),
 };

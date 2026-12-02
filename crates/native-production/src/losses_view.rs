@@ -113,5 +113,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Breakdown(losses_ring),
+    program: Program::Stamped(views::Stamped::Breakdown(losses_ring)),
 };

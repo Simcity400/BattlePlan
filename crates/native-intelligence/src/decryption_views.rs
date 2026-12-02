@@ -202,7 +202,7 @@ pub static CIPHERS: View = View {
     reads: READS,
     options: CIPHER_OPTIONS,
     choose: None,
-    program: Program::Meter(project_ciphers),
+    program: Program::Stamped(views::Stamped::Meter(project_ciphers)),
 };
 
 pub static MATRIX: View = View {
@@ -215,5 +215,5 @@ pub static MATRIX: View = View {
     reads: READS,
     options: MATRIX_OPTIONS,
     choose: None,
-    program: Program::HeatMatrix(project_matrix),
+    program: Program::Stamped(views::Stamped::HeatMatrix(project_matrix)),
 };

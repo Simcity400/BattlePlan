@@ -126,7 +126,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Card(card),
+    program: Program::Stamped(views::Stamped::Card(card)),
 };
 
 #[cfg(test)]

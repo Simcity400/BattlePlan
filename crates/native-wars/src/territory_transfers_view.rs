@@ -181,5 +181,5 @@ pub static TABLE: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Table(transfers_table),
+    program: Program::Stamped(views::Stamped::Table(transfers_table)),
 };

@@ -94,7 +94,7 @@ pub static BUTTERFLY: View = View {
     reads: BAR_READS,
     options: OPTIONS,
     choose: None,
-    program: Program::BarsAt(butterfly),
+    program: Program::Stamped(views::Stamped::Bars(butterfly)),
 };
 
 pub static PAIRED: View = View {
@@ -107,7 +107,7 @@ pub static PAIRED: View = View {
     reads: BAR_READS,
     options: OPTIONS,
     choose: None,
-    program: Program::BarsAt(paired),
+    program: Program::Stamped(views::Stamped::Bars(paired)),
 };
 
 pub static BREAKDOWN: View = View {

@@ -33,5 +33,5 @@ pub static INVENTORY_VIEW: View = View {
     reads: READS,
     options: &[],
     choose: None,
-    program: Program::Table(inventory_table),
+    program: Program::Stamped(views::Stamped::Table(inventory_table)),
 };

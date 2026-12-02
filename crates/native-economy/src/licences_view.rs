@@ -16,5 +16,5 @@ pub static LICENCES_VIEW: View = View {
     reads: &[Read { dataset: &LICENCES, params: &[] }, LABELS],
     options: &[],
     choose: None,
-    program: Program::Flow(|_, s, _, b, h| flow(&LOOK, s, b, h)),
+    program: Program::Stamped(views::Stamped::Flow(|_, s, _, b, h| flow(&LOOK, s, b, h))),
 };

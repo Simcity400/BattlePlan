@@ -336,8 +336,8 @@ fn losses_butterfly_and_paired_views_rank_by_measure_compute_ratio_and_keep_side
     );
     assert_eq!(butterfly.hosted(), Ok(()));
     assert_eq!(paired.hosted(), Ok(()));
-    let Program::BarsAt(butterfly_fn) = butterfly.program else { panic!("expected Program::BarsAt") };
-    let Program::BarsAt(paired_fn) = paired.program else { panic!("expected Program::BarsAt") };
+    let Program::Stamped(views::Stamped::Bars(butterfly_fn)) = butterfly.program else { panic!("expected Program::BarsAt") };
+    let Program::Stamped(views::Stamped::Bars(paired_fn)) = paired.program else { panic!("expected Program::BarsAt") };
 
     let campaign = synthetic_losses_campaign();
     let by_hour = states(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));

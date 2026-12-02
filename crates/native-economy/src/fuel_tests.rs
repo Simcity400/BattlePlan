@@ -95,7 +95,7 @@ fn fuel_by_branch_bars_set_each_branchs_receipt_against_its_request() {
     let states = bake::testing::states(&campaign, Registration::Chain(&fuel_consumers::DATASET), &FUEL_CONSUMERS.instance(FUEL_CONSUMERS.defaults()));
     let countries = baked_countries(&campaign);
     BARS_VIEW.hosted().unwrap();
-    let Program::BarsAt(program) = BARS_VIEW.program else { panic!("fuel-branches/bars is a per-hour bars view") };
+    let Program::Stamped(views::Stamped::Bars(program)) = BARS_VIEW.program else { panic!("fuel-branches/bars is a per-hour bars view") };
     let h0 = at(&states, 0);
     let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
     let beside = Beside::new(BARS_VIEW.beside(), &sides);

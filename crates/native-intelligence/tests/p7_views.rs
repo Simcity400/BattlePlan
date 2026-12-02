@@ -152,7 +152,7 @@ fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tag
     let view = &who_spies_on_whom_matrix::MATRIX_VIEW;
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who spies on whom", "Matrix", "Intelligence"));
-    let Program::HeatMatrix(project) = view.program else { panic!("matrix view is HeatMatrix") };
+    let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("matrix view is HeatMatrix") };
     let sides = [Side::Read(Arc::new(country_states[&0].clone()))];
     let beside = Beside::new(view.beside(), &sides);
     let opts = view.options([]).unwrap();
@@ -324,7 +324,7 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let ciphers = &decryption_views::CIPHERS;
     assert_eq!(ciphers.hosted(), Ok(()));
     assert_eq!((ciphers.kind, ciphers.view, ciphers.title, ciphers.label, ciphers.group), ("decryption", "ciphers", "Decryption", "Ciphers", "Intelligence"));
-    let Program::Meter(project_ciphers) = ciphers.program else { panic!("ciphers is Meter") };
+    let Program::Stamped(views::Stamped::Meter(project_ciphers)) = ciphers.program else { panic!("ciphers is Meter") };
     let sides = [Side::Read(Arc::clone(&countries))];
     let beside = Beside::new(ciphers.beside(), &sides);
     let opts = ciphers.options([]).unwrap();
@@ -342,7 +342,7 @@ fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
     let matrix_view = &decryption_views::MATRIX;
     assert_eq!(matrix_view.hosted(), Ok(()));
     assert_eq!((matrix_view.kind, matrix_view.view, matrix_view.title, matrix_view.label, matrix_view.group), ("decryption", "matrix", "Decryption", "Who reads whom", "Intelligence"));
-    let Program::HeatMatrix(project_matrix) = matrix_view.program else { panic!("matrix is HeatMatrix") };
+    let Program::Stamped(views::Stamped::HeatMatrix(project_matrix)) = matrix_view.program else { panic!("matrix is HeatMatrix") };
     let m_beside = Beside::new(matrix_view.beside(), &sides);
     let m_opts = matrix_view.options([]).unwrap();
     let mmodel = project_matrix(&m_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
@@ -422,7 +422,7 @@ fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() 
     let view = &coverage_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("intel-network-coverage", "default", "Intel network coverage", "Matrix", "Intelligence"));
-    let Program::HeatMatrix(project) = view.program else { panic!("coverage is HeatMatrix") };
+    let Program::Stamped(views::Stamped::HeatMatrix(project)) = view.program else { panic!("coverage is HeatMatrix") };
     let sides = [Side::Read(countries), Side::Read(factories)];
     let beside = Beside::new(view.beside(), &sides);
 

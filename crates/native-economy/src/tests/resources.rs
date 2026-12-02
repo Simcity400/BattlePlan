@@ -177,7 +177,7 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first() {
     let instance = RESOURCES.instance(RESOURCES.defaults());
     let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
     let countries = baked_countries(&campaign);
-    let Program::BarsAt(program) = BARS_VIEW.program else { panic!("resource-balance/bars is a per-hour bars view") };
+    let Program::Stamped(views::Stamped::Bars(program)) = BARS_VIEW.program else { panic!("resource-balance/bars is a per-hour bars view") };
 
     let h0 = at(&states, 0);
     let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];

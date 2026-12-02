@@ -33,5 +33,5 @@ pub static REQUESTS_VIEW: View = View {
     reads: READS,
     options: &[],
     choose: None,
-    program: Program::Table(requests_table),
+    program: Program::Stamped(views::Stamped::Table(requests_table)),
 };
