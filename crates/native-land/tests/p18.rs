@@ -6,7 +6,7 @@ use dataset::army::{Groups, Part};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, recording_with_derived, snapshot};
 use dataset::{Facts, Registration, State};
 use native_land::army_parts::{self, ARMY_PARTS, UNATTRIBUTED_PART, part_of};
 use native_land::army_parts_view;
@@ -142,14 +142,14 @@ fn army_parts_campaign() -> Campaign {
         }
         if hour != 16 {
             let mut mix = vec![
-                ArmyMixRow { slot: 0, attribution: 0, token: 10, battalions: Recorded::Value(8) },
-                ArmyMixRow { slot: 0, attribution: 0, token: 11, battalions: if hour == 6 { Recorded::NotRecorded } else { Recorded::Value(4) } },
-                ArmyMixRow { slot: 0, attribution: 1, token: 10, battalions: Recorded::Value(10) },
-                ArmyMixRow { slot: 0, attribution: 1, token: 11, battalions: Recorded::Value(5) },
+                ArmyMixRow { slot: 0, attribution: 0, token: 10, battalions: 8 },
+                ArmyMixRow { slot: 0, attribution: 0, token: 11, battalions: if hour == 6 { -1 } else { 4 } },
+                ArmyMixRow { slot: 0, attribution: 1, token: 10, battalions: 10 },
+                ArmyMixRow { slot: 0, attribution: 1, token: 11, battalions: 5 },
             ];
             if hour != 7 {
-                mix.push(ArmyMixRow { slot: 1, attribution: 0, token: 10, battalions: Recorded::Value(if hour == 8 { 9 } else { 8 }) });
-                mix.push(ArmyMixRow { slot: 1, attribution: 1, token: 10, battalions: Recorded::Value(8) });
+                mix.push(ArmyMixRow { slot: 1, attribution: 0, token: 10, battalions: if hour == 8 { 9 } else { 8 } });
+                mix.push(ArmyMixRow { slot: 1, attribution: 1, token: 10, battalions: 8 });
             }
             snapshot(synthetic, TableId::ArmyMix, &mix);
         }
@@ -179,7 +179,7 @@ fn land_army_parts_splits_battalions_by_unit_group_with_unattributed_refusal_gap
     assert_eq!(read_owner.at(12, key(0, UNATTRIBUTED_PART)), Held::Value(3));
 
     assert!(matches!(read_owner.at(5, key(0, UNATTRIBUTED_PART)), Held::Missing(why) if why.contains("Battalions")));
-    assert!(matches!(read_owner.at(6, key(0, UNATTRIBUTED_PART)), Held::Missing(why) if why.contains("unit group")));
+    assert!(matches!(read_owner.at(6, key(0, UNATTRIBUTED_PART)), Held::Missing(why) if why.contains("negative")));
     assert!(matches!(read_owner.at(7, key(1, UNATTRIBUTED_PART)), Held::Missing(why) if why.contains("Part breakdown")));
     assert!(matches!(read_owner.at(8, key(1, UNATTRIBUTED_PART)), Held::Missing(why) if why.contains("exceeds")));
 
@@ -201,13 +201,48 @@ fn land_army_parts_splits_battalions_by_unit_group_with_unattributed_refusal_gap
 }
 
 #[test]
+fn land_army_parts_drops_stale_token_spelling_changed_during_refusal() {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("VNN", 1, 1, 101)]);
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"VNN".to_vec() }]);
+        let literal_0: &[u8] = if hour == 0 { b"armour" } else { b"infantry" };
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 0, literal: literal_0.to_vec() }, LexicalTokenRow { token: 1, literal: b"infantry".to_vec() }]);
+        snapshot(
+            synthetic,
+            TableId::ArmyTotals,
+            &[
+                ArmyTotalRow { slot: 0, owner_battalions: Recorded::Value(10), host_battalions: Recorded::Value(10), ..Default::default() },
+                ArmyTotalRow { slot: 1, owner_battalions: Recorded::Value(10), host_battalions: Recorded::Value(10), ..Default::default() },
+            ],
+        );
+        if hour != 1 {
+            snapshot(
+                synthetic,
+                TableId::ArmyMix,
+                &[
+                    ArmyMixRow { slot: 0, attribution: 0, token: 0, battalions: 3 },
+                    ArmyMixRow { slot: 1, attribution: 0, token: 1, battalions: 3 },
+                ],
+            );
+        }
+    });
+    let campaign = Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Chain(&army_parts::DATASET);
+    let owner = ARMY_PARTS.instance(ARMY_PARTS.defaults());
+    bake::testing::check_dataset(&campaign, reg, &owner, &[1]).unwrap();
+    let states = bake::testing::states(&campaign, reg, &owner);
+    assert_eq!(states[&0].table.rows().len(), 3);
+    assert_eq!(states[&2].table.rows().len(), 2);
+}
+
+#[test]
 fn land_army_parts_owner_stored_bytes_and_version_pin() {
     let ordinary = army_parts_campaign();
     let reg = Registration::Chain(&army_parts::DATASET);
     let owner = ARMY_PARTS.instance(ARMY_PARTS.defaults());
     bake::testing::check_dataset(&ordinary, reg, &owner, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &owner, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &owner, &CUTS, 1, "PENDING");
+    bake::testing::assert_pin(&ordinary, reg, &owner, &CUTS, 1, "4853 bytes 5c1df7c09ae21b763097e2162b6b060cae4a67bbcc7c298aa0889a7e6d2889f2");
 }
 
 #[test]
@@ -216,7 +251,7 @@ fn land_army_parts_host_stored_bytes_and_version_pin() {
     let reg = Registration::Chain(&army_parts::DATASET);
     let host = ARMY_PARTS.instance(ARMY_PARTS.params([("count", "host")]).unwrap());
     bake::testing::check_dataset(&ordinary, reg, &host, &CUTS).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &host, &CUTS, 1, "PENDING");
+    bake::testing::assert_pin(&ordinary, reg, &host, &CUTS, 1, "3827 bytes b21dcd41d4e3a00bdf2bdcfe696b535071c7c88b22c74b492baebd029da96259");
 }
 
 #[test]
@@ -292,8 +327,8 @@ fn army_breakdown_view_draws_stacked_unit_groups_and_steps() {
     assert_eq!(*stepped, *model);
 }
 
-fn supply_campaign() -> Campaign {
-    let recording = recording(1, |synthetic, hour| {
+fn supply_campaign_with(derived: &[(TableId, u32)]) -> Campaign {
+    let recording = recording_with_derived(1, derived, |synthetic, hour| {
         if hour != 16 {
             let mut rows = vec![
                 SupplyHealthRow {
@@ -315,6 +350,10 @@ fn supply_campaign() -> Campaign {
         }
     });
     Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 19), (0, 23, 40)], span: Span::new(0, 40).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn supply_campaign() -> Campaign {
+    supply_campaign_with(&[(TableId::SupplyHealth, 2)])
 }
 
 #[test]
@@ -339,13 +378,27 @@ fn land_supply_records_division_supply_bands_with_missing_negative_refusal_and_g
 }
 
 #[test]
+fn land_supply_withholds_unstamped_v1_supply_health_by_name() {
+    let campaign = supply_campaign_with(&[]);
+    let withheld = campaign.recording.withheld_reason(TableId::SupplyHealth.index());
+    assert!(withheld.is_some_and(|why| why.contains("SupplyHealth") && why.contains("version 1")), "expected SupplyHealth v1 withholding, got {withheld:?}");
+    let reg = Registration::Stream(&supply::DATASET);
+    let instance = SUPPLY.instance(SUPPLY.defaults());
+    let why = match bake::testing::bake_campaign(&campaign, &[(reg, instance)]) {
+        Ok(_) => panic!("unstamped SupplyHealth must be withheld, not baked"),
+        Err(why) => why,
+    };
+    assert!(why.contains("SupplyHealth") && why.contains("version 1"), "expected SupplyHealth v1 refusal, got {why}");
+}
+
+#[test]
 fn land_supply_stored_bytes_and_version_pin() {
     let ordinary = supply_campaign();
     let reg = Registration::Stream(&supply::DATASET);
     let instance = SUPPLY.instance(SUPPLY.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "PENDING");
+    bake::testing::check_dataset(&bake::testing::fixed_campaign_with_derived(&[(TableId::SupplyHealth, 2)]), reg, &instance, &[50, 120]).unwrap();
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "2784 bytes 741eeb92588581c7ca730cc899e4dacbf204bceb2c2f8efb5ddd7c715925d9d2");
 }
 
 #[test]
@@ -395,12 +448,14 @@ fn supply_health_view_draws_share_bands_and_steps() {
     );
 }
 
+const LOSSES_JAN_END: i32 = 735;
+const LOSSES_FEB_START: i32 = 744;
+
 fn losses_months_campaign() -> Campaign {
-    let jan_end = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1938, month: 1, day: 31, hour: 15 }).unwrap();
-    let feb_start = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1938, month: 2, day: 1, hour: 1 }).unwrap();
-    let first = jan_end;
-    let last = feb_start + 15;
-    let recording = recording(1, move |synthetic, hour| {
+    let first = LOSSES_JAN_END;
+    let last = LOSSES_FEB_START + 15;
+    let feb_start_u32 = LOSSES_FEB_START as u32;
+    let recording = recording(2, move |synthetic, hour| {
         let names = vec![
             TagNameRow { number: 0, tag: b"KRR".to_vec() },
             TagNameRow { number: 1, tag: b"MNN".to_vec() },
@@ -427,15 +482,15 @@ fn losses_months_campaign() -> Campaign {
                 CombatLogGroupRow { country: 100, group: 4u64 << 32 | 1, ordinal: 3 },
             ],
         );
-        if hour != feb_start + 5 {
+        if hour != feb_start_u32 + 5 {
             let mut mp = vec![
-                CombatLogManpowerRow { country: 100, group: 1, ordinal: 0, reason: 0, date: jan_end, losses_0: 420, losses_1: 80, losses_2: 15 },
-                CombatLogManpowerRow { country: 100, group: 2, ordinal: 0, reason: 0, date: jan_end, losses_0: 180, losses_1: 20, losses_2: 5 },
-                CombatLogManpowerRow { country: 100, group: 3, ordinal: 0, reason: 0, date: jan_end, losses_0: 999, losses_1: 999, losses_2: 999 },
-                CombatLogManpowerRow { country: 100, group: 4, ordinal: 0, reason: 0, date: jan_end, losses_0: 888, losses_1: 888, losses_2: 888 },
+                CombatLogManpowerRow { country: 100, group: 1, ordinal: 0, reason: 0, date: LOSSES_JAN_END, losses_0: 420, losses_1: 80, losses_2: 15 },
+                CombatLogManpowerRow { country: 100, group: 2, ordinal: 0, reason: 0, date: LOSSES_JAN_END, losses_0: 180, losses_1: 20, losses_2: 5 },
+                CombatLogManpowerRow { country: 100, group: 3, ordinal: 0, reason: 0, date: LOSSES_JAN_END, losses_0: 999, losses_1: 999, losses_2: 999 },
+                CombatLogManpowerRow { country: 100, group: 4, ordinal: 0, reason: 0, date: LOSSES_JAN_END, losses_0: 888, losses_1: 888, losses_2: 888 },
             ];
-            if hour >= feb_start + 2 {
-                mp.push(CombatLogManpowerRow { country: 100, group: 1, ordinal: 1, reason: 0, date: feb_start + 2, losses_0: 310, losses_1: 45, losses_2: 0 });
+            if hour >= feb_start_u32 + 2 {
+                mp.push(CombatLogManpowerRow { country: 100, group: 1, ordinal: 1, reason: 0, date: LOSSES_FEB_START + 2, losses_0: 310, losses_1: 45, losses_2: 0 });
             }
             snapshot(synthetic, TableId::CombatLogManpower, &mp);
         }
@@ -443,7 +498,7 @@ fn losses_months_campaign() -> Campaign {
     Campaign {
         facts: Facts::default(),
         recording,
-        stretches: vec![(0, first, feb_start + 7), (0, feb_start + 10, last)],
+        stretches: vec![(0, first, LOSSES_FEB_START + 7), (0, LOSSES_FEB_START + 10, last)],
         span: Span::new(first, last).unwrap(),
         witnessed: BTreeMap::new(),
     }
@@ -455,13 +510,14 @@ fn month_bucket_matches_calendar_month_boundaries() {
     let feb_first = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1938, month: 2, day: 1, hour: 1 }).unwrap();
     assert_eq!(month_bucket(jan_last), 1938 * 12);
     assert_eq!(month_bucket(feb_first), 1938 * 12 + 1);
+    assert_eq!(month_bucket(LOSSES_JAN_END) + 1, month_bucket(LOSSES_FEB_START));
 }
 
 #[test]
 fn land_losses_months_sums_surviving_armies_per_calendar_month_and_resets_at_month_boundary() {
     let campaign = losses_months_campaign();
-    let jan_end = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1938, month: 1, day: 31, hour: 15 }).unwrap();
-    let feb_start = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1938, month: 2, day: 1, hour: 1 }).unwrap();
+    let jan_end = LOSSES_JAN_END;
+    let feb_start = LOSSES_FEB_START;
     let reg = Registration::Stream(&losses_months::DATASET);
     let instance = LOSSES_MONTHS.instance(LOSSES_MONTHS.defaults());
     let read = bake::testing::series(&campaign, reg, &instance);
@@ -487,14 +543,12 @@ fn land_losses_months_sums_surviving_armies_per_calendar_month_and_resets_at_mon
 #[test]
 fn land_losses_months_stored_bytes_and_version_pin() {
     let ordinary = losses_months_campaign();
-    let jan_end = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1938, month: 1, day: 31, hour: 15 }).unwrap();
-    let feb_start = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1938, month: 2, day: 1, hour: 1 }).unwrap();
-    let cuts = [jan_end + 6, feb_start + 3];
+    let cuts = [6, 12];
     let reg = Registration::Stream(&losses_months::DATASET);
     let instance = LOSSES_MONTHS.instance(LOSSES_MONTHS.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &cuts).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &cuts, 1, "PENDING");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &cuts, 1, "2075 bytes b74dbc09bfa06219b9d69b59866a61086ff2160763f2c037673151cd6acdc6dc");
 }
 
 #[test]
