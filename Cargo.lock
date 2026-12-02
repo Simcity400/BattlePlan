@@ -5146,6 +5146,7 @@ dependencies = [
  "engine-executable",
  "engine-heap",
  "engine-native-land",
+ "game-model",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "log",

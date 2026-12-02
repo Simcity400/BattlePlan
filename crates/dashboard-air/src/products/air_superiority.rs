@@ -17,7 +17,7 @@ use dashboard_base::span::HourSpan;
 #[cfg(any(test, feature = "export-types"))]
 use ts_rs::TS;
 
-pub use replay_derive::air_superiority::{assignment, compose};
+pub use game_model::air_superiority::{BAD_BELOW, GOOD_ABOVE, SCALE, assignment, compose};
 pub mod index;
 pub mod timeline;
 
@@ -26,10 +26,7 @@ mod tests;
 
 use assignment::AssignedSide;
 use compose::{Compose, Operands, Pair, Roster, SidesCell, View};
-
-pub const SCALE: i32 = 100_000;
-pub const BAD_BELOW: i32 = 40_000;
-pub const GOOD_ABOVE: i32 = 60_000;
+use game_model::air_superiority::region_lead_and_total;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
@@ -715,54 +712,6 @@ fn side_ranks(sides: &[AirSide]) -> Vec<usize> {
         ranks.push(rank);
     }
     ranks
-}
-
-fn region_lead_and_total(cell: &compose::Cell, pairs: Option<&[Pair]>) -> (f64, i64) {
-    let Some(pairs) = pairs else {
-        return (f64::INFINITY, 0);
-    };
-    let by_raw: HashMap<u32, &Pair> = pairs.iter().map(|pair| (pair.raw, pair)).collect();
-    match cell {
-        compose::Cell::View { row: Some(raw), .. } => {
-            let Some(pair) = by_raw.get(raw) else {
-                return (f64::INFINITY, 0);
-            };
-            let friendly = pair.friendly.max(0);
-            let enemy = pair.enemy.max(0);
-            let total = friendly.saturating_add(enemy);
-            if total <= 0 {
-                return (f64::INFINITY, 0);
-            }
-            let lead = (friendly - enemy).abs() as f64 / total as f64;
-            (lead, total)
-        }
-        compose::Cell::Sides(cell) if cell.unknown.is_empty() => {
-            let mut total: i64 = 0;
-            let mut first: i64 = 0;
-            let mut second: i64 = 0;
-            for (_, _, raw) in &cell.parts {
-                let Some(pair) = by_raw.get(raw) else {
-                    return (f64::INFINITY, 0);
-                };
-                let score = pair.friendly.max(0);
-                if score <= 0 {
-                    continue;
-                }
-                total = total.saturating_add(score);
-                if score > first {
-                    second = first;
-                    first = score;
-                } else if score > second {
-                    second = score;
-                }
-            }
-            if total <= 0 {
-                return (f64::INFINITY, 0);
-            }
-            ((first - second) as f64 / total as f64, total)
-        }
-        _ => (f64::INFINITY, 0),
-    }
 }
 
 fn shown(cell: compose::Cell, region: u32, dictionary: &Dictionary<'_>, live: &Cells, columns: (usize, usize), enemy: bool, register_total: bool) -> AirCell {
