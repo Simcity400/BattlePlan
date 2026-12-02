@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use app_state::app::{App, AppEvent, Location, Section};
 use app_state::document::{Save, SaveEvent};
 use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme, Settings};
-use scene_style::TypeRole;
+use scene_style::{SpaceRole, TypeRole};
 
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
+use crate::icons::Icon;
 
 pub const CHOOSE: &str = "Choose…";
 pub const IMPORT_THEME: &str = "Import a theme…";
@@ -22,6 +23,10 @@ pub const BUILT_IN: &str = "BattlePlan";
 pub const WORKING: &str = "Working on the file…";
 pub const CANCEL_FILE: &str = "Stop";
 pub const BACK: &str = "Back to the campaign";
+pub const SEARCH_SETTINGS: &str = "Search settings";
+pub const NO_SETTINGS_MATCH: &str = "No matching settings.";
+pub const DETECT_FOLDERS: &str = "Detect folders";
+pub const WELCOME: &str = "Welcome to BattlePlan. Choose your game and Paradox user folders so country flags, portraits and map art can be drawn. Recorded campaign facts and names always come from your recordings.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Folder {
@@ -38,6 +43,22 @@ impl Folder {
             Folder::Game => "Game folder",
             Folder::User => "Paradox user folder",
             Folder::Recordings => "Recordings folder",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Folder::Game => "Install folder containing the game executable, flags and map art.",
+            Folder::User => "User data folder containing mods and DLC load order.",
+            Folder::Recordings => "Folder containing .battleplan campaign recordings.",
+        }
+    }
+
+    fn search_id(self) -> &'static str {
+        match self {
+            Folder::Game => "folders.game",
+            Folder::User => "folders.user",
+            Folder::Recordings => "folders.recordings",
         }
     }
 
@@ -62,29 +83,263 @@ impl Folder {
     }
 }
 
-pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Graphics, "Map"), (Section::Diagnostics, DIAGNOSTICS)];
+pub const SECTIONS: &[(Section, &str)] = &[
+    (Section::Folders, "Folders"),
+    (Section::Appearance, "Appearance"),
+    (Section::Graphics, "Map"),
+    (Section::Updates, "Updates"),
+    (Section::Diagnostics, DIAGNOSTICS),
+];
 
-fn section_icon(section: Section) -> crate::icons::Icon {
-    use crate::icons::Icon;
+fn section_label(section: Section) -> &'static str {
+    SECTIONS.iter().find(|(at, _)| *at == section).map_or("", |(_, label)| *label)
+}
+
+fn section_icon(section: Section) -> Icon {
     match section {
         Section::Folders => Icon::Folder,
         Section::Appearance => Icon::Palette,
         Section::Graphics => Icon::Map,
         Section::Updates => Icon::Download,
-        Section::Diagnostics => Icon::Monitor,
+        Section::Diagnostics => Icon::Info,
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingEntry {
+    pub id: &'static str,
+    pub section: Section,
+    pub title: &'static str,
+    pub keywords: &'static str,
+}
+
+const ENTRIES: &[SettingEntry] = &[
+    SettingEntry { id: "folders.game", section: Section::Folders, title: "Game folder", keywords: "install steam executable flags art hoi4" },
+    SettingEntry { id: "folders.user", section: Section::Folders, title: "Paradox user folder", keywords: "documents mods dlc user data" },
+    SettingEntry { id: "folders.detect", section: Section::Folders, title: "Detect folders", keywords: "auto locate scan steam" },
+    SettingEntry { id: "folders.recordings", section: Section::Folders, title: "Recordings folder", keywords: "library replays campaigns" },
+    SettingEntry { id: "appearance.dark_theme", section: Section::Appearance, title: "Dark scheme theme", keywords: "theme palette custom dark" },
+    SettingEntry { id: "appearance.light_theme", section: Section::Appearance, title: "Light scheme theme", keywords: "theme palette custom light" },
+    SettingEntry { id: "appearance.scheme", section: Section::Appearance, title: "Colour scheme", keywords: "dark light system mode color" },
+    SettingEntry { id: "appearance.motion", section: Section::Appearance, title: "Motion", keywords: "animation reduced transitions" },
+    SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart motion", keywords: "snappy smooth cinematic animation" },
+    SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback frame rate", keywords: "fps 30 60 120" },
+    SettingEntry { id: "appearance.contrast", section: Section::Appearance, title: "Contrast", keywords: "readability text" },
+    SettingEntry { id: "appearance.glass", section: Section::Appearance, title: "Glass", keywords: "blur translucency surface panel" },
+    SettingEntry { id: "appearance.chrome_glass", section: Section::Appearance, title: "Chrome glass", keywords: "sidebar header translucency" },
+    SettingEntry { id: "appearance.radius", section: Section::Appearance, title: "Corner radius", keywords: "rounded corners" },
+    SettingEntry { id: "map.vsync", section: Section::Graphics, title: "Vertical sync", keywords: "vsync tear frame rate display" },
+    SettingEntry { id: "map.interface_scale", section: Section::Graphics, title: "Interface scale %", keywords: "zoom ui size dpi" },
+    SettingEntry { id: "map.map_scale", section: Section::Graphics, title: "Map interface scale %", keywords: "map zoom ui size" },
+    SettingEntry { id: "map.fog", section: Section::Graphics, title: "Fog of war", keywords: "shroud visibility" },
+    SettingEntry { id: "map.day_night", section: Section::Graphics, title: "Day and night", keywords: "cycle lighting sun" },
+    SettingEntry { id: "map.allied_plans", section: Section::Graphics, title: "Allied plans", keywords: "battleplans arrows" },
+    SettingEntry { id: "map.diagnostics", section: Section::Graphics, title: "Diagnostics overlay", keywords: "fps debug stats overlay" },
+    SettingEntry { id: "map.muted", section: Section::Graphics, title: "Mute map audio", keywords: "sound volume quiet" },
+    SettingEntry { id: "updates.channel", section: Section::Updates, title: "Updates", keywords: "version release channel check" },
+    SettingEntry { id: "diagnostics.recording", section: Section::Diagnostics, title: "Recording", keywords: "campaign open branch" },
+    SettingEntry { id: "diagnostics.report", section: Section::Diagnostics, title: "Diagnostic report", keywords: "copy log support cache" },
+];
+
+pub fn matching_settings(query: &str) -> Vec<&'static SettingEntry> {
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    ENTRIES
+        .iter()
+        .filter(|entry| {
+            let haystack = format!("{} {} {}", entry.title, entry.keywords, section_label(entry.section)).to_lowercase();
+            terms.iter().all(|term| haystack.contains(term.as_str()))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SearchFlash {
+    target: &'static str,
+    started_at: f64,
+    scrolled: bool,
+}
+
+fn search_query_key() -> egui::Id {
+    egui::Id::new("settings search query")
+}
+
+fn search_index_key() -> egui::Id {
+    egui::Id::new("settings search index")
+}
+
+fn search_flash_key() -> egui::Id {
+    egui::Id::new("settings search flash")
+}
+
+fn settings_search_row(ui: &mut egui::Ui, kit: &Kit, query: &mut String, has_results: bool) -> (bool, bool, bool) {
+    let c = &kit.c;
+    let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.nav_row_height), egui::Sense::click());
+    let id = crate::chrome::search_id();
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    let radius = kit.radius(c.control_radius);
+    if row.hovered() || focused {
+        ui.painter().rect_filled(rect, radius, kit.ink(c.row_hover_band));
+    }
+    let lead = egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(rect.left() + c.nav_row_pad_x, rect.center().y), egui::Vec2::splat(c.nav_icon_size));
+    crate::icons::paint(ui.painter(), egui::Rect::from_center_size(lead.center(), egui::Vec2::splat(c.nav_glyph_size)), Icon::Search, kit.ink(c.quiet_ink));
+    let trailing = egui::Align2::RIGHT_CENTER.anchor_size(egui::pos2(rect.right() - kit.space(SpaceRole::Xs), rect.center().y), egui::Vec2::splat(c.nav_kbd_size));
+    let mut cleared = false;
+    if query.is_empty() && !focused {
+        ui.painter().rect_stroke(trailing, kit.radius(c.chip_radius), egui::Stroke::new(c.control_stroke, kit.ink(c.control_line)), egui::StrokeKind::Inside);
+        let key = ui.painter().layout_no_wrap("/".to_owned(), kit.font(c.nav_detail_font), kit.ink(c.quiet_ink));
+        ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(trailing.center(), key.size()).min, key, kit.ink(c.quiet_ink));
+    } else if !query.is_empty() {
+        let clear = ui.interact(trailing, id.with("clear"), egui::Sense::click());
+        clear.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Clear settings search"));
+        let ink = if clear.hovered() || clear.has_focus() { kit.ink(c.row_ink) } else { kit.ink(c.quiet_ink) };
+        crate::icons::paint(ui.painter(), egui::Rect::from_center_size(trailing.center(), egui::Vec2::splat(c.nav_chevron_size)), Icon::Close, ink);
+        if clear.clicked() {
+            query.clear();
+            cleared = true;
+        }
+    }
+    let x = rect.left() + c.nav_row_pad_x + c.nav_icon_size + c.nav_row_gap;
+    let field_rect = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(trailing.left() - kit.space(SpaceRole::Xs), rect.bottom()));
+    let field = ui.put(
+        field_rect,
+        egui::TextEdit::singleline(query)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .hint_text(kit.text(SEARCH_SETTINGS, c.nav_font, c.quiet_ink))
+            .font(kit.font(c.nav_font))
+            .text_color(kit.ink(c.row_ink))
+            .vertical_align(egui::Align::Center)
+            .desired_width(field_rect.width()),
+    );
+    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, SEARCH_SETTINGS));
+    if row.clicked() {
+        field.request_focus();
+    }
+    if field.has_focus() {
+        ui.painter().rect_stroke(rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Inside);
+        if has_results {
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, escape: true, ..Default::default() }));
+        }
+    }
+    let entered = (field.lost_focus() || field.has_focus()) && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let escaped = field.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape));
+    if escaped {
+        query.clear();
+        field.surrender_focus();
+        cleared = true;
+    }
+    (entered, cleared, field.has_focus())
+}
+
+fn search_result_row(ui: &mut egui::Ui, kit: &Kit, entry: &SettingEntry, selected: bool) -> egui::Response {
+    let c = &kit.c;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.campaign_row_height), egui::Sense::click());
+    let label = format!("{} · {}", entry.title, section_label(entry.section));
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_str());
+        info.selected = Some(selected);
+        info
+    });
+    let radius = kit.radius(c.control_radius);
+    if response.is_pointer_button_down_on() {
+        ui.painter().rect_filled(rect, radius, kit.ink(c.button_press_band));
+    } else if selected {
+        ui.painter().rect_filled(rect, radius, kit.ink(c.row_selected_band));
+    } else if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, radius, kit.ink(c.row_hover_band));
+    }
+    let lead = egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(rect.left() + c.nav_row_pad_x, rect.center().y), egui::Vec2::splat(c.nav_icon_size));
+    crate::icons::paint(ui.painter(), egui::Rect::from_center_size(lead.center(), egui::Vec2::splat(c.nav_glyph_size)), section_icon(entry.section), kit.ink(c.quiet_ink));
+    let x = rect.left() + c.nav_row_pad_x + c.nav_icon_size + c.nav_row_gap;
+    let width = (rect.right() - c.nav_row_pad_x - x).max(0.0);
+    let title = egui::WidgetText::from(kit.text(entry.title, c.nav_font, c.row_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), width, egui::TextStyle::Body);
+    let subtitle = egui::WidgetText::from(kit.text(section_label(entry.section), c.nav_detail_font, c.quiet_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), width, egui::TextStyle::Body);
+    let total = title.size().y + subtitle.size().y;
+    let top = rect.center().y - f32::midpoint(total, 0.0);
+    let title_h = title.size().y;
+    ui.painter().galley(egui::pos2(x, top), title, kit.ink(c.row_ink));
+    ui.painter().galley(egui::pos2(x, top + title_h), subtitle, kit.ink(c.quiet_ink));
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Inside);
+    }
+    response
+}
+
 pub fn nav(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
-    if crate::chrome::nav_row(ui, kit, crate::icons::Icon::ChevronLeft, BACK, false).clicked() {
+    if crate::chrome::nav_row(ui, kit, Icon::ChevronLeft, BACK, false).clicked() {
         acts.push(Act::app(AppEvent::Go(app.back())));
     }
     ui.add_space(kit.c.sidebar_pad);
-    for &(section, label) in SECTIONS {
-        if crate::chrome::nav_row(ui, kit, section_icon(section), label, app.location() == Location::Settings(section)).clicked() {
-            acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
+    let mut query = ui.ctx().data(|data| data.get_temp::<String>(search_query_key())).unwrap_or_default();
+    let preview_results = matching_settings(&query);
+    let (entered, cleared, focused) = settings_search_row(ui, kit, &mut query, !preview_results.is_empty());
+    let results = matching_settings(&query);
+    let mut selected = if cleared {
+        0
+    } else {
+        ui.ctx().data(|data| data.get_temp::<usize>(search_index_key())).unwrap_or(0)
+    };
+    if !results.is_empty() {
+        selected = selected.min(results.len() - 1);
+        if focused {
+            let (down, up) = ui.input(|input| (input.key_pressed(egui::Key::ArrowDown), input.key_pressed(egui::Key::ArrowUp)));
+            if down {
+                selected = (selected + 1) % results.len();
+            } else if up {
+                selected = (selected + results.len() - 1) % results.len();
+            }
+        }
+    } else {
+        selected = 0;
+    }
+    ui.add_space(kit.c.sidebar_pad);
+    let mut activate: Option<&'static SettingEntry> = None;
+    if !query.trim().is_empty() {
+        if entered && let Some(&entry) = results.get(selected) {
+            activate = Some(entry);
+        }
+        if results.is_empty() {
+            egui::Frame::new().inner_margin(Kit::margin(kit.c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| {
+                ui.label(kit.text(NO_SETTINGS_MATCH, kit.c.nav_detail_font, kit.c.quiet_ink));
+            });
+        } else {
+            egui::ScrollArea::vertical().id_salt("settings search results").auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (index, &entry) in results.iter().enumerate() {
+                    if search_result_row(ui, kit, entry, index == selected).clicked() {
+                        activate = Some(entry);
+                    }
+                }
+            });
+        }
+    } else {
+        for &(section, label) in SECTIONS {
+            if crate::chrome::nav_row(ui, kit, section_icon(section), label, app.location() == Location::Settings(section)).clicked() {
+                acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
+            }
         }
     }
+    if let Some(entry) = activate {
+        let now = ui.ctx().input(|input| input.time);
+        acts.push(Act::app(AppEvent::Go(Location::Settings(entry.section))));
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(search_flash_key(), SearchFlash { target: entry.id, started_at: now, scrolled: false });
+        });
+        query.clear();
+        selected = 0;
+    }
+    ui.ctx().data_mut(|data| {
+        if query.is_empty() {
+            data.remove::<String>(search_query_key());
+            data.remove::<usize>(search_index_key());
+        } else {
+            data.insert_temp(search_query_key(), query);
+            data.insert_temp(search_index_key(), selected);
+        }
+    });
 }
 
 fn change(acts: &mut Vec<Act>, next: Settings) {
@@ -104,34 +359,128 @@ pub const HELD_AT: &str = "Held at";
 pub const DRAFT_REFUSED: &str = "These colours can’t be used yet";
 pub const DIAGNOSTICS: &str = "Diagnostics";
 
+fn section_header(ui: &mut egui::Ui, kit: &Kit, title: &str, description: &str) {
+    let c = &kit.c;
+    egui::Frame::NONE.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(kit.text(title, c.settings_title_font, c.overlay_ink));
+        ui.add_space(c.popover_compact_pad);
+        ui.scope(|ui| {
+            ui.set_max_width(c.settings_desc_max_width);
+            ui.add(egui::Label::new(kit.text(description, TypeRole::Body, c.quiet_ink)).wrap());
+        });
+        ui.add_space(c.settings_block_gap);
+    });
+}
+
+fn block_heading(ui: &mut egui::Ui, kit: &Kit, title: &str, description: Option<&str>) {
+    let c = &kit.c;
+    egui::Frame::NONE.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(kit.text(title, c.heading_font, c.overlay_ink));
+        if let Some(desc) = description {
+            ui.add_space(c.popover_compact_pad);
+            ui.scope(|ui| {
+                ui.set_max_width(c.settings_desc_max_width);
+                ui.add(egui::Label::new(kit.text(desc, TypeRole::Body, c.quiet_ink)).wrap());
+            });
+        }
+        ui.add_space(c.popover_pad);
+    });
+}
+
+fn panel_group(ui: &mut egui::Ui, kit: &Kit, add: impl FnOnce(&mut egui::Ui)) {
+    kit_ui::panel_plate(kit).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui);
+    });
+}
+
+fn row_flash(ui: &egui::Ui, kit: &Kit, target_id: &str) -> (Option<egui::Color32>, bool) {
+    let c = &kit.c;
+    let Some(flash) = ui.ctx().data(|data| data.get_temp::<SearchFlash>(search_flash_key())) else {
+        return (None, false);
+    };
+    if flash.target != target_id {
+        return (None, false);
+    }
+    let duration = f64::from(scene_style::Motion { duration_ms: c.search_flash_ms, easing: kit.tokens.motion.hover.easing }.seconds());
+    let now = ui.ctx().input(|input| input.time);
+    let elapsed = (now - flash.started_at).max(0.0);
+    if duration <= 0.0 || elapsed >= duration {
+        ui.ctx().data_mut(|data| data.remove::<SearchFlash>(search_flash_key()));
+        return (None, false);
+    }
+    let strength = if kit.reduced { 1.0 } else { (1.0 - (elapsed / duration) as f32).clamp(0.0, 1.0) };
+    ui.ctx().request_repaint();
+    (Some(kit.ink(c.placeholder_band).gamma_multiply(strength)), !flash.scrolled)
+}
+
+fn settings_row(ui: &mut egui::Ui, kit: &Kit, target_id: &str, first: bool, add: impl FnOnce(&mut egui::Ui)) {
+    let c = &kit.c;
+    if !first {
+        let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.control_stroke), egui::Sense::hover());
+        ui.painter().rect_filled(line, 0.0, kit.ink(c.divider_line));
+    }
+    let (flash_fill, needs_scroll) = row_flash(ui, kit, target_id);
+    let mut frame = egui::Frame::new().inner_margin(Kit::margin(c.settings_row_pad_x, c.settings_row_pad_y));
+    if let Some(fill) = flash_fill {
+        frame = frame.fill(fill);
+    }
+    let response = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height((c.settings_row_min_height - c.settings_row_pad_y - c.settings_row_pad_y).max(0.0));
+        add(ui);
+    });
+    if needs_scroll {
+        response.response.scroll_to_me(Some(egui::Align::Center));
+        ui.ctx().data_mut(|data| {
+            if let Some(mut flash) = data.get_temp::<SearchFlash>(search_flash_key()) {
+                flash.scrolled = true;
+                data.insert_temp(search_flash_key(), flash);
+            }
+        });
+    }
+}
+
+fn row_label(ui: &mut egui::Ui, kit: &Kit, title: &str, hint: Option<&str>) {
+    let c = &kit.c;
+    egui::Frame::NONE.show(ui, |ui| {
+        ui.set_max_width(c.settings_hint_max_width);
+        ui.label(kit.text(title, TypeRole::BodyStrong, c.overlay_ink));
+        if let Some(hint) = hint {
+            ui.add_space(c.popover_compact_pad);
+            ui.add(egui::Label::new(kit.text(hint, TypeRole::Label, c.quiet_ink)).wrap());
+        }
+    });
+}
+
 pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused): (Option<&str>, &DraftRefused), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
     let settings = app.settings().value();
-    egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
-        let pad = kit.c.page_pad_x.round().clamp(0.0, f32::from(i8::MAX)) as i8;
-        egui::Frame::new().inner_margin(pad).show(ui, |ui| {
-            ui.set_max_width(kit.c.page_width);
-            if let Save::Failed { why, .. } = app.settings().state()
-                && kit_ui::notice(ui, kit, Severity::Error, &format!("Couldn’t save your settings: {why}"), Some(crate::chrome::TRY_AGAIN))
-            {
-                acts.push(Act::app(AppEvent::SettingsWrite(SaveEvent::Retry)));
+    let avail = ui.available_width();
+    let narrow = avail <= c.settings_narrow_below;
+    let pad_x = if narrow { c.settings_narrow_pad_x } else { c.page_pad_x };
+    let pad_top = pad_x;
+    let inner_w = (avail - pad_x - pad_x).max(c.min_content_width).min(c.settings_max_width);
+    let side = f32::midpoint((avail - inner_w).max(0.0), 0.0).max(pad_x);
+    egui::ScrollArea::vertical().id_salt(("settings", section)).auto_shrink([false, false]).show(ui, |ui| {
+        egui::Frame::new().inner_margin(Kit::insets(side, side, pad_top, c.settings_pad_bottom)).show(ui, |ui| {
+            ui.set_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if let Save::Failed { why, .. } = app.settings().state() {
+                if kit_ui::notice(ui, kit, Severity::Error, &format!("Couldn’t save your settings: {why}"), Some(crate::chrome::TRY_AGAIN)) {
+                    acts.push(Act::app(AppEvent::SettingsWrite(SaveEvent::Retry)));
+                }
+                ui.add_space(c.settings_row_pad_x);
             }
             match section {
-                Section::Folders => folders(ui, kit, settings, app.session(), drafts, acts),
+                Section::Folders => folders(ui, kit, app, drafts, acts),
                 Section::Appearance => appearance(ui, kit, app, settings, draft_refused, acts),
                 Section::Graphics => map(ui, kit, settings, acts),
-                Section::Diagnostics => {
-                    ui.horizontal(|ui| {
-                        kit_ui::heading(ui, kit, DIAGNOSTICS);
-                        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, COPY).clicked() {
-                            acts.push(Act::CopyDiagnostics);
-                        }
-                    });
-                    let mut text = diagnostics.unwrap_or_default();
-                    ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-                }
-                Section::Updates => {
-                    ui.label(kit.text(NOT_BUILT, TypeRole::Body, kit.c.quiet_ink));
-                }
+                Section::Updates => updates(ui, kit),
+                Section::Diagnostics => diagnostics_page(ui, kit, app, diagnostics, acts),
             }
         });
     });
@@ -141,128 +490,305 @@ pub fn for_this_session(path: &std::path::Path) -> String {
     format!("This session uses “{}”, given when BattlePlan was started. The folder saved here is used the next time.", path.display())
 }
 
-fn folders(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, session: &app_state::settings::Folders, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
-    kit_ui::heading(ui, kit, "Folders");
-    for &folder in Folder::ALL {
-        kit_ui::group(ui, kit, folder.label());
-        let saved = folder.get(settings).map(|path| path.display().to_string()).unwrap_or_default();
-        let id = egui::Id::new(("folder", folder));
-        let focused = ui.memory(|memory| memory.has_focus(id));
-        let draft = drafts.entry(folder).or_insert_with(|| saved.clone());
-        if !focused && *draft != saved {
-            *draft = saved.clone();
-        }
-        let response = kit_ui::field(ui, kit, draft, folder.label(), id);
-        if response.lost_focus() && draft.trim() != saved {
-            let typed = draft.trim();
-            change(acts, folder.with(settings, (!typed.is_empty()).then(|| PathBuf::from(typed))));
-        }
-        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, CHOOSE).on_hover_text(format!("Choose the {}", folder.label().to_lowercase())).clicked() {
-            acts.push(Act::PickFolder(folder));
-        }
-        let given = match folder {
-            Folder::Game => session.game.as_ref(),
-            Folder::User => session.user.as_ref(),
-            Folder::Recordings => session.recordings.as_ref(),
-        };
-        if let Some(path) = given {
-            ui.label(kit.text(&for_this_session(path), TypeRole::Body, kit.c.quiet_ink));
-        }
-    }
+#[derive(Clone, Copy)]
+struct RowMeta<'a> {
+    target_id: &'static str,
+    first: bool,
+    label: &'a str,
+    hint: Option<&'a str>,
 }
 
-fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, kit: &Kit, label: &str, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
-    kit_ui::group(ui, kit, label);
-    kit_ui::tabs(ui, kit, |ui| {
-        for (value, name) in options {
-            if kit_ui::tab(ui, kit, current == *value, name).clicked() && current != *value {
-                set(*value);
+struct SliderSpec<'a> {
+    value: &'a mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    integer: bool,
+    readout: &'a str,
+}
+
+fn folder_row(ui: &mut egui::Ui, kit: &Kit, app: &App, folder: Folder, first: bool, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let settings = app.settings().value();
+    let session = app.session();
+    settings_row(ui, kit, folder.search_id(), first, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = c.popover_gap;
+            row_label(ui, kit, folder.label(), Some(folder.hint()));
+            let saved = folder.get(settings).map(|path| path.display().to_string()).unwrap_or_default();
+            let id = egui::Id::new(("folder", folder));
+            let focused = ui.memory(|memory| memory.has_focus(id));
+            let draft = drafts.entry(folder).or_insert_with(|| saved.clone());
+            if !focused && *draft != saved {
+                *draft = saved.clone();
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = c.button_gap;
+                if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, CHOOSE)
+                    .on_hover_text(format!("Choose the {}", folder.label().to_lowercase()))
+                    .clicked()
+                {
+                    acts.push(Act::PickFolder(folder));
+                }
+                let response = kit_ui::field(ui, kit, draft, folder.label(), id);
+                if response.lost_focus() && draft.trim() != saved {
+                    let typed = draft.trim();
+                    change(acts, folder.with(settings, (!typed.is_empty()).then(|| PathBuf::from(typed))));
+                }
+            });
+            let given = match folder {
+                Folder::Game => session.game.as_ref(),
+                Folder::User => session.user.as_ref(),
+                Folder::Recordings => session.recordings.as_ref(),
+            };
+            if let Some(path) = given {
+                ui.add(egui::Label::new(kit.text(for_this_session(path), TypeRole::Label, c.quiet_ink)).wrap());
+            }
+        });
+    });
+}
+
+fn detect_row(ui: &mut egui::Ui, kit: &Kit, acts: &mut Vec<Act>) {
+    settings_row(ui, kit, "folders.detect", false, |ui| {
+        ui.horizontal(|ui| {
+            row_label(ui, kit, DETECT_FOLDERS, Some("Search Steam libraries and Documents without changing any game files."));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Search, DETECT_FOLDERS).clicked() {
+                    acts.push(Act::DetectFolders);
+                }
+            });
+        });
+    });
+}
+
+fn folders(ui: &mut egui::Ui, kit: &Kit, app: &App, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    section_header(ui, kit, "Folders", "Where BattlePlan finds game art, mods, and your campaign recordings.");
+    let resolved = app.folders();
+    if resolved.game.is_none() || resolved.user.is_none() {
+        kit_ui::accent_notice(ui, kit, Icon::Sparkle, WELCOME);
+        ui.add_space(c.settings_row_pad_x);
+    }
+    block_heading(ui, kit, "Game", Some("Used only for country flags, portraits and map art. Recorded campaign facts always come from your recordings."));
+    panel_group(ui, kit, |ui| {
+        folder_row(ui, kit, app, Folder::Game, true, drafts, acts);
+        folder_row(ui, kit, app, Folder::User, false, drafts, acts);
+        detect_row(ui, kit, acts);
+    });
+    ui.add_space(c.settings_block_gap);
+    block_heading(ui, kit, "Recordings", Some("Campaign recordings listed in your library."));
+    panel_group(ui, kit, |ui| {
+        folder_row(ui, kit, app, Folder::Recordings, true, drafts, acts);
+    });
+}
+
+fn choice_row<T: PartialEq + Copy>(ui: &mut egui::Ui, kit: &Kit, meta: RowMeta<'_>, current: T, options: &[(T, &str)], mut set: impl FnMut(T)) {
+    let c = &kit.c;
+    settings_row(ui, kit, meta.target_id, meta.first, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(kit.text(meta.label, TypeRole::BodyStrong, c.overlay_ink));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                kit_ui::tabs(ui, kit, |ui| {
+                    for (value, name) in options {
+                        if kit_ui::tab(ui, kit, current == *value, name).clicked() && current != *value {
+                            set(*value);
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(hint) = meta.hint {
+            ui.add_space(c.popover_compact_pad);
+            ui.scope(|ui| {
+                ui.set_max_width(c.settings_hint_max_width);
+                ui.add(egui::Label::new(kit.text(hint, TypeRole::Label, c.quiet_ink)).wrap());
+            });
         }
     });
+}
+
+fn slider_row(ui: &mut egui::Ui, kit: &Kit, meta: RowMeta<'_>, held_note: Option<&str>, spec: SliderSpec<'_>) -> bool {
+    let c = &kit.c;
+    let mut changed = false;
+    settings_row(ui, kit, meta.target_id, meta.first, |ui| {
+        ui.horizontal(|ui| {
+            egui::Frame::NONE.show(ui, |ui| {
+                ui.set_max_width(c.settings_hint_max_width);
+                ui.label(kit.text(meta.label, TypeRole::BodyStrong, c.overlay_ink));
+                if let Some(hint) = meta.hint {
+                    ui.add_space(c.popover_compact_pad);
+                    ui.add(egui::Label::new(kit.text(hint, TypeRole::Label, c.quiet_ink)).wrap());
+                }
+                if let Some(note) = held_note {
+                    ui.add_space(c.popover_compact_pad);
+                    ui.add(egui::Label::new(kit.text(note, TypeRole::Label, c.quiet_ink)).wrap());
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = c.notice_gap;
+                egui::Frame::new()
+                    .fill(kit.ink(c.button_band))
+                    .stroke(egui::Stroke::new(c.control_stroke, kit.ink(c.divider_line)))
+                    .corner_radius(kit.radius(c.chip_radius))
+                    .inner_margin(Kit::margin(c.row_pad_x, c.popover_compact_pad))
+                    .show(ui, |ui| {
+                        ui.set_width(c.settings_readout_width);
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                            ui.label(kit.text(spec.readout, TypeRole::Data, c.overlay_ink));
+                        });
+                    });
+                ui.scope(|ui| {
+                    ui.spacing_mut().slider_width = c.settings_slider_width;
+                    let mut slider = egui::Slider::new(spec.value, spec.range).show_value(false);
+                    if spec.integer {
+                        slider = slider.integer();
+                    }
+                    let response = ui.add(slider);
+                    response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(*spec.value), meta.label));
+                    changed = response.changed();
+                });
+            });
+        });
+    });
+    changed
+}
+
+fn switch_row(ui: &mut egui::Ui, kit: &Kit, meta: RowMeta<'_>, on: &mut bool) -> bool {
+    let mut changed = false;
+    settings_row(ui, kit, meta.target_id, meta.first, |ui| {
+        ui.horizontal(|ui| {
+            row_label(ui, kit, meta.label, meta.hint);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                changed = kit_ui::switch(ui, kit, on, meta.label).changed();
+            });
+        });
+    });
+    changed
 }
 
 fn themes(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
     use app_state::files::Files;
     use app_state::settings::{ThemeEditor, ThemeEvent};
+    let c = &kit.c;
     kit_ui::heading(ui, kit, "Themes");
+    egui::Frame::NONE.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.add_space(c.popover_compact_pad);
+        ui.scope(|ui| {
+            ui.set_max_width(c.settings_desc_max_width);
+            ui.add(egui::Label::new(kit.text("Choose a built-in or custom palette for dark and light modes.", TypeRole::Body, c.quiet_ink)).wrap());
+        });
+        ui.add_space(c.popover_pad);
+    });
     let mut listed = vec![(app_state::settings::DEFAULT_THEME.to_owned(), BUILT_IN.to_owned())];
     listed.extend(settings.themes.iter().map(|theme| (theme.id.clone(), theme.name.clone())));
     let mut out = Vec::new();
-    for (label, current, dark) in [("Dark scheme theme", &settings.appearance.dark_theme, true), ("Light scheme theme", &settings.appearance.light_theme, false)] {
-        kit_ui::group(ui, kit, label);
-        kit_ui::tabs(ui, kit, |ui| {
-            for (id, name) in &listed {
-                let tab = kit_ui::tab(ui, kit, current == id, name);
-                tab.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, current == id, format!("{label}: {name}")));
-                if tab.clicked() && current != id {
-                    let mut next = settings.clone();
-                    if dark {
-                        next.appearance.dark_theme = id.clone();
-                    } else {
-                        next.appearance.light_theme = id.clone();
-                    }
-                    out.push(next);
+    panel_group(ui, kit, |ui| {
+        for (index, (target_id, label, current, dark)) in [
+            ("appearance.dark_theme", "Dark scheme theme", &settings.appearance.dark_theme, true),
+            ("appearance.light_theme", "Light scheme theme", &settings.appearance.light_theme, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            settings_row(ui, kit, target_id, index == 0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(kit.text(label, TypeRole::BodyStrong, c.overlay_ink));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        kit_ui::tabs(ui, kit, |ui| {
+                            for (id, name) in &listed {
+                                let tab = kit_ui::tab(ui, kit, current == id, name);
+                                tab.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, current == id, format!("{label}: {name}")));
+                                if tab.clicked() && current != id {
+                                    let mut next = settings.clone();
+                                    if dark {
+                                        next.appearance.dark_theme = id.clone();
+                                    } else {
+                                        next.appearance.light_theme = id.clone();
+                                    }
+                                    out.push(next);
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+        }
+        for theme in &settings.themes {
+            settings_row(ui, kit, "appearance.custom_theme", false, |ui| {
+                ui.horizontal(|ui| {
+                    egui::Frame::NONE.show(ui, |ui| {
+                        ui.label(kit.text(&theme.name, TypeRole::Body, c.quiet_ink));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = c.button_gap;
+                        let export = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EXPORT_THEME);
+                        export.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EXPORT_THEME} “{}”", theme.name)));
+                        if export.clicked() {
+                            acts.push(Act::PickExport(theme.clone()));
+                        }
+                        let edit = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EDIT_THEME);
+                        edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EDIT_THEME} “{}”", theme.name)));
+                        if edit.clicked() {
+                            acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() })));
+                        }
+                    });
+                });
+            });
+        }
+        settings_row(ui, kit, "appearance.theme_actions", false, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = c.button_gap;
+                if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, NEW_THEME).clicked() {
+                    let taken = |id: &str| settings.themes.iter().any(|theme| theme.id == id);
+                    let id = (1..).map(|at: u32| format!("theme-{at}")).find(|id| !taken(id)).unwrap_or_default();
+                    let draft = app_state::settings::Theme { id, name: NEW_THEME.into(), dark: crate::theme_file::starting(scene_style::Mode::Dark), light: crate::theme_file::starting(scene_style::Mode::Light) };
+                    acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })));
                 }
-            }
+                if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, IMPORT_THEME).clicked() {
+                    acts.push(Act::PickTheme);
+                }
+                if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, STORE_IMAGE).clicked() {
+                    acts.push(Act::PickImage);
+                }
+            });
         });
-    }
+        match app.files().state() {
+            Files::Idle => {}
+            Files::Busy { .. } => {
+                settings_row(ui, kit, "appearance.file_status", false, |ui| {
+                    ui.horizontal(|ui| {
+                        egui::Frame::NONE.show(ui, |ui| {
+                            ui.label(kit.text(WORKING, TypeRole::Body, c.quiet_ink));
+                        });
+                        if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, CANCEL_FILE).clicked() {
+                            acts.push(Act::app(AppEvent::Files(app_state::files::FilesEvent::Cancel)));
+                        }
+                    });
+                });
+            }
+            Files::Failed { why, .. } => {
+                settings_row(ui, kit, "appearance.file_status", false, |ui| {
+                    if kit_ui::notice(ui, kit, Severity::Error, why, Some(crate::chrome::DISMISS)) {
+                        acts.push(Act::app(AppEvent::Files(app_state::files::FilesEvent::Dismiss)));
+                    }
+                });
+            }
+        }
+    });
     for next in out {
         change(acts, next);
     }
-    for theme in &settings.themes {
-        ui.horizontal(|ui| {
-            ui.label(kit.text(&theme.name, TypeRole::Body, kit.c.quiet_ink));
-            let edit = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EDIT_THEME);
-            edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EDIT_THEME} “{}”", theme.name)));
-            if edit.clicked() {
-                acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() })));
-            }
-            let export = kit_ui::button(ui, kit, Kind::Quiet, Size::Small, EXPORT_THEME);
-            export.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{EXPORT_THEME} “{}”", theme.name)));
-            if export.clicked() {
-                acts.push(Act::PickExport(theme.clone()));
-            }
-        });
-    }
-    ui.horizontal_wrapped(|ui| {
-        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, NEW_THEME).clicked() {
-            let taken = |id: &str| settings.themes.iter().any(|theme| theme.id == id);
-            let id = (1..).map(|at: u32| format!("theme-{at}")).find(|id| !taken(id)).unwrap_or_default();
-            let draft = app_state::settings::Theme { id, name: NEW_THEME.into(), dark: crate::theme_file::starting(scene_style::Mode::Dark), light: crate::theme_file::starting(scene_style::Mode::Light) };
-            acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: None, draft })));
-        }
-        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, IMPORT_THEME).clicked() {
-            acts.push(Act::PickTheme);
-        }
-        if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, STORE_IMAGE).clicked() {
-            acts.push(Act::PickImage);
-        }
-    });
-    match app.files().state() {
-        Files::Idle => {}
-        Files::Busy { .. } => {
-            ui.horizontal(|ui| {
-                ui.label(kit.text(WORKING, TypeRole::Body, kit.c.quiet_ink));
-                if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, CANCEL_FILE).clicked() {
-                    acts.push(Act::app(AppEvent::Files(app_state::files::FilesEvent::Cancel)));
-                }
-            });
-        }
-        Files::Failed { why, .. } => {
-            if kit_ui::notice(ui, kit, Severity::Error, why, Some(crate::chrome::DISMISS)) {
-                acts.push(Act::app(AppEvent::Files(app_state::files::FilesEvent::Dismiss)));
-            }
-        }
-    }
     if let ThemeEditor::Editing { draft, .. } = app.theme() {
+        ui.add_space(c.settings_row_pad_x);
         theme_editor(ui, kit, draft, draft_refused, acts);
     }
 }
 
 fn theme_editor(ui: &mut egui::Ui, kit: &Kit, draft: &app_state::settings::Theme, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
     use app_state::settings::ThemeEvent;
+    let c = &kit.c;
     kit.overlay().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = c.popover_gap;
         kit_ui::heading(ui, kit, &draft.name);
         let field = |ui: &mut egui::Ui, key: &str, label: &str, value: &str| -> Option<String> {
             let id = egui::Id::new(("theme", key));
@@ -277,13 +803,22 @@ fn theme_editor(ui: &mut egui::Ui, kit: &Kit, draft: &app_state::settings::Theme
         }
         for (mode, values, refused) in [("dark", &draft.dark, &draft_refused.dark), ("light", &draft.light, &draft_refused.light)] {
             if let Some(why) = refused {
-                ui.label(kit.text(&format!("{DRAFT_REFUSED} ({mode}): {why}"), TypeRole::Body, kit.c.error_ink));
+                ui.label(kit.text(format!("{DRAFT_REFUSED} ({mode}): {why}"), TypeRole::Body, c.error_ink));
             }
             for key in crate::theme_file::KEYS {
                 let label = format!("{key} ({mode})");
                 kit_ui::group(ui, kit, &label);
                 let value = values.get(key).cloned().unwrap_or_default();
-                if let Some(text) = field(ui, &format!("{mode}.{key}"), &label, &value) {
+                let mut edited = None;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = c.button_gap;
+                    let (swatch, _) = ui.allocate_exact_size(egui::Vec2::splat(c.settings_swatch_size), egui::Sense::hover());
+                    let fill = scene_style::Srgb8::from_hex(&value)
+                        .map_or_else(|_| kit.ink(c.button_band), |rgb| egui::Color32::from_rgb(rgb.r, rgb.g, rgb.b));
+                    ui.painter().rect(swatch, kit.radius(c.chip_radius), fill, egui::Stroke::new(c.control_stroke, kit.ink(c.control_line)), egui::StrokeKind::Inside);
+                    edited = field(ui, &format!("{mode}.{key}"), &label, &value);
+                });
+                if let Some(text) = edited {
                     let mut next = draft.clone();
                     let map = if mode == "dark" { &mut next.dark } else { &mut next.light };
                     map.insert(key.to_owned(), text);
@@ -291,7 +826,9 @@ fn theme_editor(ui: &mut egui::Ui, kit: &Kit, draft: &app_state::settings::Theme
                 }
             }
         }
+        ui.add_space(c.popover_gap);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = c.button_gap;
             if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, SAVE_THEME).clicked() {
                 acts.push(Act::app(AppEvent::Theme(ThemeEvent::Save)));
             }
@@ -303,8 +840,10 @@ fn theme_editor(ui: &mut egui::Ui, kit: &Kit, draft: &app_state::settings::Theme
 }
 
 fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draft_refused: &DraftRefused, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    section_header(ui, kit, "Appearance", "Themes, colour scheme, motion and glass surfaces.");
     themes(ui, kit, app, settings, draft_refused, acts);
-    kit_ui::heading(ui, kit, "Appearance");
+    ui.add_space(c.settings_block_gap);
     let look = &settings.appearance;
     let with = |edit: &dyn Fn(&mut Settings)| {
         let mut next = settings.clone();
@@ -312,64 +851,185 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
         next
     };
     let mut out = Vec::new();
-    choice(ui, kit, "Colour scheme", look.scheme, &[(Scheme::System, "System"), (Scheme::Light, "Light"), (Scheme::Dark, "Dark")], |scheme| out.push(with(&|s| s.appearance.scheme = scheme)));
-    choice(ui, kit, "Motion", look.motion, &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")], |motion| out.push(with(&|s| s.appearance.motion = motion)));
-    choice(ui, kit, "Chart motion", look.chart_motion, &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")], |motion| out.push(with(&|s| s.appearance.chart_motion = motion)));
-    let rate_shown = if look.frame_rate == FrameRate::Uncapped { FrameRate::Sixty } else { look.frame_rate };
-    choice(ui, kit, "Playback frame rate", rate_shown, &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120")], |rate| out.push(with(&|s| s.appearance.frame_rate = rate)));
+    block_heading(ui, kit, "Colour and motion", None);
+    panel_group(ui, kit, |ui| {
+        choice_row(
+            ui,
+            kit,
+            RowMeta { target_id: "appearance.scheme", first: true, label: "Colour scheme", hint: Some("Follow the operating system or lock BattlePlan to light or dark mode.") },
+            look.scheme,
+            &[(Scheme::System, "System"), (Scheme::Light, "Light"), (Scheme::Dark, "Dark")],
+            |scheme| out.push(with(&|s| s.appearance.scheme = scheme)),
+        );
+        choice_row(
+            ui,
+            kit,
+            RowMeta { target_id: "appearance.motion", first: false, label: "Motion", hint: Some("Control interface transitions and animated movement.") },
+            look.motion,
+            &[(Motion::System, "System"), (Motion::Full, "Full"), (Motion::Reduced, "Reduced")],
+            |motion| out.push(with(&|s| s.appearance.motion = motion)),
+        );
+        choice_row(
+            ui,
+            kit,
+            RowMeta { target_id: "appearance.chart_motion", first: false, label: "Chart motion", hint: Some("How quickly charts ease between values while scrubbing or playing.") },
+            look.chart_motion,
+            &[(ChartMotion::Snappy, "Snappy"), (ChartMotion::Smooth, "Smooth"), (ChartMotion::Cinematic, "Cinematic")],
+            |motion| out.push(with(&|s| s.appearance.chart_motion = motion)),
+        );
+        let rate_shown = if look.frame_rate == FrameRate::Uncapped { FrameRate::Sixty } else { look.frame_rate };
+        choice_row(
+            ui,
+            kit,
+            RowMeta { target_id: "appearance.frame_rate", first: false, label: "Playback frame rate", hint: Some("Target frame cadence during campaign playback.") },
+            rate_shown,
+            &[(FrameRate::Thirty, "30"), (FrameRate::Sixty, "60"), (FrameRate::HundredTwenty, "120")],
+            |rate| out.push(with(&|s| s.appearance.frame_rate = rate)),
+        );
+    });
+    ui.add_space(c.settings_block_gap);
+    block_heading(ui, kit, "Surface and glass", None);
     let used = &kit.tokens.appearance;
-    for (label, value, range, set, held) in [
-        ("Contrast", look.contrast, app_state::settings::CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32), None),
-        ("Glass", look.glass, app_state::settings::GLASS, |s, v| s.appearance.glass = v, Some(used.glass)),
-        ("Chrome glass", look.chrome_glass, app_state::settings::CHROME_GLASS, |s, v| s.appearance.chrome_glass = v, Some(used.chrome_glass)),
-        ("Corner radius", look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v, None),
-    ] {
-        let mut shown = value;
-        if ui.add(egui::Slider::new(&mut shown, range).text(kit.text(label, TypeRole::Body, kit.c.button_ink))).changed() && shown != value {
-            out.push(with(&|s| set(s, shown)));
+    panel_group(ui, kit, |ui| {
+        for (index, (target_id, label, hint, value, range, set, held)) in [
+            ("appearance.contrast", "Contrast", Some("Overall contrast of text and hairlines."), look.contrast, app_state::settings::CONTRAST, (|s: &mut Settings, v: f32| s.appearance.contrast = v) as fn(&mut Settings, f32), None),
+            ("appearance.glass", "Glass", Some("Translucency of cards and panels."), look.glass, app_state::settings::GLASS, |s, v| s.appearance.glass = v, Some(used.glass)),
+            ("appearance.chrome_glass", "Chrome glass", Some("Translucency of the sidebar and header."), look.chrome_glass, app_state::settings::CHROME_GLASS, |s, v| s.appearance.chrome_glass = v, Some(used.chrome_glass)),
+            ("appearance.radius", "Corner radius", Some("Roundness of panels and controls."), look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut shown = value;
+            let held_note = held
+                .filter(|used| format!("{used:.0}") != format!("{value:.0}"))
+                .map(|used| format!("{HELD_AT} {used:.0} so text stays readable on this theme (set to {value:.0})"));
+            let readout = format!("{shown:.0}%");
+            let meta = RowMeta { target_id, first: index == 0, label, hint };
+            let spec = SliderSpec { value: &mut shown, range, integer: false, readout: &readout };
+            if slider_row(ui, kit, meta, held_note.as_deref(), spec) && shown != value {
+                out.push(with(&|s| set(s, shown)));
+            }
         }
-        if let Some(used) = held.filter(|used| format!("{used:.0}") != format!("{value:.0}")) {
-            ui.label(kit.text(&format!("{HELD_AT} {used:.0} so text stays readable on this theme (set to {value:.0})"), TypeRole::Body, kit.c.quiet_ink));
-        }
-    }
+    });
     for next in out {
         change(acts, next);
     }
 }
 
 fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
-    kit_ui::heading(ui, kit, "Map");
+    let c = &kit.c;
+    section_header(ui, kit, "Map", "Display scaling, map layers and audio.");
     let map = &settings.map;
     let mut out = Vec::new();
-    for (label, value, set) in [
-        ("Vertical sync", map.vsync, (|s: &mut Settings, v: bool| s.map.vsync = v) as fn(&mut Settings, bool)),
-        ("Fog of war", map.fog, |s, v| s.map.fog = v),
-        ("Day and night", map.day_night, |s, v| s.map.day_night = v),
-        ("Allied plans", map.allied_plans, |s, v| s.map.allied_plans = v),
-        ("Diagnostics overlay", map.diagnostics, |s, v| s.map.diagnostics = v),
-        ("Mute map audio", map.muted, |s, v| s.map.muted = v),
-    ] {
-        let mut on = value;
-        if ui.checkbox(&mut on, kit.text(label, TypeRole::Body, kit.c.button_ink)).changed() {
+    block_heading(ui, kit, "Display", None);
+    panel_group(ui, kit, |ui| {
+        let mut vsync = map.vsync;
+        if switch_row(ui, kit, RowMeta { target_id: "map.vsync", first: true, label: "Vertical sync", hint: Some("Synchronise frames with your display refresh rate.") }, &mut vsync) {
             let mut next = settings.clone();
-            set(&mut next, on);
+            next.map.vsync = vsync;
             out.push(next);
         }
-    }
-    for (label, value, range, set) in [
-        ("Interface scale %", map.interface_scale, app_state::settings::INTERFACE_SCALE, (|s: &mut Settings, v: u16| s.map.interface_scale = v) as fn(&mut Settings, u16)),
-        ("Map interface scale %", map.map_scale, app_state::settings::MAP_SCALE, |s, v| s.map.map_scale = v),
-    ] {
-        let mut shown = f32::from(value);
-        if ui.add(egui::Slider::new(&mut shown, range).integer().text(kit.text(label, TypeRole::Body, kit.c.button_ink))).changed() && shown.round() as u16 != value {
-            let mut next = settings.clone();
-            set(&mut next, shown.round() as u16);
-            out.push(next);
+        for (target_id, label, hint, value, range, set) in [
+            ("map.interface_scale", "Interface scale %", Some("Scale of the sidebar, header and settings."), map.interface_scale, app_state::settings::INTERFACE_SCALE, (|s: &mut Settings, v: u16| s.map.interface_scale = v) as fn(&mut Settings, u16)),
+            ("map.map_scale", "Map interface scale %", Some("Scale of map labels and on-map controls."), map.map_scale, app_state::settings::MAP_SCALE, |s, v| s.map.map_scale = v),
+        ] {
+            let mut shown = f32::from(value);
+            let readout = format!("{value}%");
+            let meta = RowMeta { target_id, first: false, label, hint };
+            let spec = SliderSpec { value: &mut shown, range, integer: true, readout: &readout };
+            if slider_row(ui, kit, meta, None, spec) && shown.round() as u16 != value {
+                let mut next = settings.clone();
+                set(&mut next, shown.round() as u16);
+                out.push(next);
+            }
         }
-    }
+    });
+    ui.add_space(c.settings_block_gap);
+    block_heading(ui, kit, "World and audio", None);
+    panel_group(ui, kit, |ui| {
+        for (index, (target_id, label, hint, value, set)) in [
+            ("map.fog", "Fog of war", Some("Draw fog of war across unobserved territory."), map.fog, (|s: &mut Settings, v: bool| s.map.fog = v) as fn(&mut Settings, bool)),
+            ("map.day_night", "Day and night", Some("Show the moving day-and-night terminator."), map.day_night, |s, v| s.map.day_night = v),
+            ("map.allied_plans", "Allied plans", Some("Display allied battleplan arrows on the map."), map.allied_plans, |s, v| s.map.allied_plans = v),
+            ("map.diagnostics", "Diagnostics overlay", Some("Show frame timing and map renderer stats."), map.diagnostics, |s, v| s.map.diagnostics = v),
+            ("map.muted", "Mute map audio", Some("Silence sound effects played by the map view."), map.muted, |s, v| s.map.muted = v),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut on = value;
+            if switch_row(ui, kit, RowMeta { target_id, first: index == 0, label, hint }, &mut on) {
+                let mut next = settings.clone();
+                set(&mut next, on);
+                out.push(next);
+            }
+        }
+    });
     for next in out {
         change(acts, next);
     }
+}
+
+fn updates(ui: &mut egui::Ui, kit: &Kit) {
+    let c = &kit.c;
+    section_header(ui, kit, "Updates", "Application version and release channel.");
+    block_heading(ui, kit, "Version and channel", None);
+    panel_group(ui, kit, |ui| {
+        settings_row(ui, kit, "updates.channel", true, |ui| {
+            ui.horizontal(|ui| {
+                row_label(ui, kit, BUILT_IN, Some(NOT_BUILT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(kit.text(format!("v{}", env!("CARGO_PKG_VERSION")), TypeRole::Data, c.quiet_ink));
+                });
+            });
+        });
+    });
+}
+
+fn diagnostics_page(ui: &mut egui::Ui, kit: &Kit, app: &App, diagnostics: Option<&str>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    section_header(ui, kit, DIAGNOSTICS, "Active recording status and a copyable support report.");
+    block_heading(ui, kit, "Recording", None);
+    panel_group(ui, kit, |ui| {
+        settings_row(ui, kit, "diagnostics.recording", true, |ui| {
+            if let Some((recording, branch)) = app.campaigns().shown() {
+                let name = app.notes().value().name(recording);
+                let path = recording.path.display().to_string();
+                let range = format!(
+                    "{} – {}",
+                    widget_core::date::format_date_time(branch.extent.first),
+                    widget_core::date::format_date_time(branch.extent.last),
+                );
+                ui.horizontal(|ui| {
+                    row_label(ui, kit, name, Some(&path));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(kit.text(range, TypeRole::Data, c.quiet_ink));
+                    });
+                });
+            } else {
+                row_label(ui, kit, "Open campaign", Some(crate::chrome::NO_CAMPAIGN));
+            }
+        });
+    });
+    ui.add_space(c.settings_block_gap);
+    block_heading(ui, kit, "Report", None);
+    panel_group(ui, kit, |ui| {
+        settings_row(ui, kit, "diagnostics.report", true, |ui| {
+            ui.horizontal(|ui| {
+                row_label(ui, kit, DIAGNOSTICS, Some("Includes folders, theme settings, graphics state and cache size."));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if kit_ui::button_with_icon(ui, kit, false, Size::Small, Icon::Copy, COPY).clicked() {
+                        acts.push(Act::CopyDiagnostics);
+                    }
+                });
+            });
+        });
+        settings_row(ui, kit, "diagnostics.report_text", false, |ui| {
+            let mut text = diagnostics.unwrap_or_default();
+            ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+        });
+    });
 }
 
 pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
@@ -403,5 +1063,31 @@ pub fn prompt(ctx: &egui::Context, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
             });
         }
         app_state::leaving::Leaving::Staying | app_state::leaving::Leaving::Going { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_sections_list_every_section_including_updates() {
+        let sections: Vec<Section> = SECTIONS.iter().map(|(section, _)| *section).collect();
+        assert_eq!(sections, vec![Section::Folders, Section::Appearance, Section::Graphics, Section::Updates, Section::Diagnostics]);
+    }
+
+    #[test]
+    fn settings_search_matches_multi_word_queries_across_titles_keywords_and_sections() {
+        assert!(matching_settings("").is_empty());
+        assert!(matching_settings("   ").is_empty());
+        let fog = matching_settings("fog map");
+        assert!(fog.iter().any(|entry| entry.id == "map.fog" && entry.section == Section::Graphics));
+        let glass = matching_settings("chrome translucency");
+        assert!(glass.iter().any(|entry| entry.id == "appearance.chrome_glass" && entry.section == Section::Appearance));
+        let steam = matching_settings("steam flags");
+        assert!(steam.iter().any(|entry| entry.id == "folders.game" && entry.section == Section::Folders));
+        let updates = matching_settings("release channel");
+        assert!(updates.iter().any(|entry| entry.section == Section::Updates));
+        assert!(matching_settings("nonexistent-xyz-setting").is_empty());
     }
 }

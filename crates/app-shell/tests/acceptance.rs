@@ -506,7 +506,7 @@ fn the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus
     synthetic_of(&folder.join("bravo.battleplan"), b"campaign-bravo");
     let lib = folder.to_string_lossy().into_owned();
     let steps = script([
-        vec![frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("listed.json") })],
+        vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("listed.json") })],
         vec![json!({ "press": "alpha" }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("clicked.json") })],
         vec![json!({ "press": app_shell::chrome::SEARCH }), frames(1), json!({ "text": "brav" }), frames(1), json!({ "key": { "name": "Enter" } }), frames(1), json!("settle"), frames(2)],
     ]);
@@ -3095,6 +3095,7 @@ const DISABLED_CAPTIONS: &str = "Text that informs is drawn outside any disabled
 const GROUNDS: [&str; 4] = ["panel", "chrome", "overlay", "backdrop"];
 const CHROME: &str = "chrome";
 const PAGE: &str = "backdrop";
+const PANEL: &str = "panel";
 const CHROME_MENU: &str = "chrome+overlayPlate";
 const PAGE_PLATE: &str = "backdrop+overlayPlate";
 const PLATE: &str = "backdrop+overlayGround+overlayPlate";
@@ -3106,6 +3107,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "nav_group", CHROME, &[]),
     ("chrome.rs", "two_line_row", CHROME, &[]),
     ("chrome.rs", "brand", CHROME, &[]),
+    ("chrome.rs", "setup_note", CHROME, &[]),
     ("chrome.rs", "search_row", CHROME, &[]),
     ("chrome.rs", "campaigns", CHROME, &[]),
     ("chrome.rs", "library", CHROME, &[]),
@@ -3118,7 +3120,9 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "timeline_hover_readout", PLATE, &[]),
     ("chrome.rs", "notices", CHROME, &[]),
     ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
-    ("chrome.rs", "page", PAGE, &[]),
+    ("chrome.rs", "empty_analytics_page", PANEL, &[]),
+    ("chrome.rs", "map_refused_note", PAGE, &[]),
+    ("chrome.rs", "page", PANEL, &[]),
     ("chrome.rs", "detail_modal", PLATE, &[]),
     ("map_controls.rs", "segment", CHROME, &[]),
     ("arrange.rs", "tool", CHROME, &[]),
@@ -3171,13 +3175,22 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("components/calendar.rs", "calendar_time_row", PLATE, &[]),
     ("components/calendar.rs", "calendar_footer", PLATE, &[]),
     ("components/calendar.rs", "calendar_shortcut_button", PLATE, &[]),
+    ("settings_page.rs", "settings_search_row", CHROME, &[]),
+    ("settings_page.rs", "search_result_row", CHROME, &[]),
+    ("settings_page.rs", "nav", CHROME, &[]),
+    ("settings_page.rs", "section_header", PAGE, &[]),
+    ("settings_page.rs", "block_heading", PAGE, &[]),
+    ("settings_page.rs", "row_label", PANEL, &[]),
     ("settings_page.rs", "page", PAGE, &[]),
+    ("settings_page.rs", "folder_row", PANEL, &[]),
+    ("settings_page.rs", "detect_row", PANEL, &[]),
     ("settings_page.rs", "folders", PAGE, &[]),
-    ("settings_page.rs", "choice", PAGE, &[]),
-    ("settings_page.rs", "themes", PAGE, &[]),
+    ("settings_page.rs", "choice_row", PANEL, &[]),
+    ("settings_page.rs", "slider_row", PANEL, &[]),
+    ("settings_page.rs", "themes", PANEL, &[]),
     ("settings_page.rs", "theme_editor", PAGE_PLATE, &[]),
-    ("settings_page.rs", "appearance", PAGE, &[]),
-    ("settings_page.rs", "map", PAGE, &[]),
+    ("settings_page.rs", "updates", PANEL, &[]),
+    ("settings_page.rs", "diagnostics_page", PANEL, &[]),
     ("settings_page.rs", "prompt", PLATE, &[]),
     ("details/aircraft.rs", "trigger", CHROME, &[]),
     ("details/aircraft.rs", "popover", PLATE, &[]),
@@ -3752,18 +3765,18 @@ fn centre(snapshot: &Value, label: &str) -> (f64, f64) {
 #[test]
 fn a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch() {
     let run = Run::new("click-then-move");
-    let probe = run.play(script([vec![frames(2)]]), &[]);
+    let probe = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
     let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign map"));
-    let end = run.play(script([vec![frames(2), json!({ "click": { "x": settings.0, "y": settings.1 } }), json!({ "move": { "x": map.0, "y": map.1 } }), frames(2)]]), &[]);
+    let end = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2), json!({ "click": { "x": settings.0, "y": settings.1 } }), json!({ "move": { "x": map.0, "y": map.1 } }), frames(2)]]), &[]);
     assert!(end["app"]["location"].to_string().contains("Settings"), "the click on Settings opens Settings although the pointer moved on to Campaign map in the same batch: {}", end["app"]["location"]);
 }
 
 #[test]
 fn a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_neither() {
     let run = Run::new("press-drag-release");
-    let probe = run.play(script([vec![frames(2)]]), &[]);
+    let probe = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2)]]), &[]);
     let (settings, map) = (centre(&probe, "Settings"), centre(&probe, "Campaign map"));
-    let end = run.play(script([vec![frames(2), json!({ "down": { "x": map.0, "y": map.1 } }), json!({ "up": { "x": settings.0, "y": settings.1 } }), frames(2)]]), &[]);
+    let end = run.play(script([vec![app(json!({ "Go": "Map" })), frames(2), json!({ "down": { "x": map.0, "y": map.1 } }), json!({ "up": { "x": settings.0, "y": settings.1 } }), frames(2)]]), &[]);
     assert_eq!(end["app"]["location"], json!("Map"), "a press on Campaign map released on Settings does not open Settings");
 }
 
@@ -3781,7 +3794,7 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         let mut scaled = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
         scaled["map"]["interface_scale"] = json!(scale);
         let script_path = run.dir.join("native.json");
-        let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
+        let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" })), frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
         std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = run.dir.join("elsewhere");
         let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
@@ -4506,7 +4519,7 @@ fn one_click_in_the_library_shows_the_campaign_clicked() {
     synthetic_of(&folder.join("bravo.battleplan"), b"campaign-bravo");
     let lib = folder.to_string_lossy().into_owned();
     let steps = script([
-        vec![frames(1), json!("settle"), frames(2), json!({ "press": "alpha" }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("alpha.json") })],
+        vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), frames(2), json!({ "press": "alpha" }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("alpha.json") })],
         vec![json!({ "press": "bravo" }), frames(1), json!("settle"), frames(2)],
     ]);
     let end = run.play(steps, &["--library", &lib]);
@@ -4530,7 +4543,7 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
     let lib = folder.to_string_lossy().into_owned();
     let twin = format!("north · {}", Path::new("older").display());
     let steps = script([
-        vec![frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("listed.json") })],
+        vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("listed.json") })],
         vec![json!({ "press": twin }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("opened.json") })],
         vec![json!({ "press": app_shell::chrome::SEARCH }), frames(1), json!({ "text": "zz-none" }), frames(2), json!({ "snapshot": run.path("nomatch.json") })],
     ]);
@@ -4547,13 +4560,13 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
 
     let empty = run.dir.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
-    let rescan = vec![frames(1), json!("settle"), json!({ "until": { "label": app_shell::chrome::EMPTY_FOLDER, "frames": 6000 } }), json!({ "snapshot": run.path("blank.json") }), json!("hold-pool"), app(json!({ "Library": "Refresh" })), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(1)];
+    let rescan = vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), json!({ "until": { "label": app_shell::chrome::EMPTY_FOLDER, "frames": 6000 } }), json!({ "snapshot": run.path("blank.json") }), json!("hold-pool"), app(json!({ "Library": "Refresh" })), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(1)];
     run.play(script([rescan]), &["--library", &empty.to_string_lossy()]);
     let blank = run.snapshot("blank.json");
     assert!(find(&blank, app_shell::chrome::EMPTY_FOLDER).is_some(), "an empty folder says so: {:?}", labels(&blank));
     let held = run.snapshot("held.json");
     assert!(find(&held, app_shell::chrome::SCANNING).is_some(), "a scan in progress says so: {:?}", labels(&held));
-    let gone = run.play(script([vec![frames(1), json!("settle"), frames(2)]]), &["--library", &run.path("no-such-folder")]);
+    let gone = run.play(script([vec![app(json!({ "Go": "Map" })), frames(1), json!("settle"), frames(2)]]), &["--library", &run.path("no-such-folder")]);
     assert_eq!(gone["app"]["library"]["state"], "failed");
     assert!(find(&gone, app_shell::chrome::TRY_AGAIN).is_some(), "a failed scan names its reason and offers to try again");
 }
@@ -4801,4 +4814,74 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
 
     assert_eq!(written_pages(&run)["pages"][0]["layouts"][0]["placements"][0]["time"], json!({ "Range": { "from": 4, "to": 24 } }));
     assert_eq!(widget(&end, 1)["body"], "picture");
+}
+
+#[test]
+fn first_run_opens_folders_settings_and_dashboard_offers_one_game_folder_notice() {
+    use app_shell::chrome::{GAME_FOLDER_NOTICE, OPEN_FOLDER_SETTINGS, SETUP_NOTE};
+    use app_shell::settings_page::{DETECT_FOLDERS, WELCOME};
+    let run = Run::new("first-run-folders");
+    let recording = run.recording("campaign");
+    let steps = script([
+        vec![frames(2), json!({ "snapshot": run.path("start.json") })],
+        opened(&recording),
+        vec![json!({ "snapshot": run.path("dashboard.json") }), json!({ "press": OPEN_FOLDER_SETTINGS }), frames(2)],
+    ]);
+    let end = run.play(steps, &[]);
+    let start = run.snapshot("start.json");
+    assert_eq!(start["app"]["location"], json!({ "Settings": "Folders" }), "unset game folders open Settings > Folders on first run");
+    assert!(labels(&start).iter().any(|l| l == WELCOME), "welcome notice is shown on first run: {:?}", labels(&start));
+    assert!(find(&start, DETECT_FOLDERS).is_some(), "auto-detect button is offered");
+
+    let dashboard = run.snapshot("dashboard.json");
+    assert_eq!(dashboard["app"]["location"], json!("Analytics"));
+    assert!(find(&dashboard, SETUP_NOTE).is_some(), "sidebar shows setup note while game folder is unset");
+    assert!(labels(&dashboard).iter().any(|l| l == GAME_FOLDER_NOTICE), "dashboard shows one clear game folder notice");
+    assert!(find(&dashboard, OPEN_FOLDER_SETTINGS).is_some(), "dashboard notice offers a button to open folder settings");
+    assert_eq!(end["app"]["location"], json!({ "Settings": "Folders" }), "clicking Open folder settings opens Folders settings");
+
+    let ready_game = run.dir.join("game");
+    let ready_user = run.dir.join("user");
+    std::fs::create_dir_all(&ready_game).unwrap();
+    std::fs::create_dir_all(&ready_user).unwrap();
+    let ready = run.play(script([vec![frames(2)]]), &["--game", &ready_game.to_string_lossy(), "--user", &ready_user.to_string_lossy()]);
+    assert_eq!(ready["app"]["location"], json!("Map"), "when game and user folders are set, startup lands on the map");
+}
+
+#[test]
+fn settings_navigation_lists_updates_and_search_jumps_to_matching_section() {
+    use app_shell::settings_page::{DIAGNOSTICS, NOT_BUILT, SEARCH_SETTINGS};
+    let run = Run::new("settings-nav-search");
+    let steps = script([
+        vec![frames(2), json!({ "snapshot": run.path("nav.json") })],
+        vec![json!({ "press": "Updates" }), frames(2), json!({ "snapshot": run.path("updates.json") })],
+        vec![json!({ "press": SEARCH_SETTINGS }), frames(1), json!({ "text": "fog" }), frames(2), json!({ "key": { "name": "Enter" } }), frames(2)],
+    ]);
+    let end = run.play(steps, &[]);
+    let nav = run.snapshot("nav.json");
+    for section in ["Folders", "Appearance", "Map", "Updates", DIAGNOSTICS] {
+        assert!(find(&nav, section).is_some(), "settings sidebar lists {section}: {:?}", labels(&nav));
+    }
+    let updates = run.snapshot("updates.json");
+    assert_eq!(updates["app"]["location"], json!({ "Settings": "Updates" }));
+    assert!(labels(&updates).iter().any(|l| l == NOT_BUILT), "Updates shows NOT_BUILT in its section body");
+    assert_eq!(end["app"]["location"], json!({ "Settings": "Graphics" }), "search Enter jumps to the matching Map section");
+}
+
+#[test]
+fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
+    use app_shell::arrange::{ADD_PAGE, CLOSE_PICKER, SAVE};
+    use app_shell::chrome::{ADD_WIDGETS, EMPTY_PAGE};
+    let run = Run::new("empty-analytics-page");
+    let recording = run.recording("campaign");
+    let steps = script([
+        opened(&recording),
+        vec![json!({ "press": ADD_PAGE }), frames(2), json!({ "press": SAVE }), frames(3), json!({ "snapshot": run.path("empty.json") })],
+        vec![json!({ "press": ADD_WIDGETS }), frames(3)],
+    ]);
+    let end = run.play(steps, &[]);
+    let empty = run.snapshot("empty.json");
+    assert!(labels(&empty).iter().any(|l| l == EMPTY_PAGE), "empty page shows the empty state title: {:?}", labels(&empty));
+    assert!(find(&empty, ADD_WIDGETS).is_some(), "empty page offers Add widgets button");
+    assert!(find(&end, CLOSE_PICKER).is_some(), "Add widgets enters edit mode and opens the widget picker: {:?}", labels(&end));
 }

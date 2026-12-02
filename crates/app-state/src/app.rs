@@ -25,7 +25,7 @@ use crate::session::{Campaign, CampaignEffect, CampaignEvent, CampaignNotes, Cam
 use crate::settings::{Folders, PathSyntax, Settings, ThemeEditor, ThemeEffect, ThemeEvent};
 use crate::update::{Update, UpdateEffect, UpdateEvent};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Section {
     Folders,
     Appearance,
