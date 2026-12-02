@@ -904,7 +904,7 @@ impl Lcg {
     }
 }
 
-pub fn fixed_campaign() -> Campaign {
+fn fixed_campaign_plan() -> Plan {
     let mut lcg = Lcg(0x9e37_79b9_7f4a_7c15);
     let coverages = [Coverage::Truncated, Coverage::Unavailable, Coverage::NotRecorded];
     let mut runs: Vec<RunPlan> = (0..3)
@@ -936,7 +936,15 @@ pub fn fixed_campaign() -> Campaign {
             *hour = std::mem::replace(hour, HourPlan::gap()).covered(TableId::LexicalTokens, Coverage::Truncated);
         }
     }
-    Plan { start: 5, begin: Begin::Held, content: Some(dataset::testing::Content { renamed: 40, unknown: Some(90) }), runs }.write()
+    Plan { start: 5, begin: Begin::Held, content: Some(dataset::testing::Content { renamed: 40, unknown: Some(90) }), runs }
+}
+
+pub fn fixed_campaign() -> Campaign {
+    fixed_campaign_plan().write()
+}
+
+pub fn fixed_campaign_with_derived(derived: &[(TableId, u32)]) -> Campaign {
+    fixed_campaign_plan().write_with_derived(derived)
 }
 
 pub fn countries_campaign(count: u32, hours: u32) -> Campaign {

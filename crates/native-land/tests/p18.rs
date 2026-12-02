@@ -6,7 +6,7 @@ use dataset::army::{Groups, Part};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, recording_with_derived, snapshot};
 use dataset::{Facts, Registration, State};
 use native_land::army_parts::{self, ARMY_PARTS, UNATTRIBUTED_PART, part_of};
 use native_land::army_parts_view;
@@ -201,6 +201,41 @@ fn land_army_parts_splits_battalions_by_unit_group_with_unattributed_refusal_gap
 }
 
 #[test]
+fn land_army_parts_drops_stale_token_spelling_changed_during_refusal() {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("VNN", 1, 1, 101)]);
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"VNN".to_vec() }]);
+        let literal_0: &[u8] = if hour == 0 { b"armour" } else { b"infantry" };
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 0, literal: literal_0.to_vec() }, LexicalTokenRow { token: 1, literal: b"infantry".to_vec() }]);
+        snapshot(
+            synthetic,
+            TableId::ArmyTotals,
+            &[
+                ArmyTotalRow { slot: 0, owner_battalions: Recorded::Value(10), host_battalions: Recorded::Value(10), ..Default::default() },
+                ArmyTotalRow { slot: 1, owner_battalions: Recorded::Value(10), host_battalions: Recorded::Value(10), ..Default::default() },
+            ],
+        );
+        if hour != 1 {
+            snapshot(
+                synthetic,
+                TableId::ArmyMix,
+                &[
+                    ArmyMixRow { slot: 0, attribution: 0, token: 0, battalions: 3 },
+                    ArmyMixRow { slot: 1, attribution: 0, token: 1, battalions: 3 },
+                ],
+            );
+        }
+    });
+    let campaign = Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 2)], span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Chain(&army_parts::DATASET);
+    let owner = ARMY_PARTS.instance(ARMY_PARTS.defaults());
+    bake::testing::check_dataset(&campaign, reg, &owner, &[1]).unwrap();
+    let states = bake::testing::states(&campaign, reg, &owner);
+    assert_eq!(states[&0].table.rows().len(), 3);
+    assert_eq!(states[&2].table.rows().len(), 2);
+}
+
+#[test]
 fn land_army_parts_owner_stored_bytes_and_version_pin() {
     let ordinary = army_parts_campaign();
     let reg = Registration::Chain(&army_parts::DATASET);
@@ -292,8 +327,8 @@ fn army_breakdown_view_draws_stacked_unit_groups_and_steps() {
     assert_eq!(*stepped, *model);
 }
 
-fn supply_campaign() -> Campaign {
-    let recording = recording(1, |synthetic, hour| {
+fn supply_campaign_with(derived: &[(TableId, u32)]) -> Campaign {
+    let recording = recording_with_derived(1, derived, |synthetic, hour| {
         if hour != 16 {
             let mut rows = vec![
                 SupplyHealthRow {
@@ -315,6 +350,10 @@ fn supply_campaign() -> Campaign {
         }
     });
     Campaign { facts: Facts::default(), recording, stretches: vec![(0, 0, 19), (0, 23, 40)], span: Span::new(0, 40).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn supply_campaign() -> Campaign {
+    supply_campaign_with(&[(TableId::SupplyHealth, 2)])
 }
 
 #[test]
@@ -339,13 +378,27 @@ fn land_supply_records_division_supply_bands_with_missing_negative_refusal_and_g
 }
 
 #[test]
+fn land_supply_withholds_unstamped_v1_supply_health_by_name() {
+    let campaign = supply_campaign_with(&[]);
+    let withheld = campaign.recording.withheld_reason(TableId::SupplyHealth.index());
+    assert!(withheld.is_some_and(|why| why.contains("SupplyHealth") && why.contains("version 1")), "expected SupplyHealth v1 withholding, got {withheld:?}");
+    let reg = Registration::Stream(&supply::DATASET);
+    let instance = SUPPLY.instance(SUPPLY.defaults());
+    let why = match bake::testing::bake_campaign(&campaign, &[(reg, instance)]) {
+        Ok(_) => panic!("unstamped SupplyHealth must be withheld, not baked"),
+        Err(why) => why,
+    };
+    assert!(why.contains("SupplyHealth") && why.contains("version 1"), "expected SupplyHealth v1 refusal, got {why}");
+}
+
+#[test]
 fn land_supply_stored_bytes_and_version_pin() {
     let ordinary = supply_campaign();
     let reg = Registration::Stream(&supply::DATASET);
     let instance = SUPPLY.instance(SUPPLY.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
-    bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "PENDING");
+    bake::testing::check_dataset(&bake::testing::fixed_campaign_with_derived(&[(TableId::SupplyHealth, 2)]), reg, &instance, &[50, 120]).unwrap();
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "2784 bytes 741eeb92588581c7ca730cc899e4dacbf204bceb2c2f8efb5ddd7c715925d9d2");
 }
 
 #[test]
