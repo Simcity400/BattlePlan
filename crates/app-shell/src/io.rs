@@ -91,9 +91,9 @@ impl Reader {
         {
             return countries.clone();
         }
-        let inputs = bake::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
+        let inputs = bake_app::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
         let path = self.path();
-        let countries = crate::revision::follow(&path, &self.revision()).and_then(|()| bake::open_with(&path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}"))).and_then(crate::header::Countries::read).map(Arc::new);
+        let countries = crate::revision::follow(&path, &self.revision()).and_then(|()| bake_app::sourced_with(&path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}"))).and_then(crate::header::Countries::read).map(Arc::new);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
         countries
     }

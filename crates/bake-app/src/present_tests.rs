@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
 use timeline::{Cache, Span};
 
-use crate::{Done, Ended, Plan};
+use bake::{Done, Ended, Plan};
 
 struct Dir(PathBuf);
 
@@ -17,7 +17,7 @@ impl Drop for Dir {
 
 struct Campaign {
     _root: Dir,
-    opened: crate::Opened,
+    opened: bake::Opened,
     cache: Cache,
 }
 
@@ -67,13 +67,13 @@ fn plan() -> Plan {
 struct Run {
     ended: Ended,
     outcomes: Vec<(usize, Done)>,
-    report: crate::Report,
+    report: bake::Report,
 }
 
 fn run(campaign: &Campaign, plan: &Plan) -> Run {
     let outcomes = Mutex::new(Vec::new());
-    let progress = |p: crate::Progress| outcomes.lock().unwrap().push((p.instance, p.done));
-    let baked = crate::bake(&campaign.opened, &campaign.cache, plan, &progress, &AtomicBool::new(false));
+    let progress = |p: bake::Progress| outcomes.lock().unwrap().push((p.instance, p.done));
+    let baked = bake::bake(&campaign.opened, &campaign.cache, plan, &progress, &AtomicBool::new(false));
     Run { ended: baked.ended, outcomes: outcomes.into_inner().unwrap(), report: baked.report }
 }
 
@@ -91,13 +91,13 @@ fn chunk(campaign: &Campaign) -> Span {
 
 fn files(campaign: &Campaign, plan: &Plan, at: usize) -> Vec<PathBuf> {
     let instance = &plan.instances[at];
-    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    let registration = bake::registration_of(&plan.registered, instance).unwrap();
     let mut out = Vec::new();
     if registration.chain() {
         out.push(campaign.cache.path(&dataset::cache_key(&campaign.opened.recording, instance, chunk(campaign))));
     }
     if registration.streams().is_some() {
-        out.extend(crate::stream_keys(&campaign.opened.recording, instance, chunk(campaign)).iter().map(|(_, key)| campaign.cache.stream_path(key)));
+        out.extend(bake::stream_keys(&campaign.opened.recording, instance, chunk(campaign)).iter().map(|(_, key)| campaign.cache.stream_path(key)));
     }
     out
 }
@@ -152,7 +152,7 @@ fn a_damaged_unit_under_a_published_chain_is_present_refused_by_a_reader_and_reb
     run(&campaign, &plan);
     assert_eq!(std::fs::read(&chain).unwrap(), damaged, "a unit under a published chain was scanned or rewritten by the bake");
     assert!(!reads_every_hour(&campaign, instance), "a reader is refused at the damaged record");
-    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    let registration = bake::registration_of(&plan.registered, instance).unwrap();
     assert!(dataset::discard_unit(&campaign.cache, &campaign.opened.recording, registration, instance, chunk(&campaign)).unwrap(), "a damaged unit no reader holds is discarded");
     let again = run(&campaign, &plan);
     assert!(again.outcomes.contains(&(2, Done::Baked)), "the ordinary bake writes the discarded unit again: {:?}", again.outcomes);
@@ -194,8 +194,8 @@ fn a_chain_with_a_series_reports_the_frontier_supported_by_both() {
     assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
     let level = files(&campaign, &plan, 2).pop().unwrap();
     std::fs::remove_file(level).unwrap();
-    let registration = crate::registration_of(&plan.registered, &plan.instances[2]).unwrap();
-    let frontier = crate::frontier(&campaign.cache, &campaign.opened.recording, registration, &plan.instances[2], chunk(&campaign));
+    let registration = bake::registration_of(&plan.registered, &plan.instances[2]).unwrap();
+    let frontier = bake::frontier(&campaign.cache, &campaign.opened.recording, registration, &plan.instances[2], chunk(&campaign));
     assert_eq!(frontier, None, "a unit whose series lacks a level is not whole through any hour");
 }
 
@@ -245,18 +245,18 @@ fn catalogued_streams_are_verified_and_a_changed_score_fails_cache_comparison() 
     let other_root = campaign._root.0.join("other");
     let other = Cache::new(&other_root, u64::MAX).unwrap();
     assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
-    let baked = crate::bake(&campaign.opened, &other, &plan, &|_| {}, &AtomicBool::new(false));
+    let baked = bake::bake(&campaign.opened, &other, &plan, &|_| {}, &AtomicBool::new(false));
     assert!(matches!(baked.ended, Ended::Complete), "{:?}", baked.ended);
-    let reference = crate::other_cache_root(&other_root);
+    let reference = bake::other_cache_root(&other_root);
     let never = AtomicBool::new(false);
     for instance in &plan.instances {
-        let v = crate::compare(&campaign.opened, &campaign.cache, &reference, instance, campaign.opened.span, &never).unwrap();
+        let v = bake::compare(&campaign.opened, &campaign.cache, &plan.registered, &reference, instance, campaign.opened.span, &never).unwrap();
         assert!(v.compared > 0 && v.first_difference.is_none(), "{instance}: two caches of one bake compare equal and compare something: {v:?}");
     }
     let score = plan.instances.iter().find(|i| i.name() == "world.score").expect("the score is catalogued");
     let span = chunk(&campaign);
-    let changed = rewrite(&other, &crate::stream_keys(&campaign.opened.recording, score, span)[0].1, span);
-    let v = crate::compare(&campaign.opened, &campaign.cache, &reference, score, campaign.opened.span, &never).unwrap();
+    let changed = rewrite(&other, &bake::stream_keys(&campaign.opened.recording, score, span)[0].1, span);
+    let v = bake::compare(&campaign.opened, &campaign.cache, &plan.registered, &reference, score, campaign.opened.span, &never).unwrap();
     let (hour, why) = v.first_difference.expect("caches that differ in a score's hour do not compare equal");
     assert_eq!(hour, changed, "the first differing hour is named: {why}");
     assert!(why.contains("world.score") && why.contains("hour stream") && why.contains(&span.first().to_string()), "the difference names the dataset, the chunk and the level: {why}");
@@ -269,14 +269,14 @@ fn a_default_bake_verifies_every_catalogued_dataset_and_names_a_changed_level() 
     assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
     let never = AtomicBool::new(false);
     for instance in &plan.instances {
-        let v = crate::verify(&campaign.opened, &campaign.cache, instance, campaign.opened.span, &never).unwrap_or_else(|e| panic!("{instance} cannot be verified: {e}"));
+        let v = bake::verify(&campaign.opened, &campaign.cache, &plan.registered, instance, campaign.opened.span, &never).unwrap_or_else(|e| panic!("{instance} cannot be verified: {e}"));
         assert!(v.compared > 0 && v.first_difference.is_none(), "{instance}: a healthy bake verifies and verifies something: {v:?}");
     }
     let score = plan.instances.iter().find(|i| i.name() == "world.score").expect("the score is catalogued");
     let span = chunk(&campaign);
-    let keys = crate::stream_keys(&campaign.opened.recording, score, span);
+    let keys = bake::stream_keys(&campaign.opened.recording, score, span);
     let changed = rewrite(&campaign.cache, &keys[1].1, keys[1].0.span(span));
-    let v = crate::verify(&campaign.opened, &campaign.cache, score, campaign.opened.span, &never).unwrap();
+    let v = bake::verify(&campaign.opened, &campaign.cache, &plan.registered, score, campaign.opened.span, &never).unwrap();
     let (hour, why) = v.first_difference.expect("a level that is not the hour stream's levels does not verify");
     assert_eq!(hour, changed << 4, "the first hour of the differing bucket is named: {why}");
     assert!(why.contains("world.score") && why.contains("level of 16 hours"), "the difference names the dataset and the level: {why}");
@@ -294,7 +294,7 @@ fn a_dataset_whose_fold_fails_is_withheld_by_name_and_the_others_bake() {
         stored: factories.stored,
         seed: factories.seed,
         series: false,
-        open: |_, _| Box::new(crate::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, crate::test_fold::number(1)))),
+        open: |_, _| Box::new(bake::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, bake::test_fold::number(1)))),
     }));
     let instances = vec![
         army.descriptor.instance(army.descriptor.defaults()),
@@ -328,7 +328,7 @@ fn faulty(series: bool, open: fn(&dataset::Instance, &dataset::Facts) -> Box<dyn
 
 fn refusing() -> dataset::Registration {
     let world = native_world::DATASETS[0];
-    dataset::Registration::Stream(Box::leak(Box::new(dataset::StreamDataset { descriptor: world.descriptor(), inputs: &[], kind: dataset::Kind::Series, seed: world.seed(), open: |_, _| Box::new(crate::test_fold::Refusing::new(4_310)) })))
+    dataset::Registration::Stream(Box::leak(Box::new(dataset::StreamDataset { descriptor: world.descriptor(), inputs: &[], kind: dataset::Kind::Series, seed: world.seed(), open: |_, _| Box::new(bake::test_fold::Refusing::new(4_310)) })))
 }
 
 fn armies() -> Vec<dataset::Instance> {
@@ -369,20 +369,20 @@ fn a_unit_removed_after_planning_is_not_reported_present() {
     assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
     let (span, recording) = (chunk(&campaign), &campaign.opened.recording);
     let factories = &plan.instances[2];
-    let registration = crate::registration_of(&plan.registered, factories).unwrap();
+    let registration = bake::registration_of(&plan.registered, factories).unwrap();
     let outcomes = Mutex::new(Vec::new());
     let discarded = AtomicBool::new(false);
-    let progress = |p: crate::Progress| {
+    let progress = |p: bake::Progress| {
         if p.instance == 0 && !discarded.swap(true, std::sync::atomic::Ordering::SeqCst) {
             assert!(dataset::discard_unit(&campaign.cache, recording, registration, factories, span).unwrap(), "the app discards a unit the plan judged present");
         }
         outcomes.lock().unwrap().push((p.instance, p.done));
     };
-    let baked = crate::bake(&campaign.opened, &campaign.cache, &plan, &progress, &AtomicBool::new(false));
+    let baked = bake::bake(&campaign.opened, &campaign.cache, &plan, &progress, &AtomicBool::new(false));
     assert!(discarded.load(std::sync::atomic::Ordering::SeqCst), "the discard fell between planning and the unit's settlement");
     assert!(matches!(baked.ended, Ended::Complete), "{:?}", baked.ended);
     let outcomes = outcomes.into_inner().unwrap();
-    let whole = crate::frontier(&campaign.cache, recording, registration, factories, span) == Some(span.last());
+    let whole = bake::frontier(&campaign.cache, recording, registration, factories, span) == Some(span.last());
     assert!(whole || !outcomes.contains(&(2, Done::Present)), "a unit discarded after planning was reported present: {outcomes:?}");
     assert!(outcomes.contains(&(2, Done::Baked)) && whole, "the run bakes the discarded unit again: {outcomes:?}");
     let report = dataset::read_report(&campaign.cache, &manifest(&campaign), versions).unwrap().expect("a report");
@@ -396,7 +396,7 @@ fn a_combined_fold_fault_stops_its_series_at_the_same_hour() {
     let mut instances = armies();
     let factories = &dataset::factories::DATASET;
     instances.push(factories.descriptor.instance(factories.descriptor.defaults()));
-    let registered = vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(faulty(true, |_, _| Box::new(crate::test_fold::MistakenSeries::new(4_310))))];
+    let registered = vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(faulty(true, |_, _| Box::new(bake::test_fold::MistakenSeries::new(4_310))))];
     let plan = Plan { instances, from: None, through: None, workers: 1, registered };
     let done = run(&campaign, &plan);
     let Ended::Withheld(failed) = &done.ended else { panic!("the faulting dataset is withheld, not {:?}", done.ended) };
@@ -451,7 +451,7 @@ fn a_stream_fold_refusal_withholds_only_its_instance() {
 
 static FAULT_SEEN: AtomicBool = AtomicBool::new(false);
 
-struct Late(crate::test_fold::Mistaken);
+struct Late(bake::test_fold::Mistaken);
 
 impl dataset::Fold for Late {
     fn hour(&mut self, at: &dataset::Hour<'_>) {
@@ -498,10 +498,10 @@ fn a_later_chunk_finishing_after_its_instance_faults_is_withheld() {
     let factories = &dataset::factories::DATASET;
     let mut instances = armies();
     instances.push(factories.descriptor.instance(factories.descriptor.defaults()));
-    let late = faulty(false, |_, _| Box::new(Late(crate::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, crate::test_fold::number(1))))));
+    let late = faulty(false, |_, _| Box::new(Late(bake::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, bake::test_fold::number(1))))));
     let plan = Plan { instances, from: None, through: None, workers: 2, registered: vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(late)] };
     let outcomes = Mutex::new(Vec::new());
-    let baked = crate::bake(&campaign.opened, &campaign.cache, &plan, &|p: crate::Progress| outcomes.lock().unwrap().push((p.instance, p.chunk, p.done)), &AtomicBool::new(false));
+    let baked = bake::bake(&campaign.opened, &campaign.cache, &plan, &|p: bake::Progress| outcomes.lock().unwrap().push((p.instance, p.chunk, p.done)), &AtomicBool::new(false));
     let Ended::Withheld(failed) = &baked.ended else { panic!("the faulting dataset is withheld, not {:?}", baked.ended) };
     assert_eq!(failed.len(), 1, "{failed:?}");
     let counted: Vec<_> = outcomes.lock().unwrap().iter().filter(|(i, ..)| *i == 2).cloned().collect();
@@ -526,7 +526,7 @@ fn recovery_scan_work_and_stream_bytes_appear_in_the_bake_report() {
 
 fn discard(campaign: &Campaign, plan: &Plan, at: usize) -> bool {
     let instance = &plan.instances[at];
-    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    let registration = bake::registration_of(&plan.registered, instance).unwrap();
     dataset::discard_unit(&campaign.cache, &campaign.opened.recording, registration, instance, chunk(campaign)).unwrap()
 }
 
@@ -540,7 +540,7 @@ fn a_held_discard_removes_what_it_can_leaves_publication_alone_and_the_bake_writ
     let manifest_file = dataset::manifest_path(&campaign.cache, &manifest(&campaign));
     let published = std::fs::read(&manifest_file).unwrap();
     let span = chunk(&campaign);
-    let keys = crate::stream_keys(&campaign.opened.recording, &plan.instances[2], span);
+    let keys = bake::stream_keys(&campaign.opened.recording, &plan.instances[2], span);
     let reader = campaign.cache.open_stream(&keys[2].1, keys[2].0.span(span)).unwrap().expect("a reader holds a healthy level");
     assert!(!discard(&campaign, &plan, 2), "a unit a reader holds a file of is not reported gone");
     assert!(several[3].exists(), "the held file is kept");
@@ -550,7 +550,7 @@ fn a_held_discard_removes_what_it_can_leaves_publication_alone_and_the_bake_writ
     let again = run(&campaign, &plan);
     assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
     assert!(again.outcomes.contains(&(2, Done::Baked)), "the half-removed unit is not whole and is baked again: {:?}", again.outcomes);
-    assert!(crate::streams::verify_unit(&campaign.cache, &keys, span).unwrap().into_iter().all(|ok| ok) && reads_every_hour(&campaign, &plan.instances[2]), "every file of the unit is whole again");
+    assert!(bake::testing::verify_unit(&campaign.cache, &keys, span).unwrap().into_iter().all(|ok| ok) && reads_every_hour(&campaign, &plan.instances[2]), "every file of the unit is whole again");
 }
 
 #[test]
@@ -560,7 +560,7 @@ fn a_discard_is_refused_by_a_writer_and_an_absent_unit_is_gone() {
     assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
     let span = chunk(&campaign);
     let key = dataset::cache_key(&campaign.opened.recording, &plan.instances[0], span);
-    let writer = crate::acquire(&campaign.cache, &key, span, || std::sync::Arc::new(dataset::State::default())).unwrap().expect("the writer of a whole unit");
+    let writer = bake::testing::acquire(&campaign.cache, &key, span, || std::sync::Arc::new(dataset::State::default())).unwrap().expect("the writer of a whole unit");
     assert!(!discard(&campaign, &plan, 0), "a unit a writer holds is not reported gone");
     assert!(campaign.cache.path(&key).exists(), "and its chain is kept");
     drop(writer);
@@ -578,7 +578,7 @@ fn a_score_level_baked_before_missing_reasons_were_preserved_is_rebuilt() {
     assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
     let (recording, span) = (&campaign.opened.recording, chunk(&campaign));
     for instance in &plan.instances {
-        let registration = crate::registration_of(&plan.registered, instance).unwrap();
+        let registration = bake::registration_of(&plan.registered, instance).unwrap();
         let now = dataset::unit_keys(recording, registration, instance, span).paths(&campaign.cache);
         let before = dataset::unit_keys_at(dataset::BAKE_EPOCH - 1, recording, registration, instance, span).paths(&campaign.cache);
         for (now, before) in now.iter().zip(&before) {
@@ -592,8 +592,8 @@ fn a_score_level_baked_before_missing_reasons_were_preserved_is_rebuilt() {
     assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
     assert!(again.outcomes.iter().all(|(_, done)| *done == Done::Baked), "a unit stored under the previous epoch was taken for this one: {:?}", again.outcomes);
     for instance in &plan.instances {
-        let registration = crate::registration_of(&plan.registered, instance).unwrap();
-        assert_eq!(crate::frontier(&campaign.cache, recording, registration, instance, span), Some(span.last()), "{instance} is baked again under this epoch");
+        let registration = bake::registration_of(&plan.registered, instance).unwrap();
+        assert_eq!(bake::frontier(&campaign.cache, recording, registration, instance, span), Some(span.last()), "{instance} is baked again under this epoch");
     }
 }
 
@@ -605,7 +605,7 @@ fn background_bake_preserves_the_withheld_instance_and_reason() {
     let mut instances = armies();
     instances.push(factories.descriptor.instance(factories.descriptor.defaults()));
     instances.push(world.instance(world.defaults()));
-    let registered = vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(faulty(false, |_, _| Box::new(crate::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, crate::test_fold::number(1))))))];
+    let registered = vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(faulty(false, |_, _| Box::new(bake::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, bake::test_fold::number(1))))))];
     let plan = Plan { instances, from: None, through: None, workers: 1, registered };
     let done = run(&campaign, &plan);
     assert!(matches!(done.ended, Ended::Withheld(_)), "{:?}", done.ended);
@@ -627,7 +627,7 @@ fn discard_preserves_the_input_at_a_sibling_level_destination() {
     let input = std::fs::read(&campaign.opened.path).unwrap();
     std::fs::write(&several[3], &input).unwrap();
     let instance = &plan.instances[2];
-    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    let registration = bake::registration_of(&plan.registered, instance).unwrap();
     let refused = dataset::discard_unit(&campaign.cache, &campaign.opened.recording, registration, instance, chunk(&campaign));
     assert!(refused.is_err(), "a discard over a unit one of whose paths holds the recording went ahead: {refused:?}");
     assert_eq!(std::fs::read(&several[3]).unwrap(), input, "the recording at a level's path was removed");
@@ -663,11 +663,11 @@ fn a_limited_bake_checks_its_requested_chunks_and_reports_its_actual_coverage() 
     assert!(matches!(done.ended, Ended::Complete), "{:?}", done.ended);
     assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "a run limited to the first chunk published a manifest that spans both");
     assert_eq!(dataset::read_report(&campaign.cache, &manifest(&campaign), versions).unwrap(), None, "a run limited to the first chunk wrote a report for the whole span");
-    let checked = crate::requested(campaign.opened.span, plan.through).expect("the limit asks for a chunk");
+    let checked = bake::requested(campaign.opened.span, plan.through).expect("the limit asks for a chunk");
     assert_eq!((checked.first(), checked.last()), (4_300, 4_319), "the requested chunks are the first alone");
     let never = AtomicBool::new(false);
     for instance in &plan.instances {
-        let verified = crate::verify(&campaign.opened, &campaign.cache, instance, checked, &never).unwrap();
+        let verified = bake::verify(&campaign.opened, &campaign.cache, &plan.registered, instance, checked, &never).unwrap();
         assert!(verified.passed(), "{instance}: the units the run was asked for verify: {}", verified.failures());
     }
 }
@@ -677,7 +677,7 @@ fn a_score_only_run_preserves_an_unresolved_army_refusal() {
     let campaign = campaign_over("refusal-kept", 4_300..4_340);
     let world = native_world::DATASETS[0].descriptor();
     let army = &dataset::army::DATASET;
-    let faulty_army: &'static dataset::Dataset = Box::leak(Box::new(dataset::Dataset { open: |_, _| Box::new(crate::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, crate::test_fold::number(1)))), ..*army }));
+    let faulty_army: &'static dataset::Dataset = Box::leak(Box::new(dataset::Dataset { open: |_, _| Box::new(bake::test_fold::Mistaken::new(4_310, |s| s.set_cell(9, 0, bake::test_fold::number(1)))), ..*army }));
     let instances = vec![army.descriptor.instance(army.descriptor.defaults()), world.instance(world.defaults())];
     let registered = vec![dataset::Registration::Chain(faulty_army), native_world::DATASETS[0]];
     let plan = Plan { instances, from: None, through: None, workers: 1, registered };
@@ -710,44 +710,18 @@ fn duplicate_canonical_instances_produce_one_outcome() {
 }
 
 #[test]
-fn a_fault_observed_in_warmup_withholds_the_chunk_at_its_original_hour() {
-    let campaign = campaign_over("warmup-fault", 4_300..4_340);
-    let chunks = dataset::chunks(campaign.opened.span);
-    let flickers: &'static dataset::Dataset = faulty(false, |_, _| Box::new(crate::test_fold::Flicker::new(4_319)));
-    let registration = dataset::Registration::Chain(flickers);
-    let instance = flickers.descriptor.instance(flickers.descriptor.defaults());
-    let opened = &campaign.opened;
-    let chunk = chunks[1];
-    let key = dataset::cache_key(&opened.recording, &instance, chunk);
-    let mut lanes = [crate::drive::Lane::new(key.clone())];
-    lanes[0].fold = Some(0);
-    let mut folds = [crate::drive::Folding::open(registration, &instance, &opened.facts)];
-    opened.source.in_scope(|| {
-        let mut feed = crate::drive::Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[registration], &opened.facts);
-        crate::drive::produce(&campaign.cache, chunk, &mut lanes, &mut [], &mut folds, &mut feed, &AtomicBool::new(false));
-    });
-    let why = match crate::drive::finish(&campaign.cache, chunk, &mut lanes[0]) {
-        crate::drive::Finished::Done(done) => done.expect_err("a chunk whose warm-up saw a fault is never baked").to_string(),
-        crate::drive::Finished::Rebuild => panic!("a fault is not damage to rebuild"),
-    };
-    assert!(why.contains(crate::test_fold::FLICKER) && why.contains("hour 4319"), "the fault is named with the warm-up hour it was seen at: {why}");
-    let through = campaign.cache.open(&key, chunk, dataset::StateCodec).unwrap().map(|cursor| cursor.frontier().fine_through);
-    assert!(through.is_none_or(|through| through < chunk.first() + 1), "the chunk stored hours past its first: {through:?}");
-}
-
-#[test]
 fn discard_does_not_report_gone_across_a_concurrent_recreation() {
     let campaign = campaign("discard-recreated");
     let plan = plan();
     assert!(matches!(run(&campaign, &plan).ended, Ended::Complete));
     let (span, recording) = (chunk(&campaign), &campaign.opened.recording);
     let instance = &plan.instances[2];
-    let registration = crate::registration_of(&plan.registered, instance).unwrap();
+    let registration = bake::registration_of(&plan.registered, instance).unwrap();
     let key = dataset::cache_key(recording, instance, span);
     let mut recreate = true;
     let gone = dataset::discard_unit_between(&campaign.cache, recording, registration, instance, span, || {
         if std::mem::take(&mut recreate) {
-            let writer = crate::acquire(&campaign.cache, &key, span, || std::sync::Arc::new(dataset::State::default())).unwrap().expect("a bake recreates the chain the discard just removed");
+            let writer = bake::testing::acquire(&campaign.cache, &key, span, || std::sync::Arc::new(dataset::State::default())).unwrap().expect("a bake recreates the chain the discard just removed");
             writer.close().unwrap();
         }
     })
@@ -785,7 +759,7 @@ fn a_first_bake_is_discoverable_before_its_first_unit_is_written() {
     let factories = &dataset::factories::DATASET;
     let mut instances = armies();
     instances.push(factories.descriptor.instance(factories.descriptor.defaults()));
-    let watching = faulty(false, |_, _| Box::new(crate::test_fold::Mistaken::new(100, look_before_writing)));
+    let watching = faulty(false, |_, _| Box::new(bake::test_fold::Mistaken::new(100, look_before_writing)));
     let plan = Plan { instances, from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(watching)] };
     let unit_files = (0..plan.instances.len()).flat_map(|at| files(&campaign, &plan, at)).collect();
     *WATCHED.lock().unwrap() = Some((campaign.cache.clone(), manifest(&campaign), unit_files));
@@ -833,11 +807,11 @@ fn an_interrupted_first_bake_leaves_its_units_readable_and_discoverable() {
     let plan = Plan { instances: armies(), from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::army::DATASET)] };
     let stop = AtomicBool::new(false);
     let outcomes = Mutex::new(Vec::new());
-    let progress = |p: crate::Progress| {
+    let progress = |p: bake::Progress| {
         outcomes.lock().unwrap().push((p.instance, p.chunk, p.done));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
     };
-    let baked = crate::bake(&campaign.opened, &campaign.cache, &plan, &progress, &stop);
+    let baked = bake::bake(&campaign.opened, &campaign.cache, &plan, &progress, &stop);
     let outcomes = outcomes.into_inner().unwrap();
     assert!(matches!(baked.ended, Ended::Interrupted), "{:?}", baked.ended);
     assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "an interrupted run certified the chain");

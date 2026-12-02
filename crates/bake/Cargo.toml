@@ -12,58 +12,24 @@ doctest = false
 [features]
 test-support = ["dataset/test-support"]
 
-[[bin]]
-name = "battleplan-bake"
-path = "src/bin/battleplan-bake.rs"
-
-[[bin]]
-name = "battleplan-bake-check"
-path = "src/bin/battleplan-bake-check.rs"
-
 [dependencies]
-content-reader-layers.workspace = true
-dashboard-base.workspace = true
-dashboard-core.workspace = true
-dashboard-engine.workspace = true
-dashboard-land.workspace = true
-dashboard-players.workspace = true
-dashboard-politics.workspace = true
-dashboard-world.workspace = true
 blake3.workspace = true
 dataset.workspace = true
-engine-heap.workspace = true
-game-model.workspace = true
+engine-executable.workspace = true
 platform.workspace = true
-scene-marks.workspace = true
-scene-style.workspace = true
 replay.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-recording.workspace = true
-serde_json.workspace = true
 timeline.workspace = true
-catalogue.workspace = true
-views.workspace = true
-widget-bars.workspace = true
 widget-core.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_Console"] }
-
 [dev-dependencies]
-dashboard-base = { workspace = true, features = ["test-support"] }
+catalogue.workspace = true
 dataset = { workspace = true, features = ["test-support"] }
-game-model.workspace = true
 native-diplomacy.workspace = true
 native-world.workspace = true
 proptest.workspace = true
-replay-frame.workspace = true
-widget-heat.workspace = true
-widget-time-chart.workspace = true
-widget-timeline.workspace = true
 
 [lints]
 workspace = true

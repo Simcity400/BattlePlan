@@ -22,8 +22,8 @@ fn facts_with_no_folders_are_the_recordings_own() {
     dashboard_base::test_fixtures::game::enter();
     let root = dir("no-folders");
     let (path, options) = dashboard_base::test_fixtures::recording_with_facts(&root.0, &[NAMES]);
-    let without = crate::open_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
-    let source = &without.source;
+    let sourced = crate::sourced_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
+    let (without, source) = (&sourced.opened, &sourced.source);
     let installed = dashboard_base::products::LoadContext { content: Some(dashboard_base::products::ContentOptions { allow_unverified: false, ..options }) };
     let facts = source.in_scope(|| dataset::Facts {
         identities: std::sync::Arc::new(dashboard_world::datasets::identities(source, &installed, without.branch)),
@@ -34,7 +34,7 @@ fn facts_with_no_folders_are_the_recordings_own() {
     });
     let language = dashboard_base::content::recorded_language(source.replay_ref());
     assert!(without.recording.content.is_some(), "a bake with no game folder keys the recording's facts");
-    assert_eq!(without.recording.content, Some((crate::facts_key(&facts, &language), language)), "and they are the facts read with the game folder chosen");
+    assert_eq!(without.recording.content, Some((bake::facts_key(&facts, &language), language)), "and they are the facts read with the game folder chosen");
 }
 
 #[test]
@@ -52,9 +52,9 @@ fn a_named_country_baked_with_no_folders_shows_its_recorded_name() {
     let opened = crate::open_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
     let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::factories::DATASET)] };
-    let baked = crate::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
-    assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
+    let plan = bake::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::factories::DATASET)] };
+    let baked = bake::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
+    assert!(matches!(baked.ended, bake::Ended::Complete), "{:?}", baked.ended);
     let chunk = dataset::chunks(opened.span)[0];
     let mut cursor = cache.open(&dataset::cache_key(&opened.recording, &instance, chunk), chunk, dataset::StateCodec).unwrap().expect("the unit is stored");
     let mut cell = |hour: i32, key: &str, column: &str| {
@@ -94,12 +94,12 @@ fn a_bake_under_other_joins_is_never_served_for_this_chain() {
     assert_eq!(through_first.recording.segments, [(0, 100, 107), (2, 108, 112)], "and changes what the branch holds");
     let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let plan = crate::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::factories::DATASET)] };
-    let bake = |opened: &crate::Opened| {
-        let baked = crate::bake(opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
-        assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
+    let plan = bake::Plan { instances: vec![instance.clone()], from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::factories::DATASET)] };
+    let bake = |opened: &bake::Opened| {
+        let baked = bake::bake(opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
+        assert!(matches!(baked.ended, bake::Ended::Complete), "{:?}", baked.ended);
     };
-    let manifest = |opened: &crate::Opened| dataset::published(&cache, &dataset::Manifest { recording: opened.recording.clone(), span: opened.span }).unwrap();
+    let manifest = |opened: &bake::Opened| dataset::published(&cache, &dataset::Manifest { recording: opened.recording.clone(), span: opened.span }).unwrap();
     let military = |recording: &dataset::Recording, hour: i32| {
         let chunk = dataset::chunks(through_second.span)[0];
         let mut cursor = cache.open(&dataset::cache_key(recording, &instance, chunk), chunk, dataset::StateCodec).unwrap().expect("the unit is stored");
@@ -132,14 +132,15 @@ fn names_fact_comes_only_from_the_recording_and_changes_the_content_digest() {
 
     std::fs::write(first_options.options.game_dir.join(first_file.0), "\u{feff}l_english:\n zz_carbine:0 \"Installed Override\"\n").unwrap();
 
-    let first = crate::open_with(&first_path, &crate::Inputs { content_cache: first_root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
+    let sourced = crate::sourced_with(&first_path, &crate::Inputs { content_cache: first_root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
+    let first = &sourced.opened;
     let second = crate::open_with(&second_path, &crate::Inputs { content_cache: second_root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
 
     assert_eq!(first.facts.names.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()));
     assert_eq!(second.facts.names.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine Mk II").unwrap()));
 
     let installed = dashboard_base::products::ContentOptions { allow_unverified: false, ..first_options };
-    let with_folder = first.source.in_scope(|| dashboard_base::content::names(&first.source, Some(&installed)));
+    let with_folder = sourced.source.in_scope(|| dashboard_base::content::names(&sourced.source, Some(&installed)));
     assert_eq!(with_folder.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()), "playback takes names from the recording's own facts, never the installed folder");
 
     let missing = first.facts.names.text("zz_absent");
@@ -160,7 +161,7 @@ fn open_fills_commands_fact_and_measures_cost() {
     use replay_recording::command_packet::{Event, Origin};
     use replay_recording::records::Records;
 
-    use crate::testing::{command_actor, command_packet, command_span};
+    use bake::testing::{command_actor, command_packet, command_span};
 
     dashboard_base::test_fixtures::game::enter();
     let root = dir("commands-open");
@@ -170,7 +171,7 @@ fn open_fills_commands_fact_and_measures_cost() {
     let (path, _) = recording_with_facts_frames(&root.0, &[NAMES], frames, true);
 
     let initial = crate::open(&path, None, None).unwrap();
-    let session = initial.source.replay_ref().sessions[0].clone();
+    let session = initial.replay_ref().sessions[0].clone();
     let freq = session.qpc_frequency;
     assert!(freq > 0);
     let spans: Vec<_> = (100..=147)
@@ -205,7 +206,7 @@ fn open_fills_commands_fact_and_measures_cost() {
     };
     replay::campaign::writer::revise(
         &path,
-        initial.source.replay_ref().recording(),
+        initial.replay_ref().recording(),
         &replay::campaign::writer::Addition { records: Some(&added), facts: None },
         true,
         3,
@@ -231,14 +232,14 @@ fn open_fills_commands_fact_and_measures_cost() {
     assert!(matches!(actors[1].country, ActorCountry::Unplaced { raw: 9999, tag: Some("ZZX"), reason } if reason.contains("9999")));
     assert_eq!(actors[2].country, ActorCountry::Observer);
 
-    let (reloaded, reads) = count_reads(|| crate::commands::load(&opened.source, opened.branch, &opened.recording.segments));
+    let (reloaded, reads) = count_reads(|| bake::commands::load(opened.replay_ref(), opened.branch, &opened.recording.segments));
     assert_eq!(&reloaded, commands.as_ref());
     let link_reads = reads.get(&TableId::CountryLinks).copied().unwrap_or_default();
     assert_eq!(link_reads.opened, 1);
     assert_eq!(link_reads.columns, 1);
     assert_eq!(reads.len(), 1, "only CountryLinks is opened while filling Commands");
 
-    let rec = opened.source.replay_ref().recording();
+    let rec = opened.replay_ref().recording();
     let (records_stored, records_raw) = rec
         .records_extents()
         .iter()
@@ -274,7 +275,7 @@ fn a_baked_unit_is_stale_when_control_records_change() {
     use widget_core::model::{Cell, RowKey};
     use widget_core::{Fixed, TextValue, Value};
 
-    use crate::testing::{command_packet, command_span};
+    use bake::testing::{command_packet, command_span};
 
     dashboard_base::test_fixtures::game::enter();
     let root = dir("commands-staleness");
@@ -283,7 +284,7 @@ fn a_baked_unit_is_stale_when_control_records_change() {
     let (path, _) = recording_with_facts_frames(&root.0, &[NAMES], frames, true);
 
     let seed = crate::open(&path, None, None).unwrap();
-    let session = seed.source.replay_ref().sessions[0].clone();
+    let session = seed.replay_ref().sessions[0].clone();
     let freq = session.qpc_frequency;
     let first_spans: Vec<_> = (100..=102)
         .map(|hour| {
@@ -297,7 +298,7 @@ fn a_baked_unit_is_stale_when_control_records_change() {
     };
     replay::campaign::writer::revise(
         &path,
-        seed.source.replay_ref().recording(),
+        seed.replay_ref().recording(),
         &replay::campaign::writer::Addition { records: Some(&first_records), facts: None },
         true,
         3,
@@ -308,7 +309,7 @@ fn a_baked_unit_is_stale_when_control_records_change() {
     let registration = catalogue::dataset("players.clock").expect("players.clock is catalogued");
     let descriptor = registration.descriptor();
     let instance = descriptor.instance(descriptor.defaults());
-    let plan = crate::Plan {
+    let plan = bake::Plan {
         instances: vec![instance.clone()],
         from: None,
         through: None,
@@ -317,20 +318,20 @@ fn a_baked_unit_is_stale_when_control_records_change() {
     };
     let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
 
-    let bake_once = |opened: &crate::Opened| -> Vec<crate::Done> {
+    let bake_once = |opened: &bake::Opened| -> Vec<bake::Done> {
         let seen = Mutex::new(Vec::new());
-        let baked = crate::bake(
+        let baked = bake::bake(
             opened,
             &cache,
             &plan,
             &|p| seen.lock().unwrap().push(p.done),
             &AtomicBool::new(false),
         );
-        assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
+        assert!(matches!(baked.ended, bake::Ended::Complete), "{:?}", baked.ended);
         seen.into_inner().unwrap()
     };
 
-    let read_hour = |opened: &crate::Opened, hour: i32| {
+    let read_hour = |opened: &bake::Opened, hour: i32| {
         let chunk = dataset::chunks(opened.span)[0];
         let mut cursor = cache
             .open(&dataset::cache_key(&opened.recording, &instance, chunk), chunk, dataset::StateCodec)
@@ -355,9 +356,9 @@ fn a_baked_unit_is_stale_when_control_records_change() {
     };
 
     let before = crate::open(&path, None, None).unwrap();
-    assert_eq!(bake_once(&before), vec![crate::Done::Baked]);
+    assert_eq!(bake_once(&before), vec![bake::Done::Baked]);
     assert_eq!(read_hour(&before, 105), (Some(180), ("Incomplete".to_owned(), false)));
-    assert_eq!(bake_once(&before), vec![crate::Done::Present], "unchanged recording serves cached bake");
+    assert_eq!(bake_once(&before), vec![bake::Done::Present], "unchanged recording serves cached bake");
 
     let second_spans: Vec<_> = (103..=105)
         .map(|hour| {
@@ -371,7 +372,7 @@ fn a_baked_unit_is_stale_when_control_records_change() {
     };
     replay::campaign::writer::revise(
         &path,
-        before.source.replay_ref().recording(),
+        before.replay_ref().recording(),
         &replay::campaign::writer::Addition { records: Some(&second_records), facts: None },
         true,
         3,
@@ -389,7 +390,7 @@ fn a_baked_unit_is_stale_when_control_records_change() {
         "new control records invalidate the bake cache key"
     );
 
-    assert_eq!(bake_once(&after), vec![crate::Done::Baked], "unit baked before command arrived is baked again after");
+    assert_eq!(bake_once(&after), vec![bake::Done::Baked], "unit baked before command arrived is baked again after");
     assert_eq!(read_hour(&after, 105), (Some(360), ("Complete".to_owned(), true)));
 }
 
@@ -398,7 +399,7 @@ fn baking_without_a_command_dataset_never_builds_commands() {
     use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
     use replay_recording::records::Records;
 
-    use crate::testing::{command_packet, command_span};
+    use bake::testing::{command_packet, command_span};
 
     dashboard_base::test_fixtures::game::enter();
     let root = dir("commands-lazy");
@@ -407,7 +408,7 @@ fn baking_without_a_command_dataset_never_builds_commands() {
     let (path, _) = recording_with_facts_frames(&root.0, &[NAMES], frames, true);
 
     let seed = crate::open(&path, None, None).unwrap();
-    let session = seed.source.replay_ref().sessions[0].clone();
+    let session = seed.replay_ref().sessions[0].clone();
     let freq = session.qpc_frequency;
     let spans: Vec<_> = (100..=105)
         .map(|hour| {
@@ -421,7 +422,7 @@ fn baking_without_a_command_dataset_never_builds_commands() {
     };
     replay::campaign::writer::revise(
         &path,
-        seed.source.replay_ref().recording(),
+        seed.replay_ref().recording(),
         &replay::campaign::writer::Addition { records: Some(&records), facts: None },
         true,
         3,
@@ -434,15 +435,15 @@ fn baking_without_a_command_dataset_never_builds_commands() {
 
     let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
     let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
-    let plan = crate::Plan {
+    let plan = bake::Plan {
         instances: vec![instance],
         from: None,
         through: None,
         workers: 1,
         registered: vec![dataset::Registration::Chain(&dataset::factories::DATASET)],
     };
-    let baked = crate::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
-    assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
+    let baked = bake::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
+    assert!(matches!(baked.ended, bake::Ended::Complete), "{:?}", baked.ended);
     assert!(!opened.facts.commands.is_loaded(), "baking a plan with no command dataset never builds Facts.commands");
 
     assert!(opened.facts.commands.recorded());

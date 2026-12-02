@@ -164,7 +164,7 @@ pub(crate) enum Finished {
     Rebuild,
 }
 
-pub(crate) fn verify_unit(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span) -> Result<Vec<bool>, Error> {
+pub fn verify_unit(cache: &Cache, keys: &[(Level, CacheKey)], chunk: Span) -> Result<Vec<bool>, Error> {
     keys.iter()
         .map(|(level, key)| match cache.open_stream(key, level.span(chunk)) {
             Ok(Some(mut cursor)) => match cursor.verify() {

@@ -9,20 +9,20 @@ use widget_core::{Fixed, Reason, TextValue, Value};
 use crate::Cost;
 use crate::drive::Feed;
 
-pub(crate) type Rows = fn(i32) -> Vec<(u32, Vec<Cell>)>;
+pub type Rows = fn(i32) -> Vec<(u32, Vec<Cell>)>;
 
-pub(crate) struct Scripted {
+pub struct Scripted {
     shown: Shown<u32>,
     rows: Rows,
 }
 
 impl Scripted {
-    pub(crate) fn new(columns: &[&str], rows: Rows) -> Self {
+    pub fn new(columns: &[&str], rows: Rows) -> Self {
         Self { shown: Shown::new(columns.iter().map(|c| Column::new(*c, *c)).collect()), rows }
     }
 }
 
-pub(crate) fn key(id: u32) -> RowKey {
+pub fn key(id: u32) -> RowKey {
     RowKey::new(format!("T{id}#{id}"))
 }
 
@@ -60,14 +60,14 @@ impl Fold for Scripted {
     }
 }
 
-pub(crate) struct Mistaken {
+pub struct Mistaken {
     shown: Shown<u32>,
     at: i32,
     mistake: fn(&mut Shown<u32>),
 }
 
 impl Mistaken {
-    pub(crate) fn new(at: i32, mistake: fn(&mut Shown<u32>)) -> Self {
+    pub fn new(at: i32, mistake: fn(&mut Shown<u32>)) -> Self {
         Self { shown: Shown::new(vec![Column::new("count", "count")]), at, mistake }
     }
 }
@@ -105,26 +105,26 @@ impl Fold for Mistaken {
     }
 }
 
-pub(crate) fn text(text: &str) -> Cell {
+pub fn text(text: &str) -> Cell {
     Cell::Text(TextValue::from_option(Some(text), Reason::new("no name").expect("fixed reason")))
 }
 
-pub(crate) fn number(n: i64) -> Cell {
+pub fn number(n: i64) -> Cell {
     Cell::Value(Value::known(Fixed::from(n)))
 }
 
-pub(crate) fn named(hour: i32) -> Vec<(u32, Vec<Cell>)> {
+pub fn named(hour: i32) -> Vec<(u32, Vec<Cell>)> {
     vec![(1, vec![text(&format!("hour {hour}"))])]
 }
 
-pub(crate) fn state_of(columns: &[&str], rows: Rows, hour: i32) -> State {
+pub fn state_of(columns: &[&str], rows: Rows, hour: i32) -> State {
     let mut fold = Scripted::new(columns, rows);
     fold.hour(&Hour::new(hour, true, &[], &[], &[]));
     fold.take(&mut Vec::new());
     fold.shown().clone()
 }
 
-pub(crate) struct Hours<'a> {
+pub struct Hours<'a> {
     pub stop: Option<(&'a AtomicBool, i32)>,
 }
 
@@ -142,7 +142,7 @@ impl Feed for Hours<'_> {
     }
 }
 
-pub(crate) struct TempDir(pub std::path::PathBuf);
+pub struct TempDir(pub std::path::PathBuf);
 
 impl Drop for TempDir {
     fn drop(&mut self) {
@@ -150,20 +150,20 @@ impl Drop for TempDir {
     }
 }
 
-pub(crate) fn temp_dir(name: &str) -> TempDir {
+pub fn temp_dir(name: &str) -> TempDir {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     TempDir(std::env::temp_dir().join(format!("bake-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Look {
+pub enum Look {
     Touched,
     Holders,
     Number(replay_data::rows::TableId, &'static str),
     Text,
 }
 
-pub(crate) struct Touches {
+pub struct Touches {
     shown: Shown<u32>,
     look: Look,
 }
@@ -219,7 +219,7 @@ fn touches(look: Look) -> Box<dyn Fold> {
     Box::new(looking(look))
 }
 
-pub(crate) static MILITARY: dataset::Dataset = dataset::Dataset {
+pub static MILITARY: dataset::Dataset = dataset::Dataset {
     descriptor: &dataset::factories::FACTORIES,
     inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
     stored: dataset::Stored::Chain,
@@ -228,7 +228,7 @@ pub(crate) static MILITARY: dataset::Dataset = dataset::Dataset {
     open: |_, _| touches(Look::Touched),
 };
 
-pub(crate) static NAVAL: dataset::Dataset = dataset::Dataset {
+pub static NAVAL: dataset::Dataset = dataset::Dataset {
     descriptor: &dataset::factories::FACTORIES,
     inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["naval_total_raw"], keyed: false }],
     stored: dataset::Stored::Chain,
@@ -237,7 +237,7 @@ pub(crate) static NAVAL: dataset::Dataset = dataset::Dataset {
     open: |_, _| touches(Look::Touched),
 };
 
-pub(crate) static PEEKS: dataset::Dataset = dataset::Dataset {
+pub static PEEKS: dataset::Dataset = dataset::Dataset {
     descriptor: &dataset::factories::FACTORIES,
     inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
     stored: dataset::Stored::Chain,
@@ -246,7 +246,7 @@ pub(crate) static PEEKS: dataset::Dataset = dataset::Dataset {
     open: |_, _| touches(Look::Holders),
 };
 
-pub(crate) static PARTIAL_HOLDERS: dataset::Dataset = dataset::Dataset {
+pub static PARTIAL_HOLDERS: dataset::Dataset = dataset::Dataset {
     descriptor: &dataset::factories::FACTORIES,
     inputs: &[
         dataset::fold::Input { table: replay_data::rows::TableId::TagHolders, columns: &[], keyed: false },
@@ -258,7 +258,7 @@ pub(crate) static PARTIAL_HOLDERS: dataset::Dataset = dataset::Dataset {
     open: |_, facts| dataset::fold::lent(looking(Look::Holders), facts, PARTIAL_HOLDERS.inputs),
 };
 
-pub(crate) static READS_NAVAL: dataset::Dataset = dataset::Dataset {
+pub static READS_NAVAL: dataset::Dataset = dataset::Dataset {
     descriptor: &dataset::factories::FACTORIES,
     inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
     stored: dataset::Stored::Chain,
@@ -267,7 +267,7 @@ pub(crate) static READS_NAVAL: dataset::Dataset = dataset::Dataset {
     open: |_, _| touches(Look::Number(replay_data::rows::TableId::CountryFactories, "naval_total_raw")),
 };
 
-pub(crate) static READS_TAG: dataset::Dataset = dataset::Dataset {
+pub static READS_TAG: dataset::Dataset = dataset::Dataset {
     descriptor: &dataset::factories::FACTORIES,
     inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::TagHolders, columns: &[], keyed: false }],
     stored: dataset::Stored::Chain,
@@ -276,7 +276,7 @@ pub(crate) static READS_TAG: dataset::Dataset = dataset::Dataset {
     open: |_, _| touches(Look::Text),
 };
 
-pub(crate) static RUN_START: dataset::Dataset = dataset::Dataset {
+pub static RUN_START: dataset::Dataset = dataset::Dataset {
     descriptor: &dataset::factories::FACTORIES,
     inputs: &[],
     stored: dataset::Stored::Chain,
@@ -285,12 +285,12 @@ pub(crate) static RUN_START: dataset::Dataset = dataset::Dataset {
     open: |_, _| touches(Look::Touched),
 };
 
-pub(crate) struct DayFault {
+pub struct DayFault {
     shown: Shown<u32>,
     days: u32,
 }
 
-pub(crate) const DAY_FAULT: &str = "the second day could not be taken";
+pub const DAY_FAULT: &str = "the second day could not be taken";
 
 impl Fold for DayFault {
     fn hour(&mut self, at: &Hour<'_>) {
@@ -323,7 +323,7 @@ impl Fold for DayFault {
     }
 }
 
-pub(crate) static FAULTS_AT_DAY: dataset::Dataset = dataset::Dataset {
+pub static FAULTS_AT_DAY: dataset::Dataset = dataset::Dataset {
     descriptor: &dataset::factories::FACTORIES,
     inputs: &[],
     stored: dataset::Stored::Chain,
@@ -332,14 +332,14 @@ pub(crate) static FAULTS_AT_DAY: dataset::Dataset = dataset::Dataset {
     open: |_, _| Box::new(DayFault { shown: Shown::new(vec![Column::new("count", "count")]), days: 0 }),
 };
 
-pub(crate) struct Churning {
-    pub(crate) shown: std::sync::Arc<std::sync::Mutex<Shown<u32>>>,
-    pub(crate) days: std::sync::Arc<std::sync::atomic::AtomicU32>,
+pub struct Churning {
+    pub shown: std::sync::Arc<std::sync::Mutex<Shown<u32>>>,
+    pub days: std::sync::Arc<std::sync::atomic::AtomicU32>,
     out: dataset::stream_out::SeriesOut,
 }
 
 impl Churning {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self { shown: std::sync::Arc::new(std::sync::Mutex::new(Shown::new(vec![Column::new("count", "count")]))), days: std::sync::Arc::default(), out: dataset::stream_out::SeriesOut::new("no row") }
     }
 }
@@ -387,13 +387,13 @@ impl Fold for Churning {
     }
 }
 
-pub(crate) struct MistakenSeries {
+pub struct MistakenSeries {
     chain: Mistaken,
     out: dataset::stream_out::SeriesOut,
 }
 
 impl MistakenSeries {
-    pub(crate) fn new(at: i32) -> Self {
+    pub fn new(at: i32) -> Self {
         Self { chain: Mistaken::new(at, |s| s.set_cell(9, 0, number(1))), out: dataset::stream_out::SeriesOut::new("no row") }
     }
 }
@@ -431,13 +431,13 @@ impl Fold for MistakenSeries {
     }
 }
 
-pub(crate) struct Refusing {
+pub struct Refusing {
     out: dataset::stream_out::SeriesOut,
     at: i32,
 }
 
 impl Refusing {
-    pub(crate) fn new(at: i32) -> Self {
+    pub fn new(at: i32) -> Self {
         Self { out: dataset::stream_out::SeriesOut::new("no row"), at }
     }
 }
@@ -466,14 +466,14 @@ impl dataset::Stream for Refusing {
     }
 }
 
-pub(crate) struct RefusingSeries {
+pub struct RefusingSeries {
     chain: Mistaken,
     out: dataset::stream_out::SeriesOut,
     at: i32,
 }
 
 impl RefusingSeries {
-    pub(crate) fn new(at: i32) -> Self {
+    pub fn new(at: i32) -> Self {
         Self { chain: Mistaken::new(i32::MAX, |_| {}), out: dataset::stream_out::SeriesOut::new("no row"), at }
     }
 }
@@ -514,9 +514,9 @@ impl Fold for RefusingSeries {
     }
 }
 
-pub(crate) const FLICKER: &str = "the fold saw a bad reading once";
+pub const FLICKER: &str = "the fold saw a bad reading once";
 
-pub(crate) struct Flicker {
+pub struct Flicker {
     chain: Mistaken,
     at: i32,
     now: i32,
@@ -524,7 +524,7 @@ pub(crate) struct Flicker {
 }
 
 impl Flicker {
-    pub(crate) fn new(at: i32) -> Self {
+    pub fn new(at: i32) -> Self {
         Self { chain: Mistaken::new(i32::MAX, |_| {}), at, now: i32::MIN, faulted: false }
     }
 }
@@ -558,7 +558,7 @@ impl Fold for Flicker {
     }
 }
 
-pub(crate) struct Running {
+pub struct Running {
     shown: Shown<u32>,
     sum: i64,
     hours: i64,
@@ -602,7 +602,7 @@ impl Fold for Running {
     }
 }
 
-pub(crate) static RUNNING: dataset::Dataset = dataset::Dataset {
+pub static RUNNING: dataset::Dataset = dataset::Dataset {
     descriptor: &dataset::factories::FACTORIES,
     inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
     stored: dataset::Stored::Chain,

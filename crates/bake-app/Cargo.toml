@@ -1,0 +1,64 @@
+[package]
+name = "bake-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "battleplan-bake"
+path = "src/bin/battleplan-bake.rs"
+
+[[bin]]
+name = "battleplan-bake-check"
+path = "src/bin/battleplan-bake-check.rs"
+
+[dependencies]
+bake.workspace = true
+catalogue.workspace = true
+content-reader-layers.workspace = true
+dashboard-base.workspace = true
+dashboard-core.workspace = true
+dashboard-engine.workspace = true
+dashboard-land.workspace = true
+dashboard-politics.workspace = true
+dashboard-world.workspace = true
+dataset.workspace = true
+engine-executable.workspace = true
+engine-heap.workspace = true
+game-model.workspace = true
+platform.workspace = true
+replay-data.workspace = true
+replay-recording.workspace = true
+scene-marks.workspace = true
+scene-style.workspace = true
+serde_json.workspace = true
+timeline.workspace = true
+views.workspace = true
+widget-bars.workspace = true
+widget-core.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+
+[dev-dependencies]
+bake = { workspace = true, features = ["test-support"] }
+dashboard-base = { workspace = true, features = ["test-support"] }
+dataset = { workspace = true, features = ["test-support"] }
+native-world.workspace = true
+replay.workspace = true
+replay-frame.workspace = true
+replay-recording = { workspace = true, features = ["test-support"] }
+widget-heat.workspace = true
+widget-time-chart.workspace = true
+widget-timeline.workspace = true
+
+[lints]
+workspace = true

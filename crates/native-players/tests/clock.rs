@@ -1,7 +1,13 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
 use bake::testing::{
-    assert_pin, campaign_clock_oracle, check_dataset, command_actor, command_campaign, command_packet,
-    command_session, command_span, states,
+    ControlRecord, SessionStart, assert_pin, check_dataset, command_actor, command_campaign, command_packet,
+    command_session, command_span, dir, states,
 };
+use dashboard_players::products::campaign_clock::{CampaignClockParams, CampaignClockReply};
+use dataset::testing::{recording_bytes, snapshot};
 use dataset::{Registration, State};
 use native_players::campaign_clock::DEFAULT;
 use native_players::clock::{
@@ -12,6 +18,7 @@ use views::{Beside, Population, Program};
 use widget_core::format::format_shown;
 use widget_core::model::{Cell, RowKey};
 use widget_core::{Fixed, Format, TextValue, Value};
+use replay_data::rows::{CampaignRow, TableId};
 use widget_table::TableCell;
 
 fn instance() -> dataset::Instance {
@@ -242,4 +249,74 @@ fn players_clock_pin_v1() {
         1,
         "3105 bytes 6230007863436f94a97d34c952dcf62da3d8cde57f0e5de5de6785454a7b76f7",
     );
+}
+
+fn campaign_clock_oracle(
+    stretches: &[(i32, i32)],
+    sessions: &[SessionStart],
+    controls: &[ControlRecord],
+    branch: u64,
+    first_hour: i32,
+    last_hour: i32,
+) -> CampaignClockReply {
+    use replay_data::identity::IdentityCodec;
+    let max_hour = stretches.iter().map(|s| s.1).max().unwrap_or(0).max(last_hour).max(0);
+    let units = u32::try_from(max_hour + 1).unwrap().div_ceil(720).max(1);
+    let default_session = command_session(1, 1);
+    let identity = sessions.first().map_or(&default_session.identity, |s| &s.identity);
+    let mut content = Vec::new();
+    identity.encode(&mut content).unwrap();
+    let bytes = recording_bytes(units, content, |synthetic, ordinal| {
+        let hour = i32::try_from(ordinal).unwrap();
+        if stretches.iter().any(|&(a, b)| a <= hour && hour <= b) {
+            snapshot(synthetic, TableId::Campaign, &[CampaignRow { id: b"fold tests".to_vec() }]);
+        }
+    });
+    let root = dir();
+    std::fs::create_dir_all(&root.0).unwrap();
+    let path = root.0.join("oracle.battleplan");
+    std::fs::write(&path, &bytes).unwrap();
+    let rec = replay_recording::columnar_frames::Recording::open_path(&path).unwrap();
+    let kept_sessions = if sessions.is_empty() { vec![default_session] } else { sessions.to_vec() };
+    let records = replay_recording::records::Records {
+        sessions: kept_sessions,
+        ..Default::default()
+    };
+    replay::campaign::writer::revise(
+        &path,
+        &rec,
+        &replay::campaign::writer::Addition { records: Some(&records), facts: None },
+        true,
+        1,
+    )
+    .unwrap();
+    drop(rec);
+    let mut replay = replay::campaign::Replay::open_path(&path).unwrap();
+    replay.controls = controls.to_vec();
+    replay.index = (0..units)
+        .map(|page| replay::campaign::BlockIndex {
+            branch,
+            first_hour: i32::try_from(page * 720).unwrap(),
+            last_hour: i32::try_from((page + 1) * 720 - 1).unwrap(),
+            run: 0,
+            page,
+        })
+        .collect();
+    let cancelled = AtomicBool::new(false);
+    let source = dashboard_base::Source::from_replay(
+        dashboard_base::SourceKey { source_id: "oracle".into(), revision: "1".into() },
+        PathBuf::from("synthetic.battleplan"),
+        Arc::new(replay),
+        &cancelled,
+    )
+    .unwrap();
+    let index = replay::campaign::commands::index_branch(source.replay_ref(), branch, || Ok(())).unwrap();
+    let coverage = dashboard_players::products::campaign_clock::RecordedCoverage::for_branch(&source, branch, &cancelled).unwrap();
+    dashboard_players::products::campaign_clock::query(
+        &index,
+        &coverage,
+        &CampaignClockParams { branch_id: branch.to_string(), first_hour, last_hour },
+        &cancelled,
+    )
+    .unwrap()
 }

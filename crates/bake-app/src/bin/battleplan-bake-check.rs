@@ -119,21 +119,23 @@ fn differences(hour: i32, old: &State, new: &State) -> Vec<Value> {
     out
 }
 
-fn exact(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io::Result<Value> {
+fn exact(sourced: &bake_app::Sourced, cache: &timeline::Cache, args: &[String]) -> io::Result<Value> {
+    let opened = &sourced.opened;
     let samples = number(args, "--samples", 200u32)?;
     let seed = number(args, "--seed", 0x5eed_u64)?;
-    let context = Context { source: Arc::clone(&opened.source), load: opened.load(), branch: opened.branch, identities: Arc::clone(&opened.facts.identities) };
-    let instances = bake::oracles::instances()?;
+    let context = Context { source: Arc::clone(&sourced.source), load: sourced.load(), branch: opened.branch, identities: Arc::clone(&opened.facts.identities) };
+    let registered = bake_app::registered();
+    let instances = bake_app::oracles::instances()?;
     let hours = bake::sample_hours(opened.span.first(), opened.span.last(), samples, seed);
     let mut out = Vec::new();
     for instance in &instances {
-        let evaluator = opened.source.in_scope(|| bake::oracles::evaluate(&context, instance))?;
-        let fresh = bake::fresh(opened, instance, &hours)?;
+        let evaluator = sourced.source.in_scope(|| bake_app::oracles::evaluate(&context, instance))?;
+        let fresh = bake::fresh(opened, &registered, instance, &hours)?;
         let (mut equal, mut store_equal, mut store_compared) = (0u32, 0u32, 0u32);
         let mut exceptions = Vec::new();
         let chunks = dataset::chunks(opened.span);
         for (&hour, new) in &fresh {
-            let old = opened.source.in_scope(|| evaluator.cold(hour));
+            let old = sourced.source.in_scope(|| evaluator.cold(hour));
             let found = differences(hour, &old, new);
             equal += u32::from(found.is_empty());
             exceptions.extend(found);
@@ -146,7 +148,7 @@ fn exact(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io:
                 store_equal += u32::from(**baked == **new);
             }
         }
-        let registration = catalogue::dataset(instance.name()).ok_or_else(|| io::Error::other(format!("{instance} is not a catalogued dataset")))?;
+        let registration = bake::registration_of(&registered, instance)?;
         let mut sampled: Vec<timeline::Span> = fresh.keys().filter_map(|&hour| dataset::chunk_of(&chunks, hour).map(|at| chunks[at])).collect();
         sampled.dedup();
         let short: Vec<String> = sampled.iter().filter(|chunk| bake::frontier(cache, &opened.recording, registration, instance, **chunk) != Some(chunk.last())).map(|chunk| format!("{}..{}", chunk.first(), chunk.last())).collect();
@@ -190,7 +192,7 @@ fn attempts(seed: u64, mut bake: impl FnMut(Option<Duration>) -> Ended) -> Resul
 fn interrupt(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) -> io::Result<Value> {
     let reference = bake::other_cache_root(&PathBuf::from(value(args, "--reference").ok_or_else(|| io::Error::other(USAGE))?));
     let instances: Vec<Instance> = catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults())).collect();
-    let plan = Plan { instances: instances.clone(), from: None, through: None, workers: number(args, "--workers", 1usize)?, registered: catalogue::datasets().collect() };
+    let plan = Plan { instances: instances.clone(), from: None, through: None, workers: number(args, "--workers", 1usize)?, registered: bake_app::registered() };
     let interruptions = attempts(number(args, "--seed", 0x5eed_u64)?, |budget| {
         let stop = AtomicBool::new(false);
         let stop = &stop;
@@ -212,7 +214,7 @@ fn interrupt(opened: &bake::Opened, cache: &timeline::Cache, args: &[String]) ->
     let never = AtomicBool::new(false);
     let mut compared = Vec::new();
     for instance in &instances {
-        let v = bake::compare(opened, cache, &reference, instance, opened.span, &never)?;
+        let v = bake::compare(opened, cache, &plan.registered, &reference, instance, opened.span, &never)?;
         compared.push(json!({ "dataset": instance.to_string(), "compared": v.compared, "equal": v.equal, "missing": v.not_exact, "damaged": v.damaged, "firstDifference": v.first_difference, "passed": v.passed(), "failures": v.failures() }));
     }
     Ok(json!({ "interruptedAfterMs": interruptions, "comparedWith": compared }))
@@ -223,13 +225,13 @@ fn run() -> io::Result<Vec<String>> {
     let recording = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     let cache_dir = value(&args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     platform::refuse_overwriting(&recording, &cache_dir)?;
-    let inputs = bake::cli_inputs(&args, &recording, &cache_dir)?;
-    let opened = bake::open_with(&recording, &inputs)?;
+    let inputs = bake_app::cli_inputs(&args, &recording, &cache_dir)?;
+    let sourced = bake_app::sourced_with(&recording, &inputs)?;
     let cache = timeline::Cache::new(&cache_dir, u64::MAX)?;
     let out = if args.iter().any(|a| a == "exact") {
-        exact(&opened, &cache, &args)?
+        exact(&sourced, &cache, &args)?
     } else if args.iter().any(|a| a == "interrupt") {
-        interrupt(&opened, &cache, &args)?
+        interrupt(&sourced.opened, &cache, &args)?
     } else {
         return Err(io::Error::other(USAGE));
     };
