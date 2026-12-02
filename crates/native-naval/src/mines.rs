@@ -403,7 +403,7 @@ impl MinesFold {
                 cells.push(Cell::Value(part_value));
             }
 
-            self.shown.set(region, RowKey::from(region.to_string()), cells);
+            self.shown.set(region, RowKey::new(region.to_string()), cells);
         }
 
         self.active_regions = mined_regions;
@@ -476,13 +476,10 @@ impl Fold for MinesFold {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
+    use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
     use dataset::testing::{Campaign, recording, snapshot};
-    use dataset::{Facts, Names, Registration};
-    use replay_data::rows::{CountryLinkRow, NavalRegionalMineRow, TableId};
+    use dataset::Registration;
+    use replay_data::rows::{CountryLinkRow, NavalRegionalMineRow};
     use timeline::Span;
 
     use super::*;
@@ -530,7 +527,7 @@ mod tests {
 
     #[test]
     fn mines_fold_records_proven_totals_short_extents_unlinked_owners_refusals_and_gaps() {
-        let rec = recording(7, |s, h| {
+        let rec = recording(1, |s, h| {
             match h {
                 0 => {
                     snapshot(s, TableId::CountryLinks, &[
@@ -581,13 +578,14 @@ mod tests {
                     snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 1 }]);
                     snapshot(s, TableId::NavalRegionalMines, &[]);
                 }
-                _ => {
+                6 => {
                     snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 1 }]);
                     snapshot(s, TableId::NavalRegionalMines, &[
                         mine_row(100, 0, 25, 0),
                         mine_row(100, 1, 11, 425_000),
                     ]);
                 }
+                _ => {}
             }
         });
         let campaign = Campaign {
@@ -647,7 +645,10 @@ mod tests {
 
     #[test]
     fn naval_mines_stored_bytes_and_version_pin() {
-        let rec = recording(72, |s, h| {
+        let rec = recording(1, |s, h| {
+            if h >= 72 {
+                return;
+            }
             let links: Vec<CountryLinkRow> = (0_u32..4).map(|i| CountryLinkRow { id: 1000 + i, canonical_slot: i }).collect();
             let day = i64::from(h / 24);
             let mut rows = Vec::new();

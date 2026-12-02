@@ -748,21 +748,22 @@ impl Stream for BattlesFold {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use dataset::log::Filter;
     use dataset::log_read::Ask;
     use dataset::testing::{Campaign, recording, snapshot};
-    use dataset::{Facts, Registration};
+    use dataset::Registration;
     use replay_data::rows::{
-        CountryLinkRow, NavalBattleRow, NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, NavalResultCountryRow, NavalResultObservationRow, NavalResultRow, Recorded, TableId, VariantStatsRow,
+        CountryLinkRow, NavalBattleRow, NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, NavalResultCountryRow, NavalResultRow, Recorded, VariantStatsRow,
     };
     use timeline::Span;
 
     use super::*;
 
     fn campaign() -> Campaign {
-        let rec = recording(10, |s, h| {
+        let rec = recording(1, |s, h| {
+            if h > 9 {
+                return;
+            }
             let links = [CountryLinkRow { id: 100, canonical_slot: 1 }, CountryLinkRow { id: 200, canonical_slot: 2 }];
             snapshot(s, TableId::CountryLinks, &links);
             let mut stats = VariantStatsRow { variant: 50, ..Default::default() };
@@ -861,8 +862,7 @@ mod tests {
                     snapshot(s, TableId::NavalResultObservations, &[]);
                     snapshot(s, TableId::NavalResultCountries, &[]);
                 }
-                5 => {}
-                6 => {}
+                5 | 6 => {}
                 _ => {
                     snapshot(s, TableId::NavalBattles, &[]);
                     snapshot(s, TableId::NavalResults, &[NavalResultRow {
@@ -904,8 +904,8 @@ mod tests {
         assert_eq!(at1.total, 1);
         let live = &at1.rows[0].occurrence;
         assert_eq!(live.cells[COL_RESULT], known_text(STATUS_ONGOING));
-        assert!(matches!(live.cells[COL_DEFENDER_SUNK], Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })));
-        assert!(matches!(live.cells[COL_DEFENDER_IC], Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if value == Fixed::from_i64(350_000, FIXED5).unwrap()));
+        assert!(matches!(&live.cells[COL_DEFENDER_SUNK], Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })));
+        assert!(matches!(&live.cells[COL_DEFENDER_IC], Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::from_i64(350_000, FIXED5).unwrap()));
 
         let at2 = baked.page(2, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at2.total, 1);
