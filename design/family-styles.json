@@ -2014,6 +2014,27 @@
   "emptyRiseMs": 300,
   "emptyRiseOffset": 4,
   "settingsTitleFont": "type-figure-total",
-  "emptyTitleFont": "type-figure-large"
+  "emptyTitleFont": "type-figure-large",
+  "battleSidesHeight": 76,
+  "battleSideRowHeight": 20,
+  "battleFigureWidth": 92,
+  "battleFactHeight": 28,
+  "battleChartHeight": 148,
+  "battleChartAxisWidth": 44,
+  "battleChartFootHeight": 20,
+  "battleChartHeadHeight": 24,
+  "battleChartLineWidth": 2,
+  "battleChartHatchPitch": 8,
+  "battleChartSwatchSize": 8,
+  "battleDetailRowHeight": 24,
+  "battleSectionGap": 12,
+  "battleTabWidth": 72,
+  "battleNotesHeight": 24,
+  "battleTransportHeight": 40,
+  "battleKnobRadius": 5,
+  "battleGapBandHalf": 3,
+  "battleRetryWidth": 96,
+  "battleRetryHeight": 28,
+  "battleScrollStep": 36
  }
 }

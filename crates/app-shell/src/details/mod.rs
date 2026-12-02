@@ -2,7 +2,9 @@ pub mod aircraft;
 pub mod battle;
 pub mod flow;
 pub mod host;
+pub mod land_battle;
 pub mod layout;
+pub mod naval_battle;
 
 pub use host::{Census, Host};
 pub use layout::Part;
@@ -19,7 +21,7 @@ pub struct Spec {
     pub facts: bool,
 }
 
-pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC];
+pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.endpoint == endpoint)

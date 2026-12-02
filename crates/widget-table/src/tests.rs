@@ -2838,3 +2838,39 @@ fn moving_within_a_visible_target_has_bounded_work_and_no_allocations() {
     assert_eq!(visits, small, "a move in a 1,500-row table examines no more than in a 15-row table");
     assert!(visits <= 12, "each of the six target checks of a move costs one pane: {visits}");
 }
+
+#[test]
+fn secondary_click_on_a_dated_row_emits_the_rows_hour_in_its_menu_intent() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut t = TableBuilder::new(200);
+    let who = t.who("who", "Place").id();
+    t.row("dated").who(who, Who::named("Front A")).hour(144);
+    t.row("undated").who(who, Who::named("Front B"));
+    let model = widget_core::model::Valid::new(t.build().unwrap().into_model()).unwrap();
+    let mut p = table_panel();
+    p.set_model(model, None);
+    p.rebuild(&cx, Fades::NONE);
+    p.pose(&cx, &Clock::still(0.0));
+    let l = p.layout().unwrap();
+    let dated = l.placed(&RowKey::from("dated")).unwrap();
+    let undated = l.placed(&RowKey::from("undated")).unwrap();
+    let dated_pt = Point::new(l.body.x0 + 8.0, l.rows_top + dated.top - l.scroll + f32::midpoint(dated.height, 0.0));
+    let undated_pt = Point::new(l.body.x0 + 8.0, l.rows_top + undated.top - l.scroll + f32::midpoint(undated.height, 0.0));
+
+    let _ = p.pointer_move(&cx, dated_pt);
+    let _ = p.press(&cx, dated_pt, Button::Secondary);
+    let intents = p.release(&cx, dated_pt, Button::Secondary);
+    assert!(
+        intents.iter().any(|intent| matches!(intent, Intent::Menu { hour: Some(144), .. })),
+        "dated rows carry their hour for Jump to date: {intents:?}"
+    );
+
+    let _ = p.pointer_move(&cx, undated_pt);
+    let _ = p.press(&cx, undated_pt, Button::Secondary);
+    let intents = p.release(&cx, undated_pt, Button::Secondary);
+    assert!(
+        intents.iter().any(|intent| matches!(intent, Intent::Menu { hour: None, .. })),
+        "undated rows carry no hour: {intents:?}"
+    );
+}
