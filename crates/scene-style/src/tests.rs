@@ -1220,3 +1220,26 @@ fn returning_to_reference_restores_a_contrast_faded_chrome_tint() {
     assert_eq!(back.appearance().chrome_glass, Appearance::REFERENCE.chrome_glass, "the reference is restored");
     assert_eq!(back.colour().get(ColourRole::GlassChromeFlat).alpha, faded, "the tint returns to its faded alpha");
 }
+
+#[test]
+fn a_floored_colour_reference_follows_its_referent_and_solves_its_floor() {
+    let mut design = Design::new(Mode::Dark);
+    let custom_warning = Srgb8::from_hex("#22d3ee").unwrap();
+    design.set(ColourRole::Warning, literal("#22d3ee", 1.0, Keep::Fixed, false, None));
+    design.set(
+        ColourRole::TextWarning,
+        Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } },
+    );
+    let theme = design.derive(design.reference).expect("floored reference derives");
+    assert_eq!(theme.colour().get(ColourRole::Warning).srgb, custom_warning);
+    assert_eq!(theme.colour().get(ColourRole::TextWarning).srgb, custom_warning);
+
+    let mut dim = Design::new(Mode::Dark);
+    dim.set(ColourRole::Warning, literal("#7a4a00", 1.0, Keep::Fixed, false, None));
+    dim.set(
+        ColourRole::TextWarning,
+        Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } },
+    );
+    let lifted = dim.derive(dim.reference).expect("floored reference lifts a dim referent to pass the floor");
+    assert_ne!(lifted.colour().get(ColourRole::TextWarning).srgb, Srgb8::from_hex("#7a4a00").unwrap());
+}

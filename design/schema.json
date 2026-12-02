@@ -3,6 +3,7 @@
  "kinds": {
   "size": "logical pixels, above 0 as an f32, scaled with the interface",
   "size0": "logical pixels, 0 or above, scaled with the interface",
+  "size:control": "logical pixels, above 0 as an f32, scaled with the interface and controlDensity",
   "density": "a {compact, normal, comfortable} object of sizes",
   "ms": "a whole number of milliseconds (u32)",
   "count": "a whole number (u32)",
@@ -128,7 +129,28 @@
   "chrome.controlStroke": "size",
   "chrome.dateFont": "type",
   "chrome.overlayGround": "colour:surface",
-  "chrome.scrollTint": "colour"
+  "chrome.scrollTint": "colour",
+  "chrome.buttonHeight": "size:control",
+  "chrome.buttonSmallHeight": "size:control",
+  "chrome.buttonPadX": "size:control",
+  "chrome.buttonSmallPadX": "size:control",
+  "chrome.buttonGap": "size:control",
+  "chrome.iconButtonSize": "size:control",
+  "chrome.fieldHeight": "size:control",
+  "chrome.fieldPadX": "size:control",
+  "chrome.rowHeight": "size:control",
+  "chrome.rowPadX": "size:control",
+  "chrome.tabHeight": "size:control",
+  "chrome.tabPadX": "size:control",
+  "chrome.transportHeight": "size:control",
+  "chrome.titleBarHeight": "size:control",
+  "frame.headerHeight": "size:control",
+  "frame.controlHeight": "size:control",
+  "frame.stateButtonHeight": "size:control",
+  "frame.menuWidth": "size:control",
+  "frame.hitTarget": "size:control",
+  "table.actionHeight": "size:control",
+  "table.actionPadX": "size:control"
  },
  "families": {
   "frame": [
@@ -1130,7 +1152,7 @@
    "sectionRule",
    "itemDivider"
   ],
-  "chrome": ["buttonHeight", "buttonSmallHeight", "buttonPadX", "buttonSmallPadX", "buttonGap", "iconButtonSize", "fieldHeight", "fieldPadX", "rowHeight", "rowPadX", "tabHeight", "tabPadX", "tabGap", "tabTrackPad", "modalWidth", "modalPadX", "modalPadY", "menuWidth", "popoverWidth", "pickerWidth", "pickerHeight", "noticePadX", "noticePadY", "noticeGap", "noticeMaxWidth", "tooltipPadX", "tooltipPadY", "tooltipMaxWidth", "tooltipOffset", "tooltipSwatchSize", "tooltipSwatchRadius", "tooltipRowGap", "tooltipFlagWidth", "tooltipFlagHeight", "tooltipRowFlagWidth", "tooltipRowFlagHeight", "tooltipHeadGap", "tooltipValueGap", "tooltipMarkGap", "scrollBarWidth", "transportMarkSize", "transportHeight", "transportBarWidth", "comboWidth", "pageWidth", "guideStroke", "resizeHandleSize", "focusStroke", "controlStroke", "dangerOpacity", "noticeOpacity", "dropOpacity", "guideOpacity", "scrimOpacity", "disabledOpacity", "controlRadius", "chipRadius", "overlayRadius", "roundRadius", "tooltipRadius", "buttonFont", "fieldFont", "tabFont", "headingFont", "groupFont", "tooltipFont", "tooltipTitleFont", "tooltipValueFont", "dateFont", "buttonBand", "buttonHoverBand", "buttonPressBand", "buttonInk", "primaryBand", "primaryInk", "quietInk", "dangerBand", "dangerInk", "controlLine", "dividerLine", "rowHoverBand", "rowSelectedBand", "rowInk", "tabTrackBand", "tabSelectedBand", "tabInk", "tabSelectedInk", "groupInk", "overlayPlate", "overlayGround", "overlayLine", "overlayInk", "overlayQuietInk", "positiveInk", "negativeInk", "noticeBand", "noticeInk", "errorBand", "errorInk", "scrimBand", "dropBand", "guideLine", "focusLine", "transportMark", "scrollTint"]
+  "chrome": ["buttonHeight", "buttonSmallHeight", "buttonPadX", "buttonSmallPadX", "buttonGap", "iconButtonSize", "fieldHeight", "fieldPadX", "rowHeight", "rowPadX", "tabHeight", "tabPadX", "tabGap", "tabTrackPad", "titleBarHeight", "headerFlagWidth", "headerFlagHeight", "timelineMarkMinWidth", "transportSliderMinWidth", "sidebarCompactWidth", "compactBelow", "minContentWidth", "pagePadX", "emptyPagePadY", "modalWidth", "modalPadX", "modalPadY", "menuWidth", "popoverWidth", "pickerWidth", "pickerHeight", "noticePadX", "noticePadY", "noticeGap", "noticeMaxWidth", "tooltipPadX", "tooltipPadY", "tooltipMaxWidth", "tooltipOffset", "tooltipSwatchSize", "tooltipSwatchRadius", "tooltipRowGap", "tooltipFlagWidth", "tooltipFlagHeight", "tooltipRowFlagWidth", "tooltipRowFlagHeight", "tooltipHeadGap", "tooltipValueGap", "tooltipMarkGap", "scrollBarWidth", "transportMarkSize", "transportHeight", "transportBarWidth", "comboWidth", "pageWidth", "guideStroke", "resizeHandleSize", "focusStroke", "controlStroke", "dangerOpacity", "noticeOpacity", "dropOpacity", "guideOpacity", "scrimOpacity", "disabledOpacity", "controlRadius", "chipRadius", "overlayRadius", "roundRadius", "tooltipRadius", "buttonFont", "fieldFont", "tabFont", "headingFont", "groupFont", "tooltipFont", "tooltipTitleFont", "tooltipValueFont", "dateFont", "buttonBand", "buttonHoverBand", "buttonPressBand", "buttonInk", "primaryBand", "primaryInk", "quietInk", "dangerBand", "dangerInk", "controlLine", "dividerLine", "rowHoverBand", "rowSelectedBand", "rowInk", "tabTrackBand", "tabSelectedBand", "tabInk", "tabSelectedInk", "groupInk", "overlayPlate", "overlayGround", "overlayLine", "overlayInk", "overlayQuietInk", "positiveInk", "negativeInk", "warningMark", "warningInk", "noticeBand", "noticeInk", "errorBand", "errorInk", "scrimBand", "dropBand", "guideLine", "focusLine", "transportMark", "scrollTint"]
  },
  "followers": {
   "rank-follower": ["intervalCount", "minMs", "maxMs"],
@@ -1225,6 +1247,15 @@
   "grid": {
    "row": "number",
    "gap": "number",
+   "use?": "text"
+  },
+  "controlDensity": {
+   "choice": "text",
+   "scale": {
+    "compact": "number",
+    "normal": "number",
+    "comfortable": "number"
+   },
    "use?": "text"
   },
   "radius": [
