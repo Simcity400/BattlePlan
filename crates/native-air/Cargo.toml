@@ -50,55 +50,37 @@ workspace = true
 # `cargo test --workspace` resolves for crates these tests build, so `cargo test -p`
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
-content-reader-gui = { workspace = true, features = ["test-support"] }
+content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
+content-reader-key-names = { workspace = true, features = ["test-support"] }
+content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
-content-reader-politics = { workspace = true, features = ["test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-players = { workspace = true, features = ["export-types"] }
-dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
+content-reader-province-area = { workspace = true, features = ["test-support"] }
+content-reader-regions = { workspace = true, features = ["test-support"] }
+content-reader-states = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
-shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
-unify-log = { workspace = true }
-unify-once_cell = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-wgpu = { workspace = true }
-unify-winapi-util = { workspace = true }
-unify-windows = { workspace = true }
-unify-windows-core = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
-content-reader-gui = { workspace = true, features = ["test-support"] }
+content-reader-equipment-graphics = { workspace = true, features = ["test-support"] }
+content-reader-key-names = { workspace = true, features = ["test-support"] }
+content-reader-localisation = { workspace = true, features = ["test-support"] }
 content-reader-map = { workspace = true, features = ["test-support"] }
 content-reader-mesh = { workspace = true, features = ["layer-fixtures"] }
-content-reader-politics = { workspace = true, features = ["test-support"] }
-dashboard-land = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-players = { workspace = true, features = ["export-types"] }
-dashboard-politics = { workspace = true, features = ["export-types", "test-support"] }
-dashboard-research = { workspace = true, features = ["export-types", "test-support"] }
+content-reader-province-area = { workspace = true, features = ["test-support"] }
+content-reader-regions = { workspace = true, features = ["test-support"] }
+content-reader-states = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
-recorder-derive = { workspace = true, features = ["test-support"] }
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recording", "test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
-replay-tools = { workspace = true, features = ["default", "journal"] }
-shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
-unify-either = { workspace = true }
-unify-log = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-uuid = { workspace = true }
-unify-wgpu = { workspace = true }
-unify-windows-sys-0-61 = { workspace = true }
