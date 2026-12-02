@@ -782,6 +782,18 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(scripts)
         self.assertEqual([script for script in scripts if f"tools/{script}" not in commands], [])
 
+    def test_a_shell_only_edit_runs_the_widget_literals_check(self):
+        spec = importlib.util.spec_from_file_location("check_widget_literals", ROOT / "tools" / "check-widget-literals.py")
+        wl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wl)
+        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
+        definitions = {job.name: job.definition for job in pipeline.jobs}
+        for path in wl.CHROME:
+            with self.subTest(path=path):
+                ctx = context([path], tree={path})
+                ctx.pipeline, ctx.definitions, ctx.frame = pipeline, definitions, pipeline.frame
+                self.assertEqual(decide("widget-literals", ctx).state, "run")
+
     def test_the_cache_workflow_warms_every_rust_legs_cache_and_restores_what_ci_restores(self):
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
         cache = yaml.safe_load((ROOT / ".github" / "workflows" / "rust-cache.yml").read_text(encoding="utf-8"))
