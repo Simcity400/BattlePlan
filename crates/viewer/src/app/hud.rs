@@ -1,17 +1,70 @@
 use crate::controls::{Device, Frame, flight, walker};
 use dashboard_core::protocol::{CameraMode, GamepadButton};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use scene_style::{ColourRole, FamilyStyles, Scale, Theme, Tokens, TypeRole};
 
 const CARD_AUTO_HIDE: f64 = 3.0;
 const PILL_HOLD: f64 = 1.2;
 const FADE_IN: f64 = 0.12;
 const FADE_OUT: f64 = 0.3;
 
-const GLASS_FILL: [u8; 4] = [14, 16, 20, 204];
-const BORDER_ALPHA: u8 = 28;
-const DIVIDER_ALPHA: u8 = 18;
-const KEY_FILL_ALPHA: u8 = 18;
-const KEY_BORDER_ALPHA: u8 = 46;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OverlayStyle {
+    pub(crate) plate: Color32,
+    pub(crate) border: Color32,
+    pub(crate) divider: Color32,
+    pub(crate) ink: Color32,
+    pub(crate) quiet_ink: Color32,
+    pub(crate) key_fill: Color32,
+    pub(crate) key_border: Color32,
+    pub(crate) warning_mark: Color32,
+    pub(crate) warning_ink: Color32,
+    pub(crate) error_ink: Color32,
+    pub(crate) ring_outer: Color32,
+    pub(crate) ring_inner: Color32,
+    pub(crate) title_size: f32,
+    pub(crate) body_size: f32,
+    pub(crate) label_size: f32,
+}
+
+fn role_colour(tokens: &Tokens, role: ColourRole) -> Color32 {
+    let c = tokens.colour(role);
+    Color32::from_rgba_unmultiplied(c.srgb.r, c.srgb.g, c.srgb.b, scene_style::pack_alpha(c.alpha))
+}
+
+impl OverlayStyle {
+    pub(crate) fn from_theme(tokens: &Tokens, styles: &FamilyStyles) -> Self {
+        let c = &styles.chrome;
+        let plate = role_colour(tokens, c.overlay_plate);
+        let ink = role_colour(tokens, c.overlay_ink);
+        Self {
+            plate,
+            border: role_colour(tokens, c.overlay_line),
+            divider: role_colour(tokens, c.divider_line),
+            ink,
+            quiet_ink: role_colour(tokens, c.overlay_quiet_ink),
+            key_fill: role_colour(tokens, c.button_band),
+            key_border: role_colour(tokens, c.control_line),
+            warning_mark: role_colour(tokens, c.warning_mark),
+            warning_ink: role_colour(tokens, c.warning_ink),
+            error_ink: role_colour(tokens, c.negative_ink),
+            ring_outer: plate,
+            ring_inner: ink,
+            title_size: tokens.type_scale.get(TypeRole::BodyStrong).size,
+            body_size: tokens.type_scale.get(TypeRole::Body).size,
+            label_size: tokens.type_scale.get(TypeRole::Label).size,
+        }
+    }
+}
+
+impl Default for OverlayStyle {
+    fn default() -> Self {
+        let scale = Scale::new(1.0).expect("unit scale");
+        let tokens = Tokens::resolve(Theme::dark(), scale);
+        let styles = FamilyStyles::at(scale);
+        Self::from_theme(&tokens, &styles)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AircraftHud {
@@ -383,6 +436,7 @@ impl Hud {
         points: f32,
         state: &HudState,
         now: f64,
+        style: &OverlayStyle,
     ) {
         if rect.width() < 80.0 || rect.height() < 60.0 {
             return;
@@ -395,7 +449,7 @@ impl Hud {
                 pad_connected,
             } => {
                 if *pad_connected {
-                    paint_start_ring(&painter, rect.center(), p);
+                    paint_start_ring(&painter, rect.center(), p, style);
                 }
                 let kind = match mode {
                     CameraMode::Walk => "walk",
@@ -410,7 +464,7 @@ impl Hud {
                     format!("Click the map where the {kind} starts. Esc goes back to the map.")
                 };
                 let bottom = rect.bottom() - 20.0 * p;
-                paint_pill(&painter, rect, bottom, &text, false, 1.0, p);
+                paint_pill(&painter, rect, bottom, &text, false, 1.0, p, style);
             }
             HudState::Active {
                 active,
@@ -429,7 +483,7 @@ impl Hud {
                     let alpha = pill_alpha(pill, now);
                     ui.ctx().request_repaint();
                     if alpha > 0.0 {
-                        paint_pill(&painter, rect, bottom, &pill.text, pill.warning, alpha, p)
+                        paint_pill(&painter, rect, bottom, &pill.text, pill.warning, alpha, p, style)
                     } else {
                         0.0
                     }
@@ -442,6 +496,7 @@ impl Hud {
                         false,
                         1.0,
                         p,
+                        style,
                     )
                 } else {
                     0.0
@@ -451,7 +506,7 @@ impl Hud {
                 }
                 if self.card_open {
                     let names = self.key_names();
-                    paint_card(&painter, rect, bottom, active, *captured, *device, &names, p);
+                    paint_card(&painter, rect, bottom, active, *captured, *device, &names, p, style);
                     if self.card_dismiss_at.is_some() {
                         ui.ctx().request_repaint();
                     }
@@ -473,34 +528,27 @@ fn pill_alpha(pill: &Pill, now: f64) -> f32 {
     }
 }
 
-fn rgba(base: [u8; 4], alpha: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(
-        base[0],
-        base[1],
-        base[2],
-        (f32::from(base[3]) * alpha).round() as u8,
-    )
+fn fade(colour: Color32, alpha: f32) -> Color32 {
+    let [r, g, b, a] = colour.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * alpha).round() as u8)
 }
 
-fn white(a: u8, alpha: f32) -> Color32 {
-    Color32::from_white_alpha((f32::from(a) * alpha).round() as u8)
-}
-
-fn paint_start_ring(painter: &egui::Painter, center: Pos2, p: f32) {
+fn paint_start_ring(painter: &egui::Painter, center: Pos2, p: f32, style: &OverlayStyle) {
     let radius = 9.0 * p;
     painter.circle_stroke(
         center,
         radius + 1.0 * p,
-        Stroke::new(1.0 * p, Color32::from_black_alpha(190)),
+        Stroke::new(1.0 * p, style.ring_outer),
     );
     painter.circle_stroke(
         center,
         radius,
-        Stroke::new(2.0 * p, Color32::from_white_alpha(200)),
+        Stroke::new(2.0 * p, style.ring_inner),
     );
-    painter.circle_filled(center, 1.5 * p, Color32::from_white_alpha(230));
+    painter.circle_filled(center, 1.5 * p, style.ring_inner);
 }
 
+#[expect(clippy::too_many_arguments, reason = "pill layout, bounds, warning flag, fade, scale and semantic overlay style")]
 fn paint_pill(
     painter: &egui::Painter,
     bounds: Rect,
@@ -509,10 +557,12 @@ fn paint_pill(
     warning: bool,
     alpha: f32,
     p: f32,
+    style: &OverlayStyle,
 ) -> f32 {
-    let font = FontId::proportional(12.0 * p);
+    let font = FontId::proportional(style.body_size * p);
     let max_text = (bounds.width() - 48.0 * p).max(120.0 * p);
-    let galley = painter.layout(text.to_owned(), font, white(235, alpha), max_text);
+    let ink = fade(style.ink, alpha);
+    let galley = painter.layout(text.to_owned(), font, ink, max_text);
     let dot_space = if warning { 12.0 * p } else { 0.0 };
     let pad_x = 10.0 * p;
     let pad_y = 5.0 * p;
@@ -525,8 +575,8 @@ fn paint_pill(
     painter.rect(
         rect,
         CornerRadius::same((7.0 * p).round() as u8),
-        rgba(GLASS_FILL, alpha),
-        Stroke::new(1.0 * p, white(BORDER_ALPHA, alpha)),
+        fade(style.plate, alpha),
+        Stroke::new(1.0 * p, fade(style.border, alpha)),
         StrokeKind::Inside,
     );
     let mut x = rect.left() + pad_x;
@@ -534,12 +584,12 @@ fn paint_pill(
         painter.circle_filled(
             Pos2::new(x + 3.0 * p, rect.center().y),
             3.0 * p,
-            Color32::from_rgba_unmultiplied(255, 255, 0, (255.0 * alpha).round() as u8),
+            fade(style.warning_mark, alpha),
         );
         x += dot_space;
     }
     let text_pos = Pos2::new(x, rect.center().y - galley.size().y * 0.5);
-    painter.galley(text_pos, galley, white(235, alpha));
+    painter.galley(text_pos, galley, ink);
     height
 }
 
@@ -574,6 +624,7 @@ fn row(tokens: Vec<Token>, label: impl Into<String>) -> Row {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "card bounds, active mode, input state, key labels, scale and semantic overlay style")]
 fn paint_card(
     painter: &egui::Painter,
     bounds: Rect,
@@ -583,6 +634,7 @@ fn paint_card(
     device: Device,
     names: &KeyNames,
     p: f32,
+    style: &OverlayStyle,
 ) {
     let (title, subtitle, metric, warn_sub, rows) = card_content(active, device, names);
     let footer = match (device, captured) {
@@ -617,8 +669,8 @@ fn paint_card(
     } else {
         row_count as f32 * row_h + (row_count - 1) as f32 * row_gap
     };
-    let foot_font = FontId::proportional(11.0 * p);
-    let foot_galley = painter.layout(footer.to_owned(), foot_font, white(150, 1.0), inner_w);
+    let foot_font = FontId::proportional(style.label_size * p);
+    let foot_galley = painter.layout(footer.to_owned(), foot_font, style.quiet_ink, inner_w);
     let foot_h = foot_galley.size().y;
     let card_h = pad + head_h + 8.0 * p + grid_h + 9.0 * p + 8.0 * p + foot_h + pad;
 
@@ -629,26 +681,26 @@ fn paint_card(
     painter.rect(
         rect,
         CornerRadius::same((10.0 * p).round() as u8),
-        rgba(GLASS_FILL, 1.0),
-        Stroke::new(1.0 * p, white(BORDER_ALPHA, 1.0)),
+        style.plate,
+        Stroke::new(1.0 * p, style.border),
         StrokeKind::Inside,
     );
 
     let left = rect.left() + pad;
     let mut y = rect.top() + pad;
-    let title_galley = painter.layout_no_wrap(title, FontId::proportional(13.0 * p), white(235, 1.0));
+    let title_galley = painter.layout_no_wrap(title, FontId::proportional(style.title_size * p), style.ink);
     let title_w = title_galley.size().x;
-    painter.galley(Pos2::new(left, y), title_galley, white(235, 1.0));
+    painter.galley(Pos2::new(left, y), title_galley, style.ink);
 
     let metric_galley = metric.map(|metric| {
-        painter.layout_no_wrap(metric, FontId::proportional(12.0 * p), white(175, 1.0))
+        painter.layout_no_wrap(metric, FontId::proportional(style.body_size * p), style.quiet_ink)
     });
     let metric_reserve = metric_galley
         .as_ref()
         .map_or(0.0, |galley| galley.size().x + 10.0 * p);
     if let Some(m_galley) = metric_galley {
         let mx = rect.right() - pad - m_galley.size().x;
-        painter.galley(Pos2::new(mx, y + 1.0 * p), m_galley, white(175, 1.0));
+        painter.galley(Pos2::new(mx, y + 1.0 * p), m_galley, style.quiet_ink);
     }
 
     if !subtitle.is_empty() {
@@ -658,15 +710,15 @@ fn paint_card(
             painter.circle_filled(
                 Pos2::new(sx + 3.0 * p, y + 7.5 * p),
                 3.0 * p,
-                Color32::YELLOW,
+                style.warning_mark,
             );
             sx += 10.0 * p;
         }
         let avail = (max_right - sx).max(0.0);
         if avail >= 16.0 * p {
-            let sub_font = FontId::proportional(12.0 * p);
-            let sub_galley = fit_single_line(painter, &subtitle, sub_font, white(150, 1.0), avail);
-            painter.galley(Pos2::new(sx, y + 1.0 * p), sub_galley, white(150, 1.0));
+            let sub_font = FontId::proportional(style.body_size * p);
+            let sub_galley = fit_single_line(painter, &subtitle, sub_font, style.quiet_ink, avail);
+            painter.galley(Pos2::new(sx, y + 1.0 * p), sub_galley, style.quiet_ink);
         }
     }
 
@@ -684,16 +736,16 @@ fn paint_card(
         };
         let rx = left + col as f32 * (slot_w + col_gap);
         let ry = y + r as f32 * (row_h + row_gap);
-        paint_row(painter, rx, ry, row_h, key_col, item, p);
+        paint_row(painter, rx, ry, row_h, key_col, item, p, style);
     }
 
     y += grid_h + 9.0 * p;
     painter.line_segment(
         [Pos2::new(left, y), Pos2::new(rect.right() - pad, y)],
-        Stroke::new(1.0 * p, white(DIVIDER_ALPHA, 1.0)),
+        Stroke::new(1.0 * p, style.divider),
     );
     y += 8.0 * p;
-    painter.galley(Pos2::new(left, y), foot_galley, white(150, 1.0));
+    painter.galley(Pos2::new(left, y), foot_galley, style.quiet_ink);
 }
 
 fn fit_single_line(
@@ -731,6 +783,7 @@ fn fit_single_line(
     painter.layout_no_wrap(fitted, font, color)
 }
 
+#[expect(clippy::too_many_arguments, reason = "row origin, geometry, key column, content, scale and semantic overlay style")]
 fn paint_row(
     painter: &egui::Painter,
     x: f32,
@@ -739,54 +792,55 @@ fn paint_row(
     key_col: f32,
     item: &Row,
     p: f32,
+    style: &OverlayStyle,
 ) {
     let mut cx = x;
     let cy = y + row_h * 0.5;
     let key_h = 18.0 * p;
-    let key_font = FontId::proportional(11.0 * p);
+    let key_font = FontId::proportional(style.label_size * p);
     for token in &item.tokens {
         match token {
             Token::Key(text) => {
-                let galley = painter.layout_no_wrap(text.clone(), key_font.clone(), white(235, 1.0));
+                let galley = painter.layout_no_wrap(text.clone(), key_font.clone(), style.ink);
                 let w = (galley.size().x + 9.0 * p).max(20.0 * p);
                 let cap = Rect::from_min_size(Pos2::new(cx, cy - key_h * 0.5), Vec2::new(w, key_h));
                 painter.rect(
                     cap,
                     CornerRadius::same((4.5 * p).round() as u8),
-                    white(KEY_FILL_ALPHA, 1.0),
-                    Stroke::new(1.0 * p, white(KEY_BORDER_ALPHA, 1.0)),
+                    style.key_fill,
+                    Stroke::new(1.0 * p, style.key_border),
                     StrokeKind::Inside,
                 );
                 painter.galley(
                     Pos2::new(cap.center().x - galley.size().x * 0.5, cy - galley.size().y * 0.5),
                     galley,
-                    white(235, 1.0),
+                    style.ink,
                 );
                 cx += w + 3.0 * p;
             }
             Token::Pad(text) => {
-                let galley = painter.layout_no_wrap(text.clone(), key_font.clone(), white(235, 1.0));
+                let galley = painter.layout_no_wrap(text.clone(), key_font.clone(), style.ink);
                 let w = (galley.size().x + 8.0 * p).max(key_h);
                 let cap = Rect::from_min_size(Pos2::new(cx, cy - key_h * 0.5), Vec2::new(w, key_h));
                 let radius = (key_h * 0.5).round() as u8;
                 painter.rect(
                     cap,
                     CornerRadius::same(radius),
-                    white(KEY_FILL_ALPHA, 1.0),
-                    Stroke::new(1.0 * p, white(KEY_BORDER_ALPHA, 1.0)),
+                    style.key_fill,
+                    Stroke::new(1.0 * p, style.key_border),
                     StrokeKind::Inside,
                 );
                 painter.galley(
                     Pos2::new(cap.center().x - galley.size().x * 0.5, cy - galley.size().y * 0.5),
                     galley,
-                    white(235, 1.0),
+                    style.ink,
                 );
                 cx += w + 3.0 * p;
             }
             Token::Note(text) => {
-                let galley = painter.layout_no_wrap(text.clone(), key_font.clone(), white(155, 1.0));
+                let galley = painter.layout_no_wrap(text.clone(), key_font.clone(), style.quiet_ink);
                 let w = galley.size().x;
-                painter.galley(Pos2::new(cx + 2.0 * p, cy - galley.size().y * 0.5), galley, white(155, 1.0));
+                painter.galley(Pos2::new(cx + 2.0 * p, cy - galley.size().y * 0.5), galley, style.quiet_ink);
                 cx += w + 5.0 * p;
             }
         }
@@ -796,8 +850,8 @@ fn paint_row(
         Pos2::new(label_x, cy),
         Align2::LEFT_CENTER,
         &item.label,
-        FontId::proportional(12.0 * p),
-        white(225, 1.0),
+        FontId::proportional(style.body_size * p),
+        style.ink,
     );
 }
 
@@ -1014,12 +1068,13 @@ mod tests {
                 captured: true,
                 device: Device::Keyboard,
             };
+            let style = OverlayStyle::default();
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(rect),
                     ..Default::default()
                 },
-                |ui| hud.paint(ui, rect, 1.0, &state, now),
+                |ui| hud.paint(ui, rect, 1.0, &state, now, &style),
             );
             output.textures_delta.clear();
         };
@@ -1044,5 +1099,252 @@ mod tests {
         assert_eq!(decoded_key_label(-1, &[0x00B4, 0]), Some("´".to_owned()));
         assert_eq!(decoded_key_label(-1, &[0, 0]), None);
         assert_eq!(decoded_key_label(0, &[b'a' as u16]), None);
+    }
+
+    fn write_overlay_png(path: &std::path::Path, paint: impl FnMut(&mut egui::Ui)) {
+        use eframe::{egui_wgpu, wgpu};
+
+        let (width, height) = (640u32, 360u32);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width as f32, height as f32));
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            paint,
+        );
+        let jobs = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [width, height],
+            pixels_per_point: output.pixels_per_point,
+        };
+        let instance = crate::embed::instance();
+        let gpu = crate::embed::Gpu::new(&instance, None).expect("wgpu device for overlay capture");
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
+        for (id, deltas) in output.textures_delta.set.drain() {
+            for delta in &deltas {
+                renderer.update_texture(&gpu.device, &gpu.queue, id, delta);
+            }
+        }
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hud overlay capture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("hud overlay capture"),
+            });
+        let commands = renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen);
+        {
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hud overlay capture pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            renderer.render(&mut pass, &jobs, &screen);
+        }
+        let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hud overlay readback"),
+            size: u64::from(stride * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        gpu.queue.submit(commands.into_iter().chain([encoder.finish()]));
+        let (sent, recv) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |res| drop(sent.send(res)));
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        recv.recv().unwrap().unwrap();
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        {
+            let mapped = buffer.slice(..).get_mapped_range().unwrap();
+            for row in mapped.chunks(stride as usize).take(height as usize) {
+                rgba.extend_from_slice(&row[..(width * 4) as usize]);
+            }
+        }
+        buffer.unmap();
+        for id in output.textures_delta.free.drain() {
+            renderer.free_texture(&id);
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let file = std::fs::File::create(path).unwrap();
+        let mut png_enc = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+        png_enc.set_color(png::ColorType::Rgba);
+        png_enc.set_depth(png::BitDepth::Eight);
+        let mut writer = png_enc.write_header().unwrap();
+        writer.write_image_data(&rgba).unwrap();
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn hud_warning_pill_and_card_read_semantic_roles_and_stay_legible_over_land_and_water() {
+        let composite = |fg: Color32, bg: [u8; 3]| -> scene_style::Srgb8 {
+            let [r, g, b, a] = fg.to_srgba_unmultiplied();
+            let alpha = f32::from(a) / 255.0;
+            let mix = |f: u8, back: u8| {
+                (f32::from(f) * alpha + f32::from(back) * (1.0 - alpha))
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            scene_style::Srgb8::new(mix(r, bg[0]), mix(g, bg[1]), mix(b, bg[2]))
+        };
+        let to_srgb = |c: Color32| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            scene_style::Srgb8::new(r, g, b)
+        };
+
+        let mut hud = Hud::default();
+        hud.enter_mode();
+        let first = ActiveHud::Walk {
+            view: walker::View::First,
+            gait: walker::Gait::Ground,
+            scale: 1.0,
+            scale_limit: None,
+            figure_missing: true,
+        };
+        hud.observe(&first, &Frame::default(), 10.0);
+        let third = ActiveHud::Walk {
+            view: walker::View::Third,
+            gait: walker::Gait::Ground,
+            scale: 1.0,
+            scale_limit: None,
+            figure_missing: true,
+        };
+        hud.observe(&third, &Frame::default(), 10.0);
+        let state = HudState::Active {
+            active: third,
+            captured: false,
+            device: Device::Keyboard,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+        let scale = scene_style::Scale::new(1.0).unwrap();
+        let styles = scene_style::FamilyStyles::at(scale);
+
+        for (mode, suffix) in [(scene_style::Mode::Dark, "dark"), (scene_style::Mode::Light, "light")] {
+            let tokens = scene_style::Tokens::resolve(scene_style::Theme::built_in(mode), scale);
+            let style = OverlayStyle::from_theme(&tokens, &styles);
+            if let Some(dir) = std::env::var_os("BATTLEPLAN_CAPTURES").map(std::path::PathBuf::from) {
+                write_overlay_png(&dir.join(format!("map_overlay_{suffix}.png")), |ui| {
+                    let mid = rect.center().x;
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(rect.min, Pos2::new(mid, rect.max.y)),
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(245, 245, 240),
+                    );
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(Pos2::new(mid, rect.min.y), rect.max),
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(12, 24, 42),
+                    );
+                    crate::app::map_overlay(ui, rect, "overlay capture", 1.0, &style, |ui, _| {
+                        ui.label("Loading map art...");
+                        let warn = ui.visuals().warn_fg_color;
+                        ui.colored_label(warn, "Partial recording: synthetic capture gap");
+                        ui.colored_label(warn, viewer_gpu::gpu_contract::SOFTWARE_RENDERER_NOTICE);
+                    });
+                    hud.paint(ui, rect, 1.0, &state, 10.2, &style);
+                });
+            }
+
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::app::map_overlay(ui, rect, "overlay test", 1.0, &style, |ui, _| {
+                        ui.colored_label(ui.visuals().warn_fg_color, "Partial recording:");
+                    });
+                    hud.paint(ui, rect, 1.0, &state, 10.2, &style);
+                },
+            );
+            output.textures_delta.clear();
+            let dots: Vec<Color32> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Circle(circle) if circle.fill != Color32::TRANSPARENT => Some(circle.fill),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dots.len(), 2, "{suffix}: both the warning pill and card draw a warning dot: {dots:?}");
+            assert!(
+                dots.iter().all(|&col| col == style.warning_mark),
+                "{suffix}: warning dots must use semantic warning role {:?}, got {dots:?}",
+                style.warning_mark
+            );
+            let plates = output
+                .shapes
+                .iter()
+                .filter(|clipped| matches!(&clipped.shape, egui::Shape::Rect(shape) if shape.fill == style.plate))
+                .count();
+            assert!(plates >= 3, "{suffix}: overlay, pill and card plates must use semantic overlay plate {:?}", style.plate);
+            let overlay_warn = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == "Partial recording:" => {
+                        text.galley.job.sections.first().map(|s| s.format.color)
+                    }
+                    _ => None,
+                });
+            assert_eq!(overlay_warn, Some(style.warning_ink), "{suffix}: map overlay warning text follows text-warning");
+
+            for (surface, bg) in [("land", [255, 255, 255]), ("water", [0, 0, 0])] {
+                let plate = composite(style.plate, bg);
+                let primary = scene_style::contrast_ratio(to_srgb(style.ink), plate);
+                let quiet = scene_style::contrast_ratio(to_srgb(style.quiet_ink), plate);
+                let warn_text = scene_style::contrast_ratio(to_srgb(style.warning_ink), plate);
+                let warn_dot = scene_style::contrast_ratio(to_srgb(style.warning_mark), plate);
+                assert!(primary >= 4.5, "{suffix}/{surface}: primary ink contrast {primary:.2} < 4.5");
+                assert!(quiet >= 4.5, "{suffix}/{surface}: quiet ink contrast {quiet:.2} < 4.5");
+                assert!(warn_text >= 4.5, "{suffix}/{surface}: warning text contrast {warn_text:.2} < 4.5");
+                assert!(warn_dot >= 3.0, "{suffix}/{surface}: warning dot contrast {warn_dot:.2} < 3.0");
+            }
+        }
     }
 }

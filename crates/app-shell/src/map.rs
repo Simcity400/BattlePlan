@@ -43,6 +43,7 @@ pub struct MapView {
     page: Option<Held>,
     pub given: Option<Given>,
     wake: Arc<dyn Fn(Duration) + Send + Sync>,
+    style: Option<(scene_style::Tokens, scene_style::FamilyStyles)>,
     pub refused: Option<String>,
     pub opened: u64,
     pub destroyed: u64,
@@ -66,7 +67,14 @@ fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (replay, r
 
 impl MapView {
     pub fn new(wake: Arc<dyn Fn(Duration) + Send + Sync>) -> Self {
-        Self { page: None, given: None, wake, refused: None, opened: 0, destroyed: 0 }
+        Self { page: None, given: None, wake, style: None, refused: None, opened: 0, destroyed: 0 }
+    }
+
+    pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles) {
+        self.style = Some((tokens.clone(), styles.clone()));
+        if let Some(held) = &mut self.page {
+            held.map.restyle(tokens, styles);
+        }
     }
 
     #[expect(clippy::too_many_arguments, reason = "one map's whole making: what it shows, from what, on which device")]
@@ -80,6 +88,9 @@ impl MapView {
         self.given = Some(Given { showing: showing.clone(), replay: Arc::clone(&replay) });
         let recording = &showing.recording;
         let mut map = opened(gpu, format, &showing.path, (replay, revision), folders, &self.wake)?;
+        if let Some((tokens, styles)) = &self.style {
+            map.restyle(tokens, styles);
+        }
         apply(&mut map, &camera);
         self.opened += 1;
         self.page = Some(Held { token, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None });
