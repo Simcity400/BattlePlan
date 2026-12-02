@@ -85,6 +85,7 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     visuals.faint_bg_color = ink(c.row_hover_band);
     visuals.code_bg_color = ink(c.button_band);
     visuals.selection.bg_fill = ink(c.row_selected_band);
+    visuals.text_cursor.blink = false;
     visuals.selection.stroke = Stroke::new(c.focus_stroke, ink(c.focus_line));
     visuals.disabled_alpha = c.disabled_opacity;
     let control = radius(tokens, c.chip_radius);

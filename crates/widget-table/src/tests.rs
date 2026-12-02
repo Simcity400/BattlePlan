@@ -2859,16 +2859,16 @@ fn secondary_click_on_a_dated_row_emits_the_rows_hour_in_its_menu_intent() {
     let undated_pt = Point::new(l.body.x0 + 8.0, l.rows_top + undated.top - l.scroll + f32::midpoint(undated.height, 0.0));
 
     let _ = p.pointer_move(&cx, dated_pt);
-    let _ = p.press(&cx, dated_pt, Button::Secondary);
-    let intents = p.release(&cx, dated_pt, Button::Secondary);
+    let intents = p.press(&cx, dated_pt, Button::Secondary);
+    let _ = p.release(&cx, dated_pt, Button::Secondary);
     assert!(
         intents.iter().any(|intent| matches!(intent, Intent::Menu { hour: Some(144), .. })),
         "dated rows carry their hour for Jump to date: {intents:?}"
     );
 
     let _ = p.pointer_move(&cx, undated_pt);
-    let _ = p.press(&cx, undated_pt, Button::Secondary);
-    let intents = p.release(&cx, undated_pt, Button::Secondary);
+    let intents = p.press(&cx, undated_pt, Button::Secondary);
+    let _ = p.release(&cx, undated_pt, Button::Secondary);
     assert!(
         intents.iter().any(|intent| matches!(intent, Intent::Menu { hour: None, .. })),
         "undated rows carry no hour: {intents:?}"

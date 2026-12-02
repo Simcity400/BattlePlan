@@ -265,7 +265,7 @@ impl App {
         match (start.launch, last) {
             (Some(path), _) => effects.extend(app.step(AppEvent::Load(path)).effects()),
             (None, Some(last)) => {
-                if start.content_ready && !matches!(last.location, Location::Settings(_)) {
+                if !matches!(last.location, Location::Settings(_)) {
                     app.location = last.location;
                 }
                 effects.extend(app.step(AppEvent::Load(last.path)).effects());
