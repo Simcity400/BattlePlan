@@ -2185,7 +2185,8 @@ fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
     assert_eq!(report["recordings"][0]["identity"], shown["app"]["campaigns"][0]["recording"]);
     assert!(find(&shown, DIAGNOSTICS).is_some());
     let copied: Value = serde_json::from_str(end["copied"].as_str().expect("Copy put text on the clipboard")).unwrap();
-    assert!(copied["app"].is_object() && copied["accessibility"].is_array(), "the same JSON as --snapshot");
+    assert_eq!(copied, report, "Copy copies the Diagnostics report shown on screen");
+    assert!(copied.get("app").is_none() && copied.get("keysGiven").is_none(), "Copy Diagnostics omits snapshot-only trace fields");
 }
 
 #[test]
@@ -2769,8 +2770,8 @@ fn copying_diagnostics_twice_does_not_embed_the_first_copy() {
     let run = Run::new("copy-twice");
     let end = run.play(script([vec![frames(1), app(json!({ "Go": { "Settings": "Diagnostics" } })), frames(2), json!({ "press": COPY }), frames(2), json!({ "press": COPY }), frames(2)]]), &[]);
     let copied: Value = serde_json::from_str(end["copied"].as_str().unwrap()).unwrap();
-    assert!(copied["app"].is_object(), "a snapshot was copied");
-    assert!(copied.get("copied").is_none_or(Value::is_null), "the copy does not carry the previous copy: {}", copied["copied"].to_string().len());
+    assert!(copied["versions"].is_object() && copied["failures"].is_array(), "a Diagnostics report was copied");
+    assert!(copied.get("app").is_none() && copied.get("copied").is_none_or(Value::is_null), "the copy does not carry snapshot state or the previous copy: {copied}");
 }
 
 #[test]
@@ -2937,6 +2938,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "notices", CHROME, &[]),
     ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
     ("chrome.rs", "page", PAGE, &[]),
+    ("chrome.rs", "detail_modal", PLATE, &[]),
     ("arrange.rs", "toolbar", PAGE, &["tab_ink", "tab_selected_ink", "quiet_ink", "button_ink", "primary_ink"]),
     ("arrange.rs", "toolbar", PAGE_PLATE, &["row_ink", "overlay_quiet_ink", "danger_ink"]),
     ("arrange.rs", "edit_spot", WIDGET, &[]),
@@ -2950,7 +2952,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("arrange.rs", "choice_option", PLATE, &[]),
     ("arrange.rs", "toggle_option", PLATE, &[]),
     ("arrange.rs", "count_option", PLATE, &[]),
-    ("arrange.rs", "tags_field", PLATE, &[]),
+    ("arrange.rs", "country_row", PLATE, &[]),
     ("arrange.rs", "countries", PLATE, &[]),
     ("arrange.rs", "time", PLATE, &[]),
     ("settings_page.rs", "nav", CHROME, &[]),
@@ -3763,4 +3765,450 @@ fn idle_time_before_close_does_not_expire_a_new_save_deadline() {
     assert!(out.status.success(), "the save finished within its deadline once the writer was released: {}", said(&out));
     let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
     assert_eq!(written["document"]["appearance"]["scheme"], "Light", "the change reached the disk");
+}
+
+fn bake_in_process(run: &Run, recording: &str, mut instances: Vec<dataset::Instance>) {
+    let countries = dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults());
+    if !instances.contains(&countries) {
+        instances.push(countries);
+    }
+    let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
+    let opened = bake::open(Path::new(recording), None, None).unwrap();
+    let plan = bake::Plan { instances, from: None, through: None, workers: 1, registered: bake::chains() };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let baked = bake::bake(&opened, &cache, &plan, &|_| {}, &stop);
+    assert!(matches!(baked.ended, bake::Ended::Complete), "in-process bake failed: {:?}", baked.ended);
+}
+
+fn write_twenty_country_army_table(run: &Run, recording: &str) {
+    use std::sync::Arc;
+    use widget_core::{Cell, Column, Fixed, Paint, Reason, RowKey, Table, TextValue, Value as WValue};
+    let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
+    let opened = bake::open(Path::new(recording), None, None).unwrap();
+    let span = opened.span;
+    dataset::write_manifest(&cache, &dataset::Manifest { recording: opened.recording.clone(), span }).unwrap();
+    let names = [
+        "Aldenmark", "Bramwell", "Corvinal", "Dornakia", "Elsworth",
+        "Falcoria", "Grimhold", "Halcyona", "Ivernian", "Jorviken",
+        "Kestrela", "Loriend", "Mordaina", "Norheima", "Oakhaven",
+        "Prydaina", "Quellona", "Rivenora", "Solvanga", "Tarnhelm",
+    ];
+    let mut army = Table::new(vec![
+        Column::new("name", "name"),
+        Column::new("paint", "paint"),
+        Column::new("art", "art"),
+        Column::new("tag", "tag"),
+        Column::new("battalions", "Battalions"),
+    ]);
+    let mut countries = Table::new(vec![
+        Column::new("name", "name"),
+        Column::new("paint", "paint"),
+        Column::new("art", "art"),
+        Column::new("tag", "tag"),
+    ]);
+    for (i, name) in names.iter().enumerate() {
+        let tag = format!("Z{:02}", i + 1);
+        let key = format!("{tag}#{}", i + 1);
+        let label = TextValue::from_option(Some(*name), Reason::new("no name").unwrap());
+        let tag_cell = TextValue::from_option(Some(tag.as_str()), Reason::new("no tag").unwrap());
+        let paint = Paint::Series((i % 8) as u8);
+        let count = i64::try_from((names.len() - i) * 10).unwrap();
+        army.push(RowKey::from(key.as_str()), vec![Cell::Text(label.clone()), Cell::Paint(paint), Cell::Empty, Cell::Text(tag_cell.clone()), Cell::Value(WValue::known(Fixed::from(count)))]).unwrap();
+        countries.push(RowKey::from(key.as_str()), vec![Cell::Text(label), Cell::Paint(paint), Cell::Empty, Cell::Text(tag_cell)]).unwrap();
+    }
+    let write_all = |instance: dataset::Instance, state: Arc<dataset::State>| {
+        for chunk in dataset::chunks(span) {
+            let key = dataset::cache_key(&opened.recording, &instance, chunk);
+            let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::clone(&state)).unwrap();
+            while let Some(hour) = writer.next_hour() {
+                writer.append_hour(hour, Some(&state)).unwrap();
+            }
+            while let Some(day) = writer.next_day() {
+                writer.append_day(day, Some(&state)).unwrap();
+            }
+            writer.close().unwrap();
+        }
+    };
+    write_all(dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults()), Arc::new(dataset::State::new(army)));
+    write_all(dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()), Arc::new(dataset::State::new(countries)));
+}
+
+fn custom_page(placements: Vec<app_state::layout::Placement>) -> app_state::layout::PagesDocument {
+    use app_state::layout::{Catalogue, PageId};
+    let mut document = Catalogue::default().document();
+    let page = &mut document.pages[0];
+    page.id = PageId("custom".into());
+    page.label = "Custom".into();
+    page.layouts[0].placements = placements;
+    document.shown = page.id.clone();
+    document
+}
+
+fn place_view(kind: &str, view: &str, id: u32, cell: app_state::layout::Cell) -> app_state::layout::Placement {
+    let catalogue = app_shell::catalogue::build();
+    catalogue.placement(&app_state::layout::ViewRef { kind: kind.into(), view: view.into() }, app_state::layout::PlacementId(id), Some(cell)).unwrap()
+}
+
+#[test]
+fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_so_by_name() {
+    use app_state::layout::Cell;
+    use app_shell::header::FIND_COUNTRY;
+    let run = Run::new("choose-country-prompt");
+    let recording = run.recording("campaign");
+    bake_in_process(&run, &recording, vec![dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults())]);
+    pages_file(&run, &custom_page(vec![place_view("factories", "country", 1, Cell { x: 0, y: 0, w: 6, h: 10 })]));
+
+    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    assert_eq!(widget(&probe, 1)["body"], "choose", "unpinned card starts in Choose: {:#}", widget(&probe, 1));
+    let a11y_choose = probe["accessibility"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["role"] == "Button" && n["label"] == "Choose country")
+        .expect("Choose country button in accessibility tree");
+    let actions: Vec<&str> = a11y_choose["actions"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(actions.contains(&"Click"), "Choose country exposes Click action in AccessKit: {actions:?}");
+    let a11y_bounds = rect(a11y_choose).expect("Choose country has its own bounds");
+    let widget_bounds: Vec<f64> = widget(&probe, 1)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(a11y_bounds[2] - a11y_bounds[0] < widget_bounds[2] - widget_bounds[0], "Choose country has button bounds smaller than the tile: {a11y_bounds:?} vs {widget_bounds:?}");
+
+    let choose = widget(&probe, 1)["semantics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["role"] == "Button" && n["name"] == "Choose country")
+        .expect("Choose country button in widget semantics");
+    let b: Vec<f64> = choose["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+
+    let select_all = json!({ "key": { "name": "A", "ctrl": true } });
+    let steps = script([
+        opened(&recording),
+        vec![
+            frames(2), json!("settle"), frames(2),
+            json!({ "a11y-click": "Choose country" }), frames(2),
+            json!({ "snapshot": run.path("a11y_opened.json") }),
+            json!({ "key": { "name": "Escape" } }), frames(2),
+            json!({ "click": { "x": widget_bounds[0] + 16.0, "y": widget_bounds[1] + 80.0 } }), frames(1),
+            json!({ "key": { "name": "Enter" } }), frames(2),
+            json!({ "snapshot": run.path("key_opened.json") }),
+            json!({ "key": { "name": "Escape" } }), frames(2),
+            json!({ "click": { "x": cx, "y": cy } }), frames(2),
+            json!({ "snapshot": run.path("opened.json") }),
+            json!({ "press": FIND_COUNTRY }), frames(1),
+            json!({ "text": "Narnia" }), frames(2),
+            json!({ "snapshot": run.path("unknown.json") }),
+            json!({ "press": FIND_COUNTRY }), frames(1),
+            select_all, json!({ "text": "Zedland" }), frames(2),
+            json!({ "press": "Zedland (ZZA)" }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    assert_eq!(run.snapshot("a11y_opened.json")["popover"].as_u64(), Some(1), "AccessKit activation on Choose country opens the Countries popover");
+    assert_eq!(run.snapshot("key_opened.json")["popover"].as_u64(), Some(1), "keyboard Enter on Choose state opens the Countries popover");
+    let opened_snap = run.snapshot("opened.json");
+    assert_eq!(opened_snap["popover"].as_u64(), Some(1), "clicking Choose country opens the Countries popover: {:#}", opened_snap["intents"]);
+    assert!(find(&opened_snap, FIND_COUNTRY).is_some(), "the Countries popover offers a country search field");
+
+    let unknown_snap = run.snapshot("unknown.json");
+    assert!(
+        unknown_snap["accessibility"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| [n["label"].as_str(), n["value"].as_str()].into_iter().flatten().any(|text| text.contains("Narnia") && text.contains("isn’t in this recording"))),
+        "searching an unknown country names it explicitly"
+    );
+
+    assert!(end["popover"].is_null(), "picking a country closes the popover");
+    assert_eq!(widget(&end, 1)["body"], "picture", "the tile now draws its data: {:#}", widget(&end, 1));
+    let sem_names: Vec<&str> = widget(&end, 1)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    assert!(sem_names.iter().any(|n| n.contains("Zedland")), "the drawn tile names Zedland: {sem_names:?}");
+}
+
+#[test]
+fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_country_views_stay_put() {
+    use app_state::layout::{Cell, OptionValue};
+    use app_shell::header::HEADER;
+    let run = Run::new("header-reaches-cards");
+    let recording = run.recording("campaign");
+    bake_in_process(
+        &run,
+        &recording,
+        vec![
+            dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults()),
+            dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults()),
+        ],
+    );
+    let table = place_view("army-size", "table", 1, Cell { x: 0, y: 0, w: 6, h: 10 });
+    let following = place_view("factories", "country", 2, Cell { x: 6, y: 0, w: 6, h: 10 });
+    let mut pinned = place_view("factories", "country", 3, Cell { x: 0, y: 10, w: 6, h: 10 });
+    pinned.options.insert("country".into(), OptionValue::Country(Some("ZZB".into())));
+    let multi = place_view("factories", "race", 4, Cell { x: 6, y: 10, w: 6, h: 10 });
+    pages_file(&run, &custom_page(vec![table, following, pinned, multi]));
+
+    let probe = run.play(script([opened(&recording), vec![json!({ "resize": [1280, 1200] }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
+    assert_eq!(widget(&probe, 2)["body"], "choose", "unpinned card starts unbound before a header country is picked");
+    assert_eq!(widget(&probe, 3)["body"], "picture", "pinned card draws Bexmark immediately");
+    assert_eq!(widget(&probe, 4)["body"], "picture", "multi-country bars draw immediately");
+
+    let zed_row = widget(&probe, 1)["semantics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| {
+            matches!(n["role"].as_str(), Some("Row" | "Cell"))
+                && (n["name"].as_str().is_some_and(|name| name.contains("Zedland") || name.contains("ZZA"))
+                    || n["value"].as_str().is_some_and(|v| v.contains("Zedland") || v.contains("ZZA")))
+        })
+        .unwrap_or_else(|| panic!("Zedland row in army-size/table: {:#}", widget(&probe, 1)["semantics"]));
+    let r: Vec<f64> = zed_row["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (rx, ry) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+
+    let steps = script([
+        opened(&recording),
+        vec![
+            json!({ "resize": [1280, 1200] }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
+            json!({ "click": { "x": rx, "y": ry } }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    assert!(find(&end, &format!("{HEADER}: Zedland (ZZA)")).is_some(), "clicking Zedland in the table picks Zedland in the header");
+    assert_eq!(widget(&end, 2)["body"], "picture", "the unpinned card receives Zedland from the header: {:#}", widget(&end, 2));
+    let following_names: Vec<&str> = widget(&end, 2)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    assert!(following_names.iter().any(|n| n.contains("Zedland")), "unpinned card draws Zedland: {following_names:?}");
+    let pinned_names: Vec<&str> = widget(&end, 3)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    assert!(pinned_names.iter().any(|n| n.contains("Bexmark") && n.contains("Pinned")), "pinned card stays on Bexmark: {pinned_names:?}");
+    let multi_text: Vec<&str> = widget(&end, 4)["semantics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|n| [n["name"].as_str(), n["value"].as_str()].into_iter().flatten())
+        .collect();
+    assert!(
+        multi_text.iter().any(|t| t.contains("Zedland") || t.contains("ZZA")) && multi_text.iter().any(|t| t.contains("Bexmark") || t.contains("ZZB")),
+        "multi-country bars keep every country: {multi_text:?}"
+    );
+}
+
+#[test]
+fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
+    use app_state::layout::Cell;
+    use app_shell::arrange::{TITLE, ZOOM};
+    let run = Run::new("title-and-zoom");
+    let recording = run.recording("campaign");
+    bake_in_process(&run, &recording, vec![dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults())]);
+    pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: 0, y: 0, w: 8, h: 10 })]));
+
+    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
+    let row_height = |snap: &Value| -> f64 {
+        let item = widget(snap, 1)["semantics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["role"] == "ListItem")
+            .expect("drawn bar row");
+        let b: Vec<f64> = item["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        b[3] - b[1]
+    };
+    let base_row = row_height(&probe);
+    let menu = widget(&probe, 1)["semantics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["role"] == "Button" && n["name"].as_str().is_some_and(|name| name.starts_with("Configure ")))
+        .expect("widget menu button");
+    let mb: Vec<f64> = menu["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (mx, my) = ((mb[0] + mb[2]) / 2.0, (mb[1] + mb[3]) / 2.0);
+
+    let open_snap = run.play(
+        script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "click": { "x": mx, "y": my } }), frames(2)]]),
+        &[],
+    );
+    let zoom_slider = open_snap["accessibility"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["role"] == "Slider" && n["label"] == ZOOM)
+        .expect("Zoom % slider in settings popover");
+    let zb = rect(zoom_slider).expect("Zoom slider bounds");
+    let (z_from, z_to, zy) = (zb[0] + (zb[2] - zb[0]) * 0.5, zb[0] + (zb[2] - zb[0]) * 0.9, (zb[1] + zb[3]) / 2.0);
+
+    let steps = script([
+        opened(&recording),
+        vec![
+            frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
+            json!({ "click": { "x": mx, "y": my } }), frames(2),
+            json!({ "down": { "x": z_from, "y": zy } }), frames(1),
+            json!({ "move": { "x": z_to, "y": zy } }), frames(1),
+            json!({ "up": { "x": z_to, "y": zy } }), frames(2),
+            json!({ "press": TITLE }), frames(1),
+            json!({ "text": "Heavy Industry" }), json!({ "key": { "name": "Enter" } }), frames(2),
+            json!({ "key": { "name": "Escape" } }), frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    let saved_zoom = end["documents"]["layouts"]["pages"][0]["layouts"][0]["placements"][0]["zoom"].as_u64().expect("saved zoom");
+    assert!(saved_zoom > 125, "dragging the Zoom slider raised placement zoom: {saved_zoom}");
+    let region = widget(&end, 1)["semantics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["role"] == "Region")
+        .expect("frame region node");
+    assert_eq!(region["name"], "Heavy Industry", "custom title is drawn in the widget frame: {:#}", widget(&end, 1)["semantics"]);
+    assert!(
+        widget(&end, 1)["semantics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["role"] == "Button" && n["name"] == "Heavy Industry view: Race"),
+        "view switch keeps view labels under the custom title: {:#}",
+        widget(&end, 1)["semantics"]
+    );
+    let zoomed_row = row_height(&end);
+    assert!(zoomed_row > base_row * 1.25, "zoom scaled the drawn body rows: {zoomed_row} vs {base_row}");
+}
+
+#[test]
+fn failure_details_open_readable_and_copyable_from_a_failed_widget() {
+    use app_state::layout::Cell;
+    let run = Run::new("failure-details");
+    let recording = run.recording("campaign");
+    pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: 0, y: 0, w: 6, h: 10 })]));
+    let missing_baker = run.path("no-such-baker");
+
+    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &["--baker", &missing_baker]);
+    assert_eq!(widget(&probe, 1)["body"], "failed-retry", "missing baker puts the widget in Failed: {:#}", widget(&probe, 1));
+    let details = widget(&probe, 1)["semantics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["role"] == "Button" && n["name"] == "Details")
+        .expect("Details button on failed widget");
+    let db: Vec<f64> = details["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (dx, dy) = ((db[0] + db[2]) / 2.0, (db[1] + db[3]) / 2.0);
+
+    let steps = script([
+        opened(&recording),
+        vec![
+            frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
+            json!({ "click": { "x": dx, "y": dy } }), frames(2),
+            json!({ "snapshot": run.path("modal.json") }),
+            json!({ "press": "Copy details" }), frames(2),
+            json!({ "press": "Close details" }), frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &["--baker", &missing_baker]);
+    let modal = run.snapshot("modal.json");
+    assert!(find(&modal, "Copy details").is_some(), "clicking Details opens the failure detail modal");
+    let copied = end["copied"].as_str().expect("Copy details copies the technical detail");
+    assert!(!copied.trim().is_empty(), "copied failure detail is non-empty");
+    assert!(find(&end, "Copy details").is_none(), "Close details dismisses the modal");
+}
+
+#[test]
+fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c() {
+    use app_state::layout::{Cell, OptionValue};
+    let run = Run::new("table-wheel-keys");
+    let recording = run.recording("campaign");
+    write_twenty_country_army_table(&run, &recording);
+    let mut table = place_view("army-size", "table", 1, Cell { x: 0, y: 0, w: 6, h: 7 });
+    table.options.insert("top".into(), OptionValue::Count(Some(20)));
+    pages_file(&run, &custom_page(vec![table]));
+
+    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
+    assert_eq!(widget(&probe, 1)["body"], "picture", "table draws its 20 countries: {:#}", widget(&probe, 1));
+    let visible_rows = |snap: &Value| -> Vec<(String, f64, f64)> {
+        widget(snap, 1)["semantics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["role"] == "Row")
+            .filter_map(|n| {
+                let b = n["shown"].as_array()?;
+                Some((n["name"].as_str()?.to_owned(), b[1].as_f64()?, b[3].as_f64()?))
+            })
+            .collect()
+    };
+    let top_rows = visible_rows(&probe);
+    let first_in_view = |snap: &Value| -> Option<String> {
+        visible_rows(snap).into_iter().find(|(_, y0, y1)| *y1 - *y0 > 1.0).map(|(name, _, _)| name)
+    };
+    assert_eq!(first_in_view(&probe).as_deref(), Some("Aldenmark"), "starts at Aldenmark: {top_rows:?}");
+    let r: Vec<f64> = widget(&probe, 1)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (wx, wy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+
+    let steps = script([
+        opened(&recording),
+        vec![
+            frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
+            json!({ "wheel": { "x": wx, "y": wy, "dy": -120.0 } }), frames(2),
+            json!({ "snapshot": run.path("scrolled.json") }),
+            json!({ "wheel": { "x": wx, "y": wy, "dy": -2.0, "unit": "line" } }), frames(2),
+            json!({ "snapshot": run.path("scrolled_lines.json") }),
+            json!({ "click": { "x": wx, "y": wy } }), frames(1),
+            json!({ "key": { "name": "Home" } }), frames(1),
+            json!({ "key": { "name": "J" } }), frames(2),
+            json!({ "snapshot": run.path("keyed.json") }),
+            json!({ "frames": { "count": 1, "dt": 1.5 } }),
+            json!({ "text": "t" }), frames(2),
+            json!({ "snapshot": run.path("typed.json") }),
+            json!({ "key": { "name": "C", "ctrl": true } }), frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    let scrolled = run.snapshot("scrolled.json");
+    let first_after_px = first_in_view(&scrolled);
+    assert_ne!(first_after_px.as_deref(), Some("Aldenmark"), "wheel-down scrolls the first visible row past Aldenmark: {:?}", visible_rows(&scrolled));
+    assert_eq!(widget(&scrolled, 1)["shown"][1], widget(&probe, 1)["shown"][1], "scrolling inside the table does not scroll the outer page");
+    let scrolled_lines = run.snapshot("scrolled_lines.json");
+    let first_after_lines = first_in_view(&scrolled_lines);
+    assert_ne!(first_after_lines, first_after_px, "line-unit wheel-down scrolls further down: {first_after_lines:?} vs {first_after_px:?}");
+    assert_eq!(widget(&scrolled_lines, 1)["shown"][1], widget(&probe, 1)["shown"][1], "line-unit table scroll does not scroll the outer page");
+
+    let keyed = run.snapshot("keyed.json");
+    let keyed_rows = visible_rows(&keyed);
+    assert!(keyed_rows.iter().any(|(r, y0, y1)| y1 - y0 > 1.0 && r.contains("Jorviken")), "pressing Key::J jumps typeahead to Jorviken: {keyed_rows:?}");
+    let typed = run.snapshot("typed.json");
+    let typed_rows = visible_rows(&typed);
+    assert!(typed_rows.iter().any(|(r, y0, y1)| y1 - y0 > 1.0 && r.contains("Tarnhelm")), "typing 't' jumps typeahead to Tarnhelm: {typed_rows:?}");
+    let copied = end["copied"].as_str().expect("Ctrl+C copies the focused table row");
+    assert!(copied.contains("Tarnhelm"), "copied row is Tarnhelm: {copied}");
+}
+
+#[test]
+fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples() {
+    use app_shell::chrome::SEARCH;
+    use app_shell::settings_page::{COPY, DIAGNOSTICS};
+    let run = Run::new("copy-diagnostics-clean");
+    let recording = run.recording("campaign");
+    let steps = script([
+        opened(&recording),
+        vec![
+            json!({ "press": SEARCH }), frames(1),
+            json!({ "text": "secret-campaign-query" }), frames(2),
+            json!({ "press": "Settings" }), frames(2),
+            json!({ "press": DIAGNOSTICS }), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("shown.json") }),
+            json!({ "press": COPY }), frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    let shown = run.snapshot("shown.json");
+    let shown_text = shown["accessibility"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["value"].as_str())
+        .find(|v| v.contains("\"versions\""))
+        .expect("diagnostics text on screen")
+        .to_owned();
+    let copied_text = end["copied"].as_str().expect("Copy put text on the clipboard");
+    let shown_json: Value = serde_json::from_str(&shown_text).unwrap();
+    let copied_json: Value = serde_json::from_str(copied_text).unwrap();
+    assert_eq!(copied_json, shown_json, "Copy copies the Diagnostics report shown on screen");
+    for forbidden in ["secret-campaign-query", "keysGiven", "heldWhilePlaying", "\"app\""] {
+        assert!(!copied_text.contains(forbidden), "Copy Diagnostics must not leak {forbidden}");
+    }
 }

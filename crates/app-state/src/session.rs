@@ -71,6 +71,8 @@ pub struct Recording {
     pub revision: String,
     pub path: PathBuf,
     pub name: String,
+    #[serde(default)]
+    pub player_slot: Option<u32>,
     pub branches: Vec<Branch>,
     pub notices: Vec<Notice>,
 }

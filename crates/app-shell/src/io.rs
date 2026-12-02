@@ -286,7 +286,8 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     notices.extend(metadata.build_warnings.iter().map(|warning| Notice::UnrecognisedBuild { version: warning.clone() }));
     let identity = dataset::recording_identity(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
-    let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), branches, notices };
+    let player_slot = metadata.player_country_id.as_deref().and_then(|id| id.parse::<u32>().ok());
+    let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), player_slot, branches, notices };
     Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, segments, countries: Mutex::default(), variants: Mutex::default() }))
     })();
     if revision_of(path).as_ref() != Some(&before) {

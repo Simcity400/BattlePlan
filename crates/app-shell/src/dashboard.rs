@@ -19,6 +19,8 @@ pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native 
 pub struct Content {
     pub page: PageId,
     pub placements: Vec<Placement>,
+    pub effective_options: BTreeMap<PlacementId, BTreeMap<String, app_state::layout::OptionValue>>,
+    pub presentations: BTreeMap<PlacementId, dashboard_engine::Presentation>,
     pub unavailable: BTreeMap<PlacementId, String>,
     pub recording: RecordingId,
     pub role: app_state::session::Role,
@@ -77,16 +79,17 @@ fn subject(title: &str) -> Subject {
     Subject { subject: title.to_lowercase(), things: "rows".into(), loading_label: None, pinned: false }
 }
 
-fn alone(title: &str, why: String, rect: Rect) -> Panel<Bars> {
-    let frame = FrameContent { title: title.to_owned(), icon: None, subtitle: None, summary: None, country: None, views: None, time: None, editing: false };
+fn alone(title: &str, subtitle: Option<String>, zoom: u16, why: String, rect: Rect) -> Panel<Bars> {
+    let frame = FrameContent { title: title.to_owned(), icon: None, subtitle, summary: None, country: None, views: None, time: None, editing: false };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
+    panel.set_zoom(f32::from(zoom) / 100.0);
     panel.set_body(Body::NotApplicable { reason: why });
     panel
 }
 
-fn switch(page: &mut Page, switches: Vec<Option<widget_core::ViewSwitch>>) {
-    for (at, views) in switches.into_iter().enumerate() {
-        page.set_views(at, views);
+fn present(page: &mut Page, presentations: Vec<dashboard_engine::Presentation>) {
+    for (at, presentation) in presentations.into_iter().enumerate() {
+        page.set_presentation(at, presentation);
     }
 }
 
@@ -157,7 +160,7 @@ impl Dashboard {
         self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent == content.extent && held.revision == content.revision)
     }
 
-    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<(Vec<dashboard_engine::Placement>, Vec<Option<widget_core::ViewSwitch>>), String> {
+    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<(Vec<dashboard_engine::Placement>, Vec<dashboard_engine::Presentation>), String> {
         let mut kept: BTreeMap<PlacementId, WidgetId> = BTreeMap::new();
         for widget in self.widgets.drain(..) {
             if matches!(widget.drawn, Drawn::Engine(_)) {
@@ -167,25 +170,39 @@ impl Dashboard {
             }
         }
         let mut engine = Vec::new();
-        let mut switches = Vec::new();
+        let mut presentations = Vec::new();
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
-            let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, &placement.options)));
+            let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
+            let presentation = content.presentations.get(&placement.id).cloned().unwrap_or_default();
+            let built = crate::catalogue::find(&placement.view).map(|view| (view, crate::catalogue::options(view, effective)));
             let elsewhere = matches!(placement.reads, app_state::layout::Reads::Role(role) if role != content.role);
             let (title, drawn) = match (built, content.unavailable.get(&placement.id)) {
-                (Some((view, _)), _) if elsewhere => (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Alone(Box::new(alone(view.title, ASSIGNED.to_owned(), rect)))),
-                (Some((view, _)), Some(why)) => (placement.title.clone().unwrap_or_else(|| view.title.to_owned()), Drawn::Alone(Box::new(alone(view.title, why.clone(), rect)))),
+                (Some((view, _)), _) if elsewhere => {
+                    let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
+                    let panel = alone(&title, presentation.subtitle.clone(), presentation.zoom, ASSIGNED.to_owned(), rect);
+                    (title, Drawn::Alone(Box::new(panel)))
+                }
+                (Some((view, _)), Some(why)) => {
+                    let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
+                    let panel = alone(&title, presentation.subtitle.clone(), presentation.zoom, why.clone(), rect);
+                    (title, Drawn::Alone(Box::new(panel)))
+                }
                 (Some((view, Ok(options))), None) => {
                     engine.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
                     let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
-                    switches.push(crate::catalogue::switch(&placement.view, &title));
+                    presentations.push(presentation);
                     (title, Drawn::Engine(engine.len() - 1))
                 }
-                (Some((view, Err(why))), None) => (view.title.to_owned(), Drawn::Alone(Box::new(alone(view.title, why, rect)))),
+                (Some((view, Err(why))), None) => {
+                    let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
+                    let panel = alone(&title, presentation.subtitle.clone(), presentation.zoom, why, rect);
+                    (title, Drawn::Alone(Box::new(panel)))
+                }
                 (None, _) => {
-
                     let title = placement.title.clone().unwrap_or_else(|| placement.view.kind.clone());
-                    (title.clone(), Drawn::Alone(Box::new(alone(&title, NOT_BUILT.to_owned(), rect))))
+                    let panel = alone(&title, presentation.subtitle.clone(), presentation.zoom, NOT_BUILT.to_owned(), rect);
+                    (title, Drawn::Alone(Box::new(panel)))
                 }
             };
             let reuse = matches!(drawn, Drawn::Engine(_)).then(|| kept.remove(&placement.id)).flatten();
@@ -203,7 +220,7 @@ impl Dashboard {
         for id in kept.into_values() {
             let _ = renderer.remove_widget(id);
         }
-        Ok((engine, switches))
+        Ok((engine, presentations))
     }
 
     pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
@@ -215,10 +232,10 @@ impl Dashboard {
             return Ok(());
         }
         if self.same_base(&content) {
-            let (placements, switches) = self.build(&content, rects, renderer)?;
+            let (placements, presentations) = self.build(&content, rects, renderer)?;
             if let Some(page) = self.page.as_mut() {
                 page.arrange(placements).map_err(|error| error.to_string())?;
-                switch(page, switches);
+                present(page, presentations);
             }
             self.arranged += 1;
             self.content = Some(content);
@@ -228,10 +245,10 @@ impl Dashboard {
         self.clear(renderer);
         self.generation += 1;
         let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
-        let (placements, switches) = self.build(&content, rects, renderer)?;
+        let (placements, presentations) = self.build(&content, rects, renderer)?;
         let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
         page.set_late(LATE_FRAMES);
-        switch(&mut page, switches);
+        present(&mut page, presentations);
         self.page = Some(page);
         self.content = Some(content);
         self.reveal();
@@ -501,10 +518,43 @@ impl Dashboard {
     }
 
     pub fn input(&mut self, at: usize, cx: &Ctx<'_>, input: Input) -> dashboard_engine::Handled {
-        match (self.widgets.get(at).map(|widget| &widget.drawn), self.page.as_mut()) {
-            (Some(Drawn::Engine(index)), Some(page)) => page.input(*index, cx, input),
-            _ => dashboard_engine::Handled { intents: Vec::new(), used: false },
+        let Some(widget) = self.widgets.get_mut(at) else { return dashboard_engine::Handled { intents: Vec::new(), used: false } };
+        match (&mut widget.drawn, self.page.as_mut()) {
+            (Drawn::Engine(index), Some(page)) => page.input(*index, cx, input),
+            (Drawn::Alone(panel), _) => {
+                let rect = widget.rect;
+                let local = |p: scene_marks::Point| scene_marks::Point::new(p.x - rect.x0, p.y - rect.y0);
+                let intents = match input {
+                    Input::Move(p) => panel.pointer_move(cx, local(p)),
+                    Input::Leave => panel.pointer_leave(cx),
+                    Input::Press(p, b) => panel.press(cx, local(p), b),
+                    Input::Release(p, b) => panel.release(cx, local(p), b),
+                    Input::Wheel { at: p, delta } => panel.wheel(cx, local(p), delta),
+                    Input::Key { nav, mods, time_ms } => panel.key(cx, nav, mods, time_ms),
+                    Input::Focus(on) => panel.focus(cx, on),
+                };
+                let used = !intents.is_empty();
+                dashboard_engine::Handled { intents, used }
+            }
+            (Drawn::Engine(_), None) => dashboard_engine::Handled { intents: Vec::new(), used: false },
         }
+    }
+
+    pub fn activate(&mut self, at: usize, cx: &Ctx<'_>, key: scene_marks::Key) -> Vec<Intent> {
+        let Some(widget) = self.widgets.get_mut(at) else { return Vec::new() };
+        match (&mut widget.drawn, self.page.as_mut()) {
+            (Drawn::Engine(index), Some(page)) => page.activate(*index, cx, key),
+            (Drawn::Alone(panel), _) => panel.activate(cx, key),
+            (Drawn::Engine(_), None) => Vec::new(),
+        }
+    }
+
+    pub fn zoom_of(&self, at: usize) -> f32 {
+        let Some(widget) = self.widgets.get(at) else { return 1.0 };
+        self.content
+            .as_ref()
+            .and_then(|content| content.presentations.get(&widget.placement))
+            .map_or(1.0, |presentation| f32::from(presentation.zoom) / 100.0)
     }
 
     pub fn hover(&mut self, at: Option<usize>, cx: &Ctx<'_>) -> Vec<Intent> {

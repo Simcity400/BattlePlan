@@ -10,6 +10,14 @@ pub enum Press {
     Secondary,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum WheelUnit {
+    Point,
+    Line,
+    Page,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Step {
@@ -26,6 +34,7 @@ pub enum Step {
     Key { name: String, ctrl: Option<bool>, shift: Option<bool> },
     Text(String),
     Press(String),
+    A11yClick(String),
     Focus(bool),
     RetryWidget(usize),
     HoldFiles,
@@ -42,7 +51,7 @@ pub enum Step {
     UnconfirmWrites(u32),
     ReleaseFiles,
     Resize([u32; 2]),
-    Wheel { x: f32, y: f32, dy: f32 },
+    Wheel { x: f32, y: f32, #[serde(default)] dx: f32, dy: f32, #[serde(default)] unit: Option<WheelUnit> },
     Until { label: String, frames: u32 },
     Damage(PathBuf),
     HoldWriter(PathBuf),
@@ -79,6 +88,7 @@ pub enum Action {
     Until { label: String, frames: u32 },
     Input(Vec<egui::Event>),
     Press(String),
+    A11yClick(String),
     RetryWidget(usize),
     Frames { count: u32, dt: f64 },
     Settle,
@@ -128,6 +138,7 @@ impl Action {
             | Action::Until { .. }
             | Action::Input(_)
             | Action::Press(_)
+            | Action::A11yClick(_)
             | Action::RetryWidget(_)
             | Action::Frames { .. }
             | Action::Settle
@@ -189,6 +200,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         }
         Step::Text(text) => Action::Input(vec![egui::Event::Text(text)]),
         Step::Press(label) => Action::Press(label),
+        Step::A11yClick(label) => Action::A11yClick(label),
         Step::Focus(on) => Action::Input(vec![egui::Event::WindowFocused(on)]),
         Step::RetryWidget(index) => Action::RetryWidget(index),
         Step::HoldFiles => Action::HoldFiles(true),
@@ -218,10 +230,17 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::DownOn(label) => Action::DownOn(label),
         Step::MoveBy { dx, dy } => Action::MoveBy { dx, dy },
         Step::UpHere => Action::UpHere,
-        Step::Wheel { x, y, dy } => Action::Input(vec![
-            egui::Event::PointerMoved(egui::pos2(x, y)),
-            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE },
-        ]),
+        Step::Wheel { x, y, dx, dy, unit } => {
+            let unit = match unit.unwrap_or(WheelUnit::Point) {
+                WheelUnit::Point => egui::MouseWheelUnit::Point,
+                WheelUnit::Line => egui::MouseWheelUnit::Line,
+                WheelUnit::Page => egui::MouseWheelUnit::Page,
+            };
+            Action::Input(vec![
+                egui::Event::PointerMoved(egui::pos2(x, y)),
+                egui::Event::MouseWheel { unit, delta: egui::vec2(dx, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE },
+            ])
+        }
     })
 }
 

@@ -349,6 +349,18 @@ impl App {
         self.header(role).map_or(Followed::Player, Header::followed)
     }
 
+    pub fn role_for(&self, reads: Reads) -> Role {
+        match reads {
+            Reads::Shown => self.campaigns.shown_role().unwrap_or(Role(0)),
+            Reads::Role(role) => role,
+        }
+    }
+
+    pub fn resolve_country(&self, placement: &crate::layout::Placement, player: Option<&str>) -> Option<crate::layout::ResolvedCountry> {
+        let role = self.role_for(placement.reads);
+        self.pages.catalogue().resolve_country(placement, self.followed(role), player)
+    }
+
     pub fn files(&self) -> &FileJobs {
         &self.files
     }

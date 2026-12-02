@@ -8,6 +8,30 @@ use crate::session::Role;
 
 pub const COLUMNS: u16 = 12;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
+pub const COUNTRY_OPTION: &str = "country";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoundCountry {
+    Unset,
+    Following(String),
+    Pinned(String),
+    Gone(String),
+}
+
+impl BoundCountry {
+    pub fn tag(&self) -> Option<&str> {
+        match self {
+            BoundCountry::Following(tag) | BoundCountry::Pinned(tag) => Some(tag),
+            BoundCountry::Unset | BoundCountry::Gone(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedCountry {
+    pub option: String,
+    pub bound: BoundCountry,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PageId(pub String);
@@ -304,6 +328,35 @@ impl Catalogue {
             Change::Option(name, OptionValue::Country(Some(_))) => entry.options.iter().any(|option| option.name == *name && option.single_country),
             _ => false,
         }
+    }
+
+    pub fn resolve_country(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> Option<ResolvedCountry> {
+        let entry = self.view(&placement.view)?;
+        let option = entry.options.iter().find(|option| option.name == COUNTRY_OPTION && option.kind == OptionKind::Country)?;
+        let pinned = match placement.options.get(&option.name) {
+            Some(OptionValue::Country(Some(tag))) => Some(tag.clone()),
+            _ => None,
+        };
+        let bound = match pinned {
+            Some(tag) => BoundCountry::Pinned(tag),
+            None => match header {
+                crate::country::Followed::Country { tag, .. } => BoundCountry::Following(tag.to_owned()),
+                crate::country::Followed::Gone { tag } => BoundCountry::Gone(tag.to_owned()),
+                crate::country::Followed::Player => match player {
+                    Some(tag) => BoundCountry::Following(tag.to_owned()),
+                    None => BoundCountry::Unset,
+                },
+            },
+        };
+        Some(ResolvedCountry { option: option.name.clone(), bound })
+    }
+
+    pub fn effective_options(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> BTreeMap<String, OptionValue> {
+        let mut options = placement.options.clone();
+        if let Some(resolved) = self.resolve_country(placement, header, player) {
+            options.insert(resolved.option, OptionValue::Country(resolved.bound.tag().map(str::to_owned)));
+        }
+        options
     }
 
     pub fn minimum(&self, view: &ViewRef) -> Size {

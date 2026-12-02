@@ -39,3 +39,82 @@ fn a_followed_country_that_no_longer_exists_is_named_never_swapped() {
     header.step(HeaderEvent::Follow);
     assert_eq!(header.followed(), Followed::Player);
 }
+
+#[test]
+fn a_single_country_view_follows_the_header_when_unset_keeps_a_pin_and_leaves_multi_country_options_alone() {
+    use crate::layout::{BoundCountry, Catalogue, OptionEntry, OptionKind, OptionValue, PlacementId, ResolvedCountry, Size, TimeKind, ViewEntry, ViewRef, COUNTRY_OPTION};
+
+    let card_view = ViewRef { kind: "card".into(), view: "summary".into() };
+    let table_view = ViewRef { kind: "table".into(), view: "ranks".into() };
+    let catalogue = Catalogue {
+        views: vec![
+            ViewEntry {
+                view: card_view.clone(),
+                title: "Summary".into(),
+                category: "Overview".into(),
+                min: Size { w: 2, h: 4 },
+                size: Size { w: 4, h: 8 },
+                options: vec![OptionEntry { name: COUNTRY_OPTION.into(), label: "Country".into(), kind: OptionKind::Country, single_country: true }],
+                times: vec![TimeKind::Follow],
+                map: false,
+            },
+            ViewEntry {
+                view: table_view.clone(),
+                title: "Ranks".into(),
+                category: "Overview".into(),
+                min: Size { w: 2, h: 4 },
+                size: Size { w: 4, h: 8 },
+                options: vec![
+                    OptionEntry { name: "countries".into(), label: "Countries".into(), kind: OptionKind::Countries, single_country: false },
+                    OptionEntry { name: "follow".into(), label: "Always show".into(), kind: OptionKind::Country, single_country: true },
+                ],
+                times: vec![TimeKind::Follow],
+                map: false,
+            },
+        ],
+        pages: Vec::new(),
+    };
+
+    let card = catalogue.placement(&card_view, PlacementId(1), None).expect("card placement");
+    assert_eq!(
+        catalogue.resolve_country(&card, Followed::Player, None),
+        Some(ResolvedCountry { option: COUNTRY_OPTION.into(), bound: BoundCountry::Unset }),
+    );
+    assert_eq!(
+        catalogue.resolve_country(&card, Followed::Player, Some("ZED")),
+        Some(ResolvedCountry { option: COUNTRY_OPTION.into(), bound: BoundCountry::Following("ZED".into()) }),
+    );
+    assert_eq!(
+        catalogue.resolve_country(&card, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")),
+        Some(ResolvedCountry { option: COUNTRY_OPTION.into(), bound: BoundCountry::Following("ALP".into()) }),
+    );
+    assert_eq!(
+        catalogue.resolve_country(&card, Followed::Gone { tag: "ALP" }, Some("ZED")),
+        Some(ResolvedCountry { option: COUNTRY_OPTION.into(), bound: BoundCountry::Gone("ALP".into()) }),
+    );
+    assert_eq!(
+        catalogue.effective_options(&card, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")).get(COUNTRY_OPTION),
+        Some(&OptionValue::Country(Some("ALP".into()))),
+    );
+    assert_eq!(
+        catalogue.effective_options(&card, Followed::Gone { tag: "ALP" }, Some("ZED")).get(COUNTRY_OPTION),
+        Some(&OptionValue::Country(None)),
+    );
+
+    let mut pinned = card.clone();
+    pinned.options.insert(COUNTRY_OPTION.into(), OptionValue::Country(Some("BRV".into())));
+    assert_eq!(
+        catalogue.resolve_country(&pinned, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")),
+        Some(ResolvedCountry { option: COUNTRY_OPTION.into(), bound: BoundCountry::Pinned("BRV".into()) }),
+    );
+    assert_eq!(
+        catalogue.effective_options(&pinned, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")).get(COUNTRY_OPTION),
+        Some(&OptionValue::Country(Some("BRV".into()))),
+    );
+
+    let table = catalogue.placement(&table_view, PlacementId(2), None).expect("table placement");
+    assert_eq!(catalogue.resolve_country(&table, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")), None);
+    let effective = catalogue.effective_options(&table, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED"));
+    assert_eq!(effective.get("countries"), Some(&OptionValue::Countries(Vec::new())));
+    assert_eq!(effective.get("follow"), Some(&OptionValue::Country(None)));
+}
