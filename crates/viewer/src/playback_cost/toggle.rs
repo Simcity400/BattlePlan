@@ -1,4 +1,4 @@
-use super::{CAPTURES, SEED_CACHE, copy_tree, hash, invalid, lock};
+use super::{CAPTURES, SEED_CACHE, commit, copy_tree, hash, invalid, lock};
 use crate::Options;
 use content_reader_layers::content::visual::{Choice, InstalledMod};
 use serde_json::json;
@@ -153,7 +153,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         return Err(invalid("Recording changed during the run"));
     }
     report["recording"] = json!({"path": recording, "sha256": hash(&recording)?});
-    report["commit"] = json!(option_env!("BATTLEPLAN_PLAYBACK_COST_COMMIT"));
+    report["commit"] = json!(commit());
     let exe = std::env::current_exe()?;
     report["executable"] = json!({"path": exe, "sha256": hash(&exe)?});
     report["command"] = json!(

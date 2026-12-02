@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["crates/desktop", "crates/test-unify/host-linux", "crates/test-unify/host-windows", "fuzz", "vendor/eframe", "vendor/tao"]
+exclude = ["crates/desktop", "crates/test-unify/host-linux", "crates/test-unify/host-windows", "fuzz", "vendor/cc", "vendor/eframe", "vendor/tao"]
 
 [workspace.package]
 version = "0.1.0"
@@ -572,5 +572,6 @@ debug = "line-tables-only"
 debug = "line-tables-only"
 
 [patch.crates-io]
+cc = { path = "vendor/cc" }
 eframe = { path = "vendor/eframe" }
 tao = { path = "vendor/tao" }

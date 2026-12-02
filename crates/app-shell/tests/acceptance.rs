@@ -36,7 +36,7 @@ impl Run {
 
     fn baked(&self, recording: &str) {
         let cache = self.data().join(platform::Layout::CURRENT.app_folder());
-        let status = Command::new(env!("CARGO_BIN_EXE_battleplan")).arg(app_shell::bake::WORKER).arg(recording).arg("--cache").arg(&cache).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap();
+        let status = Command::new(battleplan()).arg(app_shell::bake::WORKER).arg(recording).arg("--cache").arg(&cache).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap();
         assert!(status.success(), "the bake of {recording} failed: {status}");
     }
 
@@ -52,7 +52,7 @@ impl Run {
         let script = self.dir.join("script.json");
         std::fs::write(&script, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = self.dir.join("elsewhere");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+        let mut command = Command::new(battleplan());
         command.arg("--headless").arg("--data").arg(data).arg("--script").arg(&script).arg("--snapshot").arg(end).arg("--size").arg("1280x800");
         command.args(extra);
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
@@ -412,7 +412,7 @@ fn worker_mode_bakes_a_synthetic_recording_without_app_startup() {
     let before = relative_files(&profile);
 
     let cache_dir = run.dir.join("worker-cache");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command.arg(app_shell::bake::WORKER).arg(&recording).arg("--cache").arg(&cache_dir).arg("--dataset").arg("world.factories");
     for (name, _) in platform::redirect(&profile, &profile) {
         command.env(name, &profile);
@@ -433,7 +433,7 @@ fn worker_mode_bakes_a_synthetic_recording_without_app_startup() {
     let chunk = *dataset::chunks(source.span).first().unwrap();
     assert_eq!(bake::frontier(&cache, &variants[0].manifest.recording, registration, &instance, chunk), Some(chunk.last()), "worker mode baked the requested unit into its cache folder");
 
-    let mut overwrite = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut overwrite = Command::new(battleplan());
     overwrite.arg(app_shell::bake::WORKER).arg(&recording).arg("--cache").arg(&recording);
     let refused = overwrite.output().unwrap();
     assert_eq!(refused.status.code(), Some(1), "worker mode refuses to overwrite the input recording");
@@ -1016,7 +1016,7 @@ fn pipe_gate(tag: &str) -> (String, std::sync::mpsc::Receiver<()>, std::sync::mp
 fn staged_baker(run: &Run) -> (PathBuf, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (before_pipe, before_at, before_go) = pipe_gate("before");
     let (after_pipe, after_at, after_go) = pipe_gate("after");
-    let (baker, worker) = (env!("CARGO_BIN_EXE_battleplan"), app_shell::bake::WORKER);
+    let (baker, worker) = (battleplan(), app_shell::bake::WORKER);
     let path = run.dir.join("staged-baker.cmd");
     let script = format!("@echo off\r\nset /p _= < {before_pipe}\r\n\"{baker}\" {worker} %* --dataset world.factories\r\nif errorlevel 1 exit /b %errorlevel%\r\nset /p _= < {after_pipe}\r\n\"{baker}\" {worker} %*\r\n");
     std::fs::write(&path, script).unwrap();
@@ -1050,7 +1050,7 @@ fn staged_baker(run: &Run) -> (PathBuf, std::sync::mpsc::Receiver<()>, std::sync
     use std::os::unix::fs::PermissionsExt;
     let (before_fifo, before_at, before_go) = fifo_gate(&run.dir, "before");
     let (after_fifo, after_at, after_go) = fifo_gate(&run.dir, "after");
-    let (baker, worker) = (env!("CARGO_BIN_EXE_battleplan"), app_shell::bake::WORKER);
+    let (baker, worker) = (battleplan(), app_shell::bake::WORKER);
     let path = run.dir.join("staged-baker.sh");
     let script = format!("#!/bin/sh\nread _ < '{}'\n'{}' '{}' \"$@\" --dataset world.factories || exit $?\nread _ < '{}'\nexec '{}' '{}' \"$@\"\n", before_fifo.display(), baker, worker, after_fifo.display(), baker, worker);
     std::fs::write(&path, script).unwrap();
@@ -1095,7 +1095,7 @@ fn a_first_bake_fills_the_dashboard_unit_by_unit_before_it_ends() {
     let script_path = run.dir.join("script.json");
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command
         .arg("--headless")
         .arg("--data")
@@ -1726,7 +1726,7 @@ fn terminating_the_shell_ends_its_bake() {
     let script_path = run.dir.join("script.json");
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command.arg("--headless").arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800").arg("--baker").arg(&baker);
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
@@ -2480,7 +2480,7 @@ fn prepared(run: &Run, recording: &str) -> Value {
 
 fn prepared_cache(run: &Run, recording: &str) -> Value {
     use std::hash::{Hash, Hasher};
-    let exe = std::fs::metadata(env!("CARGO_BIN_EXE_battleplan")).unwrap();
+    let exe = std::fs::metadata(battleplan()).unwrap();
     let mut hasher = std::hash::DefaultHasher::new();
     std::fs::read(recording).unwrap().hash(&mut hasher);
     (exe.len(), exe.modified().unwrap()).hash(&mut hasher);
@@ -2774,7 +2774,7 @@ fn a_second_instance_on_a_data_folder_in_use_is_refused_by_name() {
     let script_path = run.dir.join("first.json");
     std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1), json!({ "say": "ready" }), json!("wait-input"), frames(1)]])).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command.arg("--headless").arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
@@ -2843,7 +2843,7 @@ fn driver_failure_preserves_the_latest_edit_in_both_modes() {
     let script_path = run.dir.join("failing.json");
     std::fs::write(&script_path, serde_json::to_vec(&script([vec![json!({ "scratch": run.dir.to_string_lossy() })], edits(), vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 3 } })]])).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
@@ -2889,7 +2889,7 @@ fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
     let script_path = run.dir.join("until.json");
     std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 5 } })]])).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
@@ -2905,7 +2905,7 @@ fn windowed_until_does_not_spend_its_frame_budget_on_idle_iterations() {
     let script_path = run.dir.join("until.json");
     std::fs::write(&script_path, serde_json::to_vec(&script([vec![frames(1), json!({ "until": { "label": "Nothing is called this", "frames": 20 } })]])).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
@@ -3266,7 +3266,7 @@ fn stack_of(stack: &str) -> Vec<String> {
 }
 
 fn family_styles() -> Value {
-    serde_json::from_str(&std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/family-styles.json")).unwrap()).unwrap()
+    serde_json::from_str(&std::fs::read_to_string(manifest_dir().join("../../design/family-styles.json")).unwrap()).unwrap()
 }
 
 #[test]
@@ -3277,7 +3277,7 @@ fn every_chrome_ink_the_shell_draws_is_measured_on_the_ground_it_is_drawn_on() {
 
 fn site_problems(styles: &Value) -> Vec<String> {
     use std::collections::{BTreeMap, BTreeSet};
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = &manifest_dir();
     let mut declared: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
     for (key, value) in styles["chrome"].as_object().unwrap() {
         if !(key.ends_with("Ink") || key.ends_with("Mark")) {
@@ -3580,7 +3580,7 @@ fn renaming_an_open_recording_repoints_subsequent_disk_reads() {
     let script_path = run.dir.join("repoint.json");
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command.arg("--headless").arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
@@ -3797,7 +3797,7 @@ fn native_clicks_hit_the_drawn_control_at_double_interface_scale() {
         let steps = script([vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" })), frames(2), app(json!({ "Settings": scaled })), frames(10), json!({ "os-click": "Settings" }), frames(10), json!({ "snapshot": run.path("clicked.json") }), app(json!({ "Leave": "Close" })), frames(2)]]);
         std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
         let elsewhere = run.dir.join("elsewhere");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+        let mut command = Command::new(battleplan());
         command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
             command.env(name, &elsewhere);
@@ -3882,7 +3882,7 @@ fn shared_config_with_separate_caches_excludes_a_second_document_writer() {
     let launch = |local: &Path, steps: Value, piped: bool| {
         let script_path = run.dir.join(format!("{}.json", local.file_name().unwrap().to_string_lossy()));
         std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+        let mut command = Command::new(battleplan());
         command.arg("--headless").arg("--script").arg(&script_path).arg("--size").arg("640x400");
         for (name, value) in platform::redirect(&config_root, local) {
             command.env(name, value);
@@ -3928,7 +3928,7 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
     let script_path = run.dir.join("recreated.json");
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
     let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(&library).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
@@ -3967,7 +3967,7 @@ fn replace_on_open_preserves_an_unopened_capture_in_the_default_profile() {
     let script_path = run.dir.join("default-profile.json");
     let steps = script([vec![json!({ "replace-on-open": garbage.to_string_lossy() })], opened(capture.to_str().unwrap())]);
     std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut command = Command::new(battleplan());
     command.arg("--headless").arg("--script").arg(&script_path).arg("--size").arg("640x400");
     for (name, value) in platform::redirect(&profile, &profile) {
         command.env(name, value);
@@ -3977,7 +3977,7 @@ fn replace_on_open_preserves_an_unopened_capture_in_the_default_profile() {
     assert!(!out.status.success() && said_default.contains(app_shell::script::NEEDS_DATA) && said_default.contains("replace-on-open"), "replace-on-open without --data is refused by name: {said_default}");
     assert_eq!(std::fs::read(&capture).unwrap(), original, "an unopened capture in the default profile is untouched");
 
-    let mut same = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    let mut same = Command::new(battleplan());
     same.arg("--headless").arg("--data").arg(&profile).arg("--script").arg(&script_path).arg("--size").arg("640x400");
     for (name, value) in platform::redirect(&profile, &profile) {
         same.env(name, value);
@@ -4884,4 +4884,17 @@ fn empty_analytics_page_shows_empty_state_and_opens_widget_picker() {
     assert!(labels(&empty).iter().any(|l| l == EMPTY_PAGE), "empty page shows the empty state title: {:?}", labels(&empty));
     assert!(find(&empty, ADD_WIDGETS).is_some(), "empty page offers Add widgets button");
     assert!(find(&end, CLOSE_PICKER).is_some(), "Add widgets enters edit mode and opens the widget picker: {:?}", labels(&end));
+}
+
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR when it runs a test"))
+}
+
+fn battleplan() -> String {
+    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan") {
+        return path.to_string_lossy().into_owned();
+    }
+    let test = std::env::current_exe().expect("the test knows its own path");
+    let profile = test.parent().and_then(std::path::Path::parent).expect("a test runs from target/<profile>/deps");
+    profile.join(format!("battleplan{}", std::env::consts::EXE_SUFFIX)).to_string_lossy().into_owned()
 }
