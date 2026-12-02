@@ -540,6 +540,14 @@ pub const NAME_STATE: &str = "STATE";
 pub const NAME_COUNTRY: [&str; 2] = ["COUNTRY", "COUNTRY_ADJ"];
 pub const ADJECTIVE: &str = "_ADJ";
 
+pub const LEND_LEASE_SECTION: &str = "NMilitary";
+pub const LEND_LEASE_FACTORS: [&str; 4] = [
+    "WAR_SCORE_LEND_LEASE_GIVEN_IC_FACTOR",
+    "WAR_SCORE_LEND_LEASE_GIVEN_FUEL_FACTOR",
+    "WAR_SCORE_LEND_LEASE_RECEIVED_IC_FACTOR",
+    "WAR_SCORE_LEND_LEASE_RECEIVED_FUEL_FACTOR",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ledger {
     One(Scores),
