@@ -282,14 +282,14 @@ mod tests {
         assert_eq!(keys, ["KQA#0/goal/1", "KQA#0/goal/0"], "a goal at war comes before a ready one");
         assert_eq!(mark(&owner, "KQA#0/goal/1"), Some(StateMark::Running));
         assert_eq!(words(&owner, "KQA#0/goal/1", col::STATE).as_deref(), Some("At war"));
-        assert_eq!(words(&owner, "KQA#0/goal/1", col::TITLE).as_deref(), Some("syn_bind"), "a kind the names cannot format is shown by its key");
+        assert_eq!(words(&owner, "KQA#0/goal/1", col::TITLE).as_deref(), Some("Qarn Union binds Zedland"), "a kind whose name takes the actor and target is filled with both");
         assert_eq!(mark(&owner, "KQA#0/goal/0"), Some(StateMark::Waiting));
         assert_eq!(words(&owner, "KQA#0/goal/0", col::STATE).as_deref(), Some("Ready"));
         assert_eq!(words(&owner, "KQA#0/goal/0", col::FIGURE).as_deref(), Some(format!("Expires {}", format_day(EXPIRY)).as_str()));
         assert_eq!(words(&owner, "KQA#0/goal/0", col::TITLE).as_deref(), Some("Claim Land"));
         assert_eq!(at(&owner, "KQA#0/goal/0", col::SUB), &Cell::Empty, "a held target is shown by its flag");
         assert!(matches!(at(&owner, "KQA#0/goal/0", col::FLAG), Cell::Art(_)));
-        assert_eq!(words(&owner, "KQA#0/goal/0", col::PLACE).as_deref(), Some("Upper Varn · State 12"));
+        assert_eq!(words(&owner, "KQA#0/goal/0", col::PLACE).as_deref(), Some("Upper Varn · Lowfen · State 13"));
 
         let paused = baked.card(Some("KQB"), 0).unwrap();
         assert_eq!(mark(&paused, "KQB#1/justify/0"), Some(StateMark::Waiting));
