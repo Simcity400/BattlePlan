@@ -13,6 +13,13 @@ pub mod power_spending_table;
 pub mod ruling_party_view;
 pub mod stability;
 pub mod stability_view;
+pub mod ideas;
+pub mod national_spirits;
+pub mod idea_timelines;
+pub mod focus;
+pub mod national_focus;
+pub mod feed_logs;
+pub mod feed_log_views;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&command_power::DATASET),
@@ -22,6 +29,12 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&power_balance::DATASET),
     dataset::Registration::Chain(&power_spending::DATASET),
     dataset::Registration::Stream(&stability::DATASET),
+    dataset::Registration::Chain(&focus::DATASET),
+    dataset::Registration::Stream(&ideas::DATASET),
+    dataset::Registration::Chain(&ideas::NAMES_DATASET),
+    dataset::Registration::Chain(&ideas::ACTIVE_DATASET),
+    dataset::Registration::Stream(&feed_logs::DECISIONS_DATASET),
+    dataset::Registration::Stream(&feed_logs::CHOICES_DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -34,4 +47,10 @@ pub static VIEWS: &[&views::View] = &[
     &power_spending_table::POLITICAL,
     &power_spending_table::COMMAND,
     &power_spending_breakdown::DEFAULT,
+    &national_focus::DEFAULT,
+    &national_spirits::DEFAULT,
+    &idea_timelines::SPIRIT_HISTORY,
+    &idea_timelines::IDEA_TIMELINE,
+    &feed_log_views::DECISIONS_VIEW,
+    &feed_log_views::CHOICES_VIEW,
 ];
