@@ -64,6 +64,9 @@ class Findings(unittest.TestCase):
 
     def test_only_widget_crate_sources_outside_tests_are_checked(self):
         self.assertTrue(wl.checked(Path("crates/widget-table/src/layout.rs")))
+        self.assertTrue(wl.checked(Path("crates/app-shell/src/popovers.rs")))
+        self.assertTrue(wl.checked(Path("crates/app-shell/src/details/aircraft.rs")))
+        self.assertFalse(wl.checked(Path("crates/app-shell/src/shell.rs")))
         self.assertFalse(wl.checked(Path("crates/widget-table/src/tests.rs")))
         self.assertFalse(wl.checked(Path("crates/widget-table/src/layout_tests.rs")))
         self.assertFalse(wl.checked(Path("crates/widget-table/tests/golden.rs")))
