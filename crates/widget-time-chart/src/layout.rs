@@ -98,6 +98,16 @@ pub struct Spoken {
     pub shown: Option<Shown>,
 }
 
+pub(crate) const SPARSE_LIMIT: u64 = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tail {
+    pub anchor: f32,
+    pub bucket: u64,
+    pub y: f32,
+    pub shown: Shown,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Head {
     pub from: Point,
@@ -115,6 +125,10 @@ pub struct LinePlace {
     pub width: f32,
     pub opacity: f32,
     pub area: bool,
+    pub sparse: bool,
+    pub points: u64,
+    pub tail: Option<Tail>,
+    pub stamp: Stamp,
     pub head: Option<Head>,
     pub now: Option<Answer>,
     pub spoken: Spoken,
@@ -164,6 +178,7 @@ fn label_stamps(model: &TimeChartModel, before: &TimeChartModel, now: &mut EndLa
 pub struct Stamps {
     pub chunks: Vec<(u64, bool, Stamp, u64)>,
     pub head: Stamp,
+    pub dots: Stamp,
     pub ticks: Stamp,
     pub time: Stamp,
     pub tlabels: Stamp,
@@ -251,6 +266,8 @@ pub struct ChartLayout {
     pub legend_hidden: Option<Shown>,
     pub lines: Vec<LinePlace>,
     pub stack_key: u64,
+    pub mark_ring: Color,
+    pub last_gap_end: u64,
     pub labels: Vec<EndLabel>,
     pub label_x: f32,
     pub label_lane: (f32, f32),
@@ -672,15 +689,53 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     }
     let label_lane = (top - f32::midpoint(st.end_label_height, 0.0), plot.y1 + st.end_label_overhang);
 
-    let lines: Vec<LinePlace> = keys
+    let gap_spans = model.gap_spans();
+    let last_gap_end = gap_spans.iter().fold(0u64, |acc, g| {
+        let end = g.last.map_or(model.covered(), |e| model.offset(e).map_or(model.covered(), |o| o.saturating_add(1)));
+        acc.max(end)
+    });
+    let last_bucket_all = model.covered().saturating_sub(1) >> shift;
+    let mut lines: Vec<LinePlace> = keys
         .iter()
         .enumerate()
         .map(|(index, key)| {
             let (colour, width, opacity, area) = line_look(model, key, state, cx);
             let spoken = std::mem::take(&mut spokens[index]);
-            let head = if spec.form == Form::Lines && in_view { head_of(model, next, key, shift, spoken.shown) } else { None };
+            let head_val = if spec.form == Form::Lines && in_view { head_of(model, next, key, shift, spoken.shown) } else { None };
             let now = model.answer(key, model.hour());
-            LinePlace { index, key: key.clone(), lineage: model.lineage(key).unwrap_or_default(), colour, width, opacity, area, head, now, spoken }
+            let trace = model.trace(key);
+            let points = trace.map_or(0, |t| t.count());
+            let sparse = spec.form == Form::Lines && !area && trace.is_some_and(|t| t.prefix_end() == 0 && t.count() <= SPARSE_LIMIT);
+            let tail = if spec.form == Form::Lines && !area && window.1 > window.0 && last_gap_end < model.covered() {
+                head_val.filter(|h| h.now == h.next).and_then(|h| {
+                    if sparse {
+                        let stable_at = trace.and_then(|t| t.last()).map_or(0, |p| u64::from(p.at)).max(last_gap_end);
+                        let anchor = stable_at as f32;
+                        let has_prior = stable_at > last_gap_end && trace.is_some_and(|t| t.has_value_at(stable_at - 1));
+                        (anchor < head || (window == window_next && has_prior)).then_some(Tail { anchor, bucket: stable_at, y: h.now.y, shown: h.shown })
+                    } else if h.from.y == h.now.y {
+                        let stable_at = trace.map_or(0, |t| t.prefix_end().max(t.last().map_or(0, |p| u64::from(p.at)))).max(last_gap_end);
+                        let sb = stable_at >> shift;
+                        let lo = (sb << shift) as f32;
+                        let span_b = ((1u64 << shift) - 1) as f32;
+                        if sb < last_bucket_all || lo + span_b <= head {
+                            let ep = trace.and_then(|t| end_piece(t, shift, sb, head, true))?;
+                            if ep.sum.has_value() && !ep.sum.breaks_after() && ep.sum.last == h.now.y && ep.sum.is_partial() == qualified(h.shown) && (ep.x < head || window == window_next) {
+                                Some(Tail { anchor: ep.x, bucket: sb, y: h.now.y, shown: h.shown })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            LinePlace { index, key: key.clone(), lineage: model.lineage(key).unwrap_or_default(), colour, width, opacity, area, sparse, points, tail, stamp: Stamp::fresh(), head: head_val, now, spoken }
         })
         .collect();
     let stack_key = Key::of((
@@ -692,8 +747,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
 
     let off = |h: i32| (i64::from(h) - i64::from(model.origin())) as f32;
     let min_w = st.min_gap_width / px_per_hour.max(f32::MIN_POSITIVE);
-    let gaps = model
-        .gap_spans()
+    let gaps = gap_spans
         .into_iter()
         .filter_map(|g| {
             let a = off(g.first).max(window.0);
@@ -789,19 +843,43 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let visible = (first_bucket / chunk, last_bucket / chunk);
     let step = spec.interpolation == Interpolation::Step;
     let fresh = Stamp::fresh;
-    let mut stamps = Stamps { chunks: Vec::new(), head: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh(), unread: fresh(), playhead: fresh() };
+    let mut stamps = Stamps { chunks: Vec::new(), head: fresh(), dots: fresh(), ticks: fresh(), time: fresh(), tlabels: fresh(), markers: fresh(), legend: fresh(), hover: fresh(), unread: fresh(), playhead: fresh() };
+    let mark_ring = cx.ink(st.mark_ring);
     if let Some(p) = &prior {
         let b = &p.layout;
         let styled = |x: &LinePlace, y: &LinePlace| x.key == y.key && x.lineage == y.lineage && x.colour == y.colour && x.width == y.width && x.opacity == y.opacity && x.area == y.area;
         let styles = b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| styled(x, y));
-        let history = p.extends && b.plot == plot && b.shift == shift && b.chunk == chunk && b.grain == grain && b.form == spec.form && b.step == step && b.stack_key == stack_key && styles;
+        let same_gaps = b.gaps == gaps && b.last_gap_end == last_gap_end && b.origin == model.origin();
+        let line_base = p.extends && b.plot == plot && b.form == spec.form;
+        if line_base && b.lines.len() == lines.len() {
+            for (o, n) in b.lines.iter().zip(&mut lines) {
+                if !styled(o, n) {
+                    continue;
+                }
+                if n.sparse {
+                    if o.sparse && b.step == step && b.x_origin == x_origin && same_gaps && o.points == n.points && o.tail == n.tail && (n.tail.is_some() || (p.still && o.head == n.head)) {
+                        n.stamp = o.stamp;
+                    }
+                } else if !o.sparse && n.tail.is_some() && o.tail == n.tail {
+                    n.stamp = o.stamp;
+                }
+            }
+        }
+        let history = line_base && b.shift == shift && b.chunk == chunk && b.grain == grain && b.step == step && b.stack_key == stack_key && styles;
+        let chunked_quiet = spec.form == Form::Lines && same_gaps && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(o, n)| n.sparse || (!o.sparse && o.points == n.points && o.tail == n.tail && n.tail.is_some()));
         for c in visible.0..=visible.1 {
             let sealed = ((c + 1) * chunk) << shift < model.covered();
-            let kept = b.stamps.chunks.iter().find(|x| x.0 == c).filter(|x| history && (x.1 || p.still)).map(|x| x.2);
+            let kept = b.stamps.chunks.iter().find(|x| x.0 == c).filter(|x| history && (x.1 || p.still || chunked_quiet)).map(|x| x.2);
             stamps.chunks.push((c, sealed, kept.unwrap_or_else(fresh), 0));
         }
-        if history && p.heads && b.visible.1 == visible.1 && b.lines.iter().zip(&lines).all(|(x, y)| x.head == y.head) {
+        let all_tailed = b.lines.iter().all(|l| l.tail.is_some() || l.head.is_none()) && lines.iter().all(|l| l.tail.is_some() || l.head.is_none());
+        let same_leads = b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| x.head.filter(|_| x.tail.is_none()) == y.head.filter(|_| y.tail.is_none()));
+        if (all_tailed && line_base) || (history && p.heads && b.visible.1 == visible.1 && same_leads) {
             stamps.head = b.stamps.head;
+        }
+        let same_dots = line_base && b.mark_ring == mark_ring && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| x.key == y.key && x.colour == y.colour && x.head.map(|h| qualified(h.shown)) == y.head.map(|h| qualified(h.shown)));
+        if same_dots {
+            stamps.dots = b.stamps.dots;
         }
         if ticks_kept && b.plot == plot && (b.axis.lo < 0.0) == (axis.lo < 0.0) {
             stamps.ticks = b.stamps.ticks;
@@ -857,6 +935,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         legend_hidden,
         lines,
         stack_key,
+        mark_ring,
+        last_gap_end,
         labels,
         label_x,
         label_lane,

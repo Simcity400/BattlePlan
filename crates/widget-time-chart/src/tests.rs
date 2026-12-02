@@ -1338,7 +1338,10 @@ fn summary(l: &ChartLayout) -> String {
     static ONE: std::sync::OnceLock<scene_marks::Stamp> = std::sync::OnceLock::new();
     let one = *ONE.get_or_init(scene_marks::Stamp::fresh);
     let mut l = l.clone();
-    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, playhead: one };
+    l.stamps = crate::layout::Stamps { chunks: l.stamps.chunks.iter().map(|c| (c.0, c.1, one, c.3)).collect(), head: one, dots: one, ticks: one, time: one, tlabels: one, markers: one, legend: one, hover: one, unread: one, playhead: one };
+    for line in &mut l.lines {
+        line.stamp = one;
+    }
     for e in &mut l.labels {
         e.stamp = one;
         e.who = one;
@@ -2687,4 +2690,91 @@ fn a_dropped_gap_redraws_the_kept_stacked_columns_it_darkened() {
     };
     let result = widget_core::testing::kept_matches_full(&check, &steps);
     assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn quiet_and_sparse_steps_at_1500_lines_patch_only_changed_lines() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 240, "Strength", Format::Integer);
+    b.step();
+    for i in 0..1_500usize {
+        let key = format!("K{i:04}");
+        let base = 1_000 + (i as i64) * 13;
+        if i == 0 {
+            b.line(&key, who(&key, (i % 20) as u8)).readings([(H1936, known(base)), (H1936 + 168, known(base + 35)), (H1936 + 240, known(base + 50))]);
+        } else {
+            b.line(&key, who(&key, (i % 20) as u8)).readings([(H1936, known(base)), (H1936 + 168, known(base + 35))]);
+        }
+    }
+    let mut m = b.build().unwrap();
+    let subject = widget_core::body::Subject { subject: "countries".into(), things: "strength".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "Strength".into(), ..widget_core::FrameContent::default() };
+    let mut panel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (512.0, 288.0));
+    panel.set_body(widget_core::Body::Picture);
+    panel.set_model(m.clone(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    panel.pose(&cx, &Clock::still(0.0));
+    let _ = panel.patch();
+
+    let mut advance = |to_offset: i32, changes: &[(usize, i64)]| -> scene_marks::Patch {
+        let mut st = m.step(H1936 + to_offset).unwrap();
+        for &(i, v) in changes {
+            st.reading(&format!("K{i:04}"), &known(v));
+        }
+        m.apply(&st.finish().unwrap()).unwrap();
+        panel.set_model(m.clone(), None);
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+        panel.patch()
+    };
+
+    let p_quiet = advance(264, &[]);
+    assert!(p_quiet.bytes() <= 4 * 1024 && p_quiet.records.len() <= 32 && p_quiet.slots.len() <= 32, "quiet step patched {} B ({} records, {} slots)", p_quiet.bytes(), p_quiet.records.len(), p_quiet.slots.len());
+
+    let p_one = advance(288, &[(0, 1_080)]);
+    assert!(p_one.bytes() <= 8 * 1024 && p_one.records.len() <= 40 && p_one.slots.len() <= 32, "1-line step across shift 0->1 patched {} B ({} records, {} slots)", p_one.bytes(), p_one.records.len(), p_one.slots.len());
+
+    let _ = advance(528, &[]);
+    let p_shift2 = advance(552, &[]);
+    assert!(p_shift2.bytes() <= 4 * 1024 && p_shift2.records.len() <= 32 && p_shift2.slots.len() <= 32, "quiet step across shift 1->2 patched {} B ({} records, {} slots)", p_shift2.bytes(), p_shift2.records.len(), p_shift2.slots.len());
+
+    let dense: Vec<(usize, i64)> = (0..1_500).map(|i| (i, 1_000 + (i as i64) * 13 + 70)).collect();
+    let _ = advance(672, &dense);
+    let p_after_dense = advance(696, &[]);
+    assert!(p_after_dense.bytes() <= 4 * 1024 && p_after_dense.records.len() <= 32 && p_after_dense.slots.len() <= 32, "quiet step after dense frame patched {} B ({} records, {} slots)", p_after_dense.bytes(), p_after_dense.records.len(), p_after_dense.slots.len());
+
+    let _ = advance(1_056, &[]);
+    let p_shift3 = advance(1_080, &[]);
+    assert!(p_shift3.bytes() <= 4 * 1024 && p_shift3.records.len() <= 32 && p_shift3.slots.len() <= 32, "quiet step across shift 2->3 patched {} B ({} records, {} slots)", p_shift3.bytes(), p_shift3.records.len(), p_shift3.slots.len());
+
+    let _ = advance(1_088, &[(0, 1_100)]);
+    let _ = advance(1_104, &[]);
+    let held = windowed(&m, 4, H1936 + 1_024);
+    let mut wm = widget_core::model::Valid::new(held).unwrap();
+    let subject = widget_core::body::Subject { subject: "countries".into(), things: "strength".into(), loading_label: None, pinned: false };
+    let frame = widget_core::FrameContent { title: "Strength".into(), ..widget_core::FrameContent::default() };
+    let mut wpanel: widget_core::Panel<TimeChart> = widget_core::Panel::new(frame, subject, (512.0, 288.0));
+    wpanel.set_body(widget_core::Body::Picture);
+    wpanel.set_model(wm.clone(), None);
+    wpanel.rebuild(&cx, Fades::NONE);
+    wpanel.pose(&cx, &Clock::still(0.0));
+    let _ = wpanel.patch();
+
+    let st = wm.step(H1936 + 1_120).unwrap().finish().unwrap();
+    wm.apply(&st).unwrap();
+    wpanel.set_model(wm.clone(), None);
+    wpanel.rebuild(&cx, Fades::NONE);
+    wpanel.pose(&cx, &Clock::still(0.0));
+    let wp_quiet = wpanel.patch();
+    assert!(wp_quiet.bytes() <= 4 * 1024 && wp_quiet.records.len() <= 32 && wp_quiet.slots.len() <= 32, "windowed quiet step patched {} B ({} records, {} slots)", wp_quiet.bytes(), wp_quiet.records.len(), wp_quiet.slots.len());
+
+    let mut st = wm.step(H1936 + 1_144).unwrap();
+    st.reading("K0000", &known(1_120));
+    wm.apply(&st.finish().unwrap()).unwrap();
+    wpanel.set_model(wm.clone(), None);
+    wpanel.rebuild(&cx, Fades::NONE);
+    wpanel.pose(&cx, &Clock::still(0.0));
+    let wp_one = wpanel.patch();
+    assert!(wp_one.bytes() <= 8 * 1024 && wp_one.records.len() <= 40 && wp_one.slots.len() <= 32, "windowed 1-line step patched {} B ({} records, {} slots)", wp_one.bytes(), wp_one.records.len(), wp_one.slots.len());
 }
