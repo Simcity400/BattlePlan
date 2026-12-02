@@ -939,7 +939,7 @@ mod tests {
         let asked = Prompt { id: 7, quitting: true, discarding: false, session_key: 3 };
         assert_eq!(asked_prompt(&Snapshot { prompt: Some(asked), ..live.clone() }, None), Some(asked.into()));
         assert_eq!(asked_prompt(&Snapshot { prompt: Some(asked), stopping: true, ..live.clone() }, Some(3)), None);
-        assert_eq!(asked_prompt(&Snapshot { session_key: None, ..live.clone() }, Some(3)), None);
+        assert_eq!(asked_prompt(&Snapshot { session_key: None, ..live }, Some(3)), None);
         let first = Snapshot { session_key: Some(3), ..recording() };
         let next = Snapshot { session_key: Some(4), ..recording() };
         assert!(prompt_discards(asked_prompt(&first, Some(3)), Some(3)));
