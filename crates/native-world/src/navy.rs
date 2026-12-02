@@ -3,6 +3,8 @@ use dataset::fold::Input;
 use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use replay_data::rows::TableId;
+use views::{Family, Program, Read, View};
+use widget_bars::Bind;
 
 pub const ABSENT: &str = "NavyTotals holds no row for this country at this hour";
 
@@ -33,3 +35,16 @@ pub const SERIES: CountrySeries = CountrySeries {
 };
 
 pub static DATASET: StreamDataset = SERIES.dataset(|_, _| SERIES.open());
+
+pub static RACE: View = View {
+    kind: "navy-size",
+    view: "race",
+    title: "Navy size",
+    group: "Naval",
+    label: "Race",
+    family: Family::Bars,
+    reads: &[Read { dataset: &NAVY, params: &[] }, views::series::LABELS],
+    options: views::series::OPTIONS,
+    choose: None,
+    program: Program::Bars(|o| Bind { ranks: true, ..views::common::countries(Bind::race(SHIPS.key), o) }),
+};
