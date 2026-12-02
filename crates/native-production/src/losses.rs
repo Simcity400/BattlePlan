@@ -621,7 +621,7 @@ impl Losses {
                 let issue = match (drain_state, drain_text) {
                     (Some(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE), None) => None,
                     (Some(EquipmentLossCoverageRow::DRAIN_STATE_COMPLETE), Some(text)) => Some(plain_destruction_reason(text)),
-                    (Some(state), Some(text)) => Some(plain_destruction_reason(text)),
+                    (Some(_), Some(text)) => Some(plain_destruction_reason(text)),
                     (Some(state), None) => Some(plain_destruction_reason(default_drain_reason(state))),
                     (None, Some(text)) => Some(plain_destruction_reason(text)),
                     (None, None) => None,
