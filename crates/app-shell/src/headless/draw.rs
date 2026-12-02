@@ -1,0 +1,398 @@
+pub use app_harness::capture::{
+    CaptureError, CaptureToken, FrameKey, PollMode, ReadbackPoll, ReadbackSlot, ReadbackState, RenderTarget,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelClip {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PixelClip {
+    pub fn full(target_size: [u32; 2]) -> Option<Self> {
+        (target_size[0] > 0 && target_size[1] > 0).then_some(Self {
+            x: 0,
+            y: 0,
+            width: target_size[0],
+            height: target_size[1],
+        })
+    }
+
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self.x.saturating_add(self.width).min(other.x.saturating_add(other.width));
+        let y1 = self.y.saturating_add(self.height).min(other.y.saturating_add(other.height));
+        (x1 > x0 && y1 > y0).then_some(Self { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
+    }
+
+    pub fn intersect_target(self, target_size: [u32; 2]) -> Option<Self> {
+        Self::full(target_size).and_then(|full| self.intersect(full))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawLayout {
+    pub target_size: [u32; 2],
+    pub logical_size: [f32; 2],
+    pub pixels_per_point: f32,
+    pub content_rect: scene_marks::Rect,
+    pub scroll_offset: [f32; 2],
+}
+
+impl DrawLayout {
+    pub fn screen(target_size: [u32; 2], pixels_per_point: f32) -> Result<Self, CaptureError> {
+        Self::viewport(target_size, pixels_per_point, [0.0, 0.0])
+    }
+
+    pub fn viewport(target_size: [u32; 2], pixels_per_point: f32, scroll_offset: [f32; 2]) -> Result<Self, CaptureError> {
+        if target_size[0] == 0 || target_size[1] == 0 {
+            return Err(CaptureError::EmptyDimensions { width: target_size[0], height: target_size[1] });
+        }
+        if !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+            return Err(CaptureError::InvalidLayout(format!("pixels_per_point must be finite and positive, got {pixels_per_point}")));
+        }
+        if !scroll_offset[0].is_finite() || !scroll_offset[1].is_finite() {
+            return Err(CaptureError::InvalidLayout(format!("scroll_offset must be finite, got {scroll_offset:?}")));
+        }
+        let logical_size = [target_size[0] as f32 / pixels_per_point, target_size[1] as f32 / pixels_per_point];
+        let content_rect = scene_marks::Rect::new(0.0, 0.0, target_size[0] as f32, target_size[1] as f32);
+        Ok(Self { target_size, logical_size, pixels_per_point, content_rect, scroll_offset })
+    }
+
+    pub fn letterboxed(target_size: [u32; 2], logical_canvas: [f32; 2]) -> Result<Self, CaptureError> {
+        if target_size[0] == 0 || target_size[1] == 0 {
+            return Err(CaptureError::EmptyDimensions { width: target_size[0], height: target_size[1] });
+        }
+        if !logical_canvas[0].is_finite() || !logical_canvas[1].is_finite() || logical_canvas[0] <= 0.0 || logical_canvas[1] <= 0.0 {
+            return Err(CaptureError::InvalidLayout(format!("logical_canvas must be finite and positive, got {logical_canvas:?}")));
+        }
+        let scale_x = target_size[0] as f32 / logical_canvas[0];
+        let scale_y = target_size[1] as f32 / logical_canvas[1];
+        let pixels_per_point = scale_x.min(scale_y);
+        let draw_w = logical_canvas[0] * pixels_per_point;
+        let draw_h = logical_canvas[1] * pixels_per_point;
+        let x0 = ((target_size[0] as f32 - draw_w) * 0.5).max(0.0);
+        let y0 = ((target_size[1] as f32 - draw_h) * 0.5).max(0.0);
+        let content_rect = scene_marks::Rect::new(x0, y0, (x0 + draw_w).min(target_size[0] as f32), (y0 + draw_h).min(target_size[1] as f32));
+        Ok(Self {
+            target_size,
+            logical_size: logical_canvas,
+            pixels_per_point,
+            content_rect,
+            scroll_offset: [0.0, 0.0],
+        })
+    }
+
+    pub fn validate(&self, actual_target: [u32; 2]) -> Result<(), CaptureError> {
+        if actual_target[0] == 0 || actual_target[1] == 0 {
+            return Err(CaptureError::EmptyDimensions { width: actual_target[0], height: actual_target[1] });
+        }
+        if self.target_size != actual_target {
+            return Err(CaptureError::InvalidLayout(format!(
+                "layout target_size {:?} does not match texture size {:?}",
+                self.target_size, actual_target
+            )));
+        }
+        if !self.pixels_per_point.is_finite() || self.pixels_per_point <= 0.0 {
+            return Err(CaptureError::InvalidLayout(format!("pixels_per_point must be finite and positive, got {}", self.pixels_per_point)));
+        }
+        if !self.logical_size[0].is_finite() || !self.logical_size[1].is_finite() || self.logical_size[0] <= 0.0 || self.logical_size[1] <= 0.0 {
+            return Err(CaptureError::InvalidLayout(format!("logical_size must be finite and positive, got {:?}", self.logical_size)));
+        }
+        if !self.scroll_offset[0].is_finite() || !self.scroll_offset[1].is_finite() {
+            return Err(CaptureError::InvalidLayout(format!("scroll_offset must be finite, got {:?}", self.scroll_offset)));
+        }
+        let r = self.content_rect;
+        if !r.x0.is_finite() || !r.y0.is_finite() || !r.x1.is_finite() || !r.y1.is_finite() || r.x1 < r.x0 || r.y1 < r.y0 {
+            return Err(CaptureError::InvalidLayout(format!("content_rect is invalid: {r:?}")));
+        }
+        Ok(())
+    }
+
+    pub fn to_pixel_clip(&self, logical_rect: scene_marks::Rect) -> Option<PixelClip> {
+        if !logical_rect.x0.is_finite() || !logical_rect.y0.is_finite() || !logical_rect.x1.is_finite() || !logical_rect.y1.is_finite() {
+            return None;
+        }
+        let px0 = self.content_rect.x0 + (logical_rect.x0 - self.scroll_offset[0]) * self.pixels_per_point;
+        let py0 = self.content_rect.y0 + (logical_rect.y0 - self.scroll_offset[1]) * self.pixels_per_point;
+        let px1 = self.content_rect.x0 + (logical_rect.x1 - self.scroll_offset[0]) * self.pixels_per_point;
+        let py1 = self.content_rect.y0 + (logical_rect.y1 - self.scroll_offset[1]) * self.pixels_per_point;
+        let cx0 = px0.max(self.content_rect.x0).max(0.0);
+        let cy0 = py0.max(self.content_rect.y0).max(0.0);
+        let cx1 = px1.min(self.content_rect.x1).min(self.target_size[0] as f32);
+        let cy1 = py1.min(self.content_rect.y1).min(self.target_size[1] as f32);
+        let x0 = cx0.floor().max(0.0) as u32;
+        let y0 = cy0.floor().max(0.0) as u32;
+        let x1 = (cx1.ceil().max(0.0) as u32).min(self.target_size[0]);
+        let y1 = (cy1.ceil().max(0.0) as u32).min(self.target_size[1]);
+        (x1 > x0 && y1 > y0).then_some(PixelClip { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
+    }
+}
+
+pub trait PreparedPass {
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target_size: [u32; 2],
+        layout: &DrawLayout,
+    ) -> Vec<wgpu::CommandBuffer>;
+
+    fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        target_size: [u32; 2],
+        clip: Option<PixelClip>,
+    );
+}
+
+impl PreparedPass for crate::map::MapView {
+    fn prepare(
+        &mut self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target_size: [u32; 2],
+        _layout: &DrawLayout,
+    ) -> Vec<wgpu::CommandBuffer> {
+        crate::map::MapView::prepare(self, encoder, target_size)
+    }
+
+    fn render(
+        &mut self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        _target_size: [u32; 2],
+        _clip: Option<PixelClip>,
+    ) {
+        crate::map::MapView::render(self, encoder, target);
+    }
+}
+
+impl PreparedPass for crate::chrome::Chrome {
+    fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        _target_size: [u32; 2],
+        _layout: &DrawLayout,
+    ) -> Vec<wgpu::CommandBuffer> {
+        crate::chrome::Chrome::prepare(self, device, queue, encoder)
+    }
+
+    fn render(
+        &mut self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        _target_size: [u32; 2],
+        _clip: Option<PixelClip>,
+    ) {
+        crate::chrome::Chrome::render(self, encoder, target);
+    }
+}
+
+pub struct ScenePass<'a> {
+    pub renderer: &'a mut scene_render::Renderer,
+    pub backdrop: bool,
+}
+
+pub struct MapTilePass<'a> {
+    pub clip: Option<PixelClip>,
+    pub pass: &'a mut dyn PreparedPass,
+}
+
+#[derive(Default)]
+pub struct DrawPasses<'a> {
+    pub canvas_clear: Option<scene_style::Colour>,
+    pub base_scene: Option<ScenePass<'a>>,
+    pub map_passes: Vec<MapTilePass<'a>>,
+    pub covering_scene: Option<&'a mut scene_render::Renderer>,
+    pub screen_pass: Option<&'a mut dyn PreparedPass>,
+}
+
+pub struct DrawTarget<'a> {
+    pub texture: &'a wgpu::Texture,
+    pub layout: DrawLayout,
+    pub frame: FrameKey,
+}
+
+pub struct EncodedDraw {
+    pub frame: FrameKey,
+    pub size: [u32; 2],
+    pub layout: DrawLayout,
+    pub extra_buffers: Vec<wgpu::CommandBuffer>,
+    pub map_passes_drawn: usize,
+    pub map_passes_clipped_out: usize,
+}
+
+#[derive(Debug)]
+pub struct DrawReceipt {
+    pub frame: FrameKey,
+    pub size: [u32; 2],
+    pub layout: DrawLayout,
+    pub submission: wgpu::SubmissionIndex,
+    pub map_passes_drawn: usize,
+    pub map_passes_clipped_out: usize,
+}
+
+pub fn encode_frame(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &DrawTarget<'_>,
+    mut passes: DrawPasses<'_>,
+) -> Result<EncodedDraw, CaptureError> {
+    let size = [target.texture.width(), target.texture.height()];
+    target.layout.validate(size)?;
+
+    let mut extra_buffers = Vec::new();
+    let mut resolved_maps: Vec<Option<PixelClip>> = Vec::with_capacity(passes.map_passes.len());
+    let mut map_passes_drawn = 0usize;
+    let mut map_passes_clipped_out = 0usize;
+
+    for tile in &mut passes.map_passes {
+        let clip = match tile.clip {
+            Some(clip) => clip.intersect_target(size),
+            None => PixelClip::full(size),
+        };
+        if clip.is_some() {
+            extra_buffers.extend(tile.pass.prepare(device, queue, encoder, size, &target.layout));
+            map_passes_drawn += 1;
+        } else {
+            map_passes_clipped_out += 1;
+        }
+        resolved_maps.push(clip);
+    }
+    if let Some(base) = passes.base_scene.as_mut() {
+        base.renderer.prepare(device, queue);
+    }
+    if let Some(covering) = passes.covering_scene.as_mut() {
+        covering.prepare(device, queue);
+    }
+    if let Some(screen) = passes.screen_pass.as_mut() {
+        extra_buffers.extend(screen.prepare(device, queue, encoder, size, &target.layout));
+    }
+
+    let view = target.texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let base_clears = passes.base_scene.as_ref().is_some_and(|scene| scene.backdrop);
+    if !base_clears
+        && let Some(colour) = passes.canvas_clear
+    {
+        clear(encoder, &view, colour);
+    }
+    if let Some(base) = passes.base_scene {
+        base.renderer.render(
+            device,
+            queue,
+            encoder,
+            &scene_render::Target {
+                view: &view,
+                texture: Some(target.texture),
+                size: (size[0], size[1]),
+                backdrop: base.backdrop,
+            },
+        );
+    }
+    for (tile, clip) in passes.map_passes.into_iter().zip(resolved_maps) {
+        if let Some(clip) = clip {
+            tile.pass.render(device, queue, encoder, &view, size, Some(clip));
+        }
+    }
+    if let Some(covering) = passes.covering_scene {
+        covering.render(
+            device,
+            queue,
+            encoder,
+            &scene_render::Target {
+                view: &view,
+                texture: Some(target.texture),
+                size: (size[0], size[1]),
+                backdrop: false,
+            },
+        );
+    }
+    if let Some(screen) = passes.screen_pass {
+        screen.render(device, queue, encoder, &view, size, PixelClip::full(size));
+    }
+
+    Ok(EncodedDraw {
+        frame: target.frame,
+        size,
+        layout: target.layout,
+        extra_buffers,
+        map_passes_drawn,
+        map_passes_clipped_out,
+    })
+}
+
+pub fn draw_frame(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    target: &DrawTarget<'_>,
+    passes: DrawPasses<'_>,
+) -> Result<DrawReceipt, CaptureError> {
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan frame") });
+    let encoded = encode_frame(device, queue, &mut encoder, target, passes)?;
+    let submission = queue.submit(encoded.extra_buffers.into_iter().chain([encoder.finish()]));
+    Ok(DrawReceipt {
+        frame: encoded.frame,
+        size: encoded.size,
+        layout: encoded.layout,
+        submission,
+        map_passes_drawn: encoded.map_passes_drawn,
+        map_passes_clipped_out: encoded.map_passes_clipped_out,
+    })
+}
+
+pub fn draw_and_submit_readback(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    target: &DrawTarget<'_>,
+    passes: DrawPasses<'_>,
+    slot: &mut ReadbackSlot,
+) -> Result<(DrawReceipt, CaptureToken), CaptureError> {
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan export frame") });
+    let encoded = encode_frame(device, queue, &mut encoder, target, passes)?;
+    let prepared = slot.encode_texture_copy(&mut encoder, target.texture)?;
+    let submission = queue.submit(encoded.extra_buffers.into_iter().chain([encoder.finish()]));
+    let token = slot.begin_map_after_submit(prepared, Some(submission.clone()), encoded.frame)?;
+    let receipt = DrawReceipt {
+        frame: encoded.frame,
+        size: encoded.size,
+        layout: encoded.layout,
+        submission,
+        map_passes_drawn: encoded.map_passes_drawn,
+        map_passes_clipped_out: encoded.map_passes_clipped_out,
+    };
+    Ok((receipt, token))
+}
+
+fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, colour: scene_style::Colour) {
+    let channel = |value: u8| f64::from(value) / f64::from(u8::MAX);
+    let color = wgpu::Color { r: channel(colour.srgb.r), g: channel(colour.srgb.g), b: channel(colour.srgb.b), a: 1.0 };
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("canvas"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    }));
+}
