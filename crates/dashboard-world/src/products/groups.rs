@@ -509,12 +509,12 @@ fn built(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadCont
                 WarEventRow::START => {
                     let attacking = tag(first).map(str::to_owned);
                     let defending = tag(second).map(str::to_owned);
-                    if attacking.is_none() && defending.is_none() {
+                    let Some([attacking_missing, defending_missing]) = game_model::war_transitions::war_start_missing(&attacking, &defending) else {
                         unobserved.unattributed.push(hour);
                         continue;
-                    }
-                    let attacking_missing = attacking.is_none().then(|| "The attacking country has no resolved link at the war start".to_owned());
-                    let defending_missing = defending.is_none().then(|| "The defending country has no resolved link at the war start".to_owned());
+                    };
+                    let attacking_missing = attacking_missing.map(str::to_owned);
+                    let defending_missing = defending_missing.map(str::to_owned);
                     war_starts.insert(WarStart { hour, attacking, defending, attacking_missing, defending_missing });
                 }
                 WarEventRow::CAPITULATION => match tag(first) {

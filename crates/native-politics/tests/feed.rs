@@ -4,13 +4,18 @@ use std::sync::Arc;
 use dataset::definitions::{self, DefinitionSource, Definitions};
 use dataset::log::Filter;
 use dataset::log_read::{Ask, Page};
+use dataset::tenures::Tenures;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_politics::feed::{self, DATASET, FEED_LOG, column};
 use native_politics::feed_logs;
 use native_politics::feed_view::{DEFAULT, feed_table};
-use replay_data::event_feed_rows::EventFeedCountry;
-use replay_data::rows::{FeedEventRow, LexicalTokenRow, NuclearEquipmentLoss, NuclearStrikePart, NuclearStrikeRefusal, NuclearStrikeRow, NuclearUnitDamage, NuclearWarSupport, NuclearWingLoss, Recorded, TableId, TagHolderRow, TagNameRow};
+use replay_data::event_feed_rows::{EventFeedCountry, EventFeedRoute};
+use replay_data::rows::{
+    CapitulationRow, CountryLinkRow, CountryRow, FactionMemberRow, FactionRow, FeedEventRow, LexicalTokenRow, NuclearBuildingDamage, NuclearEquipmentLoss, NuclearStrikePart, NuclearStrikeRefusal,
+    NuclearStrikeRow, NuclearUnitDamage, NuclearWarSupport, NuclearWingLoss, ProjectHistoryRow, ProjectRow, ProjectState, Recorded, SliceReadRow, SubjectRow, TableId, TagHolderRow,
+    TagNameRow, WarRelationRow,
+};
 use timeline::Span;
 use views::{Beside, OptionValue, Side};
 use widget_core::model::{Cell, Paint, RowKey};
@@ -20,11 +25,12 @@ const ZAR: u32 = 100;
 const QEL: u32 = 101;
 const VOS: u32 = 102;
 const NONE: u32 = TagHolderRow::NONE;
+const PROJ_DEF: u32 = 777;
 
 fn identities() -> Identities {
     let mut ids = Identities::default();
     ids.known(0, 100);
-    for (tag, name, index) in [("ZAR", "Zarovian Union", 0), ("QEL", "Qeland March", 1), ("VOS", "Vossic League", 2)] {
+    for (tag, name, index) in [("ZAR", "Zarovian Union", 0), ("QEL", "Qeland March", 1), ("VOS", "Vossic League", 2), ("KRN", "Kornic Freeholds", 3)] {
         ids.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
     }
     ids
@@ -77,7 +83,39 @@ fn names() -> Names {
     names.insert("synth_bomb", "Sun Lance");
     names.insert("synth_cat_civic", "Civic Works");
     names.insert("synth_state_glass", "Glass Coast");
+    names.insert("ZAR_synth_proj_prism", "Zarovian Prism");
     names
+}
+
+fn base_countries() -> Vec<CountryRow> {
+    vec![
+        CountryRow { id: ZAR, canonical_slot: 0, tag: b"ZAR".to_vec(), ..CountryRow::default() },
+        CountryRow { id: QEL, canonical_slot: 1, tag: b"QEL".to_vec(), ..CountryRow::default() },
+        CountryRow { id: VOS, canonical_slot: 2, tag: b"VOS".to_vec(), ..CountryRow::default() },
+    ]
+}
+
+fn base_links() -> Vec<CountryLinkRow> {
+    vec![
+        CountryLinkRow { id: ZAR, canonical_slot: 0 },
+        CountryLinkRow { id: QEL, canonical_slot: 1 },
+        CountryLinkRow { id: VOS, canonical_slot: 2 },
+    ]
+}
+
+macro_rules! empty_derived {
+    ($s:expr) => {
+        snapshot::<CountryRow>($s, TableId::Countries, &base_countries());
+        snapshot::<CountryLinkRow>($s, TableId::CountryLinks, &base_links());
+        snapshot::<WarRelationRow>($s, TableId::WarRelations, &[]);
+        snapshot::<CapitulationRow>($s, TableId::Capitulation, &[]);
+        snapshot::<FactionRow>($s, TableId::Factions, &[]);
+        snapshot::<FactionMemberRow>($s, TableId::FactionMembers, &[]);
+        snapshot::<SubjectRow>($s, TableId::Subjects, &[]);
+        snapshot::<SliceReadRow>($s, TableId::SliceReads, &[]);
+        snapshot::<ProjectRow>($s, TableId::Projects, &[]);
+        snapshot::<ProjectHistoryRow>($s, TableId::ProjectHistory, &[]);
+    };
 }
 
 fn native(sequence: u64, hour: i32, kind: u8, actor: u32, target: u32) -> FeedEventRow {
@@ -130,6 +168,10 @@ fn strikes(hour: u32) -> Vec<NuclearStrikeRow> {
             state: 7,
             owner: country(VOS),
             war_support: vec![NuclearWarSupport { country: VOS, before_raw: 50_000, after_raw: 42_500 }],
+            buildings: vec![
+                NuclearBuildingDamage { amount_raw: 20_000_000, ..NuclearBuildingDamage::default() },
+                NuclearBuildingDamage { amount_raw: 5_000_000, ..NuclearBuildingDamage::default() },
+            ],
             units: vec![NuclearUnitDamage { manpower_before: 1_000, manpower_after: 400, ..NuclearUnitDamage::default() }],
             wings: vec![NuclearWingLoss { country: VOS, manpower_before: 50, manpower_after: 20 }],
             equipment: vec![NuclearEquipmentLoss { country: VOS, wing: false, variant: 3, amount_raw: 250_000 }],
@@ -142,7 +184,10 @@ fn strikes(hour: u32) -> Vec<NuclearStrikeRow> {
             nuke_type: 5,
             province: 400,
             state: 0,
-            refusals: vec![NuclearStrikeRefusal { part: NuclearStrikePart::Equipment, reason: b"synthetic refusal".to_vec(), count: 2 }],
+            refusals: vec![
+                NuclearStrikeRefusal { part: NuclearStrikePart::Equipment, reason: b"synthetic refusal".to_vec(), count: 2 },
+                NuclearStrikeRefusal { part: NuclearStrikePart::Buildings, reason: b"building hook unread".to_vec(), count: 1 },
+            ],
             ..NuclearStrikeRow::default()
         },
     ]
@@ -154,21 +199,30 @@ fn campaign() -> Campaign {
         snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("QEL", 1, 1, QEL), holder("VOS", 2, 2, VOS)]);
         snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: game_model::nukes::NUCLEAR_BOMB_TOKEN, literal: b"synth_bomb".to_vec() }]);
         snapshot(s, TableId::NuclearStrikes, &strikes(ord));
+        empty_derived!(s);
         if ord != 4 {
             snapshot(s, TableId::FeedEvents, &feed(ord));
         }
     });
+    let stretches = vec![(0, 0, 7), (0, 10, 13)];
+    let tenures = Tenures::read(&rec, &stretches);
     Campaign {
         recording: rec,
-        stretches: vec![(0, 0, 7), (0, 10, 13)],
+        stretches,
         span: Span::new(0, 13).unwrap(),
-        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
+        facts: Facts {
+            identities: Arc::new(identities()),
+            names: Arc::new(names()),
+            definitions: Arc::new(Definitions::with_source(Arc::new(Content))),
+            tenures: Arc::new(tenures),
+            ..Facts::default()
+        },
         witnessed: BTreeMap::new(),
     }
 }
 
 fn all() -> Ask {
-    Ask { offset: 0, limit: 20, filter: None }
+    Ask { offset: 0, limit: 40, filter: None }
 }
 
 fn only(slots: &[u64]) -> Ask {
@@ -189,6 +243,10 @@ fn why(cell: &Cell) -> Option<String> {
 
 fn row<'p>(page: &'p Page, kind: &str) -> &'p dataset::log::Occurrence {
     &page.rows.iter().find(|row| words(&row.occurrence.cells[column::KIND]).as_deref() == Some(kind)).unwrap_or_else(|| panic!("no {kind} row")).occurrence
+}
+
+fn rows_of<'p>(page: &'p Page, kind: &str) -> Vec<&'p dataset::log::Occurrence> {
+    page.rows.iter().map(|row| &row.occurrence).filter(|o| words(&o.cells[column::KIND]).as_deref() == Some(kind)).collect()
 }
 
 fn detail<'o>(occurrence: &'o dataset::log::Occurrence, what: &str) -> &'o [Cell] {
@@ -232,9 +290,10 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     assert!(baked.page(4, all()).bounded, "an hour without feed events makes the count a lower bound");
     let guaranteed = baked.page(5, all());
     let guarantee = row(&guaranteed, "Guaranteed");
-    assert_eq!(guarantee.cells[column::DATE], Cell::Int(5), "dated at the read that saw it");
+    assert_eq!(guarantee.cells[column::DATE], Cell::Int(2), "dated at the recorded start when both countries held the same tags then");
     let start = detail(guarantee, "Recorded start");
     assert_eq!(start[column::DATE], Cell::Int(2), "the recorded start is a dated detail");
+    assert_eq!(why(&start[column::EVENT]), None, "exact guarantee dating carries no fallback partial reason");
     assert_eq!(words(&guarantee.cells[column::CATEGORY]).as_deref(), Some(feed::DIPLOMACY));
     assert_eq!(guaranteed.total, 6, "an incomplete read is darkness, not an event");
     let transferred = baked.page(6, all());
@@ -246,7 +305,7 @@ fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
     let campaign = campaign();
     let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
     let page = baked.page(6, all());
-    let strikes: Vec<_> = page.rows.iter().map(|row| &row.occurrence).filter(|o| words(&o.cells[column::KIND]).as_deref() == Some(feed::NUCLEAR_STRIKE)).collect();
+    let strikes = rows_of(&page, feed::NUCLEAR_STRIKE);
     assert_eq!(strikes.len(), 2);
     let named = strikes.iter().find(|o| words(&o.cells[column::EVENT]).as_deref() == Some("Sun Lance")).expect("the weapon named through its recorded token");
     assert_eq!((named.cells[column::ACTOR].clone(), named.cells[column::TARGET].clone()), (Cell::Int(0), Cell::Int(2)), "launcher and owner by holder slot");
@@ -254,7 +313,7 @@ fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
     assert_eq!(detail(named, "Manpower lost")[column::AMOUNT], Cell::Value(Value::known(Fixed::from(630))), "units and air crews");
     assert_eq!(detail(named, "Equipment lost")[column::AMOUNT], Cell::Value(Value::known(Fixed::from_i64(250_000, 5).unwrap())));
     assert_eq!(detail(named, "War support change, percentage points")[column::AMOUNT], Cell::Value(Value::known(Fixed::from_i64(-7_500, 3).unwrap())));
-    assert!(why(&detail(named, "Building levels destroyed")[column::AMOUNT]).is_some_and(|why| why.starts_with(feed::BUILDING_LEVELS)), "a figure whose rule game-model lacks is not recorded, naming why");
+    assert_eq!(detail(named, "Building levels destroyed")[column::AMOUNT], Cell::Value(Value::known(Fixed::new(25_000_000, 7).unwrap())), "building damage converted through game_model::nuclear_strikes");
     assert_eq!(words(&detail(named, "State")[column::EVENT]).as_deref(), Some("Glass Coast"));
     assert_eq!(why(&detail(named, "Province")[column::EVENT]).as_deref(), Some(feed::PROVINCE_NAME));
 
@@ -262,6 +321,7 @@ fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
     assert!(why(&unnamed.cells[column::EVENT]).is_some_and(|why| why.contains("Nuclear type 5")), "an unnamed type is not recorded, naming why");
     assert_eq!(why(&unnamed.cells[column::TARGET]).as_deref(), Some(feed::NO_ROLE), "a province without a state has no owner");
     assert!(why(&detail(unnamed, "Equipment lost")[column::AMOUNT]).is_some_and(|why| why.contains("synthetic refusal (2×)")), "a refused part is not recorded with its recorded reason");
+    assert!(why(&detail(unnamed, "Building levels destroyed")[column::AMOUNT]).is_some_and(|why| why.contains("building hook unread (1×)")), "refused building damage names its recorded refusal");
     assert!(why(&detail(unnamed, "Manpower lost")[column::AMOUNT]).is_some());
 }
 
@@ -278,6 +338,280 @@ fn politics_feed_is_found_under_any_country_involved_once_and_keeps_counting_acr
     assert_eq!(ceased.cells[column::ACTOR], Cell::Int(2));
     assert_eq!(detail(ceased, "Last read with states")[column::DATE], Cell::Int(10));
     assert!(!later.gaps.is_empty(), "the hours no session recorded are placed");
+}
+
+#[test]
+fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects() {
+    let history_table = u32::try_from(TableId::ProjectHistory.index()).unwrap();
+    let projects_table = u32::try_from(TableId::Projects.index()).unwrap();
+    let rec = recording(1, |s, ord| {
+        let h = i32::try_from(ord).unwrap();
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"ZAR".to_vec() }, TagNameRow { number: 1, tag: b"QEL".to_vec() }, TagNameRow { number: 2, tag: b"VOS".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("QEL", 1, 1, QEL), holder("VOS", 2, 2, VOS)]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: PROJ_DEF, literal: b"synth_proj_prism".to_vec() }]);
+        snapshot::<NuclearStrikeRow>(s, TableId::NuclearStrikes, &[]);
+        snapshot(s, TableId::Countries, &base_countries());
+        snapshot(s, TableId::CountryLinks, &base_links());
+        let wars = match ord {
+            1 => vec![
+                WarRelationRow { first_country: ZAR, second_country: QEL, start_hour: 1, end_hour: 0, first_was_instigator: 0, ..WarRelationRow::default() },
+                WarRelationRow { first_country: ZAR, second_country: VOS, start_hour: 1, end_hour: 0, first_was_instigator: 1, ..WarRelationRow::default() },
+            ],
+            2 => vec![WarRelationRow { first_country: ZAR, second_country: QEL, start_hour: 1, end_hour: 0, first_was_instigator: 0, ..WarRelationRow::default() }],
+            _ => Vec::new(),
+        };
+        snapshot(s, TableId::WarRelations, &wars);
+        let caps = if ord >= 2 {
+            vec![CapitulationRow { country: QEL, capitulated: 1, capitulated_hour: 2, ..CapitulationRow::default() }]
+        } else {
+            Vec::new()
+        };
+        snapshot(s, TableId::Capitulation, &caps);
+        let factions = if ord <= 3 {
+            vec![FactionRow { id: 10, name: b"Solstice Accord".to_vec(), ..FactionRow::default() }]
+        } else {
+            Vec::new()
+        };
+        let members = if (2..=3).contains(&ord) {
+            vec![FactionMemberRow { country: QEL, faction: 10, ordinal: 0 }]
+        } else {
+            Vec::new()
+        };
+        snapshot(s, TableId::Factions, &factions);
+        snapshot(s, TableId::FactionMembers, &members);
+        let subjects = if ord >= 2 {
+            vec![
+                SubjectRow { overlord: ZAR, subject: QEL, start_hour: -5, end_hour: 0, cancel: 0, ..SubjectRow::default() },
+                SubjectRow { overlord: ZAR, subject: VOS, start_hour: 2, end_hour: 0, cancel: 0, ..SubjectRow::default() },
+            ]
+        } else {
+            vec![SubjectRow { overlord: ZAR, subject: QEL, start_hour: -5, end_hour: 0, cancel: 0, ..SubjectRow::default() }]
+        };
+        snapshot(s, TableId::Subjects, &subjects);
+        let projects = if ord >= 3 {
+            vec![ProjectRow {
+                owner: ZAR,
+                local_id: 1,
+                definition_id: PROJ_DEF,
+                state: ProjectState { current_offset: game_model::special_projects::PHASE_COMPLETED, not_completed: 0, ..ProjectState::default() },
+                ..ProjectRow::default()
+            }]
+        } else {
+            Vec::new()
+        };
+        let history = if ord >= 3 {
+            vec![ProjectHistoryRow {
+                owner: ZAR,
+                project: 1,
+                ordinal: 0,
+                prototype_reward_handle: game_model::special_projects::COMPLETION_MARKER,
+                option_handle: game_model::special_projects::COMPLETION_MARKER,
+                date: 3,
+                ..ProjectHistoryRow::default()
+            }]
+        } else {
+            Vec::new()
+        };
+        let slices = if ord >= 3 {
+            vec![
+                SliceReadRow { table: projects_table, owner: ZAR, sample_hour: 3 },
+                SliceReadRow { table: history_table, owner: ZAR, sample_hour: 3 },
+            ]
+        } else {
+            Vec::new()
+        };
+        snapshot(s, TableId::Projects, &projects);
+        snapshot(s, TableId::ProjectHistory, &history);
+        snapshot(s, TableId::SliceReads, &slices);
+        let feed_events = match ord {
+            2 => vec![FeedEventRow {
+                generation: 1,
+                sequence: 1,
+                hour: 2,
+                read_hour: 2,
+                kind: feed::code::WAR_ENDED,
+                actor_reference: ZAR,
+                actor_id: Recorded::Value(ZAR),
+                actor_slot: Recorded::Value(0),
+                target_reference: VOS,
+                target_id: Recorded::Value(VOS),
+                target_slot: Recorded::Value(2),
+                route: Recorded::Value(EventFeedRoute::PeaceEnd as u8),
+                ..FeedEventRow::default()
+            }],
+            5 => vec![FeedEventRow {
+                generation: 1,
+                sequence: 2,
+                hour: 3,
+                read_hour: h,
+                kind: feed::code::WAR_ENDED,
+                actor_reference: ZAR,
+                actor_id: Recorded::Value(ZAR),
+                actor_slot: Recorded::Value(0),
+                target_reference: QEL,
+                target_id: Recorded::Value(QEL),
+                target_slot: Recorded::Value(1),
+                route: Recorded::Value(EventFeedRoute::PeaceEnd as u8),
+                ..FeedEventRow::default()
+            }],
+            _ => Vec::new(),
+        };
+        snapshot(s, TableId::FeedEvents, &feed_events);
+    });
+    let stretches = vec![(0, 0, 6)];
+    let tenures = Tenures::read(&rec, &stretches);
+    let camp = Campaign {
+        recording: rec,
+        stretches,
+        span: Span::new(0, 6).unwrap(),
+        facts: Facts {
+            identities: Arc::new(identities()),
+            names: Arc::new(names()),
+            definitions: Arc::new(Definitions::with_source(Arc::new(Content))),
+            tenures: Arc::new(tenures),
+            ..Facts::default()
+        },
+        witnessed: BTreeMap::new(),
+    };
+    let instance = FEED_LOG.instance(FEED_LOG.defaults());
+    let mut baked = bake::testing::log(&camp, Registration::Stream(&DATASET), &instance);
+
+    let at3 = baked.page(3, all());
+    assert!(!at3.bounded);
+    let starts = rows_of(&at3, feed::WAR_STARTED);
+    assert_eq!(starts.len(), 2, "both war starts at hour 1");
+    assert!(starts.iter().any(|o| o.cells[column::ACTOR] == Cell::Int(1) && o.cells[column::TARGET] == Cell::Int(0)), "instigator second puts QEL as attacker");
+    let cap = row(&at3, feed::CAPITULATED);
+    assert_eq!((cap.cells[column::DATE].clone(), cap.cells[column::ACTOR].clone()), (Cell::Int(2), Cell::Int(1)));
+    let join = row(&at3, feed::FACTION_JOINED);
+    assert_eq!((join.cells[column::ACTOR].clone(), words(&join.cells[column::EVENT]).as_deref()), (Cell::Int(1), Some("Solstice Accord")));
+    let subject = row(&at3, feed::BECAME_SUBJECT);
+    assert_eq!((subject.cells[column::ACTOR].clone(), subject.cells[column::TARGET].clone()), (Cell::Int(2), Cell::Int(0)), "subject first, overlord second");
+    let project = row(&at3, feed::PROJECT_FINISHED);
+    assert_eq!((project.cells[column::ACTOR].clone(), words(&project.cells[column::EVENT]).as_deref(), words(&project.cells[column::CATEGORY]).as_deref()), (Cell::Int(0), Some("Zarovian Prism"), Some(feed::MILESTONES)));
+    let peaces_at3 = rows_of(&at3, feed::PEACE);
+    assert_eq!(peaces_at3.len(), 2, "one native peace for ZAR-VOS at 2 (superseding inferred), one inferred peace for ZAR-QEL at 3");
+    let inferred = peaces_at3.iter().find(|o| o.cells[column::DATE] == Cell::Int(3)).expect("inferred peace at 3");
+    assert!(inferred.children.is_empty(), "inferred peace has no native cause details before late read");
+
+    let at4 = baked.page(4, all());
+    let left = row(&at4, feed::FACTION_LEFT);
+    assert_eq!((left.cells[column::ACTOR].clone(), words(&left.cells[column::EVENT]).as_deref()), (Cell::Int(1), Some("Solstice Accord")), "dissolved faction keeps its previous hour name");
+    let total_at4 = at4.total;
+
+    let at5 = baked.page(5, all());
+    assert_eq!(at5.total, total_at4, "late native war end amends the inferred peace row instead of duplicating it");
+    let peaces_at5 = rows_of(&at5, feed::PEACE);
+    assert_eq!(peaces_at5.len(), 2);
+    let amended = peaces_at5.iter().find(|o| o.cells[column::DATE] == Cell::Int(3)).expect("amended peace at 3");
+    assert_eq!(words(&detail(amended, "How")[column::EVENT]).as_deref(), Some("a peace conference"), "late native cause details attached to the inferred peace");
+
+    bake::testing::check_dataset(&camp, Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
+    bake::carried::check_dataset(&camp, Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
+}
+
+#[test]
+fn politics_feed_handles_guarantee_dating_when_tags_change_or_tenures_are_unavailable() {
+    let make_rec = || {
+        recording(1, |s, ord| {
+            let h = i32::try_from(ord).unwrap();
+            snapshot(s, TableId::TagNames, &[TagNameRow { number: 1, tag: b"QEL".to_vec() }, TagNameRow { number: 2, tag: b"VOS".to_vec() }, TagNameRow { number: 3, tag: b"KRN".to_vec() }]);
+            let slot2 = if ord < 3 { holder("VOS", 2, 2, VOS) } else { holder("KRN", 3, 2, VOS) };
+            snapshot(s, TableId::TagHolders, &[holder("QEL", 1, 1, QEL), slot2]);
+            snapshot::<LexicalTokenRow>(s, TableId::LexicalTokens, &[]);
+            snapshot::<NuclearStrikeRow>(s, TableId::NuclearStrikes, &[]);
+            empty_derived!(s);
+            let events = if ord == 4 {
+                vec![derived(1, h, FeedEventRow::GUARANTEE_GRANTED, 1, 2, 1)]
+            } else {
+                Vec::new()
+            };
+            snapshot(s, TableId::FeedEvents, &events);
+        })
+    };
+    let rec = make_rec();
+    let stretches = vec![(0, 0, 5)];
+    let tenures = Tenures::read(&rec, &stretches);
+    let with_tenures = Campaign {
+        recording: rec,
+        stretches: stretches.clone(),
+        span: Span::new(0, 5).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), tenures: Arc::new(tenures), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let instance = FEED_LOG.instance(FEED_LOG.defaults());
+    let mut baked = bake::testing::log(&with_tenures, Registration::Stream(&DATASET), &instance);
+    let page = baked.page(4, all());
+    let g = row(&page, "Guaranteed");
+    assert_eq!(g.cells[column::DATE], Cell::Int(4), "changed tag between start and read falls back to read hour");
+    assert_eq!(why(&detail(g, "Recorded start")[column::EVENT]).as_deref(), Some(feed::GUARANTEE_TAGS_DIFFERED));
+
+    let without_tenures = Campaign {
+        recording: make_rec(),
+        stretches,
+        span: Span::new(0, 5).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut baked_no_tenures = bake::testing::log(&without_tenures, Registration::Stream(&DATASET), &instance);
+    let page_no = baked_no_tenures.page(4, all());
+    let g_no = row(&page_no, "Guaranteed");
+    assert_eq!(g_no.cells[column::DATE], Cell::Int(4), "unavailable tenures falls back to read hour");
+    assert!(why(&detail(g_no, "Recorded start")[column::EVENT]).is_some_and(|w| w.contains("holder history")));
+}
+
+#[test]
+fn politics_feed_withholds_inferred_peace_on_unread_countries_and_ambiguity() {
+    let rec = recording(1, |s, ord| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"ZAR".to_vec() }, TagNameRow { number: 1, tag: b"QEL".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("QEL", 1, 1, QEL)]);
+        snapshot::<LexicalTokenRow>(s, TableId::LexicalTokens, &[]);
+        snapshot::<NuclearStrikeRow>(s, TableId::NuclearStrikes, &[]);
+        snapshot::<FeedEventRow>(s, TableId::FeedEvents, &[]);
+        snapshot::<CapitulationRow>(s, TableId::Capitulation, &[]);
+        snapshot::<SubjectRow>(s, TableId::Subjects, &[]);
+        snapshot::<SliceReadRow>(s, TableId::SliceReads, &[]);
+        snapshot::<ProjectRow>(s, TableId::Projects, &[]);
+        snapshot::<ProjectHistoryRow>(s, TableId::ProjectHistory, &[]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: ZAR, canonical_slot: 0 }, CountryLinkRow { id: QEL, canonical_slot: 1 }]);
+        if ord != 1 {
+            snapshot(
+                s,
+                TableId::Countries,
+                &[
+                    CountryRow { id: ZAR, canonical_slot: 0, tag: b"ZAR".to_vec(), ..CountryRow::default() },
+                    CountryRow { id: QEL, canonical_slot: 1, tag: b"QEL".to_vec(), ..CountryRow::default() },
+                ],
+            );
+        }
+        snapshot(s, TableId::Factions, &[FactionRow { id: 20, name: b"Northern Accord".to_vec(), ..FactionRow::default() }]);
+        let members = if ord >= 1 { vec![FactionMemberRow { country: ZAR, faction: 20, ordinal: 0 }] } else { Vec::new() };
+        snapshot(s, TableId::FactionMembers, &members);
+        let wars = match ord {
+            0 => vec![WarRelationRow { first_country: ZAR, second_country: QEL, start_hour: 0, end_hour: 0, first_was_instigator: 1, ..WarRelationRow::default() }],
+            1 => Vec::new(),
+            2 => vec![WarRelationRow { first_country: ZAR, second_country: QEL, start_hour: 2, end_hour: 0, first_was_instigator: 1, ..WarRelationRow::default() }],
+            _ => vec![WarRelationRow { first_country: ZAR, second_country: 9999, start_hour: 2, end_hour: 0, first_was_instigator: 1, ..WarRelationRow::default() }],
+        };
+        snapshot(s, TableId::WarRelations, &wars);
+    });
+    let stretches = vec![(0, 0, 4)];
+    let tenures = Tenures::read(&rec, &stretches);
+    let camp = Campaign {
+        recording: rec,
+        stretches,
+        span: Span::new(0, 4).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), tenures: Arc::new(tenures), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut baked = bake::testing::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let at1 = baked.page(1, all());
+    assert!(at1.bounded, "unread countries at hour 1 marks the log bounded");
+    assert!(rows_of(&at1, feed::PEACE).is_empty(), "unread countries must withhold inferred peace");
+    assert_eq!(rows_of(&at1, feed::FACTION_JOINED).len(), 1, "faction join still emits when only Countries is unread");
+    let at3 = baked.page(3, all());
+    assert!(at3.bounded, "ambiguous unlinked active war at hour 3 marks the log bounded");
+    assert!(rows_of(&at3, feed::PEACE).is_empty(), "ambiguous unlinked active war must withhold inferred peace");
 }
 
 fn labels(campaign: &Campaign, hour: i32) -> State {
@@ -300,10 +634,12 @@ fn event_feed_view_lists_events_newest_first_with_details_countries_and_counts()
     assert!(model.rows().position(&RowKey::from("1-0/0")).is_some(), "its details are child rows");
     let countries = widget_table::exact_text(&model, war, model.column("countries").unwrap());
     assert!(countries.contains("Zarovian Union") && countries.contains("Qeland March"), "both parties named through world.countries: {countries}");
-    let strike = model.rows().position(&RowKey::from("6-6")).expect("the named strike's row");
+    let strike = model.rows().position(&RowKey::from("6-7")).expect("the named strike's row");
     assert!(widget_table::exact_text(&model, strike, model.column("event").unwrap()).contains("Sun Lance"));
-    let equipment = model.rows().position(&RowKey::from("6-6/4")).expect("the strike's equipment detail");
+    let equipment = model.rows().position(&RowKey::from("6-7/4")).expect("the strike's equipment detail");
     assert!(widget_table::exact_text(&model, equipment, model.column("amount").unwrap()).contains("2.5"));
+    let buildings = model.rows().position(&RowKey::from("6-7/6")).expect("the strike's building levels detail");
+    assert!(widget_table::exact_text(&model, buildings, model.column("amount").unwrap()).contains("2.5"));
     assert!(model.spec().end_note.as_deref().is_some_and(|note| note.starts_with("At least 9 events")), "{:?}", model.spec().end_note);
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
 
@@ -317,5 +653,5 @@ fn politics_feed_holds_the_bakes_property_and_its_pin() {
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "7980 bytes 3f079fedb724ccfbc37dad490474951071055e392ebd645919536954432fefba");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "7643 bytes b08a3d5f04c8e16be2a8aa13f76a7fa557e26768ce3a994296a5bf73ff14cb8c");
 }

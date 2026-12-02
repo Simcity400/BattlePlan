@@ -644,8 +644,8 @@ fn derived(event: &FeedEvent, kind: EventFeedKind, id: String, names: &Names, no
                 notices.sampled("guaranteeGranted", "Guarantees", format!("A guarantee read at {} names a country that holds no tag then.", event.read_hour), 1);
             }
             let start = event.dated.unwrap_or(event.read_hour);
-            let exact = at_read.iter().all(Option::is_some) && [event.actor.slot, event.target.slot].map(|slot| tag(names, slot, start)) == at_read;
-            let hour = if exact { start } else { event.read_hour };
+            let at_start = [event.actor.slot, event.target.slot].map(|slot| tag(names, slot, start));
+            let (hour, exact) = game_model::guarantees::guarantee_date(event.read_hour, event.dated, &at_read, &at_start);
             row(hour, hour, exact, at_read)
         }
     }
