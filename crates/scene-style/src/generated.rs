@@ -275,7 +275,7 @@ impl ColourRoles {
 
 pub(crate) const DARK_INPUTS: ThemeInputs = ThemeInputs {
     mode: Mode::Dark,
-    canvas: Srgb8::new(4, 4, 4),
+    canvas: Srgb8::new(5, 5, 5),
     accent: Srgb8::new(52, 107, 241),
     glow: Srgb8::new(52, 107, 241),
     contrast: 100.0,
@@ -299,8 +299,8 @@ pub(crate) const COLOUR_SOURCES: [[Source; 47]; 2] = [
         Source::Input { input: Input::Glow, alpha: Some(0.0) },
         Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.8, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(4, 4, 4), alpha: 0.824, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
-        Source::Literal { srgb: Srgb8::new(4, 4, 4), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(5, 5, 5), alpha: 0.824, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
+        Source::Literal { srgb: Srgb8::new(5, 5, 5), alpha: 0.97, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.836, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(17, 17, 17), alpha: 0.99, rule: Rule { keep: Keep::Offset(Anchor::Neutral), floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(255, 255, 255), alpha: 0.04, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
@@ -451,7 +451,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "frame.menuHoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.chevronMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillPress, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.liveMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)])], opacity: 1.0 },
-        Pairing { name: "frame.liveHoverMark", ink: Ink::Role(ColourRole::Accent), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillPress, 1.0)])], opacity: 1.0 },
+        Pairing { name: "frame.liveHoverMark", ink: Ink::Role(ColourRole::AccentInk), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillPress, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.spinnerMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillPress, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.stateLabelInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "frame.stateTitleInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::GlassPanelFlat, 1.0)])], opacity: 1.0 },
@@ -1575,7 +1575,7 @@ impl FrameStyle {
             time_mark: ColourRole::TextSecondary,
             live_pulse_inset: scale.px(5.0),
             live_pulse_opacity: 0.35,
-            live_hover_mark: ColourRole::Accent,
+            live_hover_mark: ColourRole::AccentInk,
         }
     }
 }

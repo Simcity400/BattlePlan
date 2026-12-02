@@ -378,7 +378,7 @@ impl<'a> Derivation<'a> {
             self.resolved[role as usize] = Some(colour);
         }
         let mut colours = self.resolved.map(|c| c.expect("every role resolves in order"));
-        self.fade(order, &mut colours)?;
+        self.finish(order, &mut colours)?;
         for role in ColourRole::ALL {
             if let Source::Literal { rule: Rule { floor: Some(Floor { on: FloorOn::Role(on), .. }), .. }, .. } = self.design.sources[role as usize] {
                 opaque_target(role, on, colours[on as usize])?;
@@ -497,11 +497,9 @@ impl<'a> Derivation<'a> {
         })
     }
 
-    fn fade(&self, order: &[ColourRole], colours: &mut [Colour; ColourRole::COUNT]) -> Result<(), ThemeError> {
+    fn finish(&self, order: &[ColourRole], colours: &mut [Colour; ColourRole::COUNT]) -> Result<(), ThemeError> {
         let amount = f64::from(self.inputs.contrast) / 100.0;
-        if amount >= 1.0 {
-            return Ok(());
-        }
+        let fading = amount < 1.0;
         let realias = |colours: &mut [Colour; ColourRole::COUNT]| {
             for &role in order {
                 if let Source::Role { role: from, alpha } = self.design.sources[role as usize] {
@@ -510,29 +508,38 @@ impl<'a> Derivation<'a> {
                 }
             }
         };
-        for &role in order {
-            if let Source::Literal { rule: Rule { fade: true, floor: None, .. }, .. } = self.design.sources[role as usize] {
-                let c = colours[role as usize];
-                colours[role as usize] = c.with_alpha(c.alpha * amount as f32);
+        if fading {
+            for &role in order {
+                if let Source::Literal { rule: Rule { fade: true, floor: None, .. }, .. } = self.design.sources[role as usize] {
+                    let c = colours[role as usize];
+                    colours[role as usize] = c.with_alpha(c.alpha * amount as f32);
+                }
             }
+            realias(colours);
         }
-        realias(colours);
         let canvas = self.inputs.canvas.oklab();
         for &role in order {
             let (c, fade, floor) = match self.design.sources[role as usize] {
                 Source::Literal { rule: Rule { fade, floor: Some(floor), .. }, .. } => (colours[role as usize], fade, floor),
                 Source::Floored { role: from, alpha, floor } => {
-                    let base = colours[from as usize];
-                    (alpha.map_or(base, |a| base.with_alpha(a)), false, floor)
+                    let base = if fading {
+                        let base = colours[from as usize];
+                        alpha.map_or(base, |a| base.with_alpha(a))
+                    } else {
+                        colours[role as usize]
+                    };
+                    (base, false, floor)
                 }
                 _ => continue,
             };
-            let solved = if fade {
-                let mixed = Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb;
-                self.refloor(role, mixed, c.alpha, floor, colours)?
-            } else {
+            let start = if fading && fade {
+                Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb
+            } else if fading {
                 self.solve_on(role, c.srgb, c.alpha, floor, |r| colours[r as usize])?
+            } else {
+                c.srgb
             };
+            let solved = self.refloor(role, start, c.alpha, floor, colours)?;
             colours[role as usize] = Colour::new(solved, c.alpha);
             realias(colours);
         }
