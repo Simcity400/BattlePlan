@@ -1,0 +1,66 @@
+use dataset::State;
+use views::common::COUNTRY;
+use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
+use widget_core::model::Valid;
+use widget_core::{Direction, Format};
+use widget_table::{TableBuilder, TableModel};
+
+use crate::refits::REFITS;
+use crate::yards_view::{absent, bar_figure, chosen, columns, number, plural, tree, value, who, withheld};
+
+pub const CHOOSE: &str = "Choose a country to see its refits.";
+const MISSING: &str = "The dataset holds no refits";
+
+pub fn table(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+    let t = &state.table;
+    let c = columns(t, &["country", "parent", "name", "art", "progress", "strength", "dockyards"], MISSING)?;
+    let rows = tree(t, &chosen(t, c[0], tag)?, c[1], |_| true);
+    let mut b = TableBuilder::new(hour);
+    let name = b.who("name", "Refit to").pinned().id();
+    let progress = b.figure("progress", "Progress", Format::Progress).absent(absent()).bars().id();
+    let strength = b.figure("strength", "Strength", Format::Progress).absent(absent()).bars().id();
+    let dockyards = b.figure("dockyards", "Dockyards", Format::Integer).absent(absent()).id();
+    b.sort(progress, Direction::Descending);
+    if let Some(why) = withheld(population, "refit line") {
+        b.warn(&why);
+    }
+    let lines: Vec<usize> = rows.iter().filter(|(_, parent)| parent.is_none()).map(|&(row, _)| row).collect();
+    if lines.is_empty() {
+        b.empty("No refits at this date", None);
+    }
+    let total = lines.iter().try_fold(0i128, |sum, &row| number(t, row, c[6]).map(|n| sum + n));
+    if let Some(total) = total.filter(|_| !lines.is_empty()) {
+        b.title(&plural(total, "dockyard", "dockyards"));
+    }
+    for (row, under) in rows {
+        let mut r = b
+            .row(t.rows()[row].key.as_str())
+            .who(name, who(t, row, c[2], c[3]))
+            .figure(progress, bar_figure(value(t, row, c[4])))
+            .figure(strength, bar_figure(value(t, row, c[5])))
+            .value(dockyards, value(t, row, c[6]));
+        if let Some(line) = under {
+            r = r.parent(&line);
+        }
+        r.country(tag);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    table(options, state, population, hour)
+}
+
+pub static TABLE: View = View {
+    kind: "refits",
+    view: "default",
+    title: "Refits",
+    group: "Navy",
+    label: "Table",
+    family: Family::Table,
+    reads: &[Read { dataset: &REFITS, params: &[] }],
+    options: &[COUNTRY],
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
+    program: Program::Table(program),
+};
