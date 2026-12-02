@@ -1,0 +1,276 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bake::testing::{assert_pin, check_dataset, states, stored_digest};
+use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::{Facts, Identities, Identity, Names, Registration, State};
+use native_naval::{refits, refits_view, repairs, repairs_view, ships};
+use replay_data::rows::{
+    CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, NavalBaseRow, NavalRefitProgressRow, NavalRefitShipRow, NavalRepairBaseRow, NavalRepairCountryRow, NavalRepairQueueRow, ProductionLineRow, ProvinceNameRow, ProvinceRow,
+    Recorded, ShipCounterInputs, ShipModelRow, ShipRow, StateRow, TableId, TagNameRow, VariantDefinitionRow,
+};
+use timeline::Span;
+use views::{OptionValue, Program, View};
+use widget_core::model::{Cell, Paint, RowKey};
+use widget_core::{Fixed, Text, TextValue, Value};
+use widget_table::{TableCell, TableModel};
+
+const KRR: u32 = 100;
+const MNN: u32 = 101;
+const UNLINKED: u32 = 999;
+const SLOOP: u64 = 1001;
+const LANCER: u64 = 1002;
+const GAP: u32 = 7;
+
+fn facts() -> Facts {
+    let mut identities = Identities::default();
+    identities.known(0, 1_000);
+    for (index, (tag, name)) in [(0, ("KRR", "Korrland")), (1, ("MNN", "Mennish"))] {
+        identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: None });
+    }
+    let mut names = Names::default();
+    names.insert("zq_hull", "Zeqq hull");
+    names.insert("ZQ_PORT_A", "Harrowmouth");
+    names.insert("KRR_VICTORY_POINTS_7002", "Korr Lowharbour");
+    names.insert("VICTORY_POINTS_7002", "Lowharbour");
+    Facts { identities: Arc::new(identities), names: Arc::new(names), ..Facts::default() }
+}
+
+fn ship(id: u64, name: Option<&str>, strength: i64) -> ShipRow {
+    ShipRow { id, strength, name: Recorded::Value(name.map(|name| name.as_bytes().to_vec())), ..Default::default() }
+}
+
+fn model(ship: u64, variant: u64, maximum: Option<i64>) -> ShipModelRow {
+    ShipModelRow { ship, variant, counter: maximum.map(|maximum_strength| ShipCounterInputs { maximum_strength, ..Default::default() }), ..Default::default() }
+}
+
+fn line(handle: u64, country: u32, variant: u64, active_factories: i32, cost_raw: i64) -> ProductionLineRow {
+    ProductionLineRow { handle, country, variant, active_factories, cost_raw, ..Default::default() }
+}
+
+fn campaign() -> Campaign {
+    let recorded = recording(10, |s, h| {
+        if h == GAP {
+            return;
+        }
+        let hour = i64::from(h);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 7, literal: b"zq_hull".to_vec() }]);
+        snapshot(
+            s,
+            TableId::VariantDefinitions,
+            &[
+                VariantDefinitionRow { id: SLOOP, equipment_token: 7, creator_link: KRR, display_name: b"Zeqq Sloop".to_vec(), ..Default::default() },
+                VariantDefinitionRow { id: LANCER, equipment_token: 7, creator_link: KRR, display_name: b"Zeqq Lancer".to_vec(), ..Default::default() },
+            ],
+        );
+        snapshot(s, TableId::Ships, &[ship(11, Some("Zq Harrow"), 50_000 + hour * 10_000), ship(12, None, 30_000), ship(21, Some("Mq Fen"), 10_000)]);
+        snapshot(s, TableId::ShipModels, &[model(11, SLOOP, Some(200_000)), model(12, SLOOP, Some(60_000))]);
+        if h != 4 {
+            snapshot(s, TableId::ProductionLines, &[line(501, KRR, LANCER, 3, 400_000), line(502, MNN, SLOOP, 2, 0), line(503, UNLINKED, SLOOP, 1, 10)]);
+        }
+        snapshot(s, TableId::NavalRefitProgress, &[NavalRefitProgressRow { line: 501, progress_raw: 100_000 + hour * 10_000 }, NavalRefitProgressRow { line: 502, progress_raw: 5_000 }, NavalRefitProgressRow { line: 503, progress_raw: 1 }]);
+        if h != 5 {
+            snapshot(s, TableId::NavalRefitShips, &[NavalRefitShipRow { ship: 11, line: 501 }, NavalRefitShipRow { ship: 12, line: 501 }, NavalRefitShipRow { ship: 21, line: 502 }]);
+        }
+        if h != 4 {
+            snapshot(
+                s,
+                TableId::NavalBases,
+                &[7001, 7002, 7003, 7004, 7005, 7006].map(|province| NavalBaseRow {
+                    province,
+                    country: match province {
+                        7001 | 7002 => KRR,
+                        7003 | 7006 => MNN,
+                        7004 => UNLINKED,
+                        _ => 0,
+                    },
+                    ..Default::default()
+                }),
+            );
+        }
+        snapshot(
+            s,
+            TableId::NavalRepairBases,
+            &[
+                NavalRepairBaseRow { province: 7001, priority: 2, allocated_dockyards: 4 },
+                NavalRepairBaseRow { province: 7003, priority: 1, allocated_dockyards: 1 },
+                NavalRepairBaseRow { province: 7004, priority: 1, allocated_dockyards: 1 },
+                NavalRepairBaseRow { province: 7005, priority: 1, allocated_dockyards: 1 },
+                NavalRepairBaseRow { province: 7006, priority: 3, allocated_dockyards: 0 },
+            ],
+        );
+        if h != 3 {
+            snapshot(
+                s,
+                TableId::NavalRepairQueue,
+                &[NavalRepairQueueRow { province: 7001, ordinal: 0, ship: 11 }, NavalRepairQueueRow { province: 7001, ordinal: 1, ship: 12 }, NavalRepairQueueRow { province: 7002, ordinal: 0, ship: 11 }],
+            );
+        }
+        snapshot(
+            s,
+            TableId::NavalRepairCountries,
+            &[NavalRepairCountryRow { country: KRR, max_allowed_dockyards_to_repair: 9, num_used_dockyards: 4, ..Default::default() }, NavalRepairCountryRow { country: MNN, max_allowed_dockyards_to_repair: 5, num_used_dockyards: 1, ..Default::default() }],
+        );
+        snapshot(s, TableId::Provinces, &[(7001, 31), (7002, 31), (7003, 32), (7004, 0), (7005, 0), (7006, 32)].map(|(id, state)| ProvinceRow { id, state, ..Default::default() }));
+        snapshot(s, TableId::ProvinceNames, &[ProvinceNameRow { province: 7001, name: b"ZQ_PORT_A".to_vec() }, ProvinceNameRow { province: 7003, name: b"Fenwick Quay".to_vec() }]);
+        snapshot(s, TableId::States, &[StateRow { id: 31, owner: KRR, ..Default::default() }, StateRow { id: 32, owner: MNN, custom_name: b"Upper Fen".to_vec(), ..Default::default() }]);
+    });
+    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 6), (0, 8, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn cell<'s>(state: &'s State, key: &str, column: &str) -> &'s Cell {
+    let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("row {key} missing"));
+    state.table.cell(row, state.table.column(column).unwrap())
+}
+
+fn points(hundredths: i128) -> Cell {
+    Cell::Value(Value::known(Fixed::new(hundredths, 2).unwrap()))
+}
+
+fn whole(n: i128) -> Cell {
+    Cell::Value(Value::known(Fixed::integer(n)))
+}
+
+fn shown(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Text(TextValue::Known(text) | TextValue::Partial { text, .. }) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn not_recorded(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Value(Value::NotRecorded(why)) | Cell::Text(TextValue::NotRecorded(why)) => Some(why.as_str()),
+        _ => None,
+    }
+}
+
+fn partial(cell: &Cell) -> bool {
+    matches!(cell, Cell::Text(TextValue::Partial { .. }))
+}
+
+fn program(view: &View) -> views::PerHour<TableModel> {
+    match view.program {
+        Program::Table(program) => program,
+        _ => panic!("{} is a table", view.kind),
+    }
+}
+
+fn keys(model: &TableModel) -> Vec<&str> {
+    (0..model.len()).map(|row| model.rows().key(row).as_str()).collect()
+}
+
+fn project(view: &'static View, state: &State, tag: &str, hour: i32) -> widget_core::model::Valid<TableModel> {
+    let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    program(view)(&options, state, &state.population, &views::Beside::NONE, hour).unwrap()
+}
+
+#[test]
+fn refits_list_each_line_with_its_design_progress_and_dockyards_and_the_ships_on_it() {
+    let campaign = campaign();
+    let reg = Registration::Chain(&refits::DATASET);
+    let by_hour = states(&campaign, reg, &refits::REFITS.instance(refits::REFITS.defaults()));
+
+    let h0 = &by_hour[&0];
+    assert_eq!(h0.missing, None);
+    assert!(shown(cell(h0, "KRR#0/l501", "name")).is_some_and(|name| name.contains("Zeqq Lancer")));
+    assert_eq!(cell(h0, "KRR#0/l501", "progress"), &points(2_500));
+    assert_eq!(cell(h0, "KRR#0/l501", "dockyards"), &whole(3));
+    assert_eq!(cell(h0, "KRR#0/l501/s11", "parent"), &Cell::Text(TextValue::Known(Text::new("KRR#0/l501").unwrap())));
+    assert_eq!(shown(cell(h0, "KRR#0/l501/s11", "name")), Some("Zq Harrow"));
+    assert_eq!(cell(h0, "KRR#0/l501/s11", "strength"), &points(2_500));
+    let unnamed = cell(h0, "KRR#0/l501/s12", "name");
+    assert!(partial(unnamed) && shown(unnamed).is_some_and(|name| name.contains("Zeqq Sloop")), "a ship with no recorded name shows its design, partial: {unnamed:?}");
+    assert_eq!(cell(h0, "KRR#0/l501/s12", "strength"), &points(5_000));
+    assert_eq!(not_recorded(cell(h0, "MNN#1/l502", "progress")), Some(refits::NO_COST));
+    assert_eq!(not_recorded(cell(h0, "MNN#1/l502/s21", "strength")), Some(ships::NO_MAXIMUM));
+    assert_eq!(h0.population.unplaced, 1);
+    assert_eq!(h0.population.refused.as_ref().map(|r| r.as_str()), Some(refits::UNPLACED));
+
+    let h1 = &by_hour[&1];
+    assert_eq!(cell(h1, "KRR#0/l501", "progress"), &points(2_750));
+    assert_eq!(cell(h1, "KRR#0/l501/s11", "strength"), &points(3_000));
+
+    assert!(by_hour[&4].missing.as_deref().is_some_and(|why| why.starts_with("Refits are not known at this hour")));
+    let h5 = &by_hour[&5];
+    assert_eq!(h5.missing, None);
+    assert!(h5.table.position(&RowKey::from("KRR#0/l501")).is_some());
+    assert!(h5.table.position(&RowKey::from("KRR#0/l501/s11")).is_none());
+    assert!(h5.population.refused.as_ref().is_some_and(|why| why.as_str().contains("ships on each refit line are not listed")));
+    assert!(by_hour[&8].missing.is_none() && by_hour[&8].table.position(&RowKey::from("KRR#0/l501/s12")).is_some());
+
+    let view = &refits_view::TABLE;
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("refits", "default", "Refits", "Table", "Navy"));
+    let model = project(view, h0, "KRR", 0);
+    assert_eq!(keys(&model), ["KRR#0/l501", "KRR#0/l501/s11", "KRR#0/l501/s12"], "each line with its ships beneath");
+    assert_eq!(model.rows().info(1).parent.as_ref().map(RowKey::as_str), Some("KRR#0/l501"));
+    assert_eq!(model.spec().title.as_deref(), Some("3 dockyards"));
+    let progress = model.column("progress").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(progress).unwrap(), widget_core::Direction::Descending)));
+    assert!(matches!(model.rows().cell(1, progress), TableCell::Figure(f) if matches!(f.value, Value::NotApplicable(_))));
+    assert!(model.spec().warnings.iter().any(|w| w.contains(refits::UNPLACED)));
+}
+
+#[test]
+fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_name_ports_as_the_game_does() {
+    let campaign = campaign();
+    let reg = Registration::Chain(&repairs::DATASET);
+    let by_hour = states(&campaign, reg, &repairs::REPAIRS.instance(repairs::REPAIRS.defaults()));
+
+    let h0 = &by_hour[&0];
+    assert_eq!(h0.missing, None);
+    assert_eq!(shown(cell(h0, "KRR#0/p7001", "name")), Some("Harrowmouth"), "a renamed port is named by its localised name");
+    assert_eq!(shown(cell(h0, "KRR#0/p7002", "name")), Some("Korr Lowharbour"), "a victory point takes its owner's own name first");
+    let quay = cell(h0, "MNN#1/p7003", "name");
+    assert!(partial(quay) && shown(quay) == Some("Fenwick Quay"), "a recorded name the localisation does not hold is partial: {quay:?}");
+    assert_eq!(shown(cell(h0, "MNN#1/p7006", "name")), Some("Upper Fen"), "with no rename and no victory point, the state's name");
+    assert_eq!(cell(h0, "KRR#0/p7001", "priority"), &whole(2));
+    assert_eq!(cell(h0, "KRR#0/p7001", "dockyards"), &whole(4));
+    assert_eq!(cell(h0, "KRR#0/p7001", "waiting"), &whole(2));
+    assert_eq!(not_recorded(cell(h0, "KRR#0/p7002", "priority")), Some(repairs::NO_ORDER));
+    assert_eq!(cell(h0, "MNN#1/p7006", "dockyards"), &Cell::Value(Value::Zero));
+    assert_eq!(cell(h0, "KRR#0/p7001/q0", "strength"), &points(2_500));
+    assert_eq!(cell(h0, "KRR#0/p7002/q0", "strength"), &points(2_500));
+    assert_eq!(cell(h0, "KRR#0", "dockyards"), &whole(4));
+    assert_eq!(cell(h0, "KRR#0", "limit"), &whole(9));
+    assert_eq!(cell(h0, "KRR#0", "waiting"), &whole(2), "a ship queued at two ports is one ship waiting");
+    assert!(h0.table.position(&RowKey::from("MNN#1/p7005")).is_none(), "an unowned port is not listed");
+    assert_eq!(h0.population.unplaced, 1);
+
+    let h3 = &by_hour[&3];
+    assert!(h3.table.position(&RowKey::from("KRR#0/p7001/q0")).is_none());
+    assert!(h3.table.position(&RowKey::from("KRR#0/p7002")).is_none(), "with the queue unread, a port with no repair order is not listed");
+    assert!(not_recorded(cell(h3, "KRR#0/p7001", "waiting")).is_some());
+    assert!(h3.population.refused.as_ref().is_some_and(|why| why.as_str().contains("ships waiting are not listed")));
+    assert!(by_hour[&4].missing.as_deref().is_some_and(|why| why.starts_with("Repair ports are not known at this hour")));
+    assert!(by_hour[&(GAP as i32)].missing.is_some());
+    assert_eq!(cell(&by_hour[&8], "KRR#0/p7001/q0", "strength"), &points(6_500));
+
+    let view = &repairs_view::TABLE;
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("dockyards-and-repairs", "default", "Dockyards & repairs", "Table", "Navy"));
+    let model = project(view, h0, "KRR", 0);
+    assert_eq!(keys(&model), ["KRR#0/p7001", "KRR#0/p7001/q0", "KRR#0/p7001/q1", "KRR#0/p7002", "KRR#0/p7002/q0"], "each port with its queue beneath, the country's own row left out");
+    assert_eq!(model.spec().title.as_deref(), Some("2 ships waiting · 4 / 9 repair dockyards in use"));
+    let priority = model.column("priority").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(priority).unwrap(), widget_core::Direction::Descending)));
+    let fen = project(view, h0, "MNN", 0);
+    assert_eq!(keys(&fen), ["MNN#1/p7003", "MNN#1/p7006"]);
+}
+
+#[test]
+fn refits_and_repairs_are_a_function_of_the_recording_and_pinned() {
+    let campaign = campaign();
+    let refits_reg = Registration::Chain(&refits::DATASET);
+    let refits_instance = refits::REFITS.instance(refits::REFITS.defaults());
+    let repairs_reg = Registration::Chain(&repairs::DATASET);
+    let repairs_instance = repairs::REPAIRS.instance(repairs::REPAIRS.defaults());
+    check_dataset(&campaign, refits_reg, &refits_instance, &[3, 8]).unwrap();
+    check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
+    eprintln!("refits {}; repairs {}", stored_digest(&campaign, refits_reg, &refits_instance, &[3, 8]), stored_digest(&campaign, repairs_reg, &repairs_instance, &[3, 8]));
+    assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 1, "PENDING");
+    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 1, "PENDING");
+}
