@@ -4,7 +4,7 @@ use replay_columnar::{
     manifest::Status,
     writer::{Batch, Census, Coverage, Dictionary, Evidence, Sample, Sweep, TableWriter},
 };
-use replay_data::rows::{ClockRow, Field, Opaque, RowCodec, RowsVisit, TABLE_COUNT, TableId};
+use replay_data::rows::{ClockRow, Field, Opaque, RowCodec, RowsVisit, TABLE_COUNT, TableId, capture::Capture};
 use replay_frame::frame::{TableUpdate, TableView};
 use serde_json::json;
 use std::{
@@ -58,19 +58,26 @@ impl Side {
         let (dictionary, cells) = (&mut self.dictionary, &mut self.cells);
         let sample = Sample::FromReadBit;
         let hour = match input {
-            Input::Rows { rows, partial } => rows.visit(Stage {
-                writer,
-                dictionary,
-                cells,
-                partial,
+            Input::Rows { rows, partial } => rows.capture(|rows| {
+                native_columns::table_hour(
+                    writer,
+                    dictionary,
+                    cells,
+                    TableInput::Snapshot {
+                        rows,
+                        partial,
+                        read: true,
+                        sample,
+                    },
+                )
             }),
-            Input::Same => native_columns::table_hour::<ClockRow>(
+            Input::Same => native_columns::table_hour(
                 writer,
                 dictionary,
                 cells,
                 TableInput::Same { read: true, sample },
             ),
-            Input::Unavailable(reason) => native_columns::table_hour::<ClockRow>(
+            Input::Unavailable(reason) => native_columns::table_hour(
                 writer,
                 dictionary,
                 cells,
@@ -80,18 +87,18 @@ impl Side {
                     sample,
                 },
             ),
-            Input::NotRecorded => native_columns::table_hour::<ClockRow>(
+            Input::NotRecorded => native_columns::table_hour(
                 writer,
                 dictionary,
                 cells,
                 TableInput::NotRecorded { read: true, sample },
             ),
-            Input::NoChanges => native_columns::table_hour::<ClockRow>(
+            Input::NoChanges => native_columns::table_hour(
                 writer,
                 dictionary,
                 cells,
                 TableInput::Changes {
-                    rows: &[],
+                    rows: &Capture::<ClockRow>::new(&[]),
                     removed: &[],
                     read: false,
                     sample,
@@ -147,31 +154,6 @@ enum Input<'a> {
     NotRecorded,
     NoChanges,
     EmptyBatch,
-}
-
-struct Stage<'a> {
-    writer: &'a mut TableWriter,
-    dictionary: &'a mut Dictionary,
-    cells: &'a mut RowCells,
-    partial: Option<u32>,
-}
-
-impl RowsVisit for Stage<'_> {
-    type Output = io::Result<TableHour>;
-
-    fn rows<R: RowCodec>(self, rows: &[R]) -> io::Result<TableHour> {
-        native_columns::table_hour(
-            self.writer,
-            self.dictionary,
-            self.cells,
-            TableInput::Snapshot {
-                rows,
-                partial: self.partial,
-                read: true,
-                sample: Sample::FromReadBit,
-            },
-        )
-    }
 }
 
 struct Wire<'a> {
