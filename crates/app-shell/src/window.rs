@@ -233,6 +233,7 @@ struct Main {
     failed: Arc<Mutex<Option<String>>>,
     proxy: EventLoopProxy<Back>,
     frame: Option<std::thread::JoinHandle<()>>,
+    close: Arc<crate::update_host::CloseCoordinator>,
 }
 
 fn window_state(window: &Winit, occluded: bool) -> Window {
@@ -269,11 +270,12 @@ impl ApplicationHandler<Back> for Main {
         let mut state = egui_winit::State::new(ctx, egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
         state.init_accesskit(event_loop, &window, self.proxy.clone());
         remember_native(&window);
+        crate::update_host::follow_window(&window, Arc::clone(&self.close));
         window.set_visible(true);
         self.state = Some(state);
-        let (drawn, proxy, failed, wake) = (Arc::clone(&window), self.proxy.clone(), Arc::clone(&self.failed), sender.clone());
+        let (drawn, proxy, failed, wake, close) = (Arc::clone(&window), self.proxy.clone(), Arc::clone(&self.failed), sender.clone(), Arc::clone(&self.close));
         let spawned = std::thread::Builder::new().name("battleplan frames".into()).stack_size(FRAME_STACK).spawn(move || {
-            if let Err(error) = frames(drawn, instance, surface, inputs, wake, build, &proxy) {
+            if let Err(error) = frames(drawn, instance, surface, inputs, wake, build, &proxy, close) {
                 *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
             }
             let _ = proxy.send_event(Back::Exit);
@@ -357,7 +359,7 @@ fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> Result<(
     Ok(())
 }
 
-fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>) -> Result<(), String> {
+fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surface<'static>, inputs: Receiver<Message>, wake: Sender<Message>, (build, script): (Build, Vec<crate::script::Action>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
     let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), window: Some(Arc::clone(&window)), ..Driver::default() };
     let _ = platform::meter::precise_thread_ns();
     let gpu = Gpu::new(&instance, Some(&surface), None)?;
@@ -365,6 +367,7 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     let mut scale = window.scale_factor() as f32;
     let woken = wake;
     let mut shell = build(gpu, state.size, scale, Arc::new(move || drop(woken.send(Message::Wake))))?;
+    shell.bind_close_coordinator(Arc::clone(&close));
     if !driver.actions.is_empty() {
         shell.enable_trace();
     }
@@ -471,12 +474,14 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
 pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::script::Action>) -> Result<(), String> {
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
-    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None };
+    let close = Arc::new(crate::update_host::CloseCoordinator::interactive());
+    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close) };
     event_loop.run_app(&mut main).map_err(|error| error.to_string())?;
     drop(main.sender.take());
     if let Some(frame) = main.frame.take() {
         let _ = frame.join();
     }
+    close.finish_shutdown();
     match failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
         Some(why) => Err(why),
         None => Ok(()),

@@ -62,6 +62,10 @@ fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides 
 }
 
 fn run(args: Args) -> Result<(), String> {
+    #[cfg(windows)]
+    if !args.headless && app_update::refused_during_setup(app_update::app_name()) {
+        return Ok(());
+    }
     let (folders, set_aside) = folders(&args)?;
     let overrides = overrides(&args, set_aside);
     let size = args.size.unwrap_or(DEFAULT_SIZE);
