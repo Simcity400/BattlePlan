@@ -282,7 +282,7 @@ pub fn header_trigger(ui: &mut Ui, kit: &Kit, trigger: HeaderTrigger<'_>) -> Res
     let chevron_size = 14.0;
     let title_ink = kit.ink(c.overlay_ink);
     let quiet_ink = kit.ink(c.quiet_ink);
-    let title_galley = show_text.then(|| ui.painter().layout_no_wrap(trigger.title.to_owned(), kit.font(title_role), title_ink));
+    let title_galley = show_text.then(|| ui.painter().layout_job(egui::text::LayoutJob::single_section(trigger.title.to_owned(), crate::style::text_format(&kit.tokens, title_role, title_ink))));
     let note_galley = if show_text {
         trigger.missing_note.map(|note| ui.painter().layout_no_wrap(note.to_owned(), kit.font(TypeRole::Label), quiet_ink))
     } else {
