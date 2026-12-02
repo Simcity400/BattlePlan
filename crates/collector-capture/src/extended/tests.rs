@@ -782,7 +782,7 @@ fn presentation_terminal_reports_scatter_once_without_live_retry() {
 
 #[test]
 fn failed_pack_jobs_are_terminal_without_live_retry_or_partial_publication() {
-    use engine_native_memory::memory::{CountedMemory, SliceMemory};
+    use engine_native_memory::memory::SliceMemory;
     use replay_frame::frame::TableView;
 
     let slow = [
@@ -3085,7 +3085,6 @@ fn army_icons_keep_their_own_job_outcome_through_a_late_failure() {
 
 #[test]
 fn the_daily_production_tables_keep_slows_refusals_and_skip_off_their_slot() {
-    use engine_native_memory::memory::CountedMemory;
     use replay_data::cadence::SKIPPED_REASON;
     struct NoRead;
     impl Memory for NoRead {
