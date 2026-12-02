@@ -209,6 +209,7 @@ pub struct Scene {
     pick_epoch: u64,
     stats: ReconcileStats,
     faults: Vec<Fault>,
+    clock: Option<i32>,
     resolved: std::cell::OnceCell<Resolved>,
     owned: std::cell::OnceCell<Owned>,
     dirty_records: Vec<u32>,
@@ -304,6 +305,7 @@ impl Scene {
             pick_epoch: 0,
             stats: ReconcileStats::default(),
             faults: Vec::new(),
+            clock: None,
             resolved: std::cell::OnceCell::new(),
             owned: std::cell::OnceCell::new(),
             dirty_records: vec![BLANK],
@@ -391,6 +393,7 @@ impl Scene {
         let mut in_place = true;
         let ends = build.ends();
         self.faults.clone_from(&build.faults);
+        self.clock = build.clock;
         self.resolved = std::cell::OnceCell::new();
         let Build { marks: built, records, items: built_items, fresh, .. } = &*build;
         for &ii in fresh {
@@ -1548,6 +1551,14 @@ impl Scene {
         owned.chain(self.items.iter().flat_map(|it| it.hits.iter().map(|h| h.key))).chain(self.fading.iter().map(|f| f.hit.key))
     }
 
+    pub fn clock(&self) -> Option<i32> {
+        self.clock
+    }
+
+    pub fn set_clock(&mut self, hour: i32) {
+        self.clock = Some(hour);
+    }
+
     pub fn semantics(&self) -> Vec<Node> {
         let resolved = self.resolved();
         let nodes = self.items.iter().flat_map(|it| &it.nodes);
@@ -1559,7 +1570,11 @@ impl Scene {
                     let (x0, y0) = (bounds.x0.max(c.x0), bounds.y0.max(c.y0));
                     bounds = Rect::new(x0, y0, bounds.x1.min(c.x1).max(x0), bounds.y1.min(c.y1).max(y0));
                 }
-                Node { bounds, parent: resolved.parents[i].map(NodeId::listed), hour: resolved.hours[i], ..n.node.clone() }
+                let hour = match resolved.hours[i] {
+                    Some(crate::semantics::CLOCK) => self.clock,
+                    hour => hour,
+                };
+                Node { bounds, parent: resolved.parents[i].map(NodeId::listed), hour, ..n.node.clone() }
             })
             .collect()
     }

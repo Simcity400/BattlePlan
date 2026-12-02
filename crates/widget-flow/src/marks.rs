@@ -49,7 +49,8 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
     let view = Rect::new(l.body.x0, l.content_top, l.body.x1, l.content_top + l.viewport);
     let clip = out.b.clip(view);
     out.b.set_clip(clip);
-    out.node(Node::new(list_key(), Role::List, view).hour(model.hour));
+    out.clock(model.hour);
+    out.node(Node::new(list_key(), Role::List, view).clocked());
     out.moving(Moving { key: content_key(), x: 0.0, y: 0.0, offset: l.offset(), glide: false, axis: None, opacity: 1.0 });
     for p in l.links.iter().chain(&l.nodes) {
         out.group(p.group, p.stamp, |out| {

@@ -28,6 +28,10 @@ impl Family for Card {
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
+    fn retime(_: &CardModel, _: &CardLayout, hour: i32) -> Option<crate::model::CardDelta> {
+        Some(crate::model::CardDelta { hour: Some(hour), meters: widget_meter::MeterDelta { hour: Some(hour), ..widget_meter::MeterDelta::default() }, ..crate::model::CardDelta::default() })
+    }
+
     fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>) -> CardLayout {
         layout::layout(model, next, state, body, cx)
     }

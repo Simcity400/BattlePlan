@@ -59,6 +59,10 @@ impl Family for HeatMatrix {
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
+    fn retime(_: &MatrixModel, _: &MatrixLayout, hour: i32) -> Option<crate::matrix::model::MatrixDelta> {
+        Some(crate::matrix::model::MatrixDelta { hour: Some(hour), ..crate::matrix::model::MatrixDelta::default() })
+    }
+
     fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>) -> MatrixLayout {
         layout::layout(model, next, state, body, cx)
     }

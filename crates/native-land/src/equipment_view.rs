@@ -135,7 +135,7 @@ pub static EQUIPMENT: View = View {
     reads: &[Read { dataset: &DIVISION_EQUIPMENT, params: &[] }],
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Table(equipment),
+    program: Program::Stamped(views::Stamped::Table(equipment)),
 };
 
 pub static TEMPLATE: View = View {
@@ -148,5 +148,5 @@ pub static TEMPLATE: View = View {
     reads: &[Read { dataset: &TEMPLATE_EQUIPMENT, params: &[] }],
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Table(templates),
+    program: Program::Stamped(views::Stamped::Table(templates)),
 };

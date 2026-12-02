@@ -25,6 +25,12 @@ impl Family for TableFamily {
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
+    fn retime(model: &TableModel, layout: &TableLayout, hour: i32) -> Option<crate::model::TableModelDelta> {
+        let (lo, hi) = (hour.min(model.hour), hour.max(model.hour));
+        let still = model.spec().gaps.iter().all(|g| g.last < lo || g.first > hi);
+        (still && !layout.order.revealing && layout.next_shown.is_none()).then(|| crate::model::TableModelDelta { hour: Some(hour), ..crate::model::TableModelDelta::default() })
+    }
+
     fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
         layout::layout(model, next, state, body, cx)
     }

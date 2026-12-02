@@ -73,6 +73,11 @@ pub trait Family {
         let _ = (state, target);
         false
     }
+
+    fn retime(model: &Self::Model, layout: &Self::Layout, hour: i32) -> Option<<Self::Model as crate::model::Model>::Delta> {
+        let _ = (model, layout, hour);
+        None
+    }
 }
 
 pub struct Previous<'a, F: Family + ?Sized> {

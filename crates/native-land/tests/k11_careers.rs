@@ -364,8 +364,8 @@ fn generals_and_admirals_show_portraits_and_skill_sprites_from_recorded_content(
     let army_states = bake::testing::states(&camp, reg, &army_inst);
     let navy_states = bake::testing::states(&camp, reg, &navy_inst);
 
-    let Program::Table(army_prog) = LAND.program else { panic!("generals is a table") };
-    let Program::Table(navy_prog) = NAVY.program else { panic!("admirals is a table") };
+    let Program::Stamped(views::Stamped::Table(army_prog)) = LAND.program else { panic!("generals is a table") };
+    let Program::Stamped(views::Stamped::Table(navy_prog)) = NAVY.program else { panic!("admirals is a table") };
 
     let army_model = army_prog(&LAND.options(Vec::new()).unwrap(), &army_states[&20], &army_states[&20].population, &Beside::NONE, 20).unwrap();
     assert!(army_model.spec().media, "generals table uses media row height for portraits");
@@ -496,7 +496,7 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     let career_states = bake::testing::states(&camp, Registration::Chain(&leader_career::DATASET), &LEADER_CAREER.instance(LEADER_CAREER.defaults()));
     let names_states = bake::testing::states(&camp, Registration::Chain(&leader_commands::NAMES_DATASET), &LEADER_COMMAND_NAMES.instance(LEADER_COMMAND_NAMES.defaults()));
 
-    let Program::Card(dossier_prog) = DOSSIER.program else { panic!("dossier is a card") };
+    let Program::Stamped(views::Stamped::Card(dossier_prog)) = DOSSIER.program else { panic!("dossier is a card") };
     let run_dossier = |h: i32, given: Vec<(String, OptionValue)>| {
         let sides = [Side::Read(Arc::new(choice_states[&h].clone()))];
         let beside = Beside::new(DOSSIER.beside(), &sides);

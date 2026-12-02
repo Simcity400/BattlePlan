@@ -51,7 +51,8 @@ fn node_key(piece: &Piece) -> Key {
 }
 
 pub fn marks(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<Piece>) {
-    out.node(Node::new(list_key(), Role::List, l.body).name(model.spec.0.label.to_string()).hour(model.hour));
+    out.clock(model.hour);
+    out.node(Node::new(list_key(), Role::List, l.body).name(model.spec.0.label.to_string()).clocked());
     out.group(Key::of(("breakdown", "picture")), l.picture_stamp, |out| {
         draw(&l.picture, cx, out);
         for e in &l.entries {

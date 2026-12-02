@@ -105,6 +105,7 @@ enum Declaration {
     Stack(Stack),
     Art(Arc<str>),
     Wake(u32),
+    Clock(i32),
 }
 
 impl<T> Picture<T> {
@@ -128,6 +129,7 @@ impl<T> Picture<T> {
                 }
             }
             Declaration::Wake(ms) => self.wants.wake_ms = Some(self.wants.wake_ms.map_or(ms, |m| m.min(ms))),
+            Declaration::Clock(_) => {}
         }
     }
 
@@ -264,6 +266,9 @@ impl<T: Hash + Clone> Out<T> {
         if self.b.group(key, stamp) {
             let mut replay = self.groups.remove(&key).expect("a kept group was drawn through Out::group last step");
             for d in &replay.declared {
+                if let Declaration::Clock(hour) = d {
+                    self.b.clock(*hour);
+                }
                 self.picture.land(self.dim, d.clone());
             }
             replay.seen = self.step;
@@ -311,6 +316,11 @@ impl<T: Hash + Clone> Out<T> {
 
     pub(crate) fn set_root(&mut self, root: Key) {
         self.root = Some(root);
+    }
+
+    pub fn clock(&mut self, hour: i32) {
+        self.record(Declaration::Clock(hour));
+        self.b.clock(hour);
     }
 
     pub fn node(&mut self, node: Node) -> NodeId {
