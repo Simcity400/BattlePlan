@@ -69,7 +69,7 @@ fn a_file_that_cannot_be_read_is_listed_apart_by_name_and_never_hides_the_readab
     listed.insert(0, broken.clone());
     library.step(LibraryEvent::Listed { token, entries: listed });
     assert_eq!(library.entries(), entries(2), "every readable recording is listed");
-    assert_eq!(library.unread(), [broken.clone()], "the unreadable file is named with its reason, apart from them");
+    assert_eq!(library.unread(), std::slice::from_ref(&broken), "the unreadable file is named with its reason, apart from them");
     let [LibraryEffect::List { token, .. }] = library.step(LibraryEvent::Refresh).effects()[..] else { panic!() };
     library.step(LibraryEvent::Listed { token, entries: entries(2) });
     assert!(library.unread().is_empty(), "a scan that reads every file names none");
