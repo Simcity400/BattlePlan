@@ -412,11 +412,45 @@ pub use os::{ProcessHandle, calibrated, lower_priority, memory, precise_thread_n
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
+    use std::process::{Command, ExitStatus, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     const CHILD_ENV: &str = "PLATFORM_METER_CENSUS_CHILD";
+    const READY: &str = "platform-meter-census-child-ready";
     const ALLOC_BYTES: usize = 6 * 1024 * 1024;
     const MIN_REPORTED_BYTES: u64 = 4 * 1024 * 1024;
+    const CHILD_BOUND: Duration = Duration::from_secs(60);
+
+    enum Output {
+        Ready,
+        Closed,
+        Failed(io::Error),
+    }
+
+    struct Reaped(Child);
+
+    impl Reaped {
+        fn wait_for_exit(&mut self, output: &mpsc::Receiver<Output>) -> ExitStatus {
+            loop {
+                match output.recv_timeout(CHILD_BOUND) {
+                    Ok(Output::Ready) => {}
+                    Ok(Output::Closed) => break,
+                    Ok(Output::Failed(error)) => panic!("reading child output after its stdin closed: {error}"),
+                    Err(mpsc::RecvTimeoutError::Timeout) => panic!("child never exited after its stdin closed within {CHILD_BOUND:?}"),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => panic!("child output reader ended without reporting"),
+                }
+            }
+            self.0.wait().expect("wait child")
+        }
+    }
+
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 
     #[test]
     fn child_census_tracks_live_memory_and_retires_exited_handle() {
@@ -426,7 +460,7 @@ mod tests {
                 *byte = (index & 0xff) as u8;
             }
             std::hint::black_box(&hold);
-            println!("ready");
+            println!("\n{READY}");
             std::io::stdout().flush().expect("flush ready");
             let mut line = String::new();
             let _ = std::io::stdin().read_line(&mut line);
@@ -434,28 +468,44 @@ mod tests {
             return;
         }
         let exe = std::env::current_exe().expect("current test exe");
-        let mut child = Command::new(exe)
-            .args(["--exact", "meter::tests::child_census_tracks_live_memory_and_retires_exited_handle", "--nocapture", "--test-threads", "1"])
-            .env(CHILD_ENV, "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn child");
-        let mut reader = BufReader::new(child.stdout.take().expect("child stdout"));
-        let mut saw_ready = false;
-        let mut line = String::new();
-        while reader.read_line(&mut line).expect("read child output") > 0 {
-            if line.trim() == "ready" {
-                saw_ready = true;
-                break;
+        let mut child = Reaped(
+            Command::new(exe)
+                .args(["--exact", "meter::tests::child_census_tracks_live_memory_and_retires_exited_handle", "--nocapture", "--test-threads", "1"])
+                .env(CHILD_ENV, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn child"),
+        );
+        let stdout = child.0.stdout.take().expect("child stdout");
+        let (sender, output) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let sent = match line {
+                    Ok(line) if line.contains(READY) => sender.send(Output::Ready),
+                    Ok(_) => Ok(()),
+                    Err(error) => {
+                        let _ = sender.send(Output::Failed(error));
+                        return;
+                    }
+                };
+                if sent.is_err() {
+                    return;
+                }
             }
-            line.clear();
+            let _ = sender.send(Output::Closed);
+        });
+        match output.recv_timeout(CHILD_BOUND) {
+            Ok(Output::Ready) => {}
+            Ok(Output::Closed) => panic!("child never printed {READY}: its output closed first"),
+            Ok(Output::Failed(error)) => panic!("child never printed {READY}: reading its output failed: {error}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("child never printed {READY} within {CHILD_BOUND:?}"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("child never printed {READY}: its output reader ended"),
         }
-        assert!(saw_ready, "child never printed ready");
 
         let mut census = ChildCensus::new();
-        let id = census.track_child("worker", &child).expect("track child handle");
+        let id = census.track_child("worker", &child.0).expect("track child handle");
         assert_eq!(census.tracked_count(), 1);
         assert_eq!(census.active_count(), 1);
         let live = census.sample();
@@ -467,9 +517,9 @@ mod tests {
         assert_eq!(live.live_children_private, live.children[0].current.private);
         assert_eq!(live.total_private, live.app.private.saturating_add(live.live_children_private));
 
-        drop(child.stdin.take());
-        let status = child.wait().expect("wait child");
-        assert!(status.success());
+        drop(child.0.stdin.take());
+        let status = child.wait_for_exit(&output);
+        assert!(status.success(), "child exited with {status}");
 
         assert_eq!(census.active_count(), 0);
         let after = census.sample();
