@@ -1340,6 +1340,10 @@ impl Renderer {
             self.send_uniforms(queue, target.size);
         }
         let bind = self.bind_group(device);
+        if self.page_band.is_none() {
+            self.page_band = Some(self.band_bind(device, &self.page_uniform, &[]));
+        }
+        let page_band = self.page_band.clone().expect("the page band is bound");
         let mut pass = begin(encoder, target.view, Some(()));
         if let Some([x0, y0, x1, y1]) = scissor {
             let (x1, y1) = (x1.min(target.size.0), y1.min(target.size.1));
@@ -1350,6 +1354,7 @@ impl Renderer {
         }
         pass.set_pipeline(&self.marks);
         pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(1, &page_band, &[]);
         for (base, len) in drawn {
             pass.draw(0..4, base..base + len);
         }

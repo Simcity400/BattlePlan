@@ -489,17 +489,21 @@ impl<F: Family> Panel<F> {
         };
         let Some((model, layout)) = self.shown() else { return Vec::new() };
         let (state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
-        let source = match &input {
-            Input::Press { over: Some(hit), .. } | Input::Release { over: Some(hit), .. } => Some(hit.rect),
-            _ => F::pointed(model, &self.state, layout).and_then(|target| self.posed(&target)),
+        let intents = if intents.iter().any(|intent| matches!(intent, Intent::OpenDetail(open) if open.source.is_none())) {
+            let source = match &input {
+                Input::Press { over: Some(hit), .. } | Input::Release { over: Some(hit), .. } => Some(hit.rect),
+                _ => F::pointed(model, &self.state, layout).and_then(|target| self.posed(&target)),
+            };
+            intents
+                .into_iter()
+                .map(|intent| match (intent, source) {
+                    (Intent::OpenDetail(open), Some(rect)) if open.source.is_none() => Intent::OpenDetail(open.from(rect)),
+                    (intent, _) => intent,
+                })
+                .collect()
+        } else {
+            intents
         };
-        let intents = intents
-            .into_iter()
-            .map(|intent| match (intent, source) {
-                (Intent::OpenDetail(open), Some(rect)) if open.source.is_none() => Intent::OpenDetail(open.from(rect)),
-                (intent, _) => intent,
-            })
-            .collect();
         if state != self.state {
             self.state = state;
             self.dirty = true;
