@@ -1137,7 +1137,7 @@ mod tests {
         assert!(matches!(h0.table.cell(r_every_9, col(COL_OWN_SHIPS)), Cell::Value(Value::NotRecorded(r)) if r.as_str() == EVERY_VIEWER_SHIPS));
 
         let r_4_12 = h0.table.position(&RowKey::from("4>12")).expect("4>12 row");
-        assert!(matches!(h0.table.cell(r_4_12, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 12" && reason.as_str().contains("ZZ_SEA_12")));
+        assert!(matches!(h0.table.cell(r_4_12, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 12" && reason.as_str().contains("no localised name")));
         assert!(matches!(h0.table.cell(r_4_12, col(COL_FRIENDLY)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Dominance owner unresolved")));
         assert!(matches!(h0.table.cell(r_4_12, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Dominance owner unresolved")));
 
