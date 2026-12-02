@@ -1267,6 +1267,31 @@ fn semantics_resolve_each_inherited_hour_once() {
 }
 
 #[test]
+fn a_clocked_node_and_what_inherits_from_it_read_the_scene_clock_and_moving_the_clock_patches_nothing() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    b.clock(40);
+    let list = b.node(Node::new(Key::of("list"), Role::List, Rect::new(0.0, 0.0, 10.0, 10.0)).clocked());
+    b.node(Node::new(Key::of("row"), Role::Row, Rect::new(0.0, 0.0, 10.0, 1.0)).parent(list));
+    b.node(Node::new(Key::of("dated"), Role::Row, Rect::new(0.0, 1.0, 10.0, 2.0)).parent(list).hour(7));
+    b.rect(Key::of("bar"), Rect::new(0.0, 0.0, 5.0, 1.0), &RectStyle::fill(Color::hex(0x3d8bf0)));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    scene.patch();
+    let hours = |s: &Scene| s.semantics().iter().map(|n| n.hour).collect::<Vec<_>>();
+    assert_eq!(hours(&scene), [Some(40), Some(40), Some(7)]);
+    scene.set_clock(64);
+    assert_eq!(hours(&scene), [Some(64), Some(64), Some(7)], "the tree reads the clock when it is asked for");
+    assert!(scene.patch().is_empty(), "moving the clock changes no mark");
+    b.clock(88);
+    b.node(Node::new(Key::of("list"), Role::List, Rect::new(0.0, 0.0, 10.0, 10.0)).clocked());
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(hours(&scene), [Some(88)], "a build sets the clock it was given");
+    b.node(Node::new(Key::of("list"), Role::List, Rect::new(0.0, 0.0, 10.0, 10.0)).clocked());
+    scene.reconcile_from(&mut b, Fades::NONE);
+    assert_eq!(hours(&scene), [None], "a build that gives no clock leaves a clocked node without an hour");
+}
+
+#[test]
 fn a_parent_cycle_is_refused_and_counted() {
     let mut scene = Scene::new();
     let mut b = SceneBuilder::new();

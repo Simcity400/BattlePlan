@@ -150,7 +150,7 @@ pub static LAND: View = View {
     reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("army"))] }],
     options: &[COUNTRIES],
     choose: None,
-    program: Program::Table(generals),
+    program: Program::Stamped(views::Stamped::Table(generals)),
 };
 
 pub static NAVY: View = View {
@@ -163,5 +163,5 @@ pub static NAVY: View = View {
     reads: &[Read { dataset: &LEADERS, params: &[("force", Param::Fixed("navy"))] }],
     options: &[COUNTRIES],
     choose: None,
-    program: Program::Table(generals),
+    program: Program::Stamped(views::Stamped::Table(generals)),
 };

@@ -1,5 +1,7 @@
 use crate::{Key, Rect};
 
+pub(crate) const CLOCK: i32 = i32::MIN;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NodeId(pub u32, pub(crate) u32);
 
@@ -65,5 +67,9 @@ impl Node {
 
     pub fn hour(self, hour: i32) -> Self {
         Self { hour: Some(hour), ..self }
+    }
+
+    pub fn clocked(self) -> Self {
+        Self { hour: Some(CLOCK), ..self }
     }
 }

@@ -21,6 +21,10 @@ impl Family for Breakdown {
 
     const SKELETON: Skeleton = Skeleton::Ring;
 
+    fn retime(_: &BreakdownModel, _: &BreakdownLayout, hour: i32) -> Option<crate::model::BreakdownDelta> {
+        Some(crate::model::BreakdownDelta { hour: Some(hour), ..crate::model::BreakdownDelta::default() })
+    }
+
     fn layout(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>) -> BreakdownLayout {
         layout::layout(model, next, state, body, cx)
     }

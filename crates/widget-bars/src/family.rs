@@ -22,6 +22,10 @@ impl Family for Bars {
 
     const SKELETON: Skeleton = Skeleton::Rows;
 
+    fn retime(_: &BarsModel, _: &BarsLayout, hour: i32) -> Option<crate::model::BarsDelta> {
+        Some(crate::model::BarsDelta { hour: Some(hour), ..crate::model::BarsDelta::default() })
+    }
+
     fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, body: Rect, cx: &Ctx<'_>) -> BarsLayout {
         layout::layout(model, next, state, body, cx)
     }

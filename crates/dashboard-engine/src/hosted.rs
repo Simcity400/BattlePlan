@@ -368,6 +368,7 @@ pub struct Work {
     pub rows_stepped: u64,
     pub rows_labeled: u64,
     pub restamped: u64,
+    pub retimed: u64,
     pub rebuilt: u64,
     pub applied: u64,
     pub offers: u64,
@@ -388,6 +389,7 @@ impl Work {
             rows_stepped: self.rows_stepped - before.rows_stepped,
             rows_labeled: self.rows_labeled - before.rows_labeled,
             restamped: self.restamped - before.restamped,
+            retimed: self.retimed - before.retimed,
             rebuilt: self.rebuilt - before.rebuilt,
             applied: self.applied - before.applied,
             offers: self.offers - before.offers,
@@ -421,6 +423,8 @@ pub(crate) struct Widget<P: Projection> {
     spare_at: Option<(Content, i32)>,
     retiring: Option<(Content, i32)>,
     restamped: bool,
+    ahead_stamped: bool,
+    retimed: bool,
     work: Work,
     decision: Option<Decision>,
     presented: Option<u64>,
@@ -501,6 +505,8 @@ impl<P: Projection> Widget<P> {
             spare_at: None,
             retiring: None,
             restamped: false,
+            ahead_stamped: false,
+            retimed: false,
             work: Work::default(),
             decision: None,
             presented: None,
@@ -612,6 +618,31 @@ impl<P: Projection> Widget<P> {
         Ok(true)
     }
 
+    fn retime(&mut self, state: &Content, hour: i32, next: Option<(&Content, i32)>) -> bool {
+        if !self.ahead_stamped {
+            return false;
+        }
+        let ahead = match next {
+            None => None,
+            Some((n, h)) => {
+                let unmoved = n.same(state) && self.next_sides(h).is_some_and(|sides| sides.iter().zip(&self.beside).all(|(a, b)| a.same(b)));
+                if !unmoved {
+                    return false;
+                }
+                Some(h)
+            }
+        };
+        if !self.panel.retime(hour, ahead) {
+            return false;
+        }
+        self.lookahead = ahead;
+        self.drawn = Some((state.clone(), hour, next.map(|(n, _)| n.clone())));
+        self.pictured = Some(hour);
+        self.retimed = true;
+        self.work.retimed += 1;
+        true
+    }
+
     fn set_model(&mut self, model: Model<P>, next: Option<(Model<P>, i32)>) {
         self.lookahead = next.as_ref().map(|(_, hour)| *hour);
         self.panel.set_model(model, next.map(|(m, _)| m));
@@ -636,6 +667,9 @@ impl<P: Projection> Widget<P> {
             }
             _ => false,
         };
+        if restamp && self.projection.stamps() && self.retime(state, hour, next) {
+            return Ok(false);
+        }
         let stamp = |projection: &P, mut model: Model<P>, at: i32| projection.stamp(&mut model, at).is_ok().then_some(model);
         let reused = if restamp { self.spare.take().or_else(|| self.panel.model().cloned()) } else { None };
         let stamped = reused.and_then(|current| if self.projection.stamps() { stamp(&self.projection, current, hour) } else { Some(current) });
@@ -656,15 +690,21 @@ impl<P: Projection> Widget<P> {
                 (main, true)
             }
         };
+        let mut ahead_stamped = true;
         let next_model = next.and_then(|(n, h)| {
+            ahead_stamped = false;
             let sides = self.next_sides(h)?;
             let unmoved = self.projection.stamps() && n.same(state) && sides.iter().zip(&self.beside).all(|(a, b)| a.same(b));
             let ahead = if unmoved { stamp(&self.projection, main.clone(), h) } else { None };
             match ahead {
-                Some(model) => Some((model, h)),
+                Some(model) => {
+                    ahead_stamped = true;
+                    Some((model, h))
+                }
                 None => project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, n, h, &sides).ok().map(|m| (m, h)),
             }
         });
+        self.ahead_stamped = ahead_stamped;
         self.set_model(main, next_model);
         self.drawn = Some((state.clone(), hour, next_state.cloned()));
         self.pictured = Some(hour);
@@ -758,7 +798,6 @@ impl<P: Projection> Hosted for Widget<P> {
         if !std::mem::take(&mut self.offered) && self.decision.as_ref() == Some(&decision) {
             return false;
         }
-        self.work.applied += 1;
         let mut built = false;
         let next = decision.next.clone().map(|n| (n, decision.next_hour.unwrap_or(decision.hour)));
         let (body, chip, generation) = if let Some(choose) = self.unbound() {
@@ -814,8 +853,13 @@ impl<P: Projection> Hosted for Widget<P> {
                 self.cut = true;
             }
         }
+        let frame = frame(self.placement.view, Some(&decision), Some(chip), &self.presentation);
+        let retimed = std::mem::take(&mut self.retimed);
+        if !retimed || self.panel.body() != &body || self.panel.frame() != &frame {
+            self.work.applied += 1;
+        }
         self.panel.set_body(body);
-        self.panel.set_frame(frame(self.placement.view, Some(&decision), Some(chip), &self.presentation));
+        self.panel.set_frame(frame);
         self.decision = Some(decision);
         built
     }

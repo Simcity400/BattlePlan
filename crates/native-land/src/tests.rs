@@ -243,7 +243,7 @@ fn navy_leaders_are_a_function_of_the_recording_and_pinned() {
 
 fn program(view: &View) -> views::PerHour<widget_table::TableModel> {
     match view.program {
-        Program::Table(program) => program,
+        Program::Table(program) | Program::Stamped(views::Stamped::Table(program)) => program,
         _ => panic!("{} is a table", view.kind),
     }
 }
