@@ -279,5 +279,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: DIVISION_OPTION.name, prompt: CHOOSE }),
-    program: Program::Log(LogProgram { project: service_record_table, filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: service_record_table, filter })),
 };

@@ -3,7 +3,7 @@ use crate::builder::{CLIP_LIMIT, clip_bits, Build, BuiltHit, BuiltNode, ItemRang
 use crate::key::KeyMap;
 use crate::record::{Record, SlotRecord};
 use crate::semantics::{Node, NodeId};
-use crate::{BandEdges, Key, Point, Rect, Transform, Tween};
+use crate::{BandEdges, Key, Point, Rect, Transform, Tween, Wave};
 
 pub(crate) const BLANK: u32 = 0;
 const UNPLACED: u32 = u32::MAX;
@@ -82,6 +82,7 @@ pub struct ReconcileStats {
 struct SlotState {
     key: Key,
     base: Transform,
+    wave: Option<Wave>,
     fade: f32,
     rate: f32,
     exiting: bool,
@@ -903,7 +904,7 @@ impl Scene {
             if self.slot_map[at + 1] != 0 {
                 continue;
             }
-            let st = SlotState { key: *key, base: *t, fade, rate, exiting: false, queued: rate != 0.0, seen: generation };
+            let st = SlotState { key: *key, base: *t, wave: None, fade, rate, exiting: false, queued: rate != 0.0, seen: generation };
             let idx = match self.slot_free.pop() {
                 Some(i) => {
                     self.slots[usize::from(i)] = Some(st);
@@ -1052,6 +1053,21 @@ impl Scene {
         true
     }
 
+    pub fn set_wave(&mut self, key: Key, wave: Option<Wave>) -> bool {
+        let Some(&idx) = self.slot_index.get(&key) else { return false };
+        let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
+        if !Wave::same(st.wave, wave) {
+            st.wave = wave;
+            self.dirty_slots.push(u32::from(idx));
+        }
+        true
+    }
+
+    pub fn wave(&self, key: Key) -> Option<Wave> {
+        let idx = *self.slot_index.get(&key)?;
+        self.slots[usize::from(idx)].as_ref().and_then(|s| s.wave)
+    }
+
     pub fn pick_epoch(&self) -> u64 {
         self.pick_epoch
     }
@@ -1090,7 +1106,8 @@ impl Scene {
                 translate: [st.base.translate.x, st.base.translate.y],
                 scale: [st.base.scale.x, st.base.scale.y],
                 opacity: st.base.opacity * st.fade,
-                pad: [0.0; 3],
+                wave: st.wave.map_or([0.0, 0.0], |w| [w.low, w.period]),
+                pad: 0.0,
             },
             None => SlotRecord::IDENTITY,
         }

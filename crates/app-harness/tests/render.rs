@@ -361,6 +361,43 @@ fn a_record_whose_clip_is_past_the_widget_clips_draws_nothing() {
 }
 
 #[test]
+fn a_waving_slot_dims_by_the_renderer_clock_with_no_patch_and_two_renderers_agree_at_the_same_clock() {
+    use scene_marks::record::{Record, SlotRecord};
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let halo = Record { slot: 1, ..hand::square(10.0, Color::hex(0xf0f0f0)) };
+    let drawn = |slot: SlotRecord| hand::whole(vec![Record::default(), halo], vec![1], vec![SlotRecord::IDENTITY, slot]);
+    let waving = SlotRecord { wave: [0.0, 2.0], ..SlotRecord::IDENTITY };
+    let shoot = |slot: SlotRecord, clock: Option<f64>| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        let id = off.renderer.add_widget(full()).expect("a widget handle");
+        off.renderer.apply(id, &drawn(slot)).expect("the patch applies");
+        if let Some(clock) = clock {
+            off.renderer.set_clock(clock);
+        }
+        off.shot(&gpu)
+    };
+    let still = shoot(SlotRecord::IDENTITY, None);
+    assert!(shoot(waving, None) == still, "a renderer whose clock was never set draws a wave at its high, the picture of a still slot");
+    assert!(shoot(waving, Some(2.0)) == still, "a whole period on it is back at its high");
+    assert!(shoot(waving, Some(0.5)) == shoot(waving, Some(0.5)), "two renderers at the same clock value draw the same pixels");
+    assert!(shoot(waving, Some(0.5)) != still, "a quarter period on it has dimmed");
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let id = off.renderer.add_widget(full()).expect("a widget handle");
+    off.renderer.apply(id, &drawn(waving)).expect("the patch applies");
+    assert!(off.renderer.waving(), "the renderer knows a slot waves, so its host keeps drawing frames");
+    assert!(off.shot(&gpu) == still);
+    off.renderer.set_clock(1.0);
+    let low = off.shot(&gpu).compare(&empty_page(&gpu, &t), 1).expect("the same size");
+    assert!(low.max <= 1, "half a period on, with no patch applied, a wave down to nothing draws nothing: {low:?}");
+    off.renderer.set_clock(2.0);
+    assert!(off.shot(&gpu) == still, "and the clock alone brings it back");
+    off.renderer.apply(id, &scene_marks::Patch { slot_runs: vec![scene_marks::Run { first: 1, count: 1 }], slots: vec![SlotRecord::IDENTITY], ..scene_marks::Patch::default() }).expect("the patch applies");
+    assert!(!off.renderer.waving(), "a slot written still no longer waves");
+}
+
+#[test]
 fn the_flat_tier_bakes_no_blur_until_the_full_tier_needs_it() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());

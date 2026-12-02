@@ -256,5 +256,5 @@ pub static CHOICES_VIEW: View = View {
     reads: CHOICE_READS,
     options: &[CHOSEN],
     choose: None,
-    program: Program::Log(LogProgram { project: choices_table, filter: choice_filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: choices_table, filter: choice_filter })),
 };

@@ -109,7 +109,7 @@ pub static SHIPS_SUNK: View = View {
     reads: READS,
     options: &[COUNTRY],
     choose: None,
-    program: Program::Log(LogProgram { project: sinkings_table, filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: sinkings_table, filter })),
 };
 
 #[cfg(test)]

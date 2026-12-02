@@ -148,5 +148,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: &[COUNTRIES],
     choose: None,
-    program: Program::Log(LogProgram { project: feed_table, filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_table, filter })),
 };

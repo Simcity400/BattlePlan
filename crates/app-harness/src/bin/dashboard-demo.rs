@@ -352,6 +352,7 @@ fn frame(st: &mut State, opts: &Opts) -> bool {
     if st.meter.frames % 30 == 0 {
         st.demo.refresh_progress();
     }
+    st.renderer.set_clock(st.renderer.clock() + dt);
     let (renderer, ids, text) = (&mut st.renderer, &st.ids, &st.text);
     let (spent, asked, stats) = st.demo.timed_step(&clock, dt as f32, text, |i, p| renderer.apply(ids[i], &p).expect("a widget patch applies"));
     st.meter.engine_cpu_ns += spent;

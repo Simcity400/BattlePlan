@@ -324,4 +324,20 @@ impl Page {
         out.hour = through.max(self.hour);
         Some(out)
     }
+
+    pub fn still<'a>(&self, gains: impl IntoIterator<Item = (i32, &'a [Entry])>, through: i32) -> bool {
+        if self.light.is_some() {
+            return false;
+        }
+        let filter = self.ask.filter.as_ref();
+        let held = |born: i32, id: u64| self.rows.iter().any(|row| row.occurrence.born == born && row.occurrence.id == id);
+        gains.into_iter().filter(|(hour, _)| *hour > self.hour && *hour <= through).all(|(_, entries)| {
+            entries.iter().all(|entry| match entry {
+                Entry::Seed | Entry::Sight => true,
+                Entry::Dark(_) => false,
+                Entry::Born(birth) => !birth.matches(filter),
+                Entry::Amend(amendment) => !amendment.promotes(filter) && !held(amendment.born, amendment.id),
+            })
+        })
+    }
 }

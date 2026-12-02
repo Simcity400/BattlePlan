@@ -343,7 +343,7 @@ fn division_service_record_view_hosts_prompts_renders_summary_row_and_handles_go
     assert_eq!(view.choose.as_ref().map(|c| (c.option, c.prompt)), Some((DIVISION_OPTION.name, CHOOSE)));
     view.hosted().expect("division-service-record must pass hosted() checks");
 
-    let Program::Log(program) = view.program else { panic!("division service record is a log view") };
+    let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("division service record is a log view") };
     let unset = view.options(Vec::new()).unwrap();
     assert!(matches!(view.prompt(&unset), Some(widget_core::body::Choice::Row { ref prompt, action }) if prompt == CHOOSE && action == "Choose a division"));
     assert_eq!((program.filter)(&unset), Some(Filter::new(service_record::DIVISION as u8, Vec::new())));

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use scene_marks::motion::{AxisFollower, AxisRules, DomainFollower};
-use scene_marks::{Key, Point, Scene, Transform};
+use scene_marks::{Key, Point, Scene, Transform, Wave};
 use scene_style::{Easing, Follower, Motion, Spring, Tokens};
 
 use crate::out::{AxisKey, Picture};
@@ -27,7 +27,6 @@ pub struct Pose {
     glides: HashMap<Key, Follower>,
     axes: HashMap<AxisKey, AxisFollower>,
     domains: HashMap<AxisKey, DomainFollower>,
-    time: f32,
     shown: HashMap<AxisKey, f32>,
     seen: HashSet<Key>,
 }
@@ -47,8 +46,6 @@ impl Pose {
 
     pub fn apply<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene) {
         let snap = clock.reduced || clock.reset;
-        let pulsing = picture.pulses.iter().any(|p| !clock.reduced && (clock.playing || !p.only_playing) && p.period > 0.0);
-        self.time = if pulsing { self.time + clock.dt } else { 0.0 };
         scene.set_fraction(clock.fraction);
 
         let rank = tokens.followers.rank_follower;
@@ -133,13 +130,8 @@ impl Pose {
 
         for p in &picture.pulses {
             let live = !clock.reduced && (clock.playing || !p.only_playing) && p.period > 0.0;
-            let opacity = if live {
-                let phase = (self.time / p.period).fract() * std::f32::consts::TAU;
-                p.low + (p.high - p.low) * f32::midpoint(phase.cos(), 1.0)
-            } else {
-                p.high
-            };
-            scene.set_transform(p.key, Transform::IDENTITY.with_opacity(opacity));
+            scene.set_transform(p.key, Transform::IDENTITY.with_opacity(p.high));
+            scene.set_wave(p.key, live.then(|| Wave::between(p.low, p.high, p.period)));
         }
     }
 }

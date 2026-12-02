@@ -112,6 +112,7 @@ fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::Stamped(Stamped::Card(program)) => Widget::boxed(crate::hosted::Stamped::<Card>(program), placement, source),
         Program::Stamped(Stamped::Flow(program)) => Widget::boxed(crate::hosted::Stamped::<Flow>(program), placement, source),
         Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(crate::hosted::Stamped::<HeatMatrix>(program), placement, source),
+        Program::Stamped(Stamped::Log(program)) => Widget::boxed(crate::hosted::Logs::stamped(program), placement, source),
     }
 }
 
@@ -128,10 +129,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         Shape::History | Shape::Log => 0,
         Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
-    let log = match view.program {
-        Program::Log(program) => Some(views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, options, &views::Beside::NONE) }),
-        _ => None,
-    };
+    let log = view.program.log().map(|program| views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, options, &views::Beside::NONE) });
     Some(Scope { trailing, px, zoom: None, log })
 }
 
@@ -542,7 +540,7 @@ impl Page {
         let mut moved = Vec::new();
         for (i, widget) in self.widgets.iter().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let placement = widget.placement();
-            let Program::Log(program) = placement.view.program else { continue };
+            let Some(program) = placement.view.program.log() else { continue };
             if !all && !widget.sides().iter().any(|source| changed.binary_search(source).is_ok()) {
                 continue;
             }

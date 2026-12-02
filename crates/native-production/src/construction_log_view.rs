@@ -128,5 +128,5 @@ pub static CONSTRUCTION_LOG: View = View {
     reads: READS,
     options: &[CHOSEN],
     choose: None,
-    program: Program::Log(LogProgram { project: construction_table, filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: construction_table, filter })),
 };

@@ -120,6 +120,11 @@ pub(crate) struct Lengths {
     pub pool: (usize, usize),
     pub order: (usize, usize),
     pub slots: (usize, usize),
+    pub waved: i64,
+}
+
+fn waving(s: &scene_marks::record::SlotRecord) -> i64 {
+    i64::from(s.wave().is_some())
 }
 
 pub(crate) fn commit(m: &mut Presented, drawn: &mut Vec<u32>, touched: &mut Vec<u32>, p: &Patch) -> Lengths {
@@ -153,11 +158,14 @@ pub(crate) fn commit(m: &mut Presented, drawn: &mut Vec<u32>, touched: &mut Vec<
         m.pool[i as usize] = *r;
         touched.push(i);
     }
+    let mut waved = 0i64;
     if let Some(n) = p.slot_len {
+        waved -= m.slots.get(n as usize..).unwrap_or_default().iter().map(waving).sum::<i64>();
         m.slots.resize(n as usize, scene_marks::record::SlotRecord::IDENTITY);
     }
     for (i, s) in written(&p.slot_runs, &p.slots) {
-        m.slots[i as usize] = *s;
+        let old = std::mem::replace(&mut m.slots[i as usize], *s);
+        waved += waving(s) - waving(&old);
     }
     if let Some(c) = &p.clips {
         m.clips.clone_from(c);
@@ -167,7 +175,7 @@ pub(crate) fn commit(m: &mut Presented, drawn: &mut Vec<u32>, touched: &mut Vec<
         m.opacity = w.opacity;
     }
     drawn.truncate(pool);
-    Lengths { pool: (old.0, pool), order: (old.1, m.order.len()), slots: (old.2, m.slots.len()) }
+    Lengths { pool: (old.0, pool), order: (old.1, m.order.len()), slots: (old.2, m.slots.len()), waved }
 }
 
 pub(crate) fn grown((old, new): (usize, usize)) -> Option<(u32, u32)> {
