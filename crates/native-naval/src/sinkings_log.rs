@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Hour, In, Input, Seed};
-use dataset::log::{Birth, LogOut};
+use dataset::log::{Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use game_model::battle_link::{NO_BATTLE_FOR_SINKING, NavalCombatRef, OCCURRENCE_KEY_MISSING};
 use replay_data::rows::{SunkShipEntry, TableId};
-use widget_core::model::Cell;
+use widget_core::model::{Cell, RowKey};
 use widget_core::{Bound, Text, TextValue};
 
 pub const COL_DATE: usize = 0;
@@ -20,6 +21,22 @@ pub const COL_ATTACKER: usize = 5;
 pub const COL_SEA_ZONE: usize = 6;
 pub const COL_CAUSE: usize = 7;
 pub const COL_COUNTRY: usize = 8;
+pub const COL_BATTLE: usize = 9;
+
+pub fn combat_ref(occurrence: &Occurrence) -> Result<NavalCombatRef, String> {
+    match occurrence.cells.get(COL_BATTLE) {
+        Some(Cell::Key(key)) => NavalCombatRef::parse(key.as_str()).ok_or_else(|| OCCURRENCE_KEY_MISSING.to_owned()),
+        Some(Cell::Text(TextValue::NotRecorded(why))) => Err(why.as_str().to_owned()),
+        _ => Err(NO_BATTLE_FOR_SINKING.to_owned()),
+    }
+}
+
+pub fn sink_hour(occurrence: &Occurrence) -> Option<i32> {
+    match occurrence.cells.get(COL_DATE) {
+        Some(Cell::Int(hour)) => i32::try_from(*hour).ok(),
+        _ => None,
+    }
+}
 
 pub const KEY_COUNTRY: &str = "country";
 pub const SHIP_NAME_MISSING: &str = "Ship name was not recorded";
@@ -47,6 +64,7 @@ pub static SINKINGS_LOG: Descriptor = Descriptor {
         ColumnSpec::new("sea_zone", CellKind::Text, "Sea zone where the ship sank; partial with the recorded province id until recorded definitions map provinces to strategic regions").label("Sea zone"),
         ColumnSpec::new("cause", CellKind::Text, "What sank the ship: named killer ship, aircraft/carrier, or recorded cause text; not recorded when absent").label("Cause"),
         ColumnSpec::new(KEY_COUNTRY, CellKind::Value, "Every country involved in the sinking (victim and killer) by canonical holder slot: the column a view filters on").indexed(),
+        ColumnSpec::new("battle", CellKind::Text, "Recorded naval combat handle from SunkShips.battle when non-zero; not recorded with its reason when the recording names no battle for this sinking"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -281,6 +299,12 @@ impl SinkingsFold {
         }
         let index: Vec<(u8, u64)> = indexed_slots.into_iter().map(|slot| (COL_COUNTRY as u8, slot)).collect();
 
+        let battle = if entry.battle != 0 {
+            Cell::Key(RowKey::new(NavalCombatRef(entry.battle).encode()))
+        } else {
+            Cell::Text(TextValue::NotRecorded(reason(NO_BATTLE_FOR_SINKING)))
+        };
+
         let cells = vec![
             Cell::Int(i64::from(entry.sink_hour)),
             Cell::Text(ship),
@@ -291,6 +315,7 @@ impl SinkingsFold {
             Cell::Text(sea_zone),
             Cell::Text(cause),
             Cell::Empty,
+            battle,
         ];
         Birth { id, index, cells, children: Vec::new() }
     }
@@ -450,6 +475,7 @@ mod tests {
             class_token: 7,
             province: 45,
             province_present: 1,
+            battle: 77,
             ..Default::default()
         };
         let rec = recording(1, move |s, h| {
@@ -496,6 +522,7 @@ mod tests {
         assert_eq!(newest.cells[COL_SHIP], Cell::Text(TextValue::Known(Text::new("BNS Alden").unwrap())));
         assert_eq!(newest.cells[COL_CAUSE], Cell::Text(TextValue::Known(Text::new("Naval mine").unwrap())));
         assert_eq!(newest.cells[COL_ATTACKER], Cell::Empty);
+        assert_eq!(combat_ref(newest), Err(NO_BATTLE_FOR_SINKING.to_owned()));
         assert_eq!(oldest.cells[COL_SHIP], Cell::Text(TextValue::Known(Text::new("KNS Solvik").unwrap())));
         assert_eq!(oldest.cells[COL_CLASS], Cell::Text(TextValue::Known(Text::new("Corveta").unwrap())));
         assert!(matches!(&oldest.cells[COL_ART], Cell::Art(_)));
@@ -509,6 +536,7 @@ mod tests {
         let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at9.total, 3);
         assert_eq!(at9.rows[0].occurrence.cells[COL_CAUSE], Cell::Text(TextValue::Known(Text::new("Aircraft from BNS Dreadwing").unwrap())));
+        assert_eq!(combat_ref(&at9.rows[0].occurrence), Ok(NavalCombatRef(77)));
     }
 
     #[test]
@@ -518,6 +546,6 @@ mod tests {
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[3, 7], 1, "1291 bytes 4747c6493cb782bc8724ab9a59e530c797d81a16ce4a7d0793c9038313280778");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[3, 7], 1, "1404 bytes 9ead8e0fdab33b307c3b17862b31ccbf43433ad178b474d612916d64c9d21de4");
     }
 }

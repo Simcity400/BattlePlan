@@ -286,6 +286,7 @@ mod tests {
                             ic,
                             known(STATUS_ONGOING),
                             Cell::Empty,
+                            Cell::Key(RowKey::new("combat:77:2")),
                         ],
                         children: Vec::new(),
                     },
