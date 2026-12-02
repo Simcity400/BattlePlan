@@ -56,6 +56,7 @@ fn rebuilding(damage: &dashboard_engine::Damage) -> String {
 pub const THEME: &str = "theme";
 pub const PROGRESS_FRAMES: u64 = 30;
 pub const PROGRESS_SECONDS: f64 = 1.0;
+const COUNTRY_FLAG_LIMIT: usize = 32;
 
 pub struct Folders {
     pub data: PathBuf,
@@ -216,6 +217,9 @@ struct Routing {
     chrome: Vec<egui::Event>,
     given: Vec<String>,
     under_popover: Option<Surface>,
+    widget_focus: Option<app_state::layout::PlacementId>,
+    typed_key: Option<char>,
+    copied_key: bool,
 }
 
 pub struct Shell {
@@ -297,6 +301,9 @@ pub struct Shell {
     pub(crate) paged: Vec<String>,
     pub(crate) due_why: &'static str,
     pub(crate) held_frames: Vec<u32>,
+    trace: bool,
+    detail_modal: Option<crate::chrome::FailureDetail>,
+    announcement: Option<String>,
     exit: bool,
 }
 
@@ -486,6 +493,9 @@ impl Shell {
             paged: Vec::new(),
             due_why: "",
             held_frames: Vec::new(),
+            trace: false,
+            detail_modal: None,
+            announcement: None,
             exit: false,
             gpu,
         };
@@ -519,6 +529,14 @@ impl Shell {
 
     pub fn app(&self) -> &App {
         &self.app
+    }
+
+    pub fn enable_trace(&mut self) {
+        self.trace = true;
+    }
+
+    pub fn find_node_id(&self, label: &str) -> Option<egui::accesskit::NodeId> {
+        self.chrome.find_id(label)
     }
 
     pub fn exiting(&self) -> bool {
@@ -869,6 +887,8 @@ impl Shell {
         let rested = self.rested();
         self.drain([rested].into());
         self.drain(input.app.into());
+        self.routing.typed_key = None;
+        self.routing.copied_key = false;
         for event in input.events {
             self.route(event);
         }
@@ -888,7 +908,7 @@ impl Shell {
         if analytics && let Some(sample) = sample {
             self.dashboard_pass(&sample, dt);
             self.redraw |= self.dashboard.patched;
-            if sample.playing {
+            if sample.playing && self.trace {
                 let held = (0..self.dashboard.widgets().len()).filter(|at| matches!(self.dashboard.body(*at), Some(widget_core::Body::Held { .. }))).count();
                 self.held_frames.push(u32::try_from(held).unwrap_or(u32::MAX));
             }
@@ -947,6 +967,7 @@ impl Shell {
         let spots = self.spots();
         let tooltips = self.tooltips();
         let tooltip_art = self.tooltip_art(&tooltips);
+        let country_flags = self.country_flags(header.as_ref());
         let columns = self.columns(&arrangement);
         let shown = crate::chrome::Shown {
             grid_height,
@@ -957,6 +978,7 @@ impl Shell {
             spots: &spots,
             tooltips: &tooltips,
             tooltip_art: &tooltip_art,
+            country_flags: &country_flags,
             columns: &columns,
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 columns: arrangement.columns,
@@ -968,6 +990,8 @@ impl Shell {
             header: header.as_ref(),
             diagnostics: diagnostics.as_deref(),
             draft_refused: &self.draft_refused,
+            detail: self.detail_modal.as_ref(),
+            announcement: self.announcement.as_deref(),
         };
         let zoom = zoom(self.app.settings().value());
         self.drawn_zoom = zoom;
@@ -994,14 +1018,26 @@ impl Shell {
             match act {
                 Act::App(event) => self.act(*event),
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
-                Act::CopySnapshot => {
-                    let mut current = crate::snapshot::snapshot(self);
-                    if let Some(fields) = current.as_object_mut() {
-                        fields.remove("copied");
-                    }
-                    let text = serde_json::to_string_pretty(&current).unwrap_or_default();
+                Act::CopyDiagnostics => {
+                    let text = self.diagnostics();
                     self.chrome.context().copy_text(text.clone());
                     self.copied = Some(text);
+                }
+                Act::CopyText(text) => {
+                    self.chrome.context().copy_text(text.clone());
+                    self.copied = Some(text);
+                }
+                Act::CloseDetail => {
+                    self.detail_modal = None;
+                    self.redraw = true;
+                }
+                Act::ActivateWidget { placement, key } => {
+                    if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
+                        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
+                        let intents = self.dashboard.activate(at, &cx, key);
+                        self.redraw = true;
+                        self.intents(Some(at), intents);
+                    }
                 }
                 Act::PickTheme => self.pool.run(|| Done::Chosen { job: crate::io::pick_file(crate::settings_page::IMPORT_THEME, "json").map(|from| app_state::files::Job::ImportTheme { from }) }, |why| panicked("file picker", why, Done::Chosen { job: None })),
                 Act::PickImage => self.pool.run(
@@ -1021,6 +1057,7 @@ impl Shell {
         let width = (out.central.width().max(0.0)).round() as u32;
         queue.push_back(AppEvent::Width(width));
         self.drain(queue);
+        self.sync_widget_focus();
         out.platform
     }
 
@@ -1162,8 +1199,25 @@ impl Shell {
         }).collect()
     }
 
+    fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>) -> BTreeMap<Arc<str>, egui::TextureId> {
+        if !matches!(self.app.frames(), app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, .. }) {
+            return BTreeMap::new();
+        }
+        let Some(header) = header else { return BTreeMap::new() };
+        let handles: Vec<Arc<str>> = header.list.iter().filter_map(|country| country.art.clone()).take(COUNTRY_FLAG_LIMIT).collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| match self.chrome_texture(&handle) {
+                Some(Ok(texture)) => Some((handle, texture)),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn act(&mut self, event: AppEvent) {
-        if let AppEvent::Pages(pages) = &event {
+        if self.trace
+            && let AppEvent::Pages(pages) = &event
+        {
             self.paged.push(format!("{pages:?}"));
         }
         let mut queue = VecDeque::new();
@@ -1285,7 +1339,14 @@ impl Shell {
     }
 
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
-        let Some((role, recording, revision, branch)) = self.app.campaigns().shown_role().and_then(|role| self.app.campaigns().shown().map(|(recording, branch)| (role, recording.id.clone(), recording.revision.clone(), branch.clone()))) else { return };
+        let Some((role, recording, revision, player_slot, branch)) = self
+            .app
+            .campaigns()
+            .shown_role()
+            .and_then(|role| self.app.campaigns().shown().map(|(recording, branch)| (role, recording.id.clone(), recording.revision.clone(), recording.player_slot, branch.clone())))
+        else {
+            return;
+        };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let area = pixels(self.central, self.pixels_per_point);
         let arrangement = self.app.arrangement();
@@ -1298,11 +1359,65 @@ impl Shell {
                 (arranged.id, scene_marks::Rect::new((area.x0 + r.x * ppp).round(), (area.y0 + r.y * ppp).round(), (area.x0 + (r.x + r.w) * ppp).round(), (area.y0 + (r.y + r.h) * ppp).round()))
             })
             .collect();
+        let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
+        let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
         let catalogue = self.app.pages().catalogue();
+        let placements = self.app.pages().placements().to_vec();
+        let mut effective_options = BTreeMap::new();
+        let mut presentations = BTreeMap::new();
+        let lookup = |tag: &str| {
+            let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
+            let name = entry.and_then(|country| country.name.as_deref()).unwrap_or(tag).to_owned();
+            let art = entry.and_then(|country| country.art.as_ref()).map(|handle| widget_core::Art { handle: Arc::clone(handle), short: Arc::from(tag) });
+            let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
+            (name, art, present)
+        };
+        for placement in &placements {
+            let header_role = self.app.role_for(placement.reads);
+            let effective = catalogue.effective_options(placement, self.app.followed(header_role), player_tag.as_deref());
+            effective_options.insert(placement.id, effective);
+            let display_title = placement
+                .title
+                .as_deref()
+                .or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title))
+                .unwrap_or(&placement.view.kind);
+            let (subtitle, country) = match self.app.resolve_country(placement, player_tag.as_deref()).map(|resolved| resolved.bound) {
+                Some(app_state::layout::BoundCountry::Following(tag)) => {
+                    let (name, art, present) = lookup(&tag);
+                    let label = if present { name } else { format!("{name} · Not at this date") };
+                    (Some(label.clone()), Some(widget_core::CountryChip { label, art: if present { art } else { None } }))
+                }
+                Some(app_state::layout::BoundCountry::Pinned(tag)) => {
+                    let (name, art, present) = lookup(&tag);
+                    let label = if present { format!("{name} · Pinned") } else { format!("{name} · Not at this date") };
+                    (Some(label.clone()), Some(widget_core::CountryChip { label, art: if present { art } else { None } }))
+                }
+                Some(app_state::layout::BoundCountry::Gone(tag)) => {
+                    let (name, _, _) = lookup(&tag);
+                    let label = format!("{name} · Not at this date");
+                    (Some(label.clone()), Some(widget_core::CountryChip { label, art: None }))
+                }
+                Some(app_state::layout::BoundCountry::Unset) => (None, Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None })),
+                None => (None, None),
+            };
+            presentations.insert(
+                placement.id,
+                dashboard_engine::Presentation {
+                    title: placement.title.clone(),
+                    subtitle,
+                    country,
+                    views: crate::catalogue::switch(&placement.view, display_title),
+                    zoom: placement.zoom,
+                },
+            );
+        }
+        let unavailable = placements.iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect();
         let content = Content {
             page: self.app.pages().shown().clone(),
-            placements: self.app.pages().placements().to_vec(),
-            unavailable: self.app.pages().placements().iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect(),
+            placements,
+            effective_options,
+            presentations,
+            unavailable,
             recording: recording.clone(),
             role,
             branch: branch.id,
@@ -1399,6 +1514,10 @@ impl Shell {
         };
         match routed {
             Routed::Chrome => self.routing.chrome.push(event),
+            Routed::Focused => {
+                let focus = self.app.input().focus();
+                self.give(focus, event);
+            }
             Routed::Everyone => {
                 let gone = matches!(event, egui::Event::PointerGone);
                 self.routing.chrome.push(event.clone());
@@ -1431,10 +1550,41 @@ impl Shell {
                 }
             }
         }
+        self.sync_widget_focus();
+    }
+
+    fn sync_widget_focus(&mut self) {
+        let now = match self.app.input().focus() {
+            Surface::Widget(placement) => Some(placement),
+            _ => None,
+        };
+        if now == self.routing.widget_focus {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.routing.widget_focus, now);
+        if let Some(old) = previous
+            && let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == old)
+        {
+            let intents = {
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+                self.dashboard.input(at, &cx, dashboard_engine::Input::Focus(false)).intents
+            };
+            self.intents(Some(at), intents);
+        }
+        if let Some(next) = now
+            && let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == next)
+        {
+            let intents = {
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+                self.dashboard.input(at, &cx, dashboard_engine::Input::Focus(true)).intents
+            };
+            self.intents(Some(at), intents);
+        }
+        self.redraw = true;
     }
 
     fn popover_focus(&mut self, input: &InputEvent) {
-        let open = self.app.frames().about().is_some() || egui::Popup::is_any_open(self.chrome.context());
+        let open = self.app.frames().about().is_some() || self.detail_modal.is_some() || egui::Popup::is_any_open(self.chrome.context());
         let focus = self.app.input().focus();
         if open && matches!(input, InputEvent::KeyDown { .. }) && !matches!(focus, Surface::Chrome | Surface::Text(_)) {
             self.routing.under_popover = Some(focus);
@@ -1473,7 +1623,9 @@ impl Shell {
     }
 
     fn give(&mut self, to: Surface, event: egui::Event) {
-        if let egui::Event::Key { key, pressed: true, .. } = &event {
+        if self.trace
+            && let egui::Event::Key { key, pressed: true, .. } = &event
+        {
             let surface = match to {
                 Surface::Chrome | Surface::Text(_) => "chrome",
                 Surface::Map(_) => "map",
@@ -1505,6 +1657,7 @@ impl Shell {
         let mut scroll = None;
         let mut used_wheel = false;
         let mut from = focused;
+        let time_ms = (self.time * 1000.0) as u64;
         match event {
             egui::Event::PointerMoved(at) => {
                 let over = focused;
@@ -1518,26 +1671,31 @@ impl Shell {
             egui::Event::PointerGone => intents.extend(self.dashboard.hover(None, &cx)),
             egui::Event::PointerButton { pos, button, pressed, .. } => {
                 let button = match button {
-                    egui::PointerButton::Secondary => widget_core::Button::Secondary,
-                    _ => widget_core::Button::Primary,
+                    egui::PointerButton::Primary => Some(widget_core::Button::Primary),
+                    egui::PointerButton::Secondary => Some(widget_core::Button::Secondary),
+                    egui::PointerButton::Middle | egui::PointerButton::Extra1 | egui::PointerButton::Extra2 => None,
                 };
-                if let Some(over) = focused {
+                if let (Some(over), Some(button)) = (focused, button) {
                     from = Some(over);
                     let point = self.dashboard.page_point(px(*pos));
                     let input = if *pressed { dashboard_engine::Input::Press(point, button) } else { dashboard_engine::Input::Release(point, button) };
-                    if *pressed {
-                        self.presses.push(self.dashboard.widgets()[over].placement.0);
-                    } else {
-                        self.releases.push(self.dashboard.widgets()[over].placement.0);
+                    if self.trace {
+                        if *pressed {
+                            self.presses.push(self.dashboard.widgets()[over].placement.0);
+                        } else {
+                            self.releases.push(self.dashboard.widgets()[over].placement.0);
+                        }
                     }
                     intents.extend(self.dashboard.input(over, &cx, input).intents);
                 }
             }
-            egui::Event::MouseWheel { delta, .. } => {
+            egui::Event::MouseWheel { unit, delta, .. } => {
                 if let Some(at) = self.routing.pointer
                     && let Some(over) = focused
                 {
-                    let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: scene_marks::Point::new(delta.x, delta.y) };
+                    let rect = self.dashboard.widgets()[over].rect;
+                    let converted = widget_wheel_delta(*unit, *delta, ppp, self.styles.table.row_height.normal, self.dashboard.zoom_of(over), rect);
+                    let input = dashboard_engine::Input::Wheel { at: self.dashboard.page_point(px(at)), delta: converted };
                     let handled = self.dashboard.input(over, &cx, input);
                     used_wheel = handled.used;
                     intents.extend(handled.intents);
@@ -1549,15 +1707,63 @@ impl Shell {
                     self.act(open);
                 }
             }
+            egui::Event::Key { key: egui::Key::C, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.alt => {
+                if let Some(widget) = focused
+                    && !self.routing.copied_key
+                {
+                    self.routing.copied_key = true;
+                    let mods = widget_core::Mods { shift: modifiers.shift, ctrl: true, alt: false };
+                    let input = dashboard_engine::Input::Key { nav: widget_core::Nav::Char('c'), mods, time_ms };
+                    intents.extend(self.dashboard.input(widget, &cx, input).intents);
+                }
+            }
+            egui::Event::Copy => {
+                if let Some(widget) = focused
+                    && !self.routing.copied_key
+                {
+                    self.routing.copied_key = true;
+                    let mods = widget_core::Mods { ctrl: true, ..widget_core::Mods::default() };
+                    let input = dashboard_engine::Input::Key { nav: widget_core::Nav::Char('c'), mods, time_ms };
+                    intents.extend(self.dashboard.input(widget, &cx, input).intents);
+                }
+            }
             egui::Event::Key { key, pressed: true, modifiers, .. } => match (focused, nav(*key)) {
                 (Some(widget), Some(nav)) => {
+                    if let widget_core::Nav::Char(ch) = nav
+                        && !modifiers.ctrl
+                        && !modifiers.alt
+                    {
+                        self.routing.typed_key = Some(ch.to_ascii_lowercase());
+                    }
                     let mods = widget_core::Mods { shift: modifiers.shift, ctrl: modifiers.ctrl, alt: modifiers.alt };
-                    let input = dashboard_engine::Input::Key { nav, mods, time_ms: (self.time * 1000.0) as u64 };
+                    let input = dashboard_engine::Input::Key { nav, mods, time_ms };
                     intents.extend(self.dashboard.input(widget, &cx, input).intents);
                 }
                 _ => scroll = Some(*key),
             },
-            _ => {}
+            egui::Event::Text(text) => {
+                if let Some(widget) = focused {
+                    for ch in text.chars().filter(|ch| !ch.is_control()) {
+                        if self.routing.typed_key.take_if(|typed| typed.eq_ignore_ascii_case(&ch)).is_some() {
+                            continue;
+                        }
+                        let input = dashboard_engine::Input::Key { nav: widget_core::Nav::Char(ch), mods: widget_core::Mods::default(), time_ms };
+                        intents.extend(self.dashboard.input(widget, &cx, input).intents);
+                    }
+                }
+            }
+            egui::Event::Key { pressed: false, .. }
+            | egui::Event::Cut
+            | egui::Event::Paste(_)
+            | egui::Event::Ime(_)
+            | egui::Event::Touch { .. }
+            | egui::Event::Zoom(_)
+            | egui::Event::Rotate(_)
+            | egui::Event::WindowFocused(_)
+            | egui::Event::ModifiersChanged(_)
+            | egui::Event::MouseMoved(_)
+            | egui::Event::AccessKitActionRequest(_)
+            | egui::Event::Screenshot { .. } => {}
         }
         if let Some(key) = scroll {
             self.scroll_key(key);
@@ -1594,29 +1800,69 @@ impl Shell {
     }
 
     fn intents(&mut self, from: Option<usize>, intents: Vec<widget_core::Intent>) {
-        use app_state::frame::{FramesEvent, Popover};
-        use widget_core::{FrameControl, Intent};
+        use app_state::frame::FramesEvent;
         let placement = from.and_then(|at| self.dashboard.widgets().get(at)).map(|widget| widget.placement);
         for intent in intents {
-            self.intents.push(format!("{intent:?}"));
-            let popover = match &intent {
-                Intent::Control(FrameControl::Menu) | Intent::Menu { .. } => Some(Popover::Settings),
-                Intent::Control(FrameControl::Country) => Some(Popover::Countries),
-                Intent::Control(FrameControl::Time) => Some(Popover::Time),
-                Intent::Control(FrameControl::ViewMenu) => Some(Popover::View),
-                _ => None,
-            };
-            match (intent, popover, placement) {
-                (Intent::Seek { hour }, ..) => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))),
-                (Intent::Copy { text }, ..) => self.chrome.context().copy_text(text),
-                (Intent::SetView(at), _, Some(placement)) => {
-                    let chosen = self.app.pages().placement(placement).and_then(|shown| crate::catalogue::kin(&shown.view.kind).get(usize::from(at)).map(|view| crate::catalogue::view_ref(view)).filter(|view| *view != shown.view));
-                    if let Some(view) = chosen {
-                        self.act(AppEvent::Frames(FramesEvent::Set(placement, app_state::layout::Change::View(view))));
+            if self.trace {
+                self.intents.push(format!("{intent:?}"));
+            }
+            match classify_intent(intent) {
+                IntentAction::Seek(hour) => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))),
+                IntentAction::Copy(text) => {
+                    self.chrome.context().copy_text(text.clone());
+                    self.copied = Some(text);
+                }
+                IntentAction::ShowCountry(tag) => {
+                    if let Some(role) = self.app.campaigns().shown_role() {
+                        let found = self
+                            .countries_shown()
+                            .and_then(|((_, list), _)| list.iter().find(|country| country.tag == &*tag).map(|country| country.slot));
+                        match found {
+                            Some(slot) => self.act(AppEvent::Header(role, app_state::country::HeaderEvent::Pick { tag: tag.to_string(), slot })),
+                            None => self.post(About::Fact(crate::header::HEADER.into()), format!("{tag} isn’t in this recording at this date."), Dismissal::ByUser),
+                        }
                     }
                 }
-                (_, Some(popover), Some(placement)) => self.act(AppEvent::Frames(FramesEvent::Open(placement, popover))),
-                _ => {}
+                IntentAction::OpenDetail { detail, subject } => {
+                    self.post(
+                        About::NotBuilt(format!("detail:{detail}")),
+                        format!("The detail view “{detail}” for “{subject}” isn’t built in the native app yet."),
+                        Dismissal::ByUser,
+                    );
+                }
+                IntentAction::Announce(text) => {
+                    self.announcement = Some(text);
+                    self.redraw = true;
+                }
+                IntentAction::SetView(at) => {
+                    if let Some(placement) = placement {
+                        let chosen = self
+                            .app
+                            .pages()
+                            .placement(placement)
+                            .and_then(|shown| crate::catalogue::kin(&shown.view.kind).get(usize::from(at)).map(|view| crate::catalogue::view_ref(view)).filter(|view| *view != shown.view));
+                        if let Some(view) = chosen {
+                            self.act(AppEvent::Frames(FramesEvent::Set(placement, app_state::layout::Change::View(view))));
+                        }
+                    }
+                }
+                IntentAction::OpenPopover(popover) => {
+                    if let Some(placement) = placement {
+                        self.act(AppEvent::Frames(FramesEvent::Open(placement, popover)));
+                    }
+                }
+                IntentAction::Retry => {
+                    if let Some(at) = from {
+                        self.dashboard.retry(at);
+                        self.redraw = true;
+                    }
+                }
+                IntentAction::ShowDetails(technical) => {
+                    let title = from.and_then(|at| self.dashboard.widgets().get(at)).map_or_else(|| "Widget".to_owned(), |widget| widget.title.clone());
+                    self.detail_modal = Some(crate::chrome::FailureDetail { title, detail: technical });
+                    self.redraw = true;
+                }
+                IntentAction::ChromeOnly => {}
             }
         }
     }
@@ -2407,6 +2653,62 @@ fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, colour: s
     }));
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum IntentAction {
+    Seek(i32),
+    Copy(String),
+    ShowCountry(Arc<str>),
+    OpenDetail { detail: Arc<str>, subject: Arc<str> },
+    Announce(String),
+    SetView(u16),
+    OpenPopover(app_state::frame::Popover),
+    Retry,
+    ShowDetails(String),
+    ChromeOnly,
+}
+
+fn classify_intent(intent: widget_core::Intent) -> IntentAction {
+    use app_state::frame::Popover;
+    use widget_core::body::Action;
+    use widget_core::{FrameControl, Intent};
+    match intent {
+        Intent::Seek { hour } => IntentAction::Seek(hour),
+        Intent::Copy { text } => IntentAction::Copy(text),
+        Intent::ShowCountry { tag } => IntentAction::ShowCountry(tag),
+        Intent::OpenDetail { detail, subject } => IntentAction::OpenDetail { detail, subject },
+        Intent::Announce(text) => IntentAction::Announce(text),
+        Intent::SetView(at) => IntentAction::SetView(at),
+        Intent::Menu { .. } => IntentAction::OpenPopover(Popover::Settings),
+        Intent::Control(control) => match control {
+            FrameControl::Menu => IntentAction::OpenPopover(Popover::Settings),
+            FrameControl::Country => IntentAction::OpenPopover(Popover::Countries),
+            FrameControl::Time => IntentAction::OpenPopover(Popover::Time),
+            FrameControl::ViewMenu => IntentAction::OpenPopover(Popover::View),
+            FrameControl::View(at) => IntentAction::SetView(at),
+            FrameControl::Grip | FrameControl::Icon | FrameControl::Title => IntentAction::ChromeOnly,
+        },
+        Intent::State(action) => match action {
+            Action::ChooseCountry | Action::ChooseCountries => IntentAction::OpenPopover(Popover::Countries),
+            Action::ChooseHolder => IntentAction::OpenPopover(Popover::Settings),
+            Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
+            Action::Retry(_) => IntentAction::Retry,
+            Action::Details { technical } => IntentAction::ShowDetails(technical),
+        },
+    }
+}
+
+fn widget_wheel_delta(unit: egui::MouseWheelUnit, delta: egui::Vec2, ppp: f32, row_height: f32, zoom: f32, widget: scene_marks::Rect) -> scene_marks::Point {
+    let (sx, sy) = match unit {
+        egui::MouseWheelUnit::Point => (ppp, ppp),
+        egui::MouseWheelUnit::Line => {
+            let line = row_height * zoom;
+            (line, line)
+        }
+        egui::MouseWheelUnit::Page => (widget.width(), widget.height()),
+    };
+    scene_marks::Point::new(-delta.x * sx, -delta.y * sy)
+}
+
 fn nav(key: egui::Key) -> Option<widget_core::Nav> {
     use widget_core::Nav;
     Some(match key {
@@ -2420,6 +2722,42 @@ fn nav(key: egui::Key) -> Option<widget_core::Nav> {
         egui::Key::PageDown => Nav::PageDown,
         egui::Key::Enter | egui::Key::Space => Nav::Activate,
         egui::Key::Escape => Nav::Escape,
+        egui::Key::A => Nav::Char('a'),
+        egui::Key::B => Nav::Char('b'),
+        egui::Key::C => Nav::Char('c'),
+        egui::Key::D => Nav::Char('d'),
+        egui::Key::E => Nav::Char('e'),
+        egui::Key::F => Nav::Char('f'),
+        egui::Key::G => Nav::Char('g'),
+        egui::Key::H => Nav::Char('h'),
+        egui::Key::I => Nav::Char('i'),
+        egui::Key::J => Nav::Char('j'),
+        egui::Key::K => Nav::Char('k'),
+        egui::Key::L => Nav::Char('l'),
+        egui::Key::M => Nav::Char('m'),
+        egui::Key::N => Nav::Char('n'),
+        egui::Key::O => Nav::Char('o'),
+        egui::Key::P => Nav::Char('p'),
+        egui::Key::Q => Nav::Char('q'),
+        egui::Key::R => Nav::Char('r'),
+        egui::Key::S => Nav::Char('s'),
+        egui::Key::T => Nav::Char('t'),
+        egui::Key::U => Nav::Char('u'),
+        egui::Key::V => Nav::Char('v'),
+        egui::Key::W => Nav::Char('w'),
+        egui::Key::X => Nav::Char('x'),
+        egui::Key::Y => Nav::Char('y'),
+        egui::Key::Z => Nav::Char('z'),
+        egui::Key::Num0 => Nav::Char('0'),
+        egui::Key::Num1 => Nav::Char('1'),
+        egui::Key::Num2 => Nav::Char('2'),
+        egui::Key::Num3 => Nav::Char('3'),
+        egui::Key::Num4 => Nav::Char('4'),
+        egui::Key::Num5 => Nav::Char('5'),
+        egui::Key::Num6 => Nav::Char('6'),
+        egui::Key::Num7 => Nav::Char('7'),
+        egui::Key::Num8 => Nav::Char('8'),
+        egui::Key::Num9 => Nav::Char('9'),
         _ => return None,
     })
 }
@@ -2471,5 +2809,49 @@ mod tests {
         assert!(matches!(forwarded, egui::Event::PointerButton { pos, .. } if (pos - control_in_map_points).length() < 1e-3), "the map receives the press where it drew its control: {forwarded:?}");
         let moved = super::in_map_points(egui::Event::PointerMoved(chrome_point), (window * interface) / (window * map));
         assert!(matches!(moved, egui::Event::PointerMoved(at) if (at - control_in_map_points).length() < 1e-3), "and the motion too: {moved:?}");
+    }
+
+    #[test]
+    fn every_intent_variant_is_classified_and_routed() {
+        use app_state::frame::Popover;
+        use super::{IntentAction, classify_intent};
+        use widget_core::body::{Action, Retry};
+        use widget_core::{FrameControl, Intent};
+        let cases = [
+            (Intent::Seek { hour: 42 }, IntentAction::Seek(42)),
+            (Intent::Copy { text: "row".into() }, IntentAction::Copy("row".into())),
+            (Intent::ShowCountry { tag: Arc::from("ZZA") }, IntentAction::ShowCountry(Arc::from("ZZA"))),
+            (Intent::OpenDetail { detail: Arc::from("war"), subject: Arc::from("w1") }, IntentAction::OpenDetail { detail: Arc::from("war"), subject: Arc::from("w1") }),
+            (Intent::Announce("spoken".into()), IntentAction::Announce("spoken".into())),
+            (Intent::SetView(2), IntentAction::SetView(2)),
+            (Intent::Menu { at: None, subject: None }, IntentAction::OpenPopover(Popover::Settings)),
+            (Intent::Control(FrameControl::Menu), IntentAction::OpenPopover(Popover::Settings)),
+            (Intent::Control(FrameControl::Country), IntentAction::OpenPopover(Popover::Countries)),
+            (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),
+            (Intent::Control(FrameControl::ViewMenu), IntentAction::OpenPopover(Popover::View)),
+            (Intent::Control(FrameControl::View(1)), IntentAction::SetView(1)),
+            (Intent::Control(FrameControl::Grip), IntentAction::ChromeOnly),
+            (Intent::Control(FrameControl::Icon), IntentAction::ChromeOnly),
+            (Intent::Control(FrameControl::Title), IntentAction::ChromeOnly),
+            (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
+            (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
+            (Intent::State(Action::ChooseHolder), IntentAction::OpenPopover(Popover::Settings)),
+            (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
+            (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),
+            (Intent::State(Action::Details { technical: "trace".into() }), IntentAction::ShowDetails("trace".into())),
+        ];
+        for (intent, expected) in cases {
+            assert_eq!(classify_intent(intent), expected);
+        }
+    }
+
+    #[test]
+    fn wheel_delta_flips_sign_and_scales_by_unit() {
+        let rect = scene_marks::Rect::new(0.0, 0.0, 400.0, 300.0);
+        assert_eq!(super::widget_wheel_delta(egui::MouseWheelUnit::Point, egui::vec2(-10.0, -40.0), 1.5, 36.0, 1.0, rect), scene_marks::Point::new(15.0, 60.0));
+        assert_eq!(super::widget_wheel_delta(egui::MouseWheelUnit::Line, egui::vec2(0.0, -3.0), 1.0, 36.0, 1.5, rect), scene_marks::Point::new(0.0, 162.0));
+        assert_eq!(super::widget_wheel_delta(egui::MouseWheelUnit::Page, egui::vec2(-1.0, -1.0), 1.0, 36.0, 1.0, rect), scene_marks::Point::new(400.0, 300.0));
+        assert_eq!(super::nav(egui::Key::T), Some(widget_core::Nav::Char('t')));
+        assert_eq!(super::nav(egui::Key::Num7), Some(widget_core::Nav::Char('7')));
     }
 }

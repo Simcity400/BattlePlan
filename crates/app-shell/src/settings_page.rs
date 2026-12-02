@@ -113,7 +113,7 @@ pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnost
                     ui.horizontal(|ui| {
                         kit_ui::heading(ui, kit, DIAGNOSTICS);
                         if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, COPY).clicked() {
-                            acts.push(Act::CopySnapshot);
+                            acts.push(Act::CopyDiagnostics);
                         }
                     });
                     let mut text = diagnostics.unwrap_or_default();
