@@ -232,6 +232,15 @@ impl View {
         self.reads.get(1..).unwrap_or(&[])
     }
 
+    pub fn sides(&self) -> Vec<Read> {
+        let mut sides = self.beside().to_vec();
+        let chooses_countries = self.options.iter().any(|o| matches!(o.kind, OptionKind::Country | OptionKind::Countries));
+        if matches!(self.program, Program::Log(_)) && chooses_countries && !sides.iter().any(|read| read.dataset.name == dataset::holders::HOLDERS.name) {
+            sides.push(series::HOLDERS);
+        }
+        sides
+    }
+
     pub fn hosted(&self) -> Result<(), ViewError> {
         let primary_series = self.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
         let max_beside = match self.program {
@@ -253,7 +262,10 @@ impl View {
 
     pub fn sources(&self, options: &Options) -> Result<Vec<Instance>, ViewError> {
         self.reads
-            .iter()
+            .first()
+            .into_iter()
+            .copied()
+            .chain(self.sides())
             .map(|read| {
                 let descriptor = read.dataset;
                 let given = read.params.iter().map(|(name, param)| {
