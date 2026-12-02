@@ -417,6 +417,14 @@ impl RecordedDefinitions {
         })
     }
 
+    fn catalogue(&self) -> Result<&Arc<crate::catalogue::Catalogue>, String> {
+        loaded(&self.catalogue, || {
+            self.source
+                .in_scope(|| crate::catalogue::catalogue(&self.source, &self.options))
+                .map_err(|error| format!("The recording's content catalogue is unreadable: {error}"))
+        })
+    }
+
     fn bound(&self, bound: &content_reader_script::localization_binding::BoundLocalization, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<String, String> {
         if bound.is_empty() {
             return Ok(String::new());
@@ -884,12 +892,75 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn war_goal_name_prefix(&self, goal_type: &str) -> Result<String, String> {
-        let catalogue = loaded(&self.catalogue, || {
-            self.source
-                .in_scope(|| crate::catalogue::catalogue(&self.source, &self.options))
-                .map_err(|error| format!("The recording's content catalogue is unreadable: {error}"))
-        })?;
-        catalogue.war_names()?.prefix(goal_type).map(str::to_owned)
+        self.catalogue()?.war_names()?.prefix(goal_type).map(str::to_owned)
+    }
+
+    fn event(&self, token: &str) -> Result<Option<dataset::definitions::Event>, String> {
+        let events = self.catalogue()?.event_index();
+        let found = self.source.in_scope(|| events.get(token.as_bytes()))?;
+        if let Some(reason) = &found.refused {
+            return Err(reason.clone());
+        }
+        let key_text = |key: Result<Option<&[u8]>, String>, what: &str| -> Result<Option<String>, String> {
+            match key {
+                Ok(None) => Ok(None),
+                Ok(Some(bytes)) => text_of(bytes, what).map(Some),
+                Err(why) => Err(why),
+            }
+        };
+        let title_key = key_text(found.sole_title_key(), &format!("Event {token} title localisation key"));
+        let description_key = key_text(found.sole_description_key(), &format!("Event {token} description localisation key"));
+        let picture = if found.picture.is_empty() {
+            Ok(None)
+        } else {
+            text_of(&found.picture, &format!("Event {token} picture key")).and_then(|pic| {
+                match self.sprites().and_then(|sprites| sprites.find(&pic)) {
+                    Ok(Some(_)) => Ok(Some(pic)),
+                    Ok(None) => Err(format!("Event {token}: picture {pic} is undeclared")),
+                    Err(why) => Err(why),
+                }
+            })
+        };
+        let option_keys = found
+            .option_names
+            .iter()
+            .enumerate()
+            .map(|(ordinal, bytes)| {
+                if bytes.is_empty() {
+                    Ok(None)
+                } else {
+                    text_of(bytes, &format!("Event {token} option {ordinal} localisation key")).map(Some)
+                }
+            })
+            .collect();
+        Ok(Some(dataset::definitions::Event {
+            title_key,
+            description_key,
+            picture,
+            option_keys,
+        }))
+    }
+
+    fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
+        let decisions = self.decisions()?;
+        let Some(definition) = decisions.decision(token.as_bytes())? else { return Ok(None) };
+        let selected: Result<Option<&str>, String> = match (&definition.icon_refusal, definition.icons.as_slice()) {
+            (Some(reason), _) => Err(reason.clone()),
+            (None, []) => Ok(None),
+            (None, [one]) => Ok(Some(one.text.as_str())),
+            (None, _) => Err("its icon is chosen by triggers whose historical inputs the recording does not hold".to_owned()),
+        };
+        let candidates = match &selected {
+            Ok(chosen) => definition.sprite_candidates(*chosen)?,
+            Err(_) => definition.sprite_candidates(None)?.into_iter().take(1).collect(),
+        };
+        let sprites = self.sprites()?;
+        for name in &candidates {
+            if sprites.find(name)?.is_some() {
+                return Ok(Some(name.clone()));
+            }
+        }
+        Err(selected.err().unwrap_or_else(|| format!("no sprite of {} is declared in the recording's content", candidates.join(", "))))
     }
 
     fn digest(&self, hash: &mut blake3::Hasher) {
@@ -1259,6 +1330,89 @@ mod tests {
         assert!(defs.faction_goal_icon("zz_missing_sprite_goal").is_err());
         assert!(defs.faction_goal_icon("zz_groupless_goal").is_err());
         assert_eq!(defs.faction_goal_icon("zz_absent").unwrap(), None);
+
+        drop(source);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recorded_event_and_decision_icon_definitions_are_read_from_the_recordings_own_content() {
+        crate::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-defs-k3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (path, options) = crate::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                ("common/defines/zz.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23},NCharacter={OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU={}}}"),
+                (
+                    "events/00_zz_events.txt",
+                    "add_namespace = zz_ev\n\
+                     country_event = {\n\
+                         id = zz_ev.1\n\
+                         title = zz_ev.1.t\n\
+                         desc = zz_ev.1.d\n\
+                         picture = GFX_zz_ev_flood\n\
+                         option = { name = zz_ev.1.a }\n\
+                         option = { name = zz_ev.1.b }\n\
+                     }\n\
+                     news_event = {\n\
+                         id = zz_ev.2\n\
+                         title = { text = zz_ev.2.t1 }\n\
+                         title = { text = zz_ev.2.t2 }\n\
+                         desc = zz_ev.2.d\n\
+                         picture = GFX_zz_ev_undeclared\n\
+                         option = { }\n\
+                     }\n",
+                ),
+                ("common/decisions/categories/zz.txt", "ZZ_WORKS = { }"),
+                (
+                    "common/decisions/zz.txt",
+                    "ZZ_WORKS = {\n\
+                         zz_dec_named = { icon = generic_ignored }\n\
+                         zz_dec_authored = { icon = zz_hammer }\n\
+                         zz_dec_triggered_direct = { icon = { key = zz_a } icon = { key = zz_b } }\n\
+                         zz_dec_triggered_ambiguous = { icon = { key = zz_a } icon = { key = zz_b } }\n\
+                         zz_dec_fallback = { }\n\
+                     }\n",
+                ),
+                (
+                    "interface/zz_k3.gfx",
+                    "spriteTypes = {\n\
+                         spriteType = { name = \"GFX_zz_ev_flood\" texturefile = \"gfx/zz/flood.dds\" }\n\
+                         spriteType = { name = \"GFX_decision_zz_dec_named\" texturefile = \"gfx/zz/named.dds\" }\n\
+                         spriteType = { name = \"GFX_decision_zz_hammer\" texturefile = \"gfx/zz/hammer.dds\" }\n\
+                         spriteType = { name = \"GFX_decision_zz_dec_triggered_direct\" texturefile = \"gfx/zz/direct.dds\" }\n\
+                         spriteType = { name = \"GFX_decision_unknown\" texturefile = \"gfx/zz/unknown.dds\" }\n\
+                     }\n",
+                ),
+            ],
+        );
+        let key = crate::SourceKey { source_id: "definitions-k3-test".into(), revision: path.display().to_string() };
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let defs = super::definitions(&source, Some(&options));
+
+        let ev1 = defs.event("zz_ev.1").unwrap().unwrap();
+        assert_eq!(ev1.title_key, Ok(Some("zz_ev.1.t".to_owned())));
+        assert_eq!(ev1.description_key, Ok(Some("zz_ev.1.d".to_owned())));
+        assert_eq!(ev1.picture, Ok(Some("GFX_zz_ev_flood".to_owned())));
+        assert_eq!(ev1.option_keys, vec![Ok(Some("zz_ev.1.a".to_owned())), Ok(Some("zz_ev.1.b".to_owned()))]);
+
+        let ev2 = defs.event("zz_ev.2").unwrap().unwrap();
+        assert!(ev2.title_key.is_err(), "differing title candidates must be refused by name");
+        assert_eq!(ev2.description_key, Ok(Some("zz_ev.2.d".to_owned())));
+        assert!(ev2.picture.unwrap_err().contains("undeclared"));
+        assert_eq!(ev2.option_keys, vec![Ok(None)]);
+
+        assert!(defs.event("zz_ev.99").is_err(), "absent event id is refused by name");
+        assert!(defs.event("zz_unknown.1").is_err(), "unregistered namespace is refused by name");
+
+        assert_eq!(defs.decision_icon("zz_dec_named").unwrap().as_deref(), Some("GFX_decision_zz_dec_named"));
+        assert_eq!(defs.decision_icon("zz_dec_authored").unwrap().as_deref(), Some("GFX_decision_zz_hammer"));
+        assert_eq!(defs.decision_icon("zz_dec_triggered_direct").unwrap().as_deref(), Some("GFX_decision_zz_dec_triggered_direct"));
+        assert!(defs.decision_icon("zz_dec_triggered_ambiguous").unwrap_err().contains("triggers"));
+        assert_eq!(defs.decision_icon("zz_dec_fallback").unwrap().as_deref(), Some("GFX_decision_unknown"));
+        assert_eq!(defs.decision_icon("zz_dec_absent").unwrap(), None);
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);

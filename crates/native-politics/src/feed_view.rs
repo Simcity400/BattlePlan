@@ -6,7 +6,7 @@ use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_core::model::{Cell, Valid};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_core::{Art, Fixed, Format, TextValue, Value};
 use widget_table::{Figure, TableBuilder, TableModel, Who};
 
 use crate::feed::{FEED_LOG, column};
@@ -26,6 +26,21 @@ fn text(cell: &Cell) -> TextValue {
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
         _ => TextValue::NotRecorded(reason(NOT_A_READING)),
+    }
+}
+
+fn art_of(cell: &Cell) -> Option<Art> {
+    match cell {
+        Cell::Art(art) => Some(art.clone()),
+        _ => None,
+    }
+}
+
+fn who_item(name: TextValue, art: Option<Art>) -> Who {
+    let item = Who::new(name);
+    match art {
+        Some(art) => item.art(art),
+        None => item,
     }
 }
 
@@ -75,7 +90,7 @@ pub fn feed_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> R
     let date = t.date("date", "Date").id();
     let kind = t.text("kind", "Kind").id();
     let countries = t.flags("countries", "Countries").id();
-    let event = t.text("event", "Event").id();
+    let event = t.who("event", "Event").id();
     let figure = t.figure("amount", "Amount", Format::Amount).id();
     let category = t.text("category", "Category").id();
     t.title(FEED_LOG.title);
@@ -96,7 +111,7 @@ pub fn feed_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> R
             .at(date, when)
             .text(kind, text(&cells[column::KIND]))
             .flags(countries, parties)
-            .text(event, text(&cells[column::EVENT]))
+            .who(event, who_item(text(&cells[column::EVENT]), art_of(&cells[column::ART])))
             .figure(figure, Figure::of(amount(&cells[column::AMOUNT])))
             .text(category, text(&cells[column::CATEGORY]));
         if !o.children.is_empty() {
@@ -110,7 +125,7 @@ pub fn feed_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> R
                 .at(date, child.hour)
                 .text(kind, text(&child.cells[column::KIND]))
                 .flags(countries, named)
-                .text(event, text(&child.cells[column::EVENT]))
+                .who(event, Who::new(text(&child.cells[column::EVENT])))
                 .figure(figure, Figure::of(amount(&child.cells[column::AMOUNT])))
                 .text(category, text(&child.cells[column::CATEGORY]));
         }

@@ -6,7 +6,7 @@ use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_core::model::{Cell, Valid};
-use widget_core::{Format, TextValue, Value};
+use widget_core::{Art, Format, TextValue, Value};
 use widget_table::{Figure, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
 
 use crate::feed_logs::{self, CHOICES, DECISIONS, choice, decision};
@@ -30,7 +30,30 @@ fn text(cell: &Cell) -> TextValue {
     match cell {
         Cell::Text(text) => text.clone(),
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
+        Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
         _ => TextValue::NotRecorded(reason(NOT_A_READING)),
+    }
+}
+
+fn value(cell: &Cell) -> Value {
+    match cell {
+        Cell::Value(value) => value.clone(),
+        _ => Value::NotRecorded(reason(NOT_A_READING)),
+    }
+}
+
+fn art_of(cell: &Cell) -> Option<Art> {
+    match cell {
+        Cell::Art(art) => Some(art.clone()),
+        _ => None,
+    }
+}
+
+fn who_item(name: TextValue, art: Option<Art>) -> Who {
+    let item = Who::new(name);
+    match art {
+        Some(art) => item.art(art),
+        None => item,
     }
 }
 
@@ -64,8 +87,10 @@ fn status(cell: &Cell) -> Status {
     let word = text(cell);
     let (mark, tone) = match word.text().map(|t| t.as_str()) {
         Some(feed_logs::ACTIVE) => (StatusMark::Dot, Tone::Positive),
+        Some(feed_logs::AVAILABLE_WORD) => (StatusMark::Dot, Tone::Plain),
         Some(feed_logs::TAKEN | feed_logs::DONE | feed_logs::CHOSEN) => (StatusMark::Fill, Tone::Plain),
-        Some(feed_logs::CANCELLED_WORD | feed_logs::TIMED_OUT_WORD | feed_logs::REMOVED_WORD) => (StatusMark::Outline, Tone::Grey),
+        Some(feed_logs::FAILED_WORD) => (StatusMark::Outline, Tone::Negative),
+        Some(feed_logs::ABORTED_WORD | feed_logs::CANCELLED_WORD | feed_logs::TIMED_OUT_WORD | feed_logs::REMOVED_WORD | feed_logs::REENABLE_COOLDOWN_WORD) => (StatusMark::Outline, Tone::Grey),
         _ => (StatusMark::Outline, Tone::Grey),
     };
     Status { word, mark, tone }
@@ -100,6 +125,8 @@ pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32)
     let countries = t.flags("countries", "Countries").id();
     let state = t.status("status", "Status").id();
     let left = t.figure("left", "Days left", Format::Integer).id();
+    let pp = t.figure("pp-cost", "PP cost", Format::Amount).unit("PP").id();
+    let cp = t.figure("cp-cost", "CP cost", Format::Amount).unit("CP").id();
     t.title(DECISIONS.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));
@@ -116,11 +143,13 @@ pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32)
             .row(&key)
             .hour(when)
             .at(date, when)
-            .who(name, Who::new(text(&cells[decision::NAME])))
+            .who(name, who_item(text(&cells[decision::NAME]), art_of(&cells[decision::ART])))
             .text(category, text(&cells[decision::CATEGORY]))
             .flags(countries, parties)
             .status(state, status(&cells[decision::STATUS]))
-            .figure(left, Figure::of(days_left(cells, hour)));
+            .figure(left, Figure::of(days_left(cells, hour)))
+            .figure(pp, Figure::of(value(&cells[decision::PP_COST])))
+            .figure(cp, Figure::of(value(&cells[decision::CP_COST])));
         if !o.children.is_empty() {
             r.branch();
         }
@@ -133,7 +162,9 @@ pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32)
                 .text(category, text(&child.cells[decision::CATEGORY]))
                 .flags(countries, Vec::new())
                 .status(state, status(&child.cells[decision::STATUS]))
-                .figure(left, Figure::of(Value::NotApplicable(reason(feed_logs::NOT_AN_OCCURRENCE))));
+                .figure(left, Figure::of(Value::NotApplicable(reason(feed_logs::NOT_AN_OCCURRENCE))))
+                .figure(pp, Figure::of(value(&child.cells[decision::PP_COST])))
+                .figure(cp, Figure::of(value(&child.cells[decision::CP_COST])));
         }
     }
     t.end_note(&end_note(page, "decisions"));
@@ -153,6 +184,7 @@ pub fn choices_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").id();
     let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::AWAITING)).id();
+    let description = t.text("description", "Description").id();
     t.title(CHOICES.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));
@@ -162,14 +194,18 @@ pub fn choices_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -
         let key = format!("{}-{}", o.born, o.id);
         let cells = &o.cells;
         let when = hour_of(&cells[choice::DATE], o.born);
+        let mut parties = Vec::new();
+        parties.extend(who(&labels, &cells[choice::RECEIVER]));
+        parties.extend(who(&labels, &cells[choice::SENDER]));
         let r = t
             .row(&key)
             .hour(when)
             .at(date, when)
-            .who(name, Who::new(text(&cells[choice::NAME])))
+            .who(name, who_item(text(&cells[choice::NAME]), art_of(&cells[choice::ART])))
             .text(kind, text(&cells[choice::KIND]))
-            .flags(country, who(&labels, &cells[choice::RECEIVER]).into_iter().collect())
-            .text(option, text(&cells[choice::OPTION]));
+            .flags(country, parties)
+            .text(option, text(&cells[choice::OPTION]))
+            .text(description, text(&cells[choice::DESCRIPTION]));
         let r = match &cells[choice::RESOLVED] {
             Cell::Int(at) => r.at(resolved, i32::try_from(*at).unwrap_or(when)),
             _ => r,
@@ -185,7 +221,8 @@ pub fn choices_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -
                 .who(name, Who::new(text(&child.cells[choice::NAME])))
                 .text(kind, text(&child.cells[choice::KIND]))
                 .flags(country, Vec::new())
-                .text(option, text(&child.cells[choice::OPTION]));
+                .text(option, text(&child.cells[choice::OPTION]))
+                .text(description, text(&child.cells[choice::DESCRIPTION]));
         }
     }
     t.end_note(&end_note(page, "events"));

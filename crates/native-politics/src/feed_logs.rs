@@ -2,12 +2,20 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
-use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
 use dataset::log::{Amendment, Birth, Child, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
-use replay_data::rows::TableId;
+use game_model::decisions::{
+    self, CardStatus, CostAccumulator, CostReading, CurrencyCost, EndKind, Lifecycle,
+};
+use replay_data::codec::Decoder;
+use replay_data::event_feed_rows::{
+    EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScriptChange, columns as history_columns,
+    decisions::Operation,
+};
+use replay_data::rows::{FeedEventRow, TableId, TagHolderRow};
 use widget_core::model::Cell;
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
@@ -21,13 +29,14 @@ pub const TIMED_OUT: u8 = 14;
 pub const ACTIVATED: u8 = 15;
 pub const COMPLETED: u8 = 16;
 pub const REENABLED: u8 = 18;
+pub const TIMEOUT_EFFECT: u8 = 22;
 pub const DURATION_CHANGED: u8 = 23;
 
-pub const DECISION_NAME: &str = "A decision's name depends on the deciding country's tag, look and ruling group, which is not ported yet; shown by its key";
-pub const EVENT_NAME: &str = "An event's title comes from the recording's event definitions, which the folds cannot read yet; shown by its key";
 pub const NO_TOKEN: &str = "The recording names no decision or event for this occurrence";
 pub const NO_COUNTRY: &str = "The recording names no country for this occurrence";
 pub const NO_TARGET: &str = "The decision has no target country";
+pub const NO_SENDER: &str = "The event has no separate sender";
+pub const NO_DESCRIPTION: &str = "The event has no description in the recording's content";
 pub const OPENED_BEFORE: &str = "The occurrence opened before its first recorded event";
 pub const NOT_AN_OCCURRENCE: &str = "Not applicable to one of the occurrence's events";
 pub const AWAITING: &str = "Awaiting choice";
@@ -35,16 +44,58 @@ pub const NO_OPTION: &str = "The chosen option was not recorded";
 
 pub const TAKEN: &str = "Taken";
 pub const ACTIVE: &str = "Active";
+pub const AVAILABLE_WORD: &str = "Available";
 pub const DONE: &str = "Completed";
+pub const FAILED_WORD: &str = "Failed";
+pub const ABORTED_WORD: &str = "Aborted";
 pub const CANCELLED_WORD: &str = "Cancelled";
 pub const TIMED_OUT_WORD: &str = "Timed out";
 pub const REMOVED_WORD: &str = "Removed";
+pub const REENABLE_COOLDOWN_WORD: &str = "Re-enable cooldown";
 pub const CHOSEN: &str = "Chosen";
 
-const FEED_FIELDS: [&str; 10] = ["hour", "read_hour", "kind", "actor_id", "target_id", "token", "days", "opener", "option", "country_target"];
-const OWN: usize = HOLDER_TABLES.len();
+const FEED_FIELDS: [&str; 17] = [
+    "hour",
+    "read_hour",
+    "kind",
+    "actor_id",
+    "actor_slot",
+    "target_id",
+    "target_slot",
+    "token",
+    "days",
+    "opener",
+    "option",
+    "country_target",
+    "instance",
+    "lifecycle",
+    "political_power",
+    "command_power",
+    "coverage",
+];
+pub(crate) const APPEARANCE_FIELDS: [&str; 1] = ["cosmetic_tag"];
+pub(crate) const PARTY_FIELDS: [&str; 2] = ["is_ruling", "token"];
+pub(crate) const HISTORY_FIELDS: [&str; 5] = ["generation", "read_hour", "coverage", "events", "script_refusals"];
 
-const INPUTS: [Input; 3] = [HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::FeedEvents, columns: &FEED_FIELDS, keyed: false }];
+const OWN: usize = HOLDER_TABLES.len();
+const APPEARANCE: usize = OWN + 1;
+const PARTIES: usize = OWN + 2;
+const HISTORY: usize = OWN + 3;
+
+const DECISION_INPUTS: [Input; 6] = [
+    HOLDER_TABLES[0],
+    HOLDER_TABLES[1],
+    Input { table: TableId::FeedEvents, columns: &FEED_FIELDS, keyed: false },
+    Input { table: TableId::CountryAppearance, columns: &APPEARANCE_FIELDS, keyed: true },
+    Input { table: TableId::PoliticalParties, columns: &PARTY_FIELDS, keyed: false },
+    Input { table: TableId::EventFeedHistory, columns: &HISTORY_FIELDS, keyed: true },
+];
+
+const CHOICE_INPUTS: [Input; 3] = [
+    HOLDER_TABLES[0],
+    HOLDER_TABLES[1],
+    Input { table: TableId::FeedEvents, columns: &FEED_FIELDS, keyed: false },
+];
 
 pub static DECISIONS: Descriptor = Descriptor {
     name: "politics.decisions",
@@ -54,22 +105,25 @@ pub static DECISIONS: Descriptor = Descriptor {
     key: "One occurrence for every decision the recording saw taken or activated, born at its first recorded event; its child rows are the decision's dated events, linked by the recording's opener",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour of the decision's first recorded event; on a child row, the event's hour").label("Date"),
-        ColumnSpec::new("decision", CellKind::Text, "The decision's key, partial naming why while its localised name is not ported; on a child row, what happened").label("Decision"),
+        ColumnSpec::new("decision", CellKind::Text, "The decision's localised name from the recording's own content using the deciding country's tag, cosmetic tag and ruling group at the hour, or partial naming why; on a child row, what happened").label("Decision"),
         ColumnSpec::new("category", CellKind::Text, "The localised name of the decision's category from the recording's own decision definitions; not recorded naming why").label("Category"),
         ColumnSpec::new("actor", CellKind::Value, "The deciding country's holder slot when the decision opened; not recorded naming why").label("Country"),
         ColumnSpec::new("target", CellKind::Value, "The target country's holder slot; not applicable for a decision without one").label("Target"),
-        ColumnSpec::new("status", CellKind::Text, "Taken, Active, Completed, Cancelled, Timed out or Removed by its latest recorded event; not recorded naming the hours while an active decision's events were not recorded since").label("Status"),
+        ColumnSpec::new("status", CellKind::Text, "Taken, Active, Available, Completed, Failed, Aborted, Cancelled, Timed out, Removed or Unsupported by its latest recorded event and event-feed-history lifecycle; not recorded naming the hours while an active decision's events were not recorded since").label("Status"),
         ColumnSpec::new("timer", CellKind::Value, "The decision's timer in days from its latest timed event; not applicable without one").label("Timer").unit("days"),
         ColumnSpec::new("timer-from", CellKind::Value, "The game hour the timer was read from").label("Timer from"),
         ColumnSpec::new("country", CellKind::Value, "The deciding country's holder slot: the column a view filters on").indexed(),
+        ColumnSpec::new("pp-cost", CellKind::Value, "The political power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no political power was charged; not recorded or partial naming why").label("PP cost").unit("PP").decimals(5),
+        ColumnSpec::new("cp-cost", CellKind::Value, "The command power spent on this decision from its recorded balance deltas, in hundred-thousandths of a point; not applicable when no command power was charged; not recorded or partial naming why").label("CP cost").unit("CP").decimals(5),
+        ColumnSpec::new("art", CellKind::Art, "The decision's sprite handle from the recording's decision and sprite definitions; empty when absent or refused").label("Icon"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap and an active decision's status becomes not recorded until its next event; a decision whose opening came before the stretch is begun at its first recorded event, saying so; whether a mission failed or was aborted is read from the event feed history, which is not ported, so such a decision keeps its latest event's status",
+    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap and an active decision's status becomes not recorded until its next event; a decision whose opening came before the stretch is begun at its first recorded event, saying so; when country appearance or political parties are unavailable at the hour, decision names are marked partial because overrides could not be checked; when event feed history is absent, incomplete or refused, mission lifecycle states are not recorded naming why; on a partial feed read, costs are withheld",
 };
 
-pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECISIONS, inputs: &INPUTS, kind: Kind::Log, seed: Seed::RunStart, open: open_decisions };
+pub static DECISIONS_DATASET: StreamDataset = StreamDataset { descriptor: &DECISIONS, inputs: &DECISION_INPUTS, kind: Kind::Log, seed: Seed::RunStart, open: open_decisions };
 
 pub static CHOICES: Descriptor = Descriptor {
     name: "politics.event-choices",
@@ -79,20 +133,23 @@ pub static CHOICES: Descriptor = Descriptor {
     key: "One occurrence for every country or news event the recording saw fire, born at its firing; the option chosen is its child row, linked by the recording's opener",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the event fired; on a child row, the hour the option was chosen").label("Date"),
-        ColumnSpec::new("event", CellKind::Text, "The event's key, partial naming why while event titles are not read; on a child row, what happened").label("Event"),
+        ColumnSpec::new("event", CellKind::Text, "The event's localised title from the recording's own event definitions, or partial naming why; on a child row, what happened").label("Event"),
         ColumnSpec::new("kind", CellKind::Text, "Country event or News event").label("Kind"),
         ColumnSpec::new("receiver", CellKind::Value, "The receiving country's holder slot; not recorded naming why").label("Country"),
-        ColumnSpec::new("option", CellKind::Text, "The chosen option by its recorded ordinal, as Option n; not applicable while awaiting a choice").label("Choice"),
+        ColumnSpec::new("option", CellKind::Text, "The chosen option's localised text from the recording's own event definitions, or partial naming why; not applicable while awaiting a choice").label("Choice"),
         ColumnSpec::new("resolved", CellKind::Value, "The game hour the option was chosen; not applicable while awaiting").label("Resolved"),
         ColumnSpec::new("country", CellKind::Value, "The receiving country's holder slot: the column a view filters on").indexed(),
+        ColumnSpec::new("sender", CellKind::Value, "The sending country's holder slot when distinct from the receiver; not applicable when none").label("Sender"),
+        ColumnSpec::new("description", CellKind::Text, "The event's localised description from the recording's own event definitions; not applicable when none; not recorded or partial naming why").label("Description"),
+        ColumnSpec::new("art", CellKind::Art, "The event's picture sprite handle from the recording's event and sprite definitions; empty when absent or refused").label("Icon"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap; an option chosen for an event fired before the stretch is begun as its own occurrence, saying so; option texts come from the event definitions, which are not read, so an option is shown by its ordinal",
+    missing: "An hour whose feed events are not complete, or that no session recorded, is dark: the log places it as a gap; an option chosen for an event fired before the stretch is begun as its own occurrence, saying so; when an event definition, title, description or option text is absent, ambiguous or uses unexpanded scripted text, the cell is partial or not recorded naming why",
 };
 
-pub static CHOICES_DATASET: StreamDataset = StreamDataset { descriptor: &CHOICES, inputs: &INPUTS, kind: Kind::Log, seed: Seed::RunStart, open: open_choices };
+pub static CHOICES_DATASET: StreamDataset = StreamDataset { descriptor: &CHOICES, inputs: &CHOICE_INPUTS, kind: Kind::Log, seed: Seed::RunStart, open: open_choices };
 
 pub mod decision {
     pub const DATE: usize = 0;
@@ -104,6 +161,9 @@ pub mod decision {
     pub const TIMER: usize = 6;
     pub const TIMER_FROM: usize = 7;
     pub const COUNTRY: usize = 8;
+    pub const PP_COST: usize = 9;
+    pub const CP_COST: usize = 10;
+    pub const ART: usize = 11;
 }
 
 pub mod choice {
@@ -114,6 +174,9 @@ pub mod choice {
     pub const OPTION: usize = 4;
     pub const RESOLVED: usize = 5;
     pub const COUNTRY: usize = 6;
+    pub const SENDER: usize = 7;
+    pub const DESCRIPTION: usize = 8;
+    pub const ART: usize = 9;
 }
 
 fn open_decisions(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
@@ -122,6 +185,392 @@ fn open_decisions(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
 
 fn open_choices(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(FeedLog::new(Which::Choices, facts))
+}
+
+pub(crate) struct LookTracker {
+    cosmetic: usize,
+    party_ruling: usize,
+    party_token: usize,
+    ruling_parties: HashMap<u32, BTreeMap<u32, String>>,
+    parties_synced: bool,
+}
+
+impl LookTracker {
+    pub(crate) fn new() -> Self {
+        Self {
+            cosmetic: fold::column(TableId::CountryAppearance, "cosmetic_tag"),
+            party_ruling: fold::column(TableId::PoliticalParties, "is_ruling"),
+            party_token: fold::column(TableId::PoliticalParties, "token"),
+            ruling_parties: HashMap::new(),
+            parties_synced: false,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.ruling_parties.clear();
+        self.parties_synced = false;
+    }
+
+    pub(crate) fn update_parties(&mut self, parties: &In<'_>) {
+        if !parties.complete() {
+            self.ruling_parties.clear();
+            self.parties_synced = false;
+            return;
+        }
+        let put = |map: &mut HashMap<u32, BTreeMap<u32, String>>, key: u128, token: Option<String>| {
+            let country = (key >> 32) as u32;
+            let party = key as u32;
+            match token {
+                Some(token) => {
+                    map.entry(country).or_default().insert(party, token);
+                }
+                None => {
+                    if let Some(entries) = map.get_mut(&country) {
+                        entries.remove(&party);
+                        if entries.is_empty() {
+                            map.remove(&country);
+                        }
+                    }
+                }
+            }
+        };
+        let read_ruling = |slot: u32| {
+            (parties.number(self.party_ruling, slot).unwrap_or(0) != 0)
+                .then(|| parties.text(self.party_token, slot).and_then(utf8_nonempty).map(str::to_owned))
+                .flatten()
+        };
+        if parties.whole || parties.moved || !self.parties_synced {
+            self.ruling_parties.clear();
+            for (slot, key) in parties.rows() {
+                if let Some(token) = read_ruling(slot) {
+                    put(&mut self.ruling_parties, key, Some(token));
+                }
+            }
+            self.parties_synced = true;
+        } else {
+            for &(_, key) in parties.deleted() {
+                put(&mut self.ruling_parties, key, None);
+            }
+            for (slot, key) in parties.touched() {
+                put(&mut self.ruling_parties, key, read_ruling(slot));
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Decision name resolution requires the deciding country's tag, appearance and ruling group at the hour")]
+    pub(crate) fn decision_name(
+        &self,
+        definitions: &Definitions,
+        names: &Names,
+        holding: &Holding,
+        appearance: &In<'_>,
+        parties: &In<'_>,
+        slot: Option<u32>,
+        actor_id: Option<u32>,
+        token: &str,
+    ) -> TextValue {
+        let tag = slot.and_then(|s| match holding.holder(s)? {
+            Holder::One { tag, .. } => Some(tag),
+            Holder::Many(_) => None,
+        });
+        let missing = if tag.is_none() {
+            Some("Decision country identity is unavailable at this hour".to_owned())
+        } else if !appearance.complete() {
+            Some(format!("Country appearance is unavailable ({})", appearance.refusal(TableId::CountryAppearance)))
+        } else if !parties.complete() {
+            Some(format!("Political parties are unavailable ({})", parties.refusal(TableId::PoliticalParties)))
+        } else {
+            None
+        };
+        if let (Some(tag), None) = (tag, &missing) {
+            let ids = actor_id.into_iter().chain(slot.into_iter().flat_map(|s| holding.ids_of_slot(s)));
+            let mut cosmetic = "";
+            let mut ruling = "";
+            for id in ids {
+                if cosmetic.is_empty()
+                    && let Some(row) = appearance.find(u128::from(id))
+                    && let Some(text) = appearance.text(self.cosmetic, row).and_then(utf8_nonempty)
+                {
+                    cosmetic = text;
+                }
+                if ruling.is_empty()
+                    && let Some(group) = self.ruling_parties.get(&id).and_then(|entries| entries.values().next())
+                {
+                    ruling = group.as_str();
+                }
+                if !cosmetic.is_empty() && !ruling.is_empty() {
+                    break;
+                }
+            }
+            return match definitions.decision_name_key(token, tag, cosmetic, ruling) {
+                Ok(Some(key)) => names.text(&key),
+                Ok(None) => partial(token, "The decision is not defined in the recording's content"),
+                Err(why) => partial(token, &why),
+            };
+        }
+        let missing_why = missing.unwrap_or_else(|| "Decision naming inputs were unavailable at this hour".to_owned());
+        match definitions.decision_name_key(token, tag.unwrap_or(""), "", "") {
+            Ok(Some(key)) => match names.text(&key) {
+                TextValue::Known(text) => TextValue::Partial {
+                    text,
+                    reason: reason(&format!("{missing_why}; decision name overrides could not be checked")),
+                    bound: Bound::Partial,
+                },
+                other => other,
+            },
+            Ok(None) => partial(token, "The decision is not defined in the recording's content"),
+            Err(why) => partial(token, &why),
+        }
+    }
+}
+
+pub(crate) struct HistoryReader {
+    generation: usize,
+    read_hour: usize,
+    coverage: usize,
+    events: usize,
+    script_refusals: usize,
+}
+
+pub(crate) struct DecodedHistory {
+    generation: u64,
+    read_hour: i32,
+    coverage: EventFeedCoverage,
+    script_refusals: u8,
+    events: Vec<EventFeedEvent>,
+}
+
+impl HistoryReader {
+    pub(crate) fn new() -> Self {
+        Self {
+            generation: fold::column(TableId::EventFeedHistory, "generation"),
+            read_hour: fold::column(TableId::EventFeedHistory, "read_hour"),
+            coverage: fold::column(TableId::EventFeedHistory, "coverage"),
+            events: fold::column(TableId::EventFeedHistory, "events"),
+            script_refusals: fold::column(TableId::EventFeedHistory, "script_refusals"),
+        }
+    }
+
+    fn decode_pack(&self, history: &In<'_>) -> Result<DecodedHistory, &'static str> {
+        if !history.complete() {
+            return Err(decisions::EVENT_FEED_HISTORY_NOT_RECORDED);
+        }
+        let Some(row) = history.find(0) else {
+            return Err(decisions::EVENT_FEED_HISTORY_NOT_RECORDED);
+        };
+        let generation = history.number(self.generation, row).map(|n| n as u64).ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
+        let read_hour = history.number(self.read_hour, row).and_then(|n| i32::try_from(n).ok()).ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
+        let coverage = history
+            .opaque::<EventFeedCoverage>(self.coverage, row)
+            .and_then(Result::ok)
+            .ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
+        let script_refusals = history.number(self.script_refusals, row).and_then(|n| u8::try_from(n).ok()).ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
+        let bytes = history.list(self.events, row).ok_or(decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
+        let stub = EventFeedHistoryRow { generation, read_hour, ..EventFeedHistoryRow::default() };
+        let mut decoder = Decoder::new(bytes);
+        let events = history_columns::decode(&stub, &mut decoder).map_err(|_| decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
+        decoder.finish().map_err(|_| decisions::EVENT_FEED_HISTORY_INCOMPLETE)?;
+        Ok(DecodedHistory { generation, read_hour, coverage, script_refusals, events })
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Decision lifecycle lookup checks the event's generation, sequence, read hour, actor, instance and lifecycle against the history pack")]
+    pub(crate) fn resolve(
+        &self,
+        history: &In<'_>,
+        cache: &mut Option<Result<DecodedHistory, &'static str>>,
+        generation: u64,
+        sequence: u64,
+        read_hour: i32,
+        kind: u8,
+        actor_id: Option<u32>,
+        event_instance: Option<u32>,
+        event_lifecycle: Option<i32>,
+    ) -> Lifecycle {
+        let Some(actor_id) = actor_id else {
+            return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
+        };
+        let pack = match cache.get_or_insert_with(|| self.decode_pack(history)) {
+            Ok(pack) => pack,
+            Err(why) => return Lifecycle::NotRecorded { reason: why },
+        };
+        if pack.generation != generation
+            || pack.read_hour != read_hour
+            || pack.coverage != EventFeedCoverage::Complete
+            || pack.script_refusals != 0
+        {
+            return Lifecycle::NotRecorded { reason: decisions::EVENT_FEED_HISTORY_INCOMPLETE };
+        }
+        let owner_refused = pack.events.iter().any(|ev| {
+            ev.generation == generation
+                && ev.actor.id == actor_id
+                && matches!(
+                    ev.script.and_then(|script| script.change),
+                    Some(EventFeedScriptChange::Decision(change))
+                        if matches!(change.operation, Operation::Refused | Operation::Invalidate)
+                )
+        });
+        if owner_refused {
+            return Lifecycle::NotRecorded { reason: decisions::COUNTRY_DECISION_STATE_REFUSED };
+        }
+        let mut matched = pack.events.iter().filter(|ev| ev.generation == generation && ev.sequence == sequence);
+        let (Some(ev), None) = (matched.next(), matched.next()) else {
+            return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
+        };
+        if ev.source as u8 != kind || ev.actor.id != actor_id {
+            return Lifecycle::NotRecorded { reason: decisions::DECISION_OCCURRENCE_NOT_FOUND };
+        }
+        let Some(script) = ev.script else {
+            return Lifecycle::NotRecorded { reason: decisions::DECISION_CONTAINER_NOT_RECORDED };
+        };
+        let change = match script.change {
+            Some(EventFeedScriptChange::Decision(change)) => Some(change),
+            Some(_) => return Lifecycle::NotRecorded { reason: decisions::DECISION_CONTAINER_NOT_RECORDED },
+            None => None,
+        };
+        let expects_lifecycle = matches!(kind, TIMED_OUT | COMPLETED | ACTIVATED | DURATION_CHANGED);
+        decisions::resolve_lifecycle_change(
+            change.map(|c| c.container),
+            change.is_some_and(|c| matches!(c.operation, Operation::Store | Operation::Update | Operation::PassCut)),
+            expects_lifecycle,
+            event_instance,
+            script.instance,
+            event_lifecycle,
+            script.lifecycle,
+            read_hour,
+        )
+    }
+}
+
+pub(crate) struct ResolvedEvent {
+    pub(crate) title: TextValue,
+    pub(crate) description: Option<TextValue>,
+    pub(crate) art: Cell,
+    pub(crate) options: Result<Vec<TextValue>, String>,
+}
+
+pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &str) -> ResolvedEvent {
+    match definitions.event(token) {
+        Ok(Some(ev)) => {
+            let title = match ev.title_key {
+                Ok(Some(key)) => names.text(&key),
+                Ok(None) => partial(token, "The event has no title in the recording's content"),
+                Err(why) => partial(token, &why),
+            };
+            let description = match ev.description_key {
+                Ok(Some(key)) => Some(names.text(&key)),
+                Ok(None) => None,
+                Err(why) => Some(TextValue::NotRecorded(reason(&why))),
+            };
+            let short = title.text().map_or(token, |t| t.as_str());
+            let art = match ev.picture {
+                Ok(Some(pic)) => Cell::Art(dataset::art::sprite(&pic, short)),
+                Ok(None) | Err(_) => Cell::Empty,
+            };
+            let options = Ok(ev
+                .option_keys
+                .into_iter()
+                .enumerate()
+                .map(|(ordinal, key)| {
+                    let fallback = format!("Option {}", ordinal + 1);
+                    match key {
+                        Ok(Some(key)) => names.text(&key),
+                        Ok(None) => partial(&fallback, "The event option has no localisation key in the recording's content"),
+                        Err(why) => partial(&fallback, &why),
+                    }
+                })
+                .collect());
+            ResolvedEvent { title, description, art, options }
+        }
+        Ok(None) => {
+            let why = format!("Event {token} is absent from the recording's content");
+            ResolvedEvent {
+                title: partial(token, &why),
+                description: Some(TextValue::NotRecorded(reason(&why))),
+                art: Cell::Empty,
+                options: Err(why),
+            }
+        }
+        Err(why) => ResolvedEvent {
+            title: partial(token, &why),
+            description: Some(TextValue::NotRecorded(reason(&why))),
+            art: Cell::Empty,
+            options: Err(why),
+        },
+    }
+}
+
+pub(crate) fn resolve_event_option(definitions: &Definitions, names: &Names, token: Option<&str>, ordinal: Option<i64>) -> TextValue {
+    let Some(ord) = ordinal.filter(|&o| o >= 0) else {
+        return TextValue::NotRecorded(reason(NO_OPTION));
+    };
+    let fallback = format!("Option {}", ord + 1);
+    let Some(token) = token else {
+        return partial(&fallback, NO_TOKEN);
+    };
+    let Ok(index) = usize::try_from(ord) else {
+        return partial(&fallback, "The recorded option ordinal is out of range");
+    };
+    match definitions.event(token) {
+        Ok(Some(ev)) => match ev.option_keys.get(index) {
+            Some(Ok(Some(key))) => names.text(key),
+            Some(Ok(None)) => partial(&fallback, "The event option has no localisation key in the recording's content"),
+            Some(Err(why)) => partial(&fallback, why),
+            None => partial(&fallback, &format!("Event {token} option {index} is absent from the recording's content")),
+        },
+        Ok(None) => partial(&fallback, &format!("Event {token} is absent from the recording's content")),
+        Err(why) => partial(&fallback, &why),
+    }
+}
+
+pub(crate) fn decision_art(definitions: &Definitions, token: &str, name: &TextValue) -> Cell {
+    match definitions.decision_icon(token) {
+        Ok(Some(sprite)) => {
+            let short = name.text().map_or(token, |t| t.as_str());
+            Cell::Art(dataset::art::sprite(&sprite, short))
+        }
+        Ok(None) | Err(_) => Cell::Empty,
+    }
+}
+
+pub(crate) fn read_optional_i64(rows: &In<'_>, column: usize, slot: u32) -> Option<Option<i64>> {
+    if !rows.recorded(column, slot) {
+        None
+    } else {
+        Some(rows.number(column, slot))
+    }
+}
+
+pub(crate) fn cost_cell(cost: CurrencyCost) -> Cell {
+    match cost {
+        CurrencyCost::NotApplicable(why) => Cell::Value(Value::NotApplicable(reason(why))),
+        CurrencyCost::NotRecorded(why) => Cell::Value(Value::NotRecorded(reason(why))),
+        CurrencyCost::Known(raw) => Fixed::new(raw, 5).map_or_else(
+            |_| Cell::Value(Value::NotRecorded(reason("The recorded decision power cost is out of range"))),
+            |fixed| Cell::Value(Value::known(fixed)),
+        ),
+        CurrencyCost::Partial { spent_raw, reason: why } => Fixed::new(spent_raw, 5).map_or_else(
+            |_| Cell::Value(Value::NotRecorded(reason(why))),
+            |fixed| Cell::Value(Value::partial(fixed, reason(why), Bound::Partial)),
+        ),
+    }
+}
+
+pub(crate) fn lifecycle_text(state: Lifecycle) -> Option<TextValue> {
+    match state {
+        Lifecycle::Active => Some(text_known(ACTIVE)),
+        Lifecycle::Available => Some(text_known(AVAILABLE_WORD)),
+        Lifecycle::Completed => Some(text_known(DONE)),
+        Lifecycle::Failed { .. } => Some(text_known(FAILED_WORD)),
+        Lifecycle::Aborted => Some(text_known(ABORTED_WORD)),
+        Lifecycle::ReEnableCooldown => Some(text_known(REENABLE_COOLDOWN_WORD)),
+        Lifecycle::Unsupported { raw } => Some(partial(&format!("Unsupported (state {raw})"), "The decision's native lifecycle state is unsupported")),
+        Lifecycle::NotApplicable { .. } => None,
+        Lifecycle::NotRecorded { reason: why } => Some(TextValue::NotRecorded(reason(why))),
+    }
+}
+
+fn utf8_nonempty(bytes: &[u8]) -> Option<&str> {
+    std::str::from_utf8(bytes).ok().filter(|text| !text.is_empty())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,19 +585,35 @@ struct Edge {
     read: i32,
     kind: u8,
     actor: Option<u32>,
+    actor_slot: Option<u32>,
     target: Option<u32>,
+    target_slot: Option<u32>,
     token: Option<String>,
     days: Option<i64>,
     opener: Option<u64>,
     option: Option<i64>,
     country_target: Option<u32>,
+    instance: Option<u32>,
+    lifecycle: Option<i32>,
+    political_power: Option<Option<i64>>,
+    command_power: Option<Option<i64>>,
 }
 
 struct Occurrence {
     born: i32,
     cells: Vec<Cell>,
     children: Vec<Child>,
-    status: Option<&'static str>,
+    token: Option<String>,
+    card_status: Option<CardStatus>,
+    latest_end: Option<EndKind>,
+    has_timer: bool,
+    has_active_edge: bool,
+    has_selected_edge: bool,
+    first_instance: Option<u32>,
+    instance_mismatch: bool,
+    end_lifecycle: Option<Lifecycle>,
+    latest_lifecycle: Option<Lifecycle>,
+    costs: CostAccumulator,
     unread: Option<String>,
     touched: bool,
     index: Option<Vec<(u8, u64)>>,
@@ -160,8 +625,11 @@ pub struct FeedLog {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     holding: Holding,
-    fields: [usize; 10],
+    look: LookTracker,
+    history: HistoryReader,
+    fields: [usize; 17],
     seen: HashSet<u128>,
+    partial_reads: HashSet<i32>,
     open: HashMap<(u64, u64), u64>,
     occurrences: BTreeMap<u64, Occurrence>,
     next: u64,
@@ -173,8 +641,12 @@ fn int(n: i64) -> Cell {
     Cell::Int(n)
 }
 
+fn text_known(text: &str) -> TextValue {
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(NO_TOKEN)), TextValue::Known)
+}
+
 fn words(text: &str) -> Cell {
-    Cell::Text(Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(NO_TOKEN)), TextValue::Known))
+    Cell::Text(text_known(text))
 }
 
 fn absent(why: &str) -> Cell {
@@ -188,13 +660,28 @@ fn partial(text: &str, why: &str) -> TextValue {
     }
 }
 
-fn status_word(kind: u8) -> Option<&'static str> {
+fn end_kind(kind: u8) -> Option<EndKind> {
     match kind {
-        COMPLETED => Some(DONE),
-        CANCELLED => Some(CANCELLED_WORD),
-        TIMED_OUT => Some(TIMED_OUT_WORD),
-        REMOVED => Some(REMOVED_WORD),
+        COMPLETED => Some(EndKind::Completed),
+        CANCELLED => Some(EndKind::Cancelled),
+        TIMED_OUT => Some(EndKind::TimedOut),
+        REMOVED => Some(EndKind::Removed),
         _ => None,
+    }
+}
+
+fn card_status_text(status: CardStatus) -> TextValue {
+    match status {
+        CardStatus::Active => text_known(ACTIVE),
+        CardStatus::Available => text_known(AVAILABLE_WORD),
+        CardStatus::Taken => text_known(TAKEN),
+        CardStatus::Completed => text_known(DONE),
+        CardStatus::Failed => text_known(FAILED_WORD),
+        CardStatus::Aborted => text_known(ABORTED_WORD),
+        CardStatus::Cancelled => text_known(CANCELLED_WORD),
+        CardStatus::TimedOut => text_known(TIMED_OUT_WORD),
+        CardStatus::Removed => text_known(REMOVED_WORD),
+        CardStatus::Unsupported(raw) => partial(&format!("Unsupported (state {raw})"), "The decision's native lifecycle state is unsupported"),
     }
 }
 
@@ -211,7 +698,7 @@ fn edge_word(kind: u8) -> &'static str {
         19 => "Removal effect",
         20 => "Cancellation effect",
         21 => "Completion effect",
-        22 => "Timeout effect",
+        TIMEOUT_EFFECT => "Timeout effect",
         SCRIPT_EVENT => "Country event fired",
         NEWS_EVENT => "News event fired",
         EVENT_OPTION => CHOSEN,
@@ -230,8 +717,11 @@ impl FeedLog {
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
             holding: Holding::default(),
+            look: LookTracker::new(),
+            history: HistoryReader::new(),
             fields: FEED_FIELDS.map(|name| fold::column(TableId::FeedEvents, name)),
             seen: HashSet::new(),
+            partial_reads: HashSet::new(),
             open: HashMap::new(),
             occurrences: BTreeMap::new(),
             next: 0,
@@ -242,7 +732,9 @@ impl FeedLog {
 
     fn reset(&mut self) {
         self.holding = Holding::default();
+        self.look.reset();
         self.seen.clear();
+        self.partial_reads.clear();
         self.open.clear();
         self.occurrences.clear();
         self.next = 0;
@@ -251,21 +743,28 @@ impl FeedLog {
     }
 
     fn read(&self, rows: &In<'_>, at: u32, key: u128) -> Option<Edge> {
-        let [hour, read, kind, actor, target, token, days, opener, option, country_target] = self.fields;
+        let [hour, read, kind, actor, actor_slot, target, target_slot, token, days, opener, option, country_target, instance, lifecycle, pp, cp, _] = self.fields;
         let n = |column: usize| rows.number(column, at);
         let id = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&id| id != 0);
+        let slot_of = |column: usize| n(column).and_then(|raw| u32::try_from(raw).ok()).filter(|&s| s != TagHolderRow::NONE);
         Some(Edge {
             key,
             hour: i32::try_from(n(hour)?).ok()?,
             read: i32::try_from(n(read)?).ok()?,
             kind: u8::try_from(n(kind)?).ok()?,
             actor: id(actor),
+            actor_slot: slot_of(actor_slot),
             target: id(target),
+            target_slot: slot_of(target_slot),
             token: rows.text(token, at).filter(|bytes| !bytes.is_empty()).map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
             days: n(days),
             opener: n(opener).and_then(|raw| u64::try_from(raw).ok()),
             option: n(option),
             country_target: id(country_target),
+            instance: n(instance).and_then(|raw| u32::try_from(raw).ok()),
+            lifecycle: n(lifecycle).and_then(|raw| i32::try_from(raw).ok()),
+            political_power: read_optional_i64(rows, pp, at),
+            command_power: read_optional_i64(rows, cp, at),
         })
     }
 
@@ -276,8 +775,18 @@ impl FeedLog {
         }
     }
 
-    fn slot(&self, id: Option<u32>, none: &str) -> (Cell, Option<u64>) {
-        let Some(id) = id else { return (Cell::Text(TextValue::NotRecorded(reason(none))), None) };
+    fn slot(&self, recorded_slot: Option<u32>, id: Option<u32>, none: &str) -> (Cell, Option<u64>) {
+        if let Some(slot) = recorded_slot
+            && self.holding.held(slot)
+        {
+            return (int(i64::from(slot)), Some(u64::from(slot)));
+        }
+        let Some(id) = id else {
+            return match recorded_slot {
+                Some(slot) => (Cell::Text(TextValue::NotRecorded(reason(&format!("No country held slot {slot} at this hour")))), None),
+                None => (Cell::Text(TextValue::NotRecorded(reason(none))), None),
+            };
+        };
         match self.holding.slots_of_id(id).find(|&slot| self.holding.held(slot)) {
             Some(slot) => (int(i64::from(slot)), Some(u64::from(slot))),
             None => (Cell::Text(TextValue::NotRecorded(reason(&format!("No country held the recorded country {id} at this hour")))), None),
@@ -292,32 +801,119 @@ impl FeedLog {
         })
     }
 
-    fn birth(&mut self, at: i32, edge: &Edge, opened_before: bool) -> u64 {
+    fn birth(&mut self, at: i32, edge: &Edge, opened_before: bool, appearance: Option<&In<'_>>, parties: Option<&In<'_>>) -> u64 {
         let id = self.next;
         self.next += 1;
-        let name = match (&edge.token, self.which) {
-            (Some(token), Which::Decisions) => Cell::Text(partial(token, DECISION_NAME)),
-            (Some(token), Which::Choices) => Cell::Text(partial(token, EVENT_NAME)),
-            (None, _) => Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))),
-        };
         let (cells, slot) = match self.which {
             Which::Decisions => {
-                let (actor, slot) = self.slot(edge.actor, NO_COUNTRY);
-                let target = match edge.country_target.or(edge.target).filter(|&target| Some(target) != edge.actor) {
-                    Some(target) => self.slot(Some(target), NO_TARGET).0,
-                    None => absent(NO_TARGET),
+                let (actor, slot) = self.slot(edge.actor_slot, edge.actor, NO_COUNTRY);
+                let actor_u32 = slot.and_then(|s| u32::try_from(s).ok());
+                let (name, art) = match &edge.token {
+                    Some(token) => {
+                        let resolved = match (appearance, parties) {
+                            (Some(appearance), Some(parties)) => self.look.decision_name(&self.definitions, &self.names, &self.holding, appearance, parties, actor_u32, edge.actor, token),
+                            _ => partial(token, "Decision naming tables were not opened"),
+                        };
+                        let art = decision_art(&self.definitions, token, &resolved);
+                        (Cell::Text(resolved), art)
+                    }
+                    None => (Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), Cell::Empty),
+                };
+                let target = match edge.country_target {
+                    Some(target_id) if Some(target_id) != edge.actor => self.slot(None, Some(target_id), NO_TARGET).0,
+                    _ => match (edge.target_slot, edge.target) {
+                        (Some(ts), _) if Some(u64::from(ts)) != slot => self.slot(Some(ts), edge.target, NO_TARGET).0,
+                        (None, Some(tid)) if Some(tid) != edge.actor => self.slot(None, Some(tid), NO_TARGET).0,
+                        _ => absent(NO_TARGET),
+                    },
                 };
                 let category = edge.token.as_deref().map_or_else(|| Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))), |token| self.category(token));
-                (vec![int(i64::from(edge.hour)), name, category, actor, target, Cell::Empty, absent("The decision has no timer"), Cell::Empty, Cell::Empty], slot)
+                (
+                    vec![
+                        int(i64::from(edge.hour)),
+                        name,
+                        category,
+                        actor,
+                        target,
+                        Cell::Empty,
+                        absent("The decision has no timer"),
+                        Cell::Empty,
+                        Cell::Empty,
+                        absent(decisions::NO_SELECTION_COST),
+                        absent(decisions::NO_SELECTION_COST),
+                        art,
+                    ],
+                    slot,
+                )
             }
             Which::Choices => {
-                let receiver = if edge.kind == EVENT_OPTION { edge.actor } else { edge.target.or(edge.actor) };
-                let (receiver, slot) = self.slot(receiver, NO_COUNTRY);
+                let (recv_slot, recv_id, send_slot, send_id) = if edge.kind == EVENT_OPTION {
+                    (edge.actor_slot, edge.actor, None, None)
+                } else if edge.target_slot.is_some() || edge.target.is_some() {
+                    (edge.target_slot, edge.target, edge.actor_slot, edge.actor)
+                } else {
+                    (edge.actor_slot, edge.actor, None, None)
+                };
+                let (receiver, slot) = self.slot(recv_slot, recv_id, NO_COUNTRY);
+                let sender = if send_slot.is_some() || send_id.is_some() {
+                    let (sender_cell, sender_slot) = self.slot(send_slot, send_id, NO_SENDER);
+                    if sender_slot.is_some() && sender_slot == slot {
+                        absent(NO_SENDER)
+                    } else {
+                        sender_cell
+                    }
+                } else {
+                    absent(NO_SENDER)
+                };
+                let (name, description, art) = match &edge.token {
+                    Some(token) => {
+                        let resolved = resolve_event(&self.definitions, &self.names, token);
+                        let desc = resolved.description.map_or_else(|| Cell::Text(TextValue::NotApplicable(reason(NO_DESCRIPTION))), Cell::Text);
+                        (Cell::Text(resolved.title), desc, resolved.art)
+                    }
+                    None => (
+                        Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))),
+                        Cell::Text(TextValue::NotRecorded(reason(NO_TOKEN))),
+                        Cell::Empty,
+                    ),
+                };
                 let kind = words(if edge.kind == NEWS_EVENT { "News event" } else { "Country event" });
-                (vec![int(i64::from(edge.hour)), name, kind, receiver, Cell::Text(TextValue::NotApplicable(reason(AWAITING))), absent(AWAITING), Cell::Empty], slot)
+                (
+                    vec![
+                        int(i64::from(edge.hour)),
+                        name,
+                        kind,
+                        receiver,
+                        Cell::Text(TextValue::NotApplicable(reason(AWAITING))),
+                        absent(AWAITING),
+                        Cell::Empty,
+                        sender,
+                        description,
+                        art,
+                    ],
+                    slot,
+                )
             }
         };
-        let mut occurrence = Occurrence { born: at, cells, children: Vec::new(), status: None, unread: None, touched: true, index: Some(slot.map(|slot| vec![(self.country_column(), slot)]).unwrap_or_default()) };
+        let mut occurrence = Occurrence {
+            born: at,
+            cells,
+            children: Vec::new(),
+            token: edge.token.clone(),
+            card_status: None,
+            latest_end: None,
+            has_timer: false,
+            has_active_edge: false,
+            has_selected_edge: false,
+            first_instance: None,
+            instance_mismatch: false,
+            end_lifecycle: None,
+            latest_lifecycle: None,
+            costs: CostAccumulator::default(),
+            unread: None,
+            touched: true,
+            index: Some(slot.map(|slot| vec![(self.country_column(), slot)]).unwrap_or_default()),
+        };
         if opened_before {
             occurrence.unread = Some(OPENED_BEFORE.to_owned());
         }
@@ -332,45 +928,135 @@ impl FeedLog {
         }
     }
 
-    fn apply(&mut self, id: u64, edge: &Edge) {
+    fn apply(&mut self, id: u64, edge: &Edge, lifecycle: Option<Lifecycle>) {
         let which = self.which;
+        let partial_read = self.partial_reads.contains(&edge.read);
         let Some(occurrence) = self.occurrences.get_mut(&id) else { return };
         occurrence.touched = true;
         occurrence.unread = occurrence.unread.take().filter(|why| why == OPENED_BEFORE);
+        if occurrence.token.is_none() && edge.token.is_some() {
+            occurrence.token.clone_from(&edge.token);
+        }
         match which {
             Which::Decisions => {
-                if let Some(word) = status_word(edge.kind) {
-                    occurrence.status = Some(word);
-                } else if matches!(edge.kind, ACTIVATED | DURATION_CHANGED) || edge.days.is_some_and(|days| days > 0) {
-                    occurrence.status = occurrence.status.filter(|word| status_word_is_end(word)).or(Some(ACTIVE));
-                } else if occurrence.status.is_none() {
-                    occurrence.status = Some(TAKEN);
+                if let Some(instance) = edge.instance {
+                    match occurrence.first_instance {
+                        None => occurrence.first_instance = Some(instance),
+                        Some(first) if first != instance => occurrence.instance_mismatch = true,
+                        Some(_) => {}
+                    }
+                }
+                if let Some(end) = end_kind(edge.kind) {
+                    occurrence.latest_end = Some(end);
+                    occurrence.end_lifecycle = lifecycle.filter(|s| s.is_applicable());
+                } else if edge.kind == ACTIVATED {
+                    occurrence.latest_end = None;
+                    occurrence.end_lifecycle = None;
+                    occurrence.has_active_edge = true;
+                } else if edge.kind == DURATION_CHANGED {
+                    occurrence.has_active_edge = true;
+                }
+                if edge.kind == SELECTED {
+                    occurrence.has_selected_edge = true;
                 }
                 if matches!(edge.kind, SELECTED | ACTIVATED | DURATION_CHANGED)
                     && let Some(days) = edge.days.filter(|&days| days > 0)
                 {
+                    occurrence.has_timer = true;
                     occurrence.cells[decision::TIMER] = Cell::Value(Value::known(Fixed::from(days)));
                     occurrence.cells[decision::TIMER_FROM] = int(i64::from(edge.hour));
                 }
+                if let Some(state) = lifecycle.filter(|s| s.is_applicable()) {
+                    occurrence.latest_lifecycle = Some(state);
+                }
+                let effective_lifecycle = if occurrence.instance_mismatch {
+                    Some(Lifecycle::NotRecorded { reason: decisions::DECISION_INSTANCE_MISMATCH })
+                } else {
+                    occurrence.end_lifecycle.or(occurrence.latest_lifecycle)
+                };
+                occurrence.card_status = Some(decisions::resolve_card_status(
+                    occurrence.latest_end,
+                    occurrence.has_timer,
+                    occurrence.has_active_edge,
+                    occurrence.has_selected_edge,
+                    effective_lifecycle,
+                ));
+                let reading = CostReading {
+                    chargeable: matches!(edge.kind, SELECTED | TIMEOUT_EFFECT),
+                    partial_read,
+                    political: edge.political_power,
+                    command: edge.command_power,
+                };
+                occurrence.costs.push(reading);
+                let mut edge_cost = CostAccumulator::default();
+                edge_cost.push(reading);
+                let child_status = if occurrence.instance_mismatch {
+                    Cell::Text(TextValue::NotRecorded(reason(decisions::DECISION_INSTANCE_MISMATCH)))
+                } else {
+                    match lifecycle.and_then(lifecycle_text) {
+                        Some(text) if !matches!(text, TextValue::NotRecorded(_)) => Cell::Text(text),
+                        _ => words(edge_word(edge.kind)),
+                    }
+                };
                 let blank = || absent(NOT_AN_OCCURRENCE);
-                occurrence.children.push(Child { hour: edge.hour, cells: vec![int(i64::from(edge.hour)), words(edge_word(edge.kind)), blank(), blank(), blank(), words(edge_word(edge.kind)), edge.days.map_or_else(blank, |days| Cell::Value(Value::known(Fixed::from(days)))), blank(), Cell::Empty] });
+                occurrence.children.push(Child {
+                    hour: edge.hour,
+                    cells: vec![
+                        int(i64::from(edge.hour)),
+                        words(edge_word(edge.kind)),
+                        blank(),
+                        blank(),
+                        blank(),
+                        child_status,
+                        edge.days.map_or_else(blank, |days| Cell::Value(Value::known(Fixed::from(days)))),
+                        blank(),
+                        Cell::Empty,
+                        cost_cell(edge_cost.political()),
+                        cost_cell(edge_cost.command()),
+                        Cell::Empty,
+                    ],
+                });
             }
             Which::Choices => {
-                if edge.kind == EVENT_OPTION {
-                    occurrence.cells[choice::OPTION] = match edge.option.filter(|&option| option >= 0) {
-                        Some(option) => words(&format!("Option {}", option + 1)),
-                        None => Cell::Text(TextValue::NotRecorded(reason(NO_OPTION))),
-                    };
+                let token = edge.token.as_deref().or(occurrence.token.as_deref());
+                let child_option = if edge.kind == EVENT_OPTION {
+                    let chosen = resolve_event_option(&self.definitions, &self.names, token, edge.option);
+                    occurrence.cells[choice::OPTION] = Cell::Text(chosen.clone());
                     occurrence.cells[choice::RESOLVED] = int(i64::from(edge.hour));
-                    occurrence.status = Some(CHOSEN);
-                }
+                    occurrence.card_status = Some(CardStatus::Completed);
+                    Cell::Text(chosen)
+                } else {
+                    absent(NOT_AN_OCCURRENCE)
+                };
                 let blank = || absent(NOT_AN_OCCURRENCE);
-                occurrence.children.push(Child { hour: edge.hour, cells: vec![int(i64::from(edge.hour)), words(edge_word(edge.kind)), blank(), blank(), blank(), blank(), Cell::Empty] });
+                occurrence.children.push(Child {
+                    hour: edge.hour,
+                    cells: vec![
+                        int(i64::from(edge.hour)),
+                        words(edge_word(edge.kind)),
+                        blank(),
+                        blank(),
+                        child_option,
+                        blank(),
+                        Cell::Empty,
+                        blank(),
+                        blank(),
+                        Cell::Empty,
+                    ],
+                });
             }
         }
     }
 
-    fn edge(&mut self, at: i32, edge: &Edge) {
+    fn edge(
+        &mut self,
+        at: i32,
+        edge: &Edge,
+        appearance: Option<&In<'_>>,
+        parties: Option<&In<'_>>,
+        history: Option<&In<'_>>,
+        history_cache: &mut Option<Result<DecodedHistory, &'static str>>,
+    ) {
         let generation = (edge.key >> 64) as u64;
         let sequence = edge.key as u64;
         let opens = match self.which {
@@ -380,13 +1066,18 @@ impl FeedLog {
         let id = match edge.opener.and_then(|opener| self.open.get(&(generation, opener)).copied()).filter(|_| !opens) {
             Some(id) => id,
             None => {
-                let id = self.birth(at, edge, !opens);
+                let id = self.birth(at, edge, !opens, appearance, parties);
                 let link = if opens { sequence } else { edge.opener.unwrap_or(sequence) };
                 self.open.insert((generation, link), id);
                 id
             }
         };
-        self.apply(id, edge);
+        let lifecycle = if self.which == Which::Decisions {
+            history.map(|history| self.history.resolve(history, history_cache, generation, sequence, edge.read, edge.kind, edge.actor, edge.instance, edge.lifecycle))
+        } else {
+            None
+        };
+        self.apply(id, edge, lifecycle);
     }
 
     fn darken(&mut self, hour: i32, dark: Dark) {
@@ -396,7 +1087,7 @@ impl FeedLog {
         }
         self.dark = Some(hour);
         let why = format!("Feed events were not recorded from {hour}");
-        for occurrence in self.occurrences.values_mut().filter(|o| o.status == Some(ACTIVE)) {
+        for occurrence in self.occurrences.values_mut().filter(|o| o.card_status == Some(CardStatus::Active)) {
             occurrence.unread = Some(why.clone());
             occurrence.touched = true;
         }
@@ -406,7 +1097,7 @@ impl FeedLog {
         self.out.lit();
         let Some(first) = self.dark.take() else { return };
         let why = format!("Feed events were not recorded from {first} to {}", hour - 1);
-        for occurrence in self.occurrences.values_mut().filter(|o| o.unread.is_some() && o.status == Some(ACTIVE)) {
+        for occurrence in self.occurrences.values_mut().filter(|o| o.unread.is_some() && o.card_status == Some(CardStatus::Active)) {
             occurrence.unread = Some(why.clone());
             occurrence.touched = true;
         }
@@ -418,14 +1109,21 @@ impl FeedLog {
             occurrence.touched = false;
             let mut cells = occurrence.cells.clone();
             if which == Which::Decisions {
-                cells[decision::STATUS] = match (&occurrence.unread, occurrence.status) {
-                    (Some(why), Some(ACTIVE)) if why != OPENED_BEFORE => Cell::Text(TextValue::NotRecorded(reason(why))),
-                    (Some(why), Some(word)) if why == OPENED_BEFORE => Cell::Text(partial(word, OPENED_BEFORE)),
-                    (_, Some(word)) => words(word),
+                cells[decision::PP_COST] = cost_cell(occurrence.costs.political());
+                cells[decision::CP_COST] = cost_cell(occurrence.costs.command());
+                cells[decision::STATUS] = match (&occurrence.unread, occurrence.card_status) {
+                    (Some(why), Some(CardStatus::Active)) if why != OPENED_BEFORE => Cell::Text(TextValue::NotRecorded(reason(why))),
+                    (Some(why), Some(status)) if why == OPENED_BEFORE => match card_status_text(status) {
+                        TextValue::Known(text) => Cell::Text(TextValue::Partial { text, reason: reason(OPENED_BEFORE), bound: Bound::Partial }),
+                        TextValue::Partial { text, reason: prev, bound } => Cell::Text(TextValue::Partial { text, reason: reason(&format!("{}; {OPENED_BEFORE}", prev.as_str())), bound }),
+                        other => Cell::Text(other),
+                    },
+                    (_, Some(status)) => Cell::Text(card_status_text(status)),
                     (_, None) => Cell::Text(TextValue::NotRecorded(reason(OPENED_BEFORE))),
                 };
             } else if occurrence.unread.as_deref() == Some(OPENED_BEFORE) {
                 cells[choice::NAME] = match &cells[choice::NAME] {
+                    Cell::Text(TextValue::Known(text)) => Cell::Text(TextValue::Partial { text: text.clone(), reason: reason(OPENED_BEFORE), bound: Bound::Partial }),
                     Cell::Text(TextValue::Partial { text, reason: why, bound }) => Cell::Text(TextValue::Partial { text: text.clone(), reason: reason(&format!("{}; {OPENED_BEFORE}", why.as_str())), bound: *bound }),
                     other => other.clone(),
                 };
@@ -439,10 +1137,6 @@ impl FeedLog {
     }
 }
 
-fn status_word_is_end(word: &str) -> bool {
-    matches!(word, DONE | CANCELLED_WORD | TIMED_OUT_WORD | REMOVED_WORD)
-}
-
 impl Stream for FeedLog {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
@@ -451,6 +1145,12 @@ impl Stream for FeedLog {
         }
         self.first.get_or_insert(at.hour);
         self.holding.update(&at.input(0), &at.input(1));
+        let appearance = (self.which == Which::Decisions).then(|| at.input(APPEARANCE));
+        let parties = (self.which == Which::Decisions).then(|| at.input(PARTIES));
+        let history = (self.which == Which::Decisions).then(|| at.input(HISTORY));
+        if let Some(parties) = &parties {
+            self.look.update_parties(parties);
+        }
         let events = at.input(OWN);
         let why = self.holding.refused().map(|why| format!("Who holds each tag is not known at this hour: {why}")).or_else(|| (!events.complete()).then(|| format!("Feed events are not known at this hour: {}", events.refusal(TableId::FeedEvents))));
         if let Some(why) = why {
@@ -462,15 +1162,30 @@ impl Stream for FeedLog {
         let first = self.first.unwrap_or(at.hour);
         let mut rows = if events.whole { events.rows() } else { events.touched() };
         rows.sort_unstable_by_key(|&(_, key)| key);
+        let [_, read_col, kind_col, .., coverage_col] = self.fields;
+        let complete_code = i64::from(EventFeedCoverage::Complete as u32);
+        let mut edges = Vec::new();
         for (slot, key) in rows {
             if !self.seen.insert(key) {
+                continue;
+            }
+            if events.number(kind_col, slot) == Some(i64::from(FeedEventRow::READ_INCOMPLETE)) {
+                if events.number(coverage_col, slot) != Some(complete_code)
+                    && let Some(read) = events.number(read_col, slot).and_then(|r| i32::try_from(r).ok())
+                {
+                    self.partial_reads.insert(read);
+                }
                 continue;
             }
             let Some(edge) = self.read(&events, slot, key) else { continue };
             if edge.read < first || !self.wanted(edge.kind) {
                 continue;
             }
-            self.edge(at.hour, &edge);
+            edges.push(edge);
+        }
+        let mut history_cache = None;
+        for edge in edges {
+            self.edge(at.hour, &edge, appearance.as_ref(), parties.as_ref(), history.as_ref(), &mut history_cache);
         }
         self.settle();
     }
