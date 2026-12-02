@@ -16,6 +16,8 @@ pub mod map;
 pub mod pool;
 pub mod progress;
 pub mod publish;
+#[cfg(target_os = "linux")]
+pub mod reveal;
 pub mod revision;
 pub mod script;
 pub mod settings_page;

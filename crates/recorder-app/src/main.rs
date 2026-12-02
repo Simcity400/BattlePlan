@@ -85,6 +85,7 @@ struct App {
     state: panel::State,
     service: Arc<app_update::Service>,
     started: bool,
+    clock: Instant,
 }
 
 impl App {
@@ -102,7 +103,7 @@ impl App {
 
     fn toggle(&mut self, event_loop: &ActiveEventLoop, anchor: Option<panel::Area>) {
         let exists = self.panel.is_some() && !self.state.closing;
-        match panel::click(exists, self.state.closed_recently(Instant::now())) {
+        match panel::click(exists, self.state.closed_recently(self.clock.elapsed())) {
             Click::Close => {
                 self.state.dismissed = true;
                 self.dismiss();
@@ -137,7 +138,7 @@ impl App {
             Ok(window) => window,
             Err(error) => {
                 eprintln!("The recorder panel could not open: {error}");
-                self.state.retire(Instant::now());
+                self.state.retire(self.clock.elapsed());
                 tell(&format!("BattlePlan Recorder couldn’t show its panel: {error}\n\nThe tray icon opens it again."));
                 return;
             }
@@ -173,7 +174,7 @@ impl App {
 
     fn destroy(&mut self) {
         let Some(shown) = self.panel.take() else { return };
-        let dismissed = self.state.retire(Instant::now());
+        let dismissed = self.state.retire(self.clock.elapsed());
         let instance = shown.window.instance;
         drop(shown.window);
         self.host.library().close(&shown.model.panel);
@@ -507,7 +508,7 @@ fn main() {
         tell(&format!("BattlePlan Recorder couldn’t start recording: {error}"));
         std::process::exit(2);
     }
-    let mut app = App { host: host.clone(), proxy, tray: Some(tray), panel: None, kept: None, state: panel::State::default(), service, started: false };
+    let mut app = App { host: host.clone(), proxy, tray: Some(tray), panel: None, kept: None, state: panel::State::default(), service, started: false, clock: Instant::now() };
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("BattlePlan Recorder’s window loop stopped: {error}");
     }

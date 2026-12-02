@@ -1,9 +1,10 @@
-use super::peace::{PeaceDeal, PeaceTransferCountry, PeaceUnobserved, PeaceWarning, assemble, deal_known_at};
+use super::peace::{PeaceDeal, PeaceUnobserved, PeaceWarning, assemble};
+use game_model::peace::Tally;
 use dashboard_base::Source;
 use dashboard_base::products::{LoadContext, Product};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     io,
     sync::{Arc, PoisonError, atomic::AtomicBool},
 };
@@ -65,56 +66,24 @@ dashboard_base::reply_warnings!(TerritoryTransfersReply);
 const VP_NOT_RECORDED: &str = "Victory points of a transferred state are not recorded by this date";
 const PARTIAL: &str = "Settlements or ownership were not recorded for part of the campaign before this date: only the transfers observed are counted";
 
-fn identity(country: &PeaceTransferCountry) -> String {
-    format!("{}:{}", country.slot, country.country_id)
-}
-
-struct Step {
-    hour: i32,
-    gained: u32,
-    lost: u32,
-    named: usize,
-}
-
-struct Read {
-    hour: i32,
-    points: i128,
-}
-
-struct History {
-    key: String,
-    names: Vec<(String, i32)>,
-    steps: Vec<Step>,
-    reads: Vec<Read>,
-}
-
-impl History {
-    fn row(&self, through: i32, partial: bool) -> Option<TerritoryCountry> {
-        let counted = self.steps.partition_point(|step| step.hour <= through);
-        let step = self.steps.get(counted.checked_sub(1)?)?;
-        let read = self.reads.partition_point(|read| read.hour <= through);
-        let victory_points = (read == counted).then(|| self.reads[read - 1].points);
-        let (tag, hour) = &self.names[step.named];
-        Some(TerritoryCountry {
-            key: self.key.clone(),
-            tag: tag.clone(),
-            hour: *hour,
-            gained: step.gained,
-            lost: step.lost,
-            net: (!partial).then(|| {
-                let net = i64::from(step.gained) - i64::from(step.lost);
-                i32::try_from(net).unwrap_or(if net < 0 { i32::MIN } else { i32::MAX })
-            }),
-            net_victory_points: if partial { None } else { victory_points.map(|sum| sum.to_string()) },
-            victory_points_missing: if partial { Some(PARTIAL.to_owned()) } else { victory_points.is_none().then(|| VP_NOT_RECORDED.to_owned()) },
-        })
-    }
+fn row(tally: &Tally, through: i32, partial: bool) -> Option<TerritoryCountry> {
+    let counted = tally.at(through)?;
+    Some(TerritoryCountry {
+        key: format!("{}:{}", counted.identity.0, counted.identity.1),
+        tag: counted.tag.to_owned(),
+        hour: counted.hour,
+        gained: counted.gained,
+        lost: counted.lost,
+        net: (!partial).then(|| i32::try_from(counted.net).unwrap_or(if counted.net < 0 { i32::MIN } else { i32::MAX })),
+        net_victory_points: if partial { None } else { counted.net_victory_points.map(|sum| sum.to_string()) },
+        victory_points_missing: if partial { Some(PARTIAL.to_owned()) } else { counted.net_victory_points.is_none().then(|| VP_NOT_RECORDED.to_owned()) },
+    })
 }
 
 pub struct TransfersIndex {
     branch_id: String,
     shown: Vec<i32>,
-    countries: Vec<History>,
+    countries: Vec<Tally>,
     gap_starts: Vec<i32>,
     warnings: Vec<PeaceWarning>,
     changes: Vec<i32>,
@@ -122,53 +91,18 @@ pub struct TransfersIndex {
 
 impl TransfersIndex {
     pub fn new(branch_id: String, deals: &[PeaceDeal], unobserved: &PeaceUnobserved, mut warnings: Vec<PeaceWarning>) -> Self {
-        let mut moves: Vec<(i32, &PeaceTransferCountry, &PeaceTransferCountry, Option<(i32, i128)>)> = Vec::new();
-        for deal in deals {
-            let known = deal_known_at(deal);
-            for state in &deal.transfers {
-                let shown = state.dates.after_hour.max(known);
-                let worth = match (state.victory_points.as_deref().map(str::parse::<i128>), state.victory_points_read_hour) {
-                    (Some(Ok(points)), Some(read)) => Some((read.max(shown), points)),
-                    _ => None,
-                };
-                moves.push((shown, &state.to_country, &state.from_country, worth));
-            }
-        }
-        moves.sort_by_key(|item| item.0);
-        let mut histories: BTreeMap<String, History> = BTreeMap::new();
-        for &(shown, to, from, worth) in &moves {
-            for (country, gained) in [(to, true), (from, false)] {
-                let history = histories.entry(identity(country)).or_insert_with_key(|key| History { key: key.clone(), names: Vec::new(), steps: Vec::new(), reads: Vec::new() });
-                let (mut gains, mut losses, mut named) = history.steps.last().map_or((0, 0, None), |step| (step.gained, step.lost, Some(step.named)));
-                if gained { gains += 1 } else { losses += 1 }
-                if named.is_none_or(|at| country.hour >= history.names[at].1) {
-                    history.names.push((country.tag.clone(), country.hour));
-                    named = Some(history.names.len() - 1);
-                }
-                history.steps.push(Step { hour: shown, gained: gains, lost: losses, named: named.unwrap_or_default() });
-                if let Some((hour, points)) = worth {
-                    history.reads.push(Read { hour, points: if gained { points } else { -points } });
-                }
-            }
-        }
-        let mut countries: Vec<History> = histories.into_values().collect();
-        for history in &mut countries {
-            history.reads.sort_by_key(|read| read.hour);
-            let mut sum = 0_i128;
-            for read in &mut history.reads {
-                sum += read.points;
-                read.points = sum;
-            }
-        }
+        let moves = game_model::peace::moves(deals);
+        let mut countries = game_model::peace::tallies(&moves);
+        countries.sort_by_cached_key(|tally| format!("{}:{}", tally.identity.0, tally.identity.1));
         let mut gap_starts: Vec<i32> = unobserved.settlements.iter().chain(&unobserved.ownership).map(|span| span.first_hour).collect();
         gap_starts.sort_unstable();
         gap_starts.dedup();
         warnings.sort_by_key(|warning| warning.hour);
-        let shown: Vec<i32> = moves.iter().map(|item| item.0).collect();
+        let shown: Vec<i32> = moves.iter().map(|item| item.shown).collect();
         let mut changes: Vec<i32> = shown
             .iter()
             .copied()
-            .chain(moves.iter().filter_map(|item| item.3.map(|(hour, _)| hour)))
+            .chain(moves.iter().filter_map(|item| item.worth.map(|(hour, _)| hour)))
             .chain(gap_starts.iter().copied())
             .chain(warnings.iter().filter_map(|warning| warning.hour))
             .collect();
@@ -179,7 +113,7 @@ impl TransfersIndex {
 
     pub fn answer(&self, through: i32) -> TerritoryTransfersReply {
         let partial = self.gap_starts.first().is_some_and(|&first| first <= through);
-        let mut countries: Vec<TerritoryCountry> = self.countries.iter().filter_map(|history| history.row(through, partial)).collect();
+        let mut countries: Vec<TerritoryCountry> = self.countries.iter().filter_map(|tally| row(tally, through, partial)).collect();
         if !partial {
             countries.sort_by(|a, b| b.net.cmp(&a.net).then(b.gained.cmp(&a.gained)).then_with(|| a.tag.cmp(&b.tag)).then_with(|| a.key.cmp(&b.key)));
         }
