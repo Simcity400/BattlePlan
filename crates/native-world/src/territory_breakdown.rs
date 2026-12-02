@@ -483,13 +483,13 @@ impl Fold for TerritoryRegions {
         self.seen = holding.version();
         self.holder_names = names;
 
-        let read_ratio = |row: usize| -> Option<Ratio> {
-            let num = reg.number(self.num_field, row)?;
-            let den = reg.number(self.den_field, row)?;
+        let read_ratio = |slot: u32| -> Option<Ratio> {
+            let num = reg.number(self.num_field, slot)?;
+            let den = reg.number(self.den_field, slot)?;
             Ratio::new(num, den)
         };
         if was_refused || reg.whole || reg.moved {
-            self.regions = reg.rows().into_iter().map(|(row, key)| (((key >> 32) as u32, key as u32), read_ratio(row))).collect();
+            self.regions = reg.rows().into_iter().map(|(slot, key)| (((key >> 32) as u32, key as u32), read_ratio(slot))).collect();
             changed = true;
         } else {
             for &(_, key) in reg.deleted() {
@@ -497,8 +497,8 @@ impl Fold for TerritoryRegions {
                     changed = true;
                 }
             }
-            for (row, key) in reg.touched() {
-                let ratio = read_ratio(row);
+            for (slot, key) in reg.touched() {
+                let ratio = read_ratio(slot);
                 if self.regions.insert(((key >> 32) as u32, key as u32), ratio) != Some(ratio) {
                     changed = true;
                 }
