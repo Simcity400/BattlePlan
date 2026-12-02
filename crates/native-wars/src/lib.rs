@@ -31,6 +31,8 @@ pub mod war_history;
 pub mod war_histories;
 pub mod territory_transfers;
 pub mod territory_transfers_view;
+pub mod war_choice;
+pub mod contribution_sides;
 #[cfg(test)]
 mod territory_transfers_tests;
 #[cfg(test)]
@@ -80,6 +82,7 @@ pub static VIEWS: &[&views::View] = &[
     &war_histories::GANTT,
     &war_histories::COUNTRIES,
     &territory_transfers_view::TABLE,
+    &contribution_sides::SIDES_VIEW,
 ];
 
 #[cfg(test)]

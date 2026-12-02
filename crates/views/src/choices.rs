@@ -66,7 +66,15 @@ fn rows<'s>(option: &OptionSpec, choices: &Choices, beside: &Beside<'s>) -> Resu
     }
 }
 
+fn has_label(choices: &Choices, state: &State, row: usize) -> bool {
+    let t = &state.table;
+    t.column(choices.label).is_none_or(|c| !matches!(t.cell(row, c), Cell::Empty))
+}
+
 fn key_at<'s>(choices: &Choices, state: &'s State, row: usize) -> Option<&'s str> {
+    if !has_label(choices, state, row) {
+        return None;
+    }
     let t = &state.table;
     if choices.key.is_empty() {
         return t.rows().get(row).map(|r| r.key.as_str());
@@ -164,4 +172,64 @@ pub fn hosted(view: &crate::View, option: &OptionSpec) -> Result<(), &'static st
         return Err("a single choice cannot stand for every row when unset");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, State};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Reason, Text, TextValue};
+
+    use super::*;
+    use crate::{OptionValue, Read};
+
+    static MIXED: Descriptor = Descriptor {
+        name: "test.mixed-choices",
+        version: 1,
+        title: "Mixed",
+        shape: Shape::Table,
+        key: "row key",
+        columns: &[ColumnSpec::new("id", CellKind::Text, "choice key"), ColumnSpec::new("label", CellKind::Text, "choice label")],
+        cadence: Cadence::Hourly,
+        content: false,
+        params: &[],
+        missing: "",
+    };
+
+    static MIXED_CHOICES: Choices = Choices {
+        dataset: &MIXED,
+        key: "id",
+        label: "label",
+        art: None,
+        group: None,
+        choose: "Choose an item",
+        find: "Find an item",
+        unset: Unset::Choose,
+    };
+
+    const ITEM: OptionSpec = OptionSpec { name: "item", label: "Item", kind: OptionKind::Row(&MIXED_CHOICES) };
+
+    #[test]
+    fn choices_skip_rows_with_an_empty_label_cell_and_keep_unrecorded_labels() {
+        let mut table = Table::new(vec![Column::new("id", "Id"), Column::new("label", "Label")]);
+        let known = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+        table.push(RowKey::from("c:10.0"), vec![known("10.0"), Cell::Empty]).unwrap();
+        table.push(RowKey::from("w:10.0"), vec![known("10.0"), known("First conflict")]).unwrap();
+        table.push(RowKey::from("w:20.0"), vec![known("20.0"), Cell::Text(TextValue::NotRecorded(Reason::new("unnamed").unwrap()))]).unwrap();
+        let state = Arc::new(State::new(table));
+        let rows = listed(&MIXED_CHOICES, &state);
+        assert_eq!(rows.iter().map(|r| (r.key.as_str(), r.label.as_str())).collect::<Vec<_>>(), [("20.0", "20.0"), ("10.0", "First conflict")]);
+        let reads = [Read { dataset: &MIXED, params: &[] }];
+        let sides = [Side::Read(Arc::clone(&state))];
+        let beside = Beside::new(&reads, &sides);
+        let options = Options::of(&[ITEM], [("item".to_owned(), OptionValue::Row(Some(Arc::from("10.0"))))]).unwrap();
+        let picked = one(&options, &beside, &ITEM).unwrap();
+        assert_eq!(picked.row, 1);
+        assert_eq!(picked.label(&MIXED_CHOICES).text().map(Text::as_str), Some("First conflict"));
+        let unnamed = Options::of(&[ITEM], [("item".to_owned(), OptionValue::Row(Some(Arc::from("20.0"))))]).unwrap();
+        let picked = one(&unnamed, &beside, &ITEM).unwrap();
+        assert!(matches!(picked.label(&MIXED_CHOICES), TextValue::NotRecorded(_)));
+    }
 }
