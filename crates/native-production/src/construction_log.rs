@@ -1,0 +1,344 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use dataset::definitions::Definitions;
+use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::log::{Amendment, Birth, LogOut};
+use dataset::rows::reason;
+use dataset::stream::Dark;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use replay_data::rows::{ConstructionProjectRow as P, TableId};
+use widget_core::model::Cell;
+use widget_core::{Text, TextValue, Value};
+
+pub static LOG: Descriptor = Descriptor {
+    name: "production.construction-log",
+    version: 1,
+    title: "Construction log",
+    shape: Shape::Log,
+    key: "One occurrence for every construction project (a building or railway line in a construction queue, or one seen only through its output) the recording saw in a stretch, born at the hour it was first seen in the stretch and amended as it changes",
+    columns: &[
+        ColumnSpec::new("date", CellKind::Value, "The game hour the project was created, else the hour the recording first read it").label("Date"),
+        ColumnSpec::new("building", CellKind::Text, "The building the project builds or repairs, from the recording's own building definitions and localisation").label("Building"),
+        ColumnSpec::new("building-art", CellKind::Art, "The building's own special icon from the recording's building definitions; none when the building is drawn from the queue's building strip, which the recording's definitions do not name").label("Building icon"),
+        ColumnSpec::new("country", CellKind::Value, "The holder slot of the country whose queue holds the project, at the hour it was first seen: the column a view filters on").label("Country").indexed(),
+        ColumnSpec::new("place", CellKind::Text, "The state the project builds in, or the states a railway runs between, named from the recording's own state definitions and localisation").label("Place"),
+        ColumnSpec::new("levels", CellKind::Text, "Levels built or repaired out of the levels the project holds, from the recording's counted rises; a range where some completions were not seen, and a plus where earlier work is not known").label("Levels"),
+        ColumnSpec::new("factories", CellKind::Value, "Civilian factories on the project while it is in the queue").label("Factories"),
+        ColumnSpec::new("status", CellKind::Text, "Building, repairing, waiting, observed, built, repaired, repaired and built, completed, removed or left the queue").label("Status"),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "An hour whose ConstructionProjects is not complete, or whose holders are not known, is dark: the log places it as a gap and the count becomes a lower bound; a project that left the record while construction was not recorded keeps its figures and its status becomes not recorded. A project open when a stretch begins is logged again in that stretch. A building, state or owner the recording does not name is not recorded with its reason; levels and factories the recording does not hold are not recorded",
+};
+
+pub const DATE: usize = 0;
+pub const BUILDING: usize = 1;
+pub const ART: usize = 2;
+pub const COUNTRY: usize = 3;
+pub const PLACE: usize = 4;
+pub const LEVELS: usize = 5;
+pub const FACTORIES: usize = 6;
+pub const STATUS: usize = 7;
+
+pub const BUILDING_NOW: &str = "Building";
+pub const REPAIRING: &str = "Repairing";
+pub const WAITING: &str = "Waiting";
+pub const OBSERVED: &str = "Observed";
+pub const BUILT: &str = "Built";
+pub const REPAIRED: &str = "Repaired";
+pub const REPAIRED_AND_BUILT: &str = "Repaired and built";
+pub const COMPLETED: &str = "Completed";
+pub const REMOVED: &str = "Removed";
+pub const LEFT: &str = "Left the queue";
+
+const NO_OWNER: &str = "The construction line's owner is not recorded";
+const NOT_HELD: &str = "No tag holds the construction line's country at this hour";
+const NO_BUILDING: &str = "Building type was not recorded";
+const NO_PLACE: &str = "Construction place was not recorded";
+const NO_LEVELS: &str = "Construction levels were not recorded at this hour";
+const NO_FACTORIES: &str = "Assigned factories were not recorded";
+const OUT_OF_QUEUE: &str = "No longer in queue";
+const NO_STATUS: &str = "Construction status was not recorded at this hour";
+const UNSEEN_END: &str = "The project left the record while construction was not recorded";
+
+const FIELDS: [&str; 18] = [
+    "kind",
+    "output_alone",
+    "country",
+    "building_type",
+    "target_state",
+    "to_state",
+    "created_hour",
+    "first_read",
+    "earlier_unknown",
+    "factories",
+    "remaining",
+    "repair_levels",
+    "built",
+    "repaired",
+    "possible",
+    "unaccounted_new",
+    "unaccounted_repair",
+    "end",
+];
+const PROJECTS: usize = HOLDER_TABLES.len();
+const LEXICAL: usize = PROJECTS + 1;
+
+const INPUTS: [Input; 4] = [
+    HOLDER_TABLES[0],
+    HOLDER_TABLES[1],
+    Input { table: TableId::ConstructionProjects, columns: &FIELDS, keyed: false },
+    Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+];
+
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &LOG, inputs: &INPUTS, kind: Kind::Log, seed: Seed::RunStart, open };
+
+fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
+    Box::new(ConstructionLog::new(facts))
+}
+
+fn missing(why: &str) -> Cell {
+    Cell::Text(TextValue::NotRecorded(reason(why)))
+}
+
+fn words(text: &str) -> Cell {
+    Text::new(text).map_or_else(|_| missing(NO_STATUS), |t| Cell::Text(TextValue::Known(t)))
+}
+
+struct Project {
+    born: i32,
+    cells: Vec<Cell>,
+}
+
+pub struct ConstructionLog {
+    out: LogOut,
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    holding: Holding,
+    columns: [usize; 18],
+    literal: usize,
+    open: HashMap<u64, Project>,
+    stale: bool,
+}
+
+impl ConstructionLog {
+    fn new(facts: &Facts) -> Self {
+        ConstructionLog {
+            out: LogOut::new(&LOG),
+            names: Arc::clone(&facts.names),
+            definitions: Arc::clone(&facts.definitions),
+            holding: Holding::default(),
+            columns: FIELDS.map(|name| fold::column(TableId::ConstructionProjects, name)),
+            literal: fold::column(TableId::LexicalTokens, "literal"),
+            open: HashMap::new(),
+            stale: true,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.holding = Holding::default();
+        self.open.clear();
+        self.stale = true;
+    }
+
+    fn number(&self, rows: &In<'_>, field: usize, row: u32) -> Option<i64> {
+        rows.number(self.columns[field], row)
+    }
+
+    fn building(&self, lexical: &In<'_>, token: Option<i64>) -> (Cell, Cell) {
+        let Some(token) = token.and_then(|t| u32::try_from(t).ok()) else { return (missing(NO_BUILDING), Cell::Empty) };
+        if !lexical.complete() {
+            return (missing(&lexical.refusal(TableId::LexicalTokens)), Cell::Empty);
+        }
+        let spelling = match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
+            Some(Ok(spelling)) => spelling,
+            Some(Err(_)) => return (missing("The building type token is not UTF-8"), Cell::Empty),
+            None => return (missing(&format!("Lexical tokens lack building type token {token}")), Cell::Empty),
+        };
+        match self.definitions.building(spelling) {
+            Ok(Some(building)) => {
+                let art = building.special_icon.as_deref().map_or(Cell::Empty, |sprite| Cell::Art(dataset::art::sprite(sprite, spelling)));
+                (Cell::Text(self.names.text(&building.name_key)), art)
+            }
+            Ok(None) => (Cell::Text(self.names.text(spelling)), Cell::Empty),
+            Err(why) => (missing(&why), Cell::Empty),
+        }
+    }
+
+    fn state(&self, id: Option<i64>) -> Option<TextValue> {
+        let id = u32::try_from(id?).ok().filter(|&id| id != 0)?;
+        Some(match self.definitions.state(id) {
+            Ok(Some(state)) => match state.name_key {
+                Ok(key) => self.names.text(&key),
+                Err(why) => TextValue::NotRecorded(reason(&why)),
+            },
+            Ok(None) => TextValue::NotRecorded(reason(&format!("The recorded content defines no state {id}"))),
+            Err(why) => TextValue::NotRecorded(reason(&why)),
+        })
+    }
+
+    fn place(&self, rows: &In<'_>, row: u32) -> Cell {
+        let from = self.state(self.number(rows, 4, row));
+        let to = self.state(self.number(rows, 5, row));
+        let railway = self.number(rows, 0, row) == Some(i64::from(P::RAILWAY));
+        match (from, to) {
+            (Some(from), Some(to)) if railway && from != to => match (from.text(), to.text()) {
+                (Some(a), Some(b)) => Text::new(&format!("{} \u{2013} {}", a.as_str(), b.as_str())).map_or(Cell::Text(from), |t| Cell::Text(TextValue::Known(t))),
+                (None, _) => Cell::Text(from),
+                (_, None) => Cell::Text(to),
+            },
+            (Some(from), _) => Cell::Text(from),
+            (None, Some(to)) => Cell::Text(to),
+            (None, None) => missing(NO_PLACE),
+        }
+    }
+
+    fn levels(&self, rows: &In<'_>, row: u32, live: bool) -> Cell {
+        let n = |field| self.number(rows, field, row).unwrap_or(0).max(0);
+        let done = n(12) + n(13);
+        let unknown = n(15) + n(16);
+        let possible = n(14);
+        let left = if live {
+            match (self.number(rows, 10, row), self.number(rows, 11, row)) {
+                (Some(remaining), Some(repairs)) => remaining.max(0) + repairs.max(0),
+                _ => return missing(NO_LEVELS),
+            }
+        } else {
+            0
+        };
+        let total = done + unknown + left;
+        let more = if self.number(rows, 8, row) == Some(1) { "+" } else { "" };
+        let extra = unknown + possible;
+        let built = if extra > 0 { format!("{done}\u{2013}{}{more}", done + extra) } else { format!("{done}{more}") };
+        let held = if possible > 0 { format!("{total}\u{2013}{}{more}", total + possible) } else { format!("{total}{more}") };
+        let unit = if total + possible == 1 && more.is_empty() { "level" } else { "levels" };
+        words(&format!("{built} / {held} {unit}"))
+    }
+
+    fn status(&self, rows: &In<'_>, row: u32) -> Cell {
+        let end = self.number(rows, 17, row).and_then(|e| u8::try_from(e).ok()).unwrap_or(P::OPEN);
+        let alone = self.number(rows, 1, row) == Some(1);
+        let n = |field| self.number(rows, field, row).unwrap_or(0);
+        match end {
+            P::OPEN => match self.number(rows, 9, row) {
+                Some(factories) if factories <= 0 => words(WAITING),
+                Some(_) if n(11) > 0 => words(REPAIRING),
+                Some(_) => words(BUILDING_NOW),
+                None if alone => words(OBSERVED),
+                None => missing(NO_STATUS),
+            },
+            P::FINISHED if alone => words(COMPLETED),
+            P::FINISHED => words(match (n(13) > 0, n(12) > 0) {
+                (true, true) => REPAIRED_AND_BUILT,
+                (true, false) => REPAIRED,
+                (false, true) => BUILT,
+                (false, false) => COMPLETED,
+            }),
+            P::REMOVED => words(REMOVED),
+            _ => words(LEFT),
+        }
+    }
+
+    fn cells(&self, rows: &In<'_>, lexical: &In<'_>, row: u32, owner: Cell) -> Vec<Cell> {
+        let live = self.number(rows, 17, row).is_none_or(|e| e == i64::from(P::OPEN));
+        let date = self.number(rows, 6, row).or_else(|| self.number(rows, 7, row)).map_or_else(|| missing("The project's start was not recorded"), Cell::Int);
+        let (building, art) = self.building(lexical, self.number(rows, 3, row));
+        let factories = match (live, self.number(rows, 9, row)) {
+            (false, _) => Cell::Value(Value::NotApplicable(reason(OUT_OF_QUEUE))),
+            (true, Some(count)) => Cell::Int(count),
+            (true, None) => Cell::Value(Value::NotRecorded(reason(NO_FACTORIES))),
+        };
+        vec![date, building, art, owner, self.place(rows, row), self.levels(rows, row, live), factories, self.status(rows, row)]
+    }
+
+    fn owner(&self, rows: &In<'_>, row: u32) -> (Cell, Option<u64>) {
+        let id = self.number(rows, 2, row).and_then(|c| u32::try_from(c).ok()).filter(|&c| c != 0);
+        let Some(id) = id else { return (missing(NO_OWNER), None) };
+        match self.holding.slots_of_id(id).find(|&slot| self.holding.held(slot)) {
+            Some(slot) => (Cell::Int(i64::from(slot)), Some(u64::from(slot))),
+            None => (missing(NOT_HELD), None),
+        }
+    }
+
+    fn unseen(&mut self, present: &HashSet<u64>) {
+        let mut gone: Vec<u64> = self.open.keys().filter(|id| !present.contains(id)).copied().collect();
+        gone.sort_unstable();
+        for id in gone {
+            let Some(mut project) = self.open.remove(&id) else { continue };
+            if self.stale {
+                project.cells[STATUS] = missing(UNSEEN_END);
+                if let Cell::Value(Value::Known(_)) | Cell::Int(_) = project.cells[FACTORIES] {
+                    project.cells[FACTORIES] = Cell::Value(Value::NotApplicable(reason(OUT_OF_QUEUE)));
+                }
+                self.out.amend(Amendment { born: project.born, id, cells: project.cells, children: Vec::new() });
+            }
+        }
+    }
+}
+
+impl Stream for ConstructionLog {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        if at.fresh {
+            self.reset();
+        }
+        self.holding.update(&at.input(0), &at.input(1));
+        let rows = at.input(PROJECTS);
+        let refused = self.holding.refused().map(str::to_owned).or_else(|| (!rows.complete()).then(|| rows.refusal(TableId::ConstructionProjects)));
+        if let Some(why) = refused {
+            self.stale = true;
+            self.out.dark(Dark::Blind(Arc::from(format!("Construction projects are not known at this hour: {why}"))));
+            return;
+        }
+        self.out.lit();
+        let lexical = at.input(LEXICAL);
+        let whole = rows.whole || self.stale;
+        let mut listed = if whole { rows.rows() } else { rows.touched() };
+        listed.sort_unstable_by_key(|&(_, key)| key);
+        if whole {
+            let present: HashSet<u64> = listed.iter().map(|&(_, key)| key as u64).collect();
+            self.unseen(&present);
+        } else {
+            for &(_, key) in rows.deleted() {
+                self.open.remove(&(key as u64));
+            }
+        }
+        self.stale = false;
+        for (row, key) in listed {
+            let id = key as u64;
+            match self.open.get(&id) {
+                Some(project) => {
+                    let cells = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone());
+                    if cells != project.cells {
+                        let born = project.born;
+                        self.out.amend(Amendment { born, id, cells: cells.clone(), children: Vec::new() });
+                        self.open.insert(id, Project { born, cells });
+                    }
+                }
+                None => {
+                    let (owner, slot) = self.owner(&rows, row);
+                    let cells = self.cells(&rows, &lexical, row, owner);
+                    let index = slot.map(|slot| vec![(COUNTRY as u8, slot)]).unwrap_or_default();
+                    self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
+                    self.open.insert(id, Project { born: at.hour, cells });
+                }
+            }
+        }
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.out.begin(hour);
+        self.reset();
+        self.out.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+}
