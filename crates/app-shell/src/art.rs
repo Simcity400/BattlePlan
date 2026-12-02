@@ -37,6 +37,8 @@ pub trait Loader: Send + Sync {
     fn resource(&self, token: &str, ordinal: u32, edge: u32) -> Result<Image, Unavailable>;
 
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable>;
+
+    fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
 }
 
 pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable> {
@@ -56,6 +58,7 @@ pub struct Installed {
     flags: Result<Flags, String>,
     catalogue: Result<Arc<Catalogue>, String>,
     resources: OnceLock<Result<ResourceIcons, String>>,
+    shield: OnceLock<Result<dashboard_world::products::country_flags::ShieldStyle, String>>,
 }
 
 fn unavailable(reason: impl Into<String>) -> Unavailable {
@@ -139,6 +142,13 @@ impl Loader for Installed {
         let catalogue = self.catalogue()?;
         decode_resolution(self.source.in_scope(|| resolve_text_icon(catalogue, name, edge)))
     }
+
+    fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
+        let catalogue = self.catalogue()?;
+        let flags = self.flags.as_ref().map_err(|why| unavailable(why.clone()))?;
+        let style = self.shield.get_or_init(|| self.source.in_scope(|| crate::shield_flag::style(catalogue))).as_ref().map_err(|why| unavailable(why.clone()))?;
+        self.source.in_scope(|| crate::shield_flag::compose(style, &catalogue.content.layers, flags, handle))
+    }
 }
 
 pub enum Done {
@@ -190,7 +200,7 @@ pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path,
     if let (Err(flags_why), Err(art_why)) = (&flags, &catalogue) {
         return Err(format!("{flags_why}; {art_why}"));
     }
-    Ok(Arc::new(Installed { source, flags, catalogue, resources: OnceLock::new() }))
+    Ok(Arc::new(Installed { source, flags, catalogue, resources: OnceLock::new(), shield: OnceLock::new() }))
 }
 
 impl Art {
@@ -200,6 +210,10 @@ impl Art {
 
     pub fn loader(&self) -> Option<Arc<dyn Loader>> {
         self.loader.clone()
+    }
+
+    pub fn without_folders(&self) -> bool {
+        self.set.as_ref().is_some_and(|set| set.game.is_none() || set.user.is_none())
     }
 
     pub fn show(&mut self, set: Option<Set>) -> Option<Set> {
@@ -336,6 +350,10 @@ mod tests {
 
         fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
             ok(format!("text-icon:{name}:{edge}"), [8, 0, 0, 255])
+        }
+
+        fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
+            ok(format!("shield:{handle}"), [9, 0, 0, 255])
         }
     }
 
