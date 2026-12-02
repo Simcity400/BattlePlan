@@ -19,7 +19,7 @@ use timeline::Span;
 use views::{Base, Beside, Gain, OptionValue, Population, Side, Slice, Window};
 use widget_bars::col;
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Text, TextValue, Value};
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
 use widget_heat::Tile;
 
 struct RegionDefs;
@@ -474,7 +474,7 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
         }
         out.set(k_slot5_r9, Reading::Value(9_000));
         if h >= 72 {
-            out.set(k_slot3_r8, Reading::Value(5_000));
+            out.set(k_slot3_r8, Reading::AtLeast(5_000, Arc::from("Partial air reading")));
         }
     });
 
@@ -530,6 +530,16 @@ fn superiority_timeline_follows_a_country_changing_slot_with_gaps_missing_and_st
     let fresh_73 = superiority_timeline::project(&opts, &played.slice(73), &beside, 73).unwrap();
     let lane_keys_73: Vec<&str> = fresh_73.lanes.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(lane_keys_73, ["7", "8"]);
+    let r8_tile = fresh_73
+        .runs
+        .rows()
+        .filter_map(|r| r.cells.first())
+        .find(|run| run.lane == RowKey::from("8") && run.start <= 73 && run.end.is_none_or(|e| e >= 73))
+        .map(|run| &run.tile);
+    assert!(
+        matches!(r8_tile, Some(Tile::Level(Value::Partial { value, reason, bound: Bound::AtLeast })) if *value == Fixed::from_i64(5_000, 2).unwrap() && reason.as_str().contains("Partial air reading")),
+        "AtLeast reading renders as a partial lower-bound level with its reason: {r8_tile:?}"
+    );
 
     let no_country = TIMELINE.options([]).unwrap();
     assert!(superiority_timeline::project(&no_country, &played.slice(68), &beside, 68).unwrap_err().contains("Choose a country"));

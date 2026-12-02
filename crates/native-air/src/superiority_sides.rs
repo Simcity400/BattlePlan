@@ -246,7 +246,7 @@ impl AirSuperioritySides {
                 }
             }
             let joined = parts.join(" / ");
-            match (Text::new(&joined), partial_why) {
+            match (Text::new(joined), partial_why) {
                 (Ok(text), None) => TextValue::Known(text),
                 (Ok(text), Some(why)) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
                 (Err(_), Some(why)) => TextValue::NotRecorded(why),
@@ -395,7 +395,7 @@ impl Fold for AirSuperioritySides {
                 faction_leaders
                     .entry(faction)
                     .and_modify(|(_, old)| {
-                        if tag < *old {
+                        if tag.as_str() < old.as_str() {
                             *old = tag.clone();
                         }
                     })
@@ -504,7 +504,7 @@ impl Fold for AirSuperioritySides {
                             None => Cell::Value(Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN))),
                         };
                         let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
-                        let key_cell = Text::new(&side.key).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                        let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
                         let id = side_row_id(region, side, &tag_slot);
                         let row_key = RowKey::new(format!("{region}>{}", side.key));
                         next_rows.insert(
@@ -519,7 +519,7 @@ impl Fold for AirSuperioritySides {
                             .or_insert_with(|| self.side_name_and_paint(side, &factions, &tokens, &faction_leaders, &tag_slot, held))
                             .clone();
                         let faction_cell = side.faction.map_or(Cell::Empty, |id| count(Some(id as i64), None, None));
-                        let key_cell = Text::new(&side.key).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+                        let key_cell = Text::new(side.key.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
                         let id = side_row_id(region, side, &tag_slot);
                         let row_key = RowKey::new(format!("{region}>{}", side.key));
                         next_rows.insert(
