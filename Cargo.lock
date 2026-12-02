@@ -5077,7 +5077,7 @@ dependencies = [
  "engine-native-air",
  "engine-native-land",
  "engine-native-parts",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "log",
  "once_cell",
@@ -5679,7 +5679,7 @@ dependencies = [
  "engine-power-balance",
  "engine-projects",
  "engine-research",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "job-priority",
  "log",
@@ -16262,7 +16262,7 @@ dependencies = [
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",
@@ -16284,7 +16284,7 @@ dependencies = [
 name = "widget-heat"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",
@@ -16307,7 +16307,7 @@ dependencies = [
 name = "widget-table"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",
@@ -16319,7 +16319,7 @@ dependencies = [
 name = "widget-time-chart"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",
@@ -16331,7 +16331,7 @@ dependencies = [
 name = "widget-timeline"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",

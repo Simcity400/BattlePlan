@@ -1,4 +1,4 @@
-use game_model::calendar::{HOUR_EPOCH, engine_hour};
+use game_base::calendar::{HOUR_EPOCH, engine_hour};
 
 use super::*;
 

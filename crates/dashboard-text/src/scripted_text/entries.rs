@@ -829,7 +829,7 @@ pub fn province_primary_name(
 }
 
 pub fn victory_point_name(localisation: &Localisation, id: u32, tag: &str) -> Result<String, String> {
-    for key in game_model::place_names::victory_point_keys(id, Some(tag)) {
+    for key in game_base::place_names::victory_point_keys(id, Some(tag)) {
         if localisation.get(&key).is_some() {
             return localisation
                 .localise(key.as_bytes())

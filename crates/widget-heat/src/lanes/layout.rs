@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use game_model::calendar::{first_hour_of_month, game_date};
+use game_base::calendar::{first_hour_of_month, game_date};
 use scene_marks::{Color, Rect, ShapedText, Stamp, Tween};
 use scene_style::TypeRole;
 use widget_core::art::unshown;
@@ -289,7 +289,7 @@ fn date_chip(hour: i32, x: f32, geo: &Geo, prior: Option<&DateChip>, cx: &Ctx<'_
 fn ticks(geo: &Geo, chips: &[Rect], cx: &Ctx<'_>) -> Vec<(f32, ShapedText)> {
     let st = &cx.styles.heat_lanes;
     let (Some(a), Some(b)) = (game_date(geo.start), game_date(geo.end)) else { return Vec::new() };
-    let per_year = game_model::calendar::MONTH_NAMES.len() as i32;
+    let per_year = game_base::calendar::MONTH_NAMES.len() as i32;
     let months = |y: i32, m: u8| y * per_year + i32::from(m) - 1;
     let (k0, k1) = (months(a.year, a.month), months(b.year, b.month));
     let sample = (cx.text.width(&month_tick(a.month, Some(a.year)).unwrap_or_default(), &cx.ty(TypeRole::Label)) + st.tick_gap).max(st.tick_min_spacing);

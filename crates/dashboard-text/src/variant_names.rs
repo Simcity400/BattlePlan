@@ -414,9 +414,9 @@ pub fn raw_variant_spelled(
             ),
         ));
     }
-    let name_tag = match game_model::equipment_names::naming_country(definition.creator_link, definition.origin_link) {
-        game_model::equipment_names::NamingCountry::Origin(raw) => tags.naming_tag(raw, false),
-        game_model::equipment_names::NamingCountry::Creator(raw) => tags.naming_tag(raw, true),
+    let name_tag = match game_base::equipment_names::naming_country(definition.creator_link, definition.origin_link) {
+        game_base::equipment_names::NamingCountry::Origin(raw) => tags.naming_tag(raw, false),
+        game_base::equipment_names::NamingCountry::Creator(raw) => tags.naming_tag(raw, true),
     };
     let name_tag = match name_tag {
         Ok(tag) => tag,
@@ -569,9 +569,9 @@ pub fn variant_name(raw: &RawVariant, texts: Option<&dyn Texts>) -> Result<Optio
     };
     if raw.append {
         raw.check("suffix")?;
-        if let Some(suffix) = game_model::equipment_names::variant_suffix(raw.append, &raw.suffix) {
+        if let Some(suffix) = game_base::equipment_names::variant_suffix(raw.append, &raw.suffix) {
             let suffix = stored(texts, suffix, "equipment variant suffix")?;
-            return Ok(base.map(|base| game_model::equipment_names::with_suffix(&base, &suffix)));
+            return Ok(base.map(|base| game_base::equipment_names::with_suffix(&base, &suffix)));
         }
     }
     Ok(base)

@@ -922,7 +922,7 @@ fn a_compact_reading_chip_without_a_spinner_keeps_a_label() {
 
 #[test]
 fn a_held_chip_names_the_hour_it_is_held_from_in_full_and_compact_forms() {
-    let morning = game_model::calendar::engine_hour(game_model::calendar::GameDate { year: 1940, month: 10, day: 5, hour: 3 }).expect("a calendar hour");
+    let morning = game_base::calendar::engine_hour(game_base::calendar::GameDate { year: 1940, month: 10, day: 5, hour: 3 }).expect("a calendar hour");
     let evening = morning + 14;
     let (a, b) = (TimeChip::Held { hour: morning }, TimeChip::Held { hour: evening });
     assert_ne!(a.label(), b.label(), "two held readings on one day must not look or sound the same");
