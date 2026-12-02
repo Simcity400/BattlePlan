@@ -2403,3 +2403,58 @@ fn a_bar_part_takes_the_pointer_over_the_full_height_of_its_row() {
     assert!((anchor.x0 - drawn_a.x0).abs() < 0.01 && (anchor.x1 - drawn_a.x1).abs() < 0.01, "horizontal extent stays part A's: {anchor:?} against {drawn_a:?}");
     assert!((anchor.y0 - top0).abs() < 0.01 && (anchor.y1 - bot0).abs() < 0.01, "vertical extent reaches full row height: {anchor:?} against {top0}..{bot0}");
 }
+
+#[test]
+fn paired_bars_expand_name_column_and_switch_group_to_tags_when_a_country_overflows() {
+    let kit = Kit::new();
+    let uk = "United Kingdom";
+    let long = "Democratic Republic of the Very Long Federation Name";
+    let mut b = BarsBuilder::butterfly(1, "Sent", "Received", Format::Integer);
+    b.sides_row("uk", who(uk, 1), known(0), known(0)).country("ENG");
+    let fitting = b.build().unwrap();
+
+    let l = layout_of(&kit, &fitting, None, 404.0, 200.0);
+    assert!(l.geo.name_w > kit.styles.bars.paired_name_narrow, "paired name column should take spare width beyond narrow default: {}", l.geo.name_w);
+    assert!(l.geo.gutter_left < kit.styles.bars.paired_gutter_narrow, "short values should shrink paired gutters: {}", l.geo.gutter_left);
+    assert!(!l.geo.use_tags, "when every country fits, keep full names");
+    let uk_drawn: String = l.visible[0]
+        .marks
+        .iter()
+        .find_map(|mk| match mk {
+            Mark::Text { origin, text, .. } if (origin.from.x - l.geo.name_x).abs() < 2.0 => {
+                Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())
+            }
+            _ => None,
+        })
+        .expect("uk label drawn");
+    assert_eq!(uk_drawn, uk, "United Kingdom should fit unclipped");
+
+    let mut b2 = BarsBuilder::butterfly(1, "Sent", "Received", Format::Integer);
+    b2.sides_row("uk", who(uk, 1), known(0), known(0)).country("ENG");
+    b2.sides_row("long", who(long, 2), known(10), known(5)).country("DRC");
+    b2.sides_row("untagged", who("Extraordinarily Long Non Country Category Row Name", 3), known(3), known(2));
+    let overflow = b2.build().unwrap();
+
+    let l2 = layout_of(&kit, &overflow, None, 404.0, 200.0);
+    assert!(l2.geo.use_tags, "one overflowing country switches country group to tags");
+    let drawn_of = |key: &str| -> String {
+        let row = l2.visible.iter().find(|r| r.key == RowKey::from(key)).unwrap();
+        row.marks
+            .iter()
+            .find_map(|mk| match mk {
+                Mark::Text { origin, text, .. } if (origin.from.x - l2.geo.name_x).abs() < 2.0 => {
+                    Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())
+                }
+                _ => None,
+            })
+            .expect("label drawn")
+    };
+    assert_eq!(drawn_of("uk"), "ENG", "group consistency switches all tagged countries to their tags");
+    assert_eq!(drawn_of("long"), "DRC", "overflowing country draws its tag, never an ellipsis");
+    assert!(drawn_of("untagged").ends_with('\u{2026}'), "untagged row keeps ellipsis fallback");
+
+    let long_row = l2.visible.iter().find(|r| r.key == RowKey::from("long")).unwrap();
+    assert_eq!(long_row.spoken.name, long, "accessible name remains the full country name");
+    let tip = crate::tooltip(&overflow, &l2, &BarTarget::Row(RowKey::from("long"))).unwrap();
+    assert_eq!(tip.title, long, "tooltip remains the full country name");
+}

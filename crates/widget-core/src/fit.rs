@@ -1,0 +1,313 @@
+use scene_style::TypeRole;
+
+use crate::ctx::Ctx;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    Primary,
+    Secondary,
+    Tertiary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot {
+    pub min: f32,
+    pub desired: f32,
+    pub max: f32,
+    pub priority: Priority,
+    pub grow: bool,
+}
+
+pub fn longest_indices(lengths: &mut [(usize, usize)], sample: usize) -> &[(usize, usize)] {
+    let keep = sample.min(lengths.len());
+    if keep == 0 {
+        return &[];
+    }
+    if keep < lengths.len() {
+        lengths.select_nth_unstable_by(keep - 1, |a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    }
+    &lengths[..keep]
+}
+
+pub fn sample_widest<'a, I>(items: I, sample: usize, role: TypeRole, cx: &Ctx<'_>) -> f32
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let list: Vec<&'a str> = items.into_iter().collect();
+    let style = cx.ty(role);
+    sample_widest_with(&list, sample, |s| s.len(), |s| cx.text.width(s, &style))
+}
+
+pub fn sample_widest_with<T>(
+    items: &[T],
+    sample: usize,
+    mut key_len: impl FnMut(&T) -> usize,
+    mut measure: impl FnMut(&T) -> f32,
+) -> f32 {
+    let mut lengths: Vec<(usize, usize)> = items.iter().enumerate().map(|(i, item)| (i, key_len(item))).collect();
+    let mut widest = 0.0f32;
+    for &(i, _) in longest_indices(&mut lengths, sample) {
+        widest = widest.max(measure(&items[i]));
+    }
+    widest
+}
+
+pub fn use_alt_for_group<'a, I>(items: I, max_width: f32, role: TypeRole, cx: &Ctx<'_>) -> bool
+where
+    I: IntoIterator<Item = (&'a str, Option<&'a str>)>,
+{
+    let style = cx.ty(role);
+    for (text, alt) in items {
+        if alt.is_some_and(|t| !t.is_empty()) && !text.is_empty() && cx.text.width(text, &style) > max_width {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn use_alt_for_group_with<T>(
+    items: &[T],
+    sample: usize,
+    mut key_len: impl FnMut(&T) -> usize,
+    mut fits: impl FnMut(&T) -> Option<bool>,
+) -> bool {
+    let mut lengths: Vec<(usize, usize)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let n = key_len(item);
+            (n > 0).then_some((i, n))
+        })
+        .collect();
+    for &(i, _) in longest_indices(&mut lengths, sample) {
+        if fits(&items[i]) == Some(false) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn allocate(available: f32, slots: &[Slot]) -> Vec<f32> {
+    if slots.is_empty() {
+        return Vec::new();
+    }
+    let avail = available.max(0.0);
+    let mut maxs = Vec::with_capacity(slots.len());
+    let mut targets = Vec::with_capacity(slots.len());
+    let mut out = Vec::with_capacity(slots.len());
+    for s in slots {
+        let max = s.max.max(0.0);
+        let min = s.min.max(0.0).min(max);
+        let target = s.desired.max(0.0).min(max);
+        maxs.push(max);
+        targets.push(target);
+        out.push(min.min(target));
+    }
+
+    let sum: f32 = out.iter().sum();
+    if sum > avail {
+        let mut excess = sum - avail;
+        for tier in [Priority::Tertiary, Priority::Secondary, Priority::Primary] {
+            if excess <= 0.0 {
+                break;
+            }
+            let tier_sum: f32 = slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.priority == tier)
+                .map(|(i, _)| out[i])
+                .sum();
+            if tier_sum <= 0.0 {
+                continue;
+            }
+            let take = excess.min(tier_sum);
+            let keep_ratio = (1.0 - take / tier_sum).max(0.0);
+            for (i, s) in slots.iter().enumerate() {
+                if s.priority == tier {
+                    out[i] *= keep_ratio;
+                }
+            }
+            excess -= take;
+        }
+        return out;
+    }
+
+    let mut spare = avail - sum;
+    for tier in [Priority::Primary, Priority::Secondary, Priority::Tertiary] {
+        if spare <= 0.0 {
+            break;
+        }
+        let tier_need: f32 = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.priority == tier)
+            .map(|(i, _)| (targets[i] - out[i]).max(0.0))
+            .sum();
+        if tier_need <= 0.0 {
+            continue;
+        }
+        let give = spare.min(tier_need);
+        let ratio = give / tier_need;
+        for (i, s) in slots.iter().enumerate() {
+            if s.priority == tier {
+                let need = (targets[i] - out[i]).max(0.0);
+                out[i] += need * ratio;
+            }
+        }
+        spare -= give;
+    }
+
+    for tier in [Priority::Primary, Priority::Secondary, Priority::Tertiary] {
+        if spare <= 0.0 {
+            break;
+        }
+        let cap_sum: f32 = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.priority == tier && s.grow)
+            .map(|(i, _)| (maxs[i] - out[i]).max(0.0))
+            .sum();
+        if cap_sum <= 0.0 {
+            continue;
+        }
+        let give = spare.min(cap_sum);
+        let ratio = give / cap_sum;
+        for (i, s) in slots.iter().enumerate() {
+            if s.priority == tier && s.grow {
+                let cap = (maxs[i] - out[i]).max(0.0);
+                out[i] += cap * ratio;
+            }
+        }
+        spare -= give;
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::MonoMeasure;
+    use scene_style::{FamilyStyles, Tokens};
+
+    fn glyph_text(shaped: &scene_marks::ShapedText) -> String {
+        shaped.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()
+    }
+
+    #[test]
+    fn name_slot_takes_spare_width_before_other_slots() {
+        let slots = [
+            Slot { min: 100.0, desired: 210.0, max: 260.0, priority: Priority::Primary, grow: false },
+            Slot { min: 56.0, desired: 62.0, max: 150.0, priority: Priority::Secondary, grow: false },
+            Slot { min: 64.0, desired: 76.0, max: 107.0, priority: Priority::Secondary, grow: false },
+        ];
+        let widths = allocate(360.0, &slots);
+        assert!((widths[0] - 210.0).abs() < 0.01, "primary name slot should receive its full desired width, got {:?}", widths);
+        assert!(widths[1] >= 61.9 && widths[2] >= 75.9, "secondary slots should still fit when room remains: {:?}", widths);
+    }
+
+    #[test]
+    fn tight_budget_trims_secondary_before_primary() {
+        let slots = [
+            Slot { min: 100.0, desired: 220.0, max: 260.0, priority: Priority::Primary, grow: false },
+            Slot { min: 56.0, desired: 100.0, max: 150.0, priority: Priority::Secondary, grow: false },
+            Slot { min: 64.0, desired: 100.0, max: 107.0, priority: Priority::Secondary, grow: false },
+        ];
+        let widths = allocate(160.0, &slots);
+        assert!((widths[0] - 100.0).abs() < 0.01, "primary min should be protected while secondary has slack: {:?}", widths);
+        let sum: f32 = widths.iter().sum();
+        assert!(sum <= 160.01, "allocation must not exceed available budget: sum={sum}");
+    }
+
+    #[test]
+    fn grow_slot_absorbs_remaining_spare() {
+        let slots = [
+            Slot { min: 72.0, desired: 130.0, max: 180.0, priority: Priority::Primary, grow: false },
+            Slot { min: 30.0, desired: 30.0, max: 400.0, priority: Priority::Secondary, grow: true },
+            Slot { min: 20.0, desired: 24.0, max: 76.0, priority: Priority::Primary, grow: false },
+        ];
+        let widths = allocate(340.0, &slots);
+        assert!((widths[0] - 130.0).abs() < 0.01);
+        assert!((widths[2] - 24.0).abs() < 0.01);
+        assert!((widths[1] - 186.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn fit_label_shortens_at_end_with_single_ellipsis_and_keeps_beginning() {
+        let tokens = Tokens::dark();
+        let styles = FamilyStyles::default();
+        let text = MonoMeasure { em: 0.6 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let full = "Charter of the Syldavian Alpine Customs Union";
+        let max_w = 120.0;
+        let shaped = cx.fit_label(full, TypeRole::Body, max_w);
+        assert!(shaped.truncated);
+        assert!(shaped.width <= max_w + 0.01);
+        let rendered = glyph_text(&shaped);
+        assert!(rendered.ends_with('\u{2026}'), "expected trailing ellipsis, got {rendered:?}");
+        assert_eq!(rendered.matches('\u{2026}').count(), 1);
+        let prefix = rendered.trim_end_matches('\u{2026}');
+        assert!(!prefix.is_empty(), "must keep beginning of label, got {rendered:?}");
+        assert!(full.starts_with(prefix), "prefix {prefix:?} must match start of {full:?}");
+    }
+
+    #[test]
+    fn wrap_clamped_wraps_onto_two_lines_and_ellipsizes_overflow() {
+        let tokens = Tokens::dark();
+        let styles = FamilyStyles::default();
+        let text = MonoMeasure { em: 0.6 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let full = "Member of the World Trade Organization Beyond Second Line";
+        let max_w = 120.0;
+        let lines = cx.wrap_clamped(full, TypeRole::Body, max_w, 2);
+        assert_eq!(lines.len(), 2);
+        assert!(!lines[0].truncated);
+        assert!(lines[1].truncated);
+        assert!(lines[0].width <= max_w + 0.01);
+        assert!(lines[1].width <= max_w + 0.01);
+        let second = glyph_text(&lines[1]);
+        assert!(second.ends_with('\u{2026}'), "second line should end with ellipsis: {second:?}");
+        assert_eq!(second.matches('\u{2026}').count(), 1);
+    }
+
+    #[test]
+    fn sample_widest_handles_fifteen_hundred_fifty_char_names() {
+        let tokens = Tokens::dark();
+        let styles = FamilyStyles::default();
+        let text = MonoMeasure { em: 0.6 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let names: Vec<String> = (0..1500)
+            .map(|i| if i == 1499 { "A".repeat(50) } else { format!("Country {i}") })
+            .collect();
+        let widest = sample_widest(names.iter().map(String::as_str), 16, TypeRole::Body, &cx);
+        let expected = cx.text.width(&"A".repeat(50), &cx.ty(TypeRole::Body));
+        assert!((widest - expected).abs() < 0.01);
+    }
+
+    #[test]
+    fn country_label_too_wide_draws_tag_not_ellipsis_and_group_stays_consistent() {
+        let tokens = Tokens::dark();
+        let styles = FamilyStyles::default();
+        let text = MonoMeasure { em: 0.6 };
+        let cx = Ctx::new(&tokens, &styles, &text, 0);
+        let full = "Saudi Arabia";
+        let tag = "SAU";
+        let max_w = 50.0;
+
+        let shaped = cx.fit_label_or(full, Some(tag), TypeRole::Body, max_w);
+        assert!(!shaped.truncated);
+        assert_eq!(glyph_text(&shaped), tag);
+        assert!(!glyph_text(&shaped).contains('\u{2026}'));
+
+        let group = [("Italy", Some("ITA")), (full, Some(tag)), ("Other", None)];
+        let use_tags = use_alt_for_group(group, max_w, TypeRole::Body, &cx);
+        assert!(use_tags, "one overflowing country triggers tags for the group");
+        assert_eq!(glyph_text(&cx.fit_group_label("Italy", Some("ITA"), use_tags, TypeRole::Body, max_w)), "ITA");
+        assert_eq!(glyph_text(&cx.fit_group_label(full, Some(tag), use_tags, TypeRole::Body, max_w)), "SAU");
+        assert_eq!(glyph_text(&cx.fit_group_label("Other", None, use_tags, TypeRole::Body, max_w)), "Other");
+
+        let fits_all = use_alt_for_group(group, 200.0, TypeRole::Body, &cx);
+        assert!(!fits_all, "when every country fits, keep full names");
+        assert_eq!(glyph_text(&cx.fit_group_label(full, Some(tag), fits_all, TypeRole::Body, 200.0)), full);
+    }
+}

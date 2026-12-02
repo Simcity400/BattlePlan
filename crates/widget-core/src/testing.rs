@@ -29,6 +29,16 @@ impl TextMeasure for MonoMeasure {
             glyphs.push(PlacedGlyph { id: GlyphId(u32::from(c)), x: width.round() as i32, y: 0 });
             width += advance;
         }
+        if truncated && let Some(m) = max_width {
+            while !glyphs.is_empty() && width + advance > m {
+                glyphs.pop();
+                width = glyphs.len() as f32 * advance;
+            }
+            if width + advance <= m {
+                glyphs.push(PlacedGlyph { id: GlyphId(u32::from('\u{2026}')), x: width.round() as i32, y: 0 });
+                width += advance;
+            }
+        }
         ShapedText { glyphs, width, ascent: style.size * self.em, descent: style.size * self.em * self.em, truncated }
     }
 }
