@@ -21,7 +21,7 @@ fn figure(state: &State, row: usize, column: usize) -> Value {
     state.table.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_A_VALUE)))
 }
 
-fn branch_bars(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn branch_bars(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -31,6 +31,9 @@ fn branch_bars(options: &Options, state: &State, _: &Population, beside: &Beside
     let (name, paint, requested, received) = (col(dataset::NAME.key)?, col(dataset::PAINT.key)?, col(REQUESTED)?, col(RECEIVED)?);
     let mut b = BarsBuilder::race(hour, "Received", Format::Number(NumberFormat::new(2)));
     b.unit("per day");
+    if let Some(why) = &population.refused {
+        b.warn(why.as_str());
+    }
     let mut shown = 0;
     for (at, row) in t.rows().iter().enumerate() {
         let Some(index) = row.key.as_str().strip_prefix("branch#").and_then(|index| index.parse::<u32>().ok()) else { continue };
