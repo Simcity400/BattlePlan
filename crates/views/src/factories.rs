@@ -10,7 +10,7 @@ use widget_core::{Reason, TextValue, Value};
 use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP, countries};
 use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View};
 
-const MODE: OptionSpec = OptionSpec {
+pub(crate) const MODE: OptionSpec = OptionSpec {
     name: "mode",
     label: "Count",
     kind: OptionKind::Choice { choices: &[("available", "Available"), ("built", "Built"), ("top-bar", "Top bar")], default: "available" },

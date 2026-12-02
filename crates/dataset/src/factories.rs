@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column};
-use widget_core::{Format, Reason};
+use widget_core::{Format, NumberFormat, Reason};
 
 use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
 use crate::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
@@ -12,6 +12,15 @@ use crate::state::{Shown, State};
 
 pub const FACTORY_GROUPS: [&str; 3] = ["military", "naval", "civilian"];
 pub const FACTORY_MODES: [&str; 3] = ["built", "available", "top-bar"];
+pub const PART_BUILT: u32 = 0;
+pub const PART_AVAILABLE: u32 = 1;
+pub const PART_TOP_BAR: u32 = 2;
+
+const SERIES_PARTS: [(u32, usize); 3] = [(PART_BUILT, 12), (PART_AVAILABLE, 13), (PART_TOP_BAR, 14)];
+
+const fn part_key(slot: u32, part: u32) -> u64 {
+    ((slot as u64) << 32) | part as u64
+}
 
 macro_rules! factory_columns {
     ($($group:literal: $label:literal),*) => {
@@ -35,10 +44,10 @@ macro_rules! factory_columns {
 
 pub static FACTORIES: Descriptor = Descriptor {
     name: "world.factories",
-    version: 8,
+    version: 9,
     title: "Factories by country",
     shape: Shape::Table,
-    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the top-bar series is keyed by the same slot",
+    key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys each mode by (slot << 32) | mode (0 built, 1 available, 2 top-bar)",
     columns: factory_columns!("military": "Military", "naval": "Naval", "civilian": "Civilian"),
     cadence: Cadence::Hourly,
     content: true,
@@ -114,6 +123,7 @@ pub fn columns(descriptor: &Descriptor) -> Vec<Column> {
         .iter()
         .filter(|c| !c.family)
         .map(|c| match c.kind {
+            CellKind::Value if c.decimals > 0 => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
             CellKind::Value => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         })
@@ -132,7 +142,6 @@ pub struct Factories {
 
 pub const ABSENT: &str = "CountryFactories holds no row for this country at this hour";
 
-const TOP_BAR: usize = 14;
 const FIGURES: usize = 4;
 const EVERY: u16 = (1 << 15) - 1;
 
@@ -140,8 +149,8 @@ fn moved(old: &Counts, new: &Counts) -> u16 {
     (0..15).filter(|&at| old[at] != new[at]).fold(0, |mask, at| mask | (1 << at))
 }
 
-fn series_reading(counts: &Counts) -> crate::stream::Reading {
-    match counts[TOP_BAR] {
+fn series_reading(value: Result<i64, Missing>) -> crate::stream::Reading {
+    match value {
         Ok(value) => crate::stream::Reading::Value(value),
         Err(missing) => crate::stream::Reading::Missing(Arc::from(missing_reason(missing))),
     }
@@ -161,17 +170,25 @@ impl Factories {
     }
 
     fn series_slot(&mut self, slot: u32, holders: &Holders) {
-        let reading = self.shown.has(slot).then(|| holders.holding().ids_of_slot(slot).find_map(|id| self.readings.get(&id).map(series_reading))).flatten();
-        match reading {
-            Some(reading) => self.series.set(u64::from(slot), reading),
-            None => self.series.gone(u64::from(slot)),
+        let counts = self.shown.has(slot).then(|| holders.holding().ids_of_slot(slot).find_map(|id| self.readings.get(&id).copied())).flatten();
+        match counts {
+            Some(counts) => {
+                for (part, at) in SERIES_PARTS {
+                    self.series.set(part_key(slot, part), series_reading(counts[at]));
+                }
+            }
+            None => {
+                for (part, _) in SERIES_PARTS {
+                    self.series.gone(part_key(slot, part));
+                }
+            }
         }
     }
 
     fn series_hour(&mut self, holders: &Holders, all: bool, touched: &[u32]) {
         if self.series.lit() || all {
             let shown: BTreeSet<u32> = self.shown.ids().chain(touched.iter().copied()).filter(|&slot| self.shown.has(slot)).collect();
-            let held: Vec<u64> = self.series.keys().filter(|key| u32::try_from(*key).is_ok_and(|slot| !shown.contains(&slot))).collect();
+            let held: Vec<u64> = self.series.keys().filter(|key| !shown.contains(&((*key >> 32) as u32))).collect();
             for key in held {
                 self.series.gone(key);
             }

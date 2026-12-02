@@ -273,3 +273,158 @@ fn territory_regions_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&campaign, reg_ds, &inst, &[2, 6]).unwrap();
     bake::testing::assert_pin(&campaign, reg_ds, &inst, &[2, 6], 1, "4982 bytes 5dd6eb7172a37ca583d2f3df381956c88c7660f847d2633da1abc3df076033ca");
 }
+
+fn measure_breakdown_campaign() -> Campaign {
+    let recording = recording(1, |s, _ordinal| {
+        snapshot(s, TableId::TagHolders, &[holder("KAA", 0, 0, KAA), holder("KBB", 1, 1, KBB)]);
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KAA".to_vec() }, TagNameRow { number: 1, tag: b"KBB".to_vec() }]);
+        snapshot(
+            s,
+            TableId::TerritoryRegionTotals,
+            &[
+                TerritoryRegionTotalRow {
+                    holder: 0,
+                    region: 10,
+                    controlled_states: Recorded::Value(2),
+                    controlled_states_denominator: Recorded::Value(1),
+                    owned_states: Recorded::Value(3),
+                    owned_states_denominator: Recorded::Value(2),
+                    controlled_provinces: Recorded::Value(15),
+                    owned_provinces: Recorded::Value(20),
+                    controlled_victory_points: Recorded::Value(40),
+                    owned_victory_points: Recorded::Value(55),
+                    controlled_area: Recorded::Value(500),
+                    owned_area: Recorded::Value(650),
+                },
+                TerritoryRegionTotalRow {
+                    holder: 0,
+                    region: 11,
+                    controlled_states: Recorded::Value(1),
+                    controlled_states_denominator: Recorded::Value(1),
+                    owned_states: Recorded::Value(1),
+                    owned_states_denominator: Recorded::Value(2),
+                    controlled_provinces: Recorded::Value(5),
+                    owned_provinces: Recorded::Value(8),
+                    controlled_victory_points: Recorded::Value(10),
+                    owned_victory_points: Recorded::Value(15),
+                    controlled_area: Recorded::Value(200),
+                    owned_area: Recorded::Value(250),
+                },
+                TerritoryRegionTotalRow {
+                    holder: 1,
+                    region: 10,
+                    controlled_states: Recorded::Value(3),
+                    controlled_states_denominator: Recorded::Value(1),
+                    owned_states: Recorded::Value(4),
+                    owned_states_denominator: Recorded::Value(1),
+                    controlled_provinces: Recorded::Value(30),
+                    owned_provinces: Recorded::Value(35),
+                    controlled_victory_points: Recorded::Value(90),
+                    owned_victory_points: Recorded::Value(110),
+                    controlled_area: Recorded::Value(1200),
+                    owned_area: Recorded::Value(1400),
+                },
+            ],
+        );
+        snapshot(
+            s,
+            TableId::TerritoryTotals,
+            &[
+                TerritoryTotalRow {
+                    slot: TerritoryTotalRow::WORLD,
+                    controlled_states: Recorded::Value(6),
+                    owned_states: Recorded::Value(6),
+                    controlled_provinces: Recorded::Value(50),
+                    owned_provinces: Recorded::Value(63),
+                    controlled_victory_points: Recorded::Value(140),
+                    owned_victory_points: Recorded::Value(180),
+                    controlled_area: Recorded::Value(1900),
+                    owned_area: Recorded::Value(2300),
+                    ..Default::default()
+                },
+                TerritoryTotalRow {
+                    slot: 0,
+                    controlled_states: Recorded::Value(3),
+                    owned_states: Recorded::Value(2),
+                    controlled_provinces: Recorded::Value(20),
+                    owned_provinces: Recorded::Value(28),
+                    controlled_victory_points: Recorded::Value(50),
+                    owned_victory_points: Recorded::Value(70),
+                    controlled_area: Recorded::Value(700),
+                    owned_area: Recorded::Value(900),
+                    ..Default::default()
+                },
+                TerritoryTotalRow {
+                    slot: 1,
+                    controlled_states: Recorded::Value(3),
+                    owned_states: Recorded::Value(4),
+                    controlled_provinces: Recorded::Value(30),
+                    owned_provinces: Recorded::Value(35),
+                    controlled_victory_points: Recorded::Value(90),
+                    owned_victory_points: Recorded::Value(110),
+                    controlled_area: Recorded::Value(1200),
+                    owned_area: Recorded::Value(1400),
+                    ..Default::default()
+                },
+            ],
+        );
+    });
+    Campaign {
+        recording,
+        stretches: vec![(0, 0, 5)],
+        span: Span::new(0, 5).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(RegionDefs))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn territory_breakdown_supports_all_measures_owned_rule_parts_and_mosaic_forms_and_country_filter() {
+    use views::OptionValue;
+
+    let camp = measure_breakdown_campaign();
+    let reg_ds = Registration::Chain(&territory_breakdown::DATASET);
+    let view = &territory_breakdown::DEFAULT;
+    let Program::Breakdown(program) = view.program else { panic!("territory-breakdown is a breakdown") };
+
+    for (measure, rule, form_key, expected_form, expected_label, expected_unit, expected_whole, expected_kaa) in [
+        ("provinces", "owned", "parts", Form::Parts, "Owned", "provinces", 63i64, 28i64),
+        ("victoryPoints", "controlled", "mosaic", Form::Mosaic, "Controlled", "VP", 140, 50),
+        ("area", "owned", "ring", Form::Ring, "Owned", "map cells", 2300, 900),
+        ("states", "owned", "parts", Form::Parts, "Owned", "states", 6, 2),
+    ] {
+        let params = territory_breakdown::TERRITORY_REGIONS.params([("measure", measure), ("rule", rule)]).unwrap();
+        let inst = territory_breakdown::TERRITORY_REGIONS.instance(params);
+        bake::testing::check_dataset(&camp, reg_ds, &inst, &[2]).unwrap();
+        let states = bake::testing::states(&camp, reg_ds, &inst);
+        let opts = view
+            .options([
+                ("measure".to_owned(), OptionValue::Choice(Arc::from(measure))),
+                ("rule".to_owned(), OptionValue::Choice(Arc::from(rule))),
+                ("form".to_owned(), OptionValue::Choice(Arc::from(form_key))),
+            ])
+            .unwrap();
+        let model = program(&opts, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
+        assert_eq!(model.spec.0.form, expected_form, "{measure}/{rule}");
+        assert_eq!(model.spec.0.label.as_ref(), expected_label, "{measure}/{rule}");
+        assert_eq!(model.spec.0.unit.as_deref(), Some(expected_unit), "{measure}/{rule}");
+        assert_eq!(model.spec.0.whole, Value::known(Fixed::integer(i128::from(expected_whole))), "{measure}/{rule}");
+        let val_col = model.rows.column(col::VALUE).unwrap();
+        let kaa = model.rows.position(&RowKey::from("KAA#0")).unwrap();
+        assert_eq!(model.rows.cell(kaa, val_col).value(), Some(&Value::known(Fixed::integer(i128::from(expected_kaa)))), "{measure}/{rule}");
+
+        let only_kaa = view
+            .options([
+                ("measure".to_owned(), OptionValue::Choice(Arc::from(measure))),
+                ("rule".to_owned(), OptionValue::Choice(Arc::from(rule))),
+                ("form".to_owned(), OptionValue::Choice(Arc::from(form_key))),
+                ("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KAA")])),
+            ])
+            .unwrap();
+        let filtered = program(&only_kaa, &states[&0], &Population::default(), &Beside::NONE, 0).unwrap();
+        assert_eq!(filtered.spec.0.whole, Value::known(Fixed::integer(i128::from(expected_kaa))), "{measure}/{rule} filtered whole");
+        assert!(filtered.rows.position(&RowKey::from("KAA#0")).is_some());
+        assert!(filtered.rows.position(&RowKey::from("KBB#1")).is_none());
+        assert!(filtered.rows.position(&RowKey::from(child_key("KAA#0", "10").as_str())).is_some());
+    }
+}
