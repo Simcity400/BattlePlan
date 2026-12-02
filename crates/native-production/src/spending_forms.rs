@@ -32,7 +32,7 @@ pub static DOCKYARDS_MOSAIC: View = View {
     reads: DOCKYARD_READS,
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: DOCKYARD_CHOOSE }),
-    program: Program::Breakdown(dockyard_mosaic),
+    program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)),
 };
 
 pub static DOCKYARDS_PARTS: View = View {
@@ -45,7 +45,7 @@ pub static DOCKYARDS_PARTS: View = View {
     reads: DOCKYARD_READS,
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: DOCKYARD_CHOOSE }),
-    program: Program::Breakdown(dockyard_parts),
+    program: Program::Stamped(views::Stamped::Breakdown(dockyard_parts)),
 };
 
 pub static MILITARY_FACTORY_MOSAIC: View = View {
@@ -58,7 +58,7 @@ pub static MILITARY_FACTORY_MOSAIC: View = View {
     reads: FACTORY_READS,
     options: &[COUNTRY, EQUIPMENT],
     choose: Some(Choose { option: COUNTRY.name, prompt: FACTORY_CHOOSE }),
-    program: Program::Breakdown(factory_mosaic),
+    program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)),
 };
 
 pub static MILITARY_FACTORY_PARTS: View = View {
@@ -71,5 +71,5 @@ pub static MILITARY_FACTORY_PARTS: View = View {
     reads: FACTORY_READS,
     options: &[COUNTRY, EQUIPMENT],
     choose: Some(Choose { option: COUNTRY.name, prompt: FACTORY_CHOOSE }),
-    program: Program::Breakdown(factory_parts),
+    program: Program::Stamped(views::Stamped::Breakdown(factory_parts)),
 };

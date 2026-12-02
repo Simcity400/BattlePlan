@@ -52,5 +52,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: "country", prompt: "Choose a country to see its operatives." }),
-    program: Program::Table(roster),
+    program: Program::Stamped(views::Stamped::Table(roster)),
 };

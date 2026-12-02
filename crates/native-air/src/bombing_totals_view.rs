@@ -37,5 +37,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::BarsAt(project),
+    program: Program::Stamped(views::Stamped::Bars(project)),
 };

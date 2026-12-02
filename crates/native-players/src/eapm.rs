@@ -66,5 +66,5 @@ pub static TABLE: View = View {
     reads: READS,
     options: &[TOP, FOLLOW, COUNTRIES],
     choose: None,
-    program: Program::Table(rates),
+    program: Program::Stamped(views::Stamped::Table(rates)),
 };

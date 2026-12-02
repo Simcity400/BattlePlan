@@ -140,7 +140,7 @@ pub static RESEARCH_VIEW: View = View {
     family: Family::Bars,
     reads: READS,
     options: &[COUNTRY],
-    program: Program::BarsAt(research),
+    program: Program::Stamped(views::Stamped::Bars(research)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
 
@@ -153,7 +153,7 @@ pub static DOCTRINE_VIEW: View = View {
     family: Family::Bars,
     reads: READS,
     options: &[COUNTRY],
-    program: Program::BarsAt(doctrine),
+    program: Program::Stamped(views::Stamped::Bars(doctrine)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
 
@@ -237,7 +237,7 @@ mod tests {
 
         let opt = |v: &'static View, who: &str| v.options(vec![("country".into(), OptionValue::Country(Some(Arc::from(who))))]).unwrap();
         let run = |v: &'static View, h: i32, who: &str| {
-            let Program::BarsAt(f) = v.program else { panic!("bars") };
+            let (Program::BarsAt(f) | Program::Stamped(views::Stamped::Bars(f))) = v.program else { panic!("bars") };
             let sides = [Side::Read(Arc::new(members[&h].clone()))];
             let beside = Beside::new(v.beside(), &sides);
             f(&opt(v, who), &pools[&h], &Population::default(), &beside, h)

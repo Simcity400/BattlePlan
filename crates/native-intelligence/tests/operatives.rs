@@ -343,7 +343,7 @@ fn operatives_list_each_active_roster_with_name_portrait_skill_mission_target_an
 fn operatives_roster_shows_the_chosen_countrys_operatives_sorted_by_skill() {
     let states = operative_states();
     let view = &operatives_roster::DEFAULT;
-    let Program::Table(program) = view.program else { panic!("the roster is a table") };
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("the roster is a table") };
     let unbound = view.options(Vec::new()).unwrap();
     assert!(view.unbound(&unbound).is_some());
     let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();

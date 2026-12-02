@@ -443,7 +443,7 @@ fn territory_transfers_view_shows_columns_sorting_filters_empty_and_partial_stat
     let view = &TABLE;
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("territory-transfers", "default", "Territory transfers", "Table", "Diplomacy"));
     assert_eq!(view.hosted(), Ok(()));
-    let Program::Table(program) = view.program else { panic!("territory transfers is a table") };
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("territory transfers is a table") };
 
     let hours = states(ORDINARY);
     let beside = views::Beside::new(view.beside(), &[]);

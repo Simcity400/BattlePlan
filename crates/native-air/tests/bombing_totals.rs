@@ -186,7 +186,7 @@ fn bombing_damage_view_projects_butterfly_ranked_by_total_without_ratio_and_hand
         ("bombing-damage", "default", "Bombing damage", "Butterfly", "Air", Family::Bars)
     );
     assert_eq!(view.hosted(), Ok(()));
-    let Program::BarsAt(project) = view.program else { panic!("expected Program::BarsAt") };
+    let Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("expected Program::BarsAt") };
 
     let campaign = synthetic_bombing_totals_campaign();
     let by_hour = states(&campaign, Registration::Chain(&bombing_totals::DATASET), &BOMBING_TOTALS.instance(BOMBING_TOTALS.defaults()));

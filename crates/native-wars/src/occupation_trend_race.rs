@@ -51,7 +51,7 @@ pub static RACE: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::BarsAt(race),
+    program: Program::Stamped(views::Stamped::Bars(race)),
 };
 
 #[cfg(test)]
@@ -83,7 +83,7 @@ mod tests {
     fn occupation_trend_race_ranks_occupiers_by_average_resistance_and_keeps_missing_named() {
         assert_eq!(RACE.hosted(), Ok(()));
         assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.group, RACE.label), ("occupation-trend", "race", "Occupation trend", "Occupation", "Race"));
-        let Program::BarsAt(project) = RACE.program else { panic!("occupation trend race is BarsAt") };
+        let Program::Stamped(views::Stamped::Bars(project)) = RACE.program else { panic!("occupation trend race is BarsAt") };
 
         let held = BTreeMap::from([
             (part_key(0, RESISTED), Held::Value(1_250_000)),

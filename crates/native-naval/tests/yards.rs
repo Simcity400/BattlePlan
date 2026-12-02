@@ -155,7 +155,7 @@ fn partial(cell: &Cell) -> bool {
 
 fn program(view: &View) -> views::PerHour<TableModel> {
     match view.program {
-        Program::Table(program) => program,
+        Program::Table(program) | Program::Stamped(views::Stamped::Table(program)) => program,
         _ => panic!("{} is a table", view.kind),
     }
 }

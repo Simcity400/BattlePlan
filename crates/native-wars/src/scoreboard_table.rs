@@ -331,7 +331,7 @@ pub static TABLE: View = View {
     reads: READS,
     options: SCOREBOARD_OPTIONS,
     choose: None,
-    program: Program::Table(board),
+    program: Program::Stamped(views::Stamped::Table(board)),
 };
 
 #[cfg(test)]
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn scoreboard_configures_columns_ranks_by_selected_measure_and_carries_column_notes() {
-        let Program::Table(program) = TABLE.program else { panic!("scoreboard is a table") };
+        let Program::Stamped(views::Stamped::Table(program)) = TABLE.program else { panic!("scoreboard is a table") };
         let (board, factories, casualties) = sample_states();
         let sides = [Side::Read(Arc::new(factories)), Side::Read(Arc::new(casualties))];
         let beside = Beside::new(TABLE.beside(), &sides);

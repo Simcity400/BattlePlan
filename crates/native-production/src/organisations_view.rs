@@ -45,5 +45,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Table(organisations_table),
+    program: Program::Stamped(views::Stamped::Table(organisations_table)),
 };

@@ -291,7 +291,7 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     let by_hour = states(&campaign, reg, &instance);
     let h4 = &by_hour[&4];
 
-    let Program::Table(project) = aces_view::DEFAULT.program else { panic!("expected table program") };
+    let Program::Stamped(views::Stamped::Table(project)) = aces_view::DEFAULT.program else { panic!("expected table program") };
     let all_opts = aces_view::DEFAULT.options([]).unwrap();
     let model = project(&all_opts, h4, &h4.population, &Beside::NONE, 4).unwrap();
     assert_eq!(model.len(), 3);

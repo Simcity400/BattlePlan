@@ -53,7 +53,7 @@ pub static MAIN: View = View {
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, LABELS],
     options: OPTIONS,
     choose: None,
-    program: Program::BarsAt(|o, s, _, b, h| mix(&MAIN_LOOK, o, s, b, h)),
+    program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| mix(&MAIN_LOOK, o, s, b, h))),
 };
 
 #[cfg(test)]
@@ -188,7 +188,7 @@ mod tests {
         let countries = bake::testing::states(&camp, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
         let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
 
-        let Program::BarsAt(main_at) = MAIN.program else { panic!("main is BarsAt") };
+        let Program::Stamped(views::Stamped::Bars(main_at)) = MAIN.program else { panic!("main is BarsAt") };
         let main_at_hour = |h: i32| {
             let mut held = BTreeMap::new();
             if let Some(dark) = read.dark(h) {

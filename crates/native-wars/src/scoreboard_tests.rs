@@ -115,7 +115,7 @@ fn the_scoreboard_table_joins_factories_and_casualties_and_sorts_by_factories() 
     let view: &View = &crate::scoreboard_table::TABLE;
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("scoreboard", "default", "Scoreboard", "Table", "Overview"));
     assert_eq!(view.hosted(), Ok(()));
-    let Program::Table(program) = view.program else { panic!("the scoreboard is a table") };
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("the scoreboard is a table") };
     let board = states(Registration::Chain(&crate::scoreboard::DATASET)).remove(&10).unwrap();
     let factories = states(Registration::Chain(&dataset::factories::DATASET)).remove(&10).unwrap();
     let casualties = states(Registration::Chain(&crate::casualty_totals::DATASET)).remove(&10).unwrap();

@@ -111,7 +111,7 @@ pub static MANPOWER_VIEW: View = View {
     family: Family::Bars,
     reads: READS,
     options: &[COUNTRY],
-    program: Program::BarsAt(manpower),
+    program: Program::Stamped(views::Stamped::Bars(manpower)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
 
@@ -124,6 +124,6 @@ pub static RESOURCES_VIEW: View = View {
     family: Family::Bars,
     reads: READS,
     options: &[COUNTRY],
-    program: Program::BarsAt(resources),
+    program: Program::Stamped(views::Stamped::Bars(resources)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };

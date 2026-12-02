@@ -46,7 +46,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::HeatMatrix(project),
+    program: Program::Stamped(views::Stamped::HeatMatrix(project)),
 };
 
 #[cfg(test)]

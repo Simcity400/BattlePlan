@@ -133,7 +133,7 @@ fn lend_lease_lists_each_agreements_equipment_and_fuel_with_schedule_deliveries_
 #[test]
 fn lend_lease_view_leads_with_the_giver_and_sorts_by_delivered() {
     let states = states(&campaign(), &DATASET);
-    let Program::Table(program) = LEND_LEASE_VIEW.program else { panic!("lend-lease is a table view") };
+    let Program::Stamped(views::Stamped::Table(program)) = LEND_LEASE_VIEW.program else { panic!("lend-lease is a table view") };
     let options = LEND_LEASE_VIEW.options(Vec::new()).unwrap();
     let state = at(&states, 0);
     let model = program(&options, state, &state.population, &Beside::NONE, 0).unwrap();

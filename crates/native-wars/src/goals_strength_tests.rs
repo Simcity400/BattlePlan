@@ -42,7 +42,7 @@ fn faction_goals_are_a_function_of_the_recording_and_pinned() {
 #[test]
 fn the_faction_goals_table_lists_the_chosen_countrys_faction_goals_by_progress() {
     let view: &View = &crate::faction_goals_table::TABLE;
-    let Program::Table(program) = view.program else { panic!("faction goals is a table") };
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("faction goals is a table") };
     assert_eq!((view.kind, view.view), ("faction-goals", "default"));
     let state = states(&crate::faction_goals::DATASET).remove(&10).unwrap();
     let sides = [members_side(10)];
