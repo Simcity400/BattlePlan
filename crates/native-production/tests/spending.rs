@@ -367,11 +367,15 @@ fn row_value<'m>(model: &'m BreakdownModel, key: &str) -> &'m Value {
 
 #[test]
 fn the_four_rings_are_separate_widgets_with_three_levels_in_ic() {
-    let ids: Vec<String> = native_production::VIEWS.iter().map(|v| v.id()).collect();
+    let four = [&rings::MILITARY_PRODUCTION, &rings::MILITARY_FACTORY, &rings::DOCKYARDS, &rings::CONSTRUCTION_SPENDING];
+    for view in four {
+        assert!(native_production::VIEWS.iter().any(|v| v.id() == view.id()), "{} is registered", view.id());
+    }
+    let ids: Vec<String> = four.iter().map(|v| v.id()).collect();
     assert_eq!(ids, ["production-spending/default", "military-factory-spending/ring", "dockyard-spending/ring", "construction-spending/default"]);
-    let titles: Vec<&str> = native_production::VIEWS.iter().map(|v| v.title).collect();
+    let titles: Vec<&str> = four.iter().map(|v| v.title).collect();
     assert_eq!(titles, ["Military production spending", "Military factory spending", "Dockyard spending", "Construction spending"]);
-    assert!(native_production::VIEWS.iter().all(|v| v.group == "Economy" && v.label == "Ring"));
+    assert!(four.iter().all(|v| v.group == "Economy" && v.label == "Ring"));
     assert_eq!(rings::MILITARY_PRODUCTION.sources(&options(&rings::MILITARY_PRODUCTION, &[("factories", OptionValue::Choice(Arc::from("dockyards")))])).unwrap()[0].to_string(), "production.spending?scope=dockyards");
     assert_eq!(rings::MILITARY_FACTORY.sources(&options(&rings::MILITARY_FACTORY, &[])).unwrap()[0].to_string(), "production.spending?scope=air");
 
