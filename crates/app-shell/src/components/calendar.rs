@@ -6,25 +6,16 @@ use playback_clock::{Extent, Sample};
 use scene_style::TypeRole;
 use widget_core::date::{
     GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
-    first_hour_of_month, format_date, format_date_time, format_time, game_date,
+    first_hour_of_month, format_date, format_date_time, format_time, game_date, short_month,
 };
 
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, AnchorRect, CloseReason, Kind, Kit, MenuItem, PopoverAlign, PopoverConfig, PopoverScope, Size};
 use crate::icons::{self, Icon};
 
-const CALENDAR_WIDTH: f32 = 276.0;
-const CALENDAR_PAD: f32 = 12.0;
-const NAV_HEIGHT: f32 = 28.0;
-const NAV_GAP: f32 = 6.0;
-const YEAR_WIDTH: f32 = 66.0;
-const DAY_HEIGHT: f32 = 30.0;
-const DAY_GAP: f32 = 3.0;
-const TIME_SELECT_WIDTH: f32 = 90.0;
-const HEADER_DATE_WIDTH: f32 = 178.0;
-const TRIGGER_ICON_MIN_WIDTH: f32 = 158.0;
-const TRIGGER_CHEVRON_MIN_WIDTH: f32 = 148.0;
-const DISABLED_DAY_ALPHA: f32 = 0.28;
+const MONTHS_PER_YEAR: i32 = MONTH_NAMES.len() as i32;
+const LAST_MONTH: u8 = MONTH_NAMES.len() as u8;
+const LAST_HOUR: u8 = HOURS_PER_DAY as u8;
 
 pub const NO_CALENDAR_DATE: &str = "This part of the recording has no calendar date.";
 pub const NO_CAMPAIGN: &str = "No campaign";
@@ -66,11 +57,11 @@ impl DateError {
 }
 
 pub fn month_index(date: GameDate) -> i32 {
-    date.year * 12 + i32::from(date.month) - 1
+    date.year * MONTHS_PER_YEAR + i32::from(date.month) - 1
 }
 
 pub fn month_at(index: i32) -> (i32, u8) {
-    (index.div_euclid(12), (index.rem_euclid(12) + 1) as u8)
+    (index.div_euclid(MONTHS_PER_YEAR), (index.rem_euclid(MONTHS_PER_YEAR) + 1) as u8)
 }
 
 impl CalendarBounds {
@@ -179,7 +170,7 @@ impl CalendarBounds {
         let Some(day_start) = engine_hour(GameDate { year, month, day, hour: 1 }) else {
             return Err(DateError::NoCalendar);
         };
-        let preferred = day_start + i32::from(preferred_hour.clamp(1, 24) - 1);
+        let preferred = day_start + i32::from(preferred_hour.clamp(1, LAST_HOUR) - 1);
         if validate_hour(self, preferred).is_ok() {
             return Ok(preferred);
         }
@@ -224,9 +215,10 @@ pub fn validate_hour(bounds: &CalendarBounds, hour: i32) -> Result<i32, DateErro
 fn parse_month_name(token: &str) -> Option<u8> {
     let lower = token.to_ascii_lowercase();
     MONTH_NAMES.iter().enumerate().find_map(|(i, name)| {
+        let month = (i + 1) as u8;
         let full = name.to_ascii_lowercase();
-        let short = &full[..3];
-        (lower == full || lower == short).then_some((i + 1) as u8)
+        let short = short_month(month).to_ascii_lowercase();
+        (lower == full || lower == short).then_some(month)
     })
 }
 
@@ -234,20 +226,20 @@ fn parse_hour_token(token: &str) -> Option<u8> {
     let trimmed = token.trim();
     let hour_part = trimmed.strip_suffix(":00").unwrap_or(trimmed);
     let value: u8 = hour_part.parse().ok()?;
-    (1..=24).contains(&value).then_some(value)
+    (1..=LAST_HOUR).contains(&value).then_some(value)
 }
 
 fn build_game_hour(year: i32, month: u8, day: u8, hour: u8) -> Result<i32, DateError> {
-    if !(1..=12).contains(&month) {
-        return Err(DateError::InvalidFormat(format!("Month {month} isn’t valid; use 1 to 12.")));
+    if !(1..=LAST_MONTH).contains(&month) {
+        return Err(DateError::InvalidFormat(format!("Month {month} isn’t valid; use 1 to {LAST_MONTH}.")));
     }
     let max_day = MONTH_LENGTHS[usize::from(month - 1)] as u8;
     if day < 1 || day > max_day {
         let name = MONTH_NAMES[usize::from(month - 1)];
         return Err(DateError::InvalidFormat(format!("{day} {name} {year} isn’t a valid game date ({name} has {max_day} days).")));
     }
-    if !(1..=24).contains(&hour) {
-        return Err(DateError::InvalidFormat(format!("Hour {hour} isn’t valid; game hours run from 01:00 to 24:00.")));
+    if !(1..=LAST_HOUR).contains(&hour) {
+        return Err(DateError::InvalidFormat(format!("Hour {hour} isn’t valid; game hours run from 01:00 to {LAST_HOUR}:00.")));
     }
     engine_hour(GameDate { year, month, day, hour }).ok_or_else(|| DateError::InvalidFormat(format!("Year {year} isn’t representable in the game calendar.")))
 }
@@ -257,7 +249,7 @@ pub fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError
     if trimmed.is_empty() {
         return Err(DateError::InvalidFormat("Enter a date like 1 Sep 1939 or 1939-09-01.".to_owned()));
     }
-    let fallback = fallback_hour.clamp(1, 24);
+    let fallback = fallback_hour.clamp(1, LAST_HOUR);
     let cleaned = trimmed.replace('·', " ");
     let parts: Vec<&str> = cleaned.split_whitespace().collect();
 
@@ -273,12 +265,17 @@ pub fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError
         };
         if let Some(sep) = sep {
             let nums: Vec<&str> = date_part.split(sep).collect();
-            if nums.len() == 3 || (sep == '.' && nums.len() == 4) {
-                let year: i32 = nums[0].parse().map_err(|_| DateError::InvalidFormat(format!("Couldn’t read year in “{trimmed}”.")))?;
-                let month: u8 = nums[1].parse().map_err(|_| DateError::InvalidFormat(format!("Couldn’t read month in “{trimmed}”.")))?;
-                let day: u8 = nums[2].parse().map_err(|_| DateError::InvalidFormat(format!("Couldn’t read day in “{trimmed}”.")))?;
-                let hour = if nums.len() == 4 {
-                    parse_hour_token(nums[3]).ok_or_else(|| DateError::InvalidFormat(format!("Couldn’t read hour in “{trimmed}”.")))?
+            let numeric = match nums.as_slice() {
+                [year_s, month_s, day_s] => Some((*year_s, *month_s, *day_s, None)),
+                [year_s, month_s, day_s, hour_s] if sep == '.' => Some((*year_s, *month_s, *day_s, Some(*hour_s))),
+                _ => None,
+            };
+            if let Some((year_s, month_s, day_s, hour_s)) = numeric {
+                let year: i32 = year_s.parse().map_err(|_| DateError::InvalidFormat(format!("Couldn’t read year in “{trimmed}”.")))?;
+                let month: u8 = month_s.parse().map_err(|_| DateError::InvalidFormat(format!("Couldn’t read month in “{trimmed}”.")))?;
+                let day: u8 = day_s.parse().map_err(|_| DateError::InvalidFormat(format!("Couldn’t read day in “{trimmed}”.")))?;
+                let hour = if let Some(hour_s) = hour_s {
+                    parse_hour_token(hour_s).ok_or_else(|| DateError::InvalidFormat(format!("Couldn’t read hour in “{trimmed}”.")))?
                 } else if let Some(extra) = rest.first() {
                     parse_hour_token(extra).ok_or_else(|| DateError::InvalidFormat(format!("Couldn’t read time “{extra}”.")))?
                 } else {
@@ -289,17 +286,22 @@ pub fn parse_date_input(input: &str, fallback_hour: u8) -> Result<i32, DateError
         }
     }
 
-    if parts.len() == 3 || parts.len() == 4 {
-        if let (Ok(day), Some(month), Ok(year)) = (parts[0].parse::<u8>(), parse_month_name(parts[1]), parts[2].parse::<i32>()) {
-            let hour = if let Some(time) = parts.get(3) {
+    let named_parts = match parts.as_slice() {
+        [first, second, third] => Some((*first, *second, *third, None)),
+        [first, second, third, time] => Some((*first, *second, *third, Some(*time))),
+        _ => None,
+    };
+    if let Some((first, second, third, time)) = named_parts {
+        if let (Ok(day), Some(month), Ok(year)) = (first.parse::<u8>(), parse_month_name(second), third.parse::<i32>()) {
+            let hour = if let Some(time) = time {
                 parse_hour_token(time).ok_or_else(|| DateError::InvalidFormat(format!("Couldn’t read time “{time}”.")))?
             } else {
                 fallback
             };
             return build_game_hour(year, month, day, hour);
         }
-        if let (Some(month), Ok(day), Ok(year)) = (parse_month_name(parts[0]), parts[1].trim_end_matches(',').parse::<u8>(), parts[2].parse::<i32>()) {
-            let hour = if let Some(time) = parts.get(3) {
+        if let (Some(month), Ok(day), Ok(year)) = (parse_month_name(first), second.trim_end_matches(',').parse::<u8>(), third.parse::<i32>()) {
+            let hour = if let Some(time) = time {
                 parse_hour_token(time).ok_or_else(|| DateError::InvalidFormat(format!("Couldn’t read time “{time}”.")))?
             } else {
                 fallback
@@ -385,7 +387,7 @@ pub fn header_date_picker(ui: &mut Ui, kit: &Kit, sample: Option<Sample>, extent
         commit_label: "Go to date",
         require_armed: true,
         muted_icon: true,
-        width: HEADER_DATE_WIDTH,
+        width: kit.c.header_date_width,
         align: PopoverAlign::Start,
     };
     let out = date_time_picker(ui, kit, config, None);
@@ -395,6 +397,7 @@ pub fn header_date_picker(ui: &mut Ui, kit: &Kit, sample: Option<Sample>, extent
 }
 
 pub fn date_time_picker(ui: &mut Ui, kit: &Kit, config: DatePickerConfig<'_>, parent: Option<&mut PopoverScope>) -> DatePickerOutcome {
+    let c = &kit.c;
     let mem_key = config.id.with("calendar memory");
     let mut mem = ui.ctx().data(|data| data.get_temp::<PickerMemory>(mem_key));
     let is_open = mem.as_ref().is_some_and(|m| m.open);
@@ -408,8 +411,8 @@ pub fn date_time_picker(ui: &mut Ui, kit: &Kit, config: DatePickerConfig<'_>, pa
     let invalid = mem.as_ref().is_some_and(|m| m.error.is_some());
 
     if !config.hide_label {
-        ui.label(kit.text(config.label, TypeRole::Label, kit.c.overlay_quiet_ink));
-        ui.add_space(4.0);
+        ui.label(kit.text(config.label, TypeRole::Label, c.overlay_quiet_ink));
+        ui.add_space(c.popover_compact_pad);
     }
 
     let trigger = date_time_trigger(ui, kit, &config, shown_value, available, is_open, has_draft, invalid);
@@ -436,8 +439,8 @@ pub fn date_time_picker(ui: &mut Ui, kit: &Kit, config: DatePickerConfig<'_>, pa
         let aria = format!("{} date and time", config.label);
         let pop_cfg = PopoverConfig::new(pop_id, AnchorRect::of(trigger.rect), &aria)
             .align(config.align)
-            .width(CALENDAR_WIDTH)
-            .padding(Vec2::splat(CALENDAR_PAD))
+            .width(c.calendar_width)
+            .padding(Vec2::splat(c.calendar_pad))
             .opener(Some(trigger.id))
             .order(Order::Foreground);
 
@@ -461,11 +464,11 @@ pub fn date_time_picker(ui: &mut Ui, kit: &Kit, config: DatePickerConfig<'_>, pa
             }
 
             if let Some(err) = &state.error {
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(kit.text(err, TypeRole::Label, kit.c.negative_ink)).wrap());
+                ui.add_space(c.popover_gap);
+                ui.add(egui::Label::new(kit.text(err, TypeRole::Label, c.negative_ink)).wrap());
             }
 
-            ui.add_space(10.0);
+            ui.add_space(c.calendar_section_gap);
             let active_val = state.draft.or(config.value);
             let grid_out = calendar_grid(ui, kit, config.id, bounds, state, view_year, view_month_num, active_val, config.other_value, config.require_armed, cal_scope);
             if let Some(hour) = grid_out.chosen {
@@ -476,14 +479,14 @@ pub fn date_time_picker(ui: &mut Ui, kit: &Kit, config: DatePickerConfig<'_>, pa
                 }
             }
 
-            ui.add_space(10.0);
+            ui.add_space(c.calendar_section_gap);
             let time_out = calendar_time_row(ui, kit, config.id, bounds, state, active_val, cal_scope);
             child_popup_hit |= time_out.sub_popup_hit;
             if let Some(hour) = time_out.chosen {
                 apply_choice(state, bounds, hour, &mut picked_now);
             }
 
-            ui.add_space(10.0);
+            ui.add_space(c.calendar_section_gap);
             let footer_out = calendar_footer(ui, kit, bounds, state, config.commit_label, config.require_armed);
             if let Some(hour) = footer_out.shortcut {
                 apply_choice(state, bounds, hour, &mut picked_now);
@@ -550,7 +553,7 @@ fn apply_choice(state: &mut PickerMemory, bounds: &CalendarBounds, hour: i32, pi
 #[expect(clippy::too_many_arguments, reason = "trigger paints the date field in both header and time-menu contexts")]
 fn date_time_trigger(ui: &mut Ui, kit: &Kit, config: &DatePickerConfig<'_>, value: Option<i32>, available: bool, open: bool, has_draft: bool, invalid: bool) -> Response {
     let c = &kit.c;
-    let width = config.width.max(80.0);
+    let width = config.width.max(c.calendar_trigger_min_width);
     let height = c.field_height;
     let sense = if available { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
@@ -598,18 +601,18 @@ fn date_time_trigger(ui: &mut Ui, kit: &Kit, config: &DatePickerConfig<'_>, valu
 
     let alpha = if available { 1.0 } else { c.disabled_opacity };
     let text_alpha = if available || value.is_none() { 1.0 } else { c.disabled_opacity };
-    let show_icon = width >= 110.0 && (width >= TRIGGER_ICON_MIN_WIDTH || !config.muted_icon);
-    let show_chevron = width >= TRIGGER_CHEVRON_MIN_WIDTH;
+    let show_icon = width >= c.calendar_trigger_icon_compact_min_width && (width >= c.calendar_trigger_icon_min_width || !config.muted_icon);
+    let show_chevron = width >= c.calendar_trigger_chevron_min_width;
     let compact = !show_chevron;
-    let pad_l = if compact { 7.0 } else if show_icon { 9.0 } else { 8.0 };
-    let pad_r = if show_chevron { 8.0 } else { 6.0 };
+    let pad_l = if compact { c.calendar_trigger_compact_pad_left } else if show_icon { c.calendar_trigger_icon_pad_left } else { c.calendar_trigger_pad_x };
+    let pad_r = if show_chevron { c.calendar_trigger_pad_x } else { c.calendar_trigger_compact_pad_right };
 
     let mut x = rect.left() + pad_l;
     if show_icon {
-        let icon_sz = if compact { 13.0 } else { 15.0 };
-        let icon_gap = if compact { 5.0 } else { 7.0 };
+        let icon_sz = if compact { c.popover_small_icon_size } else { c.calendar_icon_size };
+        let icon_gap = if compact { c.calendar_trigger_compact_icon_gap } else { c.calendar_trigger_icon_gap };
         let icon_ink = if config.muted_icon { kit.ink(c.quiet_ink) } else { kit.ink(c.primary_band) }.gamma_multiply(alpha);
-        let icon_rect = egui::Rect::from_center_size(egui::pos2(x + icon_sz * 0.5, rect.center().y), Vec2::splat(icon_sz));
+        let icon_rect = egui::Rect::from_center_size(egui::pos2(x + f32::midpoint(icon_sz, 0.0), rect.center().y), Vec2::splat(icon_sz));
         icons::paint(ui.painter(), icon_rect, Icon::Calendar, icon_ink);
         x = icon_rect.right() + icon_gap;
     }
@@ -617,9 +620,10 @@ fn date_time_trigger(ui: &mut Ui, kit: &Kit, config: &DatePickerConfig<'_>, valu
     let mut right = rect.right() - pad_r;
     if show_chevron {
         let chev_ink = kit.ink(c.quiet_ink).gamma_multiply(alpha);
-        let chev_rect = egui::Rect::from_center_size(egui::pos2(right - 6.0, rect.center().y), Vec2::splat(12.0));
+        let chev = c.chevron_icon_size;
+        let chev_rect = egui::Rect::from_center_size(egui::pos2(right - f32::midpoint(chev, 0.0), rect.center().y), Vec2::splat(chev));
         icons::paint(ui.painter(), chev_rect, Icon::ChevronDown, chev_ink);
-        right = chev_rect.left() - 6.0;
+        right = chev_rect.left() - c.calendar_trigger_gap;
     }
 
     let text_ink = kit.ink(c.button_ink).gamma_multiply(text_alpha);
@@ -627,24 +631,24 @@ fn date_time_trigger(ui: &mut Ui, kit: &Kit, config: &DatePickerConfig<'_>, valu
     let date_role = if compact { TypeRole::LabelStrong } else { TypeRole::DataStrong };
     if let Some(hour_str) = time_label {
         let hour_galley = ui.painter().layout_no_wrap(hour_str, kit.font(TypeRole::Label), hour_ink);
-        let gap = if compact { 4.0 } else { 6.0 };
-        let hour_x = (right - hour_galley.size().x).max(x + 24.0);
-        let date_max = (hour_x - x - gap).max(16.0);
+        let gap = if compact { c.popover_compact_pad } else { c.calendar_trigger_gap };
+        let hour_x = (right - hour_galley.size().x).max(x + c.calendar_trigger_date_min_slot);
+        let date_max = (hour_x - x - gap).max(c.calendar_trigger_date_min_width);
         let mut job = egui::text::LayoutJob::single_section(date_label, crate::style::text_format(&kit.tokens, date_role, text_ink));
         job.wrap.max_width = date_max;
         job.wrap.max_rows = 1;
         job.wrap.overflow_character = Some('…');
         let date_galley = ui.painter().layout_job(job);
-        ui.painter().galley(egui::pos2(x, rect.center().y - date_galley.size().y * 0.5), date_galley, text_ink);
-        ui.painter().galley(egui::pos2(hour_x, rect.center().y - hour_galley.size().y * 0.5), hour_galley, hour_ink);
+        ui.painter().galley(egui::pos2(x, rect.center().y - f32::midpoint(date_galley.size().y, 0.0)), date_galley, text_ink);
+        ui.painter().galley(egui::pos2(hour_x, rect.center().y - f32::midpoint(hour_galley.size().y, 0.0)), hour_galley, hour_ink);
     } else {
-        let date_max = (right - x).max(16.0);
+        let date_max = (right - x).max(c.calendar_trigger_date_min_width);
         let mut job = egui::text::LayoutJob::single_section(date_label, crate::style::text_format(&kit.tokens, date_role, text_ink));
         job.wrap.max_width = date_max;
         job.wrap.max_rows = 1;
         job.wrap.overflow_character = Some('…');
         let date_galley = ui.painter().layout_job(job);
-        ui.painter().galley(egui::pos2(x, rect.center().y - date_galley.size().y * 0.5), date_galley, text_ink);
+        ui.painter().galley(egui::pos2(x, rect.center().y - f32::midpoint(date_galley.size().y, 0.0)), date_galley, text_ink);
     }
 
     if !available && value.is_some() {
@@ -666,14 +670,16 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
     let mut out = NavOutcome { parsed_hour: None, commit_parsed: false, sub_popup_hit: false };
     let (view_year, view_month_num) = month_at(state.view_month);
     let avail = ui.available_width();
-    let month_w = (avail - NAV_HEIGHT * 2.0 - YEAR_WIDTH - NAV_GAP * 3.0).max(70.0);
+    let nav_h = c.calendar_nav_height;
+    let nav_gap = c.calendar_nav_gap;
+    let month_w = (avail - nav_h - nav_h - c.calendar_year_width - nav_gap - nav_gap - nav_gap).max(c.calendar_month_min_width);
     let year_id = base_id.with("calendar year");
 
     let mut month_rect = egui::Rect::NOTHING;
     let mut month_trigger_id = Id::NULL;
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = NAV_GAP;
+        ui.spacing_mut().item_spacing.x = nav_gap;
         let mut paged_prev = false;
         let can_prev = state.view_month > first_month;
         let prev = calendar_arrow_button(ui, kit, Icon::ChevronLeft, "Previous month", can_prev);
@@ -686,7 +692,7 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
         }
 
         let month_name = MONTH_NAMES[usize::from(view_month_num - 1)];
-        let month_resp = calendar_select_button(ui, kit, month_name, "Month", Vec2::new(month_w, NAV_HEIGHT), state.month_menu_open, true);
+        let month_resp = calendar_select_button(ui, kit, month_name, "Month", Vec2::new(month_w, nav_h), state.month_menu_open, true);
         month_rect = month_resp.rect;
         month_trigger_id = month_resp.id;
         if month_resp.clicked() {
@@ -696,15 +702,15 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
 
         let year_resp = ui
             .scope(|ui| {
-                ui.spacing_mut().interact_size.y = NAV_HEIGHT;
+                ui.spacing_mut().interact_size.y = nav_h;
                 ui.add(
                     egui::TextEdit::singleline(&mut state.year_input)
                         .id(year_id)
                         .font(kit.font(TypeRole::Label))
-                        .margin(Kit::margin(8.0, 0.0))
+                        .margin(Kit::margin(c.calendar_trigger_pad_x, 0.0))
                         .vertical_align(egui::Align::Center)
-                        .min_size(Vec2::new(YEAR_WIDTH, NAV_HEIGHT))
-                        .desired_width(YEAR_WIDTH),
+                        .min_size(Vec2::new(c.calendar_year_width, nav_h))
+                        .desired_width(c.calendar_year_width),
                 )
             })
             .inner;
@@ -730,7 +736,7 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
                 match trimmed.parse::<i32>() {
                     Ok(year) if (min_year..=max_year).contains(&year) => {
                         state.error = None;
-                        state.view_month = (year * 12 + i32::from(view_month_num) - 1).clamp(first_month, last_month);
+                        state.view_month = (year * MONTHS_PER_YEAR + i32::from(view_month_num) - 1).clamp(first_month, last_month);
                         let (snapped_year, _) = month_at(state.view_month);
                         state.year_input = snapped_year.to_string();
                         if enter_pressed {
@@ -763,16 +769,16 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
         let sub_id = base_id.with("calendar month menu");
         let sub_cfg = PopoverConfig::new(sub_id, AnchorRect::of(month_rect), "Choose month")
             .align(PopoverAlign::Start)
-            .width(136.0)
-            .max_height(260.0)
-            .padding(Vec2::splat(4.0))
+            .width(c.calendar_month_menu_width)
+            .max_height(c.calendar_month_menu_max_height)
+            .padding(Vec2::splat(c.popover_compact_pad))
             .opener(Some(month_trigger_id))
             .order(Order::Foreground);
         let sub = kit_ui::popover(ui.ctx(), kit, sub_cfg, |ui, sub_scope| {
-            egui::ScrollArea::vertical().id_salt(sub_id).max_height(248.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(sub_id).max_height(c.calendar_month_menu_scroll_height).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 for (i, name) in MONTH_NAMES.iter().enumerate() {
-                    let target = view_year * 12 + i as i32;
+                    let target = view_year * MONTHS_PER_YEAR + i as i32;
                     let disabled = target < first_month || target > last_month;
                     let checked = (i + 1) as u8 == view_month_num;
                     let row = kit_ui::menu_row(ui, kit, &MenuItem::new(name).checked(checked).disabled(disabled).reserve_icon_slot(false));
@@ -797,13 +803,12 @@ fn calendar_nav(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBounds, st
         }
     }
 
-    let _ = c;
     out
 }
 
 fn calendar_arrow_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, enabled: bool) -> Response {
     let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(NAV_HEIGHT), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(c.calendar_nav_height), if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     let radius = kit.radius(c.chip_radius);
     if enabled && (response.hovered() || response.has_focus()) {
@@ -815,7 +820,7 @@ fn calendar_arrow_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, enable
     }
     let alpha = if enabled { 1.0 } else { c.disabled_opacity };
     let ink = kit.ink(c.overlay_ink).gamma_multiply(alpha);
-    let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(14.0));
+    let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(c.calendar_nav_icon_size));
     icons::paint(ui.painter(), icon_rect, icon, ink);
     response
 }
@@ -847,10 +852,11 @@ fn calendar_select_button(ui: &mut Ui, kit: &Kit, value: &str, label: &str, size
     let alpha = if enabled { 1.0 } else { c.disabled_opacity };
     let ink = kit.ink(c.button_ink).gamma_multiply(alpha);
     let chev_ink = kit.ink(c.quiet_ink).gamma_multiply(alpha);
-    let chev_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(12.0));
+    let chev = c.chevron_icon_size;
+    let chev_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - chev, rect.center().y), Vec2::splat(chev));
     icons::paint(ui.painter(), chev_rect, Icon::ChevronDown, chev_ink);
     let text_galley = ui.painter().layout_no_wrap(value.to_owned(), kit.font(TypeRole::Label), ink);
-    ui.painter().galley(egui::pos2(rect.left() + 8.0, rect.center().y - text_galley.size().y * 0.5), text_galley, ink);
+    ui.painter().galley(egui::pos2(rect.left() + c.calendar_trigger_pad_x, rect.center().y - f32::midpoint(text_galley.size().y, 0.0)), text_galley, ink);
     response
 }
 
@@ -880,7 +886,9 @@ fn calendar_grid(
     let preferred_hour = selected_date.map_or(1, |d| d.hour);
     let range_span = selected_hour.zip(other_value).map(|(a, b)| (a.min(b), a.max(b)));
     let avail = ui.available_width();
-    let cell_w = ((avail - DAY_GAP * 6.0) / 7.0).floor().max(24.0);
+    let cols = c.calendar_columns_count as u8;
+    let cols_f = c.calendar_columns_count as f32;
+    let cell_w = ((avail - c.calendar_day_gap * (cols_f - 1.0)) / cols_f).floor().max(c.calendar_day_min_width);
     let radius = kit.radius(c.chip_radius);
     let month_start = first_hour_of_month(year, month).unwrap_or(HOUR_EPOCH);
 
@@ -889,15 +897,15 @@ fn calendar_grid(
     let mut any_day_focused = false;
     let mut focused_day_now = state.focused_day.clamp(1, days_in_month);
 
-    let rows = days_in_month.div_ceil(7);
-    ui.spacing_mut().item_spacing.y = DAY_GAP;
+    let rows = days_in_month.div_ceil(cols);
+    ui.spacing_mut().item_spacing.y = c.calendar_day_gap;
     for row in 0..rows {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = DAY_GAP;
-            for col in 0..7u8 {
-                let day = row * 7 + col + 1;
+            ui.spacing_mut().item_spacing.x = c.calendar_day_gap;
+            for col in 0..cols {
+                let day = row * cols + col + 1;
                 if day > days_in_month {
-                    ui.allocate_exact_size(Vec2::new(cell_w, DAY_HEIGHT), Sense::hover());
+                    ui.allocate_exact_size(Vec2::new(cell_w, c.calendar_day_height), Sense::hover());
                     continue;
                 }
                 let day_state = bounds.day_state(year, month, day);
@@ -908,7 +916,7 @@ fn calendar_grid(
                 let in_range = range_span.is_some_and(|(lo, hi)| day_start <= hi && day_end >= lo);
 
                 let sense = if enabled { Sense::click() } else { Sense::hover() };
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(cell_w, DAY_HEIGHT), sense);
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(cell_w, c.calendar_day_height), sense);
                 let day_aria = format!("{day} {} {year}", MONTH_NAMES[usize::from(month - 1)]);
                 response.widget_info(|| {
                     let mut info = WidgetInfo::labeled(WidgetType::Button, enabled, day_aria.as_str());
@@ -947,14 +955,17 @@ fn calendar_grid(
                     ui.painter().rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
                 }
                 if matches!(day_state, DayState::PartialGap(_) | DayState::UnrecordedGap(_)) && !is_selected {
-                    let bar = egui::Rect::from_min_max(egui::pos2(rect.left() + 6.0, rect.bottom() - 3.0), egui::pos2(rect.right() - 6.0, rect.bottom() - 1.0));
+                    let bar = egui::Rect::from_min_max(
+                        egui::pos2(rect.left() + c.calendar_gap_bar_inset_x, rect.bottom() - c.calendar_gap_bar_offset_y),
+                        egui::pos2(rect.right() - c.calendar_gap_bar_inset_x, rect.bottom() - 1.0),
+                    );
                     ui.painter().rect_filled(bar, CornerRadius::same(1), kit.ink(c.notice_band));
                 }
 
                 let (font_role, ink) = if is_selected {
                     (TypeRole::LabelStrong, kit.ink(c.primary_ink))
                 } else if !enabled {
-                    (TypeRole::Label, kit.ink(c.overlay_ink).gamma_multiply(DISABLED_DAY_ALPHA))
+                    (TypeRole::Label, kit.ink(c.overlay_ink).gamma_multiply(c.calendar_disabled_day_opacity))
                 } else if in_range {
                     (TypeRole::Label, kit.ink(c.tab_selected_ink))
                 } else {
@@ -994,21 +1005,21 @@ fn calendar_grid(
                 })
             };
             if let Some(shift) = paged(Key::PageUp) {
-                Some(DayKey::Page(if shift { -12 } else { -1 }))
+                Some(DayKey::Page(if shift { -MONTHS_PER_YEAR } else { -1 }))
             } else if let Some(shift) = paged(Key::PageDown) {
-                Some(DayKey::Page(if shift { 12 } else { 1 }))
+                Some(DayKey::Page(if shift { MONTHS_PER_YEAR } else { 1 }))
             } else if any_day_focused && input.key_pressed(Key::ArrowLeft) {
                 Some(DayKey::Step(-1))
             } else if any_day_focused && input.key_pressed(Key::ArrowRight) {
                 Some(DayKey::Step(1))
             } else if any_day_focused && input.key_pressed(Key::ArrowUp) {
-                Some(DayKey::Step(-7))
+                Some(DayKey::Step(-i32::from(cols)))
             } else if any_day_focused && input.key_pressed(Key::ArrowDown) {
-                Some(DayKey::Step(7))
+                Some(DayKey::Step(i32::from(cols)))
             } else if any_day_focused && input.key_pressed(Key::Home) {
-                Some(DayKey::Step(-i32::from((focused_day_now - 1) % 7)))
+                Some(DayKey::Step(-i32::from((focused_day_now - 1) % cols)))
             } else if any_day_focused && input.key_pressed(Key::End) {
-                let to_end = i32::from((6 - (focused_day_now - 1) % 7).min(days_in_month - focused_day_now));
+                let to_end = i32::from((cols - 1 - (focused_day_now - 1) % cols).min(days_in_month - focused_day_now));
                 Some(DayKey::Step(to_end))
             } else if any_day_focused && input.key_pressed(Key::Enter) {
                 Some(DayKey::Enter)
@@ -1062,7 +1073,7 @@ fn calendar_time_row(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBound
     let c = &kit.c;
     let mut out = TimeRowOutcome { chosen: None, sub_popup_hit: false };
     calendar_divider(ui, kit);
-    ui.add_space(10.0);
+    ui.add_space(c.calendar_section_gap);
 
     let active_date = active_val.and_then(game_date);
     let enabled = active_date.is_some();
@@ -1070,8 +1081,8 @@ fn calendar_time_row(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBound
     let mut hour_rect = egui::Rect::NOTHING;
     let mut hour_trigger_id = Id::NULL;
 
-    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), NAV_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let btn = calendar_select_button(ui, kit, &format_time(shown_hour), "Time", Vec2::new(TIME_SELECT_WIDTH, NAV_HEIGHT), state.hour_menu_open, enabled);
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), c.calendar_nav_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let btn = calendar_select_button(ui, kit, &format_time(shown_hour), "Time", Vec2::new(c.calendar_time_select_width, c.calendar_nav_height), state.hour_menu_open, enabled);
         hour_rect = btn.rect;
         hour_trigger_id = btn.id;
         if enabled && btn.clicked() {
@@ -1079,8 +1090,8 @@ fn calendar_time_row(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBound
             state.month_menu_open = false;
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            icons::draw(ui, 15.0, Icon::Clock, kit.ink(c.primary_band));
+            ui.spacing_mut().item_spacing.x = c.calendar_trigger_icon_gap;
+            icons::draw(ui, c.calendar_icon_size, Icon::Clock, kit.ink(c.primary_band));
             ui.label(kit.text("Time", TypeRole::Label, c.overlay_quiet_ink));
         });
     });
@@ -1092,15 +1103,15 @@ fn calendar_time_row(ui: &mut Ui, kit: &Kit, base_id: Id, bounds: &CalendarBound
         let sub_id = base_id.with("calendar hour menu");
         let sub_cfg = PopoverConfig::new(sub_id, AnchorRect::of(hour_rect), "Choose hour")
             .align(PopoverAlign::End)
-            .width(124.0)
-            .max_height(240.0)
-            .padding(Vec2::splat(4.0))
+            .width(c.calendar_hour_menu_width)
+            .max_height(c.calendar_hour_menu_max_height)
+            .padding(Vec2::splat(c.popover_compact_pad))
             .opener(Some(hour_trigger_id))
             .order(Order::Foreground);
         let sub = kit_ui::popover(ui.ctx(), kit, sub_cfg, |ui, sub_scope| {
-            egui::ScrollArea::vertical().id_salt(sub_id).max_height(228.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(sub_id).max_height(c.calendar_hour_menu_scroll_height).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                for h in 1..=24u8 {
+                for h in 1..=LAST_HOUR {
                     let target = day_start + i32::from(h - 1);
                     let invalid = validate_hour(bounds, target).is_err();
                     let label = format_time(h);
@@ -1139,7 +1150,7 @@ struct FooterOutcome {
 fn calendar_footer(ui: &mut Ui, kit: &Kit, bounds: &CalendarBounds, state: &PickerMemory, commit_label: &str, require_armed: bool) -> FooterOutcome {
     let mut out = FooterOutcome { shortcut: None, done: false };
     calendar_divider(ui, kit);
-    ui.add_space(10.0);
+    ui.add_space(kit.c.calendar_section_gap);
 
     let can_commit = state.error.is_none() && (!require_armed || state.armed);
     ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), kit.c.button_small_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1148,7 +1159,7 @@ fn calendar_footer(ui: &mut Ui, kit: &Kit, bounds: &CalendarBounds, state: &Pick
             out.done = true;
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.spacing_mut().item_spacing.x = kit.c.calendar_footer_gap;
             if let Some(first) = bounds.first_recorded_hour()
                 && calendar_shortcut_button(ui, kit, "First date", "Select the first available date").clicked()
             {
@@ -1168,14 +1179,14 @@ fn calendar_footer(ui: &mut Ui, kit: &Kit, bounds: &CalendarBounds, state: &Pick
 fn calendar_shortcut_button(ui: &mut Ui, kit: &Kit, label: &str, tip: &str) -> Response {
     let c = &kit.c;
     let galley = ui.painter().layout_no_wrap(label.to_owned(), kit.font(TypeRole::Label), kit.ink(c.primary_band));
-    let size = Vec2::new(galley.size().x.ceil(), 26.0);
+    let size = Vec2::new(galley.size().x.ceil(), c.calendar_shortcut_height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     let ink = if response.hovered() || response.has_focus() { kit.ink(c.overlay_ink) } else { kit.ink(c.primary_band) };
     let painted = ui.painter().layout_no_wrap(label.to_owned(), kit.font(TypeRole::Label), ink);
-    ui.painter().galley(egui::pos2(rect.left(), rect.center().y - painted.size().y * 0.5), painted, ink);
+    ui.painter().galley(egui::pos2(rect.left(), rect.center().y - f32::midpoint(painted.size().y, 0.0)), painted, ink);
     if response.has_focus() {
-        ui.painter().rect_stroke(rect.expand(2.0), kit.radius(c.chip_radius), Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(c.calendar_shortcut_focus_expand), kit.radius(c.chip_radius), Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
     }
     kit_ui::on_hover_tooltip(response, kit, tip, true)
 }
@@ -1272,7 +1283,7 @@ mod tests {
                     commit_label: "Go to date",
                     require_armed: true,
                     muted_icon: true,
-                    width: HEADER_DATE_WIDTH,
+                    width: kit.c.header_date_width,
                     align: PopoverAlign::Start,
                 },
                 None,
@@ -1297,7 +1308,7 @@ mod tests {
                     commit_label: "Go to date",
                     require_armed: true,
                     muted_icon: true,
-                    width: HEADER_DATE_WIDTH,
+                    width: kit.c.header_date_width,
                     align: PopoverAlign::Start,
                 },
                 None,
@@ -1324,7 +1335,7 @@ mod tests {
             commit_label: "Go to date",
             require_armed: true,
             muted_icon: true,
-            width: HEADER_DATE_WIDTH,
+            width: kit.c.header_date_width,
             align: PopoverAlign::Start,
         };
         ctx.run_ui(raw.clone(), |ui| {
@@ -1348,7 +1359,7 @@ mod tests {
                     commit_label: "Go to date",
                     require_armed: true,
                     muted_icon: true,
-                    width: HEADER_DATE_WIDTH,
+                    width: kit.c.header_date_width,
                     align: PopoverAlign::Start,
                 },
                 None,

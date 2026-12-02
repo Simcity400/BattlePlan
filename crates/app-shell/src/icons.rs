@@ -3,8 +3,6 @@ use widget_core::icons::{Part, grid, stroke_width};
 
 pub use widget_core::icons::Icon;
 
-const ARC_STEPS: usize = 16;
-
 pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let g = grid();
     let sx = rect.width() / g;
@@ -15,13 +13,13 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     for part in icon.parts() {
         match part {
             Part::Polyline(pts) => {
-                if pts.len() >= 2 {
+                if matches!(pts.as_slice(), [_, _, ..]) {
                     let mapped: Vec<Pos2> = pts.iter().map(|&(x, y)| pt(x, y)).collect();
                     painter.add(Shape::line(mapped, stroke));
                 }
             }
             Part::Polygon(pts) => {
-                if pts.len() >= 2 {
+                if matches!(pts.as_slice(), [_, _, ..]) {
                     let mapped: Vec<Pos2> = pts.iter().map(|&(x, y)| pt(x, y)).collect();
                     painter.add(Shape::closed_line(mapped, stroke));
                 }
@@ -47,9 +45,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 let rad = *r * unit;
                 let a0 = start_deg.to_radians();
                 let a1 = end_deg.to_radians();
-                let pts: Vec<Pos2> = (0..=ARC_STEPS)
+                let steps = scene_style::FamilyStyles::at(scene_style::Scale::ONE).chrome.icon_arc_steps_count as usize;
+                let pts: Vec<Pos2> = (0..=steps)
                     .map(|step| {
-                        let t = step as f32 / ARC_STEPS as f32;
+                        let t = step as f32 / steps as f32;
                         let a = a0 + (a1 - a0) * t;
                         Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin())
                     })
@@ -57,7 +56,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 painter.add(Shape::line(pts, stroke));
             }
             Part::FilledPoly(pts) => {
-                if pts.len() >= 3 {
+                if matches!(pts.as_slice(), [_, _, _, ..]) {
                     let mapped: Vec<Pos2> = pts.iter().map(|&(x, y)| pt(x, y)).collect();
                     painter.add(Shape::convex_polygon(mapped, color, Stroke::NONE));
                 }

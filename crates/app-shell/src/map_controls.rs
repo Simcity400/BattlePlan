@@ -27,7 +27,7 @@ pub struct ModeOption {
     pub tooltip: &'static str,
 }
 
-pub const MODES: [ModeOption; 3] = [
+pub const MODES: &[ModeOption] = &[
     ModeOption { mode: CameraMode::Map, label: MAP, icon: Icon::Map, tooltip: MAP_TOOLTIP },
     ModeOption { mode: CameraMode::Fly, label: FLY, icon: Icon::Plane, tooltip: FLY_TOOLTIP },
     ModeOption { mode: CameraMode::Walk, label: WALK, icon: Icon::Walk, tooltip: WALK_TOOLTIP },
@@ -170,7 +170,7 @@ fn segment(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, selected: bool, tool
     let galley = egui::WidgetText::from(kit.text(label, c.tab_font, ink_role)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
     let icon_size = kit.tokens.type_scale.get(c.tab_font).size;
     let gap = kit.space(SpaceRole::Xs);
-    let width = c.tab_pad_x * 2.0 + icon_size + gap + galley.size().x;
+    let width = c.tab_pad_x + c.tab_pad_x + icon_size + gap + galley.size().x;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width.max(c.tab_height), c.tab_height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, label));
     let radius = kit.radius(c.chip_radius);
@@ -181,9 +181,9 @@ fn segment(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, selected: bool, tool
     if response.has_focus() {
         painter.rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
     }
-    let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + c.tab_pad_x, rect.center().y - icon_size * 0.5), Vec2::splat(icon_size));
+    let icon_rect = Rect::from_min_size(Pos2::new(rect.left() + c.tab_pad_x, rect.center().y - f32::midpoint(icon_size, 0.0)), Vec2::splat(icon_size));
     crate::icons::paint(painter, icon_rect, icon, ink);
-    let text_pos = Pos2::new(icon_rect.right() + gap, rect.center().y - galley.size().y * 0.5);
+    let text_pos = Pos2::new(icon_rect.right() + gap, rect.center().y - f32::midpoint(galley.size().y, 0.0));
     painter.galley(text_pos, galley, ink);
     response.on_hover_text(tooltip)
 }

@@ -390,6 +390,10 @@ impl Kit {
         Margin { left: at(left), right: at(right), top: at(top), bottom: at(bottom) }
     }
 
+    pub fn corner(radius: f32) -> CornerRadius {
+        CornerRadius::same(radius.round().clamp(0.0, f32::from(u8::MAX)) as u8)
+    }
+
     pub fn overlay(&self) -> egui::Frame {
         overlay_plate(self, SurfaceLevel::Overlay)
     }

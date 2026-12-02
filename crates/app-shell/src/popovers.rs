@@ -950,7 +950,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     let config = match popover {
         Popover::Settings => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(c.popover_width),
         Popover::View => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(c.view_popover_width).padding(Vec2::splat(c.popover_compact_pad)),
-        Popover::Countries => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(c.popover_width).padding(Vec2::splat(crate::components::picker::PICKER_PAD)),
+        Popover::Countries => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(c.popover_width).padding(Vec2::splat(c.picker_pad)),
         Popover::Time => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(c.time_popover_width),
     };
     let out = kit_ui::popover(ctx, kit, config, |ui, scope| {
@@ -1024,7 +1024,7 @@ fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
             return;
         }
         if let Some(rect) = spot.controls.country.filter(|rect| rect.contains(pointer)) {
-            let label = country_tooltip_text(app, spot, chooser);
+            let label = country_tooltip_text(kit, app, spot, chooser);
             if let Some(label) = label {
                 kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "country")), &label, rect, false);
                 return;
@@ -1038,16 +1038,17 @@ fn header_tooltips(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
     }
 }
 
-fn country_tooltip_text(app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Option<String> {
+fn country_tooltip_text(kit: &Kit, app: &App, spot: &Spot, chooser: &CountryChooser<'_>) -> Option<String> {
     if let Some(placement) = app.pages().placement(spot.placement)
         && let Some(entry) = app.pages().catalogue().view(&placement.view)
         && let Some(option) = entry.options.iter().find(|opt| opt.kind == OptionKind::Countries)
         && let Some(OptionValue::Countries(tags)) = placement.options.get(&option.name)
         && tags.len() > 1
     {
+        let limit = kit.c.country_tooltip_names_count as usize;
         let names: Vec<String> = tags
             .iter()
-            .take(3)
+            .take(limit)
             .map(|tag| {
                 chooser
                     .list
@@ -1057,7 +1058,7 @@ fn country_tooltip_text(app: &App, spot: &Spot, chooser: &CountryChooser<'_>) ->
                     .unwrap_or_else(|| tag.clone())
             })
             .collect();
-        let rest = tags.len().saturating_sub(3);
+        let rest = tags.len().saturating_sub(limit);
         return Some(if rest > 0 { format!("{} and {rest} more", names.join(", ")) } else { names.join(", ") });
     }
     spot.controls.country_label.clone()
@@ -1364,9 +1365,9 @@ fn mode_tab(ui: &mut Ui, kit: &Kit, selected: bool, enabled: bool, label: &str, 
         kit.ink(c.tab_ink)
     };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), kit.font(c.tab_font), ink);
-    let width = (galley.size().x + c.tab_pad_x * 2.0).ceil();
+    let width = (galley.size().x + c.tab_pad_x + c.tab_pad_x).ceil();
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), sense);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.picker_mode_tab_height), sense);
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(WidgetType::Button, enabled, label);
         info.selected = selected.then_some(true);
@@ -1430,7 +1431,7 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
         }
     }
     ui.ctx().data_mut(|data| data.insert_temp(mode_key, mode));
-    ui.add_space(6.0);
+    ui.add_space(c.popover_gap);
     if mode == MultiMode::All {
         let top_limit = entry
             .options
@@ -1517,7 +1518,7 @@ fn multi_countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEn
 
 #[expect(clippy::too_many_arguments, reason = "countries popover reads choices for one placement and writes changes")]
 fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    use crate::components::picker::{self, ChosenCountry, LIST_MAX_HEIGHT, PickerConfig, PickerEntry};
+    use crate::components::picker::{self, ChosenCountry, PickerConfig, PickerEntry};
     let c = &kit.c;
     let options: Vec<&OptionEntry> = country_options(entry).collect();
     if options.is_empty() {
@@ -1535,7 +1536,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
     } else {
         None
     };
-    let per_height = if primary.len() > 1 { 180.0 } else if has_multi_countries { 280.0 } else { LIST_MAX_HEIGHT };
+    let per_height = if primary.len() > 1 { c.picker_split_list_max_height } else if has_multi_countries { c.picker_multi_list_max_height } else { c.picker_list_max_height };
 
     for (index, option) in primary.iter().enumerate() {
         if index > 0 {
@@ -1543,7 +1544,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
         }
         if primary.len() > 1 {
             kit_ui::group(ui, kit, &option.label);
-            ui.add_space(4.0);
+            ui.add_space(c.popover_compact_pad);
         }
         match option.kind {
             OptionKind::Countries => {
@@ -1731,7 +1732,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
             });
         });
         if expanded {
-            ui.add_space(4.0);
+            ui.add_space(c.popover_compact_pad);
             let chosen: Vec<&str> = current_tag.into_iter().collect();
             let (pending, error) = picker::countries_status(ui.ctx());
             let mut entries = Vec::with_capacity(chooser.list.len() + 1);
@@ -1747,7 +1748,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
                     id: Id::new(("widget follow picker", placement.id.0)),
                     search_label: crate::header::FIND_COUNTRY,
                     search_placeholder: crate::header::SEARCH_COUNTRIES,
-                    max_height: 160.0,
+                    max_height: c.picker_follow_list_max_height,
                     multi: false,
                     loading: pending && chooser.list.is_empty(),
                     error: error.as_deref(),
