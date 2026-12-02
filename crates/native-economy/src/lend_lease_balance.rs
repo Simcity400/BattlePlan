@@ -188,10 +188,10 @@ impl Fold for LendLeaseBalance {
             cells.extend(values.map(amount));
             self.shown.set(slot, country.key.clone(), cells);
         }
-        let refused = if orphans > 0 {
-            Some(format!("{orphans} lend-lease histories name a country with no identity; they are left out"))
-        } else if !rosters_known {
+        let refused = if !rosters_known {
             Some(format!("The war rosters are not recorded at this hour, so a country without a history is not known to have none: {}", rosters.refusal(TableId::WarOwnedRelations)))
+        } else if orphans > 0 {
+            Some(format!("{orphans} lend-lease histories name a country with no identity; they are left out"))
         } else if unresolved > 0 {
             Some(format!("{unresolved} war roster entries name a country with no identity; their totals are not known"))
         } else if unheld > 0 {
