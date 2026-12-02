@@ -4,7 +4,7 @@ use timeline::Span;
 use widget_core::model::Cell;
 
 use crate::chart_read::Source;
-use crate::log::{self, Amendment, Birth, Child, Entry, Filter, LogOut, LogReplay, Run};
+use crate::log::{self, Amendment, Birth, Child, Entry, Filter, IndexAdd, LogOut, LogReplay, Run};
 use crate::log_read::{Ask, page};
 use crate::stream::Dark;
 use crate::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
@@ -106,7 +106,7 @@ fn seed_at(hour: i32) -> Vec<u8> {
 }
 
 fn diary_writer() -> impl FnMut(&mut LogOut, i32) {
-    let mut open: Vec<(i32, u64, i64)> = Vec::new();
+    let mut open: Vec<(i32, u64, u64, Vec<u64>, i64)> = Vec::new();
     let mut next = 0u64;
     move |out: &mut LogOut, hour: i32| {
         out.begin(hour);
@@ -120,21 +120,38 @@ fn diary_writer() -> impl FnMut(&mut LogOut, i32) {
                 let id = next;
                 next += 1;
                 let who = u64::try_from((hour + n) % 4).unwrap();
-                let index = if hour % 7 == 0 { vec![(1, who), (1, who + 10), (2, 1)] } else { vec![(1, who), (2, 0)] };
+                let (index, held) = if hour % 11 == 0 {
+                    (vec![(2, 0)], Vec::new())
+                } else if hour % 7 == 0 {
+                    (vec![(1, who), (1, who + 10), (2, 1)], vec![who, who + 10])
+                } else {
+                    (vec![(1, who), (2, 0)], vec![who])
+                };
                 out.born(Birth { id, index, cells: vec![value(i64::from(hour)), value(who as i64), value(0)], children: Vec::new() });
                 if id % 4 == 0 {
-                    open.push((hour, id, 0));
+                    open.push((hour, id, who, held, 0));
                 }
             }
             if hour % 5 == 0 {
-                for (born, id, steps) in &mut open {
+                for (born, id, who, held, steps) in &mut open {
                     if *born < hour {
                         *steps += 1;
+                        let extra: Vec<u64> = match *steps {
+                            1 => vec![*who + 20],
+                            2 => vec![*who + 30],
+                            _ => Vec::new(),
+                        };
+                        let added = IndexAdd::of(1, held, &extra);
+                        if let Some(gain) = &added {
+                            held.extend(&gain.added);
+                            held.sort_unstable();
+                            held.dedup();
+                        }
                         let children = vec![Child { hour: hour - 1, cells: vec![value(*steps), Cell::Empty, value(1)] }];
-                        out.amend(Amendment { born: *born, id: *id, cells: vec![value(i64::from(*born)), value(-1), value(*steps)], children });
+                        out.amend(Amendment { born: *born, id: *id, index: added.into_iter().collect(), cells: vec![value(i64::from(*born)), value(-1), value(*steps)], children });
                     }
                 }
-                open.retain(|(_, _, steps)| *steps < 3);
+                open.retain(|(_, _, _, _, steps)| *steps < 3);
             }
         }
     }
@@ -160,11 +177,15 @@ fn merged(runs: &[Run]) -> Vec<Run> {
 }
 
 fn check(memory: &mut Memory, hour: i32, ask: Ask) {
-    let read = page(memory, hour, ask).unwrap();
+    let read = page(memory, hour, ask.clone()).unwrap();
     let replay = replayed(memory, hour);
     assert!(replay.strays.is_empty(), "every amendment finds its occurrence: {:?}", replay.strays);
-    let matching: Vec<_> = replay.occurrences.iter().filter(|o| ask.filter.is_none_or(|f| o.index.iter().any(|&(c, v)| c == f.column && v == f.value))).collect();
+    assert!(replay.prior_mismatches.is_empty(), "every index-adding amendment states the occurrence's prior values: {:?}", replay.prior_mismatches);
+    let matching: Vec<_> = replay.occurrences.iter().filter(|o| o.matches(ask.filter.as_ref())).collect();
     assert_eq!(read.total, matching.len() as u64, "hour {hour} {ask:?}: the count is every matching occurrence up to the hour");
+    let count_only = page(memory, hour, Ask { offset: 0, limit: 0, filter: ask.filter.clone() }).unwrap();
+    assert_eq!(count_only.total, read.total, "hour {hour} {ask:?}: a count-only read gives the same total");
+    assert!(count_only.cost.hour_entries < 48, "hour {hour} {ask:?}: the union count comes from the index, not from reading the log: {:?}", count_only.cost);
     let hi = matching.len().saturating_sub(usize::try_from(ask.offset).unwrap());
     let lo = hi.saturating_sub(ask.limit as usize);
     let want: Vec<_> = matching[lo..hi].iter().rev().map(|o| (*o).clone()).collect();
@@ -185,16 +206,80 @@ fn a_log_page_is_the_newest_window_of_every_occurrence_up_to_the_hour_with_amend
     let asks = [
         Ask { offset: 0, limit: 5, filter: None },
         Ask { offset: 3, limit: 4, filter: None },
-        Ask { offset: 0, limit: 50, filter: Some(Filter { column: 1, value: 2 }) },
-        Ask { offset: 2, limit: 3, filter: Some(Filter { column: 1, value: 12 }) },
-        Ask { offset: 1, limit: 2, filter: Some(Filter { column: 2, value: 1 }) },
+        Ask { offset: 0, limit: 50, filter: Some(Filter::one(1, 2)) },
+        Ask { offset: 2, limit: 3, filter: Some(Filter::one(1, 12)) },
+        Ask { offset: 0, limit: 10, filter: Some(Filter::one(1, 22)) },
+        Ask { offset: 1, limit: 4, filter: Some(Filter::one(1, 32)) },
+        Ask { offset: 0, limit: 20, filter: Some(Filter::new(1, [0, 1])) },
+        Ask { offset: 2, limit: 5, filter: Some(Filter::new(1, [2, 12])) },
+        Ask { offset: 0, limit: 15, filter: Some(Filter::new(1, [2, 22])) },
+        Ask { offset: 1, limit: 6, filter: Some(Filter::new(1, [22, 32])) },
+        Ask { offset: 3, limit: 8, filter: Some(Filter::new(1, [0, 1, 2, 10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 41, 42, 50, 51, 52, 60, 61])) },
+        Ask { offset: 0, limit: 5, filter: Some(Filter::new(1, [])) },
+        Ask { offset: 1, limit: 2, filter: Some(Filter::one(2, 1)) },
+        Ask { offset: 2, limit: 4, filter: Some(Filter::new(2, [0, 1])) },
         Ask { offset: 1000, limit: 5, filter: None },
     ];
     for hour in (0..=260).step_by(7).chain([99, 100, 104, 105, 199, 200, 260]) {
-        for ask in asks {
-            check(&mut memory, hour, ask);
+        for ask in &asks {
+            check(&mut memory, hour, ask.clone());
         }
     }
+}
+
+#[test]
+fn an_amendment_that_adds_an_indexed_value_places_the_occurrence_by_birth_from_the_amendment_hour() {
+    let chunks = [Span::new(0, 39).unwrap(), Span::new(40, 79).unwrap()];
+    let mut out = LogOut::new(&DIARY);
+    let straight: Vec<(i32, Vec<u8>)> = (0..=79)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            match hour {
+                10 => out.born(Birth { id: 1, index: vec![(1, 100)], cells: vec![value(10), value(100), value(0)], children: Vec::new() }),
+                20 => out.born(Birth { id: 2, index: vec![(1, 200)], cells: vec![value(20), value(200), value(0)], children: Vec::new() }),
+                40 => out.born(Birth { id: 3, index: vec![(1, 200)], cells: vec![value(40), value(200), value(0)], children: Vec::new() }),
+                50 => out.amend(Amendment {
+                    born: 10,
+                    id: 1,
+                    index: IndexAdd::of(1, &[100], &[200]).into_iter().collect(),
+                    cells: vec![value(10), value(200), value(1)],
+                    children: vec![Child { hour: 50, cells: vec![value(50), value(200), value(1)] }],
+                }),
+                _ => {}
+            }
+            let mut bytes = Vec::new();
+            out.take(&mut bytes);
+            (hour, bytes)
+        })
+        .collect();
+    let mut hours = Vec::new();
+    let mut levels = Vec::new();
+    for chunk in chunks {
+        let mut written: Vec<(i32, Vec<u8>)> = straight.iter().filter(|(h, _)| chunk.contains(*h)).cloned().collect();
+        let mut seeded = vec![Entry::Seed, Entry::Sight];
+        seeded.extend(log::decode(chunk.first(), &written[0].1).unwrap().into_iter().filter(|e| !matches!(e, Entry::Seed | Entry::Sight | Entry::Dark(_))));
+        written[0] = (chunk.first(), log::encoded(&seeded));
+        levels.push(log::build(chunk, &written).unwrap());
+        hours.push(written);
+    }
+    let mut memory = Memory { chunks: chunks.to_vec(), hours, levels };
+
+    let buyer = Filter::one(1, 200);
+    let at_30 = page(&mut memory, 30, Ask { offset: 0, limit: 10, filter: Some(buyer.clone()) }).unwrap();
+    assert_eq!(at_30.total, 1, "before hour 50, the occurrence born at 10 is not in the buyer=200 window");
+    assert_eq!(at_30.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>(), vec![20]);
+
+    let at_60 = page(&mut memory, 60, Ask { offset: 0, limit: 10, filter: Some(buyer) }).unwrap();
+    assert_eq!(at_60.total, 3, "at hour 60, the occurrence born at 10 is counted once");
+    assert_eq!(at_60.rows.iter().map(|r| (r.position, r.occurrence.born, r.occurrence.id)).collect::<Vec<_>>(), vec![(2, 40, 3), (1, 20, 2), (0, 10, 1)], "and appears at its own place by birth");
+    assert_eq!(at_60.rows[2].occurrence.children.len(), 1, "with its amendment's children");
+
+    let both = Filter::new(1, [200, 100, 200]);
+    assert_eq!(both, Filter::new(1, [100, 200]), "a filter is a canonical set");
+    let union = page(&mut memory, 60, Ask { offset: 0, limit: 10, filter: Some(both) }).unwrap();
+    assert_eq!(union.total, 3, "an occurrence matching both a birth value and an added value is counted once");
+    assert_eq!(union.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>(), vec![40, 20, 10]);
 }
 
 #[test]
@@ -202,11 +287,17 @@ fn a_log_page_stepped_through_the_hours_after_it_equals_a_page_read_at_the_later
     let chunks = [Span::new(0, 99).unwrap(), Span::new(100, 199).unwrap()];
     let mut memory = stored(&chunks);
     for (from, to) in [(10, 30), (38, 52), (90, 110), (120, 199)] {
-        for filter in [None, Some(Filter { column: 1, value: 3 })] {
+        for filter in [None, Some(Filter::one(1, 3)), Some(Filter::new(1, [0, 3])), Some(Filter::one(1, 22))] {
             let ask = Ask { offset: 0, limit: 4, filter };
-            let base = page(&mut memory, from, ask).unwrap();
+            let base = page(&mut memory, from, ask.clone()).unwrap();
             let gains: Vec<(i32, Vec<Entry>)> = memory.hours.iter().flatten().filter(|(h, _)| *h > from && *h <= to).map(|(h, b)| (*h, log::decode(*h, b).unwrap())).filter(|(_, e)| !e.is_empty()).collect();
+            let promotes = gains.iter().any(|(_, entries)| entries.iter().any(|e| matches!(e, Entry::Amend(a) if a.promotes(ask.filter.as_ref()))));
             let stepped = base.stepped(gains.iter().map(|(h, e)| (*h, e.as_slice())), to);
+            if promotes {
+                assert!(stepped.is_none(), "{from}..{to}: stepping across a promoting amendment asks the store to re-read");
+                continue;
+            }
+            let stepped = stepped.expect("without promotion, stepping succeeds");
             let read = page(&mut memory, to, Ask { limit: u32::try_from(stepped.rows.len()).unwrap().max(1), ..ask }).unwrap();
             assert_eq!(stepped.total, read.total, "{from}..{to}: stepping counts what a read counts");
             assert_eq!(stepped.rows, read.rows, "{from}..{to}: stepping prepends births and applies amendments to held rows as a read would");
@@ -222,8 +313,12 @@ fn a_log_page_stepped_through_the_hours_after_it_equals_a_page_read_at_the_later
 fn a_log_hour_refuses_a_seed_with_no_light_an_amendment_of_a_later_birth_and_a_misplaced_seed() {
     let unlit = log::encoded(&[Entry::Seed]);
     assert!(log::decode(3, &unlit).is_err(), "a seed says whether the hour was recorded");
-    let later = log::encoded(&[Entry::Amend(Amendment { born: 9, id: 1, cells: vec![Cell::Empty; 3], children: Vec::new() })]);
+    let later = log::encoded(&[Entry::Amend(Amendment { born: 9, id: 1, index: Vec::new(), cells: vec![Cell::Empty; 3], children: Vec::new() })]);
     assert!(log::decode(3, &later).is_err(), "an amendment names an occurrence born at or before its hour");
+    let empty_added = log::encoded(&[Entry::Amend(Amendment { born: 1, id: 1, index: vec![IndexAdd { column: 1, prior: vec![1], added: Vec::new() }], cells: vec![Cell::Empty; 3], children: Vec::new() })]);
+    assert!(log::decode(3, &empty_added).is_err(), "an index change adds at least one value");
+    let overlap = log::encoded(&[Entry::Amend(Amendment { born: 1, id: 1, index: vec![IndexAdd { column: 1, prior: vec![1], added: vec![1, 2] }], cells: vec![Cell::Empty; 3], children: Vec::new() })]);
+    assert!(log::decode(3, &overlap).is_err(), "an index change cannot re-add a prior value");
     let misplaced = log::encoded(&[Entry::Sight, Entry::Seed, Entry::Sight]);
     assert!(log::decode(3, &misplaced).is_err(), "a seed opens its hour");
     let mut builder = log::IndexBuilder::new(Span::new(0, 9).unwrap());

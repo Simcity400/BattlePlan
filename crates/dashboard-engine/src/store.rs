@@ -29,7 +29,7 @@ pub fn shift_for(hours: i64, px: u32) -> u32 {
     if LEVELS.contains(&(ideal + 1)) { ideal + 1 } else { ideal }
 }
 
-pub fn window_at(branch: Span, scope: Scope, hour: i32) -> (i32, u32) {
+pub fn window_at(branch: Span, scope: &Scope, hour: i32) -> (i32, u32) {
     let hour = hour.clamp(branch.first(), branch.last());
     if let Some((a, z)) = scope.zoom {
         let (a, z) = (a.clamp(branch.first(), hour), z.clamp(branch.first(), hour));
@@ -42,11 +42,11 @@ pub fn window_at(branch: Span, scope: Scope, hour: i32) -> (i32, u32) {
     (first, shift)
 }
 
-fn last_at(scope: Scope, hour: i32) -> i32 {
+fn last_at(scope: &Scope, hour: i32) -> i32 {
     scope.zoom.map_or(hour, |(_, z)| hour.min(z.max(i32::MIN)))
 }
 
-pub(crate) fn reach(branch: Span, scope: Scope, hour: i32) -> (i32, i32) {
+pub(crate) fn reach(branch: Span, scope: &Scope, hour: i32) -> (i32, i32) {
     let last = last_at(scope, hour).clamp(branch.first(), branch.last());
     (window_at(branch, scope, last).0, last)
 }
@@ -739,7 +739,7 @@ impl Store {
         }
     }
 
-    fn window(&mut self, instance: &Instance, request: &Request, scope: Scope, again: bool) -> Found {
+    fn window(&mut self, instance: &Instance, request: &Request, scope: &Scope, again: bool) -> Found {
         let (Some(head), Some(tail)) = (self.chunks.first(), self.chunks.last()) else { return Found::Outside };
         let Some(branch) = Span::new(head.first(), tail.last()) else { return Found::Outside };
         let asked = request.hour;
@@ -753,7 +753,7 @@ impl Store {
         let Some(registration) = (self.registered)(instance.name()) else {
             return Found::Failed(format!("{instance} is not a registered dataset, so the files it is baked into are not known"));
         };
-        let key = (instance.clone(), scope);
+        let key = (instance.clone(), scope.clone());
         self.windows.retain(|_, held| held.window.strong_count() > 0);
         let reuse = self.windows.get(&key).and_then(|h| h.window.upgrade().filter(|w| h.generation == request.generation && h.first == first && h.shift == shift && w.read <= hour));
         if reuse.is_none() {
@@ -827,7 +827,7 @@ impl Store {
         }
     }
 
-    fn log(&mut self, instance: &Instance, request: &Request, scope: Scope, ask: views::LogAsk, again: bool) -> Found {
+    fn log(&mut self, instance: &Instance, request: &Request, scope: &Scope, ask: &views::LogAsk, again: bool) -> Found {
         let hour = request.hour;
         let (Some(last), Some(head)) = (dataset::chunk_of(&self.chunks, hour), self.chunks.first()) else { return Found::Outside };
         let first = head.first();
@@ -837,7 +837,7 @@ impl Store {
         let Some(registration) = (self.registered)(instance.name()) else {
             return Found::Failed(format!("{instance} is not a registered dataset, so the files it is baked into are not known"));
         };
-        let key = (instance.clone(), scope);
+        let key = (instance.clone(), scope.clone());
         self.windows.retain(|_, held| held.window.strong_count() > 0);
         let reuse = self.windows.get(&key).and_then(|h| h.window.upgrade().filter(|w| h.generation == request.generation && w.read <= hour));
         if reuse.is_none() {
@@ -856,14 +856,21 @@ impl Store {
         };
         let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
         let mut cost = dataset::log_read::Cost::default();
-        let result = match reuse {
-            Some(window) => Self::log_extend(&mut files, window, shows, &mut cost).map(Some),
-            None => dataset::log_read::page(&mut files, shows, ask.ask()).map(|page| {
+        let fresh = |files: &mut Files<'_>, cost: &mut dataset::log_read::Cost, windows: &mut HashMap<(Instance, Scope), Held>| {
+            dataset::log_read::page(files, shows, ask.ask()).map(|page| {
                 cost.add(page.cost);
                 let window = Window::new(Base::Log(Box::new(page)), first, shows, Vec::new());
-                self.windows.insert(key.clone(), Held { window: Arc::downgrade(&window), generation: request.generation, first, shift: 0, edge: None, decoder: Decoder::default() });
+                windows.insert(key.clone(), Held { window: Arc::downgrade(&window), generation: request.generation, first, shift: 0, edge: None, decoder: Decoder::default() });
                 Some(window)
-            }),
+            })
+        };
+        let result = match reuse {
+            Some(window) => match Self::log_extend(&mut files, window, shows, ask.filter.as_ref(), &mut cost) {
+                Ok(Some(window)) => Ok(Some(window)),
+                Ok(None) => fresh(&mut files, &mut cost, &mut self.windows),
+                Err(why) => Err(why),
+            },
+            None => fresh(&mut files, &mut cost, &mut self.windows),
         };
         self.log_cost.add(cost);
         let failed = files.damage();
@@ -887,13 +894,14 @@ impl Store {
         }
     }
 
-    fn log_extend(files: &mut Files<'_>, window: Arc<Window>, hour: i32, cost: &mut dataset::log_read::Cost) -> Result<Arc<Window>, String> {
+    fn log_extend(files: &mut Files<'_>, window: Arc<Window>, hour: i32, filter: Option<&dataset::log::Filter>, cost: &mut dataset::log_read::Cost) -> Result<Option<Arc<Window>>, String> {
         let through = window.through();
         if hour <= through {
-            return Ok(window);
+            return Ok(Some(window));
         }
         let chunks = files.chunks;
         let mut gains = Vec::new();
+        let mut promoted = false;
         let mut at = through + 1;
         let mut shows = through;
         while at <= hour {
@@ -910,7 +918,12 @@ impl Store {
                     Ok(entries) if entries.is_empty() => {}
                     Ok(entries) => {
                         cost.occurrences += entries.iter().filter(|e| matches!(e, dataset::log::Entry::Born(_) | dataset::log::Entry::Amend(_))).count() as u64;
-                        gains.push((hour, Gain::Log { hour, entries }));
+                        if entries.iter().any(|e| matches!(e, dataset::log::Entry::Amend(a) if a.promotes(filter))) {
+                            promoted = true;
+                        }
+                        if !promoted {
+                            gains.push((hour, Gain::Log { hour, entries }));
+                        }
                     }
                     Err(e) => failed = Err(format!("the log does not decode at hour {hour}: {e}")),
                 }
@@ -919,6 +932,9 @@ impl Store {
                 files.malformed = Some(chunk);
             }
             failed?;
+            if promoted {
+                return Ok(None);
+            }
             shows = read;
             if read < last {
                 break;
@@ -928,7 +944,7 @@ impl Store {
         if shows > through {
             window.extend(shows, gains);
         }
-        Ok(window)
+        Ok(Some(window))
     }
 
     fn open(files: &mut Files<'_>, first: i32, shows: i32, shift: u32, series: bool, cost: &mut chart_read::Cost) -> Result<Option<(Held, Arc<Window>)>, String> {
@@ -1019,14 +1035,14 @@ impl Store {
 impl Read for Store {
     fn read(&mut self, instance: &Instance, request: &Request) -> Delivery {
         let Some(chunk) = dataset::chunk_of(&self.chunks, request.hour) else {
-            return Delivery { request: *request, found: Found::Outside };
+            return Delivery { request: request.clone(), found: Found::Outside };
         };
         if matches!(self.report_file, ReportFile::Unreadable(_)) {
             self.reread_report();
         }
-        let found = match (request.window, instance.descriptor.shape) {
+        let found = match (&request.window, instance.descriptor.shape) {
             _ if let Some(withheld) = self.withheld(instance) => withheld,
-            (Some(scope), Shape::Log) => match scope.log {
+            (Some(scope), Shape::Log) => match &scope.log {
                 Some(ask) => self.log(instance, request, scope, ask, true),
                 None => Found::Failed(format!("{instance} is a log, read as a window of its occurrences, and the view asked for no window")),
             },
@@ -1035,7 +1051,7 @@ impl Read for Store {
             (None, Shape::Series) => self.series_at(instance, request, chunk, true),
             (None, Shape::History | Shape::Log) => Found::Failed(format!("{instance} is read as a window, and the view asked for one hour of it")),
         };
-        Delivery { request: *request, found }
+        Delivery { request: request.clone(), found }
     }
 
     fn progress(&mut self, instance: &Instance) -> Progress {
@@ -1078,7 +1094,7 @@ mod refusal_tests {
         rewrite_hours(&root, &scores(), chunk, &hours);
         let shift = LEVELS[0];
         let scope = views::Scope { trailing: None, px: 256, zoom: None, log: None };
-        assert_eq!(window_at(branch, scope, 3_000).1, shift, "the window is read from the 16-hour level");
+        assert_eq!(window_at(branch, &scope, 3_000).1, shift, "the window is read from the 16-hour level");
         let chunks = dataset::chunks(branch);
         let (instance, mut streams) = (scores(), Streams::new());
         let mut files: Files<'_> = Store::files(&root.cache, &root.recording, &instance, &chunks, &mut streams);

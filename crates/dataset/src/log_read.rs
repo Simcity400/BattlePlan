@@ -7,7 +7,7 @@ use crate::level::{LEVELS, bucket_of};
 use crate::log::{Entry, Filter, Occurrence, Run, Summary, bucket_hours, decode, light_after};
 use crate::stream::Dark;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Ask {
     pub offset: u64,
     pub limit: u32,
@@ -90,6 +90,15 @@ fn bucket(at: i64) -> Result<i32, String> {
     i32::try_from(at).map_err(|_| "a bucket outside the representable hours".to_owned())
 }
 
+fn promoted_in(promoted: &[(i32, u64)], from: i32, through: i32) -> u64 {
+    if promoted.is_empty() {
+        return 0;
+    }
+    let lo = promoted.partition_point(|&(born, _)| born < from);
+    let hi = promoted.partition_point(|&(born, _)| born <= through);
+    (hi - lo) as u64
+}
+
 struct Reading<'s> {
     source: &'s mut dyn Source,
     cost: Cost,
@@ -162,21 +171,21 @@ impl Reading<'_> {
         self.nodes(node.chunk, node.from, node.through, level, &mut None)
     }
 
-    fn births(&mut self, node: &Node, at: &mut u64, window: (u64, u64), filter: Option<Filter>, out: &mut Vec<(u64, Occurrence)>) -> Result<(), String> {
-        let count = node.summary.count(filter);
-        if count == 0 || *at + count <= window.0 || *at >= window.1 {
+    fn births(&mut self, node: &Node, at: &mut u64, window: (u64, u64), filter: Option<&Filter>, promoted: &[(i32, u64)], out: &mut Vec<(u64, Occurrence)>) -> Result<(), String> {
+        let count = node.summary.birth_count(filter) + promoted_in(promoted, node.from, node.through);
+        if count == 0 || window.0 >= window.1 || *at + count <= window.0 || *at >= window.1 {
             *at += count;
             return Ok(());
         }
         if node.level.is_some() {
             for child in self.descend(node)? {
-                self.births(&child, at, window, filter, out)?;
+                self.births(&child, at, window, filter, promoted, out)?;
             }
             return Ok(());
         }
         for entry in &node.entries {
             if let Entry::Born(birth) = entry
-                && birth.matches(filter)
+                && (birth.matches(filter) || promoted.binary_search(&(node.from, birth.id)).is_ok())
             {
                 if (window.0..window.1).contains(at) {
                     out.push((*at, Occurrence::of(node.from, birth.clone())));
@@ -221,14 +230,27 @@ pub fn page(source: &mut dyn Source, hour: i32, ask: Ask) -> Result<Page, String
         let through = if chunk == last { hour } else { span.last() };
         nodes.extend(r.nodes(chunk, span.first(), through, LEVELS.len(), &mut None)?);
     }
-    let total: u64 = nodes.iter().map(|n| n.summary.count(ask.filter)).sum();
+    let filter = ask.filter.as_ref();
+    let mut promoted: Vec<(i32, u64)> = Vec::new();
+    if let Some(f) = filter {
+        for node in &nodes {
+            for (&(born, id, column), change) in &node.summary.promoted {
+                if column == f.column && change.promotes(f) {
+                    promoted.push((born, id));
+                }
+            }
+        }
+        promoted.sort_unstable();
+        promoted.dedup();
+    }
+    let total: u64 = nodes.iter().map(|n| n.summary.birth_count(filter)).sum::<u64>() + promoted.len() as u64;
     let bounded = nodes.iter().any(|n| !n.summary.dark.is_empty());
     let hi = total.saturating_sub(ask.offset);
     let lo = hi.saturating_sub(u64::from(ask.limit));
     let mut found = Vec::new();
     let mut at = 0;
     for node in &nodes {
-        r.births(node, &mut at, (lo, hi), ask.filter, &mut found)?;
+        r.births(node, &mut at, (lo, hi), filter, &promoted, &mut found)?;
     }
     if let Some(first) = found.iter().map(|(_, o)| o.born).min() {
         let targets: BTreeMap<(i32, u64), usize> = found.iter().enumerate().map(|(at, (_, o))| ((o.born, o.id), at)).collect();
@@ -251,7 +273,7 @@ pub fn page(source: &mut dyn Source, hour: i32, ask: Ask) -> Result<Page, String
 }
 
 impl Page {
-    pub fn stepped<'a>(&self, gains: impl IntoIterator<Item = (i32, &'a [Entry])>, through: i32) -> Page {
+    pub fn stepped<'a>(&self, gains: impl IntoIterator<Item = (i32, &'a [Entry])>, through: i32) -> Option<Page> {
         let mut out = self.clone();
         let extend = |gaps: &mut Vec<Run>, light: &Option<Dark>, to: i32| {
             if let (Some(dark), Some(run)) = (light, gaps.last_mut())
@@ -276,7 +298,7 @@ impl Page {
                         }
                     }
                     Entry::Born(birth) => {
-                        if birth.matches(out.ask.filter) {
+                        if birth.matches(out.ask.filter.as_ref()) {
                             out.total += 1;
                             if out.ask.offset == 0 {
                                 out.rows.insert(0, Row { position: out.total - 1, occurrence: Occurrence::of(hour, birth.clone()) });
@@ -286,6 +308,9 @@ impl Page {
                         }
                     }
                     Entry::Amend(amendment) => {
+                        if amendment.promotes(out.ask.filter.as_ref()) {
+                            return None;
+                        }
                         if let Some(row) = out.rows.iter_mut().find(|row| row.occurrence.born == amendment.born && row.occurrence.id == amendment.id) {
                             row.occurrence.amend(hour, amendment);
                         }
@@ -297,6 +322,6 @@ impl Page {
         }
         extend(&mut out.gaps, &out.light, through);
         out.hour = through.max(self.hour);
-        out
+        Some(out)
     }
 }
