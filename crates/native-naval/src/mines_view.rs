@@ -106,7 +106,8 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     }
 
     let mut part_specs: Vec<PartSpec> = Vec::with_capacity(part_cols.len());
-    for (i, &(slot, _, ref key)) in part_cols.iter().enumerate() {
+    for (i, (slot, _, key)) in part_cols.iter().enumerate() {
+        let slot = *slot;
         let (name, paint, _) = labels.who(u64::from(slot));
         let label = name.text().map_or_else(|| format!("#{slot}"), |t| t.as_str().to_owned());
         let paint = match paint {
@@ -133,8 +134,8 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let mut filtered_sum = Fixed::ZERO;
         let mut filtered_reason: Option<widget_core::Reason> = None;
 
-        for &(_, col_idx, ref key) in &part_cols {
-            let value = value_cell(state.table.cell(row_idx, col_idx), PART_MISSING);
+        for (_, col_idx, key) in &part_cols {
+            let value = value_cell(state.table.cell(row_idx, *col_idx), PART_MISSING);
             let guarded = match value.measured() {
                 Some(f) if f.is_negative() => {
                     any_chosen_activity = true;
@@ -250,14 +251,14 @@ mod tests {
     use dataset::rows::count;
     use views::OptionValue;
     use widget_bars::col;
-    use widget_core::model::{Cell, RowKey, Table};
+    use widget_core::model::{Column, RowKey, Table};
 
     fn countries_state() -> State {
         let mut table = Table::new(vec![
-            widget_core::model::Column::new("name", "Country"),
-            widget_core::model::Column::new("paint", "Paint"),
-            widget_core::model::Column::new("art", "Flag"),
-            widget_core::model::Column::new("tag", "Tag"),
+            Column::new("name", "Country"),
+            Column::new("paint", "Paint"),
+            Column::new("art", "Flag"),
+            Column::new("tag", "Tag"),
         ]);
         table
             .push(
