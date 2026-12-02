@@ -5,8 +5,10 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
-use game_model::naval_losses::{CONVOYS, SHIPS, counting_from, partial_note};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, Shown, State, TAG};
+use game_model::naval_losses::{
+    CONVOYS, SHIPS, counting_from, month_delta, month_opening, month_partial_note, month_start, partial_note,
+};
 use replay_data::rows::{NavalLossTotalRow, TableId};
 use views::series::part_key;
 use widget_core::model::{Cell, Column};
@@ -16,14 +18,36 @@ pub const LOST: u8 = NavalLossTotalRow::LOST;
 pub const SUNK_BY: u8 = NavalLossTotalRow::SUNK_BY;
 pub const BOTH: u8 = 2;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Period {
+    Running,
+    Month,
+}
+
+impl Period {
+    pub fn from_param(value: &str) -> Self {
+        match value {
+            "month" => Self::Month,
+            _ => Self::Running,
+        }
+    }
+}
+
+pub const PERIOD_PARAM: ParamSpec = ParamSpec {
+    name: "period",
+    choices: &["running", "month"],
+    default: "running",
+    meaning: "Whether to count cumulative naval losses since counting began (running) or losses within the current calendar month (month)",
+};
+
 pub fn part(attribution: u8, kind: u8) -> u32 {
     u32::from(attribution) * 3 + u32::from(kind)
 }
 
-pub const LOST_COL: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Ships and convoys the country lost since the counting began in this stretch").label("Lost").unit("ships and convoys");
-pub const SUNK_COL: ColumnSpec = ColumnSpec::new("sunk", CellKind::Value, "Enemy ships and convoys the country sank since the counting began in this stretch").label("Sunk by").unit("ships and convoys");
-pub const LOST_PARTS: ColumnSpec = ColumnSpec::new("lost:", CellKind::Value, "The country's losses of one kind, lost:ships or lost:convoys, since the counting began").family();
-pub const SUNK_PARTS: ColumnSpec = ColumnSpec::new("sunk:", CellKind::Value, "Enemy losses of one kind the country inflicted, sunk:ships or sunk:convoys, since the counting began").family();
+pub const LOST_COL: ColumnSpec = ColumnSpec::new("lost", CellKind::Value, "Ships and convoys the country lost in the selected period").label("Lost").unit("ships and convoys");
+pub const SUNK_COL: ColumnSpec = ColumnSpec::new("sunk", CellKind::Value, "Enemy ships and convoys the country sank in the selected period").label("Sunk by").unit("ships and convoys");
+pub const LOST_PARTS: ColumnSpec = ColumnSpec::new("lost:", CellKind::Value, "The country's losses of one kind, lost:ships or lost:convoys, in the selected period").family();
+pub const SUNK_PARTS: ColumnSpec = ColumnSpec::new("sunk:", CellKind::Value, "Enemy losses of one kind the country inflicted, sunk:ships or sunk:convoys, in the selected period").family();
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "naval.losses",
@@ -34,19 +58,22 @@ pub static LOSSES: Descriptor = Descriptor {
     columns: &[NAME, PAINT, ART, TAG, LOST_COL, SUNK_COL, LOST_PARTS, SUNK_PARTS],
     cadence: Cadence::Hourly,
     content: false,
-    params: &[],
-    missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a total the recording could not keep is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound, at least that many, in the table and in the series; countries with no naval loss rows are absent, never zero",
+    params: &[PERIOD_PARAM],
+    missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; in month mode a kind whose month opening count was not recorded is not recorded with its reason; a total the recording could not keep or that is negative is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound, at least that many, in the table and in the series (cleared for a clean calendar month when reads are continuous from its opening); countries with no naval loss rows are absent, never zero",
 };
 
-const FIELDS: [&str; 5] = ["total", "unknown", "counted_from", "known", "lost_from"];
+pub(crate) const FIELDS: [&str; 5] = ["total", "unknown", "counted_from", "known", "lost_from"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &LOSSES,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::NavalLossTotals, columns: &FIELDS, keyed: false }],
     stored: Stored::Chain,
-    seed: Seed::HourBefore,
+    seed: Seed::RunStart,
     series: true,
-    open: |_, facts| fold::lent(NavalLosses::new(), facts, DATASET.inputs),
+    open: |instance, facts| {
+        let period = Period::from_param(instance.params.get(PERIOD_PARAM.name).unwrap_or(PERIOD_PARAM.default));
+        fold::lent(NavalLosses::with_period(period), facts, DATASET.inputs)
+    },
 };
 
 pub const ABSENT: &str = "NavalLossTotals holds no naval losses for this country at this hour";
@@ -54,9 +81,11 @@ pub const NOT_COUNTING: &str = "Naval losses are not known at this hour: their t
 pub const SHIPS_NOT_COUNTING: &str = "Ships sunk are not known at this hour: their losses were not read whole after the counting began";
 pub const CONVOYS_NOT_COUNTING: &str = "Convoys sunk are not known at this hour: their losses were not read whole after the counting began";
 pub const TOTAL_LOST: &str = "The recording could not keep this naval loss total at this hour";
-const UNPLACED_WHY: &str = "Some naval losses could not be placed on a country because the country has no recorded link or holder at this hour";
+pub const MONTH_OPENING_MISSING: &str = "The month's opening count was not recorded";
+pub const NEGATIVE_TOTAL: &str = "The recorded naval loss total is negative at this hour";
+pub(crate) const UNPLACED_WHY: &str = "Some naval losses could not be placed on a country because the country has no recorded link or holder at this hour";
 
-const COLUMN_KEYS: [(&str, &str); 6] = [("lost", "Lost"), ("sunk", "Sunk by"), ("lost:ships", "Ships lost"), ("lost:convoys", "Convoys lost"), ("sunk:ships", "Ships sunk"), ("sunk:convoys", "Convoys sunk")];
+const COLUMN_KEYS: [(&str, &str); 6] = [("lost", "Lost"), ("sunk", "Sunk by"), ("lost:ships", "Ships"), ("lost:convoys", "Convoys"), ("sunk:ships", "Ships"), ("sunk:convoys", "Convoys")];
 const COLUMN_PARTS: [(u8, u8); 6] = [(LOST, BOTH), (SUNK_BY, BOTH), (LOST, SHIPS), (LOST, CONVOYS), (SUNK_BY, SHIPS), (SUNK_BY, CONVOYS)];
 
 fn columns() -> Vec<Column> {
@@ -66,26 +95,26 @@ fn columns() -> Vec<Column> {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Entry {
-    total: Option<i64>,
-    unknown: Option<i64>,
+pub(crate) struct Entry {
+    pub(crate) total: Option<i64>,
+    pub(crate) unknown: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Run {
-    known: bool,
-    counted_from: Option<i32>,
-    lost_from: Option<i32>,
+pub(crate) struct Run {
+    pub(crate) known: bool,
+    pub(crate) counted_from: Option<i32>,
+    pub(crate) lost_from: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Count {
+pub(crate) enum Count {
     Known(i64, Option<String>),
     Missing(String),
 }
 
 impl Count {
-    fn add(self, other: Count) -> Count {
+    pub(crate) fn add(self, other: Count) -> Count {
         match (self, other) {
             (Count::Missing(why), _) | (_, Count::Missing(why)) => Count::Missing(why),
             (Count::Known(a, ra), Count::Known(b, rb)) => match a.checked_add(b) {
@@ -101,7 +130,7 @@ impl Count {
         }
     }
 
-    fn value(&self) -> Value {
+    pub(crate) fn value(&self) -> Value {
         match self {
             Count::Missing(why) => Value::NotRecorded(reason(why)),
             Count::Known(n, None) => Value::known(Fixed::integer(i128::from(*n))),
@@ -109,7 +138,7 @@ impl Count {
         }
     }
 
-    fn reading(&self) -> Reading {
+    pub(crate) fn reading(&self) -> Reading {
         match self {
             Count::Missing(why) => Reading::Missing(Arc::from(why.as_str())),
             Count::Known(n, Some(why)) => Reading::AtLeast(*n, Arc::from(why.as_str())),
@@ -118,44 +147,126 @@ impl Count {
     }
 }
 
-type Holder = (u32, u32);
-type Entries = [[Option<Entry>; 2]; 2];
+pub(crate) type Holder = (u32, u32);
+pub(crate) type Entries = [[Option<Entry>; 2]; 2];
 
-pub struct NavalLosses {
-    shown: Shown<u32>,
-    series: SeriesOut,
-    entries: HashMap<Holder, Entries>,
+#[derive(Clone, Debug, Default)]
+struct MonthBase {
+    opening_hour: Option<i32>,
+    continuous_known: bool,
+    opening: HashMap<Holder, [Option<Entry>; 2]>,
+}
+
+impl MonthBase {
+    fn clear(&mut self) {
+        self.opening_hour = None;
+        self.continuous_known = false;
+        self.opening.clear();
+    }
+
+    fn snapshot(&mut self, hour: i32, kind: usize, entries: &HashMap<Holder, Entries>) {
+        self.opening_hour = Some(hour);
+        self.continuous_known = true;
+        self.opening.clear();
+        for (&holder, entry) in entries {
+            let pair = [entry[usize::from(LOST)][kind], entry[usize::from(SUNK_BY)][kind]];
+            if pair[0].is_some() || pair[1].is_some() {
+                self.opening.insert(holder, pair);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MonthRoll {
+    pub(crate) rolled: bool,
+    pub(crate) snapshotted_ships_from_prev: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MonthAfter {
+    pub(crate) changed: bool,
+    pub(crate) snapshotted_ships_now: bool,
+}
+
+pub(crate) struct LossTracker {
+    period: Period,
+    pub(crate) entries: HashMap<Holder, Entries>,
     runs: [Option<Run>; 2],
     counting: [bool; 2],
     fields: [usize; 5],
-    seen_holders: u64,
     stale: bool,
-    refused: bool,
-}
-
-impl Default for NavalLosses {
-    fn default() -> Self {
-        Self::new()
-    }
+    month: Option<i32>,
+    month_bases: [MonthBase; 2],
+    last_hour: Option<i32>,
+    last_complete: bool,
 }
 
 fn key_parts(key: u128) -> (u32, u32, u8, u8) {
     ((key >> 48) as u32, (key >> 16) as u32, (key >> 8) as u8, key as u8)
 }
 
-impl NavalLosses {
-    pub fn new() -> Self {
+impl LossTracker {
+    pub(crate) fn new(period: Period) -> Self {
         Self {
-            shown: Shown::new(columns()),
-            series: SeriesOut::new(ABSENT),
+            period,
             entries: HashMap::new(),
             runs: [None, None],
             counting: [false, false],
             fields: FIELDS.map(|f| fold::column(TableId::NavalLossTotals, f)),
-            seen_holders: u64::MAX,
             stale: true,
-            refused: false,
+            month: None,
+            month_bases: [MonthBase::default(), MonthBase::default()],
+            last_hour: None,
+            last_complete: false,
         }
+    }
+
+    pub(crate) fn period(&self) -> Period {
+        self.period
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.entries.clear();
+        self.runs = [None, None];
+        self.counting = [false, false];
+        self.stale = true;
+        self.month = None;
+        self.month_bases[0].clear();
+        self.month_bases[1].clear();
+        self.last_hour = None;
+        self.last_complete = false;
+    }
+
+    pub(crate) fn advance_month_before(&mut self, hour: i32, fresh: bool) -> MonthRoll {
+        if fresh {
+            self.reset();
+        }
+        if self.period != Period::Month {
+            return MonthRoll::default();
+        }
+        let month = month_start(hour);
+        if self.month == Some(month) {
+            return MonthRoll::default();
+        }
+        let mut snapshotted_ships_from_prev = false;
+        let can_snapshot = !fresh && self.last_hour == Some(month - 1) && self.last_complete;
+        for kind in [SHIPS, CONVOYS] {
+            let k = usize::from(kind);
+            if can_snapshot {
+                let prev_run = self.runs[k].unwrap_or_default();
+                if counting_from(prev_run.known, prev_run.counted_from, month - 1).is_some() {
+                    self.month_bases[k].snapshot(month - 1, k, &self.entries);
+                    if kind == SHIPS {
+                        snapshotted_ships_from_prev = true;
+                    }
+                    continue;
+                }
+            }
+            self.month_bases[k].clear();
+        }
+        self.month = Some(month);
+        MonthRoll { rolled: true, snapshotted_ships_from_prev }
     }
 
     fn put(&mut self, table: &In<'_>, row: Option<u32>, key: u128) {
@@ -188,44 +299,198 @@ impl NavalLosses {
         }
     }
 
-    fn counting(&self, kind: u8, hour: i32) -> Result<(), &'static str> {
+    pub(crate) fn ingest(&mut self, table: &In<'_>) -> bool {
+        if !table.complete() {
+            self.entries.clear();
+            self.runs = [None, None];
+            self.stale = true;
+            false
+        } else if table.whole || self.stale {
+            self.entries.clear();
+            self.runs = [None, None];
+            for (row, key) in table.rows() {
+                self.put(table, Some(row), key);
+            }
+            self.stale = false;
+            true
+        } else if !table.quiet() {
+            for &(_, key) in table.deleted() {
+                self.put(table, None, key);
+            }
+            for (row, key) in table.touched() {
+                self.put(table, Some(row), key);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn update_after(&mut self, hour: i32, complete: bool) -> MonthAfter {
+        let mut changed = false;
+        let mut snapshotted_ships_now = false;
+        let contiguous = self.last_hour.is_none_or(|prev| prev + 1 == hour);
+        let now = [SHIPS, CONVOYS].map(|kind| complete && self.counting(kind, hour).is_ok());
+        if now != self.counting {
+            self.counting = now;
+            changed = true;
+        }
+        if self.period == Period::Month {
+            for kind in [SHIPS, CONVOYS] {
+                let k = usize::from(kind);
+                let run = self.runs[k].unwrap_or_default();
+                let baseline = complete.then(|| counting_from(run.known, run.counted_from, hour)).flatten();
+                let prev_cont = self.month_bases[k].continuous_known;
+                let prev_open = self.month_bases[k].opening_hour;
+                match baseline {
+                    Some(bl) => {
+                        let base = month_opening(bl, hour);
+                        if base == hour {
+                            self.month_bases[k].snapshot(hour, k, &self.entries);
+                            if kind == SHIPS {
+                                snapshotted_ships_now = true;
+                            }
+                        } else if !contiguous {
+                            self.month_bases[k].continuous_known = false;
+                        }
+                    }
+                    None => {
+                        self.month_bases[k].continuous_known = false;
+                    }
+                }
+                if self.month_bases[k].continuous_known != prev_cont || self.month_bases[k].opening_hour != prev_open {
+                    changed = true;
+                }
+            }
+        }
+        self.last_hour = Some(hour);
+        self.last_complete = complete;
+        MonthAfter { changed, snapshotted_ships_now }
+    }
+
+    pub(crate) fn run_counted_from(&self, kind: u8) -> Option<i32> {
+        self.runs[usize::from(kind)].and_then(|run| run.counted_from)
+    }
+
+    pub(crate) fn counting(&self, kind: u8, hour: i32) -> Result<i32, &'static str> {
         let run = self.runs[usize::from(kind)].unwrap_or_default();
         match counting_from(run.known, run.counted_from, hour) {
-            Some(_) => Ok(()),
+            Some(from) => Ok(from),
             None if kind == SHIPS => Err(SHIPS_NOT_COUNTING),
             None => Err(CONVOYS_NOT_COUNTING),
         }
     }
 
-    fn count(&self, entries: &Entries, attribution: u8, kind: u8, hour: i32) -> Count {
+    pub(crate) fn any_counting(&self) -> bool {
+        self.counting.contains(&true)
+    }
+
+    pub(crate) fn month_base_for(&self, kind: u8, hour: i32) -> Option<i32> {
+        if self.period != Period::Month {
+            return None;
+        }
+        let baseline = self.counting(kind, hour).ok()?;
+        Some(month_opening(baseline, hour))
+    }
+
+    pub(crate) fn count(&self, holder: Holder, entries: &Entries, attribution: u8, kind: u8, hour: i32) -> Count {
         if kind == BOTH {
-            return self.count(entries, attribution, SHIPS, hour).add(self.count(entries, attribution, CONVOYS, hour));
+            return self.count(holder, entries, attribution, SHIPS, hour).add(self.count(holder, entries, attribution, CONVOYS, hour));
         }
-        if let Err(why) = self.counting(kind, hour) {
-            return Count::Missing(why.to_owned());
-        }
-        let entry = entries[usize::from(attribution)][usize::from(kind)].unwrap_or(Entry { total: Some(0), unknown: Some(0) });
+        let baseline = match self.counting(kind, hour) {
+            Ok(from) => from,
+            Err(why) => return Count::Missing(why.to_owned()),
+        };
+        let a = usize::from(attribution);
+        let k = usize::from(kind);
+        let entry = entries[a][k].unwrap_or(Entry { total: Some(0), unknown: Some(0) });
         let Some(total) = entry.total else {
             return Count::Missing(TOTAL_LOST.to_owned());
         };
-        let lost_from = self.runs[usize::from(kind)].and_then(|run| run.lost_from);
-        Count::Known(total, partial_note(kind, lost_from, entry.unknown.unwrap_or(0)))
+        let lost_from = self.runs[k].and_then(|run| run.lost_from);
+        let unknown_now = entry.unknown.unwrap_or(0);
+        match self.period {
+            Period::Running => {
+                if total < 0 {
+                    return Count::Missing(NEGATIVE_TOTAL.to_owned());
+                }
+                Count::Known(total, partial_note(kind, lost_from, unknown_now))
+            }
+            Period::Month => {
+                let base = month_opening(baseline, hour);
+                let month_base = &self.month_bases[k];
+                let (opening_total, opening_unknown) = if base >= hour {
+                    (Some(0), 0)
+                } else if month_base.opening_hour == Some(base) {
+                    let prev = month_base.opening.get(&holder).and_then(|pair| pair[a]).unwrap_or(Entry { total: Some(0), unknown: Some(0) });
+                    (prev.total, prev.unknown.unwrap_or(0))
+                } else {
+                    (None, 0)
+                };
+                let Some(value) = month_delta(total, opening_total, base, hour) else {
+                    return Count::Missing(MONTH_OPENING_MISSING.to_owned());
+                };
+                if value < 0 {
+                    return Count::Missing(NEGATIVE_TOTAL.to_owned());
+                }
+                let note = month_partial_note(kind, lost_from.map(i64::from), base, month_base.continuous_known, unknown_now, opening_unknown);
+                Count::Known(value, note)
+            }
+        }
     }
 
-    fn active(&self, holders: &Holders, slot: u32) -> Option<&Entries> {
-        holders.holding().ids_of_slot(slot).find_map(|id| self.entries.get(&(slot, id)))
+    pub(crate) fn active(&self, holders: &Holders, slot: u32) -> Option<(u32, &Entries)> {
+        holders.holding().ids_of_slot(slot).find_map(|id| self.entries.get(&(slot, id)).map(|entries| (id, entries)))
+    }
+
+    pub(crate) fn unplaced(&self, holders: &Holders) -> Population {
+        let holding = holders.holding();
+        let count = self.entries.keys().filter(|&&(slot, id)| !(holding.held(slot) && holding.ids_of_slot(slot).any(|held| held == id))).count();
+        let unplaced = u32::try_from(count).unwrap_or(u32::MAX);
+        let refused = if unplaced > 0 { Some(reason(UNPLACED_WHY)) } else { holding.unresolved().map(|why| reason(&why)) };
+        Population { refused, unplaced, breakdown: None }
+    }
+}
+
+pub struct NavalLosses {
+    shown: Shown<u32>,
+    series: SeriesOut,
+    tracker: LossTracker,
+    seen_holders: u64,
+    refused: bool,
+}
+
+impl Default for NavalLosses {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NavalLosses {
+    pub fn new() -> Self {
+        Self::with_period(Period::Running)
+    }
+
+    pub fn with_period(period: Period) -> Self {
+        Self {
+            shown: Shown::new(columns()),
+            series: SeriesOut::new(ABSENT),
+            tracker: LossTracker::new(period),
+            seen_holders: u64::MAX,
+            refused: false,
+        }
     }
 
     fn emit(&mut self, holders: &Holders, hour: i32) {
-        let slots: BTreeSet<u32> = self.entries.keys().map(|&(slot, _)| slot).chain(self.shown.ids()).collect();
+        let slots: BTreeSet<u32> = self.tracker.entries.keys().map(|&(slot, _)| slot).chain(self.shown.ids()).collect();
         let mut live: BTreeSet<u64> = BTreeSet::new();
         for slot in slots {
-            let row = self.active(holders, slot).copied().zip(holders.country(slot).cloned());
-            let Some((entries, country)) = row else {
+            let row = self.tracker.active(holders, slot).map(|(id, entries)| (id, *entries)).zip(holders.country(slot).cloned());
+            let Some(((id, entries), country)) = row else {
                 self.shown.remove(slot);
                 continue;
             };
-            let counts: Vec<Count> = COLUMN_PARTS.iter().map(|&(a, k)| self.count(&entries, a, k, hour)).collect();
+            let counts: Vec<Count> = COLUMN_PARTS.iter().map(|&(a, k)| self.tracker.count((slot, id), &entries, a, k, hour)).collect();
             let mut cells: Vec<Cell> = country.cells.to_vec();
             cells.extend(counts.iter().map(|count| Cell::Value(count.value())));
             self.shown.set(slot, country.key.clone(), cells);
@@ -234,7 +499,7 @@ impl NavalLosses {
                     let key = part_key(u64::from(slot), part(attribution, kind));
                     let reading = match COLUMN_PARTS.iter().position(|&p| p == (attribution, kind)) {
                         Some(at) => counts[at].reading(),
-                        None => self.count(&entries, attribution, kind, hour).reading(),
+                        None => self.tracker.count((slot, id), &entries, attribution, kind, hour).reading(),
                     };
                     self.series.set(key, reading);
                     live.insert(key);
@@ -245,14 +510,6 @@ impl NavalLosses {
         for key in gone {
             self.series.gone(key);
         }
-    }
-
-    fn unplaced(&self, holders: &Holders) -> Population {
-        let holding = holders.holding();
-        let count = self.entries.keys().filter(|&&(slot, id)| !(holding.held(slot) && holding.ids_of_slot(slot).any(|held| held == id))).count();
-        let unplaced = u32::try_from(count).unwrap_or(u32::MAX);
-        let refused = if unplaced > 0 { Some(reason(UNPLACED_WHY)) } else { holding.unresolved().map(|why| reason(&why)) };
-        Population { refused, unplaced, breakdown: None }
     }
 
     fn refuse(&mut self, why: &str) {
@@ -272,33 +529,18 @@ impl Fold for NavalLosses {
         let table = at.input(2);
         let mut changed = held.renamed() || held.whole() || !held.changed().is_empty() || holding.version() != self.seen_holders;
         self.seen_holders = holding.version();
-        if !table.complete() {
-            self.entries.clear();
-            self.runs = [None, None];
-            self.stale = true;
-        } else if table.whole || self.stale {
-            self.entries.clear();
-            self.runs = [None, None];
-            for (row, key) in table.rows() {
-                self.put(&table, Some(row), key);
-            }
-            self.stale = false;
-            changed = true;
-        } else if !table.quiet() {
-            for &(_, key) in table.deleted() {
-                self.put(&table, None, key);
-            }
-            for (row, key) in table.touched() {
-                self.put(&table, Some(row), key);
-            }
+        let roll = self.tracker.advance_month_before(at.hour, at.fresh);
+        if roll.rolled {
             changed = true;
         }
-        let now = [SHIPS, CONVOYS].map(|kind| self.counting(kind, at.hour).is_ok());
-        if now != self.counting {
-            self.counting = now;
+        if self.tracker.ingest(&table) {
             changed = true;
         }
-        let counting = now.contains(&true);
+        let after = self.tracker.update_after(at.hour, table.complete());
+        if after.changed || after.snapshotted_ships_now {
+            changed = true;
+        }
+        let counting = self.tracker.any_counting();
         let why = holding
             .refused()
             .map(str::to_owned)
@@ -322,7 +564,7 @@ impl Fold for NavalLosses {
         }
         if changed {
             self.emit(held, at.hour);
-            let population = self.unplaced(held);
+            let population = self.tracker.unplaced(held);
             self.shown.populate(population);
         }
     }
@@ -334,10 +576,7 @@ impl Fold for NavalLosses {
     }
 
     fn gap(&mut self, why: &str) {
-        self.entries.clear();
-        self.runs = [None, None];
-        self.counting = [false, false];
-        self.stale = true;
+        self.tracker.reset();
         self.seen_holders = u64::MAX;
         self.refuse(why);
     }
