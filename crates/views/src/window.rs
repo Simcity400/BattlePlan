@@ -114,6 +114,11 @@ impl Window {
         Some(values)
     }
 
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> bool {
+        self.log.try_write().is_ok() && self.values.try_lock().is_ok()
+    }
+
     pub fn memory(&self) -> usize {
         let log = self.log.read().unwrap_or_else(PoisonError::into_inner);
         let gain = |g: &Gain| match g {
