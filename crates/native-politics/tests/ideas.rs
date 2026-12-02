@@ -6,10 +6,10 @@ use dataset::stream::{Dark, Decoder};
 use dataset::stream_out::HistoryOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State};
-use native_politics::idea_timelines::{IDEA_TIMELINE, SPIRIT_HISTORY};
-use native_politics::ideas::{self, ACTIVE, ACTIVE_DATASET, DATASET, IDEAS, NAMES, NAMES_DATASET, idea_of, run_key};
+use native_politics::idea_timelines::{CATEGORY_CHOICES, IDEA_TIMELINE, SPIRIT_HISTORY};
+use native_politics::ideas::{self, ACTIVE, ACTIVE_DATASET, CATEGORIES, CATEGORIES_DATASET, DATASET, IDEAS, NAMES, NAMES_DATASET, idea_of, run_key};
 use native_politics::national_spirits;
-use replay_data::rows::{ActiveIdeaRow, HiredAdvisorRow, TableId, TagHolderRow, TagNameRow};
+use replay_data::rows::{ActiveIdeaRow, CharacterRow, CountryAppearanceRow, HiredAdvisorRow, LexicalTokenRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, Gain, OptionValue, Population, Program, Side, Slice, Window};
 use widget_card::col;
@@ -48,10 +48,17 @@ fn names() -> Names {
     Names::with_source(Arc::new(Localised(BTreeMap::from([
         ("synth_law_open_name", "Open Ledger"),
         ("synth_spirit_rain_name", "Rain Spirit"),
+        ("synth_spirit_rain_desc", "Keeps the reservoirs full."),
         ("synth_spirit_dawn_name", "Dawn Spirit"),
+        ("KRR_REFORM_synth_spirit_mill", "Korr Mill Charter"),
         ("synth_design_name", "Design Bureau"),
+        ("synth_hidden_flag_name", "Hidden Flag"),
+        ("KRR_kestrel_name", "Kestrel Vance"),
+        ("synth_country", "National Spirits"),
+        ("synth_hidden_cat", "Hidden"),
         ("synth_cat_laws", "Ledger Laws"),
         ("synth_slot_ledger", "Ledger"),
+        ("synth_slot_trade", "Trade"),
         ("synth_cat_design", "Bureaus"),
         ("synth_slot_design", "Design Seat"),
         ("synth_cat_council", "Council"),
@@ -61,6 +68,51 @@ fn names() -> Names {
 
 struct Content;
 
+impl Content {
+    fn categories() -> Vec<definitions::IdeaCategory> {
+        vec![
+            definitions::IdeaCategory {
+                token: "synth_country".to_owned(),
+                kind: Some("national_spirit".to_owned()),
+                hidden: false,
+                politics_tab: true,
+                slots: Vec::new(),
+            },
+            definitions::IdeaCategory {
+                token: "synth_hidden_cat".to_owned(),
+                kind: None,
+                hidden: true,
+                politics_tab: false,
+                slots: Vec::new(),
+            },
+            definitions::IdeaCategory {
+                token: "synth_cat_laws".to_owned(),
+                kind: None,
+                hidden: false,
+                politics_tab: true,
+                slots: vec![
+                    definitions::IdeaSlot { token: "synth_slot_ledger".to_owned(), character: false, seats: 1 },
+                    definitions::IdeaSlot { token: "synth_slot_trade".to_owned(), character: false, seats: 1 },
+                ],
+            },
+            definitions::IdeaCategory {
+                token: "synth_cat_design".to_owned(),
+                kind: None,
+                hidden: false,
+                politics_tab: true,
+                slots: vec![definitions::IdeaSlot { token: "synth_slot_design".to_owned(), character: false, seats: 1 }],
+            },
+            definitions::IdeaCategory {
+                token: "synth_cat_council".to_owned(),
+                kind: None,
+                hidden: false,
+                politics_tab: true,
+                slots: vec![definitions::IdeaSlot { token: "synth_seat_civic".to_owned(), character: true, seats: 2 }],
+            },
+        ]
+    }
+}
+
 impl DefinitionSource for Content {
     fn idea(&self, token: &str) -> Result<Option<definitions::Idea>, String> {
         let idea = |name_key: Option<&str>, law, slot: &str| Ok(Some(definitions::Idea { name_key: name_key.map(str::to_owned), law, slot: slot.to_owned() }));
@@ -69,6 +121,7 @@ impl DefinitionSource for Content {
             "synth_spirit_rain" => idea(Some("synth_spirit_rain_name"), false, "synth_country"),
             "synth_spirit_dawn" => idea(Some("synth_spirit_dawn_name"), false, "synth_country"),
             "synth_spirit_mill" => idea(None, false, "synth_country"),
+            "synth_hidden_flag" => idea(Some("synth_hidden_flag_name"), false, "synth_hidden_cat"),
             "synth_idea_design" => idea(Some("synth_design_name"), false, "synth_slot_design"),
             _ => Ok(None),
         }
@@ -76,11 +129,58 @@ impl DefinitionSource for Content {
 
     fn idea_category(&self, slot: &str) -> Result<Option<String>, String> {
         Ok(match slot {
-            "synth_slot_ledger" => Some("synth_cat_laws".to_owned()),
+            "synth_slot_ledger" | "synth_slot_trade" => Some("synth_cat_laws".to_owned()),
             "synth_slot_design" => Some("synth_cat_design".to_owned()),
             "synth_seat_civic" => Some("synth_cat_council".to_owned()),
             _ => None,
         })
+    }
+
+    fn idea_name(&self, query: definitions::IdeaNameQuery<'_>) -> Result<Option<definitions::IdeaName>, String> {
+        if query.token == "synth_spirit_mill" && query.cosmetic_tag == "KRR_REFORM" {
+            return Ok(Some(definitions::IdeaName::Key("KRR_REFORM_synth_spirit_mill".to_owned())));
+        }
+        Ok(None)
+    }
+
+    fn idea_categories(&self) -> Result<definitions::IdeaCategories, String> {
+        Ok(definitions::IdeaCategories { categories: Self::categories(), gap: None })
+    }
+
+    fn idea_category_info(&self, name: &str) -> Result<Option<definitions::IdeaCategory>, String> {
+        Ok(Self::categories().into_iter().find(|cat| cat.token == name || cat.slots.iter().any(|s| s.token == name)))
+    }
+
+    fn idea_icon(&self, token: &str, character: Option<&str>, _tag: Option<&str>) -> Result<Option<definitions::IconAsset>, String> {
+        if character == Some("KRR_kestrel") {
+            return Ok(Some(definitions::IconAsset::Texture("gfx/leaders/KRR/kestrel_small.dds".to_owned())));
+        }
+        Ok(match token {
+            "synth_spirit_rain" => Some(definitions::IconAsset::Sprite("GFX_idea_synth_rain".to_owned())),
+            "synth_law_open" => Some(definitions::IconAsset::Sprite("GFX_idea_synth_law_open".to_owned())),
+            _ => None,
+        })
+    }
+
+    fn idea_description_key(&self, token: &str) -> Result<Option<String>, String> {
+        Ok(match token {
+            "synth_spirit_rain" => Some("synth_spirit_rain_desc".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn character_info(&self, script_token: &str) -> Result<Option<definitions::CharacterInfo>, String> {
+        if script_token == "KRR_kestrel" {
+            return Ok(Some(definitions::CharacterInfo {
+                name_key: Ok(Some("KRR_kestrel_name".to_owned())),
+                small_portrait: Ok(Some(definitions::IconAsset::Texture("gfx/leaders/KRR/kestrel_small.dds".to_owned()))),
+            }));
+        }
+        Ok(None)
+    }
+
+    fn advisor_character(&self, _idea_token: &str) -> Result<Option<definitions::AdvisorRole>, String> {
+        Ok(None)
     }
 
     fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> {
@@ -115,7 +215,12 @@ fn held(country: u32, ordinal: u32, token: &str) -> ActiveIdeaRow {
 }
 
 fn ideas_at(hour: u32) -> Vec<ActiveIdeaRow> {
-    let mut rows = vec![held(KRR, 0, "synth_law_open"), held(KRR, 3, "synth_mystery"), held(MNN, 0, "synth_idea_design")];
+    let mut rows = vec![
+        held(KRR, 0, "synth_law_open"),
+        held(KRR, 3, "synth_mystery"),
+        held(KRR, 5, "synth_hidden_flag"),
+        held(MNN, 0, "synth_idea_design"),
+    ];
     if hour < 5 {
         rows.push(held(KRR, 1, "synth_spirit_rain"));
     }
@@ -138,6 +243,21 @@ fn campaign() -> Campaign {
         let slot0 = if ord >= 12 { holder("QRR", 2, 0, QRR) } else { holder("KRR", 0, 0, KRR) };
         let holders: Vec<TagHolderRow> = vec![slot0, holder("MNN", 1, 1, MNN)];
         snapshot(s, TableId::TagHolders, &holders);
+        snapshot(
+            s,
+            TableId::CountryAppearance,
+            &[
+                CountryAppearanceRow { country: KRR, cosmetic_tag: b"KRR_REFORM".to_vec(), ..CountryAppearanceRow::default() },
+                CountryAppearanceRow { country: MNN, ..CountryAppearanceRow::default() },
+                CountryAppearanceRow { country: QRR, ..CountryAppearanceRow::default() },
+            ],
+        );
+        snapshot(
+            s,
+            TableId::Characters,
+            &[CharacterRow { id: 7, country: KRR, name_token_id: 42, token: Vec::new(), ..CharacterRow::default() }],
+        );
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 42, literal: b"KRR_kestrel".to_vec() }]);
         if ord != 6 {
             snapshot(s, TableId::ActiveIdeas, &ideas_at(ord));
         }
@@ -193,10 +313,12 @@ fn politics_ideas_run_per_holder_slot_and_idea_through_ends_blind_hours_gaps_and
     let history = bake::testing::history(&campaign, Registration::Stream(&DATASET), &IDEAS.instance(IDEAS.defaults()));
     let open = |hour: i32| history.at(hour).open.iter().map(|run| run.key).collect::<std::collections::BTreeSet<_>>();
     let at4 = open(4);
-    for token in ["synth_law_open", "synth_spirit_rain", "synth_spirit_mill", "synth_mystery", "synth_adv_kestrel"] {
+    for token in ["synth_law_open", "synth_spirit_rain", "synth_spirit_mill", "synth_mystery", "synth_hidden_flag", "synth_adv_kestrel"] {
         assert!(at4.contains(&key(0, token)), "{token} is a run of slot 0 at hour 4");
     }
     assert!(at4.contains(&key(1, "synth_idea_design")), "an idea of another slot is its own run");
+    let adv = history.at(4).open.iter().find(|run| run.key == key(0, "synth_adv_kestrel")).unwrap();
+    assert_eq!(ideas::advisor_character_id(adv.id), Some(7), "advisor run carries its character id");
     let mill = history.at(4).open.iter().find(|run| run.key == key(0, "synth_spirit_mill")).unwrap();
     assert_eq!((mill.start, mill.held_before, mill.lane), (3, false, 0), "a run begins at the hour its idea is first held, laned by the holder slot");
     let rain = history.at(4).open.iter().find(|run| run.key == key(0, "synth_spirit_rain")).unwrap();
@@ -219,20 +341,36 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!(words(cell(at4, &row("synth_law_open"), ideas::KIND_AT)).as_deref(), Some(ideas::LAW));
     assert_eq!(words(cell(at4, &row("synth_law_open"), ideas::CATEGORY_AT)).as_deref(), Some("Ledger Laws"));
     assert_eq!(words(cell(at4, &row("synth_law_open"), ideas::SLOT_AT)).as_deref(), Some("Ledger"));
+    assert_eq!(cell(at4, &row("synth_law_open"), ideas::NAMES_ART_AT), &Cell::Art(dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger")));
+
     assert_eq!(words(cell(at4, &row("synth_spirit_rain"), ideas::KIND_AT)).as_deref(), Some(ideas::SPIRIT));
-    assert_eq!(why(cell(at4, &row("synth_spirit_rain"), ideas::KIND_AT)).as_deref(), Some(ideas::SPIRIT_TYPE_UNREAD), "a spirit is partial while category types are not read");
-    assert_eq!(words(cell(at4, &row("synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some("synth_spirit_mill"));
-    assert_eq!(why(cell(at4, &row("synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some(ideas::NAMED_BY_COUNTRY), "a name the holder's look decides is the key, partial");
+    assert_eq!(why(cell(at4, &row("synth_spirit_rain"), ideas::KIND_AT)), None, "authored national_spirit category is Known, not partial");
+    assert_eq!(cell(at4, &row("synth_spirit_rain"), ideas::NAMES_ART_AT), &Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")));
+    assert_eq!(words(cell(at4, &row("synth_spirit_rain"), ideas::NAMES_DESCRIPTION_AT)).as_deref(), Some("Keeps the reservoirs full."));
+
+    assert_eq!(words(cell(at4, &row("synth_hidden_flag"), ideas::KIND_AT)).as_deref(), Some(ideas::OTHER), "a hidden non-spirit category is not classified as a national spirit");
+    assert!(!ideas::is_spirit(cell(at4, &row("synth_hidden_flag"), ideas::KIND_AT).text().unwrap()));
+
+    assert_eq!(why(cell(at4, &row("synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some(ideas::NAMED_BY_COUNTRY), "canonical row stays country-independent");
+    let krr_mill = format!("KRR/{}", idea_of("synth_spirit_mill"));
+    assert_eq!(words(cell(at4, &krr_mill, ideas::NAME_AT)).as_deref(), Some("Korr Mill Charter"), "country override resolves through CountryAppearance");
+    assert_eq!(why(cell(at4, &krr_mill, ideas::NAME_AT)), None);
+
     assert_eq!(why(cell(at4, &row("synth_mystery"), ideas::KIND_AT)).as_deref(), Some(ideas::NOT_IN_CONTENT));
     assert_eq!(words(cell(at4, &row("synth_adv_kestrel"), ideas::KIND_AT)).as_deref(), Some(ideas::ADVISOR));
     assert_eq!(words(cell(at4, &row("synth_adv_kestrel"), ideas::SLOT_AT)).as_deref(), Some("Civic Seat"));
-    assert_eq!(why(cell(at4, &row("synth_adv_kestrel"), ideas::NAME_AT)).as_deref(), Some(ideas::ADVISOR_NAME));
+    let krr_adv = format!("KRR/{}@7", idea_of("synth_adv_kestrel"));
+    assert_eq!(words(cell(at4, &krr_adv, ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"), "advisor named by its character");
+    assert_eq!(cell(at4, &krr_adv, ideas::NAMES_ART_AT), &Cell::Art(dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance")));
+
     assert_eq!(words(cell(at4, &row("synth_idea_design"), ideas::KIND_AT)).as_deref(), Some(ideas::SLOTTED));
     assert!(named[&6].table.position(&RowKey::from(row("synth_spirit_rain").as_str())).is_some(), "a name read once stays through an unread hour and after the idea ends");
     assert!(named[&6].missing.is_none());
 
     let active = states(&campaign, Registration::Chain(&ACTIVE_DATASET), &ACTIVE);
     let held = |hour: i32, token: &str| format!("{}#0/{}", if hour >= 12 { "QRR" } else { "KRR" }, idea_of(token));
+    assert_eq!(words(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::NAME_AT)).as_deref(), Some("Korr Mill Charter"));
+    assert_eq!(words(cell(&active[&4], &held(4, "synth_adv_kestrel"), ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"));
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_rain"), ideas::HELD_BEFORE_AT))), (Some(0), Some(1)));
     assert_eq!((number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::SINCE_AT)), number(cell(&active[&4], &held(4, "synth_spirit_mill"), ideas::HELD_BEFORE_AT))), (Some(3), Some(0)));
     assert!(active[&5].table.position(&RowKey::from(held(5, "synth_spirit_rain").as_str())).is_none(), "an idea no longer held has no row");
@@ -243,6 +381,11 @@ fn politics_idea_names_and_active_ideas_name_classify_and_date_each_holding() {
     assert_eq!(number(cell(&active[&10], &held(10, "synth_spirit_mill"), ideas::HELD_BEFORE_AT)), Some(1), "a new stretch begins every holding as held before");
     assert_eq!(number(cell(&active[&13], &held(13, "synth_spirit_rain"), ideas::SINCE_AT)), Some(12), "the slot's new holder's idea is its own holding");
     assert!(active[&13].table.rows().iter().all(|row| !row.key.as_str().starts_with("KRR")), "the old holder's ideas leave with it");
+
+    let categories = states(&campaign, Registration::Chain(&CATEGORIES_DATASET), &CATEGORIES);
+    let listed = views::choices::listed(&CATEGORY_CHOICES, &categories[&0]);
+    let listed_keys: Vec<&str> = listed.iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(listed_keys, ["synth_cat_design", "synth_cat_council", "synth_cat_laws"], "only political-screen categories with slots are listed as choices");
 }
 
 fn countries(campaign: &Campaign, hour: i32) -> State {
@@ -270,24 +413,27 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     let rain = keys.iter().position(|k| *k == id("synth_spirit_rain")).expect("the spirit held at the first hour");
     let mill = keys.iter().position(|k| *k == id("synth_spirit_mill")).expect("the spirit taken at hour 3");
     assert!(keys.contains(&id("synth_mystery")), "an idea whose category is not known is listed, as the old view did");
+    assert!(!keys.contains(&id("synth_hidden_flag")), "a hidden non-spirit idea is not listed as a national spirit: {keys:?}");
     assert!(!keys.contains(&id("synth_law_open")) && !keys.contains(&id("synth_adv_kestrel")), "laws and advisors are not spirits: {keys:?}");
     assert!(rain < mill, "the earliest begun first");
     let at = |key: &str, column: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap(), model.rows.column(column).unwrap()).clone();
     assert_eq!(words(&at(&id("synth_spirit_rain"), col::TITLE)).as_deref(), Some("Rain Spirit"));
+    assert_eq!(words(&at(&id("synth_spirit_rain"), col::SUB)).as_deref(), Some("Keeps the reservoirs full."));
+    assert_eq!(at(&id("synth_spirit_rain"), col::ART), Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")));
     assert!(words(&at(&id("synth_spirit_rain"), col::FIGURE)).is_some_and(|f| f.starts_with("Held before")));
+    assert_eq!(words(&at(&id("synth_spirit_mill"), col::TITLE)).as_deref(), Some("Korr Mill Charter"));
     assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some_and(|f| f.starts_with("Active since")));
-    assert_eq!(why(&at(&id("synth_spirit_mill"), col::TITLE)).as_deref(), Some(ideas::NAMED_BY_COUNTRY));
-    assert_eq!(why(&at(&id("synth_spirit_rain"), col::SUB)).as_deref(), Some(ideas::SPIRIT_TYPE_UNREAD), "the reason a spirit is listed as one is kept");
+    assert_eq!(why(&at(&id("synth_mystery"), col::SUB)).as_deref(), Some(ideas::NOT_IN_CONTENT), "an unclassified idea keeps the reason it is listed");
     let none = card(&campaign, Some("MNN"), 4).unwrap();
     assert_eq!(words(&none.rows.cell(none.rows.position(&RowKey::from("none")).unwrap(), none.rows.column(col::NONE).unwrap()).clone()).as_deref(), Some(national_spirits::NONE));
     assert!(card(&campaign, Some("KRR"), 6).err().is_some_and(|why| why.starts_with("Ideas are not known at this hour")));
     assert_eq!(card(&campaign, Some("KZZ"), 4).err().as_deref(), Some("No country holds KZZ at this hour."));
 }
 
-fn slot_tokens(hour: i32) -> std::collections::BTreeSet<(u32, String)> {
-    let mut tokens: std::collections::BTreeSet<(u32, String)> = ideas_at(u32::try_from(hour).unwrap()).iter().map(|row| (u32::from(row.country == MNN), String::from_utf8(row.token.clone()).unwrap())).collect();
+fn slot_tokens(hour: i32) -> BTreeMap<(u32, String), i64> {
+    let mut tokens: BTreeMap<(u32, String), i64> = ideas_at(u32::try_from(hour).unwrap()).iter().map(|row| ((u32::from(row.country == MNN), String::from_utf8(row.token.clone()).unwrap()), 0)).collect();
     if (2..12).contains(&hour) {
-        tokens.insert((0, "synth_adv_kestrel".to_owned()));
+        tokens.insert((0, "synth_adv_kestrel".to_owned()), 8);
     }
     tokens
 }
@@ -295,7 +441,7 @@ fn slot_tokens(hour: i32) -> std::collections::BTreeSet<(u32, String)> {
 fn gains() -> Vec<(i32, Gain)> {
     let mut out = HistoryOut::new();
     let mut decoder = Decoder::default();
-    let mut before: std::collections::BTreeSet<(u32, String)> = std::collections::BTreeSet::new();
+    let mut before: BTreeMap<(u32, String), i64> = BTreeMap::new();
     (0..=13)
         .map(|hour| {
             out.begin(hour);
@@ -305,11 +451,12 @@ fn gains() -> Vec<(i32, Gain)> {
             } else {
                 let was_dark = out.lit();
                 let now = slot_tokens(hour);
-                for (slot, token) in before.difference(&now) {
+                for (slot, token) in before.keys().filter(|k| !now.contains_key(*k)) {
                     out.absent(key(*slot, token));
                 }
-                for (slot, token) in &now {
-                    out.present(key(*slot, token), u64::from(*slot), 0, !was_dark && !before.contains(&(*slot, token.clone())));
+                for ((slot, token), &run_id) in &now {
+                    let same = before.get(&(*slot, token.clone())) == Some(&run_id);
+                    out.present(key(*slot, token), u64::from(*slot), run_id, !was_dark && !same);
                 }
                 before = now;
             }
@@ -325,11 +472,23 @@ fn gains() -> Vec<(i32, Gain)> {
         .collect()
 }
 
-fn timeline(campaign: &Campaign, view: &'static views::View, tag: &str, hour: i32) -> (widget_core::model::Valid<widget_timeline::TimelineModel>, views::Options, Vec<Side>) {
+fn timeline(
+    campaign: &Campaign,
+    view: &'static views::View,
+    tag: &str,
+    extra: impl IntoIterator<Item = (String, OptionValue)>,
+    hour: i32,
+) -> (widget_core::model::Valid<widget_timeline::TimelineModel>, views::Options, Vec<Side>) {
     let holders = states(campaign, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS);
     let names = states(campaign, Registration::Chain(&NAMES_DATASET), &NAMES);
-    let sides = vec![Side::Read(Arc::new(holders[&hour].clone())), Side::Read(Arc::new(names[&hour].clone()))];
-    let options = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap();
+    let mut sides = vec![Side::Read(Arc::new(holders[&hour].clone())), Side::Read(Arc::new(names[&hour].clone()))];
+    if view.beside().iter().any(|r| r.dataset.name == CATEGORIES.name) {
+        let categories = states(campaign, Registration::Chain(&CATEGORIES_DATASET), &CATEGORIES);
+        sides.push(Side::Read(Arc::new(categories[&hour].clone())));
+    }
+    let mut given = vec![("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))];
+    given.extend(extra);
+    let options = view.options(given).unwrap();
     let window = Window::new(views::Base::History { from: 0 }, 0, 13, gains());
     let beside = Beside::new(view.beside(), &sides);
     let Program::Timeline(stepping) = view.program else { panic!("a timeline program") };
@@ -337,27 +496,39 @@ fn timeline(campaign: &Campaign, view: &'static views::View, tag: &str, hour: i3
     (model, options, sides)
 }
 
-fn lane_name(model: &widget_timeline::TimelineModel, key: &str) -> Option<String> {
+fn lane_cell<'a>(model: &'a widget_timeline::TimelineModel, key: &str, col: L) -> &'a Cell {
     let at = model.lanes.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no lane {key}; have {:?}", model.lanes.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
-    words(model.lanes.cell(at, L::Name.at()))
+    model.lanes.cell(at, col.at())
+}
+
+fn lane_name(model: &widget_timeline::TimelineModel, key: &str) -> Option<String> {
+    words(lane_cell(model, key, L::Name))
 }
 
 #[test]
 fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_spirits() {
     assert_eq!(SPIRIT_HISTORY.hosted(), Ok(()));
     let campaign = campaign();
-    let (model, options, sides) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", 13);
+    let (model, options, sides) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [], 13);
     let lanes: Vec<&str> = model.lanes.rows().iter().map(|r| r.key.as_str()).collect();
     let rain = format!("idea:{}", idea_of("synth_spirit_rain"));
+    let mill = format!("idea:{}", idea_of("synth_spirit_mill"));
     assert_eq!(lane_name(&model, &rain).as_deref(), Some("Rain Spirit"), "an ended spirit is named: {lanes:?}");
-    assert!(lanes.contains(&format!("idea:{}", idea_of("synth_spirit_mill")).as_str()));
+    assert_eq!(lane_cell(&model, &rain, L::Icon), &Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")));
+    assert_eq!(lane_name(&model, &mill).as_deref(), Some("Korr Mill Charter"), "country-specific spirit name resolved on history timeline");
     assert!(!lanes.contains(&format!("idea:{}", idea_of("synth_law_open")).as_str()), "a law is no spirit");
+    assert!(!lanes.contains(&format!("idea:{}", idea_of("synth_hidden_flag")).as_str()), "a hidden non-spirit idea is no spirit");
     let rain_runs: Vec<_> = model.runs.rows().filter(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from(rain.as_str()))).collect();
     assert_eq!(rain_runs.len(), 1, "the new holder's rain spirit in the same slot is not the chosen country's");
     assert_eq!(rain_runs[0].cells[R::End.at()], Cell::Int(4), "the spirit ended when it was no longer held");
     assert_eq!(rain_runs[0].cells[R::Since.at()], Cell::Int(widget_timeline::tag(widget_timeline::SINCES, &Since::HeldBefore)));
     assert!(model.spec.0.gaps.iter().any(|g| g.first == 12 && g.reason.as_str().contains("KRR held no slot")), "the hours the country held no slot are a named gap");
     assert!(model.spec.0.gaps.iter().any(|g| g.first == 6 && g.last == Some(6)), "the unread hour is a gap");
+
+    let (active_only, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [("ended".to_owned(), OptionValue::Choice(Arc::from("hidden")))], 7);
+    let active_lanes: Vec<&str> = active_only.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+    assert!(!active_lanes.contains(&rain.as_str()), "ended spirits are hidden when requested: {active_lanes:?}");
+    assert!(active_lanes.contains(&mill.as_str()), "active spirits remain visible");
 
     let beside = Beside::new(SPIRIT_HISTORY.beside(), &sides);
     let Program::Timeline(stepping) = SPIRIT_HISTORY.program else { panic!("a timeline program") };
@@ -371,16 +542,76 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
 fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_category_and_slot() {
     assert_eq!(IDEA_TIMELINE.hosted(), Ok(()));
     let campaign = campaign();
-    let (model, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", 7);
-    assert_eq!(lane_name(&model, "category:Ledger Laws").as_deref(), Some("Ledger Laws"));
-    assert_eq!(kind_of(&model.lanes.rows()[model.lanes.position(&RowKey::from("category:Ledger Laws")).unwrap()]), Some(widget_timeline::Kind::Group));
-    assert_eq!(lane_name(&model, "slot:Ledger Laws/Ledger#0").as_deref(), Some("Ledger"));
-    assert_eq!(lane_name(&model, "slot:Council/Civic Seat#0").as_deref(), Some("Civic Seat"), "an advisor fills its seat");
-    assert!(model.lanes.rows().iter().all(|row| !row.key.as_str().contains("idea:")), "spirits are not in the idea timeline");
-    let law = model.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:Ledger Laws/Ledger#0"))).expect("the law's run");
+    let (default_cat, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", [], 7);
+    assert_eq!(lane_name(&default_cat, "category:synth_cat_laws").as_deref(), Some("Ledger Laws"), "first political-screen category is chosen by default");
+    assert_eq!(kind_of(&default_cat.lanes.rows()[default_cat.lanes.position(&RowKey::from("category:synth_cat_laws")).unwrap()]), Some(widget_timeline::Kind::Group));
+    assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0").as_deref(), Some("Ledger"));
+    assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Sub)).as_deref(), Some("Open Ledger"));
+    assert_eq!(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_ledger#0", L::Icon), &Cell::Art(dataset::art::sprite("GFX_idea_synth_law_open", "Open Ledger")));
+    assert_eq!(lane_name(&default_cat, "slot:synth_cat_laws/synth_slot_trade#0").as_deref(), Some("Trade"), "an unheld slot still has its empty seat lane");
+    assert_eq!(words(lane_cell(&default_cat, "slot:synth_cat_laws/synth_slot_trade#0", L::Sub)).as_deref(), Some("Empty"));
+    let law = default_cat.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:synth_cat_laws/synth_slot_ledger#0"))).expect("the law's run");
     assert_eq!(words(&law.cells[R::Label.at()]).as_deref(), Some("Open Ledger"));
-    let advisor = model.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:Council/Civic Seat#0"))).expect("the advisor's run");
+
+    let (council, ..) = timeline(&campaign, &IDEA_TIMELINE, "KRR", [("category".to_owned(), OptionValue::Row(Some(Arc::from("synth_cat_council"))))], 7);
+    assert_eq!(lane_name(&council, "category:synth_cat_council").as_deref(), Some("Council"));
+    assert_eq!(lane_name(&council, "slot:synth_cat_council/synth_seat_civic#0").as_deref(), Some("Civic Seat"), "first seat holds the advisor");
+    assert_eq!(words(lane_cell(&council, "slot:synth_cat_council/synth_seat_civic#0", L::Sub)).as_deref(), Some("Kestrel Vance"));
+    assert_eq!(
+        lane_cell(&council, "slot:synth_cat_council/synth_seat_civic#0", L::Icon),
+        &Cell::Art(dataset::art::portrait(1, "gfx/leaders/KRR/kestrel_small.dds", "Kestrel Vance"))
+    );
+    assert_eq!(lane_name(&council, "slot:synth_cat_council/synth_seat_civic#1").as_deref(), Some("Civic Seat"), "second seat is shown even while empty");
+    assert_eq!(words(lane_cell(&council, "slot:synth_cat_council/synth_seat_civic#1", L::Sub)).as_deref(), Some("Empty"));
+    let advisor = council.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:synth_cat_council/synth_seat_civic#0"))).expect("the advisor's run");
     assert_eq!(advisor.cells[R::Start.at()], Cell::Int(2));
+    assert_eq!(words(&advisor.cells[R::Label.at()]).as_deref(), Some("Kestrel Vance"));
+    assert!(council.lanes.rows().iter().all(|row| !row.key.as_str().contains("idea:")), "spirits are not in the idea timeline");
+}
+
+#[test]
+fn advisor_character_swap_splits_run_and_literal_saved_name_is_known() {
+    let rec = recording(1, |s, ord| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot::<CountryAppearanceRow>(s, TableId::CountryAppearance, &[]);
+        snapshot(
+            s,
+            TableId::Characters,
+            &[
+                CharacterRow { id: 7, country: KRR, name_token_id: 42, token: Vec::new(), ..CharacterRow::default() },
+                CharacterRow { id: 8, country: KRR, name_token_id: -1, token: b"Alaric Vance".to_vec(), ..CharacterRow::default() },
+            ],
+        );
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 42, literal: b"KRR_kestrel".to_vec() }]);
+        snapshot::<ActiveIdeaRow>(s, TableId::ActiveIdeas, &[]);
+        let character = if ord < 2 { 7 } else { 8 };
+        snapshot(
+            s,
+            TableId::HiredAdvisors,
+            &[HiredAdvisorRow { country: KRR, ordinal: 0, character, idea: b"synth_adv_kestrel".to_vec(), slot: b"synth_seat_civic".to_vec() }],
+        );
+    });
+    let stretches = vec![(0, 0, 3)];
+    let tenures = dataset::tenures::Tenures::read(&rec, &stretches);
+    let camp = Campaign {
+        recording: rec,
+        stretches,
+        span: Span::new(0, 3).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), tenures: Arc::new(tenures), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let history = bake::testing::history(&camp, Registration::Stream(&DATASET), &IDEAS.instance(IDEAS.defaults()));
+    let at1 = history.at(1).open.iter().find(|r| r.key == key(0, "synth_adv_kestrel")).unwrap();
+    let at2 = history.at(2).open.iter().find(|r| r.key == key(0, "synth_adv_kestrel")).unwrap();
+    assert_eq!((at1.start, ideas::advisor_character_id(at1.id)), (0, Some(7)));
+    assert_eq!((at2.start, at2.held_before, ideas::advisor_character_id(at2.id)), (2, false, Some(8)), "character swap starts a new run");
+    let named = states(&camp, Registration::Chain(&NAMES_DATASET), &NAMES);
+    let at3 = &named[&3];
+    assert_eq!(words(cell(at3, &format!("KRR/{}@7", idea_of("synth_adv_kestrel")), ideas::NAME_AT)).as_deref(), Some("Kestrel Vance"));
+    let alaric = cell(at3, &format!("KRR/{}@8", idea_of("synth_adv_kestrel")), ideas::NAME_AT);
+    assert_eq!(words(alaric).as_deref(), Some("Alaric Vance"));
+    assert_eq!(why(alaric), None, "literal saved character name is Known, not partial");
 }
 
 #[test]
@@ -388,7 +619,7 @@ fn politics_ideas_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = IDEAS.instance(IDEAS.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "958 bytes 5eb1e97c967cba80f03dd3b3b6ae85d46c55e042d5a5ca15a7265a9d31e4499f");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "1004 bytes 16885d92d2d631f8a62f4a2d4fc00ee386182a6e323b9225e15031700224d2f4");
 }
 
 #[test]
@@ -397,7 +628,7 @@ fn politics_idea_names_holds_the_bakes_property_and_its_pin() {
     let instance = NAMES.instance(NAMES.defaults());
     bake::testing::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "9042 bytes d395f961282710472592091e0642b71922c4c358cdca2a594ecb50ca061e35a8");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "9955 bytes e5f6303cccdf711c6fd914d17e0742cdb3cad43517f27b56f8503a732d5764bb");
 }
 
 #[test]
@@ -406,5 +637,14 @@ fn politics_active_ideas_holds_the_bakes_property_and_its_pin() {
     let instance = ACTIVE.instance(ACTIVE.defaults());
     bake::testing::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "10557 bytes 11a3290ebb7285e68412c24ce84bddf9bb0cea465e9051b0cac290efe2d390f3");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "10384 bytes 65d4f18f0841f9b704384d58929ecfe7a2cd192f869cc50a567041f86a3cc73a");
+}
+
+#[test]
+fn politics_idea_categories_holds_the_bakes_property_and_its_pin() {
+    let campaign = campaign();
+    let instance = CATEGORIES.instance(CATEGORIES.defaults());
+    bake::testing::check_dataset(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11]).unwrap();
+    bake::carried::check_dataset(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11]).unwrap();
+    bake::testing::assert_pin(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11], 1, "3527 bytes d68a37784c951c70d43304272194b5d3ed08ca2ccc511368e989c52c32e154c9");
 }

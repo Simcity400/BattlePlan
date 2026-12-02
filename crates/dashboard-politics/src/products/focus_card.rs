@@ -13,10 +13,9 @@ use std::{
 use ts_rs::TS;
 
 pub(crate) const UNDATED: &str = "The focus was already complete when the list was first read";
-pub(crate) const NO_GAIN: &str = "Daily progress was not recorded";
-pub(crate) const NO_DURATION: &str = "The focus's duration was not recorded";
+#[cfg(test)]
+pub(crate) const NO_GAIN: &str = game_model::focus::NO_GAIN;
 const UNNAMED: &str = "The focus's name and icon were not recorded";
-const FIXED: i64 = 100_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
@@ -166,25 +165,8 @@ pub(crate) fn card_at(fold: &Fold, hour: i32) -> CardShape {
 }
 
 pub(crate) fn progress_figures(progress: Option<(i64, Option<i64>)>, total_days: Option<f64>, paused: bool) -> (Option<u32>, Option<u32>, Option<u32>, Option<String>) {
-    let Some((raw, gain)) = progress else {
-        return (None, None, None, Some(NO_GAIN.into()));
-    };
-    let Some(days) = total_days.filter(|days| days.is_finite() && *days > 0.0) else {
-        return (None, None, None, Some(NO_DURATION.into()));
-    };
-    let total = (days * FIXED as f64).round() as i64;
-    let done = raw.clamp(0, total);
-    let remaining = total - done;
-    let permyriad = u32::try_from(done * 10_000 / total).unwrap_or(10_000);
-    let elapsed = u32::try_from(done / FIXED).unwrap_or(0);
-    match gain {
-        _ if paused => (Some(elapsed), Some(permyriad), None, None),
-        Some(gain) if gain > 0 => {
-            let left = u32::try_from((remaining + gain - 1) / gain).unwrap_or(u32::MAX);
-            (Some(elapsed), Some(permyriad), Some(left), None)
-        }
-        _ => (Some(elapsed), Some(permyriad), None, Some(NO_GAIN.into())),
-    }
+    let figs = game_model::focus::progress_figures(progress, total_days, paused);
+    (figs.elapsed_days, figs.permyriad, figs.days_left, figs.missing.map(str::to_owned))
 }
 
 type Shown = BTreeMap<String, DatedFocusArtwork>;
