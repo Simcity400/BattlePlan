@@ -102,7 +102,7 @@ mod tests {
 
     fn campaign(v: Variant) -> Campaign {
         let recording = recording(1, |s, h| {
-            let holders: Vec<_> = (0..COUNT).map(|slot| holder(&tag(tag_of(slot, h)), slot, tag_of(slot, h), id(v, slot, h))).collect();
+            let holders: Vec<_> = (0..COUNT).map(|slot| holder(&tag(tag_of(slot, h)), tag_of(slot, h), slot, id(v, slot, h))).collect();
             snapshot(s, TableId::TagHolders, &holders);
             let tags: Vec<TagNameRow> = (0..=COUNT).map(|n| TagNameRow { number: n, tag: tag(n).into_bytes() }).collect();
             snapshot(s, TableId::TagNames, &tags);
