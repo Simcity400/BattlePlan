@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
@@ -12,7 +13,7 @@ const fn percent(key: &'static str, label: &'static str, meaning: &'static str) 
     ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("%").decimals(5)
 }
 
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The state's name: the custom name the game stored for it, else the name its owner gave it; a state with neither is shown by its recorded id, marked as not named");
+pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The state's name: the custom name the game stored for it, else the name its owner gave it, else the localised template name from the recording's state definitions; otherwise shown by its recorded id, marked as partial with why");
 pub const OWNER: ColumnSpec = ColumnSpec::new("owner", CellKind::Text, "The name of the country that owns the state at the hour, from the recording's own content and identities").label("Owner");
 pub const OWNER_ART: ColumnSpec = ColumnSpec::new("owner-art", CellKind::Art, "The owner's recorded flag chain at the hour");
 pub const RESISTANCE: ColumnSpec = percent("resistance", "Resistance", "The state's resistance in percent; the recording holds hundred-thousandths of a percent");
@@ -22,7 +23,7 @@ pub const OCCUPIER_ART: ColumnSpec = ColumnSpec::new("occupier-art", CellKind::A
 
 pub static OCCUPIED_STATES: Descriptor = Descriptor {
     name: "wars.occupied-states",
-    version: 1,
+    version: 2,
     title: "Occupied states",
     shape: Shape::Table,
     key: "The state's recorded id (state#id); one row for every state whose resistance is active against an occupied country at the hour",
@@ -30,7 +31,7 @@ pub static OCCUPIED_STATES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An owner or occupier the recording cannot name is not recorded with why (no country link, no holder, or who holds each tag not known); a state that States does not hold is not shown and is counted, and the table says so; the hour is refused, naming why, while StateResistance, States or CountryLinks is not complete",
+    missing: "An owner or occupier the recording cannot name is not recorded with why (no country link, no holder, or who holds each tag not known); a state without recorded custom_name or owner_name resolves through the recording's state definitions and names, showing State <id> as partial with why when missing; a state that States does not hold is not shown and is counted, and the table says so; the hour is refused, naming why, while StateResistance, States or CountryLinks is not complete",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -45,13 +46,12 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(OccupiedStates::new(), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(OccupiedStates::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const RESISTANCE_AT: usize = 2;
 const STATES_AT: usize = 3;
 const LINKS_AT: usize = 4;
-const UNNAMED: &str = "The recording names this state only through its content template, which the recording's facts do not hold, so it is shown by its id";
 const NOT_TEXT: &str = "The state's recorded name is not text";
 const UNSCALED: &str = "The recorded figure does not fit a number the table can show";
 
@@ -59,14 +59,34 @@ pub fn occupied(country: Option<i64>, active: Option<i64>) -> bool {
     active.is_some_and(|active| active != 0) && country.is_some_and(|country| i32::try_from(country).is_ok_and(|country| country > 0))
 }
 
-pub fn state_name(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>) -> TextValue {
-    let shown = |why: &str| match Text::new(format!("State {state}")) {
+fn partial_state_name(state: u32, why: &str) -> TextValue {
+    match Text::new(format!("State {state}")) {
         Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
         Err(_) => TextValue::NotRecorded(reason(why)),
-    };
+    }
+}
+
+pub fn state_template_name(state: u32, names: &Names, definitions: &Definitions) -> TextValue {
+    match definitions.state(state) {
+        Ok(Some(def)) => match def.name_key {
+            Ok(key) => match names.text(&key) {
+                TextValue::Known(text) => TextValue::Known(text),
+                TextValue::Partial { reason, .. }
+                | TextValue::NotRecorded(reason)
+                | TextValue::NotApplicable(reason)
+                | TextValue::Pending(reason) => partial_state_name(state, reason.as_str()),
+            },
+            Err(why) => partial_state_name(state, &why),
+        },
+        Ok(None) => partial_state_name(state, &format!("State {state} is absent from the recording's content definitions")),
+        Err(why) => partial_state_name(state, &why),
+    }
+}
+
+pub fn state_name(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &Names, definitions: &Definitions) -> TextValue {
     match [custom, owner].into_iter().flatten().find(|name| !name.is_empty()) {
-        Some(name) => std::str::from_utf8(name).ok().and_then(|name| Text::new(name).ok()).map_or_else(|| shown(NOT_TEXT), TextValue::Known),
-        None => shown(UNNAMED),
+        Some(name) => std::str::from_utf8(name).ok().and_then(|name| Text::new(name).ok()).map_or_else(|| partial_state_name(state, NOT_TEXT), TextValue::Known),
+        None => state_template_name(state, names, definitions),
     }
 }
 
@@ -100,6 +120,9 @@ struct Fields {
 }
 
 pub struct OccupiedStates {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    state_names: HashMap<u32, TextValue>,
     shown: Shown<u32>,
     fields: Fields,
     unplaced: BTreeSet<u32>,
@@ -109,12 +132,12 @@ pub struct OccupiedStates {
 
 impl Default for OccupiedStates {
     fn default() -> Self {
-        Self::new()
+        Self::new(Arc::new(Names::default()), Arc::new(Definitions::default()))
     }
 }
 
 impl OccupiedStates {
-    pub fn new() -> Self {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let columns = OCCUPIED_STATES.columns.iter().map(|c| match c.kind {
             CellKind::Value => Column::new(c.key, c.label).format(Format::Percent2),
             _ => Column::new(c.key, c.label),
@@ -131,7 +154,28 @@ impl OccupiedStates {
             named: fold::column(states, "owner_name"),
             canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
         };
-        Self { shown: Shown::new(columns.collect()), fields, unplaced: BTreeSet::new(), unheld: None, refused: false }
+        Self {
+            names,
+            definitions,
+            state_names: HashMap::new(),
+            shown: Shown::new(columns.collect()),
+            fields,
+            unplaced: BTreeSet::new(),
+            unheld: None,
+            refused: false,
+        }
+    }
+
+    fn resolve_state_name(&mut self, state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>) -> TextValue {
+        if custom.is_some_and(|name| !name.is_empty()) || owner.is_some_and(|name| !name.is_empty()) {
+            return state_name(state, custom, owner, &self.names, &self.definitions);
+        }
+        if let Some(cached) = self.state_names.get(&state) {
+            return cached.clone();
+        }
+        let resolved = state_template_name(state, &self.names, &self.definitions);
+        self.state_names.insert(state, resolved.clone());
+        resolved
     }
 
     fn who(&self, raw: Option<i64>, links: &In<'_>, held: &Holders, role: &str) -> [Cell; 2] {
@@ -164,7 +208,7 @@ impl OccupiedStates {
         };
         self.unplaced.remove(&state);
         let (owner, controller) = (states.number(f.owner, place), states.number(f.controller, place));
-        let name = state_name(state, states.text(f.custom, place), states.text(f.named, place));
+        let name = self.resolve_state_name(state, states.text(f.custom, place), states.text(f.named, place));
         let (level, compliance) = (resistance.number(f.level, row), resistance.number(f.compliance, row));
         let [owner_name, owner_art] = self.who(owner, links, held, "owner");
         let [occupier_name, occupier_art] = self.who(controller, links, held, "occupier");

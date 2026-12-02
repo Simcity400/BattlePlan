@@ -1,62 +1,67 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::level::RECORDED;
 use dataset::rows::{Population, count, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
-use game_model::naval_supremacy::{check_roster_ordinals, dominance_share_bps, mission_ships_for_ledger};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use game_model::naval_supremacy::{check_roster_ordinals, control, is_idle, mission_ships_for_ledger, share};
 use replay_data::rows::{AirCountryRelationRow, NavalRegionControlRow, TableId};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_VIEWER: &str = "viewer";
 pub const COL_REGION: &str = "region";
+pub const COL_NAME: &str = "name";
 pub const COL_FRIENDLY: &str = "friendly";
 pub const COL_ENEMY: &str = "enemy";
 pub const COL_RATIO_FRIENDLY: &str = "ratio_friendly";
 pub const COL_RATIO_ENEMY: &str = "ratio_enemy";
 pub const COL_OWN: &str = "own";
-pub const COL_SCORE_SHARE: &str = "score_share";
+pub const COL_SHARE: &str = "share";
+pub const COL_CONTROL: &str = "control";
 pub const COL_OWN_SHIPS: &str = "own_ships";
 pub const COL_ENEMY_SHIPS: &str = "enemy_ships";
 
 pub const ABSENT: &str = "NavalRegionControl holds no active reading for this country and sea region at this hour";
 pub const EVERY_VIEWER_SHIPS: &str = "Mission-registered ships are counted only on a country's own region row";
-pub const REGION_NAME_MISSING: &str = "Strategic region definitions are not yet carried in dataset::Facts, so this region's name key is not known and it is shown by its recorded id";
 pub const CONTROL_OPERANDS_MISSING: &str = "Naval region control's operands were not recorded at this hour";
 pub const SHARE_OPERANDS_MISSING: &str = "Naval region share operands were not recorded at this hour";
 pub const OWN_MISSING: &str = "The viewer's own dominance score was not recorded at this hour";
 pub const NO_ACTIVITY: &str = "No naval activity";
 pub const UNSCALED: &str = "The recorded figure does not fit a number the table can show";
+pub const SHARE_OUT_OF_RANGE: &str = "The computed naval dominance share is outside 0..=100%";
 pub const LEDGER_TASK_FORCES_MISSING: &str = "Naval mission ledger task forces were not recorded at this hour";
 pub const REFUSAL_NOT_TEXT: &str = "Naval region control recorded a refusal that is not valid text";
 pub const ENEMY_TARGET_MISSING: &str = "An enemy relation's target country was not recorded at this hour";
 
 pub static SUPREMACY: Descriptor = Descriptor {
     name: "naval.supremacy",
-    version: 1,
+    version: 2,
     title: "Naval supremacy by sea region",
     shape: Shape::Table,
-    key: "The viewer country's canonical slot and the sea region's recorded id (slot>region, or *>region for the fallback row shared by viewers without their own row); the companion series is keyed by (viewer << 32) | region and holds the friendly share of recorded dominance score in hundredths of a percent (0..=10000)",
+    key: "The viewer country's canonical slot and the sea region's recorded id (slot>region, or *>region for the fallback row shared by viewers without their own row); the companion series is keyed by (viewer << 32) | region and holds the game's naval control state (0 contested, 1 friendly, 2 enemy)",
     columns: &[
         ColumnSpec::new(COL_VIEWER, CellKind::Value, "The viewing country's canonical holder slot (matching #slot in world.countries), or empty on a fallback row for viewers without their own row").label("Viewer"),
         ColumnSpec::new(COL_REGION, CellKind::Value, "The sea region's recorded strategic region id").label("Region"),
+        ColumnSpec::new(COL_NAME, CellKind::Text, "The sea region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Region"),
         ColumnSpec::new(COL_FRIENDLY, CellKind::Value, "Friendly naval dominance score in the region for the viewer (hundred-thousandths)").label("Friendly score").unit("dominance").decimals(5),
         ColumnSpec::new(COL_ENEMY, CellKind::Value, "Hostile naval dominance score in the region for the viewer (hundred-thousandths)").label("Hostile score").unit("dominance").decimals(5),
         ColumnSpec::new(COL_RATIO_FRIENDLY, CellKind::Value, "Friendly dominance score used in the share ratio (hundred-thousandths)").label("Ratio friendly").unit("dominance").decimals(5),
         ColumnSpec::new(COL_RATIO_ENEMY, CellKind::Value, "Raw hostile dominance score used in the share ratio before terrain minimum (hundred-thousandths)").label("Ratio hostile").unit("dominance").decimals(5),
         ColumnSpec::new(COL_OWN, CellKind::Value, "The viewer's own naval dominance score in the region (hundred-thousandths)").label("Own score").unit("dominance").decimals(5),
-        ColumnSpec::new(COL_SCORE_SHARE, CellKind::Value, "Friendly share of recorded friendly plus hostile dominance score in percent (0..=100%); terrain-floored game share and control thresholds await SeaContent in dataset::Facts").label("Friendly share").unit("%").decimals(2),
+        ColumnSpec::new(COL_SHARE, CellKind::Value, "Terrain-floored friendly dominance share in percent (0..=100%) using the recording's naval terrain minimum_seazone_dominance").label("Friendly share").unit("%").decimals(3),
+        ColumnSpec::new(COL_CONTROL, CellKind::Value, "Game naval control state (0 contested, 1 friendly, 2 enemy) from the recording's terrain minimum and NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO").label("Control"),
         ColumnSpec::new(COL_OWN_SHIPS, CellKind::Value, "Mission-registered ships of the viewer in the region").label("Friendly ships").unit("ships"),
         ColumnSpec::new(COL_ENEMY_SHIPS, CellKind::Value, "Mission-registered ships of the viewer's enemies in the region").label("Hostile ships").unit("ships"),
     ],
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while NavalRegionControl is not complete; a recorded control_refusal or share_refusal marks its scores and share not recorded with that reason; negative dominance scores mark score_share not recorded by name; idle regions (zero friendly and hostile score) mark score_share not applicable and emit no series tile; missing Ships, NavalMissionLedgers, Countries, CountryLinks, or AirCountryRelations withhold the affected ship counts by name while keeping recorded scores",
+    missing: "The hour is refused, naming why, while NavalRegionControl is not complete; a recorded control_refusal or share_refusal marks its scores, share and control not recorded with that reason; missing strategic region definitions, terrain minimum or NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO withhold share, control and the series tile by name while keeping recorded scores; idle regions (zero friendly and hostile score) mark share and control not applicable and emit no series tile; missing Ships, NavalMissionLedgers, Countries, CountryLinks, or AirCountryRelations withhold the affected ship counts by name while keeping recorded scores",
 };
 
 const CONTROL_FIELDS: [&str; 7] = [
@@ -89,7 +94,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, _| Box::new(NavalSupremacy::new()),
+    open: |_, facts| Box::new(NavalSupremacy::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
 };
 
 pub const fn series_key(viewer: u32, region: u32) -> u64 {
@@ -108,10 +113,10 @@ pub fn row_key(viewer: u32, region: u32) -> RowKey {
     }
 }
 
-pub fn region_name(region: u32) -> TextValue {
+pub fn partial_region_name(region: u32, why: &str) -> TextValue {
     match Text::new(format!("Region {region}")) {
-        Ok(text) => TextValue::Partial { text, reason: reason(REGION_NAME_MISSING), bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason(REGION_NAME_MISSING)),
+        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
+        Err(_) => TextValue::NotRecorded(reason(why)),
     }
 }
 
@@ -120,7 +125,8 @@ pub fn table_columns() -> Vec<Column> {
         .columns
         .iter()
         .map(|c| match c.key {
-            COL_SCORE_SHARE => Column::new(c.key, c.label).format(Format::RecordedPercent),
+            COL_NAME => Column::new(c.key, c.label),
+            COL_SHARE => Column::new(c.key, c.label).format(Format::RecordedPercent),
             COL_FRIENDLY | COL_ENEMY | COL_RATIO_FRIENDLY | COL_RATIO_ENEMY | COL_OWN => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(1))),
             _ => Column::new(c.key, c.label).format(Format::Integer),
         })
@@ -172,31 +178,25 @@ fn fixed5_cell(value: Option<i64>, refusal: Option<&str>, missing: &str) -> Cell
     }
 }
 
-fn score_share_cell(reading: &ControlReading) -> Cell {
-    if let Some(why) = &reading.control_refusal {
-        return Cell::Value(Value::NotRecorded(reason(why)));
-    }
-    match (reading.friendly, reading.enemy) {
-        (Some(f), Some(e)) => match dominance_share_bps(f, e) {
-            Ok(Some(bps)) => Cell::Value(Fixed::from_i64(bps, 2).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known)),
-            Ok(None) => Cell::Value(Value::NotApplicable(reason(NO_ACTIVITY))),
-            Err(why) => Cell::Value(Value::NotRecorded(reason(why))),
+fn resolve_region_name(region: u32, names: &Names, definitions: &Definitions) -> TextValue {
+    match definitions.strategic_region(region) {
+        Ok(Some(def)) => match names.text(&def.name_key) {
+            TextValue::Known(text) => TextValue::Known(text),
+            TextValue::Partial { reason, .. }
+            | TextValue::NotRecorded(reason)
+            | TextValue::NotApplicable(reason)
+            | TextValue::Pending(reason) => partial_region_name(region, reason.as_str()),
         },
-        _ => Cell::Value(Value::NotRecorded(reason(CONTROL_OPERANDS_MISSING))),
+        Ok(None) => partial_region_name(region, &format!("Strategic region {region} is absent from the recording's content definitions")),
+        Err(why) => partial_region_name(region, &why),
     }
 }
 
-fn series_reading(reading: &ControlReading) -> Option<Reading> {
-    if let Some(why) = &reading.control_refusal {
-        return Some(Reading::Missing(Arc::from(why.as_str())));
-    }
-    match (reading.friendly, reading.enemy) {
-        (Some(f), Some(e)) => match dominance_share_bps(f, e) {
-            Ok(Some(bps)) => Some(Reading::Value(bps)),
-            Ok(None) => None,
-            Err(why) => Some(Reading::Missing(Arc::from(why))),
-        },
-        _ => Some(Reading::Missing(Arc::from(CONTROL_OPERANDS_MISSING))),
+fn resolve_minimum(region: u32, definitions: &Definitions) -> Result<i64, String> {
+    match definitions.strategic_region(region) {
+        Ok(Some(def)) => definitions.naval_terrain_minimum(def.naval_terrain.as_deref()),
+        Ok(None) => Err(format!("Naval terrain minimum for region {region} is unavailable: strategic region {region} is absent from recorded content")),
+        Err(why) => Err(why),
     }
 }
 
@@ -224,6 +224,11 @@ fn read_ledger(table: &In<'_>, col: usize, slot: u32) -> Result<Vec<u64>, String
 }
 
 pub struct NavalSupremacy {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    region_names: HashMap<u32, TextValue>,
+    region_minima: HashMap<u32, Result<i64, String>>,
+    control_ratio: Option<Result<i64, String>>,
     shown: Shown<u64>,
     series: SeriesOut,
     fields: Fields,
@@ -246,12 +251,12 @@ pub struct NavalSupremacy {
 
 impl Default for NavalSupremacy {
     fn default() -> Self {
-        Self::new()
+        Self::new(Arc::new(Names::default()), Arc::new(Definitions::default()))
     }
 }
 
 impl NavalSupremacy {
-    pub fn new() -> Self {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let control_table = TableId::NavalRegionControl;
         let fields = Fields {
             friendly: fold::column(control_table, "friendly"),
@@ -268,6 +273,11 @@ impl NavalSupremacy {
             relation_other: fold::column(TableId::AirCountryRelations, "other"),
         };
         Self {
+            names,
+            definitions,
+            region_names: HashMap::new(),
+            region_minima: HashMap::new(),
+            control_ratio: None,
             shown: Shown::new(table_columns()),
             series: SeriesOut::new(ABSENT),
             fields,
@@ -286,6 +296,80 @@ impl NavalSupremacy {
             enemy_relations: HashMap::new(),
             needs_sync: true,
             refused: false,
+        }
+    }
+
+    fn region_name_for(&mut self, region: u32) -> TextValue {
+        if let Some(cached) = self.region_names.get(&region) {
+            return cached.clone();
+        }
+        let resolved = resolve_region_name(region, &self.names, &self.definitions);
+        self.region_names.insert(region, resolved.clone());
+        resolved
+    }
+
+    fn minimum_for(&mut self, region: u32) -> Result<i64, String> {
+        if let Some(cached) = self.region_minima.get(&region) {
+            return cached.clone();
+        }
+        let resolved = resolve_minimum(region, &self.definitions);
+        self.region_minima.insert(region, resolved.clone());
+        resolved
+    }
+
+    fn ratio(&mut self) -> Result<i64, String> {
+        self.control_ratio
+            .get_or_insert_with(|| self.definitions.define_fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO"))
+            .clone()
+    }
+
+    fn share_cell(&mut self, region: u32, reading: &ControlReading) -> Cell {
+        if let Some(why) = &reading.share_refusal {
+            return Cell::Value(Value::NotRecorded(reason(why)));
+        }
+        let (Some(rf), Some(re)) = (reading.ratio_friendly, reading.ratio_enemy) else {
+            return Cell::Value(Value::NotRecorded(reason(SHARE_OPERANDS_MISSING)));
+        };
+        if reading.control_refusal.is_none()
+            && reading.friendly.zip(reading.enemy).is_some_and(|(f, e)| is_idle(f, e))
+            && rf == 0
+            && re == 0
+        {
+            return Cell::Value(Value::NotApplicable(reason(NO_ACTIVITY)));
+        }
+        let minimum = match self.minimum_for(region) {
+            Ok(minimum) => minimum,
+            Err(why) => return Cell::Value(Value::NotRecorded(reason(&why))),
+        };
+        match share(rf, re.max(minimum)) {
+            Ok(raw) if (0..=100_000).contains(&raw) => {
+                Cell::Value(Fixed::from_i64(raw, 3).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known))
+            }
+            Ok(_) => Cell::Value(Value::NotRecorded(reason(SHARE_OUT_OF_RANGE))),
+            Err(why) => Cell::Value(Value::NotRecorded(reason(why))),
+        }
+    }
+
+    fn control_state(&mut self, region: u32, reading: &ControlReading) -> Result<Option<u8>, String> {
+        if let Some(why) = &reading.control_refusal {
+            return Err(why.clone());
+        }
+        let (Some(f), Some(e)) = (reading.friendly, reading.enemy) else {
+            return Err(CONTROL_OPERANDS_MISSING.to_owned());
+        };
+        if is_idle(f, e) {
+            return Ok(None);
+        }
+        let minimum = self.minimum_for(region)?;
+        let ratio = self.ratio()?;
+        control(f, e, minimum, ratio).map(Some).map_err(str::to_owned)
+    }
+
+    fn control_cell(&mut self, region: u32, reading: &ControlReading) -> Cell {
+        match self.control_state(region, reading) {
+            Ok(Some(state)) => Cell::Value(Value::known(Fixed::from(i64::from(state)))),
+            Ok(None) => Cell::Value(Value::NotApplicable(reason(NO_ACTIVITY))),
+            Err(why) => Cell::Value(Value::NotRecorded(reason(&why))),
         }
     }
 
@@ -576,7 +660,7 @@ impl NavalSupremacy {
     }
 
     fn write_row(&mut self, key: u64) {
-        let Some(reading) = self.control.get(&key) else {
+        let Some(reading) = self.control.get(&key).cloned() else {
             self.shown.remove(key);
             return;
         };
@@ -586,16 +670,21 @@ impl NavalSupremacy {
         } else {
             count(Some(i64::from(viewer)), None, None)
         };
+        let name = Cell::Text(self.region_name_for(region));
+        let share_cell = self.share_cell(region, &reading);
+        let control_cell = self.control_cell(region, &reading);
         let (own_ships, enemy_ships) = self.ship_cells(viewer, region);
         let cells = vec![
             viewer_cell,
             count(Some(i64::from(region)), None, None),
+            name,
             fixed5_cell(reading.friendly, reading.control_refusal.as_deref(), CONTROL_OPERANDS_MISSING),
             fixed5_cell(reading.enemy, reading.control_refusal.as_deref(), CONTROL_OPERANDS_MISSING),
             fixed5_cell(reading.ratio_friendly, reading.share_refusal.as_deref(), SHARE_OPERANDS_MISSING),
             fixed5_cell(reading.ratio_enemy, reading.share_refusal.as_deref(), SHARE_OPERANDS_MISSING),
             fixed5_cell(reading.own, None, OWN_MISSING),
-            score_share_cell(reading),
+            share_cell,
+            control_cell,
             own_ships,
             enemy_ships,
         ];
@@ -606,9 +695,15 @@ impl NavalSupremacy {
         if key == RECORDED {
             return;
         }
-        match self.control.get(&key).and_then(series_reading) {
-            Some(reading) => self.series.set(key, reading),
-            None => self.series.gone(key),
+        let Some(reading) = self.control.get(&key).cloned() else {
+            self.series.gone(key);
+            return;
+        };
+        let (_, region) = split_series_key(key);
+        match self.control_state(region, &reading) {
+            Ok(Some(state)) => self.series.set(key, Reading::Value(i64::from(state))),
+            Ok(None) => self.series.gone(key),
+            Err(why) => self.series.set(key, Reading::Missing(Arc::from(why.as_str()))),
         }
     }
 }
@@ -700,8 +795,10 @@ impl Fold for NavalSupremacy {
     }
 
     fn gap(&mut self, why: &str) {
+        let names = Arc::clone(&self.names);
+        let definitions = Arc::clone(&self.definitions);
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = Self::new();
+        *self = Self::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));
@@ -742,13 +839,70 @@ impl Fold for NavalSupremacy {
 mod tests {
     use super::*;
     use bake::testing::{Dark as ReadDark, Held};
-    use dataset::Registration;
+    use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, Terrain, TokenOf};
+    use dataset::{Facts, Registration};
     use dataset::testing::{Campaign, recording, snapshot};
+    use game_model::naval_supremacy::{CONTROL_CONTESTED, CONTROL_ENEMY, CONTROL_FRIENDLY};
     use replay_data::rows::{
         AirCountryRelationRow, CountryLinkRow, CountryRow, NavalMissionLedgerRow, NavalRegionControlRow, Recorded, ShipRow, TableId,
     };
     use timeline::Span;
     use widget_core::{Fixed, Value};
+
+    struct SeaStub;
+
+    impl DefinitionSource for SeaStub {
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+
+        fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+            Ok(match id {
+                7 => Some(StrategicRegion { name_key: "ZZ_SEA_7".to_owned(), sea: Ok(true), naval_terrain: Some("zz_shoals".to_owned()) }),
+                9 => Some(StrategicRegion { name_key: "ZZ_SEA_9".to_owned(), sea: Ok(true), naval_terrain: None }),
+                12 => Some(StrategicRegion { name_key: "ZZ_SEA_12".to_owned(), sea: Ok(true), naval_terrain: None }),
+                19 => Some(StrategicRegion { name_key: "ZZ_SEA_19".to_owned(), sea: Ok(true), naval_terrain: None }),
+                _ => None,
+            })
+        }
+
+        fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {
+            Ok(match name {
+                "zz_shoals" => Some(Terrain { minimum_seazone_dominance: 61_000 }),
+                "ocean" => Some(Terrain { minimum_seazone_dominance: 137_000 }),
+                _ => None,
+            })
+        }
+
+        fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
+            if section == "NNavy" && name == "DOMINANCE_CONTROLLED_THRESHOLD_RATIO" {
+                Ok(73_000)
+            } else {
+                Err(format!("NDefines.{section}.{name} is not in stub"))
+            }
+        }
+
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"sea-stub/v1");
+        }
+    }
+
+    fn sea_facts() -> Facts {
+        let mut names = Names::default();
+        names.insert("ZZ_SEA_7", "Outer Reef");
+        names.insert("ZZ_SEA_9", "Glass Bight");
+        names.insert("ZZ_SEA_19", "Quiet Sound");
+        Facts {
+            names: Arc::new(names),
+            definitions: Arc::new(Definitions::with_source(Arc::new(SeaStub))),
+            ..Facts::default()
+        }
+    }
 
     fn synthetic_campaign() -> Campaign {
         let every = NavalRegionControlRow::EVERY_VIEWER;
@@ -946,7 +1100,7 @@ mod tests {
             _ => {}
         });
         Campaign {
-            facts: dataset::Facts::default(),
+            facts: sea_facts(),
             recording: rec,
             stretches: vec![(0, 0, 3), (0, 5, 5)],
             span: Span::new(0, 5).unwrap(),
@@ -966,34 +1120,43 @@ mod tests {
         assert_eq!(h0.missing, None);
         let col = |name: &str| h0.table.column(name).unwrap();
         let r_4_7 = h0.table.position(&RowKey::from("4>7")).expect("4>7 row");
+        assert_eq!(h0.table.cell(r_4_7, col(COL_NAME)), &Cell::Text(TextValue::Known(Text::new("Outer Reef").unwrap())));
         assert_eq!(h0.table.cell(r_4_7, col(COL_FRIENDLY)), &Cell::Value(Value::known(Fixed::from_i64(300_000, 5).unwrap())));
         assert_eq!(h0.table.cell(r_4_7, col(COL_ENEMY)), &Cell::Value(Value::known(Fixed::from_i64(100_000, 5).unwrap())));
         assert_eq!(h0.table.cell(r_4_7, col(COL_OWN)), &Cell::Value(Value::known(Fixed::from_i64(200_000, 5).unwrap())));
-        assert_eq!(h0.table.cell(r_4_7, col(COL_SCORE_SHARE)), &Cell::Value(Value::known(Fixed::from_i64(7_500, 2).unwrap())));
+        assert_eq!(h0.table.cell(r_4_7, col(COL_SHARE)), &Cell::Value(Value::known(Fixed::from_i64(75_000, 3).unwrap())));
+        assert_eq!(h0.table.cell(r_4_7, col(COL_CONTROL)), &Cell::Value(Value::known(Fixed::from(i64::from(CONTROL_FRIENDLY)))));
         assert_eq!(h0.table.cell(r_4_7, col(COL_OWN_SHIPS)), &Cell::Value(Value::known(Fixed::integer(5))));
         assert_eq!(h0.table.cell(r_4_7, col(COL_ENEMY_SHIPS)), &Cell::Value(Value::known(Fixed::integer(1))));
 
         let r_every_9 = h0.table.position(&RowKey::from("*>9")).expect("*>9 row");
         assert_eq!(h0.table.cell(r_every_9, col(COL_VIEWER)), &Cell::Empty);
-        assert_eq!(h0.table.cell(r_every_9, col(COL_SCORE_SHARE)), &Cell::Value(Value::known(Fixed::from_i64(0, 2).unwrap())));
+        assert_eq!(h0.table.cell(r_every_9, col(COL_NAME)), &Cell::Text(TextValue::Known(Text::new("Glass Bight").unwrap())));
+        assert_eq!(h0.table.cell(r_every_9, col(COL_SHARE)), &Cell::Value(Value::known(Fixed::from_i64(0, 3).unwrap())));
+        assert_eq!(h0.table.cell(r_every_9, col(COL_CONTROL)), &Cell::Value(Value::known(Fixed::from(i64::from(CONTROL_CONTESTED)))));
         assert!(matches!(h0.table.cell(r_every_9, col(COL_OWN_SHIPS)), Cell::Value(Value::NotRecorded(r)) if r.as_str() == EVERY_VIEWER_SHIPS));
 
         let r_4_12 = h0.table.position(&RowKey::from("4>12")).expect("4>12 row");
+        assert!(matches!(h0.table.cell(r_4_12, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 12" && reason.as_str().contains("ZZ_SEA_12")));
         assert!(matches!(h0.table.cell(r_4_12, col(COL_FRIENDLY)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Dominance owner unresolved")));
-        assert!(matches!(h0.table.cell(r_4_12, col(COL_SCORE_SHARE)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Dominance owner unresolved")));
+        assert!(matches!(h0.table.cell(r_4_12, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Dominance owner unresolved")));
 
         let r_4_15 = h0.table.position(&RowKey::from("4>15")).expect("4>15 row");
-        assert!(matches!(h0.table.cell(r_4_15, col(COL_SCORE_SHARE)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("negative")));
+        assert!(matches!(h0.table.cell(r_4_15, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 15" && reason.as_str().contains("absent")));
+        assert!(matches!(h0.table.cell(r_4_15, col(COL_SHARE)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Share roster incomplete")));
+        assert!(matches!(h0.table.cell(r_4_15, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("absent")));
         assert!(matches!(h0.table.cell(r_4_15, col(COL_RATIO_FRIENDLY)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Share roster incomplete")));
         assert!(matches!(h0.table.cell(r_4_15, col(COL_OWN)), Cell::Value(Value::NotRecorded(r)) if r.as_str() == OWN_MISSING));
 
         let h1 = &by_hour[&1];
         assert_eq!(h1.missing, None);
         let r1_4_7 = h1.table.position(&RowKey::from("4>7")).expect("h1 4>7");
+        assert_eq!(h1.table.cell(r1_4_7, col(COL_CONTROL)), &Cell::Value(Value::known(Fixed::from(i64::from(CONTROL_ENEMY)))));
         assert_eq!(h1.table.cell(r1_4_7, col(COL_OWN_SHIPS)), &Cell::Value(Value::known(Fixed::integer(3))));
         assert!(matches!(h1.table.cell(r1_4_7, col(COL_ENEMY_SHIPS)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("AirCountryRelations") || r.as_str().contains("Air country relations")));
         let r1_4_19 = h1.table.position(&RowKey::from("4>19")).expect("h1 idle 4>19");
-        assert!(matches!(h1.table.cell(r1_4_19, col(COL_SCORE_SHARE)), Cell::Value(Value::NotApplicable(r)) if r.as_str() == NO_ACTIVITY));
+        assert!(matches!(h1.table.cell(r1_4_19, col(COL_SHARE)), Cell::Value(Value::NotApplicable(r)) if r.as_str() == NO_ACTIVITY));
+        assert!(matches!(h1.table.cell(r1_4_19, col(COL_CONTROL)), Cell::Value(Value::NotApplicable(r)) if r.as_str() == NO_ACTIVITY));
 
         let h2 = &by_hour[&2];
         assert!(h2.missing.as_deref().is_some_and(|why| why.contains("Naval region control")));
@@ -1001,6 +1164,8 @@ mod tests {
         let h3 = &by_hour[&3];
         assert_eq!(h3.missing, None);
         let r3_4_7 = h3.table.position(&RowKey::from("4>7")).expect("h3 4>7");
+        assert_eq!(h3.table.cell(r3_4_7, col(COL_SHARE)), &Cell::Value(Value::known(Fixed::from_i64(76_628, 3).unwrap())), "zero raw enemy is floored by zz_shoals minimum 61_000");
+        assert_eq!(h3.table.cell(r3_4_7, col(COL_CONTROL)), &Cell::Value(Value::known(Fixed::from(i64::from(CONTROL_FRIENDLY)))));
         assert_eq!(h3.table.cell(r3_4_7, col(COL_OWN_SHIPS)), &Cell::Value(Value::known(Fixed::integer(1))));
         assert!(matches!(h3.table.cell(r3_4_7, col(COL_ENEMY_SHIPS)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Enemy 50")));
 
@@ -1010,22 +1175,32 @@ mod tests {
         let h5 = &by_hour[&5];
         assert_eq!(h5.missing, None);
         let r5_4_7 = h5.table.position(&RowKey::from("4>7")).expect("h5 4>7");
-        assert_eq!(h5.table.cell(r5_4_7, col(COL_SCORE_SHARE)), &Cell::Value(Value::known(Fixed::from_i64(5_000, 2).unwrap())));
+        assert_eq!(h5.table.cell(r5_4_7, col(COL_NAME)), &Cell::Text(TextValue::Known(Text::new("Outer Reef").unwrap())), "definitions survive a gap");
+        assert_eq!(h5.table.cell(r5_4_7, col(COL_SHARE)), &Cell::Value(Value::known(Fixed::from_i64(50_000, 3).unwrap())));
+        assert_eq!(h5.table.cell(r5_4_7, col(COL_CONTROL)), &Cell::Value(Value::known(Fixed::from(i64::from(CONTROL_CONTESTED)))));
         assert_eq!(h5.table.cell(r5_4_7, col(COL_OWN_SHIPS)), &Cell::Value(Value::known(Fixed::integer(1))));
         assert_eq!(h5.table.cell(r5_4_7, col(COL_ENEMY_SHIPS)), &Cell::Value(Value::known(Fixed::integer(1))));
 
-        assert_eq!(series.at(0, series_key(4, 7)), Held::Value(7_500));
-        assert_eq!(series.at(0, series_key(NavalRegionControlRow::EVERY_VIEWER, 9)), Held::Value(0));
+        assert_eq!(series.at(0, series_key(4, 7)), Held::Value(i64::from(CONTROL_FRIENDLY)));
+        assert_eq!(series.at(0, series_key(NavalRegionControlRow::EVERY_VIEWER, 9)), Held::Value(i64::from(CONTROL_CONTESTED)));
         assert!(matches!(series.at(0, series_key(4, 12)), Held::Missing(why) if why.contains("Dominance owner unresolved")));
-        assert!(matches!(series.at(0, series_key(4, 15)), Held::Missing(why) if why.contains("negative")));
-        assert_eq!(series.at(1, series_key(4, 7)), Held::Value(2_500));
+        assert!(matches!(series.at(0, series_key(4, 15)), Held::Missing(why) if why.contains("absent")));
+        assert_eq!(series.at(1, series_key(4, 7)), Held::Value(i64::from(CONTROL_ENEMY)));
         assert_eq!(series.at(1, series_key(4, 19)), Held::Absent);
         assert_eq!(series.at(1, series_key(NavalRegionControlRow::EVERY_VIEWER, 9)), Held::Absent);
         assert!(matches!(series.dark(2), Some(ReadDark::Blind(_))));
-        assert_eq!(series.at(3, series_key(4, 7)), Held::Value(10_000));
+        assert_eq!(series.at(3, series_key(4, 7)), Held::Value(i64::from(CONTROL_FRIENDLY)));
         assert!(matches!(series.dark(4), Some(ReadDark::Gap(_))));
-        assert_eq!(series.at(5, series_key(4, 7)), Held::Value(5_000));
+        assert_eq!(series.at(5, series_key(4, 7)), Held::Value(i64::from(CONTROL_CONTESTED)));
 
+        let unopened = Campaign { facts: Facts::default(), ..campaign };
+        let refused_h0 = &bake::testing::states(&unopened, reg, &instance)[&0];
+        let u_4_7 = refused_h0.table.position(&RowKey::from("4>7")).unwrap();
+        assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_NAME)), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 7" && reason.as_str().contains("not opened")));
+        assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_SHARE)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("not opened")));
+        assert!(matches!(refused_h0.table.cell(u_4_7, col(COL_CONTROL)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("not opened")));
+
+        let campaign = synthetic_campaign();
         bake::testing::check_dataset(&campaign, reg, &instance, &[2, 4]).unwrap();
     }
 }

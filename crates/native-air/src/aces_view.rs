@@ -44,8 +44,9 @@ fn tag_of(t: &Table, row: usize, column: usize) -> Option<&str> {
 pub fn aces_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
-    let [name, callsign, country, country_tag, flag, wing, aircraft, aircraft_art, since, status, killer] = [
+    let [name, art, callsign, country, country_tag, flag, wing, aircraft, aircraft_art, since, status, killer] = [
         dataset::NAME.key,
+        dataset::ART.key,
         CALLSIGN.key,
         COUNTRY.key,
         COUNTRY_TAG.key,
@@ -58,8 +59,8 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
         KILLER.key,
     ]
     .map(at);
-    let (name, callsign, country, country_tag, flag, wing, aircraft, aircraft_art, since, status, killer) =
-        (name?, callsign?, country?, country_tag?, flag?, wing?, aircraft?, aircraft_art?, since?, status?, killer?);
+    let (name, art, callsign, country, country_tag, flag, wing, aircraft, aircraft_art, since, status, killer) =
+        (name?, art?, callsign?, country?, country_tag?, flag?, wing?, aircraft?, aircraft_art?, since?, status?, killer?);
 
     let mut b = TableBuilder::new(hour);
     let ace_col = b.who("ace", "Ace").pinned().id();
@@ -83,6 +84,9 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
         }
         let key = t.rows()[row].key.as_str();
         let mut ace_who = Who::new(text_cell(t, row, name));
+        if let Cell::Art(art) = t.cell(row, art) {
+            ace_who = ace_who.art(art.clone());
+        }
         if let Cell::Text(call) = t.cell(row, callsign)
             && let Some(call) = call.text()
         {

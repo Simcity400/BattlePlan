@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::parts;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{TableId, TagHolderRow, field_of_key};
-use widget_core::{Bound, Fixed, TextValue, Value};
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::spending::{stirred, top};
 use crate::tree::{self, Id, Part, Tree, ic, not_recorded};
@@ -20,7 +21,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 1,
+    version: 2,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",
@@ -47,7 +48,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Construction::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Construction::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const NOT_RECORDED: &str = "Spending was not recorded at this hour";
@@ -81,6 +82,7 @@ impl Acc {
 
 pub struct Construction {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     total: usize,
     unknown: usize,
     literal: usize,
@@ -89,9 +91,10 @@ pub struct Construction {
 }
 
 impl Construction {
-    fn new(names: Arc<Names>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Construction {
             names,
+            definitions,
             total: fold::column(TableId::ConstructionSpend, "total"),
             unknown: fold::column(TableId::ConstructionSpend, "unknown"),
             literal: fold::column(TableId::LexicalTokens, "literal"),
@@ -107,9 +110,25 @@ impl Construction {
         self.refused = true;
     }
 
+    fn railway_name(&self) -> TextValue {
+        let partial = |why: &str| TextValue::Partial { text: Text::new("Railways").expect("non-empty fallback"), reason: reason(why), bound: Bound::Partial };
+        match self.definitions.building("rail_way") {
+            Ok(Some(building)) => match self.names.get(&building.name_key) {
+                Ok(Some(name)) => match Text::new(name.as_str()) {
+                    Ok(text) => TextValue::Known(text),
+                    Err(_) => partial(&format!("The recording holds an empty localised name for {}", building.name_key)),
+                },
+                Ok(None) => partial(&format!("The recording holds no localised name for {}", building.name_key)),
+                Err(why) => partial(&why),
+            },
+            Ok(None) => partial("Building rail_way is absent from recorded content"),
+            Err(why) => partial(&why),
+        }
+    }
+
     fn building(&self, lexical: &In<'_>, railway: bool, token: u32) -> Part {
         if railway {
-            return Part::named(MID_RAILWAY, "railway", "Railways", None);
+            return Part { code: MID_RAILWAY, key: "railway".to_owned(), name: self.railway_name(), paint: None, art: None };
         }
         if token == TagHolderRow::NONE {
             return Part::named(MID_NONE, "~building", "Building type not recorded", None);
@@ -118,7 +137,10 @@ impl Construction {
             TextValue::NotRecorded(reason(&lexical.refusal(TableId::LexicalTokens)))
         } else {
             match lexical.find(u128::from(token)).and_then(|slot| lexical.text(self.literal, slot)).filter(|t| !t.is_empty()).map(std::str::from_utf8) {
-                Some(Ok(spelling)) => self.names.text(spelling),
+                Some(Ok(spelling)) => match self.definitions.building(spelling) {
+                    Ok(Some(building)) => self.names.text(&building.name_key),
+                    Ok(None) | Err(_) => self.names.text(spelling),
+                },
                 Some(Err(_)) => TextValue::NotRecorded(reason("The building type token is not UTF-8")),
                 None => TextValue::NotRecorded(reason(&format!("Lexical tokens lack building type token {token}"))),
             }
