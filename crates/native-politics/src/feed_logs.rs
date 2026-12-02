@@ -16,6 +16,7 @@ use replay_data::event_feed_rows::{
     decisions::Operation,
 };
 use replay_data::rows::{FeedEventRow, TableId, TagHolderRow};
+use widget_core::date::format_date_time;
 use widget_core::model::Cell;
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
@@ -1086,7 +1087,7 @@ impl FeedLog {
             return;
         }
         self.dark = Some(hour);
-        let why = format!("Feed events were not recorded from {hour}");
+        let why = format!("Feed events were not recorded from {}", format_date_time(hour));
         for occurrence in self.occurrences.values_mut().filter(|o| o.card_status == Some(CardStatus::Active)) {
             occurrence.unread = Some(why.clone());
             occurrence.touched = true;
@@ -1096,7 +1097,7 @@ impl FeedLog {
     fn light(&mut self, hour: i32) {
         self.out.lit();
         let Some(first) = self.dark.take() else { return };
-        let why = format!("Feed events were not recorded from {first} to {}", hour - 1);
+        let why = format!("Feed events were not recorded from {} to {}", format_date_time(first), format_date_time(hour - 1));
         for occurrence in self.occurrences.values_mut().filter(|o| o.unread.is_some() && o.card_status == Some(CardStatus::Active)) {
             occurrence.unread = Some(why.clone());
             occurrence.touched = true;

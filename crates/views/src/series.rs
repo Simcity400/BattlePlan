@@ -167,7 +167,7 @@ pub fn label_every_row(state: &Arc<State>, beside: &Beside<'_>) -> Arc<State> {
     labelled(state, beside, true)
 }
 
-fn labelled(state: &Arc<State>, beside: &Beside<'_>, vacant: bool) -> Arc<State> {
+fn labelled(state: &Arc<State>, beside: &Beside<'_>, every: bool) -> Arc<State> {
     if state.missing.is_some() {
         return Arc::clone(state);
     }
@@ -181,7 +181,7 @@ fn labelled(state: &Arc<State>, beside: &Beside<'_>, vacant: bool) -> Arc<State>
     let mut table = Table::new(t.columns().to_vec());
     for row in t.rows() {
         let Some(slot) = row.cells[slot_col].int().and_then(|s| u64::try_from(s).ok()) else { continue };
-        if !vacant && labels.vacant(slot) {
+        if !every && labels.vacant(slot) {
             continue;
         }
         let (name, paint, art) = labels.who(slot);

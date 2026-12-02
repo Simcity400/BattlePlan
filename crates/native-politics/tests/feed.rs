@@ -371,6 +371,9 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     assert_eq!(why(&start[column::EVENT]), None, "exact guarantee dating carries no fallback partial reason");
     assert_eq!(words(&guarantee.cells[column::CATEGORY]).as_deref(), Some(feed::DIPLOMACY));
     assert_eq!(guaranteed.total, 6, "an incomplete read is darkness, not an event");
+    let read_in_part = guaranteed.gaps.iter().find(|run| run.first <= 5 && 5 <= run.last).map(|run| run.dark.reason().to_string()).expect("the hour read in part is dark");
+    assert!(read_in_part.starts_with("The game's events were watched only in part in this hour (the recorder says: synthetic overflow), so some events of this hour may be missing"), "the reason is a sentence for a user: {read_in_part}");
+    assert!(!read_in_part.contains("read 5") && !read_in_part.contains("at read"), "the reason shows no internal read number: {read_in_part}");
     let transferred = baked.page(6, all());
     assert_eq!(words(&detail(row(&transferred, "State transferred"), "State")[column::EVENT]).as_deref(), Some("Glass Coast"), "the state named through the recording's definitions");
 }
