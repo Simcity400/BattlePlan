@@ -5,7 +5,7 @@ use dashboard_base::{Source, catalogue, products::at_hour::{self, At, AtHour, Ke
 use crate::products::air_missions::{AirMissionTheatre, THEATRE_TABLES, theatre_wings, theatres_at};
 use dashboard_follow::live::{Cells, Source as Cell};
 use dashboard_query::identity::{Holder, TAG_UNLINKED};
-use engine_air_history::cloop_history::air_stats;
+use game_model::air_statistics::{divisor, localisation_key};
 use content_reader_localisation::localisation::Argument;
 use replay_data::rows::{AirStatisticsRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
@@ -21,9 +21,7 @@ use ts_rs::TS;
 #[cfg(test)]
 mod tests;
 
-pub const PAIRS: usize = air_stats::CHANNELS.len() / 2;
-
-const DETAIL_CHANNELS: [u8; PAIRS] = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 8, 12];
+pub use game_model::air_statistics::PAIRS;
 
 pub struct AirStatisticsAt;
 
@@ -112,19 +110,11 @@ pub struct Names {
     warnings: Vec<String>,
 }
 
-fn divisor(channel: usize) -> i32 {
-    if matches!(air_stats::CHANNELS[channel], air_stats::OUR_BUILDINGS_BOMBED | air_stats::ENEMY_BUILDINGS_BOMBED) {
-        air_stats::BUILDINGS_BOMBED_DISPLAY_DIVISOR as i32
-    } else {
-        air_stats::DISPLAY_DIVISOR as i32
-    }
-}
-
 fn names(source: &Source, load: &LoadContext) -> Names {
     let mut warnings = Vec::new();
     let cat = load.content().and_then(|options| catalogue::catalogue(source, options)).map_err(|error| format!("Recorded content stack unavailable; choose matching game and user folders ({error})"));
     let mut label = |channel: usize, enemy: bool| -> String {
-        let key = format!("AIRVIEW_DETAILS_CHANNEL_{}", DETAIL_CHANNELS[channel] + if enemy { 12 } else { 0 });
+        let key = localisation_key(channel, enemy).expect("valid air statistics pair");
         let text = cat.as_ref().map_err(Clone::clone).and_then(|cat| {
             if cat.localisation.get(&key).is_none() {
                 return Err(format!("Localisation {key} is absent from the recorded content stack"));
