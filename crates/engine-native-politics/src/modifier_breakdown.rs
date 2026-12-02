@@ -1,7 +1,7 @@
 use engine_native_memory::{Memory, cpdx_array::Array, msvc_string, read};
 use engine_native_parts::modifier_accumulator;
 
-pub use game_model::modifier_breakdown::{Node, SourceValue, SourceNode};
+pub use game_base::modifier_breakdown::{Node, SourceValue, SourceNode};
 
 pub fn source_nodes(
     memory: &impl Memory,

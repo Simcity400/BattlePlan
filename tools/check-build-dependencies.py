@@ -105,7 +105,7 @@ def check(normal, all_targets):
         "engine-allocation", "engine-reference-values", "engine-heap", "engine-sites", "engine-tga"
     }
     for name in sorted(normal):
-        if name in {"game-model", "replay-data"} or name.startswith(("replay-rows", "replay-tables-")):
+        if name in {"game-base", "game-model", "replay-data"} or name.startswith(("replay-rows", "replay-tables-")):
             path = path_to(normal, name, readers)
             if path:
                 failures.append(" -> ".join(path) + ": row contracts must not compile native readers")

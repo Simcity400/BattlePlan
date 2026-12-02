@@ -980,4 +980,4 @@ mod viewer_unit_tests {
     }
 }
 
-pub use game_model::movement::unit::{EtaInputs, EtaLeg, EtaSpeed, eta_hours, eta_ratio, eta_remaining};
+pub use game_base::movement::unit::{EtaInputs, EtaLeg, EtaSpeed, eta_hours, eta_ratio, eta_remaining};

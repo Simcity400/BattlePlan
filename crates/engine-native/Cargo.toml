@@ -20,7 +20,7 @@ test-support = ["batch-fallback-test-counts", "engine-native-memory/test-support
 [dependencies]
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-game-model.workspace = true
+game-base.workspace = true
 engine-sites.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true

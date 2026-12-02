@@ -1,6 +1,6 @@
 use super::*;
 use crate::value::value_struct;
-pub use game_model::modifier_breakdown::Node as ModifierBreakdownNode;
+pub use game_base::modifier_breakdown::Node as ModifierBreakdownNode;
 value_struct!(ModifierBreakdownNode { children: u32, value: i64, name: Vec<u8> });
 opaque_value!(Vec<ModifierBreakdownNode>);
 opaque_value!(Option<Vec<ModifierBreakdownNode>>);

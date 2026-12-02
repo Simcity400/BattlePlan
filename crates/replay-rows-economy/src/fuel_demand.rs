@@ -1,5 +1,5 @@
 use super::*;
-use game_model::fuel_demand::AirInputs;
+use game_base::fuel_demand::AirInputs;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -437,7 +437,7 @@ impl FuelDemandRead {
             }
             None => None,
         };
-        game_model::fuel_demand::wing_rate_with_context(inputs, sums)
+        game_base::fuel_demand::wing_rate_with_context(inputs, sums)
     }
 
     pub fn native_rates(&self) -> [Result<i64, &'static str>; 3] {

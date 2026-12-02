@@ -31,7 +31,7 @@ engine-mutations.workspace = true
 engine-native.workspace = true
 engine-occupation.workspace = true
 engine-railways.workspace = true
-game-model.workspace = true
+game-base.workspace = true
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }

@@ -43,7 +43,7 @@ const POLICY_CACHED_SCORE: usize = 0x50;
 const POLICY_COST: usize = 0x48;
 const POLICY_DAYS: usize = 0x4c;
 
-pub use game_model::industrial_organisations::{State, Policy, CountryPolicies, Technology, Task, Variable, Variables};
+pub use game_base::industrial_organisations::{State, Policy, CountryPolicies, Technology, Task, Variable, Variables};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Row {

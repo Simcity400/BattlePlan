@@ -6,7 +6,7 @@ use crate::{
     snapshot::{OmissionReason, OmittedLoads, Phase, Problem, Snapshot},
 };
 use app_update::{Action, ReleaseNotes, Status, UpdateState};
-use game_model::calendar::game_date;
+use game_base::calendar::game_date;
 use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
 use widget_core::date::{format_date, short_month};
 
@@ -777,7 +777,7 @@ pub fn release_heading(version: &str, releases: &[ReleaseNotes], now: u64) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game_model::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
+    use game_base::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 
     const CAMPAIGN: &str = "00000000-0000-4000-8000-000000000000";
     const MB: u64 = 1 << 20;

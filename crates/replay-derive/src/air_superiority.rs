@@ -1,1 +1,1 @@
-pub use game_model::air_superiority::{assignment, compose};
+pub use game_base::air_superiority::{assignment, compose};

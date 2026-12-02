@@ -1,6 +1,6 @@
 
 use super::fresh_search::{Inputs, available};
-use game_model::movement::unit::eta_ratio;
+use game_base::movement::unit::eta_ratio;
 use content_reader_unit_path::unit_path::Fact;
 use replay_data::{
     rows::FreshTaskForceCounterEta, rows::TaskForceMapMotionRow, rows::TaskForceRow,

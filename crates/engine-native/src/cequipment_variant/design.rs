@@ -52,7 +52,7 @@ pub fn bonus_source_size(
     }
 }
 
-pub use game_model::equipment::{VariantStatEntry, VariantModuleMissionExclusion, VariantMissionStats, VariantNamedBonus, VariantBonusSource, VariantDesignState};
+pub use game_base::equipment::{VariantStatEntry, VariantModuleMissionExclusion, VariantMissionStats, VariantNamedBonus, VariantBonusSource, VariantDesignState};
 
 fn site(base: usize, key: Rva) -> Result<usize, &'static str> {
     engine_sites::at(base, key).ok_or("variant address overflow")
