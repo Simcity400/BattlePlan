@@ -46,7 +46,7 @@ pub static MIX: View = View {
     view: "mix",
     title: "Factories",
     group: "Economy",
-    label: "By type",
+    label: "Mix",
     family: Family::Bars,
     reads: READS,
     options: &[MODE, TOP, FOLLOW, COUNTRIES],

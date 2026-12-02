@@ -121,17 +121,57 @@ const CATEGORIES: &[(&str, &[&str])] = &[
     ("Intelligence", &["agency-comparison", "decryption", "who-spies-on-whom", "operatives-roster", "espionage-log", "raid-tally", "raid-log", "intel-network-coverage"]),
 ];
 
+const VIEW_ORDER: &[(&str, &[&str])] = &[
+    ("air-force-size", &["race", "lines", "mix"]),
+    ("air-kills-losses", &["butterfly", "paired", "lines", "breakdown"]),
+    ("air-superiority", &["region", "timeline"]),
+    ("army-size", &["race", "lines", "mix", "breakdown"]),
+    ("autonomy", &["meters", "lines"]),
+    ("casualties", &["butterfly", "race"]),
+    ("casualties-between", &["matrix", "opponents"]),
+    ("decryption", &["ciphers", "matrix"]),
+    ("division-equipment", &["equipment", "template"]),
+    ("dockyard-spending", &["parts", "ring", "mosaic", "months"]),
+    ("eapm", &["graph", "table"]),
+    ("equipment-produced", &["race", "lines"]),
+    ("equipment-stockpile", &["bars", "time"]),
+    ("faction-pooled-strength", &["resources", "manpower", "research", "doctrine"]),
+    ("faction-strength", &["race", "lines"]),
+    ("factories", &["race", "lines", "mix"]),
+    ("fuel-branches", &["bars", "time"]),
+    ("game-score", &["table", "race", "lines"]),
+    ("general-career", &["timeline", "dossier"]),
+    ("international-market", &["contracts", "requests", "inventory"]),
+    ("military-factory-spending", &["parts", "ring", "mosaic", "months"]),
+    ("naval-losses", &["race", "lines", "mix"]),
+    ("naval-supremacy", &["shares", "timeline"]),
+    ("navy-size", &["race", "lines", "mix"]),
+    ("nuclear-arsenal", &["race", "lines", "mix"]),
+    ("occupation-reserve-manpower", &["main", "breakdown"]),
+    ("occupation-trend", &["race", "lines", "mix"]),
+    ("raid-tally", &["race", "lines"]),
+    ("resource-balance", &["bars", "time"]),
+    ("special-projects", &["live", "history"]),
+    ("territory", &["race", "lines", "share"]),
+    ("trade-flows", &["flow", "table", "matrix"]),
+    ("war-contribution", &["sides", "measure"]),
+    ("wars", &["gantt", "countries"]),
+    ("who-spies-on-whom", &["matrix", "pairs"]),
+    ("world-tension", &["tension", "race", "lines", "events"]),
+];
+
 fn category<'a>(kind: &str, group: &'a str) -> &'a str {
     CATEGORIES.iter().find(|(_, kinds)| kinds.contains(&kind)).map_or(group, |(name, _)| *name)
 }
 
-type Place<'a> = (usize, &'a str, usize, &'a str, &'a str, &'a str, &'a str);
+type Place<'a> = (usize, &'a str, usize, &'a str, usize, &'a str, &'a str, &'a str);
 
 fn place<'a>(kind: &'a str, group: &'a str, title: &'a str, label: &'a str, view: &'a str) -> Place<'a> {
     let group = category(kind, group);
     let named = CATEGORIES.iter().position(|(name, _)| *name == group);
     let rank = named.and_then(|at| CATEGORIES[at].1.iter().position(|known| *known == kind)).unwrap_or(usize::MAX);
-    (named.unwrap_or(CATEGORIES.len()), group, rank, title, label, kind, view)
+    let order = VIEW_ORDER.iter().find(|(known, _)| *known == kind).and_then(|(_, views)| views.iter().position(|known| *known == view)).unwrap_or(usize::MAX);
+    (named.unwrap_or(CATEGORIES.len()), group, rank, title, order, label, kind, view)
 }
 
 pub fn view_label(view: &views::View) -> &'static str {
@@ -229,7 +269,7 @@ pub fn options(view: &'static views::View, given: &std::collections::BTreeMap<St
 
 #[cfg(test)]
 mod tests {
-    use super::{CATEGORIES, category, place};
+    use super::{CATEGORIES, VIEW_ORDER, category, place};
 
     #[test]
     fn every_group_has_its_own_default_page_in_the_old_apps_category_order() {
@@ -278,6 +318,18 @@ mod tests {
             }
         }
         assert!(multi > 0, "the catalogue holds widgets with more than one view");
+        for (kind, order) in VIEW_ORDER {
+            let kin = super::kin(kind);
+            let named: Vec<&str> = kin.iter().map(|view| view.view).filter(|view| order.contains(view)).collect();
+            assert!(named.iter().map(|view| order.iter().position(|known| known == view)).is_sorted(), "{kind}: the views the old app had keep its order: {named:?}");
+            assert!(kin.iter().skip(named.len()).all(|view| !order.contains(&view.view)), "{kind}: a view the old app did not have follows them");
+            let picked: Vec<&str> = listed.iter().filter(|listed| listed.kind == *kind).map(|listed| listed.view.as_str()).collect();
+            let owned: Vec<String> = crate::arrange::own_views(kind).into_iter().map(|(view, _)| view.view).collect();
+            assert_eq!(picked, kin.iter().map(|view| view.view).collect::<Vec<_>>(), "{kind}: the picker lists the views in the switch's order");
+            assert_eq!(owned, picked, "{kind}: the View tab lists them in that order too");
+        }
+        let factories: Vec<&str> = super::kin("factories").iter().map(|view| view.view).collect();
+        assert_eq!(factories, ["race", "lines", "mix", "country"], "Factories reads Race, Lines, Mix as the old app did, then the view it did not have");
         assert_eq!(listed.len(), built.views.len(), "every view is listed once");
     }
 
@@ -293,6 +345,7 @@ mod tests {
             ("alpha", "Engineering", "Alpha", "Lines", "lines"),
             ("army-size", "Army", "Army size", "Lines", "lines"),
             ("game-score", "World", "Game score", "Table", "table"),
+            ("army-size", "Army", "Army size", "Race", "race"),
         ];
         let order = |views: &[(&'static str, &'static str, &'static str, &'static str, &'static str)]| {
             let mut sorted = views.to_vec();
@@ -307,6 +360,7 @@ mod tests {
             [
                 ("Overview", "game-score", "Table"),
                 ("Research", "nuclear-arsenal", "Lines"),
+                ("Army", "army-size", "Race"),
                 ("Army", "army-size", "Lines"),
                 ("Army", "army-size", "Table"),
                 ("Army", "casualties", "Lines"),
@@ -315,7 +369,7 @@ mod tests {
                 ("Engineering", "alpha", "Lines"),
                 ("Logistics", "zeta", "Lines"),
             ],
-            "a kind the old app knew joins its old category in the old order, a kind it did not know follows by name, and a group it did not name follows the named ones by name"
+            "a kind the old app knew joins its old category in the old order with its views in their old order, a view the old app did not name follows by name, a kind it did not know follows by name, and a group it did not name follows the named ones by name"
         );
     }
 }
