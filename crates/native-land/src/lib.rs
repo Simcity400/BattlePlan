@@ -23,6 +23,7 @@ pub mod division_log;
 pub mod division_log_view;
 pub mod battles_log;
 pub mod battles_log_view;
+pub mod battle_link;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&leaders::DATASET),
@@ -37,6 +38,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&losses_months::DATASET),
     dataset::Registration::Stream(&division_log::DATASET),
     dataset::Registration::Stream(&battles_log::DATASET),
+    dataset::Registration::Stream(&battle_link::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[

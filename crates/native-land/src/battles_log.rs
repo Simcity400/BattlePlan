@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
-use dataset::log::{Birth, Amendment, LogOut};
+use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use game_model::battle_link::LandBattleKey;
 use replay_data::rows::{LandEquipmentLoss, TableId, TagHolderRow};
-use widget_core::model::Cell;
+use widget_core::model::{Cell, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::division_log::resolve_place;
@@ -26,6 +27,11 @@ pub const ATTACKER_DIVISIONS: usize = 8;
 pub const DEFENDER_DIVISIONS: usize = 9;
 pub const RESULT: usize = 10;
 pub const COUNTRY: usize = 11;
+pub const BATTLE_KEY: usize = 12;
+
+pub fn battle_key(occurrence: &Occurrence) -> Option<LandBattleKey> {
+    occurrence.cells.get(BATTLE_KEY)?.key().and_then(|key| LandBattleKey::parse(key.as_str()))
+}
 
 pub const ONGOING: &str = "Ongoing";
 pub const ATTACKER_WON: &str = "Attacker won";
@@ -58,6 +64,7 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("defender-divisions", CellKind::Value, "Defender divisions in the battle").label("Defender divisions"),
         ColumnSpec::new("result", CellKind::Text, "Ongoing, Attacker won, Defender won, or not recorded with its reason").label("Result"),
         ColumnSpec::new("country", CellKind::Value, "Every participating country's holder slot known at birth: the column a view filters on").indexed(),
+        ColumnSpec::new("battle-key", CellKind::Text, "Canonical land battle key identifying the recorded combat incarnation (land:<combat>:<start> or land:<combat>:<start>:<written> for result-only ends)"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -313,9 +320,10 @@ pub struct BattlesLog {
     definitions: Arc<Definitions>,
     fields: Fields,
     next_id: u64,
-    tracked: HashMap<(u64, i32), Tracked>,
+    tracked: HashMap<LandBattleKey, Tracked>,
     live_keys: BTreeSet<(u64, i32)>,
-    seen_ends: HashSet<(u64, bool, i32)>,
+    seen_ends: HashSet<(u64, i32)>,
+    active_result_only: HashSet<(u64, i32)>,
 }
 
 impl BattlesLog {
@@ -330,6 +338,7 @@ impl BattlesLog {
             tracked: HashMap::new(),
             live_keys: BTreeSet::new(),
             seen_ends: HashSet::new(),
+            active_result_only: HashSet::new(),
         }
     }
 
@@ -339,6 +348,7 @@ impl BattlesLog {
         self.tracked.clear();
         self.live_keys.clear();
         self.seen_ends.clear();
+        self.active_result_only.clear();
     }
 
     fn country_index(attackers: &[u32], defenders: &[u32]) -> Vec<(u8, u64)> {
@@ -390,14 +400,25 @@ impl Stream for BattlesLog {
         }
 
         let mut new_ends: BTreeMap<(u64, bool, i32), u32> = BTreeMap::new();
+        let mut current_result_only: HashSet<(u64, i32)> = HashSet::new();
         for (row, key) in ends.rows() {
-            let decoded = decode_end_key(key);
-            if !self.seen_ends.contains(&decoded) {
-                new_ends.insert(decoded, row);
+            let (combat, result_only, start) = decode_end_key(key);
+            if result_only {
+                current_result_only.insert((combat, start));
+                if !self.active_result_only.contains(&(combat, start)) {
+                    new_ends.insert((combat, true, start), row);
+                }
+            } else if !self.seen_ends.contains(&(combat, start)) {
+                new_ends.insert((combat, false, start), row);
             }
         }
+        self.active_result_only = current_result_only;
 
-        let ended_this_hour: HashSet<(u64, i32)> = new_ends.keys().map(|&(combat, _, start)| (combat, start)).collect();
+        let ended_this_hour: HashSet<(u64, i32)> = new_ends
+            .keys()
+            .filter(|&&(_, result_only, _)| !result_only)
+            .map(|&(combat, _, start)| (combat, start))
+            .collect();
         for (&(combat, start), &row) in &current_live {
             if ended_this_hour.contains(&(combat, start)) {
                 continue;
@@ -456,6 +477,7 @@ impl Stream for BattlesLog {
                 (None, None, None, None)
             };
 
+            let battle_key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
             let cells = vec![
                 Cell::Int(i64::from(start)),
                 Cell::Text(place),
@@ -469,9 +491,10 @@ impl Stream for BattlesLog {
                 divisions_cell(div_d),
                 Cell::Text(template::known(ONGOING)),
                 Cell::Empty,
+                Cell::Key(RowKey::new(battle_key.encode())),
             ];
 
-            match self.tracked.get_mut(&(combat, start)) {
+            match self.tracked.get_mut(&battle_key) {
                 Some(held) => {
                     if !held.ended && held.cells != cells {
                         held.cells = cells.clone();
@@ -483,13 +506,15 @@ impl Stream for BattlesLog {
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert((combat, start), Tracked { born: at.hour, id, cells, ended: false });
+                    self.tracked.insert(battle_key, Tracked { born: at.hour, id, cells, ended: false });
                 }
             }
         }
 
         for ((combat, result_only, start), row) in new_ends {
-            self.seen_ends.insert((combat, result_only, start));
+            if !result_only {
+                self.seen_ends.insert((combat, start));
+            }
             let province = ends.number(self.fields.end_province, row).and_then(|v| u32::try_from(v).ok());
             let place = resolve_place(
                 province,
@@ -547,6 +572,11 @@ impl Stream for BattlesLog {
             let div_a = ends.number(self.fields.end_peak_a, row).and_then(|v| u32::try_from(v).ok());
             let div_d = ends.number(self.fields.end_peak_d, row).and_then(|v| u32::try_from(v).ok());
 
+            let battle_key = LandBattleKey {
+                combat,
+                start_hour: start,
+                result_only_hour: result_only.then_some(at.hour),
+            };
             let cells = vec![
                 Cell::Int(i64::from(start)),
                 Cell::Text(place),
@@ -560,9 +590,10 @@ impl Stream for BattlesLog {
                 divisions_cell(div_d),
                 Cell::Text(result_text),
                 Cell::Empty,
+                Cell::Key(RowKey::new(battle_key.encode())),
             ];
 
-            match self.tracked.get_mut(&(combat, start)) {
+            match self.tracked.get_mut(&battle_key) {
                 Some(held) => {
                     held.ended = true;
                     if held.cells != cells {
@@ -575,16 +606,17 @@ impl Stream for BattlesLog {
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert((combat, start), Tracked { born: at.hour, id, cells, ended: true });
+                    self.tracked.insert(battle_key, Tracked { born: at.hour, id, cells, ended: true });
                 }
             }
         }
 
         let prev_live = std::mem::replace(&mut self.live_keys, current_live.keys().copied().collect());
         for gone in prev_live {
+            let gone_key = LandBattleKey { combat: gone.0, start_hour: gone.1, result_only_hour: None };
             if !self.live_keys.contains(&gone)
                 && !ended_this_hour.contains(&gone)
-                && let Some(held) = self.tracked.get_mut(&gone)
+                && let Some(held) = self.tracked.get_mut(&gone_key)
                 && !held.ended
             {
                 let mut cells = held.cells.clone();

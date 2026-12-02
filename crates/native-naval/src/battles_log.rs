@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Hour, In, Input, Seed};
-use dataset::log::{Amendment, Birth, LogOut};
+use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
+use game_model::battle_link::NavalBattleKey;
 use replay_data::rows::{NavalResultObservationRow, TableId};
-use widget_core::model::Cell;
+use widget_core::model::{Cell, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 pub const COL_DATE: usize = 0;
@@ -26,6 +27,11 @@ pub const COL_ATTACKER_IC: usize = 12;
 pub const COL_DEFENDER_IC: usize = 13;
 pub const COL_RESULT: usize = 14;
 pub const COL_COUNTRY: usize = 15;
+pub const COL_BATTLE_KEY: usize = 16;
+
+pub fn battle_key(occurrence: &Occurrence) -> Option<NavalBattleKey> {
+    occurrence.cells.get(COL_BATTLE_KEY)?.key().and_then(|key| NavalBattleKey::parse(key.as_str()))
+}
 
 pub const KEY_COUNTRY: &str = "country";
 pub const FIXED5: u8 = 5;
@@ -67,6 +73,7 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
         ColumnSpec::new("defender_ic", CellKind::Value, "Defender IC lost from recorded sunk ship variants (fixed5, lower bound while ongoing)").label("Defender IC lost").decimals(FIXED5),
         ColumnSpec::new("result", CellKind::Text, "Battle status: Ongoing, Attacker won, Defender won, or Ended (winner not recorded)").label("Result"),
         ColumnSpec::new(KEY_COUNTRY, CellKind::Value, "Every participating country's canonical holder slot known when the battle was born: the column a view filters on").indexed(),
+        ColumnSpec::new("battle_key", CellKind::Text, "Canonical naval battle key identifying the recorded combat incarnation or standalone result (combat:<combat>:<first_hour> or result:<result_id>)"),
     ],
     cadence: Cadence::Hourly,
     content: false,
@@ -268,6 +275,7 @@ fn compute_ic(lost: &BTreeMap<u128, Option<i64>>, sunk: [Option<u32>; 2]) -> [Op
 }
 
 struct BattleState {
+    key: NavalBattleKey,
     born: i32,
     date: i32,
     province: Option<u32>,
@@ -305,6 +313,7 @@ impl BattleState {
             ic_cell(self.ic[1], lower_bound),
             known_text(self.status.label()),
             Cell::Empty,
+            Cell::Key(RowKey::new(self.key.encode())),
         ]
     }
 
@@ -462,6 +471,7 @@ impl Stream for BattlesFold {
                     self.battles.insert(
                         id,
                         BattleState {
+                            key: NavalBattleKey::Live { combat, first_hour },
                             born: at.hour,
                             date: first_hour,
                             province: None,
@@ -645,6 +655,7 @@ impl Stream for BattlesFold {
                 self.battles.insert(
                     id,
                     BattleState {
+                        key: NavalBattleKey::Result { id: result_id },
                         born: at.hour,
                         date: result_hour,
                         province,
@@ -903,6 +914,7 @@ mod tests {
         let at1 = baked.page(1, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at1.total, 1);
         let live = &at1.rows[0].occurrence;
+        assert_eq!(battle_key(live), Some(NavalBattleKey::Live { combat: 77, first_hour: 1 }));
         assert_eq!(live.cells[COL_RESULT], known_text(STATUS_ONGOING));
         assert!(matches!(&live.cells[COL_DEFENDER_SUNK], Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })));
         assert!(matches!(&live.cells[COL_DEFENDER_IC], Cell::Value(Value::Partial { value, bound: Bound::AtLeast, .. }) if *value == Fixed::from_i64(350_000, FIXED5).unwrap()));
@@ -910,6 +922,7 @@ mod tests {
         let at2 = baked.page(2, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at2.total, 1);
         let resolved = &at2.rows[0].occurrence;
+        assert_eq!(battle_key(resolved), Some(NavalBattleKey::Live { combat: 77, first_hour: 1 }));
         assert_eq!(resolved.cells[COL_RESULT], known_text(STATUS_ATTACKER_WON));
         assert_eq!(resolved.cells[COL_DEFENDER_SUNK], Cell::Value(Value::known(Fixed::integer(1))));
         assert_eq!(resolved.cells[COL_DEFENDER_IC], Cell::Value(Value::known(Fixed::from_i64(350_000, FIXED5).unwrap())));
@@ -922,6 +935,7 @@ mod tests {
         assert_eq!(at9.total, 3);
         assert!(at9.bounded);
         let strike = &at9.rows[0].occurrence;
+        assert_eq!(battle_key(strike), Some(NavalBattleKey::Result { id: 950 }));
         assert_eq!(strike.cells[COL_RESULT], known_text(STATUS_DEFENDER_WON));
         assert!(matches!(&strike.cells[COL_BATTLE], Cell::Text(TextValue::Partial { text, .. }) if text.as_str().contains("Port strike")));
 
@@ -936,6 +950,6 @@ mod tests {
         let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &instance, &[2, 7]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[2, 7], 1, "3077 bytes b91b7e209bb6187e294e9feeaba2d9e598ca9fec8417942170c2322002a548b0");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[2, 7], 1, "3141 bytes ce9559509570f1462250434ca3e0e46234ab8eecb078109d5cf24f728a403549");
     }
 }
