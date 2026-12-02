@@ -4209,7 +4209,7 @@ fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_countr
     assert_eq!(widget(&end, 2)["body"], "picture", "the unpinned card receives Zedland from the header: {:#}", widget(&end, 2));
     let following_names: Vec<&str> = widget(&end, 2)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
     assert!(following_names.iter().any(|n| n.contains("Zedland")), "unpinned card draws Zedland: {following_names:?}");
-    let pinned_names: Vec<&str> = widget(&end, 3)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    let pinned_names: Vec<&str> = widget(&end, 3)["semantics"].as_array().unwrap().iter().flat_map(|n| [n["name"].as_str(), n["value"].as_str()]).flatten().collect();
     assert!(pinned_names.iter().any(|n| n.contains("Bexmark") && n.contains("Pinned")), "pinned card stays on Bexmark: {pinned_names:?}");
     let multi_text: Vec<&str> = widget(&end, 4)["semantics"]
         .as_array()

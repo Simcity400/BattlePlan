@@ -209,7 +209,6 @@ pub fn frame(kind: Kind, hour: i32, playing: bool) -> FrameContent {
     FrameContent {
         title: title.into(),
         icon: Some(icon.art()),
-        subtitle: None,
         summary: (!summary.is_empty()).then(|| summary.into()),
         country: matches!(kind, Kind::Race | Kind::Need).then(|| CountryChip { label: NAMES[0].into(), art: Some(Art::new("flag:0", TAGS[0])) }),
         views: (kind == Kind::Race).then(|| ViewSwitch { label: format!("{title} view"), choices: vec!["Race".into(), "Mix".into()], current: 0 }),

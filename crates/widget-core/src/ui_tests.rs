@@ -32,7 +32,6 @@ fn content() -> FrameContent {
     FrameContent {
         title: "Army size".into(),
         icon: Some(Art::new("icon:army", "A")),
-        subtitle: None,
         summary: Some("Ranked by divisions".into()),
         country: Some(CountryChip { label: "Arvenia".into(), art: Some(Art::new("flag:ARV", "ARV")) }),
         views: Some(ViewSwitch { label: "Army size view".into(), choices: vec!["Race".into(), "Mix".into()], current: 0 }),
