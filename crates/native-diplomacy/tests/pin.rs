@@ -168,7 +168,7 @@ fn diplomacy_war_goals_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_diplomacy::war_goals::DATASET);
     let instance = native_diplomacy::war_goals::WAR_GOALS.instance(native_diplomacy::war_goals::WAR_GOALS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "10689 bytes 5ac56756b64d7e80bc608434cc978150b12030beb1b68407d1c14822337a2518");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "PENDING");
 }
 
 fn synthetic_volunteers_campaign(countries: u32, hours: u32) -> Campaign {
@@ -304,4 +304,57 @@ fn diplomacy_civil_wars_stored_bytes_and_version_pin() {
     let instance = native_diplomacy::civil_wars::CIVIL_WARS.instance(native_diplomacy::civil_wars::CIVIL_WARS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "633 bytes b9434ff0f325472af38d71c5bed9c6868b78231655812886528487c0bbaac3f6");
+}
+
+#[test]
+fn diplomacy_autonomy_series_stored_bytes_and_version_pin() {
+    let campaign = synthetic_autonomy_campaign(10, 72);
+    let registration = dataset::Registration::Stream(&native_diplomacy::autonomy_series::DATASET);
+    let instance = native_diplomacy::autonomy_series::AUTONOMY.instance(native_diplomacy::autonomy_series::AUTONOMY.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "PENDING");
+}
+
+fn synthetic_peace_campaign(countries: u32, hours: u32) -> Campaign {
+    use replay_data::rows::{PeaceSettlementRow, SettledPeaceAction, SettledPeaceSubject, SettledPeaceTransfer};
+    let tags: Vec<String> = (0..countries).map(|i| format!("P{i:02}")).collect();
+    let rec = recording(hours, |s, h| {
+        snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
+        snapshot(s, TableId::TagHolders, &tags.iter().zip(0..).map(|(t, i)| holder(t, i + 1, i, 5000 + i)).collect::<Vec<_>>());
+        snapshot(s, TableId::States, &(0..countries).map(|i| StateRow { id: 30 + i, custom_name: format!("Fen {i}").into_bytes(), ..StateRow::default() }).collect::<Vec<_>>());
+        let rows: Vec<PeaceSettlementRow> = if h % 6 == 3 {
+            let n = h / 6;
+            let (winner, loser) = (5000 + n % countries, 5000 + (n + 1) % countries);
+            vec![PeaceSettlementRow {
+                sequence: u64::from(n),
+                conference: Some(u64::from(900 + n)),
+                hour: Some(i32::try_from(h).unwrap()),
+                winners: vec![winner],
+                losers: vec![loser],
+                transfers: (0..n % 3).map(|k| SettledPeaceTransfer { state: i32::try_from(30 + (n + k) % countries).unwrap(), taker: winner, automatic: k == 1 }).collect(),
+                actions: vec![SettledPeaceAction { form: 0, state: Some(i32::try_from(30 + n % countries).unwrap()), giver: loser, taker: winner, ..SettledPeaceAction::default() }],
+                subjects: if n % 4 == 0 { vec![SettledPeaceSubject { overlord: winner, subject: loser }] } else { Vec::new() },
+                ..PeaceSettlementRow::default()
+            }]
+        } else {
+            Vec::new()
+        };
+        snapshot(s, TableId::PeaceSettlements, &rows);
+    });
+    Campaign {
+        facts: Facts::default(),
+        recording: rec,
+        stretches: vec![(0, 0, hours as i32 - 1)],
+        span: Span::new(0, hours as i32 - 1).unwrap(),
+        witnessed: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn diplomacy_peace_log_stored_bytes_and_version_pin() {
+    let campaign = synthetic_peace_campaign(12, 72);
+    let registration = dataset::Registration::Stream(&native_diplomacy::peace_log::DATASET);
+    let instance = native_diplomacy::peace_log::PEACE_LOG.instance(native_diplomacy::peace_log::PEACE_LOG.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "PENDING");
 }

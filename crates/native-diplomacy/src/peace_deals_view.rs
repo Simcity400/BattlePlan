@@ -1,0 +1,95 @@
+use dataset::log::Filter;
+use dataset::log_read::Page;
+use dataset::rows::reason;
+use views::common::COUNTRY;
+use views::log::LogProgram;
+use views::{Beside, Family, Options, Program, Read, View};
+use widget_core::TextValue;
+use widget_core::model::{Cell, Valid};
+use widget_table::{TableBuilder, TableModel, Who};
+
+use crate::peace_log::{self, PEACE_LOG};
+
+pub const EMPTY: &str = "No peace deals match these settings.";
+const NOT_TEXT: &str = "The log holds no text here";
+
+fn filter(options: &Options) -> Option<Filter> {
+    views::log::country(&PEACE_LOG, "country", options, COUNTRY.name)
+}
+
+fn text(cell: &Cell) -> TextValue {
+    match cell {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(NOT_TEXT)),
+    }
+}
+
+fn who(name: &Cell, art: &Cell) -> Option<Who> {
+    if matches!(name, Cell::Empty) {
+        return None;
+    }
+    let who = Who::new(text(name));
+    Some(match art {
+        Cell::Art(art) => who.art(art.clone()),
+        _ => who,
+    })
+}
+
+fn sides(cells: &[Cell]) -> Vec<Who> {
+    who(&cells[peace_log::WINNER], &cells[peace_log::WINNER_ART]).into_iter().chain(who(&cells[peace_log::LOSER], &cells[peace_log::LOSER_ART])).collect()
+}
+
+pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let mut t = TableBuilder::log(hour, None);
+    let date = t.date("date", "Date").id();
+    let kind = t.text("kind", "Kind").id();
+    let parties = t.flags("sides", "Sides").id();
+    let terms = t.text("terms", "Terms").id();
+    t.title(PEACE_LOG.title);
+    for gap in &page.gaps {
+        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+    }
+    for row in page.rows.iter().rev() {
+        let o = &row.occurrence;
+        let key = format!("{}-{}", o.born, o.id);
+        let when = |cell: &Cell, fallback: i32| match cell {
+            Cell::Int(at) => i32::try_from(*at).unwrap_or(fallback),
+            _ => fallback,
+        };
+        let at = when(&o.cells[peace_log::DATE], o.born);
+        let r = t.row(&key).hour(at).at(date, at).text(kind, text(&o.cells[peace_log::KIND])).flags(parties, sides(&o.cells)).text(terms, text(&o.cells[peace_log::TERMS]));
+        if !o.children.is_empty() {
+            r.branch();
+        }
+        for (n, child) in o.children.iter().enumerate() {
+            let cells = &child.cells;
+            t.row(&format!("{key}/{n}"))
+                .parent(&key)
+                .hour(child.hour)
+                .at(date, child.hour)
+                .text(kind, text(&cells[peace_log::KIND]))
+                .flags(parties, sides(cells))
+                .text(terms, text(&cells[peace_log::TERMS]));
+        }
+    }
+    let shown = if page.bounded { format!("At least {} peace deals: some hours' peace settlements were not recorded", page.total) } else { format!("{} peace deals", page.total) };
+    t.end_note(&shown);
+    t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
+    if page.total == 0 {
+        t.empty(EMPTY, None);
+    }
+    t.build().map_err(|e| e.to_string())
+}
+
+pub static DEFAULT: View = View {
+    kind: "peace-deals",
+    view: "default",
+    title: "Peace deals",
+    group: "Diplomacy",
+    label: "Table",
+    family: Family::Table,
+    reads: &[Read { dataset: &PEACE_LOG, params: &[] }],
+    options: &[COUNTRY],
+    choose: None,
+    program: Program::Log(LogProgram { project: peace_table, filter }),
+};
