@@ -41,5 +41,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Table(agencies_table),
+    program: Program::Stamped(views::Stamped::Table(agencies_table)),
 };

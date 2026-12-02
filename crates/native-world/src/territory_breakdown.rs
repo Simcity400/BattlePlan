@@ -692,5 +692,5 @@ pub static DEFAULT: View = View {
     reads: &[Read { dataset: &TERRITORY_REGIONS, params: &[("measure", Param::Option("measure")), ("rule", Param::Option("rule"))] }],
     options: BREAKDOWN_OPTIONS,
     choose: None,
-    program: Program::Breakdown(project),
+    program: Program::Stamped(views::Stamped::Breakdown(project)),
 };

@@ -83,5 +83,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: "country", prompt: CHOOSE }),
-    program: Program::Card(card),
+    program: Program::Stamped(views::Stamped::Card(card)),
 };

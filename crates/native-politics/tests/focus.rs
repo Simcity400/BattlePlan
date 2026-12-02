@@ -184,7 +184,7 @@ fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_core
     let countries = bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let sides = [Side::Read(Arc::new(countries[&hour].clone()))];
     let beside = Beside::new(view.beside(), &sides);
-    let Program::Card(card) = view.program else { panic!("a card program") };
+    let Program::Stamped(views::Stamped::Card(card)) = view.program else { panic!("a card program") };
     card(&options, &states(campaign)[&hour], &Population::default(), &beside, hour)
 }
 

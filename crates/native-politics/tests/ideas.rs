@@ -255,7 +255,7 @@ fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_core
     let options = view.options(tag.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag)))))).unwrap();
     let sides = [Side::Read(Arc::new(countries(campaign, hour)))];
     let beside = Beside::new(view.beside(), &sides);
-    let Program::Card(card) = view.program else { panic!("a card program") };
+    let Program::Stamped(views::Stamped::Card(card)) = view.program else { panic!("a card program") };
     card(&options, &active[&hour], &Population::default(), &beside, hour)
 }
 

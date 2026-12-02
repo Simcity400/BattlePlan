@@ -31,7 +31,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: &[],
     choose: None,
-    program: Program::Flow(project),
+    program: Program::Stamped(views::Stamped::Flow(project)),
 };
 
 #[cfg(test)]

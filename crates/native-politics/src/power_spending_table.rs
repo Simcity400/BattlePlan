@@ -284,7 +284,7 @@ pub static POLITICAL: View = View {
     reads: POLITICAL_READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: POLITICAL_SPEC.choose }),
-    program: Program::Table(political_table),
+    program: Program::Stamped(views::Stamped::Table(political_table)),
 };
 
 pub static COMMAND: View = View {
@@ -297,5 +297,5 @@ pub static COMMAND: View = View {
     reads: COMMAND_READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: COMMAND_SPEC.choose }),
-    program: Program::Table(command_table),
+    program: Program::Stamped(views::Stamped::Table(command_table)),
 };

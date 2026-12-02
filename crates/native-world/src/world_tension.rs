@@ -320,7 +320,7 @@ pub static RACE: View = View {
     reads: RACE_READS,
     options: OPTIONS,
     choose: None,
-    program: Program::BarsAt(race_bars),
+    program: Program::Stamped(views::Stamped::Bars(race_bars)),
 };
 
 pub static TENSION_STACK: View = View {

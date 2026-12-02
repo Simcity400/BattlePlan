@@ -203,7 +203,7 @@ pub static LIVE: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Card(project),
+    program: Program::Stamped(views::Stamped::Card(project)),
 };
 
 #[cfg(test)]

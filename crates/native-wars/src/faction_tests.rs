@@ -355,7 +355,7 @@ pub fn country(tag: &str) -> Vec<(String, OptionValue)> {
 fn the_pooled_strength_views_show_the_chosen_countrys_faction_pools() {
     let pools = states(&crate::faction_pools::DATASET);
     let (manpower, resources): (&View, &View) = (&crate::faction_pooled_strength::MANPOWER_VIEW, &crate::faction_pooled_strength::RESOURCES_VIEW);
-    let (Program::BarsAt(manpower_at), Program::BarsAt(resources_at)) = (manpower.program, resources.program) else { panic!("pooled strength is drawn as bars") };
+    let (Program::Stamped(views::Stamped::Bars(manpower_at)), Program::Stamped(views::Stamped::Bars(resources_at))) = (manpower.program, resources.program) else { panic!("pooled strength is drawn as bars") };
     assert_eq!((manpower.kind, manpower.view, resources.view), ("faction-pooled-strength", "manpower", "resources"), "the old app's kind and views");
     assert!(manpower.unbound(&manpower.options(Vec::new()).unwrap()).is_some(), "the view asks for a country first");
     let sides = [members_side(10)];

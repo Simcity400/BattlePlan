@@ -94,5 +94,5 @@ pub static TABLE: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Table(army_table),
+    program: Program::Stamped(crate::Stamped::Table(army_table)),
 };

@@ -61,7 +61,7 @@ pub static BARS_VIEW: View = View {
     reads: &[Read { dataset: &FUEL_CONSUMERS, params: &[] }, LABELS],
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: PROMPT }),
-    program: Program::BarsAt(branch_bars),
+    program: Program::Stamped(views::Stamped::Bars(branch_bars)),
 };
 
 fn look() -> Look {

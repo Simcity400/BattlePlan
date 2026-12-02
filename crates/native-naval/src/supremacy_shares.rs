@@ -262,7 +262,7 @@ pub static SHARES: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE_PROMPT }),
-    program: Program::BarsAt(project),
+    program: Program::Stamped(views::Stamped::Bars(project)),
 };
 
 #[cfg(test)]

@@ -247,7 +247,7 @@ fn territory_breakdown_view_projects_world_countries_and_regions_through_shared_
     let inst = territory_breakdown::TERRITORY_REGIONS.instance(territory_breakdown::TERRITORY_REGIONS.defaults());
     let by_hour = bake::testing::states(&campaign, reg_ds, &inst);
 
-    let Program::Breakdown(program) = view.program else { panic!("territory-breakdown is a breakdown") };
+    let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("territory-breakdown is a breakdown") };
     let model = program(&Options::defaults(view.options), &by_hour[&0], &Population::default(), &Beside::NONE, 0).unwrap();
     assert_eq!(model.spec.0.form, Form::Ring);
     assert_eq!(model.spec.0.label.as_ref(), "Controlled");
@@ -385,7 +385,7 @@ fn territory_breakdown_supports_all_measures_owned_rule_parts_and_mosaic_forms_a
     let camp = measure_breakdown_campaign();
     let reg_ds = Registration::Chain(&territory_breakdown::DATASET);
     let view = &territory_breakdown::DEFAULT;
-    let Program::Breakdown(program) = view.program else { panic!("territory-breakdown is a breakdown") };
+    let Program::Stamped(views::Stamped::Breakdown(program)) = view.program else { panic!("territory-breakdown is a breakdown") };
 
     for (measure, rule, form_key, expected_form, expected_label, expected_unit, expected_whole, expected_kaa) in [
         ("provinces", "owned", "parts", Form::Parts, "Owned", "provinces", 63i64, 28i64),

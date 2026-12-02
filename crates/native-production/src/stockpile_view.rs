@@ -47,7 +47,7 @@ pub static BARS: View = View {
     reads: TABLE_READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Table(stockpile_table),
+    program: Program::Stamped(views::Stamped::Table(stockpile_table)),
 };
 
 const TIME_LOOK: Look = Look { measure: "In stock", format: Format::Integer, decimals: STORED.decimals, step: true, absent: ABSENT };

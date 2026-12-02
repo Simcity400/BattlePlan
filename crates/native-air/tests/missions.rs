@@ -194,7 +194,7 @@ fn missions_view_requires_country_shows_only_flown_missions_and_sorts_by_wings()
     let by_hour = states(&campaign, reg, &instance);
     let h0 = &by_hour[&0];
 
-    let Program::Table(project) = missions_view::DEFAULT.program else { panic!("expected table program") };
+    let Program::Stamped(views::Stamped::Table(project)) = missions_view::DEFAULT.program else { panic!("expected table program") };
     let unbound = missions_view::DEFAULT.options([]).unwrap();
     assert!(project(&unbound, h0, &h0.population, &Beside::NONE, 0).is_err());
 

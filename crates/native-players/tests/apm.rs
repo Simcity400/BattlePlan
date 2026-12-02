@@ -210,7 +210,7 @@ fn eapm_is_one_widget_with_a_graph_and_a_table_named_through_world_countries() {
         let named = if id == "graph" { "world.holders" } else { "world.countries" };
         assert_eq!(view.reads[1].dataset.name, named, "countries are named beside the dataset; the graph over time by who held each slot when");
     }
-    let Program::Table(project) = TABLE.program else { panic!("eapm/table is a table") };
+    let Program::Stamped(views::Stamped::Table(project)) = TABLE.program else { panic!("eapm/table is a table") };
     let decoded = states(&campaign(), Registration::Chain(&DATASET), &instance());
     let sides = [Side::Read(labels())];
     let beside = Beside::new(TABLE.beside(), &sides);

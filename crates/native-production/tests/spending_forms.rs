@@ -92,7 +92,7 @@ fn states(campaign: &Campaign, dataset: &'static dataset::Dataset, params: &[(&s
 
 fn project(view: &'static View, pairs: &[(&str, OptionValue)], state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
     let options = view.options(pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone()))).unwrap();
-    let Program::Breakdown(program) = view.program else { panic!("{} is a breakdown", view.id()) };
+    let (Program::Breakdown(program) | Program::Stamped(views::Stamped::Breakdown(program))) = view.program else { panic!("{} is a breakdown", view.id()) };
     program(&options, state, &Population::default(), beside, hour)
 }
 

@@ -79,5 +79,5 @@ pub static TABLE: View = View {
     reads: &[Read { dataset: &REPAIRS, params: &[] }],
     options: &[COUNTRY],
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Table(program),
+    program: Program::Stamped(views::Stamped::Table(program)),
 };

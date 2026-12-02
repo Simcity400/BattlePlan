@@ -541,7 +541,7 @@ fn perf_view_scroll_sort() {
 
 #[test]
 fn perf_repeated_1500_row_traversal_is_detected() {
-    let view = catalogue::view("army-size", "table").expect("army-size/table");
+    let view = catalogue::view("next-elections", "default").expect("next-elections/default");
     let options = fixture::default_options(view, "K000");
     let cfg = fixture::FixtureConfig::mod_default(1_500, 720);
     let span = timeline::Span::new(0, 719).expect("span");
@@ -566,4 +566,69 @@ fn perf_repeated_1500_row_traversal_is_detected() {
     assert_eq!(f1.placements[0].body, Body::Picture);
     assert_eq!(f1.stats.rows_projected, 1_500, "repeating a 1,500-row table traversal on a quiet hour is detected in raw counts");
     assert_eq!(page.hosted(0).work().rows_projected, 3_000, "cumulative raw count reflects both 1,500-row traversals");
+}
+
+fn table_at(store: &mut Store, instance: &Instance, hour: i32) -> Option<std::sync::Arc<dataset::State>> {
+    let request = Request { source: 0, hour, generation: 0, serial: 0, window: None };
+    match store.read(instance, &request).found {
+        Found::Reading { content, .. } => content.table().cloned(),
+        _ => None,
+    }
+}
+
+fn stamp_only<M: views::stamp::Stamp + PartialEq + std::fmt::Debug>(program: views::PerHour<M>, options: &views::Options, state: &dataset::State, beside: &views::Beside<'_>, at: i32, later: i32) -> Result<(), String> {
+    let population = dataset::rows::population(state);
+    let direct = program(options, state, &population, beside, later);
+    let engine = views::stamp::project(program, options, state, &population, beside, later);
+    if engine != direct {
+        return Err(format!("projected at {later} it is {direct:?}, and stamped by the engine it is {engine:?}"));
+    }
+    let restamped = program(options, state, &population, beside, at).and_then(|mut model| views::stamp::stamp(&mut model, later).map(|()| model));
+    match (&direct, restamped) {
+        (Ok(direct), Ok(restamped)) if *direct != restamped => Err(format!("projected at {at} and stamped {later} it is {restamped:?}, not {direct:?}")),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn perf_every_stamped_program_uses_the_hour_only_as_its_stamp() {
+    let declared: Vec<&'static views::View> = catalogue::views().filter(|v| matches!(v.program, views::Program::Stamped(_))).collect();
+    assert!(declared.len() > 50, "the catalogue declares its stamped programs");
+    let span = timeline::Span::new(0, 1_999).expect("span");
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let placements = declared.iter().enumerate().map(|(i, &view)| Placement { key: i as u64, view, options: fixture::default_options(view, "K000"), rect }).collect();
+    let probe = Page::new(placements, span).expect("a page of every stamped view");
+    let units = fixture::collect_units(&probe);
+    drop(probe);
+    let built = fixture::build_fixture("stamped", &fixture::FixtureConfig::mod_default(300, 2_000), &units);
+    let mut store = Store::new(built.cache.clone(), built.recording.clone(), built.span, catalogue::dataset);
+    let mut failures = Vec::new();
+    for view in &declared {
+        let options = fixture::default_options(view, "K000");
+        let mut sources = view.sources(&options).expect("its sources").into_iter();
+        let primary = sources.next().expect("a first read");
+        let reads = view.sides();
+        for hour in [264, 1_032] {
+            let Some(state) = table_at(&mut store, &primary, hour) else { panic!("{}: its table is read at {hour}", view.id()) };
+            let sides: Vec<views::Side> = sources.clone().map(|side| table_at(&mut store, &side, hour).map_or_else(|| views::Side::Without(std::sync::Arc::from("not read")), views::Side::Read)).collect();
+            let beside = views::Beside::new(&reads, &sides);
+            let state = if primary.descriptor.shape == dataset::Shape::Series { views::series::label_state(&state, &beside) } else { state };
+            for later in [hour + 1, hour + 8_760] {
+                let checked = match view.program {
+                    views::Program::Stamped(views::Stamped::Bars(p)) => stamp_only(p, &options, &state, &beside, hour, later),
+                    views::Program::Stamped(views::Stamped::Table(p)) => stamp_only(p, &options, &state, &beside, hour, later),
+                    views::Program::Stamped(views::Stamped::Meter(p)) => stamp_only(p, &options, &state, &beside, hour, later),
+                    views::Program::Stamped(views::Stamped::Breakdown(p)) => stamp_only(p, &options, &state, &beside, hour, later),
+                    views::Program::Stamped(views::Stamped::Card(p)) => stamp_only(p, &options, &state, &beside, hour, later),
+                    views::Program::Stamped(views::Stamped::Flow(p)) => stamp_only(p, &options, &state, &beside, hour, later),
+                    views::Program::Stamped(views::Stamped::HeatMatrix(p)) => stamp_only(p, &options, &state, &beside, hour, later),
+                    _ => unreachable!("only stamped programs are checked"),
+                };
+                if let Err(why) = checked {
+                    failures.push(format!("{} (table of {hour}): {why}", view.id()));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "a stamped program read the hour beyond its stamp:\n{}", failures.join("\n"));
 }
