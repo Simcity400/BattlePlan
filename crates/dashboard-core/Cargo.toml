@@ -70,7 +70,6 @@ test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-smallvec = { workspace = true }
 unify-winapi-util = { workspace = true }
-uuid = { version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-country-names = { workspace = true, features = ["test-support"] }

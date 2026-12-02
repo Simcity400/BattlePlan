@@ -112,7 +112,6 @@ replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-indexmap = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-smallvec = { workspace = true }
@@ -120,7 +119,6 @@ unify-wgpu = { workspace = true }
 unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 unify-windows-core = { workspace = true }
-uuid = { version = "1.26.0", default-features = false, features = ["default", "rng", "serde", "std", "v4"] }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 content-reader-gui = { workspace = true, features = ["test-support"] }
@@ -140,7 +138,6 @@ replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-indexmap = { workspace = true }
 unify-log = { workspace = true }
 unify-rustix = { workspace = true }
 unify-wayland-backend = { workspace = true }

@@ -98,7 +98,6 @@ replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-smallvec = { workspace = true }
-unify-uuid = { workspace = true }
 unify-winapi-util = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
