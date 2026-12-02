@@ -46,8 +46,18 @@ pub const SHORTER: &str = "Shorter";
 pub const TALLER: &str = "Taller";
 pub const MOVE_OR_RESIZE: &str = "Move or resize";
 pub const RESIZE: &str = "Resize";
+pub const FOLLOW_HEADER: &str = "Follow header country";
+pub const CLEAR_COUNTRY: &str = "Clear";
+pub const CLEAR_COUNTRIES: &str = "Clear selection";
+pub const CHANGE_COUNTRY: &str = "Change country…";
+pub const CHANGE_COUNTRIES: &str = "Change countries…";
 const CANCELLED: &str = "drag cancelled";
 const TRAVEL: &str = "drag travel";
+
+pub struct CountryChooser<'a> {
+    pub list: &'a [crate::header::Country],
+    pub flags: &'a BTreeMap<std::sync::Arc<str>, egui::TextureId>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spot {
@@ -303,7 +313,8 @@ pub fn view_name(entry: &ViewEntry) -> String {
     }
 }
 
-pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
+#[expect(clippy::too_many_arguments, reason = "overlay pass gathers each frame-owned overlay input without allocating a wrapper")]
+pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, unavailable: &BTreeMap<ViewRef, String>, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>) {
     if let Some((draft, panel)) = editing(app) {
         egui::Area::new(Id::new("edit overlay")).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(grid);
@@ -355,7 +366,7 @@ pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid:
         Frames::Resting { .. } => {}
         Frames::Open { placement, popover, .. } => {
             if let (Some(spot), Some(chosen)) = (spots.iter().find(|spot| spot.placement == *placement), app.pages().placement(*placement)) {
-                popover_area(ctx, kit, app, spot, chosen, *popover, acts);
+                popover_area(ctx, kit, app, spot, chosen, *popover, chooser, acts);
             }
         }
         Frames::Undoable { placement, left, .. } => {
@@ -497,7 +508,8 @@ pub fn popover_name(popover: Popover) -> &'static str {
     }
 }
 
-fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, popover: Popover, acts: &mut Vec<Act>) {
+#[expect(clippy::too_many_arguments, reason = "popover renders one placement with its shared country chooser")]
+fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, popover: Popover, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let at = egui::pos2(spot.rect.right() - c.popover_width, spot.rect.top() + kit.bar);
     let id = placement.id;
@@ -520,7 +532,7 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
             };
             let set = |change: Change| frames(FramesEvent::Set(id, change));
             match popover {
-                Popover::Settings => settings(ui, kit, app, placement, entry, acts, &set),
+                Popover::Settings => settings(ui, kit, app, placement, entry, chooser, acts, &set),
                 Popover::View => {
                     for (other, label) in own_views(&placement.view.kind) {
                         if kit_ui::row(ui, kit, other == placement.view, &label).clicked() && other != placement.view {
@@ -528,7 +540,7 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
                         }
                     }
                 }
-                Popover::Countries => countries(ui, kit, placement, entry, acts, &set),
+                Popover::Countries => countries(ui, kit, placement, entry, chooser, acts, &set),
                 Popover::Time => time(ui, kit, app, placement, entry, acts, &set),
             }
             ui.separator();
@@ -537,12 +549,17 @@ fn popover_area(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placemen
             }
         });
     });
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) || response.response.clicked_elsewhere() && ctx.input(|input| input.pointer.any_pressed()) && !response.response.rect.contains(ctx.input(|input| input.pointer.interact_pos().unwrap_or_default())) {
+    if popover != Popover::Settings && ctx.input(|input| input.key_pressed(egui::Key::F10) && input.modifiers.shift) {
+        acts.push(frames(FramesEvent::Open(id, Popover::Settings)));
+    } else if ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        || response.response.clicked_elsewhere() && ctx.input(|input| input.pointer.any_pressed()) && !response.response.rect.contains(ctx.input(|input| input.pointer.interact_pos().unwrap_or_default()))
+    {
         acts.push(frames(FramesEvent::Close));
     }
 }
 
-fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEntry, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+#[expect(clippy::too_many_arguments, reason = "settings section summarises country choices and writes placement changes")]
+fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
     let c = &kit.c;
     let id = placement.id;
     kit_ui::group(ui, kit, TITLE);
@@ -555,8 +572,29 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
         acts.push(set(Change::Title(given)));
     }
     for option in &entry.options {
-        if let Some(value) = option_control(ui, kit, option, placement.options.get(&option.name)) {
-            acts.push(set(Change::Option(option.name.clone(), value)));
+        match option.kind {
+            OptionKind::Country | OptionKind::Countries => {
+                kit_ui::group(ui, kit, &option.label);
+                let label_of = |tag: &str| chooser.list.iter().find(|country| country.tag == tag).map(crate::header::Country::label).unwrap_or_else(|| tag.to_owned());
+                let summary = match placement.options.get(&option.name) {
+                    Some(OptionValue::Country(Some(tag))) => label_of(tag),
+                    Some(OptionValue::Countries(tags)) if !tags.is_empty() => tags.iter().map(|tag| label_of(tag)).collect::<Vec<_>>().join(", "),
+                    _ if option.kind == OptionKind::Country && option.name == app_state::layout::COUNTRY_OPTION => FOLLOW_HEADER.to_owned(),
+                    _ => "None".to_owned(),
+                };
+                let action = if option.kind == OptionKind::Country { CHANGE_COUNTRY } else { CHANGE_COUNTRIES };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(kit.text(summary, scene_style::TypeRole::Body, c.overlay_quiet_ink));
+                    if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, action).clicked() {
+                        acts.push(frames(FramesEvent::Open(id, Popover::Countries)));
+                    }
+                });
+            }
+            _ => {
+                if let Some(value) = option_control(ui, kit, option, placement.options.get(&option.name)) {
+                    acts.push(set(Change::Option(option.name.clone(), value)));
+                }
+            }
         }
     }
     kit_ui::group(ui, kit, ZOOM);
@@ -593,8 +631,7 @@ pub fn option_control(ui: &mut Ui, kit: &Kit, option: &OptionEntry, value: Optio
         OptionKind::Choice { choices, default } => choice_option(ui, kit, choices, default, value),
         OptionKind::Toggle { default } => toggle_option(ui, &option.label, *default, value),
         OptionKind::Count { min, max, default } => count_option(ui, &option.label, *min, *max, *default, value),
-        OptionKind::Country => country_option(ui, kit, option, value),
-        OptionKind::Countries => countries_option(ui, kit, option, value),
+        OptionKind::Country | OptionKind::Countries => None,
     }
 }
 
@@ -647,46 +684,121 @@ pub fn keep(ui: &Ui, id: Id, text: &str) {
     ui.data_mut(|data| data.insert_temp(id, text.to_owned()));
 }
 
-fn tags_field(ui: &mut Ui, kit: &Kit, option: &OptionEntry, given: String) -> Option<Vec<String>> {
-    let id = Id::new(("option", option.name.as_str()));
-    let mut text = drafted(ui, id, given.clone());
-    let response = kit_ui::field(ui, kit, &mut text, &option.label, id);
-    keep(ui, id, &text);
-    (response.lost_focus() && text != given).then(|| text.split([',', ' ']).map(str::trim).filter(|tag| !tag.is_empty()).map(str::to_uppercase).collect())
-}
-
-fn country_option(ui: &mut Ui, kit: &Kit, option: &OptionEntry, value: Option<&OptionValue>) -> Option<OptionValue> {
-    let given = match value {
-        Some(OptionValue::Country(Some(tag))) => tag.clone(),
-        _ => String::new(),
-    };
-    tags_field(ui, kit, option, given).map(|tags| OptionValue::Country(tags.into_iter().next()))
-}
-
-fn countries_option(ui: &mut Ui, kit: &Kit, option: &OptionEntry, value: Option<&OptionValue>) -> Option<OptionValue> {
-    let given = match value {
-        Some(OptionValue::Countries(tags)) => tags.join(", "),
-        _ => String::new(),
-    };
-    tags_field(ui, kit, option, given).map(OptionValue::Countries)
-}
-
 pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
 
 fn country_options(entry: &ViewEntry) -> impl Iterator<Item = &OptionEntry> {
     entry.options.iter().filter(|option| matches!(option.kind, OptionKind::Country | OptionKind::Countries))
 }
 
-fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+fn country_row(ui: &mut Ui, kit: &Kit, country: &crate::header::Country, flags: &BTreeMap<std::sync::Arc<str>, egui::TextureId>, selected: bool) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        if let Some(texture) = country.art.as_ref().and_then(|art| flags.get(art)) {
+            ui.add(egui::Image::new((*texture, Vec2::new(kit.c.tooltip_row_flag_width, kit.c.tooltip_row_flag_height))));
+        }
+        clicked = kit_ui::row(ui, kit, selected, &country.label()).clicked();
+    });
+    clicked
+}
+
+fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
+    let c = &kit.c;
     let mut offered = false;
     for option in country_options(entry) {
         offered = true;
-        if let Some(value) = option_control(ui, kit, option, placement.options.get(&option.name)) {
-            acts.push(set(Change::Option(option.name.clone(), value)));
+        kit_ui::group(ui, kit, &option.label);
+        let search_id = Id::new(("country search", placement.id.0, option.name.as_str()));
+        let mut query = drafted(ui, search_id, String::new());
+        kit_ui::field(ui, kit, &mut query, crate::header::FIND_COUNTRY, search_id);
+        keep(ui, search_id, &query);
+        let needle = query.trim().to_lowercase();
+        let filtered: Vec<&crate::header::Country> = chooser
+            .list
+            .iter()
+            .filter(|country| needle.is_empty() || country.label().to_lowercase().contains(&needle) || country.tag.to_lowercase().contains(&needle))
+            .collect();
+        match option.kind {
+            OptionKind::Country => {
+                let current = match placement.options.get(&option.name) {
+                    Some(OptionValue::Country(Some(tag))) => Some(tag.as_str()),
+                    _ => None,
+                };
+                let unset = if option.name == app_state::layout::COUNTRY_OPTION { FOLLOW_HEADER } else { CLEAR_COUNTRY };
+                if kit_ui::row(ui, kit, current.is_none(), unset).clicked() && current.is_some() {
+                    acts.push(set(Change::Option(option.name.clone(), OptionValue::Country(None))));
+                }
+                if let Some(tag) = current
+                    && !chooser.list.is_empty()
+                    && !chooser.list.iter().any(|country| country.tag == tag)
+                {
+                    ui.label(kit.text(format!("{tag} isn’t in this recording at this date."), scene_style::TypeRole::Body, c.overlay_quiet_ink));
+                }
+                if filtered.is_empty() {
+                    let message = if query.trim().is_empty() {
+                        "No countries at this date.".to_owned()
+                    } else {
+                        format!("{} isn’t in this recording at this date.", query.trim())
+                    };
+                    ui.label(kit.text(message, scene_style::TypeRole::Body, c.overlay_quiet_ink));
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("countries", placement.id.0, option.name.as_str()))
+                        .max_height(c.picker_height)
+                        .show_rows(ui, c.row_height, filtered.len(), |ui, range| {
+                            for country in &filtered[range] {
+                                let selected = current == Some(country.tag.as_str());
+                                if country_row(ui, kit, country, chooser.flags, selected) {
+                                    acts.push(set(Change::Option(option.name.clone(), OptionValue::Country(Some(country.tag.clone())))));
+                                }
+                            }
+                        });
+                }
+            }
+            OptionKind::Countries => {
+                let chosen: Vec<String> = match placement.options.get(&option.name) {
+                    Some(OptionValue::Countries(tags)) => tags.clone(),
+                    _ => Vec::new(),
+                };
+                if !chosen.is_empty() && kit_ui::row(ui, kit, false, CLEAR_COUNTRIES).clicked() {
+                    acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(Vec::new()))));
+                }
+                if !chooser.list.is_empty() {
+                    for tag in chosen.iter().filter(|tag| !chooser.list.iter().any(|country| country.tag == **tag)) {
+                        ui.label(kit.text(format!("{tag} isn’t in this recording at this date."), scene_style::TypeRole::Body, c.overlay_quiet_ink));
+                    }
+                }
+                if filtered.is_empty() {
+                    let message = if query.trim().is_empty() {
+                        "No countries at this date.".to_owned()
+                    } else {
+                        format!("{} isn’t in this recording at this date.", query.trim())
+                    };
+                    ui.label(kit.text(message, scene_style::TypeRole::Body, c.overlay_quiet_ink));
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("countries", placement.id.0, option.name.as_str()))
+                        .max_height(c.picker_height)
+                        .show_rows(ui, c.row_height, filtered.len(), |ui, range| {
+                            for country in &filtered[range] {
+                                let selected = chosen.iter().any(|tag| tag == &country.tag);
+                                if country_row(ui, kit, country, chooser.flags, selected) {
+                                    let mut next = chosen.clone();
+                                    if let Some(at) = next.iter().position(|tag| tag == &country.tag) {
+                                        next.remove(at);
+                                    } else {
+                                        next.push(country.tag.clone());
+                                    }
+                                    acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(next))));
+                                }
+                            }
+                        });
+                }
+            }
+            _ => {}
         }
     }
     if !offered {
-        ui.label(kit.text(NO_COUNTRY_CHOICE, scene_style::TypeRole::Body, kit.c.overlay_quiet_ink));
+        ui.label(kit.text(NO_COUNTRY_CHOICE, scene_style::TypeRole::Body, c.overlay_quiet_ink));
     }
 }
 

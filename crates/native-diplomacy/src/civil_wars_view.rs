@@ -1,0 +1,400 @@
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap};
+
+use dataset::stream::Dark;
+use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
+use game_model::civil_wars::{Listing, episode_id, group_episodes, side_order, side_spans};
+use views::common::COUNTRIES;
+use views::series::{LABELS, Labels};
+use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
+use widget_core::model::{Darkness, Paint, Valid};
+use widget_core::value::Reason;
+use widget_core::{Text, TextValue};
+use widget_timeline::{Gap, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until};
+
+use crate::civil_wars::{CIVIL_WARS, civil_war_a, civil_war_b};
+
+pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended civil wars", kind: OptionKind::Toggle { default: true } };
+pub const OUTCOME_NOT_RECORDED: &str = "Civil war outcome is not recorded: annexation events are not read by this history stream yet";
+
+const OPTIONS: &[OptionSpec] = &[COUNTRIES, ENDED];
+const READS: &[Read] = &[Read { dataset: &CIVIL_WARS, params: &[] }, LABELS];
+const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
+const UNREASONED: &str = "The recording gives no reason.";
+
+fn reason(text: &str) -> Reason {
+    dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
+}
+
+fn data_paint(paint: Option<Paint>) -> Option<Paint> {
+    match paint {
+        Some(Paint::Role(_)) | None => None,
+        Some(other) => Some(other),
+    }
+}
+
+fn darkness(dark: &Dark) -> Darkness {
+    match dark {
+        Dark::Gap(_) => Darkness::Gap,
+        Dark::Blind(_) => Darkness::Blind,
+    }
+}
+
+fn replay_gains(replay: &mut HistoryReplay, gains: &[(i32, Gain)], after: Option<i32>, through: i32, gaps: &mut Vec<Gap>) {
+    for (hour, gain) in gains {
+        if after.is_some_and(|after| *hour <= after) || *hour > through {
+            continue;
+        }
+        if let Gain::History { hour, records } = gain {
+            for event in replay.hour(*hour, records) {
+                match event {
+                    HistoryEvent::GapBegins { hour, dark } if gaps.last().is_none_or(|g| g.last.is_some()) => {
+                        gaps.push(Gap { first: hour, last: None, kind: Darkness::Gap, reason: reason(dark.reason()) });
+                    }
+                    HistoryEvent::GapEnds { last } => {
+                        if let Some(g) = gaps.last_mut().filter(|g| g.last.is_none()) {
+                            g.last = Some(last.max(g.first));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let (Some(g), Some(dark)) = (gaps.last_mut().filter(|g| g.last.is_none()), replay.dark()) {
+                g.kind = darkness(dark);
+            }
+        }
+    }
+}
+
+fn war_title(lead_name: TextValue) -> TextValue {
+    match lead_name {
+        TextValue::Known(text) => match Text::new(format!("Civil war in {}", text.as_str())) {
+            Ok(joined) => TextValue::Known(joined),
+            Err(_) => TextValue::Known(text),
+        },
+        TextValue::Partial { text, reason, bound } => match Text::new(format!("Civil war in {}", text.as_str())) {
+            Ok(joined) => TextValue::Partial { text: joined, reason, bound },
+            Err(_) => TextValue::Partial { text, reason, bound },
+        },
+        other => other,
+    }
+}
+
+struct Episode {
+    id: String,
+    first: i32,
+    last: i32,
+    ongoing: bool,
+    held_before: bool,
+    unseen: bool,
+    order: Vec<u32>,
+    sides: Vec<SideEntry>,
+}
+
+struct SideEntry {
+    slot: u32,
+    first: i32,
+    last: i32,
+    ongoing: bool,
+    held_before: bool,
+    unseen: bool,
+}
+
+fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimelineModel>, String> {
+    if !matches!(slice.window.base, Base::History { .. }) {
+        return Err(NOT_HISTORY.to_owned());
+    }
+    let countries = Labels::of(beside);
+    let selected = options.countries(COUNTRIES.name);
+    let filter_slots: Option<BTreeSet<u32>> = if selected.is_empty() {
+        None
+    } else {
+        match beside.of(LABELS.dataset) {
+            None => return Err("This timeline reads no country names (world.countries), so it cannot filter by country.".to_owned()),
+            Some(Side::Without(why)) => return Err(why.to_string()),
+            Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned()),
+            Some(Side::Read(_)) => {}
+        }
+        Some(selected.iter().flat_map(|tag| countries.slots(tag)).filter_map(|s| u32::try_from(s).ok()).collect())
+    };
+
+    let include_ended = options.toggle(ENDED.name);
+    let first = slice.window.first;
+    let hour = hour.min(slice.through).max(first);
+
+    let mut replay = HistoryReplay::default();
+    let mut gaps: Vec<Gap> = Vec::new();
+    slice.window.gains(None, hour, |g| replay_gains(&mut replay, g, None, hour, &mut gaps));
+    let runs = replay.shown(first).runs;
+
+    let mut listings = Vec::with_capacity(runs.len());
+    let mut meta: HashMap<(u32, u32, i32), Run> = HashMap::with_capacity(runs.len());
+    for run in runs {
+        let a = civil_war_a(run.key);
+        let b = civil_war_b(run.key);
+        let listing = Listing { a, b, first: run.start, last: run.end.unwrap_or(hour).max(run.start) };
+        meta.insert((a, b, run.start), run);
+        listings.push(listing);
+    }
+
+    let mut matched_total = 0usize;
+    let mut episodes: Vec<Episode> = Vec::new();
+    for group in group_episodes(listings) {
+        let spans = side_spans(&group);
+        let order = side_order(&spans);
+        if let Some(allowed) = &filter_slots
+            && !order.iter().any(|slot| allowed.contains(slot))
+        {
+            continue;
+        }
+        let war_first = group.iter().map(|l| l.first).min().unwrap_or(first);
+        let war_last = group.iter().map(|l| l.last).max().unwrap_or(war_first);
+        let group_runs: Vec<(Listing, Run)> = group.iter().filter_map(|&l| Some((l, *meta.get(&(l.a, l.b, l.first))?))).collect();
+        let ongoing = group_runs.iter().any(|(_, r)| r.end.is_none());
+        matched_total += 1;
+        if !include_ended && !ongoing {
+            continue;
+        }
+        let held_before = group_runs.iter().filter(|(l, _)| l.first == war_first).all(|(_, r)| r.held_before);
+        let unseen = !ongoing && group_runs.iter().filter(|(l, _)| l.last == war_last).all(|(_, r)| r.unseen);
+        let lead = order.first().copied().unwrap_or(0);
+        let id = episode_id(war_first, lead);
+        let sides = order
+            .iter()
+            .map(|&slot| {
+                let (side_first, side_last) = spans[&slot];
+                let side_ongoing = group_runs.iter().any(|(l, r)| (l.a == slot || l.b == slot) && r.end.is_none());
+                let side_held_before = group_runs.iter().filter(|(l, _)| (l.a == slot || l.b == slot) && l.first == side_first).all(|(_, r)| r.held_before);
+                let side_unseen = !side_ongoing && group_runs.iter().filter(|(l, _)| (l.a == slot || l.b == slot) && l.last == side_last).all(|(_, r)| r.unseen);
+                SideEntry { slot, first: side_first, last: side_last, ongoing: side_ongoing, held_before: side_held_before, unseen: side_unseen }
+            })
+            .collect();
+        episodes.push(Episode { id, first: war_first, last: war_last, ongoing, held_before, unseen, order, sides });
+    }
+
+    episodes.sort_by(|a, b| (!a.ongoing).cmp(&(!b.ongoing)).then_with(|| Reverse(a.first).cmp(&Reverse(b.first))).then_with(|| a.id.cmp(&b.id)));
+
+    let mut b = TimelineBuilder::new(hour, first);
+    if episodes.is_empty() {
+        let empty = if filter_slots.is_some() && matched_total == 0 {
+            "No civil wars for these countries."
+        } else if matched_total > 0 {
+            "No ongoing civil wars."
+        } else {
+            "No civil wars yet."
+        };
+        b.empty(Text::new(empty).expect("a fixed sentence"));
+    }
+    for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
+        b.gap(g.first.max(first), g.last, g.kind, g.reason);
+    }
+
+    for episode in episodes {
+        let war_key = format!("cw:{}", episode.id);
+        let lead = episode.order.first().copied().unwrap_or(0);
+        let (lead_name, lead_paint, lead_art) = countries.who(u64::from(lead));
+        let lead_paint = data_paint(lead_paint);
+        let title = war_title(lead_name);
+        let sub = if episode.ongoing {
+            TextValue::Known(Text::new(format!("Ongoing \u{00b7} {} sides", episode.sides.len())).expect("a fixed status"))
+        } else {
+            TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED))
+        };
+        let outcome = if episode.ongoing {
+            TextValue::Known(Text::new("Ongoing").expect("a fixed status"))
+        } else {
+            TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED))
+        };
+
+        let mut group = b.group(&war_key, title.clone()).sub(sub).outcome(outcome).opens(episode.ongoing);
+        if let Some(paint) = lead_paint {
+            group = group.swatch(paint);
+        }
+        if let Some(art) = lead_art {
+            group = group.flag(art);
+        }
+        if let Some(&second) = episode.order.get(1) {
+            let (second_name, _, second_art) = countries.who(u64::from(second));
+            group.pair(second_name, second_art);
+        }
+
+        let war_end = (!episode.ongoing).then_some(episode.last.max(episode.first));
+        let mut war_run = if war_end == Some(episode.first) {
+            b.event(&war_key, "war", episode.first)
+        } else {
+            b.run(&war_key, "war", episode.first, war_end)
+        };
+        war_run = war_run
+            .label(title)
+            .since(if episode.held_before { Since::HeldBefore } else { Since::Seen })
+            .until(if episode.unseen { Until::Unseen } else { Until::Seen });
+        if let Some(paint) = lead_paint {
+            war_run.paint(paint);
+        }
+
+        for side in episode.sides {
+            let side_key = format!("{war_key}:s:{}", side.slot);
+            let (side_name, side_paint, side_art) = countries.who(u64::from(side.slot));
+            let side_paint = data_paint(side_paint);
+            let mut lane = b.lane(&side_key, side_name.clone()).within(&war_key);
+            if let Some(paint) = side_paint {
+                lane = lane.swatch(paint);
+            }
+            if let Some(art) = side_art {
+                lane.flag(art);
+            }
+            let side_end = (!side.ongoing).then_some(side.last.max(side.first));
+            let side_id = format!("s:{}", side.slot);
+            let mut run = if side_end == Some(side.first) {
+                b.event(&side_key, &side_id, side.first)
+            } else {
+                b.run(&side_key, &side_id, side.first, side_end)
+            };
+            run = run
+                .label(side_name)
+                .since(if side.held_before { Since::HeldBefore } else { Since::Seen })
+                .until(if side.unseen { Until::Unseen } else { Until::Seen });
+            if let Some(paint) = side_paint {
+                run.paint(paint);
+            }
+        }
+    }
+
+    b.build().map_err(|e| e.to_string())
+}
+
+fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    let first = slice.window.first;
+    let target = hour.min(slice.through).max(first);
+    let base = model.hour;
+    let has_open_gap = model.spec.0.gaps.last().is_some_and(|g| g.last.is_none());
+    let quiet = target >= base
+        && !has_open_gap
+        && gains.iter().filter(|(h, _)| *h > base && *h <= target).all(|(_, gain)| match gain {
+            Gain::History { records, .. } => records.is_empty(),
+            Gain::Series(_) | Gain::Log { .. } => false,
+        });
+    if quiet {
+        let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
+        return model.apply(&delta).map_err(|e| e.to_string());
+    }
+    *model = project(options, slice, beside, target)?;
+    Ok(())
+}
+
+pub static DEFAULT: View = View {
+    kind: "civil-wars",
+    view: "default",
+    title: "Civil wars",
+    group: "Politics",
+    label: "Timeline",
+    family: Family::Timeline,
+    reads: READS,
+    options: OPTIONS,
+    choose: None,
+    program: Program::Timeline(Stepping { project, step, trailing: |_| None }),
+};
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dataset::State;
+    use dataset::stream::Decoder;
+    use dataset::stream_out::HistoryOut;
+    use views::{Beside, Gain, OptionValue, Side, Slice, Window};
+    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_core::{Art, Text, TextValue};
+    use widget_timeline::{Kind, L, kind_of, run_key};
+
+    use super::*;
+    use crate::civil_wars::civil_war_key;
+
+    #[test]
+    fn civil_wars_timeline_groups_sides_filters_steps_and_keeps_missing_named() {
+        assert_eq!(DEFAULT.hosted(), Ok(()));
+        assert!(DEFAULT.choose.is_none());
+        assert_eq!(DEFAULT.beside().len(), 1);
+        assert_eq!(DEFAULT.group, "Politics");
+        assert_eq!(DEFAULT.kind, "civil-wars");
+        assert_eq!(DEFAULT.view, "default");
+
+        let mut out = HistoryOut::new();
+        let mut decoder = Decoder::default();
+        let gains: Vec<(i32, Gain)> = (0..=6)
+            .map(|hour| {
+                out.begin(hour);
+                out.lit();
+                if (1..=2).contains(&hour) {
+                    out.present(civil_war_key(1, 2), 1, 0, hour == 1);
+                } else {
+                    out.absent(civil_war_key(1, 2));
+                }
+                if (2..=3).contains(&hour) {
+                    out.present(civil_war_key(2, 3), 2, 0, hour == 2);
+                } else {
+                    out.absent(civil_war_key(2, 3));
+                }
+                if hour >= 4 {
+                    out.present(civil_war_key(4, 9), 4, 0, hour == 4);
+                }
+                let mut bytes = Vec::new();
+                if hour == 0 {
+                    out.take(&mut Vec::new());
+                    out.seed(&mut bytes);
+                } else {
+                    out.take(&mut bytes);
+                }
+                (hour, Gain::History { hour, records: decoder.hour(hour, &bytes).unwrap() })
+            })
+            .collect();
+        let window = Window::new(views::Base::History { from: 0 }, 0, 6, gains.clone());
+
+        let known = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+        let mut countries = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        countries.push(RowKey::from("KQA#1"), vec![known("Qarn Union"), Cell::Paint(Paint::Series(1)), Cell::Art(Art::new("flag/KQA", "KQA")), known("KQA")]).unwrap();
+        countries.push(RowKey::from("KQB#2"), vec![known("Bexmark"), Cell::Paint(Paint::Series(2)), Cell::Art(Art::new("flag/KQB", "KQB")), known("KQB")]).unwrap();
+        countries.push(RowKey::from("KQC#3"), vec![known("Zedland"), Cell::Paint(Paint::Series(3)), Cell::Art(Art::new("flag/KQC", "KQC")), known("KQC")]).unwrap();
+        countries.push(RowKey::from("KQD#4"), vec![known("Vexia"), Cell::Paint(Paint::Series(4)), Cell::Art(Art::new("flag/KQD", "KQD")), known("KQD")]).unwrap();
+        let sides = [Side::Read(Arc::new(State::new(countries)))];
+        let beside = Beside::new(DEFAULT.beside(), &sides);
+
+        let opts = DEFAULT.options(Vec::new()).unwrap();
+        let model = project(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();
+
+        let lane_keys: Vec<&str> = model.lanes.rows().iter().map(|r| r.key.as_str()).collect();
+        let pos_b = lane_keys.iter().position(|k| *k == "cw:4:4").expect("ongoing war B group");
+        let pos_a = lane_keys.iter().position(|k| *k == "cw:1:1").expect("ended 3-way war A group");
+        assert!(pos_b < pos_a, "ongoing civil wars sort before ended ones: {lane_keys:?}");
+        assert_eq!(kind_of(&model.lanes.rows()[pos_b]), Some(Kind::Group));
+        assert_eq!(kind_of(&model.lanes.rows()[pos_a]), Some(Kind::Group));
+        assert_eq!(model.lanes.cell(pos_a, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Civil war in Qarn Union"));
+        assert!(matches!(model.lanes.cell(pos_a, L::Sub.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("outcome")), "ended war keeps outcome honestly not recorded");
+        assert_eq!(model.lanes.cell(pos_b, L::Sub.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ongoing · 2 sides"));
+
+        assert!(model.lanes.position(&RowKey::from("cw:1:1:s:1")).is_some());
+        assert!(model.lanes.position(&RowKey::from("cw:1:1:s:2")).is_some());
+        assert!(model.lanes.position(&RowKey::from("cw:1:1:s:3")).is_some());
+        assert!(model.runs.row(&run_key("cw:1:1", "war")).is_some());
+        let missing_side = model.lanes.position(&RowKey::from("cw:4:4:s:9")).expect("side 9 lane");
+        assert!(matches!(model.lanes.cell(missing_side, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")));
+
+        let ongoing_only = DEFAULT.options(vec![("ended".into(), OptionValue::Toggle(false))]).unwrap();
+        let filtered = project(&ongoing_only, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();
+        assert!(filtered.lanes.position(&RowKey::from("cw:4:4")).is_some());
+        assert!(filtered.lanes.position(&RowKey::from("cw:1:1")).is_none(), "ended civil war hidden when ended=false");
+
+        let by_country = DEFAULT.options(vec![("countries".into(), OptionValue::Countries(vec![Arc::from("KQA")]))]).unwrap();
+        let filtered_country = project(&by_country, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();
+        assert!(filtered_country.lanes.position(&RowKey::from("cw:1:1")).is_some());
+        assert!(filtered_country.lanes.position(&RowKey::from("cw:4:4")).is_none());
+
+        let mut stepped = project(&opts, &Slice { window: Arc::clone(&window), through: 3 }, &beside, 3).unwrap();
+        step(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &beside, &mut stepped, &gains, 6).unwrap();
+        assert_eq!(*stepped, *model, "stepping across war opening matches projection");
+
+        let mut quiet = project(&opts, &Slice { window: Arc::clone(&window), through: 5 }, &beside, 5).unwrap();
+        step(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &beside, &mut quiet, &gains, 6).unwrap();
+        assert_eq!(*quiet, *model, "stepping across quiet hour matches projection");
+    }
+}

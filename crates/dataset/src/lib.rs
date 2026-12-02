@@ -14,6 +14,8 @@ pub mod history;
 pub mod holders;
 mod identity;
 pub mod level;
+pub mod log;
+pub mod log_read;
 mod names;
 pub mod parts;
 pub mod rows;
@@ -37,24 +39,6 @@ pub use store::{BAKE_EPOCH, CHUNK_HOURS, Discovered, Failure, Level, Manifest, R
 #[cfg(any(test, feature = "test-support"))]
 pub use store::{discard_unit_between, manifest_path_at, unit_keys_at};
 
-pub static DATASETS: &[&Dataset] = &[&army::DATASET, &factories::DATASET, &countries::DATASET, &holders::DATASET];
-
-pub fn datasets() -> impl Iterator<Item = &'static Dataset> {
-    DATASETS.iter().copied()
-}
-
-pub fn dataset(name: &str) -> Option<&'static Dataset> {
-    datasets().find(|d| d.descriptor.name == name)
-}
-
-pub fn all() -> impl Iterator<Item = &'static Descriptor> {
-    datasets().map(|d| d.descriptor)
-}
-
-pub fn find(name: &str) -> Option<&'static Descriptor> {
-    dataset(name).map(|d| d.descriptor)
-}
-
 #[cfg(test)]
 mod fold_tests;
 #[cfg(test)]
@@ -63,6 +47,8 @@ mod chart_read_tests;
 mod history_tests;
 #[cfg(test)]
 mod level_tests;
+#[cfg(test)]
+mod log_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]

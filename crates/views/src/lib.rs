@@ -6,8 +6,9 @@ mod factories;
 pub mod history;
 mod labels;
 pub mod lanes;
-pub mod matrix;
 mod lines;
+pub mod log;
+pub mod matrix;
 mod options;
 pub mod pairs;
 pub mod series;
@@ -23,7 +24,7 @@ use widget_core::model::Valid;
 
 pub use dataset;
 pub use options::{OptionError, OptionKind, OptionSpec, OptionValue, Options};
-pub use window::{Base, Gain, Scope, Slice, Window};
+pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
@@ -120,6 +121,7 @@ pub enum Program {
     TimeChart(Stepping<widget_time_chart::TimeChartModel>),
     Timeline(Stepping<widget_timeline::TimelineModel>),
     HeatLanes(Stepping<widget_heat::LanesModel>),
+    Log(log::LogProgram),
 }
 
 impl Program {
@@ -128,6 +130,7 @@ impl Program {
             Program::TimeChart(s) => Some((s.trailing)(options)),
             Program::Timeline(s) => Some((s.trailing)(options)),
             Program::HeatLanes(s) => Some((s.trailing)(options)),
+            Program::Log(_) => Some(None),
             Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) | Program::Meter(_) | Program::Breakdown(_) | Program::Card(_) | Program::Flow(_) | Program::HeatMatrix(_) => None,
         }
     }
@@ -147,6 +150,7 @@ impl fmt::Debug for Program {
             Program::TimeChart(_) => "TimeChart",
             Program::Timeline(_) => "Timeline",
             Program::HeatLanes(_) => "HeatLanes",
+            Program::Log(_) => "Log",
         })
     }
 }

@@ -58,6 +58,14 @@ pub struct Showing {
     pub recording: RecordingId,
     pub path: PathBuf,
     pub branch: u64,
+    pub revision: String,
+    pub joins: crate::session::Joins,
+}
+
+impl Showing {
+    fn same_history(&self, other: &Showing) -> bool {
+        (&self.recording, &self.revision, &self.joins) == (&other.recording, &other.revision, &other.joins)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,7 +181,7 @@ impl Map {
         }
         let camera = self.camera().clone();
         let live: Vec<MapEffect> = self.awaiting().into_iter().map(|token| MapEffect::Destroy { token }).collect();
-        let same = self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.recording == next.recording);
+        let same = self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.same_history(next));
         match (&mut self.state, next) {
             (MapView::Closed { showing, .. }, next) => {
                 *showing = next;

@@ -7,6 +7,7 @@ pub enum Shape {
     Table,
     Series,
     History,
+    Log,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,11 +33,12 @@ pub struct ColumnSpec {
     pub meaning: &'static str,
     pub family: bool,
     pub decimals: u8,
+    pub indexed: bool,
 }
 
 impl ColumnSpec {
     pub const fn new(key: &'static str, kind: CellKind, meaning: &'static str) -> Self {
-        Self { key, label: key, kind, unit: None, meaning, family: false, decimals: 0 }
+        Self { key, label: key, kind, unit: None, meaning, family: false, decimals: 0, indexed: false }
     }
 
     pub const fn decimals(self, decimals: u8) -> Self {
@@ -53,6 +55,10 @@ impl ColumnSpec {
 
     pub const fn family(self) -> Self {
         Self { family: true, ..self }
+    }
+
+    pub const fn indexed(self) -> Self {
+        Self { indexed: true, ..self }
     }
 
     pub fn matches(&self, key: &str) -> bool {

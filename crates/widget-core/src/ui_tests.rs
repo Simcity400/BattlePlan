@@ -1791,3 +1791,100 @@ fn a_key_collision_becomes_a_named_widget_fault_instead_of_silently_losing_hits(
     assert!(panel.scene().faults().is_empty(), "clean rebuild clears scene faults");
     assert!(!panel.scene().owned_points().is_empty(), "clean rebuild restores owned hits");
 }
+
+struct ZoomProbe;
+
+#[derive(Clone, Debug, PartialEq)]
+struct ZoomLayout {
+    row_height: f32,
+    accent: scene_marks::Color,
+    body: Rect,
+}
+
+impl Family for ZoomProbe {
+    type Model = Count;
+    type State = ();
+    type Layout = ZoomLayout;
+    type Target = u8;
+    type Hover = ();
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &Count, _: Option<&Count>, _: &(), body: Rect, cx: &Ctx<'_>) -> ZoomLayout {
+        ZoomLayout { row_height: cx.styles.table.row_height.normal, accent: cx.ink(scene_style::ColourRole::Accent), body }
+    }
+
+    fn marks(_: &Count, layout: &ZoomLayout, _: &(), cx: &Ctx<'_>, out: &mut Out<u8>) {
+        let rect = Rect::from_size(layout.body.x0, layout.body.y0, 120.0, layout.row_height);
+        out.b.rect(scene_marks::Key::of(("zoom", "row")), rect, &scene_marks::RectStyle::fill(cx.ink(scene_style::ColourRole::Accent)));
+    }
+
+    fn reduce(_: &Count, _: &ZoomLayout, _: &(), _: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        ((), Vec::new())
+    }
+
+    fn pointed(_: &Count, _: &(), _: &ZoomLayout) -> Option<u8> {
+        None
+    }
+
+    fn tooltip(_: &Count, _: &ZoomLayout, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &Count, _: &ZoomLayout) -> Vec<Drawn> {
+        one_reading("zoom")
+    }
+}
+
+#[test]
+fn zoom_scales_a_panels_body_while_keeping_its_header_unscaled() {
+    let mut k = kit();
+    k.tokens.colour.accent = scene_style::Colour::opaque(scene_style::Srgb8 { r: 0x12, g: 0x34, b: 0x56 });
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<ZoomProbe> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_body(Body::Picture);
+    panel.set_model(crate::model::Valid::new(Count(1, 0)).unwrap(), None);
+    panel.rebuild(&cx, Fades::NONE);
+    let header_at_100 = panel.body_rect().unwrap().y0;
+    let base = panel.layout().unwrap().clone();
+
+    panel.set_zoom(1.5);
+    assert!(panel.needs_rebuild(&cx), "changing zoom marks the panel dirty");
+    panel.rebuild(&cx, Fades::NONE);
+    let header_at_150 = panel.body_rect().unwrap().y0;
+    let zoomed = panel.layout().unwrap().clone();
+
+    assert_eq!(header_at_150, header_at_100, "zoom leaves the header height unscaled");
+    assert!(zoomed.row_height > base.row_height * 1.35, "body row height scales up at 150%: {} vs {}", zoomed.row_height, base.row_height);
+    assert_eq!(zoomed.accent, base.accent, "custom theme colours survive zoom");
+
+    panel.set_zoom(1.0);
+    panel.rebuild(&cx, Fades::NONE);
+    assert_eq!(panel.layout().unwrap().row_height, base.row_height, "returning to 100% restores the unscaled row height");
+}
+
+#[test]
+fn activating_a_state_prompt_by_keyboard_or_semantic_key_emits_the_same_intent_as_a_click() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Colliding> = Panel::new(content(), subject(), (700.0, 400.0));
+    panel.set_body(Body::Choose { choice: crate::body::Choice::Country { prompt: Some("Pick a country".into()) } });
+    panel.rebuild(&cx, Fades::NONE);
+
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::ChooseCountry)]);
+    let semantics = panel.semantics();
+    let choose = semantics.iter().find(|n| n.role == Role::Button && n.name == "Choose country").expect("Choose country button");
+    assert_eq!(panel.activate(&cx, choose.key), vec![Intent::State(Action::ChooseCountry)]);
+    let country = semantics.iter().find(|n| n.role == Role::Button && n.name == "Army size: choose countries").expect("header country control");
+    assert_eq!(panel.activate(&cx, country.key), vec![Intent::Control(FrameControl::Country)]);
+    let view = semantics.iter().find(|n| n.role == Role::Button && n.name == "Mix").expect("second view button");
+    assert_eq!(panel.activate(&cx, view.key), vec![Intent::SetView(1)]);
+
+    let failure = Failure { reason: Some("table missing".into()), detail: "missing unit".into() };
+    panel.set_body(Body::Failed { failure, retry: Retry::Stream });
+    panel.rebuild(&cx, Fades::NONE);
+    let semantics = panel.semantics();
+    let details = semantics.iter().find(|n| n.role == Role::Button && n.name == "Details").expect("Details button");
+    assert_eq!(panel.activate(&cx, details.key), vec![Intent::State(Action::Details { technical: "missing unit".into() })]);
+    assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::Retry(Retry::Stream))]);
+}

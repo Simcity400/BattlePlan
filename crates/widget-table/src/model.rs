@@ -280,6 +280,13 @@ pub struct TableSpec {
     pub refused: Option<Arc<str>>,
     pub end_note: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
+    pub paged: Option<Paged>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Paged {
+    pub newer: u64,
+    pub older: u64,
 }
 
 impl Default for TableSpec {
@@ -305,6 +312,7 @@ impl Default for TableSpec {
             refused: None,
             end_note: None,
             title: None,
+            paged: None,
         }
     }
 }
@@ -1187,6 +1195,10 @@ impl Codec for TableSpec {
         opt_str(w, &self.refused);
         opt_str(w, &self.end_note);
         opt_str(w, &self.title);
+        w.opt(&self.paged, |w, p| {
+            w.u64(p.newer);
+            w.u64(p.older);
+        });
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1211,6 +1223,7 @@ impl Codec for TableSpec {
             refused: read_opt_str(r)?,
             end_note: read_opt_str(r)?,
             title: read_opt_str(r)?,
+            paged: r.opt(|r| Ok(Paged { newer: r.u64()?, older: r.u64()? }))?,
         })
     }
 }

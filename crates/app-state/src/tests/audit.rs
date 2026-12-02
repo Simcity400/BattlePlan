@@ -439,7 +439,7 @@ impl Oracle {
         }
         if app.notes().value() != &before.notes {
             let named = match next {
-                AppEvent::Note(_) | AppEvent::ChooseJoin { .. } => true,
+                AppEvent::Note(_) | AppEvent::ChooseJoin { .. } | AppEvent::Campaign(_, CampaignEvent::ChooseBranch(_)) | AppEvent::Leave(_) => true,
                 AppEvent::Map(MapSurface::Page, MapEvent::Camera(camera)) => Some(&camera.aircraft) != before.aircraft.as_ref(),
                 _ => false,
             };

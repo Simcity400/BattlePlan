@@ -84,6 +84,7 @@ fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>::zoomed(program, chart_zoom), placement, source),
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
         Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
+        Program::Log(program) => Widget::boxed(crate::hosted::Logs(program), placement, source),
     }
 }
 
@@ -97,13 +98,22 @@ fn chart_zoom(state: &ChartState) -> Option<(i32, i32)> {
 pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) -> Option<Scope> {
     let trailing = view.program.trailing(options)?;
     let px = match instance.descriptor.shape {
-        Shape::History => 0,
+        Shape::History | Shape::Log => 0,
         Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
-    Some(Scope { trailing, px, zoom: None })
+    let log = match view.program {
+        Program::Log(program) => Some(views::LogAsk { offset: 0, limit: views::log::ROWS, filter: (program.filter)(options) }),
+        _ => None,
+    };
+    Some(Scope { trailing, px, zoom: None, log })
 }
 
 type Sourced = (Instance, Option<Scope>, Vec<Instance>);
+
+fn kept_scope(scope: Scope, zoom: Option<(i32, i32)>, rows: Option<u32>) -> Scope {
+    let log = scope.log.map(|ask| views::LogAsk { offset: rows.unwrap_or(ask.offset), ..ask });
+    Scope { zoom, log, ..scope }
+}
 
 fn source_of(placement: &Placement) -> Result<Sourced, ViewError> {
     placement.view.hosted()?;
@@ -154,7 +164,8 @@ impl Page {
             let widget = match kept {
                 Some(mut widget) => {
                     let zoom = widget.zoom();
-                    let source = self.engine.source(instance, scope.map(|s| Scope { zoom, ..s }));
+                    let rows = widget.rows();
+                    let source = self.engine.source(instance, scope.map(|s| kept_scope(s, zoom, rows)));
                     let moved = source != widget.source();
                     widget.place(placement.rect, source);
                     if let Some(reading) = self.engine.held(source).filter(|_| moved && !self.hidden.contains(&placement.key)) {
@@ -196,7 +207,8 @@ impl Page {
         let source = self.widgets[widget].source();
         let placement = self.widgets[widget].placement();
         let zoom = self.widgets[widget].zoom();
-        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect).map(|s| Scope { zoom, ..s });
+        let rows = self.widgets[widget].rows();
+        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect).map(|s| kept_scope(s, zoom, rows));
         self.resource(widget, rect, scope);
     }
 
@@ -218,6 +230,18 @@ impl Page {
 
     pub fn set_views(&mut self, widget: usize, views: Option<widget_core::ViewSwitch>) {
         self.widgets[widget].set_views(views);
+    }
+
+    pub fn set_presentation(&mut self, widget: usize, presentation: crate::hosted::Presentation) {
+        self.widgets[widget].set_presentation(presentation);
+    }
+
+    pub fn activate(&mut self, widget: usize, cx: &Ctx<'_>, key: scene_marks::Key) -> Vec<Intent> {
+        let intents = self.widgets[widget].activate(cx, key);
+        if intents.contains(&Intent::State(Action::Retry(Retry::Local))) {
+            self.retry(widget);
+        }
+        intents
     }
 
     pub fn show(&mut self, widget: usize, shown: bool) {
@@ -329,6 +353,11 @@ impl Page {
         if let Some(scope) = self.engine.scope(source).filter(|s| s.zoom != zoom && s.px > 0) {
             let rect = self.widgets[widget].placement().rect;
             self.resource(widget, rect, Some(Scope { zoom, ..scope }));
+        }
+        let (source, rows) = (self.widgets[widget].source(), self.widgets[widget].rows());
+        if let Some(scope) = self.engine.scope(source).filter(|s| rows.is_some() && s.log.is_some_and(|ask| Some(ask.offset) != rows)) {
+            let rect = self.widgets[widget].placement().rect;
+            self.resource(widget, rect, Some(kept_scope(scope, scope.zoom, rows)));
         }
         handled
     }

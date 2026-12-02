@@ -5,16 +5,12 @@ use timeline::{Codec as _, Span};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
 use widget_core::{Fixed, Reason, TextValue, Value};
 
-use crate::{ParamError, State, StateCodec, catalogue, chunk_of, chunks, find};
+use crate::{ParamError, State, StateCodec, catalogue, chunk_of, chunks};
 
 #[test]
-fn registration_enumerates_every_declared_dataset() {
-    let names: Vec<&str> = crate::all().map(|d| d.name).collect();
-    assert_eq!(names, ["land.army", "world.factories", "world.countries", "world.holders"]);
-    for dataset in crate::datasets() {
+fn every_core_dataset_reads_declared_columns_and_carries_the_identity_columns() {
+    for dataset in [&crate::army::DATASET, &crate::factories::DATASET, &crate::countries::DATASET, &crate::holders::DATASET] {
         let descriptor = dataset.descriptor;
-        assert!(std::ptr::eq(find(descriptor.name).unwrap(), descriptor));
-        assert!(std::ptr::eq(crate::dataset(descriptor.name).unwrap(), dataset));
         assert!(descriptor.column("name").is_some() && descriptor.column("paint").is_some() && descriptor.column("tag").is_some());
         for input in dataset.inputs {
             for column in input.columns {

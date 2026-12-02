@@ -97,7 +97,7 @@ impl<'a> Lanes<'a> {
 fn from_of(slice: &Slice) -> Result<i32, String> {
     match &slice.window.base {
         Base::History { from } => Ok(*from),
-        Base::Series(_) => Err(NOT_HISTORY.to_owned()),
+        Base::Series(_) | Base::Log(_) => Err(NOT_HISTORY.to_owned()),
     }
 }
 

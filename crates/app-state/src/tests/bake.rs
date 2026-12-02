@@ -451,6 +451,14 @@ fn f16_two_open_revisions_of_one_campaign_prepare_their_own_missing_data() {
     assert_eq!(app.step(AppEvent::Missing { role: newer, revision: "old".into(), branch: 1, from: None, wants: Wants::default() }), Outcome::Ignored(Ignored::NotNow), "a report naming another revision than the role holds is not acted on");
 }
 
+pub fn place_saved(app: &mut crate::app::App, effects: &[AppEffect]) {
+    for effect in effects {
+        if let AppEffect::Notes(crate::document::SaveEffect::Write { token, .. }) = effect {
+            app.step(AppEvent::NotesWrite(crate::document::SaveEvent::Written(*token)));
+        }
+    }
+}
+
 #[test]
 fn r6_leaving_stops_a_bake_whose_spawn_reply_is_pending_and_waits_for_it() {
     let mut app = app();
@@ -458,6 +466,7 @@ fn r6_leaving_stops_a_bake_whose_spawn_reply_is_pending_and_waits_for_it() {
     let [(token, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
     let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
     assert!(!leave.contains(&AppEffect::Exit), "the app does not leave while its child may run: {leave:?}");
+    place_saved(&mut app, &leave);
     assert_eq!(app.leaving().kind(), "finishing");
     let started = app.step(AppEvent::Bake(BakeEvent::Started { token, pid: PID })).effects();
     assert_eq!(stopped(&started), vec![token], "the child whose reply came after leaving began is stopped");
@@ -474,6 +483,7 @@ fn leaving_names_a_child_that_will_not_go_and_leaves_without_it() {
     app.step(AppEvent::Bake(BakeEvent::Started { token, pid: PID }));
     let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
     assert_eq!(stopped(&leave), vec![token]);
+    place_saved(&mut app, &leave);
     assert!(app.prompt().is_some_and(|prompt| prompt.detail.contains("background bake")), "the finishing prompt says what it waits for: {:?}", app.prompt());
     assert!(!app.step(AppEvent::Tick(STOP_SECONDS / 2.0)).effects().contains(&AppEffect::Exit));
     let out = app.step(AppEvent::Tick(STOP_SECONDS)).effects();
@@ -488,7 +498,9 @@ fn the_closing_deadline_counts_from_the_request_and_an_abandoned_spawn_times_out
     let mut app = app();
     let role = opened(&mut app, "/r/a.battleplan", "a1");
     let [(token, _)] = spawned(&missing(&mut app, role, "a1"))[..] else { panic!() };
-    assert!(!app.step(AppEvent::Leave(Leave::Close)).effects().contains(&AppEffect::Exit));
+    let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
+    assert!(!leave.contains(&AppEffect::Exit));
+    place_saved(&mut app, &leave);
     assert!(!app.step(AppEvent::Tick(STOP_SECONDS / 2.0)).effects().contains(&AppEffect::Exit), "an abandoned spawn is waited for a while");
     let out = app.step(AppEvent::Tick(STOP_SECONDS)).effects();
     assert!(out.contains(&AppEffect::Exit), "a spawn that never answers holds the ending only until its timeout: {out:?}");

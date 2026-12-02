@@ -1126,17 +1126,6 @@ impl Viewer {
         self.harness_service.clone()
     }
 
-    pub fn new(
-        ctx: &egui::Context,
-        render_state: Option<&eframe::egui_wgpu::RenderState>,
-        config: Config,
-        options: Options,
-        error: Option<String>,
-        failure: Arc<Mutex<Option<String>>>,
-    ) -> Self {
-        Self::new_with_video_source(ctx, render_state, config, options, error, failure, None)
-    }
-
     #[expect(clippy::too_many_arguments, reason = "extends Viewer::new with verified video export replay and settings before initial load")]
     pub(crate) fn new_for_video_export(
         ctx: &egui::Context,
@@ -1159,7 +1148,7 @@ impl Viewer {
         )
     }
 
-    fn new_with_video_source(
+    pub(crate) fn new_with_video_source(
         ctx: &egui::Context,
         render_state: Option<&eframe::egui_wgpu::RenderState>,
         config: Config,
