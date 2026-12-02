@@ -223,7 +223,8 @@ pub fn render_scenes(gpu: &Gpu, text: &Arc<TextSystem>, size: (u32, u32), look: 
 }
 
 pub fn golden(name: &str, shot: &Shot) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("goldens").join(format!("{name}.png"));
+    let root = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR when it runs a test");
+    let path = Path::new(&root).join("goldens").join(format!("{name}.png"));
     if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
         shot.write_png(&path).expect("write golden");
         return;
