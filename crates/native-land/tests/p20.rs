@@ -531,6 +531,12 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     assert_eq!(model.rows().key(3).as_str(), "22-0");
     assert!(!model.rows().info(0).live);
     assert!(model.rows().info(3).live);
+    for (at, row) in page.rows.iter().rev().enumerate() {
+        let key = battles_log::battle_key(&row.occurrence).expect("every tracked battle carries its key");
+        let detail = model.rows().info(at).detail.clone().expect("a battle row opens the battle window");
+        assert_eq!(&*detail.detail, battles_log_view::DETAIL);
+        assert_eq!(&*detail.subject, format!("{}@{}.{}", key.encode(), row.occurrence.born, row.occurrence.id));
+    }
 
     let empty_page = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 99)) });
     let empty_model = (program.project)(&none, &empty_page, &beside, 26).unwrap();

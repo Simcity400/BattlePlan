@@ -15,6 +15,8 @@ use crate::battles_log::{
     STATUS_ONGOING,
 };
 
+pub const DETAIL: &str = "battle:naval";
+
 const READS: &[Read] = &[Read { dataset: &BATTLES_LOG, params: &[] }, HOLDERS];
 
 pub const EMPTY: &str = "No recorded battles match these settings.";
@@ -180,6 +182,10 @@ pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour:
             .pair(ic_lost, atk_ic, def_ic, ic_split)
             .pair(ships, atk_ships, def_ships, Vec::new())
             .status(result, status);
+        let r = match crate::battles_log::battle_key(o) {
+            Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
+            None => r,
+        };
         if is_live {
             r.live();
         }
@@ -302,6 +308,8 @@ mod tests {
         let countries_col = model.column("countries").unwrap();
         let flags_text = widget_table::exact_text(&model, 0, countries_col);
         assert!(flags_text.contains("Aldenmark") && flags_text.contains("Bexholm"), "{flags_text}");
+        let detail = model.rows().info(0).detail.clone().expect("a battle row opens the battle window");
+        assert_eq!((&*detail.detail, &*detail.subject), (DETAIL, "combat:77:2@2.0"));
 
         let opts_filter = NAVAL_BATTLES.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KQB#2"))))]).unwrap();
         assert_eq!(filter(&opts_filter), Some(Filter::one(COL_COUNTRY as u8, 2)));
