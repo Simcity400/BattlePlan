@@ -10,15 +10,6 @@ pub mod refits_view;
 pub mod repairs;
 pub mod repairs_view;
 mod yards_view;
-
-pub static DATASETS: &[dataset::Registration] = &[
-    dataset::Registration::Chain(&supremacy::DATASET),
-    dataset::Registration::Chain(&losses::DATASET),
-    dataset::Registration::Chain(&refits::DATASET),
-    dataset::Registration::Chain(&repairs::DATASET),
-];
-
-pub static VIEWS: &[&views::View] = &[&supremacy_shares::SHARES, &supremacy_timeline::TIMELINE, &losses_view::LINES, &refits_view::TABLE, &repairs_view::TABLE];
 pub mod mines;
 pub mod mines_view;
 pub mod convoys;
@@ -27,14 +18,7 @@ pub mod sinkings_log;
 pub mod sinkings_log_view;
 pub mod battles_log;
 pub mod battles_log_view;
-    dataset::Registration::Chain(&mines::DATASET),
-    dataset::Registration::Chain(&convoys::DATASET),
-    dataset::Registration::Stream(&sinkings_log::DATASET),
-    dataset::Registration::Stream(&battles_log::DATASET),
-pub static VIEWS: &[&views::View] = &[
-    &supremacy_shares::SHARES,
-    &supremacy_timeline::TIMELINE,
-    &mines_view::MINEFIELDS,
-    &convoys_view::CONVOY_HEALTH,
-    &sinkings_log_view::SHIPS_SUNK,
-    &battles_log_view::NAVAL_BATTLES,
+
+pub static DATASETS: &[dataset::Registration] = &[dataset::Registration::Chain(&supremacy::DATASET), dataset::Registration::Chain(&losses::DATASET), dataset::Registration::Chain(&refits::DATASET), dataset::Registration::Chain(&repairs::DATASET), dataset::Registration::Chain(&mines::DATASET), dataset::Registration::Chain(&convoys::DATASET), dataset::Registration::Stream(&sinkings_log::DATASET), dataset::Registration::Stream(&battles_log::DATASET)];
+
+pub static VIEWS: &[&views::View] = &[&supremacy_shares::SHARES, &supremacy_timeline::TIMELINE, &losses_view::LINES, &refits_view::TABLE, &repairs_view::TABLE, &mines_view::MINEFIELDS, &convoys_view::CONVOY_HEALTH, &sinkings_log_view::SHIPS_SUNK, &battles_log_view::NAVAL_BATTLES];
