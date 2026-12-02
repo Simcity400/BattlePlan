@@ -320,6 +320,15 @@ fn holder_tag<'a>(holders: &'a Holders, slot: u32) -> Option<&'a str> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ProjectTables<'a> {
+    slices: In<'a>,
+    programs: In<'a>,
+    characters: In<'a>,
+    portraits: In<'a>,
+    tokens: In<'a>,
+}
+
 pub struct Projects {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -489,18 +498,7 @@ impl Projects {
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "rebuild reads five recording tables beside holders")]
-    fn rebuild_country(
-        &mut self,
-        slot: u32,
-        holders: &Holders,
-        slices: &In<'_>,
-        programs: &In<'_>,
-        characters: &In<'_>,
-        portraits: &In<'_>,
-        tokens: &In<'_>,
-        hour: i32,
-    ) {
+    fn rebuild_country(&mut self, slot: u32, holders: &Holders, tables: &ProjectTables<'_>, hour: i32) {
         self.remove_country(slot);
         let Some(country) = holders.country(slot) else {
             return;
@@ -508,7 +506,7 @@ impl Projects {
         let owners: Vec<u32> = self.links_by_slot.get(&slot).into_iter().flat_map(|s| s.iter().copied()).collect();
         let readable_owners: Vec<u32> = owners
             .into_iter()
-            .filter(|&raw| self.slice_hour(slices, PROJECTS_TABLE, raw).is_some_and(|h| h <= hour))
+            .filter(|&raw| self.slice_hour(&tables.slices, PROJECTS_TABLE, raw).is_some_and(|h| h <= hour))
             .collect();
         if readable_owners.is_empty() {
             let mut cells = vec![Cell::Empty; PROJECTS.columns.len()];
@@ -528,7 +526,7 @@ impl Projects {
                 }
                 let phase = classify_phase(row.phase, row.started, row.program_ref, row.not_completed);
                 let progress = progress_value(row.phase, row.not_completed, row.prototype_progress);
-                let (name, art) = match self.lexicon.spelling(tokens, row.definition_id) {
+                let (name, art) = match self.lexicon.spelling(&tables.tokens, row.definition_id) {
                     Ok(Some(token)) => {
                         let name = resolve_project_name(&self.names, tag, token);
                         let art = resolve_project_art(&self.definitions, tag, token, &name);
@@ -540,9 +538,9 @@ impl Projects {
                     ),
                     Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty),
                 };
-                let (scientist_cell, scientist_art) = self.scientist_cells(row.program_ref, programs, characters, portraits);
+                let (scientist_cell, scientist_art) = self.scientist_cells(row.program_ref, &tables.programs, &tables.characters, &tables.portraits);
                 let completed_cell = if phase == ProjectPhase::Completed {
-                    self.completion_cell(owner, local, slices, hour)
+                    self.completion_cell(owner, local, &tables.slices, hour)
                 } else {
                     Cell::Empty
                 };
@@ -776,17 +774,18 @@ impl Fold for Projects {
             dirty.extend(holders.changed().iter().copied());
         }
 
+        let tables = ProjectTables { slices, programs, characters, portraits, tokens };
         if rebuild_all {
             let old: Vec<u32> = self.emitted.keys().copied().collect();
             for s in old {
                 self.remove_country(s);
             }
             for s in holders.slots() {
-                self.rebuild_country(s, holders, &slices, &programs, &characters, &portraits, &tokens, at.hour);
+                self.rebuild_country(s, holders, &tables, at.hour);
             }
         } else {
             for s in dirty {
-                self.rebuild_country(s, holders, &slices, &programs, &characters, &portraits, &tokens, at.hour);
+                self.rebuild_country(s, holders, &tables, at.hour);
             }
         }
         self.shown.populate(Population::default());
