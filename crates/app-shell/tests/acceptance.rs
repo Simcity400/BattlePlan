@@ -3084,6 +3084,8 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("arrange.rs", "choose", PLATE, &[]),
     ("arrange.rs", "countries", PLATE, &[]),
     ("arrange.rs", "time", PLATE, &[]),
+    ("icons.rs", "button", CHROME, &[]),
+    ("icons.rs", "button", PLATE, &[]),
     ("settings_page.rs", "nav", CHROME, &[]),
     ("settings_page.rs", "page", PAGE, &[]),
     ("settings_page.rs", "folders", PAGE, &[]),
