@@ -17,7 +17,7 @@ use windows::Win32::{
         MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
         MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES,
         MF_MT_YUV_MATRIX, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SDK_VERSION,
-        MF_SINK_WRITER_DISABLE_THROTTLING, MF_TRANSCODE_CONTAINERTYPE, MFAudioFormat_AAC,
+        MF_LOW_LATENCY, MF_SINK_WRITER_STATISTICS, MF_TRANSCODE_CONTAINERTYPE, MFAudioFormat_AAC,
         MFAudioFormat_PCM, MFMediaType_Audio, MFMediaType_Video, MFNominalRange_16_235,
         MFSTARTUP_LITE, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_NV12,
         MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
@@ -31,6 +31,8 @@ use windows::Win32::{
 use windows_core::{HRESULT, Interface, PCSTR, PCWSTR, s, w};
 
 const H264_PROFILE_HIGH: u32 = 100;
+const MAX_QUEUED_FRAMES: u64 = 4;
+const ENCODER_STALL: std::time::Duration = std::time::Duration::from_secs(30);
 const H264_PROFILE_MAIN: u32 = 77;
 const MF_VERSION: u32 = (MF_SDK_VERSION << 16) | MF_API_VERSION;
 
@@ -196,9 +198,7 @@ fn create_sink_writer(
         attrs
             .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, u32::from(hardware))
             .map_err(io::Error::other)?;
-        attrs
-            .SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)
-            .map_err(io::Error::other)?;
+        attrs.SetUINT32(&MF_LOW_LATENCY, 1).map_err(io::Error::other)?;
     }
     let wide = wide_path(path)?;
     let mut writer = None;
@@ -505,7 +505,32 @@ impl MfEncoder {
             }
         }
         self.frames += 1;
+        self.bound_queue()?;
         Ok(updated_label)
+    }
+
+    fn bound_queue(&self) -> io::Result<()> {
+        let writer = self.writer.as_ref().ok_or_else(|| io::Error::other("Media Foundation writer is already closed"))?;
+        let mut last_encoded = None;
+        let mut since = std::time::Instant::now();
+        loop {
+            let mut stats = MF_SINK_WRITER_STATISTICS { cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
+            // SAFETY: stats is a properly sized MF_SINK_WRITER_STATISTICS with cb set, and video_stream belongs to this writer.
+            unsafe { writer.GetStatistics(self.video_stream, &raw mut stats) }.map_err(|e| io::Error::other(format!("GetStatistics: {e}")))?;
+            if stats.qwNumSamplesReceived.saturating_sub(stats.qwNumSamplesEncoded) <= MAX_QUEUED_FRAMES {
+                return Ok(());
+            }
+            if last_encoded != Some(stats.qwNumSamplesEncoded) {
+                last_encoded = Some(stats.qwNumSamplesEncoded);
+                since = std::time::Instant::now();
+            } else if since.elapsed() > ENCODER_STALL {
+                return Err(io::Error::other(format!(
+                    "the H.264 encoder stopped taking frames after {} of {}",
+                    stats.qwNumSamplesEncoded, stats.qwNumSamplesReceived
+                )));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     pub(crate) fn push_audio_with(&mut self, bytes: usize, fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<()> {

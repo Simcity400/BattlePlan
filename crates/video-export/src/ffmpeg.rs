@@ -82,6 +82,14 @@ fn has_encoder(output: &str, name: &str) -> bool {
     })
 }
 
+const X264_THREAD_PIXELS: u64 = 2 * 3840 * 2160;
+const X264_MAX_THREADS: u64 = 8;
+const X264_LOOKAHEAD: &str = "5";
+
+pub fn x264_threads(width: u32, height: u32) -> u64 {
+    (X264_THREAD_PIXELS / (u64::from(width) * u64::from(height)).max(1)).clamp(1, X264_MAX_THREADS)
+}
+
 const COLOR_TAGS: [&str; 8] = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"];
 
 pub struct FfmpegSink {
@@ -136,7 +144,8 @@ impl FfmpegSink {
             .args(["-i", "pipe:0", "-c:v", encoder]);
         match encoder {
             "libx264" => {
-                cmd.args(["-preset", "medium", "-crf", &config.quality.ffmpeg_crf().to_string(), "-profile:v", "high", "-pix_fmt", "yuv420p"]);
+                cmd.args(["-preset", "medium", "-crf", &config.quality.ffmpeg_crf().to_string(), "-profile:v", "high", "-pix_fmt", "yuv420p"])
+                    .args(["-threads", &x264_threads(config.width, config.height).to_string(), "-rc-lookahead", X264_LOOKAHEAD]);
             }
             "libopenh264" => {
                 let bitrate = config.quality.target_bitrate(config.width, config.height, config.fps);

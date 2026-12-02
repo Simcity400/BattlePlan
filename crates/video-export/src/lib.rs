@@ -364,8 +364,9 @@ fn probe_one(request: &EncodeRequest, selection: &Selection, probe_stage: &Path,
     let result = (|| {
         let mut sink = open_selected(request, selection, probe_stage, control)?;
         let config = &request.video;
-        let mut nv12 = Vec::new();
-        color::rgba_to_nv12_bt709(&vec![0u8; config.rgba_frame_bytes()?], config.width as usize, config.height as usize, &mut nv12);
+        let luma = config.width as usize * config.height as usize;
+        let mut nv12 = vec![16u8; luma];
+        nv12.resize(config.nv12_frame_bytes()?, 128);
         let frame = Nv12Frame { width: config.width, height: config.height, stride: config.width, data: &nv12, color: ColorSignal::BT709_LIMITED };
         let mut pcm_frames = 0u64;
         for index in 0..PROBE_FRAMES {
