@@ -278,7 +278,7 @@ impl Machine for Input {
                 Outcome::Applied(out)
             }
             InputEvent::Grab { surface, on: true } => {
-                if self.focus != surface {
+                if self.focus != surface || !matches!(surface, Surface::Map(_)) {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
                 if self.grab == Some(surface) {
@@ -357,7 +357,6 @@ const INPUT_TABLE: &[Transition] = table! {
     "typing", "compose" => "typing" ["deliver"];
     "typing", "focus" => "idle";
     "typing", "focus" => "typing";
-    "typing", "grab" => "typing-holding" ["grab"];
     "typing", "key-down" => "typing-holding" ["deliver"];
     "typing", "paste" => "typing" ["deliver"];
     "typing", "pointer-down" => "typing-holding" ["deliver"];
@@ -366,16 +365,8 @@ const INPUT_TABLE: &[Transition] = table! {
     "typing", "wheel" => "typing" ["deliver"];
     "typing-holding", "compose" => "typing-holding" ["deliver"];
     "typing-holding", "focus" => "holding";
-    "typing-holding", "focus" => "holding" ["grab"];
-    "typing-holding", "focus" => "idle" ["grab"];
-    "typing-holding", "focus" => "typing" ["grab"];
     "typing-holding", "focus" => "typing-holding";
-    "typing-holding", "focus" => "typing-holding" ["grab"];
-    "typing-holding", "focus-lost" => "typing" ["grab"];
-    "typing-holding", "focus-lost" => "typing" ["grab", "released"];
     "typing-holding", "focus-lost" => "typing" ["released"];
-    "typing-holding", "grab" => "typing" ["grab"];
-    "typing-holding", "grab" => "typing-holding" ["grab"];
     "typing-holding", "key-down" => "typing-holding" ["deliver"];
     "typing-holding", "key-repeat" => "typing-holding" ["deliver"];
     "typing-holding", "key-up" => "typing" ["deliver"];

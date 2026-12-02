@@ -505,6 +505,24 @@ impl App {
         }
         self.follow_header(at, effects);
         self.follow_maps(effects);
+        self.follow_grab(effects);
+    }
+
+    fn map_shown(&self) -> bool {
+        self.location == Location::Map && self.maps.get(&MapSurface::Page).is_some_and(|map| matches!(map.state(), crate::map::MapView::Ready { .. }))
+    }
+
+    fn follow_grab(&mut self, effects: &mut Vec<AppEffect>) {
+        if !self.map_shown() {
+            effects.extend(self.release_grab());
+        }
+    }
+
+    fn release_grab(&mut self) -> Vec<AppEffect> {
+        match self.input.grab() {
+            Some(surface) => self.input.step(InputEvent::Grab { surface, on: false }).effects().into_iter().map(AppEffect::Input).collect(),
+            None => Vec::new(),
+        }
     }
 
     fn route(&mut self, event: AppEvent) -> Outcome<AppEffect> {
@@ -514,11 +532,7 @@ impl App {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 self.location = location;
-                let mut out = Vec::new();
-                if location != Location::Map && self.input.grab() == Some(crate::input::Surface::Map(0)) {
-                    out.extend(self.input.step(InputEvent::Grab { surface: crate::input::Surface::Map(0), on: false }).effects().into_iter().map(AppEffect::Input));
-                }
-                Outcome::Applied(out)
+                Outcome::none()
             }
             AppEvent::Load(path) => {
                 let (role, outcome) = self.campaigns.load(path);
@@ -643,19 +657,13 @@ impl App {
                 if let Some(Err(refusal)) = notes.as_ref().map(Document::check) {
                     return Outcome::Refused(refusal);
                 }
-                let release_grab = surface == MapSurface::Page && matches!(event, MapEvent::Stopped { .. } | MapEvent::NotCreated { .. });
                 let outcome = map.step(event).map(|effect| AppEffect::Map(surface, effect));
                 if outcome.applied() {
                     self.maps.insert(surface, map);
                 }
                 match (outcome, notes) {
-                    (Outcome::Applied(mut effects), notes) => {
-                        if let Some(next) = notes {
-                            effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
-                        }
-                        if release_grab && self.input.grab() == Some(crate::input::Surface::Map(0)) {
-                            effects.extend(self.input.step(InputEvent::Grab { surface: crate::input::Surface::Map(0), on: false }).effects().into_iter().map(AppEffect::Input));
-                        }
+                    (Outcome::Applied(mut effects), Some(next)) => {
+                        effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
                         Outcome::Applied(effects)
                     }
                     (outcome, _) => outcome,
@@ -856,6 +864,7 @@ impl App {
                 Ok(effects) => Outcome::Applied(effects),
                 Err(outcome) => outcome,
             },
+            AppEvent::Input(InputEvent::Grab { on: true, .. }) if !self.map_shown() => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Input(event) => {
                 let effects = match self.input.step(event).split() {
                     Ok(effects) => effects,
@@ -884,18 +893,10 @@ impl App {
                 Outcome::none()
             }
             AppEvent::Visible(true) => Outcome::Ignored(Ignored::Unchanged),
-            AppEvent::Visible(false) => {
-                let paused = self.playback.step(PlaybackEvent::Pause).map(|never| match never {});
-                let mut out = Vec::new();
-                if self.input.grab().is_some() {
-                    out.extend(self.input.step(InputEvent::FocusLost).effects().into_iter().map(AppEffect::Input));
-                }
-                if paused.applied() || !out.is_empty() {
-                    Outcome::Applied(out)
-                } else {
-                    paused
-                }
-            }
+            AppEvent::Visible(false) => match (self.playback.step(PlaybackEvent::Pause).map(|never| match never {}), self.release_grab()) {
+                (paused, released) if released.is_empty() => paused,
+                (_, released) => Outcome::Applied(released),
+            },
             AppEvent::Tick(seconds) => {
                 let outcomes = [
                     self.playback.step(PlaybackEvent::Tick(seconds)).map(|never| match never {}),
@@ -1238,9 +1239,6 @@ impl App {
         for surface in stale {
             let map = self.maps.get_mut(&surface).expect("listed above");
             effects.extend(map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
-            if surface == MapSurface::Page && self.input.grab() == Some(crate::input::Surface::Map(0)) {
-                effects.extend(self.input.step(InputEvent::Grab { surface: crate::input::Surface::Map(0), on: false }).effects().into_iter().map(AppEffect::Input));
-            }
         }
         let Some(showing) = self.showing() else { return };
         for (surface, map) in &mut self.maps {
