@@ -307,6 +307,8 @@ pub enum BakeEvent {
     #[serde(skip)]
     Missing(Order),
     #[serde(skip)]
+    Retry(Order),
+    #[serde(skip)]
     Damaged { chain: Chain, part: Part },
     Started { token: Token, pid: u32 },
     NotStarted { token: Token, why: String },
@@ -329,6 +331,7 @@ impl Kind for BakeEvent {
         match self {
             BakeEvent::Held { .. } => "held",
             BakeEvent::Missing(_) => "missing",
+            BakeEvent::Retry(_) => "retry",
             BakeEvent::Damaged { .. } => "damaged",
             BakeEvent::Started { .. } => "started",
             BakeEvent::NotStarted { .. } => "not-started",
@@ -609,6 +612,21 @@ impl Bakes {
                 if let Some(token) = ended {
                     self.launches.remove(&token);
                 }
+                let token = self.mint.next();
+                self.launches.insert(token, Launch { order: order.clone(), child: Child::start(token) });
+                Outcome::one(BakeEffect::Spawn { token, order })
+            }
+            BakeEvent::Retry(order) => {
+                if !self.wants(&order.chain) {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                let Some(token) = self.launches.iter().find_map(|(token, launch)| (launch.order.chain == order.chain && matches!(launch.child, Child::Refused { .. })).then_some(*token)) else {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                };
+                if !self.free(&order.chain) || !self.clean(&order.chain) || self.rebuilds.iter().any(|rebuild| rebuild.chain == order.chain) {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                self.launches.remove(&token);
                 let token = self.mint.next();
                 self.launches.insert(token, Launch { order: order.clone(), child: Child::start(token) });
                 Outcome::one(BakeEffect::Spawn { token, order })
