@@ -229,6 +229,102 @@ pub fn never() -> AtomicBool {
     AtomicBool::new(false)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overwrite {
+    Confirmed,
+    CreateOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaPublished {
+    pub path: PathBuf,
+    pub warning: Option<String>,
+}
+
+pub struct MediaStage {
+    destination: PathBuf,
+    stage: PathBuf,
+    held: bool,
+}
+
+impl MediaStage {
+    pub fn create(published: &Published, destination: &Path) -> Result<Self, String> {
+        judge(&published.now(), destination)?;
+        let stage = replay_settings::exit::stage_path(destination).map_err(|error| format!("{} could not be prepared: {error}", destination.display()))?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stage)
+            .map_err(|error| format!("{} could not be prepared beside {}: {error}", stage.display(), destination.display()))?;
+        Ok(Self { destination: destination.to_owned(), stage, held: true })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.stage
+    }
+
+    pub fn destination(&self) -> &Path {
+        &self.destination
+    }
+
+    fn ready(&self, published: &Published, target: &Path, stopped: &AtomicBool, verify: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+        if stopped.load(Ordering::Acquire) {
+            return Err(format!("{}: {STOPPED}.", target.display()));
+        }
+        verify(&self.stage)?;
+        judge(&published.now(), target)?;
+        if published.failing() {
+            return Err(format!("{}: {FAILED_WRITE}.", target.display()));
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.stage)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| format!("{} could not be flushed: {error}", self.stage.display()))
+    }
+
+    pub fn publish(mut self, published: &Published, overwrite: Overwrite, stopped: &AtomicBool, verify: impl FnOnce(&Path) -> Result<(), String>) -> Result<MediaPublished, String> {
+        use replay_settings::exit::{Applied, EXIT, What};
+        let destination = self.destination.clone();
+        self.ready(published, &destination, stopped, verify)?;
+        let receipt = EXIT.admit(What::Export).map_err(|error| error.to_string())?;
+        if stopped.load(Ordering::Acquire) {
+            return Err(format!("{}: {STOPPED}.", destination.display()));
+        }
+        let warning = match overwrite {
+            Overwrite::Confirmed => receipt.replace_staged(&self.stage, &destination).map_err(|error| format!("{} was not saved: {error}", destination.display()))?.warning,
+            Overwrite::CreateOnly => match replay_settings::publication::rename_new(&self.stage, &destination) {
+                Ok(unsynced) => unsynced.and_then(|error| Applied::unconfirmed(&error).warning),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists || matches!(error.raw_os_error(), Some(80 | 183)) => {
+                    return Err(format!("{} already exists, so the export was not saved there.", destination.display()));
+                }
+                Err(error) => return Err(format!("{} was not saved: {error}", destination.display())),
+            },
+        };
+        self.held = false;
+        Ok(MediaPublished { path: destination, warning })
+    }
+
+    pub fn publish_partial(mut self, published: &Published, preferred: &Path, verify: impl FnOnce(&Path) -> Result<(), String>) -> Result<MediaPublished, String> {
+        use replay_settings::exit::{EXIT, What};
+        self.ready(published, preferred, &never(), verify)?;
+        let receipt = EXIT.admit(What::Export).map_err(|error| error.to_string())?;
+        let applied = receipt.publish_distinct(&self.stage, preferred).map_err(|error| format!("{} was not saved: {error}", preferred.display()))?;
+        self.held = false;
+        Ok(MediaPublished { path: applied.value, warning: applied.warning })
+    }
+
+    pub fn discard(self) {}
+}
+
+impl Drop for MediaStage {
+    fn drop(&mut self) {
+        if self.held {
+            video_export::remove_stage(&self.stage);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
