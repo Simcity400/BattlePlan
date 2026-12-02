@@ -84,7 +84,7 @@ pub(super) struct EnemyKilled {
     pub missing: Option<String>,
 }
 
-const KILLS_UNKNOWN: &str = "A battle exit's losses or pending damage was not recorded, so this division's kills are not known from then on";
+const KILLS_UNKNOWN: &str = game_model::division_career::KILLS_UNKNOWN;
 
 pub(super) fn enemy_killed(frame: &DecodedFrame, division: u64) -> EnemyKilled {
     match frame.complete::<tables::DivisionKills>() {
@@ -101,7 +101,7 @@ pub(super) fn enemy_killed(frame: &DecodedFrame, division: u64) -> EnemyKilled {
 }
 
 fn men(raw: i64) -> i32 {
-    i32::try_from(raw.saturating_add(50_000) / 100_000).unwrap_or(i32::MAX)
+    game_model::division_career::enemy_killed_men_i32(raw)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -438,8 +438,7 @@ fn medal_icon(content: &Content, definition: Option<i32>, key: &str) -> Result<S
 }
 
 pub(super) fn unidentified(total: i32, identified: u32) -> Option<CareerAward> {
-    let total = u32::try_from(total).ok()?;
-    (total > identified).then(|| CareerAward { medal: None, count: total - identified })
+    game_model::division_career::unidentified_awards(total, identified).map(|count| CareerAward { medal: None, count })
 }
 
 fn history_of(rows: &[SharedDivisionHistoryRow], division: u64) -> &[SharedDivisionHistoryRow] {
@@ -546,7 +545,7 @@ fn manpower_of(frame: &DecodedFrame, division: u64) -> Option<i32> {
 }
 
 fn manpower(row: &DivisionLandInputsRow) -> i32 {
-    row.manpower.iter().fold(0i32, |sum, part| sum.wrapping_add(part.amount))
+    game_model::division_career::manpower_sum(row.manpower.iter().map(|part| part.amount))
 }
 
 #[derive(Clone, Debug)]
@@ -845,6 +844,6 @@ fn describe(frame: &DecodedFrame, entry: &DivisionHistoryRow, content: &Content,
         entry.provinces.iter().map(|&province| province_name(frame, &scripted, province)).collect::<Result<Vec<_>, _>>()?
     };
     let province = division_history::province_list(&provinces, text)?;
-    let date = division_history::date(entry.hour);
-    text(division_history::event_key(entry)?, &division_history::arguments(entry, &subject, &country, &province, &date))
+    let date = game_model::division_career::dotted_date(entry.hour);
+    text(game_model::division_career::history_event_key(entry.kind, &entry.custom_name)?, &division_history::arguments(entry, &subject, &country, &province, &date))
 }

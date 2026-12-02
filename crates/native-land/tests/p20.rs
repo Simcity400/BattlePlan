@@ -11,7 +11,7 @@ use native_land::battles_log_view;
 use native_land::division_log::{self, CREATED_LABEL, DIVISION_LOG, event_status};
 use native_land::division_log_view;
 use replay_data::rows::{
-    CountryLinkRow, DivisionEventRow, EquipmentDestructionCause as Cause, LandBattleEndRow, LandBattleRow, LandCombatProgressRow, LandCombatRow, LandCombatSideRow, LandEquipmentLoss,
+    CountryLinkRow, DivisionEventRow, EquipmentDestructionCause as Cause, LandBattleEndRow, LandBattleRow, LandCombatProgressRow, LandCombatRow, LandCombatSideRow, LandEquipmentLoss, NameOperands,
     ProvinceNameRow, ProvinceRow, Recorded, StateRow, TableId, TagNameRow, VariantStatsRow,
 };
 use timeline::Span;
@@ -58,6 +58,12 @@ impl DefinitionSource for TestDefs {
     fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
     fn state(&self, id: u32) -> Result<Option<StateDef>, String> {
         Ok((id == 3).then(|| StateDef { name_key: Ok("STATE_ZED_3".to_owned()) }))
+    }
+    fn division_name_group(&self, group: &[u8], order: i32, _ordered: bool) -> Result<String, String> {
+        match group {
+            b"ZZ_LOG_GROUP" => Ok(if order == 2 { "2nd Peqq Vanguard".to_owned() } else { format!("{order}th Peqq Vanguard") }),
+            other => Err(format!("Unknown division name group {}", String::from_utf8_lossy(other))),
+        }
     }
     fn digest(&self, hash: &mut Hasher) {
         hash.update(b"p20-test-defs");
@@ -167,7 +173,8 @@ fn division_log_campaign() -> Campaign {
                     slot: 0,
                     native_hour: 12,
                     province: Recorded::Value(99),
-                    name: Recorded::Value(Some(b"1st Peqq Line".to_vec())),
+                    name: Recorded::NotRecorded,
+                    naming: Recorded::Value(Some(NameOperands { kind: 0, group: b"ZZ_LOG_GROUP".to_vec(), order: 2, ordered: 1, ..Default::default() })),
                     template_literal: Recorded::Value(b"Peqq Foot".to_vec()),
                     ..DivisionEventRow::default()
                 });
@@ -203,6 +210,7 @@ fn land_division_log_records_events_with_names_places_killers_filtering_blind_an
 
     let newest = &all.rows[0].occurrence;
     assert_eq!(newest.born, 12);
+    assert_eq!(newest.cells[division_log::DIVISION].text().and_then(TextValue::text).map(|t| t.as_str()), Some("2nd Peqq Vanguard"));
     assert!(matches!(
         &newest.cells[division_log::PLACE],
         Cell::Text(TextValue::Partial { text, bound: Bound::Partial, .. }) if text.as_str() == "Province 99"
@@ -243,8 +251,9 @@ fn land_division_log_stored_bytes_and_version_pin() {
     let reg = Registration::Stream(&division_log::DATASET);
     let instance = DIVISION_LOG.instance(DIVISION_LOG.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
+    bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 1, "1201 bytes ccf734216cb8719d97ce62dbdce70e42349fd186ea60ec3b9a649dabc51e567b");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 1, "1189 bytes aed9258d1c2a778306e48454e947bd1db3439a561a119f3d71619944d237d236");
 }
 
 #[test]

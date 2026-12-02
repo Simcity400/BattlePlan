@@ -141,6 +141,12 @@ pub struct Event {
     pub option_keys: Vec<Result<Option<String>, String>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Medal {
+    pub icon: Option<String>,
+    pub frame: u32,
+}
+
 pub type Hasher = blake3::Hasher;
 
 pub type TokenOf<'a> = dyn FnMut(&[u8]) -> Result<Option<u32>, String> + 'a;
@@ -263,6 +269,18 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn decision_icon(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn division_name_group(&self, _group: &[u8], _order: i32, _ordered: bool) -> Result<String, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn medal(&self, _ordinal: i32, _token: &str) -> Result<Option<Medal>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn define_fixed5_array(&self, _section: &str, _name: &str) -> Result<Vec<i64>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -461,6 +479,18 @@ impl Definitions {
         self.source()?.decision_icon(token)
     }
 
+    pub fn division_name_group(&self, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
+        self.source()?.division_name_group(group, order, ordered)
+    }
+
+    pub fn medal(&self, ordinal: i32, token: &str) -> Result<Option<Medal>, String> {
+        self.source()?.medal(ordinal, token)
+    }
+
+    pub fn define_fixed5_array(&self, section: &str, name: &str) -> Result<Vec<i64>, String> {
+        self.source()?.define_fixed5_array(section, name)
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         match &self.backing {
             Backing::Unavailable(reason) => {
@@ -631,6 +661,9 @@ mod tests {
         assert!(unopened.war_goal_name_prefix("zz_claim").unwrap_err().contains("not opened"));
         assert!(unopened.event("zz.1").unwrap_err().contains("not opened"));
         assert!(unopened.decision_icon("zz_dec").unwrap_err().contains("not opened"));
+        assert!(unopened.division_name_group(b"ZZ_GROUP", 1, true).unwrap_err().contains("not opened"));
+        assert!(unopened.medal(1, "zz_medal").unwrap_err().contains("not opened"));
+        assert!(unopened.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS").unwrap_err().contains("not opened"));
     }
 
     #[test]
