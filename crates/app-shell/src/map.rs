@@ -224,6 +224,24 @@ impl MapView {
     pub fn is_open(&self) -> bool {
         self.page.is_some()
     }
+
+    pub fn battle(&self, battle: viewer::battle::Battle, format: wgpu::TextureFormat, wake: impl Fn() + Send + Sync + 'static) -> Result<viewer::battle::View, String> {
+        self.page.as_ref().ok_or(embed::BATTLE_WAITS)?.map.battle(battle, format, wake)
+    }
+
+    pub fn holds(&self, battle: &viewer::battle::View) -> bool {
+        self.page.as_ref().is_some_and(|held| held.map.holds(battle))
+    }
+
+    pub fn lend(&mut self, options: &dashboard_core::protocol::MapOptions, province: Option<u32>) {
+        if let Some(held) = &mut self.page {
+            held.fog = None;
+            held.map.configure(options);
+            if province.is_some() {
+                held.map.focus_province(province);
+            }
+        }
+    }
 }
 
 fn change(change: embed::Change) -> ViewerChange {

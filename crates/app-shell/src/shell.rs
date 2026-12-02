@@ -170,6 +170,7 @@ pub enum Done {
     FoldersChecked { token: Token, refused: Option<String> },
     ChromeArt { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
     Aircraft(crate::details::aircraft::JobResult),
+    BattleLinked { id: app_state::details::DetailId, result: Result<Result<game_model::battle_link::BattleSelection, String>, String> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -317,6 +318,9 @@ pub struct Shell {
     pub(crate) details: crate::details::Host,
     menus: BTreeMap<app_state::details::DetailId, Vec<MenuItem>>,
     aircraft: crate::details::aircraft::AircraftPicker,
+    battles: crate::details::battle::Battles,
+    lent: Option<(app_state::details::DetailId, dashboard_core::protocol::MapOptions)>,
+    battle_pressed: Option<(app_state::details::DetailId, crate::details::battle::Hit)>,
     exit: bool,
 }
 
@@ -532,6 +536,9 @@ impl Shell {
             details: crate::details::Host::default(),
             menus: BTreeMap::new(),
             aircraft: crate::details::aircraft::AircraftPicker::default(),
+            battles: crate::details::battle::Battles::default(),
+            lent: None,
+            battle_pressed: None,
             exit: false,
             gpu,
         };
@@ -849,6 +856,8 @@ impl Shell {
         self.last_lost = Some(why.clone());
         self.dashboard.forget();
         self.details.forget();
+        self.battles.forget();
+        self.lent = None;
         let stopped = self.map.lose_device();
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
@@ -862,6 +871,7 @@ impl Shell {
         self.chrome = Chrome::new(gpu.device(), gpu.format, &kit.tokens, &FamilyStyles::at(scale), kit.reduced);
         self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| error.to_string())?;
         self.details.forget();
+        self.battles.forget();
         self.gpu = gpu;
         self.dress();
         Ok(())
@@ -949,10 +959,16 @@ impl Shell {
         self.follow_resources();
         let sample = self.app.sample();
         let location = self.app.location();
-        if location == Location::Map {
-            self.map_pass(sample, input.focused);
+        self.battles_pass(dt);
+        let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
+        if location == Location::Map || lend.is_some() {
+            self.map_pass(sample, input.focused, lend.as_ref());
         } else {
+            self.lent = None;
             self.map.release_input();
+            if self.battles.waiting() {
+                self.map_settle(sample);
+            }
         }
         let analytics = location == Location::Analytics && sample.is_some();
         if analytics && let Some(sample) = sample {
@@ -1028,7 +1044,13 @@ impl Shell {
         let aircraft_status = self.app.map(MapSurface::Page).and_then(|map| map.feedback().aircraft.as_ref());
         let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
         let columns = self.columns(&arrangement);
-        let windows = if self.details_shown() { self.details.access(self.app.details(), self.pixels_per_point) } else { Vec::new() };
+        let windows = if self.details_shown() {
+            let mut windows = self.details.access(self.app.details(), self.pixels_per_point);
+            windows.extend(self.battles.access(self.app.details(), self.pixels_per_point));
+            windows
+        } else {
+            Vec::new()
+        };
         let shown = crate::chrome::Shown {
             grid_height,
             semantics: &semantics,
@@ -1110,7 +1132,9 @@ impl Shell {
                 Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
                 Act::FocusDetail { id } => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
                 Act::ActivateDetail { id, key } => {
-                    if let Some(part) = self.details.part_of(id, key) {
+                    if let Some(hit) = self.battles.hit_of(id, key) {
+                        self.press_battle(id, hit);
+                    } else if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
                     }
                 }
@@ -1203,7 +1227,7 @@ impl Shell {
             serde_json::json!({ "role": role.0, "path": reader.path(), "identity": reader.id.0, "branch": branch, "bake": bake, "contentShown": branch.and_then(|branch| reader.variant(branch)) })
         }).collect();
         let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
-        let census = self.details.census();
+        let census = self.detail_census();
         let report = serde_json::json!({
             "versions": { "battleplan": env!("CARGO_PKG_VERSION"), "timelineFormat": timeline::FORMAT_VERSION },
             "folders": { "saved": settings.folders, "session": self.app.session() },
@@ -1576,12 +1600,49 @@ impl Shell {
             || self.aircraft.is_open()
     }
 
-    fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool) {
-        let area = pixels(self.central, self.pixels_per_point);
-        let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
+    fn map_settle(&mut self, sample: Option<playback_clock::Sample>) {
+        let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
+        let frame = self.map.frame(embed::View { area: embed::Area { x: 0, y: 0, width: 1, height: 1 }, pixels_per_point: map_ppp, focused: false, sample });
+        if let Some(delay) = frame.repaint {
+            self.due_for("map loading for a battle", delay.as_secs_f64());
+        }
+        if let Some((token, why)) = frame.failed {
+            self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why })].into());
+        }
+    }
+
+    fn battle_map_options(&self) -> dashboard_core::protocol::MapOptions {
+        let role = self.app.campaigns().shown_role();
+        let player = self.app.campaigns().shown().and_then(|(recording, _)| recording.player_slot);
+        let (country, country_slot) = match role.map(|role| self.app.followed(role)) {
+            Some(app_state::country::Followed::Country { tag, slot }) => (Some(tag.to_owned()), Some(slot)),
+            Some(app_state::country::Followed::Gone { tag }) => (Some(tag.to_owned()), None),
+            Some(app_state::country::Followed::Player) | None => (None, player),
+        };
+        dashboard_core::protocol::MapOptions { country, country_slot, fog: false, picker_hidden: true, ..Default::default() }
+    }
+
+    fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool, lend: Option<&crate::details::battle::Lend>) {
         let covered = self.chrome_covered();
-        let focused = window_focused && !covered && matches!(self.app.input().focus(), Surface::Map(_));
-        self.map.fog(self.app.map_toggles(MapSurface::Page).fog);
+        let (area, focused, sample) = match lend {
+            Some(lend) => {
+                let options = self.battle_map_options();
+                if self.lent.as_ref() != Some(&(lend.id, options.clone())) {
+                    let fresh = self.lent.as_ref().is_none_or(|(id, _)| *id != lend.id);
+                    self.map.lend(&options, fresh.then_some(lend.province));
+                    self.lent = Some((lend.id, options));
+                }
+                let area = embed::Area { x: lend.body.x0.max(0.0) as u32, y: lend.body.y0.max(0.0) as u32, width: lend.body.width().max(1.0) as u32, height: lend.body.height().max(1.0) as u32 };
+                (area, window_focused && !covered && self.app.input().focus() == Surface::Detail(lend.id), Some(lend.sample))
+            }
+            None => {
+                self.lent = None;
+                let area = pixels(self.central, self.pixels_per_point);
+                let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
+                self.map.fog(self.app.map_toggles(MapSurface::Page).fog);
+                (area, window_focused && !covered && matches!(self.app.input().focus(), Surface::Map(_)), sample)
+            }
+        };
         let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
         let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample });
         if let Some(delay) = frame.repaint {
@@ -1597,11 +1658,12 @@ impl Shell {
             queue.extend(frame.changes.into_iter().map(|change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: frame.generation, change })));
         }
         match frame.grab {
-            Some(on) => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: on && !covered && window_focused })),
+            Some(on) if lend.is_none() => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: on && !covered && window_focused })),
+            Some(_) => {}
             None if (covered || !window_focused) && self.app.input().grab().is_some() => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: false })),
             None => {}
         }
-        if frame.close && focused {
+        if frame.close && focused && lend.is_none() {
             queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
         }
         if let Some((token, why)) = frame.failed {
@@ -1756,13 +1818,52 @@ impl Shell {
     }
 
     fn draw(&mut self, target: &wgpu::Texture, map: bool, analytics: bool) {
-        use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget};
+        use crate::details::Pane;
+        use crate::details::battle::{Body, Pass};
+        use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget, PixelClip, PreparedPass};
         let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
         let size = [target.width(), target.height()];
-        let windows = if self.details_shown() { self.details.order(self.app.details(), size) } else { Vec::new() };
+        let shown = self.details_shown();
+        let windows = if shown { self.details.order(self.app.details(), size) } else { Vec::new() };
+        let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
         let central = self.central_pixels();
-        let map_pass: Option<(&mut dyn crate::headless::draw::PreparedPass, _)> = map.then_some((&mut self.map as &mut dyn crate::headless::draw::PreparedPass, central));
-        let layers = crate::details::layers(analytics, map_pass, windows, Some(&mut self.chrome));
+        let ppp = self.pixels_per_point;
+        let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
+        let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
+        let map_pass: Option<(&mut dyn PreparedPass, _)> = if map && lent.is_none() { slot.take().map(|map| (map as &mut dyn PreparedPass, central)) } else { None };
+        let battle_panes = if shown { self.battles.panes(self.app.details(), size, lent) } else { Vec::new() };
+        let mut passes: Vec<(app_state::details::DetailId, Pass<'_>)> = Vec::new();
+        let mut lent_pass: Option<(app_state::details::DetailId, Lent<'_>)> = None;
+        let mut frames: BTreeMap<app_state::details::DetailId, (scene_render::WidgetId, PixelClip, Option<PixelClip>)> = BTreeMap::new();
+        for pane in battle_panes {
+            let body = match pane.body {
+                Some(Body::Battle(view, origin, clip)) => {
+                    passes.push((pane.id, Pass { view, origin: [origin.x0, origin.y0], ppp }));
+                    Some(clip)
+                }
+                Some(Body::Map(clip)) => {
+                    lent_pass = slot.take().map(|map| (pane.id, Lent(map)));
+                    lent_pass.as_ref().map(|_| clip)
+                }
+                None => None,
+            };
+            frames.insert(pane.id, (pane.widget, pane.clip, body));
+        }
+        let mut pass_of: BTreeMap<app_state::details::DetailId, &mut Pass<'_>> = passes.iter_mut().map(|(id, pass)| (*id, pass)).collect();
+        let mut lent_of = lent_pass.as_mut();
+        let mut panes = Vec::new();
+        for id in order {
+            if let Some((_, widget, clip)) = windows.iter().find(|(window, ..)| *window == id) {
+                panes.push(Pane::Rows(*widget, *clip));
+            } else if let Some((widget, clip, body)) = frames.remove(&id) {
+                let body = body.and_then(|body| match pass_of.remove(&id) {
+                    Some(pass) => Some((pass as &mut dyn PreparedPass, body, false)),
+                    None => lent_of.take().filter(|(lent, _)| *lent == id).map(|(_, map)| (map as &mut dyn PreparedPass, body, true)),
+                });
+                panes.push(Pane::Body { widget, clip, body });
+            }
+        }
+        let layers = crate::details::stacked(analytics, map_pass, panes, Some(&mut self.chrome));
         let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers };
         let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
         if let Err(why) = drawn {
@@ -1779,6 +1880,255 @@ impl Shell {
         matches!(self.app.location(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some()
     }
 
+    fn battles_pass(&mut self, dt: f64) {
+        use crate::details::battle::{self, Tab};
+        if !self.details_shown() {
+            return;
+        }
+        for want in self.battles.follow(self.app.details(), &mut self.renderer) {
+            self.link_battle(want);
+        }
+        if self.battles.advance(dt) {
+            self.due_for("battle playing", 1.0 / 60.0);
+            self.redraw = true;
+        }
+        let ppp = self.pixels_per_point;
+        let mut closing = Vec::new();
+        for id in self.battles.ids() {
+            let format = self.gpu.format;
+            let wake = Arc::clone(&self.wake);
+            let Some(held) = self.battles.get_mut(id) else { continue };
+            held.caught();
+            let open = held.tab == Tab::Battle && !held.reached && held.selection().is_some() && held.clock.is_some();
+            if !open {
+                held.view = None;
+                held.presented = None;
+                continue;
+            }
+            let Some(chosen) = held.selection().and_then(battle::battle_of) else { continue };
+            if held.view.as_ref().is_some_and(|view| !self.map.holds(view) || view.battle() != chosen) {
+                held.view = None;
+            }
+            if held.view.is_none() {
+                match self.map.battle(chosen, format, move || wake()) {
+                    Ok(view) => held.view = Some(view),
+                    Err(why) => {
+                        held.note = Some(why);
+                        continue;
+                    }
+                }
+            }
+            if !held.wants_view() {
+                held.note = None;
+                continue;
+            }
+            let (Some(selection), Some(clock), Some(body)) = (held.selection(), held.clock.as_ref(), held.body()) else { continue };
+            let request = match battle::request(selection, clock, held.ending.as_ref()) {
+                Ok(request) => request,
+                Err(why) => {
+                    held.note = Some(why);
+                    continue;
+                }
+            };
+            let pointer = held.pointer.take();
+            let size = [body.width().max(1.0) as u32, body.height().max(1.0) as u32];
+            let Some(view) = held.view.as_mut() else { continue };
+            let out = view.frame(&request, size, ppp, pointer);
+            if let Some((hour, sequence)) = out.presented {
+                held.presented = Some((hour, sequence));
+                if let Some(clock) = held.clock.as_mut() {
+                    clock.acknowledge(hour, sequence);
+                }
+            }
+            held.failed = out.failed;
+            held.note = out.note;
+            held.notes = out.notes;
+            held.hover = out.hover;
+            if out.close {
+                closing.push(id);
+            }
+            if let Some(after) = out.repaint {
+                self.due_for("battle window", after.as_secs_f64());
+            }
+        }
+        for id in closing {
+            self.act(AppEvent::Details(DetailsEvent::Close(id)));
+        }
+    }
+
+    fn link_battle(&mut self, want: crate::details::battle::Wanted) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some((recording, branch)) = self.app.campaigns().shown() else { return };
+        let (Some(reader), Some(span)) = (self.readers.get(&role).map(Arc::clone), game_model::battle_link::HourSpan::new(branch.extent.first, branch.extent.last)) else { return };
+        let scope = game_model::battle_link::Scope::new(recording.revision.clone(), branch.id);
+        let (id, branch) = (want.id, branch.id);
+        self.pool.run(
+            move || {
+                let linked = reader.store(branch).map_err(|why| why.to_string()).and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned())).and_then(|store| {
+                    let descriptor = crate::details::battle::links(want.kind);
+                    let mut read = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, hour, ask);
+                    crate::details::battle::resolve(want.kind, &want.subject, &scope, want.as_of, span, &mut read)
+                });
+                Done::BattleLinked { id, result: linked }
+            },
+            move |why| Done::BattleLinked { id, result: Err(why) },
+        );
+    }
+
+    fn press_battle(&mut self, id: app_state::details::DetailId, hit: crate::details::battle::Hit) {
+        use crate::details::battle::Hit;
+        match hit {
+            Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+            _ => {
+                if let Some(held) = self.battles.get_mut(id) {
+                    if matches!(hit, Hit::Tab(_) | Hit::Play | Hit::Scrub) {
+                        held.focus = Some(hit);
+                    }
+                    held.press(hit);
+                }
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+            }
+        }
+        self.redraw = true;
+    }
+
+    fn battle_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        use crate::details::battle::{Hit, Tab};
+        let ppp = self.pixels_per_point;
+        let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
+        let lent = self.lent.as_ref().is_some_and(|(lent, _)| *lent == id);
+        let tab = self.battles.get(id).map(|held| held.tab);
+        match event {
+            egui::Event::PointerButton { pos, button, pressed: true, modifiers } => {
+                for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
+                    self.act(AppEvent::Details(DetailsEvent::Close(popup)));
+                }
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                let hit = self.battle_hit(id, px(*pos));
+                self.battle_pressed = hit.map(|hit| (id, hit));
+                let primary = *button == egui::PointerButton::Primary;
+                match hit {
+                    Some(Hit::Title) if primary => self.routing.drag = Some((id, *pos)),
+                    Some(Hit::Scrub) if primary => {
+                        if let Some(held) = self.battles.get_mut(id) {
+                            held.scrubbing = true;
+                            held.scrub_to(px(*pos)[0]);
+                        }
+                    }
+                    Some(Hit::Body) if tab == Some(Tab::Map) && lent => self.battle_map_input(event),
+                    Some(Hit::Body) if primary => {
+                        if let Some(held) = self.battles.get_mut(id) {
+                            held.point(Some(px(*pos)), Some(true), 0.0, *modifiers);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            egui::Event::PointerButton { pos, button, pressed: false, modifiers } => {
+                self.routing.drag = None;
+                let hit = self.battle_hit(id, px(*pos));
+                let pressed = self.battle_pressed.take();
+                if let Some(held) = self.battles.get_mut(id) {
+                    held.scrubbing = false;
+                    if tab == Some(Tab::Battle) && *button == egui::PointerButton::Primary && pressed.is_some_and(|(_, hit)| hit == Hit::Body) {
+                        held.point(Some(px(*pos)), Some(false), 0.0, *modifiers);
+                    }
+                }
+                if tab == Some(Tab::Map) && lent {
+                    self.battle_map_input(event);
+                }
+                if let Some((pressed, at)) = pressed
+                    && pressed == id
+                    && hit == Some(at)
+                    && matches!(at, Hit::Close | Hit::Tab(_) | Hit::Play)
+                {
+                    self.press_battle(id, at);
+                }
+            }
+            egui::Event::PointerMoved(at) => {
+                if let Some((dragged, from)) = self.routing.drag
+                    && dragged == id
+                {
+                    let delta = *at - from;
+                    self.routing.drag = Some((id, *at));
+                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
+                } else if lent && tab == Some(Tab::Map) {
+                    self.battle_map_input(event);
+                } else if let Some(held) = self.battles.get_mut(id) {
+                    if held.scrubbing {
+                        held.scrub_to(px(*at)[0]);
+                    } else if held.tab == Tab::Battle {
+                        held.point(Some(px(*at)), None, 0.0, egui::Modifiers::NONE);
+                    }
+                }
+            }
+            egui::Event::PointerGone => {
+                if let Some(held) = self.battles.get_mut(id) {
+                    held.point(None, None, 0.0, egui::Modifiers::NONE);
+                }
+                if lent {
+                    self.battle_map_input(event);
+                }
+            }
+            egui::Event::MouseWheel { delta, modifiers, .. } => {
+                if lent && tab == Some(Tab::Map) {
+                    self.battle_map_input(event);
+                } else if let Some(held) = self.battles.get_mut(id) {
+                    held.point(self.routing.pointer.map(px), None, delta.y, *modifiers);
+                }
+            }
+            egui::Event::Key { key, pressed: true, modifiers, .. } => self.battle_key(id, *key, *modifiers),
+            _ => {}
+        }
+        self.redraw = true;
+    }
+
+    fn battle_hit(&self, id: app_state::details::DetailId, px: [f32; 2]) -> Option<crate::details::battle::Hit> {
+        self.battles.at(self.app.details(), px).filter(|(_, over, _)| *over == id).map(|(_, _, hit)| hit)
+    }
+
+    fn battle_map_input(&mut self, event: &egui::Event) {
+        let event = in_map_points(event.clone(), self.map_points());
+        self.map.input(event);
+    }
+
+    fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
+        use crate::details::battle::Hit;
+        use egui::Key;
+        let nudge = app_state::details::NUDGE;
+        let focus = self.battles.get(id).and_then(|held| held.focus);
+        match key {
+            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+            Key::Tab => {
+                let inside = self.battles.get_mut(id).is_some_and(|held| held.focus_next(modifiers.shift));
+                if !inside {
+                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+                }
+            }
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
+                let (dx, dy) = match key {
+                    Key::ArrowLeft => (-nudge, 0.0),
+                    Key::ArrowRight => (nudge, 0.0),
+                    Key::ArrowUp => (0.0, -nudge),
+                    _ => (0.0, nudge),
+                };
+                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
+            }
+            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
+            Key::Enter | Key::Space if matches!(focus, Some(Hit::Close | Hit::Tab(_) | Hit::Play)) => {
+                if let Some(hit) = focus {
+                    self.press_battle(id, hit);
+                }
+            }
+            _ => {
+                if let Some(held) = self.battles.get_mut(id) {
+                    held.key(key, modifiers.shift);
+                }
+            }
+        }
+        self.redraw = true;
+    }
+
     fn details_pass(&mut self, location: Location) {
         let viewport = app_state::details::Area::new(self.central.min.x, self.central.min.y, self.central.width(), self.central.height());
         if viewport.w > 0.0 && viewport.h > 0.0 && self.app.details().viewport() != Some(viewport) && matches!(location, Location::Map | Location::Analytics) {
@@ -1786,14 +2136,18 @@ impl Shell {
         }
         self.menus.retain(|id, _| self.app.details().window(*id).is_some());
         let view = pixels(self.central, self.pixels_per_point);
-        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision);
+        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
+            let lent = self.lent.as_ref().map(|(id, _)| *id);
+            self.battles.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision, lent, self.map.is_open())
+        });
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
         }
     }
 
     pub fn detail_census(&self) -> crate::details::Census {
-        self.details.census()
+        let (rows, battles) = (self.details.census(), self.battles.census());
+        crate::details::Census { windows: rows.windows + battles.windows, targets: rows.targets + battles.targets, gpu_bytes: rows.gpu_bytes + battles.gpu_bytes, cpu_bytes: rows.cpu_bytes + battles.cpu_bytes }
     }
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
@@ -1821,7 +2175,11 @@ impl Shell {
             Some(placement) => app_state::details::Origin::Widget { placement, key: scene_marks::Key::of(subject.as_str()).0 },
             None => app_state::details::Origin::Chrome,
         };
-        let title = facts.as_ref().map_or_else(|| subject.clone(), |facts| facts.title.clone());
+        let title = match (facts.as_ref(), crate::details::battle::kind(&endpoint)) {
+            (Some(facts), _) => facts.title.clone(),
+            (None, Some(kind)) => crate::details::battle::title(kind).to_owned(),
+            (None, None) => subject.clone(),
+        };
         let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false };
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
         if let Some(facts) = facts
@@ -2112,7 +2470,7 @@ impl Shell {
             return Surface::Chrome;
         }
         if self.details_shown()
-            && let Some((id, _)) = self.details.at(self.app.details(), [at.x * self.pixels_per_point, at.y * self.pixels_per_point])
+            && let Some(id) = self.detail_at([at.x * self.pixels_per_point, at.y * self.pixels_per_point])
         {
             return Surface::Detail(id);
         }
@@ -2125,6 +2483,13 @@ impl Shell {
             }
             Location::Map | Location::Analytics | Location::Settings(_) => Surface::Chrome,
         }
+    }
+
+    fn detail_at(&self, px: [f32; 2]) -> Option<app_state::details::DetailId> {
+        let details = self.app.details();
+        let rows = self.details.at(details, px).and_then(|(id, _)| details.windows().iter().position(|window| window.id == id).map(|index| (index, id)));
+        let battles = self.battles.at(details, px).map(|(index, id, _)| (index, id));
+        rows.into_iter().chain(battles).max_by_key(|(index, _)| *index).map(|(_, id)| id)
     }
 
     fn deliver(&mut self, to: Surface, event: egui::Event) {
@@ -2159,6 +2524,7 @@ impl Shell {
             Surface::Dashboard | Surface::Widget(_) => {
                 self.widget_input(to, &event);
             }
+            Surface::Detail(id) if self.battles.has(id) => self.battle_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
     }
@@ -3025,6 +3391,14 @@ impl Shell {
                     self.redraw = true;
                 }
             }
+            Done::BattleLinked { id, result } => {
+                let result = match result {
+                    Ok(linked) => linked,
+                    Err(why) => Err(why),
+                };
+                self.battles.linked(id, result);
+                self.redraw = true;
+            }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
             Done::Panicked { job, why, then } => {
@@ -3190,6 +3564,18 @@ fn answered(read: &mut CountriesRead, scope: CountryScope, list: Option<Arc<[cra
 
 fn read_for<'a>(stored: Option<&'a (CountryScope, Arc<[crate::header::Country]>)>, scope: &CountryScope) -> Option<&'a (CountryScope, Arc<[crate::header::Country]>)> {
     stored.filter(|(at, _)| at.reader.ptr_eq(&scope.reader) && at.branch == scope.branch)
+}
+
+struct Lent<'a>(&'a mut crate::map::MapView);
+
+impl crate::headless::draw::PreparedPass for Lent<'_> {
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target_size: [u32; 2], layout: &crate::headless::draw::DrawLayout) -> Vec<wgpu::CommandBuffer> {
+        crate::headless::draw::PreparedPass::prepare(self.0, device, queue, encoder, target_size, layout)
+    }
+
+    fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, target_size: [u32; 2], clip: Option<crate::headless::draw::PixelClip>) {
+        crate::headless::draw::PreparedPass::render(self.0, device, queue, encoder, target, target_size, clip);
+    }
 }
 
 fn in_map_points(event: egui::Event, per_chrome_point: f32) -> egui::Event {

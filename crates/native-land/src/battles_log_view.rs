@@ -14,6 +14,7 @@ use crate::battles_log::{self, BATTLES_LOG};
 const READS: &[Read] = &[Read { dataset: &BATTLES_LOG, params: &[] }, HOLDERS];
 
 pub const EMPTY: &str = "No recorded battles match these settings.";
+pub const DETAIL: &str = "battle:land";
 const MISSING_CELL: &str = "The battle log holds no reading here";
 
 fn filter(options: &Options) -> Option<Filter> {
@@ -103,6 +104,10 @@ pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, h
             .pair(ic, value(&cells[battles_log::ATTACKER_IC]), value(&cells[battles_log::DEFENDER_IC]), Vec::new())
             .pair(divisions, value(&cells[battles_log::ATTACKER_DIVISIONS]), value(&cells[battles_log::DEFENDER_DIVISIONS]), Vec::new())
             .status(result, st);
+        let r = match battles_log::battle_key(o) {
+            Some(battle) => r.detail(DETAIL, &format!("{}@{}.{}", battle.encode(), o.born, o.id)),
+            None => r,
+        };
         if live {
             r.live();
         }

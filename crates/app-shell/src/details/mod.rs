@@ -1,4 +1,5 @@
 pub mod aircraft;
+pub mod battle;
 pub mod flow;
 pub mod host;
 pub mod layout;
@@ -18,7 +19,7 @@ pub struct Spec {
     pub facts: bool,
 }
 
-pub const SPECS: &[Spec] = &[flow::SPEC];
+pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.endpoint == endpoint)
@@ -43,6 +44,38 @@ pub fn layers<'a>(
         layers.push(Layer::Map { pass, clip });
     }
     layers.extend(windows.into_iter().map(|(_, widget, clip)| Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) }));
+    if let Some(chrome) = chrome {
+        layers.push(Layer::Chrome(chrome));
+    }
+    layers
+}
+
+pub enum Pane<'a> {
+    Rows(scene_render::WidgetId, crate::headless::draw::PixelClip),
+    Body { widget: scene_render::WidgetId, clip: crate::headless::draw::PixelClip, body: Option<(&'a mut dyn crate::headless::draw::PreparedPass, crate::headless::draw::PixelClip, bool)> },
+}
+
+pub fn stacked<'a>(
+    analytics: bool,
+    map: Option<(&'a mut dyn crate::headless::draw::PreparedPass, Option<crate::headless::draw::PixelClip>)>,
+    panes: Vec<Pane<'a>>,
+    chrome: Option<&'a mut dyn crate::headless::draw::PreparedPass>,
+) -> Vec<crate::headless::draw::Layer<'a>> {
+    use crate::headless::draw::Layer;
+    let mut layers = layers(analytics, map, Vec::new(), None);
+    for pane in panes {
+        match pane {
+            Pane::Rows(widget, clip) => layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) }),
+            Pane::Body { widget, clip, body } => {
+                layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) });
+                match body {
+                    Some((pass, clip, true)) => layers.push(Layer::Map { pass, clip: Some(clip) }),
+                    Some((pass, clip, false)) => layers.push(Layer::Sprite { pass, clip: Some(clip) }),
+                    None => {}
+                }
+            }
+        }
+    }
     if let Some(chrome) = chrome {
         layers.push(Layer::Chrome(chrome));
     }
