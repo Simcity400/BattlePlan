@@ -413,6 +413,7 @@ pub(crate) fn map_overlay(
     clip: egui::Rect,
     id: impl std::hash::Hash + std::fmt::Debug,
     points: f32,
+    style: &hud::OverlayStyle,
     add: impl FnOnce(&mut egui::Ui, f32),
 ) {
     let rect = overlay_rect(clip, points);
@@ -424,8 +425,15 @@ pub(crate) fn map_overlay(
     );
     overlay.set_clip_rect(clip);
     scale_style(overlay.style_mut(), points);
+    let visuals = overlay.visuals_mut();
+    visuals.override_text_color = Some(style.ink);
+    visuals.weak_text_color = Some(style.quiet_ink);
+    visuals.warn_fg_color = style.warning_ink;
+    visuals.error_fg_color = style.error_ink;
     egui::Frame::new()
-        .fill(egui::Color32::from_black_alpha(220))
+        .fill(style.plate)
+        .stroke(egui::Stroke::new(1.0 * points, style.border))
+        .corner_radius(egui::CornerRadius::same((6.0 * points).round() as u8))
         .inner_margin(egui::Margin::same(6) * points)
         .show(&mut overlay, |ui| {
             add(ui, (rect.height() - 50.0 * points).max(24.0 * points))
@@ -492,12 +500,10 @@ impl CameraKeyFilter {
 pub(crate) fn capture_mode_notice(ui: &mut egui::Ui, replay: &replay::campaign::Replay) {
     let mode = replay.capture_mode;
     if let Some(omits) = replay_data::scope::omits(mode) {
+        let warning = ui.visuals().warn_fg_color;
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                egui::Color32::YELLOW,
-                format!("{} recording:", mode_name(mode)),
-            );
-            ui.colored_label(egui::Color32::YELLOW, format!("not recorded: {omits}."));
+            ui.colored_label(warning, format!("{} recording:", mode_name(mode)));
+            ui.colored_label(warning, format!("not recorded: {omits}."));
         });
     }
 }
@@ -511,9 +517,10 @@ fn mode_name(mode: replay_data::scope::CaptureMode) -> &'static str {
 
 pub(crate) fn partial_notice(ui: &mut egui::Ui, replay: &replay::campaign::Replay) {
     if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = replay.partial() {
+        let warning = ui.visuals().warn_fg_color;
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(egui::Color32::YELLOW, "Partial recording:");
-            ui.colored_label(egui::Color32::YELLOW, reason);
+            ui.colored_label(warning, "Partial recording:");
+            ui.colored_label(warning, reason);
         });
     }
 }
@@ -734,6 +741,7 @@ pub struct Viewer {
     last_fly_eye: Option<([f32; 3], f32, f32)>,
     mode_handover: Option<([f32; 3], f32, f32)>,
     hud: hud::Hud,
+    overlay_style: hud::OverlayStyle,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
     fly_footprints: crate::controls::flight::Footprints,
@@ -1278,6 +1286,7 @@ impl Viewer {
             last_fly_eye: None,
             mode_handover: None,
             hud: hud::Hud::default(),
+            overlay_style: hud::OverlayStyle::default(),
             flying: None,
             fly_clock: None,
             fly_footprints: Default::default(),
@@ -1905,6 +1914,14 @@ impl Viewer {
     pub(crate) fn configure(&mut self, options: &dashboard_core::protocol::MapOptions) {
         self.host_perspective(options);
         self.apply_host_options(options);
+    }
+
+    pub(crate) fn restyle(
+        &mut self,
+        tokens: &scene_style::Tokens,
+        styles: &scene_style::FamilyStyles,
+    ) {
+        self.overlay_style = hud::OverlayStyle::from_theme(tokens, styles);
     }
 
     fn side_opened(&mut self, side: viewer_playback::side::SideThread) {
@@ -4367,8 +4384,9 @@ impl Viewer {
         self.hour_error(map_error, ui.ctx());
         if let Some(error) = self.map_error.clone() {
             self.rendered = None;
+            let error_ink = self.overlay_style.error_ink;
             ui.centered_and_justified(|ui| {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
+                ui.colored_label(error_ink, error);
             });
             return Ok(());
         }
@@ -6853,15 +6871,18 @@ impl Viewer {
         let scoped = replay_data::scope::omits(document.capture_mode()).is_some();
         let vision_refused = self.vision_refusal_line();
         if loading_art.is_some() || software || diagnostics || partial || scoped || vision_refused.is_some() {
+            let overlay_style = self.overlay_style;
             map_overlay(
                 ui,
                 rect.intersect(ui.clip_rect()),
                 "diagnostics",
                 self.interface_points,
+                &overlay_style,
                 |ui, height| {
+                    let warning = ui.visuals().warn_fg_color;
                     if let Some(loading) = loading_art { ui.label(loading); }
                     if let Some(refused) = &vision_refused {
-                        ui.colored_label(egui::Color32::YELLOW, refused);
+                        ui.colored_label(warning, refused);
                     }
                     if partial {
                         partial_notice(ui, document.playback.replay());
@@ -6870,7 +6891,7 @@ impl Viewer {
                         capture_mode_notice(ui, document.playback.replay());
                     }
                     if software {
-                        ui.colored_label(egui::Color32::YELLOW, SOFTWARE_RENDERER_NOTICE);
+                        ui.colored_label(warning, SOFTWARE_RENDERER_NOTICE);
                     }
                     if diagnostics {
                         self.diagnostics_ui(ui, height);
@@ -6891,6 +6912,7 @@ impl Viewer {
                         pad_connected: controls.pad_connected,
                     },
                     hud_now,
+                    &self.overlay_style,
                 );
             } else if free_mode {
                 let active = match self.camera_mode {
@@ -6957,6 +6979,7 @@ impl Viewer {
                             device: controls.device,
                         },
                         hud_now,
+                        &self.overlay_style,
                     );
                 }
             }
@@ -7577,10 +7600,11 @@ impl Viewer {
                     });
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
                 } else if let Some(error) = self.reported_error() {
+                    let error_ink = self.overlay_style.error_ink;
                     ui.vertical_centered(|ui| {
                         ui.add_space(100.0);
                         ui.heading("The map could not open");
-                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                        ui.colored_label(error_ink, error);
                     });
                 }
             });

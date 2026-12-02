@@ -2,7 +2,7 @@ mod atlas;
 mod fonts;
 
 pub use atlas::{AtlasEntry, AtlasStats, AtlasUpload, GlyphAtlas};
-pub use fonts::{BundledFont, FontRole, bundled_fonts};
+pub use fonts::{BundledFont, FontRole, bundled_fonts, tabular_primary_font};
 
 use fonts::Fonts;
 use harfrust::{BufferFlags, Direction, Feature, ShapeOptions, ShaperInstance, UnicodeBuffer, Variation};

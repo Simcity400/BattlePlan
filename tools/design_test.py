@@ -402,12 +402,37 @@ class Design(unittest.TestCase):
                 kind = gen.kind_of(family, key)
                 expr = exprs[design.snake(key)]
                 with self.subTest(f"{family}.{key}"):
-                    if kind in ("size", "size0"):
+                    if kind in ("size", "size0", "size:control"):
                         self.assertTrue(expr.startswith("scale.px("), expr)
                     elif kind == "density":
                         self.assertTrue(expr.endswith(".at(scale)"), expr)
                     else:
                         self.assertNotIn("scale", expr)
+
+    def test_control_density_changes_its_constants_and_refuses_invalid_choices(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.refused(root, "tokens.json", lambda t: t["controlDensity"].update(choice="huge"), "controlDensity.choice")
+            self.refused(root, "tokens.json", lambda t: t["controlDensity"]["scale"].update(compact=1.2), "controlDensity.scale")
+            self.edit(root, "tokens.json", lambda t: t["controlDensity"].update(choice="comfortable"))
+            self.assertEqual(run(root, "generate")[0], 0)
+            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
+            self.assertIn("pub const CONTROL_DENSITY: Density = Density::Comfortable;", generated)
+            self.assertIn("pub const CONTROL_DENSITY_SCALE: f32 = 1.15;", generated)
+
+    def test_a_floored_colour_reference_follows_its_referent_and_keeps_its_floor(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.copy(temp)
+            self.assertEqual(run(root, "generate")[0], 0)
+            generated = (root / design.OUTPUT).read_text(encoding="utf-8")
+            self.assertIn("Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } }", generated)
+            self.refused(
+                root,
+                "tokens.json",
+                lambda t: next(e for e in t["colour"] if e["role"] == "text-warning")["derive"].update(keep="offset", **{"from": "warning"}),
+                "colour.text-warning.dark",
+                "a reference follows its referent",
+            )
 
     def test_the_gate_the_derivation_and_their_tests_name_no_family_key(self):
         schema = json.loads((ROOT / "design" / "schema.json").read_text(encoding="utf-8"))
@@ -423,7 +448,7 @@ class Design(unittest.TestCase):
 
 SEED = int(os.environ.get("DESIGN_PROPERTY_SEED", "20261130"))
 DRAWS = 8
-SCALAR_KINDS = ("size", "size0", "ms", "count", "opacity", "opacity:series", "ratio")
+SCALAR_KINDS = ("size", "size0", "size:control", "ms", "count", "opacity", "opacity:series", "ratio")
 
 
 def real(value):
@@ -483,6 +508,7 @@ class Property(unittest.TestCase):
             draw = {
                 "size": lambda: round(self.rng.uniform(0.25, 64), 2),
                 "size0": lambda: self.rng.choice([0, round(self.rng.uniform(0, 64), 2)]),
+                "size:control": lambda: round(self.rng.uniform(0.25, 64), 2),
                 "ms": lambda: self.rng.randrange(0, 2001),
                 "count": lambda: self.rng.randrange(0, 65),
                 "opacity": lambda: self.rng.choice([0, 1, round(self.rng.uniform(0, 1), 3)]),
@@ -492,7 +518,7 @@ class Property(unittest.TestCase):
             fields = self.drawn_opacities() if kind == "opacity" else self.scalar_keys(kind)
             (family, key), value = self.fresh(fields, lambda f: self.styles[f[0]][f[1]], draw)
             written = str(value) if kind in ("ms", "count") else real(value)
-            expect = f"scale.px({written})" if kind in ("size", "size0") else written
+            expect = f"scale.px({written} * CONTROL_DENSITY_SCALE)" if kind == "size:control" else f"scale.px({written})" if kind in ("size", "size0") else written
             yield f"range-{kind.replace(':', '-')}-{family}.{key}", (f"{design.pascal(family)}Style", expect), lambda t, s, family=family, key=key, value=value: s[family].update({key: value})
         space, value = self.fresh(list(range(len(self.tokens["space"]))), lambda i: self.tokens["space"][i]["value"], lambda: round(self.rng.uniform(0.5, 48), 2))
         yield f"size-{self.tokens['space'][space]['role']}", ("Space", f"scale.px({real(value)})"), lambda t, s: t["space"][space].update(value=value)

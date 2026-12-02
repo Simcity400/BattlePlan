@@ -5,8 +5,9 @@ pub fn warning_list(ui: &mut egui::Ui, warnings: &[String], max_height: f32) {
     egui::ScrollArea::vertical()
         .max_height(max_height)
         .show(ui, |ui| {
+            let color = ui.visuals().warn_fg_color;
             for warning in warnings {
-                ui.colored_label(egui::Color32::YELLOW, warning);
+                ui.colored_label(color, warning);
             }
         });
 }
@@ -52,5 +53,37 @@ pub fn tooltip_warning_lines(
     refused
         .iter()
         .map(|(reason, count)| format!("Tooltip: {count} × {reason}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warning_list_uses_visuals_warn_fg_color() {
+        let ctx = egui::Context::default();
+        let expected = egui::Color32::from_rgb(34, 211, 238);
+        ctx.all_styles_mut(|style| style.visuals.warn_fg_color = expected);
+        let warnings = vec!["synthetic warning".to_owned()];
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| warning_list(ui, &warnings, 200.0),
+        );
+        output.textures_delta.clear();
+        let colors: Vec<egui::Color32> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "synthetic warning" => {
+                    text.galley.job.sections.first().map(|section| section.format.color)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(colors, vec![expected]);
+    }
 }
 

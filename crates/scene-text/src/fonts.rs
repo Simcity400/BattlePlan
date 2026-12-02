@@ -37,6 +37,127 @@ pub fn bundled_fonts() -> &'static [BundledFont] {
     &BUNDLED
 }
 
+fn sfnt_checksum(data: &[u8]) -> u32 {
+    let mut sum = 0u32;
+    let mut chunks = data.chunks_exact(4);
+    for chunk in &mut chunks {
+        sum = sum.wrapping_add(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = [0u8; 4];
+        tail[..rem.len()].copy_from_slice(rem);
+        sum = sum.wrapping_add(u32::from_be_bytes(tail));
+    }
+    sum
+}
+
+fn be_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    let s = bytes.get(at..at + 2)?;
+    Some(u16::from_be_bytes([s[0], s[1]]))
+}
+
+fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let s = bytes.get(at..at + 4)?;
+    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+pub fn tabular_primary_font() -> Option<Vec<u8>> {
+    let bytes = BUNDLED[0].bytes;
+    let font = FontRef::new(bytes).ok()?;
+    let shaper_data = harfrust::ShaperData::new(&font);
+    let shaper = shaper_data.shaper(&font).build();
+    let mut buffer = harfrust::UnicodeBuffer::new();
+    buffer.push_str("0123456789");
+    buffer.guess_segment_properties();
+    let features = [harfrust::Feature::new(Tag::new(b"tnum"), 1, ..)];
+    let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new().features(&features));
+    let infos = shaped.glyph_infos();
+    if infos.len() != 10 {
+        return None;
+    }
+    let base = infos[0].glyph_id;
+    if base + 9 > u32::from(u16::MAX) {
+        return None;
+    }
+    for (i, info) in infos.iter().enumerate() {
+        if info.glyph_id != base + i as u32 {
+            return None;
+        }
+    }
+    let mut out = bytes.to_vec();
+    let num_tables = usize::from(be_u16(&out, 4)?);
+    let mut cmap_rec = None;
+    let mut head_rec = None;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        let tag = out.get(rec..rec + 4)?;
+        let off = be_u32(&out, rec + 8)? as usize;
+        let len = be_u32(&out, rec + 12)? as usize;
+        if off.checked_add(len)? > out.len() {
+            return None;
+        }
+        if tag == b"cmap" {
+            cmap_rec = Some((rec, off, len));
+        } else if tag == b"head" {
+            head_rec = Some((rec, off, len));
+        }
+    }
+    let (cmap_rec, cmap_off, cmap_len) = cmap_rec?;
+    let (head_rec, head_off, head_len) = head_rec?;
+    if head_len < 12 {
+        return None;
+    }
+    let subtables = usize::from(be_u16(&out, cmap_off + 2)?);
+    let mut seen = Vec::new();
+    let mut patched = false;
+    for i in 0..subtables {
+        let sub_off = cmap_off.checked_add(be_u32(&out, cmap_off + 4 + i * 8 + 4)? as usize)?;
+        if seen.contains(&sub_off) {
+            continue;
+        }
+        seen.push(sub_off);
+        if be_u16(&out, sub_off)? != 4 {
+            continue;
+        }
+        let seg_count = usize::from(be_u16(&out, sub_off + 6)?) / 2;
+        let ends = sub_off + 14;
+        let starts = ends + seg_count * 2 + 2;
+        let deltas = starts + seg_count * 2;
+        let ranges = deltas + seg_count * 2;
+        for s in 0..seg_count {
+            let start = be_u16(&out, starts + s * 2)?;
+            let end = be_u16(&out, ends + s * 2)?;
+            let range = be_u16(&out, ranges + s * 2)?;
+            if start == 0x0030 && end == 0x0039 && range == 0 {
+                let new_delta = (base as u16).wrapping_sub(0x0030);
+                out[deltas + s * 2..deltas + s * 2 + 2].copy_from_slice(&new_delta.to_be_bytes());
+                patched = true;
+                break;
+            }
+        }
+    }
+    if !patched {
+        return None;
+    }
+    let cmap_sum = sfnt_checksum(&out[cmap_off..cmap_off + cmap_len]);
+    out[cmap_rec + 4..cmap_rec + 8].copy_from_slice(&cmap_sum.to_be_bytes());
+    out[head_off + 8..head_off + 12].copy_from_slice(&0u32.to_be_bytes());
+    let head_sum = sfnt_checksum(&out[head_off..head_off + head_len]);
+    out[head_rec + 4..head_rec + 8].copy_from_slice(&head_sum.to_be_bytes());
+    let total = sfnt_checksum(&out);
+    let adjust = 0xB1B0_AFBAu32.wrapping_sub(total);
+    out[head_off + 8..head_off + 12].copy_from_slice(&adjust.to_be_bytes());
+    let verified = FontRef::new(&out).ok()?;
+    let map = verified.charmap();
+    for (i, ch) in ('0'..='9').enumerate() {
+        if map.map(ch)? != skrifa::GlyphId::new(base + i as u32) {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 const PREFERRED_FALLBACKS: &[&str] = &[
     "Segoe UI",
     "Noto Sans",
