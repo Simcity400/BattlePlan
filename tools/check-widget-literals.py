@@ -52,7 +52,7 @@ DRAWS = re.compile(r"\b(?:Out|SceneBuilder|Ctx|Rect|RectStyle)\b")
 CHROME = (
     "crates/app-shell/src/arrange.rs",
     "crates/app-shell/src/chrome.rs",
-    "crates/app-shell/src/components.rs",
+    "crates/app-shell/src/components/mod.rs",
     "crates/app-shell/src/settings_page.rs",
     "crates/app-shell/src/style.rs",
 )

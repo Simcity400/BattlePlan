@@ -289,11 +289,12 @@ pub struct Presentation {
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
     pub zoom: u16,
+    pub time_static: bool,
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, subtitle: None, country: None, views: None, zoom: 100 }
+        Self { title: None, icon: None, subtitle: None, country: None, views: None, zoom: 100, time_static: false }
     }
 }
 
@@ -303,6 +304,8 @@ pub trait Hosted {
     fn source(&self) -> SourceId;
 
     fn place(&mut self, rect: Rect, source: SourceId);
+
+    fn reset_source(&mut self, source: SourceId);
 
     fn sides(&self) -> &[SourceId];
 
@@ -446,6 +449,7 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
             None => baked,
         }
     });
+    let time = chip.map(|chip| if presentation.time_static { chip.as_static() } else { chip });
     FrameContent {
         title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
         icon: presentation.icon.clone(),
@@ -453,7 +457,7 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
         summary,
         country: presentation.country.clone(),
         views: presentation.views.clone(),
-        time: chip,
+        time,
         editing: false,
     }
 }
@@ -725,6 +729,18 @@ impl<P: Projection> Hosted for Widget<P> {
         self.placement.rect = rect;
         self.source = source;
         self.panel.resize((rect.width(), rect.height()));
+    }
+
+    fn reset_source(&mut self, source: SourceId) {
+        self.source = source;
+        self.kept = None;
+        self.decision = None;
+        self.drawn = None;
+        self.spare = None;
+        self.spare_at = None;
+        self.retiring = None;
+        self.presented = None;
+        self.offered = true;
     }
 
     fn sides(&self) -> &[SourceId] {

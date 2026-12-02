@@ -677,8 +677,9 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
 fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32, acts: &mut Vec<Act>) {
     let app = shown.app;
     let marks = app.campaigns().shown().map(|(_, branch)| marks(branch)).unwrap_or_default();
+    let gaps: Vec<(i32, i32)> = app.campaigns().shown().map(|(_, branch)| branch.gaps.iter().map(|g| (g.first, g.last)).collect()).unwrap_or_default();
     let mut chosen = Vec::new();
-    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &marks, slider_min_width, &mut |ui| history(ui, kit, app, &mut chosen), acts);
+    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &marks, &gaps, slider_min_width, &mut |ui| history(ui, kit, app, &mut chosen), acts);
     acts.extend(chosen);
 }
 
@@ -725,11 +726,12 @@ fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
 }
 
 #[expect(clippy::too_many_arguments, reason = "the transport's whole input, each part from a different owner")]
-fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, marks: &[(i32, i32, String)], slider_min_width: f32, history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
+fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, marks: &[(i32, i32, String)], gaps: &[(i32, i32)], slider_min_width: f32, history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
     ui.horizontal_centered(|ui| {
         let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
         let hour = sample.map_or(first, |sample| sample.hour());
         let playing = sample.is_some_and(|sample| sample.playing);
+        crate::components::calendar::header_date_picker(ui, kit, sample, extent, gaps, acts);
         ui.add_enabled_ui(sample.is_some(), |ui| {
             if kit_ui::mark(ui, kit, Mark::Back, PREVIOUS_HOUR, sample.is_some() && hour > first).clicked() {
                 acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourBack))));
@@ -744,8 +746,6 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
             crate::popovers::speed_menu(ui, kit, current, acts);
         });
         history(ui);
-        let date = sample.map_or_else(|| "No campaign".to_owned(), |sample| widget_core::date::format_date_time(sample.hour()));
-        ui.label(kit.text(date, kit.c.date_font, kit.c.button_ink));
         ui.add_enabled_ui(sample.is_some(), |ui| {
             let mut position = sample.map_or(f64::from(first), |sample| sample.position);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -955,10 +955,10 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, false));
         let mut acts = Vec::new();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], kit.c.transport_slider_min_width, &mut |_| {}, &mut acts));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &[], kit.c.transport_slider_min_width, &mut |_| {}, &mut acts));
         for _ in 0..2 {
             out.textures_delta.clear();
-            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], kit.c.transport_slider_min_width, &mut |_| {}, &mut acts));
+            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &[], kit.c.transport_slider_min_width, &mut |_| {}, &mut acts));
         }
         out.textures_delta.clear();
         let status: Vec<egui::Color32> = out

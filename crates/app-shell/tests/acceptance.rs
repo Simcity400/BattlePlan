@@ -3100,6 +3100,17 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("popovers.rs", "choose", PLATE, &[]),
     ("popovers.rs", "countries", PLATE, &[]),
     ("popovers.rs", "time", PLATE, &[]),
+    ("popovers.rs", "time_segmented", PLATE, &[]),
+    ("components/calendar.rs", "date_time_picker", PLATE, &[]),
+    ("components/calendar.rs", "date_time_trigger", CHROME, &[]),
+    ("components/calendar.rs", "date_time_trigger", PLATE, &[]),
+    ("components/calendar.rs", "calendar_nav", PLATE, &[]),
+    ("components/calendar.rs", "calendar_arrow_button", PLATE, &[]),
+    ("components/calendar.rs", "calendar_select_button", PLATE, &[]),
+    ("components/calendar.rs", "calendar_grid", PLATE, &[]),
+    ("components/calendar.rs", "calendar_time_row", PLATE, &[]),
+    ("components/calendar.rs", "calendar_footer", PLATE, &[]),
+    ("components/calendar.rs", "calendar_shortcut_button", PLATE, &[]),
     ("settings_page.rs", "nav", CHROME, &[]),
     ("settings_page.rs", "page", PAGE, &[]),
     ("settings_page.rs", "folders", PAGE, &[]),
@@ -3205,7 +3216,7 @@ fn site_problems(styles: &Value) -> Vec<String> {
     }
     let inks: BTreeSet<String> = declared.keys().cloned().collect();
     let read = |file: &str| std::fs::read_to_string(root.join("src").join(file)).unwrap();
-    let components = functions(&read("components.rs"));
+    let components = functions(&read("components/mod.rs"));
     let mut drawn_by: BTreeMap<String, BTreeSet<String>> = components.iter().map(|(name, body)| (name.clone(), named_inks(body, &inks))).collect();
     if let Some(field) = drawn_by.get_mut("field") {
         field.extend(VISUALS.map(str::to_owned));
@@ -3233,7 +3244,7 @@ fn site_problems(styles: &Value) -> Vec<String> {
     }
     files.sort();
     for file in files {
-        if ["components.rs", "style.rs"].contains(&file.as_str()) {
+        if ["components/mod.rs", "style.rs"].contains(&file.as_str()) {
             continue;
         }
         for (name, body) in functions(&read(&file)) {
@@ -4566,4 +4577,73 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert_eq!(widget(&restarted, 1)["body"], "picture", "after a restart the choice is kept: {:#}", widget(&restarted, 1));
     assert!(shows(&restarted, "zz_goal_ports"), "and draws the chosen faction's goals: {:?}", names(&restarted));
     assert!(spoken(&restarted, "Bexmark Compact") && find(&restarted, "Change faction…").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
+}
+
+#[test]
+fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
+    let run = Run::new("time-menu-modes");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    run.baked(&recording);
+    let steps = script([
+        opened(&recording),
+        vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "snapshot": run.path("open-live.json") })],
+        vec![json!({ "press": "Pinned" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("pinned.json") })],
+        vec![json!({ "press": "Date range" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("range.json") })],
+        vec![
+            app(json!({ "Frames": { "Set": [1, { "Time": { "Range": { "from": 4, "to": 24 } } }] } })),
+            frames(2),
+            json!("settle"),
+            frames(2),
+            json!({ "snapshot": run.path("range-set.json") }),
+        ],
+        vec![json!({ "press": "Whole campaign" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("campaign.json") })],
+        vec![app(json!({ "Frames": { "Open": [1, "Time"] } })), frames(2), json!({ "press": "Live" }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("back-live.json") })],
+        vec![
+            app(json!({ "Frames": { "Set": [1, { "Time": { "Pin": 9999 } }] } })),
+            frames(2),
+            json!("settle"),
+            frames(2),
+            json!({ "snapshot": run.path("outside-pin.json") }),
+        ],
+        vec![
+            app(json!({ "Frames": { "Set": [1, { "Time": { "Range": { "from": 4, "to": 24 } } }] } })),
+            frames(2),
+            json!("settle"),
+            frames(2),
+            app(json!({ "Frames": { "Set": [1, { "Time": { "Range": { "from": 30, "to": 10 } } }] } })),
+            frames(2),
+            json!("settle"),
+            frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    let open_live = run.snapshot("open-live.json");
+    assert_eq!(open_live["popover"].as_u64(), Some(1));
+    assert!(find(&open_live, "Live").is_some() && find(&open_live, "Whole campaign").is_some() && find(&open_live, "Pinned").is_some() && find(&open_live, "Date range").is_some(), "{:?}", labels(&open_live));
+
+    let pinned = run.snapshot("pinned.json");
+    assert_eq!(pinned["popover"].as_u64(), Some(1), "choosing Pinned keeps the time popover open");
+    assert!(find(&pinned, "Pin to now").is_some(), "{:?}", labels(&pinned));
+
+    let range = run.snapshot("range.json");
+    assert_eq!(range["popover"].as_u64(), Some(1), "choosing Date range keeps the time popover open");
+    assert!(labels(&range).iter().any(|l| l.starts_with("From:")), "{:?}", labels(&range));
+    assert!(labels(&range).iter().any(|l| l.starts_with("To:")), "{:?}", labels(&range));
+
+    let range_set = run.snapshot("range-set.json");
+    assert_eq!(widget(&range_set, 1)["body"], "picture");
+
+    let campaign = run.snapshot("campaign.json");
+    assert!(campaign["popover"].is_null(), "choosing Whole campaign closes the time popover");
+
+    let back_live = run.snapshot("back-live.json");
+    assert!(back_live["popover"].is_null(), "choosing Live closes the time popover");
+
+    let outside_pin = run.snapshot("outside-pin.json");
+    assert_eq!(widget(&outside_pin, 1)["body"], "not-recorded");
+    assert_eq!(widget(&outside_pin, 1)["reason"], dashboard_engine::PINNED_OUTSIDE);
+
+    assert_eq!(written_pages(&run)["pages"][0]["layouts"][0]["placements"][0]["time"], json!({ "Range": { "from": 4, "to": 24 } }));
+    assert_eq!(widget(&end, 1)["body"], "picture");
 }

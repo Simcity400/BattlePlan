@@ -5,7 +5,7 @@ pub mod page;
 pub mod store;
 
 pub use cadence::{Cadence, Clock, STRIDES, cadence, on_grid, stride};
-pub use core::{Content, Damage, Decision, Delivered, Delivery, Engine, Found, Frame, Progress, Reading, Request, SourceId, Wanted};
+pub use core::{Content, Damage, Decision, Delivered, Delivery, Engine, Found, Frame, PINNED_OUTSIDE, Progress, Reading, Request, SourceId, TimeBind, Wanted};
 pub use hosted::{At, BuiltProgram, Hosted, Model, Presentation, Projection, Steps, Work, model};
 pub use page::{FrameStats, Handled, Input, Page, PageFrame, Placement, scope};
 pub use store::{Read, ReadMeters, Store, shift_for, window_at};

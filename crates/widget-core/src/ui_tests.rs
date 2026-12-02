@@ -2009,3 +2009,27 @@ fn pointer_keyboard_and_screen_reader_open_the_same_detail_from_the_same_mark() 
     assert_eq!(source(&keyboard), source(&pointer));
     assert_eq!(source(&reader), source(&pointer));
 }
+
+#[test]
+fn static_single_mode_time_chip_has_no_chevron_no_plate_and_is_not_clickable() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.time = Some(TimeChip::Live { playing: false }.as_static());
+    let l = frame::layout(&c, 600.0, 300.0, true, &cx);
+    let chip = l.controls.iter().find(|p| p.control == FrameControl::Time).expect("time chip");
+    assert!(matches!(&chip.look, frame::Look::Chip { text: Some(_), chevron: false, mark: Some(_), .. }), "{:?}", chip.look);
+    let mut p: Panel<Opener> = Panel::new(c.clone(), subject(), (600.0, 300.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let time_node = p.semantics().into_iter().find(|n| n.name.contains(": time, Live")).expect("static time node");
+    assert_eq!(time_node.role, Role::Label);
+    let at = time_node.bounds.centre();
+    assert!(p.press(&cx, at, Button::Primary).is_empty());
+    assert!(p.release(&cx, at, Button::Primary).is_empty());
+    let compact = frame::layout(&c, 180.0, 300.0, true, &cx);
+    let compact_chip = compact.controls.iter().find(|p| p.control == FrameControl::Time).expect("compact time chip");
+    assert_eq!(compact_chip.rect.width(), cx.styles.frame.control_height);
+    assert_eq!(compact_chip.rect.height(), cx.styles.frame.control_height);
+}

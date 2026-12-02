@@ -1,3 +1,5 @@
+pub mod calendar;
+
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, TypeRole};
 use widget_core::{Art, TipValue, Tone, Tooltip};

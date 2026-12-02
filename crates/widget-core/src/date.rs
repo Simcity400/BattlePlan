@@ -1,4 +1,7 @@
-use game_base::calendar::{GameDate, MONTH_NAMES, game_date};
+pub use game_base::calendar::{
+    GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
+    first_hour_of_month, game_date,
+};
 
 fn grouped(hour: i32) -> String {
     let digits = hour.unsigned_abs().to_string();
