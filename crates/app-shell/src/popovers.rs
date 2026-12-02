@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use app_state::app::{App, AppEvent};
 use app_state::frame::{Frames, FramesEvent, Popover};
-use app_state::layout::{Change, OptionEntry, OptionKind, OptionValue, Placement, PlacementId, TimeKind, TimeMode, ViewEntry, ViewRef};
+use app_state::layout::{Change, OptionEntry, OptionKind, OptionValue, PageId, Placement, PlacementId, TimeKind, TimeMode, ViewEntry, ViewRef};
 use app_state::pages::{PageTask, PagesEvent, Panel, SaveAs, Shift};
 use app_state::playback::{PlaybackEvent, Speed};
 use egui::{Color32, CornerRadius, Id, Order, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
@@ -10,7 +10,7 @@ use scene_style::TypeRole;
 
 use crate::arrange::{
     ADD, ADD_BELOW, CANCEL, CHANGE_COUNTRIES, CHANGE_COUNTRY, CHOICES, CLEAR_COUNTRIES, CLEAR_COUNTRY, CLOSE, CLOSE_PICKER, CONFIRM_DELETE, CONFIRM_DISCARD, CONFIRM_RESET, CountryChooser,
-    DELETE_PAGE, EDIT, FIND_VIEW, FOLLOW_HEADER, LAYOUT_MENU, NAME, NOT_AVAILABLE, NOT_READ_YET, NOTHING_TO_CHOOSE, PAGE_MENU, REMOVE, RENAME, RESET_PAGES, RESET_WIDGET, SAVE, SAVE_NEW, Spot,
+    DELETE_PAGE, EDIT, FIND_VIEW, FOLLOW_HEADER, LAYOUT_MENU, NAME, NOT_AVAILABLE, NOT_READ_YET, NOTHING_TO_CHOOSE, REMOVE, RENAME, RESET_PAGES, RESET_WIDGET, SAVE, SAVE_NEW, Spot,
     TITLE, UNDO, ZOOM, editing, own_views, view_name,
 };
 use crate::components::{
@@ -99,28 +99,19 @@ pub fn keep(ui: &Ui, id: Id, text: &str) {
     ui.data_mut(|data| data.insert_temp(id, text.to_owned()));
 }
 
-pub fn page_menu(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
-    let id = Id::new("toolbar page menu");
-    let trigger = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, PAGE_MENU);
-    if trigger.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), id, Some(trigger.id));
-    }
-    if kit_ui::popover_is_open(ui.ctx(), id) {
-        page_popover(ui.ctx(), kit, app, id, AnchorRect::of(trigger.rect), acts);
-    }
-}
-
-fn page_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
+pub fn page_actions(ctx: &egui::Context, kit: &Kit, app: &App, page: &PageId, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
     let document = app.pages().document();
-    let shown = app.pages().shown().clone();
-    let index = document.pages.iter().position(|page| page.id == shown).unwrap_or(0);
-    let label = document.shown().label.clone();
+    let Some(index) = document.pages.iter().position(|each| each.id == *page) else {
+        kit_ui::popover_close(ctx, id, false);
+        return;
+    };
+    let label = document.pages[index].label.clone();
     let delete_title = format!("Delete “{label}”?");
     let only_page = document.pages.len() <= 1;
     let items = [
-        MenuItem::new(RENAME).icon(Icon::Edit),
-        MenuItem::new("Move page left").icon(Icon::ChevronLeft).disabled(index == 0),
-        MenuItem::new("Move page right").icon(Icon::ChevronRight).disabled(index + 1 >= document.pages.len()),
+        MenuItem::new(RENAME).icon(Icon::Edit).hint("F2"),
+        MenuItem::new("Move page up").icon(Icon::ChevronUp).disabled(index == 0),
+        MenuItem::new("Move page down").icon(Icon::ChevronDown).disabled(index + 1 >= document.pages.len()),
         MenuItem::new(DELETE_PAGE)
             .icon(Icon::Trash)
             .danger(true)
@@ -141,14 +132,15 @@ fn page_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: Ancho
             item
         })
         .collect();
-    let out = kit_ui::context_menu(ctx, kit, id, anchor, "Page actions", &items);
+    let out = kit_ui::context_menu(ctx, kit, id, anchor, crate::chrome::PAGE_ACTIONS, &items);
     if let Some(chosen) = out.chosen {
+        let page = page.clone();
         match chosen {
-            0 => acts.push(pages(PagesEvent::BeginRename(shown))),
-            1 => acts.push(pages(PagesEvent::MovePage(shown, Shift::Up))),
-            2 => acts.push(pages(PagesEvent::MovePage(shown, Shift::Down))),
+            0 => acts.push(pages(PagesEvent::BeginRename(page))),
+            1 => acts.push(pages(PagesEvent::MovePage(page, Shift::Up))),
+            2 => acts.push(pages(PagesEvent::MovePage(page, Shift::Down))),
             3 => {
-                acts.push(pages(PagesEvent::DeletePage(shown)));
+                acts.push(pages(PagesEvent::DeletePage(page)));
                 acts.push(pages(PagesEvent::Confirm));
             }
             4 => acts.push(pages(PagesEvent::ResetPages)),
@@ -160,15 +152,50 @@ fn page_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: Ancho
     }
 }
 
-pub fn layout_menu(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+pub fn layout_menu(ui: &mut Ui, kit: &Kit, app: &App, compact: bool, acts: &mut Vec<Act>) {
+    let c = &kit.c;
     let id = Id::new("toolbar layout menu");
     let current = app.pages().document().shown().layout().name.clone();
-    let trigger = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, &format!("{LAYOUT_MENU}: {current}"));
-    if trigger.clicked() {
-        kit_ui::popover_toggle(ui.ctx(), id, Some(trigger.id));
+    let name = format!("{LAYOUT_MENU}: {current}");
+    let icon = c.nav_action_glyph_size;
+    let chevron = c.nav_chevron_size;
+    let pad = c.button_small_pad_x;
+    let galley = ui.painter().layout_no_wrap(current.clone(), kit.font(c.button_font), kit.ink(c.button_ink));
+    let width = if compact { c.button_height } else { (pad * 2.0 + icon + chevron + c.button_gap * 2.0 + galley.size().x).clamp(c.layout_trigger_min_width, c.layout_trigger_max_width) };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.button_height), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name.as_str()));
+    let open = kit_ui::popover_is_open(ui.ctx(), id);
+    let fill = if response.is_pointer_button_down_on() || open {
+        c.button_press_band
+    } else if response.hovered() || response.has_focus() {
+        c.button_hover_band
+    } else {
+        c.button_band
+    };
+    let radius = kit.radius(c.chip_radius);
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, kit.ink(fill));
+    painter.rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.control_line)), StrokeKind::Inside);
+    if response.has_focus() {
+        painter.rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
+    }
+    if compact {
+        icons::paint(painter, egui::Rect::from_center_size(rect.center(), Vec2::splat(icon)), Icon::Layers, kit.ink(c.button_ink));
+    } else {
+        let left = rect.left() + pad;
+        icons::paint(painter, egui::Rect::from_min_size(egui::pos2(left, rect.center().y - icon * 0.5), Vec2::splat(icon)), Icon::Layers, kit.ink(c.quiet_ink));
+        let text_left = left + icon + c.button_gap;
+        let chevron_left = rect.right() - pad - chevron;
+        let text = egui::WidgetText::from(kit.text(current.as_str(), c.button_font, c.button_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), chevron_left - c.button_gap - text_left, egui::TextStyle::Button);
+        ui.painter().galley(egui::pos2(text_left, rect.center().y - text.size().y * 0.5), text, kit.ink(c.button_ink));
+        icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(chevron_left, rect.center().y - chevron * 0.5), Vec2::splat(chevron)), Icon::ChevronDown, kit.ink(c.quiet_ink));
+    }
+    let response = kit_ui::on_hover_tooltip(response, kit, &name, true);
+    if response.clicked() {
+        kit_ui::popover_toggle(ui.ctx(), id, Some(response.id));
     }
     if kit_ui::popover_is_open(ui.ctx(), id) {
-        layout_popover(ui.ctx(), kit, app, id, AnchorRect::of(trigger.rect), acts);
+        layout_popover(ui.ctx(), kit, app, id, AnchorRect::of(rect), acts);
     }
 }
 

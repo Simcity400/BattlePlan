@@ -597,7 +597,7 @@ fn popover_plate(ctx: &egui::Context, kit: &Kit, anchor: Rect, width: f32, add: 
 pub fn popover(ctx: &egui::Context, kit: &Kit, camera: &Camera, view: &View<'_>, acts: &mut Vec<Act>) {
     let anchor = ctx
         .data(|data| data.get_temp::<Rect>(trigger_rect_id()))
-        .unwrap_or_else(|| Rect::from_min_size(Pos2::new(kit.space(SpaceRole::Sm), kit.c.title_bar_height), Vec2::new(140.0, kit.c.tab_height)));
+        .unwrap_or_else(|| Rect::from_min_size(Pos2::new(kit.space(SpaceRole::Sm), kit.c.header_height), Vec2::new(140.0, kit.c.tab_height)));
     let was_open = ctx.data(|data| data.get_temp::<bool>(was_open_id())).unwrap_or(false);
     let mut query = view.query.to_owned();
     let meta = view.catalogue.and_then(|index| {
