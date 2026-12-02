@@ -473,6 +473,7 @@ impl IdeaTable {
         let mode = self.mode;
         self.shown_names.clear();
         self.shown_held.clear();
+        self.shown_held.refuse(None);
         self.book.forget();
         self.tokens.clear();
         self.shared.clear();
