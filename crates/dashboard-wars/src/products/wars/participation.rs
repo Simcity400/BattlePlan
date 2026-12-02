@@ -1,6 +1,7 @@
 use super::{WarSide, native::Blob};
 use dashboard_base::catalogue::Catalogue;
 use dashboard_query::coverage::witnessed_rows;
+use game_model::war_overview::{self, Ledger, LedgerGap};
 use replay_data::{
     rows::tables,
     war_participation::{self as derive, DeliveryHistory, Factors, Scores},
@@ -111,32 +112,26 @@ pub(crate) fn contributions(
                     return group;
                 }
             };
-            'sides: for (side, own, opponents) in [
+            for (side, own, opponents) in [
                 (WarSide::Viewpoint, &blob.first, &blob.second),
                 (WarSide::Opponent, &blob.second, &blob.first),
             ] {
-                let mut scores = Vec::with_capacity(own.len());
-                for &country in own {
-                    let mut directional = Vec::new();
-                    for &opponent in opponents {
-                        if active(country, opponent) {
-                            match ledgers.get(&(country, opponent)) {
-                                Some(Some(ledger)) => directional.push(*ledger),
-                                unresolved => {
-                                    group.reason.get_or_insert_with(|| match unresolved {
-                                        Some(_) => "Ambiguous directional participation ledger".into(),
-                                        None => participation.missing.clone().unwrap_or_else(|| "Directional participation ledger not recorded".into()),
-                                    });
-                                    continue 'sides;
-                                }
-                            }
-                        }
+                let ledger = |country: u32, opponent: u32| match ledgers.get(&(country, opponent)) {
+                    Some(Some(ledger)) => Ledger::One(*ledger),
+                    Some(None) => Ledger::Ambiguous,
+                    None => Ledger::Missing,
+                };
+                let history = |country: u32, ally: u32| histories.get(&(country, ally)).copied().unwrap_or_default();
+                let scores = match war_overview::score_side(own, opponents, active, ledger, history, |ledgers, deliveries| derive::breakdown(ledgers, deliveries, *factors)) {
+                    Ok(scores) => scores,
+                    Err(gap) => {
+                        group.reason.get_or_insert_with(|| match gap {
+                            LedgerGap::Ambiguous => "Ambiguous directional participation ledger".into(),
+                            LedgerGap::Missing => participation.missing.clone().unwrap_or_else(|| "Directional participation ledger not recorded".into()),
+                        });
+                        continue;
                     }
-                    let deliveries = own.iter().filter_map(|&ally| {
-                        (ally != country && !active(country, ally)).then(|| histories.get(&(country, ally)).copied().unwrap_or_default())
-                    });
-                    scores.push(derive::breakdown(directional, deliveries, *factors));
-                }
+                };
                 let denominator = derive::share_denominator(scores.iter().map(|score| score.total(false)));
                 for (&country, score) in own.iter().zip(scores) {
                     group.participants.push(country_view(
