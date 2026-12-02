@@ -3,18 +3,19 @@ set -euo pipefail
 
 usage="usage: tools/linux-setup.sh [--packages]
 Prepares a fresh Ubuntu 24.04 to build, link and test the Linux side of BattlePlan.
---packages: only what the build and its tests need (CI's rust-linux job), lavapipe included.
+--packages: only what the build and its tests need (CI's rust-linux job), lavapipe and the
+virtual display the windowed tests run on included.
 With no option: those, the libraries and fonts the windowed apps load, Vulkan tools, the pinned
 toolchain and cargo-nextest."
 
 BUILD_AND_TEST=(
   build-essential pkg-config libasound2-dev
   libvulkan1 mesa-vulkan-drivers
+  xvfb libxkbcommon0 libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
 )
 DESKTOP=(
   curl ca-certificates git python3 vulkan-tools
-  libwayland-client0 libwayland-cursor0 libxkbcommon0 libxkbcommon-x11-0
-  libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
+  libwayland-client0 libwayland-cursor0
   fonts-dejavu-core fonts-noto-core fonts-noto-cjk
 )
 
