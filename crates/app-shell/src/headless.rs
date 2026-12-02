@@ -110,6 +110,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let mut window = Window { minimised: false, occluded: false, size: run.size };
     let (mut app, mut events) = (Vec::new(), Vec::new());
     let failing = std::cell::Cell::new(0u32);
+    let drawing = std::cell::Cell::new(true);
     let mut pointer = egui::Pos2::ZERO;
     let mut writers = Vec::new();
     let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>| -> Result<(), String> {
@@ -119,6 +120,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             let input = FrameInput { dt, redraw: false, pixels_per_point: run.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
             let turned = if failing.get() > 0 {
                 failing.set(failing.get() - 1);
+                shell.turn(input, window, |_| None).0
+            } else if !drawing.get() {
                 shell.turn(input, window, |_| None).0
             } else {
                 shell.turn_offscreen(input, window, &target.texture).0
@@ -194,6 +197,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::FailJobs(jobs) => shell.fail_jobs(jobs),
             Action::Scramble(seed) => shell.scramble(seed),
             Action::Timeout(turns) => failing.set(turns),
+            Action::Draw(on) => drawing.set(on),
             Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
             Action::HoldWriter(recording) => writers.push(shell.hold_writer(&recording)?),
             Action::Until { label, frames } => {
