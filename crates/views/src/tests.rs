@@ -1220,7 +1220,7 @@ fn a_line_is_named_painted_and_flagged_by_the_labels_and_falls_back_with_the_rea
     held.table.push(unnamed.table.rows()[0].key.clone(), unnamed.table.rows()[0].cells.clone()).unwrap();
     let lines = lines_with(crate::Side::Read(Arc::new(held)), all.clone());
     let model = crate::series::chart(&score_look(), &lines, &played.slice(10), 10).unwrap();
-    assert_eq!(names(&model), [("AAA".to_owned(), Some("Alpha".to_owned())), ("BBB".to_owned(), Some("BBB".to_owned())), ("9".to_owned(), None)], "a line is a country named as itself; an unnamed country shows its tag; a slot no country held is a line of its own");
+    assert_eq!(names(&model), [("AAA".to_owned(), Some("Alpha".to_owned())), ("BBB".to_owned(), Some("BBB".to_owned()))], "a line is a country named as itself; an unnamed country shows its tag; a slot no country held is not listed");
     let alpha = RowKey::from("AAA");
     assert_eq!((model.paint(&alpha), model.art(&alpha).map(|a| a.handle.to_string())), (Paint::Series(4), Some("flag-chain/1/AAA".to_owned())), "the recorded colour and the flag");
     let reason = |key: &str| match model.name(&RowKey::from(key)) {
@@ -1228,7 +1228,6 @@ fn a_line_is_named_painted_and_flagged_by_the_labels_and_falls_back_with_the_rea
         other => panic!("{key} is named {other:?}"),
     };
     assert!(reason("BBB").contains("no identity"), "{}", reason("BBB"));
-    assert!(reason("9").contains("No single country held this line's slot"), "values of a slot no country held are not given to a country, and say why: {}", reason("9"));
     let three = RowKey::from("3");
     let playhead = crate::series::chart(&score_look(), &countries_lines(crate::Side::Read(labels(&[("AAA#3", Some("Alpha"), 4)])), all.clone()), &played.slice(10), 10).unwrap();
     assert!(matches!(playhead.name(&three), Some(TextValue::NotRecorded(why)) if why.as_str().contains("names a slot's holder only at the playhead")), "a chart that reads only world.countries never names a slot's history after its holder at the playhead: {:?}", playhead.name(&three));
@@ -1237,6 +1236,27 @@ fn a_line_is_named_painted_and_flagged_by_the_labels_and_falls_back_with_the_rea
     assert!(matches!(model.name(&three), Some(TextValue::NotRecorded(why)) if why.as_str().contains("Who holds each tag")), "a refused labels hour names every line missing with its reason");
     let model = crate::series::chart(&score_look(), &lines_with(crate::Side::Without(Arc::from("The labels failed to read")), all), &played.slice(10), 10).unwrap();
     assert!(matches!(model.name(&three), Some(TextValue::NotRecorded(why)) if why.as_str() == "The labels failed to read"));
+}
+
+#[test]
+fn the_top_lines_hold_no_zero_while_nothing_is_below_zero_and_no_slot_that_no_country_holds() {
+    let mut source = series_hours(0, 10, |_, out| {
+        out.lit();
+        out.set(3, Stored::Value(0));
+        out.set(5, Stored::Value(0));
+        out.set(9, Stored::Value(7));
+        out.set(11, Stored::Value(12));
+    });
+    let played = Played::open(&mut source, 0, 10, 0);
+    let side = || crate::Side::Read(holders_state(&[("AAA", 3, 0, None, "Alpha", 1), ("BBB", 5, 0, None, "Beta", 2), ("CCC", 9, 0, None, "Gamma", 3)]));
+    let keys = |m: &widget_time_chart::TimeChartModel| m.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>();
+    let top = |n: u32| vec![("top".to_owned(), OptionValue::Count(Some(n)))];
+    let chart = |given| crate::series::chart(&score_look(), &lines_with(side(), given), &played.slice(10), 10).unwrap();
+    assert_eq!(keys(&chart(top(1))), ["CCC"], "slot 11 holds no country, so it takes no place in the top and draws no line");
+    assert_eq!(keys(&chart(top(3))), ["CCC"], "with nothing below zero, the zeros are none and hold no place in the top");
+    let followed = vec![("top".to_owned(), OptionValue::Count(Some(3))), ("follow".to_owned(), OptionValue::Country(Some(Arc::from("BBB"))))];
+    assert_eq!(keys(&chart(followed)), ["BBB", "CCC"], "a followed country at zero is still drawn");
+    assert_eq!(keys(&chart(vec![("top".to_owned(), OptionValue::Count(None))])), ["AAA", "BBB", "CCC"], "every country is drawn without a top, zeros included; the slot no country holds is not");
 }
 
 #[test]
@@ -1701,7 +1721,7 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     use std::collections::BTreeMap;
     use dataset::level::{Held, RECORDED};
     use dataset::stream::Dark;
-    use crate::series::{KEY, LABELS, MixForm, MixLook, Names, OPTIONS, PART, SLOT, label_state, mix, part_key, state};
+    use crate::series::{KEY, LABELS, MixForm, MixLook, Names, OPTIONS, PART, SLOT, label_every_row, label_state, mix, part_key, state};
 
     let mut held: BTreeMap<u64, Held> = BTreeMap::new();
     held.insert(RECORDED, Held::Value(1));
@@ -1741,7 +1761,9 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     let labeled = label_state(&raw, &beside);
     let r3 = labeled.table.position(&RowKey::from("KAA#3")).expect("slot 3 takes its labels row key");
     let r5 = labeled.table.position(&RowKey::from("KBB#5")).expect("slot 5 takes its labels row key");
-    let r7 = labeled.table.position(&RowKey::from("#7")).expect("unheld slot 7 keeps #slot key");
+    assert_eq!(labeled.table.position(&RowKey::from("#7")), None, "a slot no country holds at this hour is not listed");
+    let every = label_every_row(&raw, &beside);
+    let r7 = every.table.position(&RowKey::from("#7")).expect("a data export keeps every recorded row, unheld slot 7 under its #slot key");
     let name_col = labeled.table.column(dataset::NAME.key).unwrap();
     let paint_col = labeled.table.column(dataset::PAINT.key).unwrap();
     let art_col = labeled.table.column(dataset::ART.key).unwrap();
@@ -1752,7 +1774,7 @@ fn series_state_label_state_and_mix_handle_values_missing_darkness_role_paint_an
     assert_eq!(labeled.table.cell(r3, val_col).value(), Some(&Value::known(Fixed::integer(12))));
     assert_eq!(labeled.table.cell(r5, paint_col), &Cell::Empty, "Paint::Role from labels is never forwarded to bars or timelines");
     assert!(matches!(labeled.table.cell(r5, val_col).value(), Some(Value::NotRecorded(why)) if why.as_str().contains("not read")));
-    assert!(matches!(labeled.table.cell(r7, name_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")), "unheld slot is named missing with reason, never an id");
+    assert!(matches!(every.table.cell(r7, name_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")), "unheld slot is named missing with reason, never an id");
 
     let mut dark_held = BTreeMap::new();
     dark_held.insert(RECORDED, Held::Dark(Dark::Blind(Arc::from("Nuke table was not read"))));

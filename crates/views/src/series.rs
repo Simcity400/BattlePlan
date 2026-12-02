@@ -160,6 +160,14 @@ pub fn state(descriptor: &Descriptor, held: &BTreeMap<u64, Held>) -> Arc<State> 
 }
 
 pub fn label_state(state: &Arc<State>, beside: &Beside<'_>) -> Arc<State> {
+    labelled(state, beside, false)
+}
+
+pub fn label_every_row(state: &Arc<State>, beside: &Beside<'_>) -> Arc<State> {
+    labelled(state, beside, true)
+}
+
+fn labelled(state: &Arc<State>, beside: &Beside<'_>, every: bool) -> Arc<State> {
     if state.missing.is_some() {
         return Arc::clone(state);
     }
@@ -173,6 +181,9 @@ pub fn label_state(state: &Arc<State>, beside: &Beside<'_>) -> Arc<State> {
     let mut table = Table::new(t.columns().to_vec());
     for row in t.rows() {
         let Some(slot) = row.cells[slot_col].int().and_then(|s| u64::try_from(s).ok()) else { continue };
+        if !every && labels.vacant(slot) {
+            continue;
+        }
         let (name, paint, art) = labels.who(slot);
         let base = labels.row_key(slot).unwrap_or_else(|| format!("#{slot}"));
         let key = match part_col.and_then(|c| row.cells[c].int()) {
@@ -577,7 +588,10 @@ impl Lines {
 
     fn top_keys(&self, values: Option<&BTreeMap<u64, i64>>) -> BTreeSet<u64> {
         let top = usize::try_from(self.top.unwrap_or(0)).unwrap_or(usize::MAX);
-        let mut ranked: Vec<(i64, u64)> = values.into_iter().flatten().filter(|(key, _)| **key != RECORDED && self.admits(**key)).map(|(&key, &value)| (value, key)).collect();
+        let mut ranked: Vec<(i64, u64)> = values.into_iter().flatten().filter(|(key, _)| **key != RECORDED && self.admits(**key) && !self.labels.vacant(self.owner(**key))).map(|(&key, &value)| (value, key)).collect();
+        if !ranked.iter().any(|&(value, _)| value < 0) {
+            ranked.retain(|&(value, _)| value != 0);
+        }
         ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         ranked.into_iter().take(top).map(|(_, key)| key).collect()
     }
@@ -609,7 +623,8 @@ impl Lines {
                 for (a, z, held) in tenancy.timeline(owner, from, to) {
                     let id = match held {
                         Holding::One(country) => Arc::clone(tenancy.id(country)),
-                        Holding::Nobody | Holding::Many => Arc::from(line_key(key)),
+                        Holding::Many => Arc::from(line_key(key)),
+                        Holding::Nobody => continue,
                     };
                     out(id, a, z);
                 }

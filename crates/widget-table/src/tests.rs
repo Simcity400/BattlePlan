@@ -2399,6 +2399,35 @@ fn top_n_keeps_the_followed_row_at_its_true_rank_and_headers_only_for_kept_membe
 }
 
 #[test]
+fn a_top_n_keeps_no_zero_while_nothing_is_below_zero_and_a_nameless_row_never_wins_a_tie() {
+    let kit = Kit::new();
+    let table = |rows: &[(&str, Option<&str>, i64)], top: Option<u32>| {
+        let mut t = TableBuilder::new(1);
+        let who = t.who("c", "Country").id();
+        let s = t.figure("s", "Score", Format::Integer).id();
+        t.sort(s, Direction::Descending).ranked();
+        if let Some(n) = top {
+            t.top(n);
+        }
+        for &(k, name, v) in rows {
+            let named = match name {
+                Some(name) => Who::named(name),
+                None => Who::new(TextValue::NotRecorded(Reason::new("no localisation key names ZZD").unwrap())),
+            };
+            t.row(k).who(who, named).value(s, known(v));
+        }
+        t.build().unwrap().into_model()
+    };
+    let shown = |m: &TableModel| nav_targets(&draw(&kit, m, None, &TableState::default(), body(700.0, 400.0)).layout);
+    let row = |k: &str| TableTarget::Row(RowKey::from(k));
+    let first_hour = [("zzd", None, 0), ("kqa", Some("Korr"), 0), ("kqb", Some("Vexx"), 0), ("kqc", Some("Qarr"), 5)];
+    assert_eq!(shown(&table(&first_hour, None)), [row("kqc"), row("kqa"), row("kqb"), row("zzd")], "every row is listed without a top, and the nameless one loses the tie at zero");
+    assert_eq!(shown(&table(&first_hour, Some(3))), [row("kqc")], "with nothing below zero, a zero is none and holds no place in a top");
+    let signed = [("zzd", None, 0), ("kqa", Some("Korr"), 0), ("kqb", Some("Vexx"), -2), ("kqc", Some("Qarr"), 5)];
+    assert_eq!(shown(&table(&signed, Some(3))), [row("kqc"), row("kqa"), row("zzd")], "above a value below zero, zero is a place");
+}
+
+#[test]
 fn the_wheel_starts_from_the_scroll_the_layout_shows() {
     let kit = Kit::new();
     let cx = kit.cx();

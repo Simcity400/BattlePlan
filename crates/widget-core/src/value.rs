@@ -277,6 +277,14 @@ impl<T: Scalar> Value<T> {
         self.measured().is_none()
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.exact().is_some_and(|value| value.is_zero())
+    }
+
+    pub fn is_below_zero(&self) -> bool {
+        self.measured().is_some_and(|value| value < T::ZERO)
+    }
+
     pub fn reason(&self) -> Option<&Reason> {
         match self {
             Value::Known(_) | Value::Zero => None,
@@ -587,12 +595,17 @@ impl TextValue {
 }
 
 pub fn compare_tie<K: Ord>(name_a: &str, key_a: &K, name_b: &str, key_b: &K) -> Ordering {
-    let by_name = if name_a == name_b {
-        Ordering::Equal
-    } else {
-        natural_cmp(name_a, name_b)
+    let by_name = match (name_a.is_empty(), name_b.is_empty()) {
+        _ if name_a == name_b => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        _ => natural_cmp(name_a, name_b),
     };
     by_name.then_with(|| key_a.cmp(key_b))
+}
+
+pub fn ranks_zero<'a, T: Scalar + 'a>(direction: Direction, values: impl IntoIterator<Item = &'a Value<T>>) -> bool {
+    direction != Direction::Descending || values.into_iter().any(|value| value.is_below_zero())
 }
 
 pub fn compare_rows<T: Scalar, K: Ord>(

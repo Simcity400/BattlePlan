@@ -140,7 +140,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         held => slots.extend(held),
     };
     if chosen.is_empty() {
-        let mut candidates: Vec<u64> = activity.keys().copied().collect();
+        let mut candidates: Vec<u64> = activity.keys().copied().filter(|&slot| !labels.vacant(slot)).collect();
         if let Some(limit) = options.count(TOP.name) {
             candidates.sort_by(|a, b| activity.get(b).copied().unwrap_or(0).cmp(&activity.get(a).copied().unwrap_or(0)).then_with(|| a.cmp(b)));
             candidates.truncate(usize::try_from(limit).unwrap_or(usize::MAX));

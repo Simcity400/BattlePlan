@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
-use widget_core::value::{Direction, Reason, compare_rows};
+use widget_core::value::{Direction, Reason, compare_rows, ranks_zero};
 use widget_core::{Fixed, Format, TextValue, Value};
 
 use crate::model::{AxisChoice, BarsBuilder, BarsModel, BuildError, PartSpec, Who};
@@ -280,6 +280,9 @@ fn order(bind: &Bind, table: &Table, measure: usize, name: Option<usize>, chosen
         compare_rows((measure_of(table, measure, &missing, a), name_of(table, name, a), key_of(table, a)), (measure_of(table, measure, &missing, b), name_of(table, name, b), key_of(table, b)), bind.direction)
     };
     let Chosen { picks: mut order, followed } = chosen;
+    if bind.top.is_some() && bind.only.is_none() && !ranks_zero(bind.direction, order.iter().map(|p| measure_of(table, measure, &missing, p))) {
+        order.retain(|p| followed.as_ref() == Some(key_of(table, p)) || !measure_of(table, measure, &missing, p).is_zero());
+    }
     let Some(top) = bind.top.map(|t| t as usize).filter(|&t| t > 0 && t < order.len()) else {
         order.sort_by(cmp);
         return (order, None);
