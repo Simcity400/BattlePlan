@@ -24,6 +24,11 @@ pub mod faction_pooled_strength_extra;
 pub mod faction_rules;
 pub mod faction_timeline;
 pub mod faction_upgrades_card;
+pub mod war_view;
+pub mod contributions;
+pub mod contribution_measure;
+#[cfg(test)]
+mod contributions_tests;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&occupiers::DATASET),
@@ -38,6 +43,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&occupation_reserve::DATASET),
     dataset::Registration::Chain(&faction_rules::DATASET),
     dataset::Registration::Stream(&faction_history::DATASET),
+    dataset::Registration::Chain(&contributions::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -61,6 +67,7 @@ pub static VIEWS: &[&views::View] = &[
     &faction_pooled_strength_extra::DOCTRINE_VIEW,
     &faction_upgrades_card::DEFAULT,
     &faction_timeline::DEFAULT,
+    &contribution_measure::MEASURE_VIEW,
 ];
 
 #[cfg(test)]

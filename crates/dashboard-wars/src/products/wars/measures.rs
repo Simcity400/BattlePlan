@@ -1,4 +1,5 @@
 use super::participation::WarContributionCountry;
+use game_model::war_overview;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[cfg(any(test, feature = "export-types"))]
@@ -81,55 +82,45 @@ fn parts(row: &WarContributionCountry, key: WarMeasureKey) -> (i64, i64) {
     (number(value), unknown)
 }
 
-pub(crate) fn permyriad(part: i128, whole: i128) -> Option<u32> {
-    if whole <= 0 {
-        return None;
-    }
-    u32::try_from((part.abs() * 20_000 + whole) / (whole * 2)).ok()
-}
+pub(crate) use game_model::war_overview::permyriad;
 
 fn side(tags: &[String], scores: &HashMap<&str, &WarContributionCountry>, key: WarMeasureKey, war_total: Option<i128>) -> WarMeasureSide {
-    let mut members: Vec<(usize, &str, i64, i64)> = Vec::new();
-    for (order, tag) in tags.iter().enumerate() {
-        if members.iter().any(|member| member.1 == tag) {
+    let mut members: Vec<(&str, i64, i64)> = Vec::new();
+    for tag in tags {
+        if members.iter().any(|member| member.0 == tag) {
             continue;
         }
         if let Some(row) = scores.get(tag.as_str()) {
             let (value, unknown) = parts(row, key);
-            members.push((order, tag, value, unknown));
+            members.push((tag, value, unknown));
         }
     }
-    let magnitude: i128 = members.iter().map(|member| i128::from(member.2).abs()).sum();
-    let total: i128 = members.iter().map(|member| i128::from(member.2)).sum();
-    members.sort_by(|a, b| i128::from(b.2).abs().cmp(&i128::from(a.2).abs()).then(a.0.cmp(&b.0)));
-    let participation = key == WarMeasureKey::Participation;
-    let members: Vec<WarMeasureMember> = members
-        .into_iter()
-        .map(|(_, tag, value, unknown)| WarMeasureMember {
-            tag: tag.to_owned(),
-            value: value.to_string(),
-            share_of_side: if participation { permyriad(i128::from(value), 100_000) } else { permyriad(i128::from(value), magnitude) },
-            share_of_war: war_total.and_then(|whole| permyriad(i128::from(value), whole)),
-            partial: unknown != 0,
-        })
-        .collect();
-    let partial = members.iter().any(|member| member.partial);
-    WarMeasureSide { total: (!members.is_empty()).then(|| total.to_string()), share_of_war: war_total.and_then(|whole| permyriad(magnitude, whole)), partial, members }
+    let side = war_overview::measure_side(members, key == WarMeasureKey::Participation, war_total);
+    WarMeasureSide {
+        total: side.total.map(|total| total.to_string()),
+        share_of_war: side.share_of_war,
+        partial: side.partial,
+        members: side
+            .members
+            .into_iter()
+            .map(|member| WarMeasureMember { tag: member.who.to_owned(), value: member.value.to_string(), share_of_side: member.share_of_side, share_of_war: member.share_of_war, partial: member.partial })
+            .collect(),
+    }
 }
 
 fn magnitude_of(tags: &[String], scores: &HashMap<&str, &WarContributionCountry>, key: WarMeasureKey) -> i128 {
     let mut seen: Vec<&str> = Vec::new();
-    let mut sum = 0_i128;
+    let mut values = Vec::new();
     for tag in tags {
         if seen.contains(&tag.as_str()) {
             continue;
         }
         seen.push(tag);
         if let Some(row) = scores.get(tag.as_str()) {
-            sum += i128::from(parts(row, key).0).abs();
+            values.push(parts(row, key).0);
         }
     }
-    sum
+    war_overview::magnitude(values)
 }
 
 pub(crate) fn measures(viewpoint: &[String], opposing: &[String], participants: &[WarContributionCountry]) -> Vec<WarMeasure> {
@@ -141,9 +132,7 @@ pub(crate) fn measures(viewpoint: &[String], opposing: &[String], participants: 
     MEASURES
         .iter()
         .map(|&key| {
-            let war_total = (complete && key != WarMeasureKey::Participation)
-                .then(|| magnitude_of(viewpoint, &scores, key) + magnitude_of(opposing, &scores, key))
-                .filter(|whole| *whole > 0);
+            let war_total = war_overview::war_total(complete, key == WarMeasureKey::Participation, magnitude_of(viewpoint, &scores, key), magnitude_of(opposing, &scores, key));
             let viewpoint = side(viewpoint, &scores, key, war_total);
             let opposing = side(opposing, &scores, key, war_total);
             WarMeasure { key, viewpoint, opposing }

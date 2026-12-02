@@ -43,3 +43,5 @@ pub mod script_flag;
 pub mod strategic_action;
 pub mod war_participation;
 pub mod wargoals;
+pub mod peace;
+pub mod war_overview;
