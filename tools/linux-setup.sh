@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: tools/linux-setup.sh [--packages]
+usage="usage: tools/linux-setup.sh [--packages | --release]
 Prepares a fresh Ubuntu 24.04 to build, link and test the Linux side of BattlePlan.
 --packages: only what the build and its tests need (CI's rust-linux job), lavapipe included.
+--release: those, and the tools that pack the .deb and the AppImage (tools/release_pack_*.py).
 With no option: those, the libraries and fonts the windowed apps load, Vulkan tools, the pinned
 toolchain and cargo-nextest."
 
@@ -16,10 +17,13 @@ DESKTOP=(
   libwayland-client0 libwayland-cursor0 libxkbcommon0 libxkbcommon-x11-0
   libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
   fonts-dejavu-core fonts-noto-core fonts-noto-cjk
+  libdbus-1-3 xdg-desktop-portal xdg-desktop-portal-gtk dbus-bin xdg-utils
 )
+RELEASE=(dpkg-dev squashfs-tools)
 
 case "${1:-}" in
   --packages) PACKAGES=("${BUILD_AND_TEST[@]}") ;;
+  --release) PACKAGES=("${BUILD_AND_TEST[@]}" "${RELEASE[@]}") ;;
   "") PACKAGES=("${BUILD_AND_TEST[@]}" "${DESKTOP[@]}") ;;
   *) echo "$usage" >&2; exit 2 ;;
 esac
@@ -29,7 +33,7 @@ sudo_if_needed() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
 sudo_if_needed env DEBIAN_FRONTEND=noninteractive apt-get update
 sudo_if_needed env DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y "${PACKAGES[@]}"
 
-[ "${1:-}" = "--packages" ] && exit 0
+case "${1:-}" in --packages|--release) exit 0 ;; esac
 
 if ! command -v rustup >/dev/null; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
