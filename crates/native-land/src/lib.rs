@@ -28,6 +28,10 @@ pub mod leader_career;
 pub mod leader_commands;
 pub mod career_views;
 pub mod battle_link;
+pub mod division_name;
+pub mod division_choices;
+pub mod service_record;
+pub mod service_record_view;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&leaders::DATASET),
@@ -47,6 +51,8 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&leader_commands::DATASET),
     dataset::Registration::Chain(&leader_commands::NAMES_DATASET),
     dataset::Registration::Stream(&battle_link::DATASET),
+    dataset::Registration::Chain(&division_choices::DATASET),
+    dataset::Registration::Stream(&service_record::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -65,6 +71,7 @@ pub static VIEWS: &[&views::View] = &[
     &battles_log_view::DEFAULT,
     &career_views::TIMELINE,
     &career_views::DOSSIER,
+    &service_record_view::DEFAULT,
 ];
 
 #[cfg(test)]
