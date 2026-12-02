@@ -315,6 +315,7 @@ enum Op {
     Restore,
     Reopt,
     Rearrange { pick: usize },
+    Busy { pick: usize },
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -337,6 +338,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Restore),
         1 => Just(Op::Reopt),
         1 => any::<usize>().prop_map(|pick| Op::Rearrange { pick }),
+        2 => any::<usize>().prop_map(|pick| Op::Busy { pick }),
     ]
 }
 
@@ -445,6 +447,7 @@ struct Run {
     hidden: [bool; WIDGETS],
     blind: [Vec<Drawn>; WIDGETS],
     due: HashSet<(usize, Drawn)>,
+    busy: [bool; WIDGETS],
 }
 
 fn placements(views: &[(&'static View, Options)], present: &[bool; WIDGETS]) -> Vec<Placement> {
@@ -483,6 +486,7 @@ impl Run {
             hidden: [false; WIDGETS],
             blind: std::array::from_fn(|_| Vec::new()),
             due: HashSet::new(),
+            busy: [false; WIDGETS],
         }
     }
 
@@ -776,7 +780,9 @@ impl Run {
         let at = expected(&self.clock);
         let cx = Ctx::new(&self.kit.tokens, &self.kit.styles, &self.kit.text, 0);
         let fades = if self.fades { Fades { enter: self.kit.tokens.motion.enter.seconds(), exit: self.kit.tokens.motion.exit.seconds() } } else { Fades::NONE };
-        self.page.update(&cx, &self.clock, DT, fades, |_, _| {});
+        let busy = std::mem::take(&mut self.busy);
+        let refused: Vec<usize> = (0..WIDGETS).filter(|&w| busy[w] && self.present[w]).map(|w| self.index(w)).collect();
+        self.page.update_admitting(&cx, &self.clock, DT, fades, |index| !refused.contains(&index), |_, _| {});
         for (source, decision) in &decisions {
             let read = self.at(*source, &at);
             if decision.at != read {
@@ -789,6 +795,10 @@ impl Run {
         for widget in self.shown_widgets() {
             let shown = self.shown(widget);
             let tag = |e: String| format!("widget {widget}: {e}");
+            if busy[widget] {
+                invariant_7_a_late_build_is_marked(self, widget, &shown, &at).map_err(tag)?;
+                continue;
+            }
             invariant_1_shown_says_what_it_is(self, widget, &shown, &at).map_err(tag)?;
             invariant_2_never_worse(self, widget, &shown, &at).map_err(tag)?;
             invariant_3_no_older_generation(self, widget, &shown, &at).map_err(tag)?;
@@ -940,6 +950,23 @@ fn invariant_1_shown_says_what_it_is(run: &Run, widget: usize, s: &Shown, at: &E
         other => return Err(format!("unexpected body {other:?}")),
     }
     Ok(())
+}
+
+fn invariant_7_a_late_build_is_marked(run: &Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
+    match s.body {
+        Body::Picture => {
+            let hour = run.at(run.source_of(widget), at);
+            let exact = run.told(run.source_of(widget), hour).is_some_and(|t| t.drawable_exact(widget, hour));
+            if !exact || s.chip != Some(TimeChip::Live { playing: run.clock.playing }) || s.hour != Some(hour) || s.drawn != Some(Drawn { generation: at.generation, shows: hour, grade: 2 }) {
+                return Err(format!("a widget whose build missed the frame shows an unmarked picture labelled {:?} drawing {:?} at hour {:?} where the frame's hour is {hour}", s.chip, s.drawn, s.hour));
+            }
+            Ok(())
+        }
+        Body::Held { since } if s.chip != Some(TimeChip::Held { hour: since }) || s.hour != Some(since) || s.drawn.is_none_or(|d| d.shows != since) || s.lookahead.is_some() || s.fraction != 0.0 => {
+            Err(format!("a widget whose build missed the frame is held from {since} labelled {:?}, drawing {:?} at hour {:?}", s.chip, s.drawn, s.hour))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn invariant_2_never_worse(run: &mut Run, widget: usize, s: &Shown, at: &Expected) -> Result<(), String> {
@@ -1279,6 +1306,10 @@ fn play(case: &Case, ops: &[Op]) -> Result<(), String> {
                 run.check()?;
             }
             Op::Rearrange { .. } => {}
+            Op::Busy { pick } => {
+                run.busy[pick % WIDGETS] = true;
+                run.frame()?;
+            }
             Op::Reopt => {
                 let top = if run.views[0].1.count("top") == Some(5) { 10 } else { 5 };
                 run.views[0].1 = run.views[0].0.options([("top".to_owned(), OptionValue::Count(Some(top)))]).unwrap();

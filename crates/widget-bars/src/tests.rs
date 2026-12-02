@@ -991,29 +991,29 @@ fn a_cleared_model_hands_back_what_was_shown_and_answers_no_input() {
 }
 
 struct Sprites {
-    published: std::cell::Cell<bool>,
+    published: std::sync::atomic::AtomicBool,
 }
 
 impl widget_core::ArtAtlas for Sprites {
     fn sprite(&self, handle: &str) -> Option<scene_marks::ArtId> {
-        (self.published.get() && handle == "flag:GER").then_some(scene_marks::ArtId(1))
+        (self.published.load(std::sync::atomic::Ordering::Relaxed) && handle == "flag:GER").then_some(scene_marks::ArtId(1))
     }
 
     fn revision(&self) -> u64 {
-        u64::from(self.published.get())
+        u64::from(self.published.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
 
 #[test]
 fn a_clean_panel_rebuilds_when_its_art_or_theme_changes() {
     let kit = Kit::new();
-    let sprites = Sprites { published: std::cell::Cell::new(false) };
+    let sprites = Sprites { published: std::sync::atomic::AtomicBool::new(false) };
     let cx = kit.cx().with_art(&sprites);
     let mut p = panel(&kit, (400.0, 200.0));
     p.set_model(race_model(), None);
     assert!(p.rebuild(&cx, Fades::NONE));
     assert_eq!(p.picture().wants.art, vec![Arc::<str>::from("flag:GER")]);
-    sprites.published.set(true);
+    sprites.published.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(p.needs_rebuild(&cx), "a published sprite makes the panel dirty");
     assert!(p.rebuild(&cx, Fades::NONE), "the same model under new art rebuilds");
     assert!(p.picture().wants.art.is_empty(), "{:?}", p.picture().wants.art);

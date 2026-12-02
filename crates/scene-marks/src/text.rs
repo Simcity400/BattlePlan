@@ -19,7 +19,7 @@ pub struct ShapedText {
     pub truncated: bool,
 }
 
-pub trait TextMeasure {
+pub trait TextMeasure: Sync {
     fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText;
 
     fn width(&self, text: &str, style: &TypeStyle) -> f32 {
