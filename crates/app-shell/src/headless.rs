@@ -1,3 +1,5 @@
+pub mod draw;
+
 use std::path::Path;
 use std::sync::Arc;
 
