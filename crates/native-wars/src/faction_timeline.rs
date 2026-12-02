@@ -490,7 +490,7 @@ mod tests {
         let names_inst = FACTION_NAMES.instance(FACTION_NAMES.defaults());
         bake::testing::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
         bake::carried::check_dataset(&camp, names_reg, &names_inst, &CUTS).unwrap();
-        bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "PENDING");
+        bake::testing::assert_pin(&camp, names_reg, &names_inst, &CUTS, 1, "1406 bytes 9bfdb0e9392040e9d600fac81599dd0c5d33d05bd7bee0124e236301ded56e6d");
         let holders = bake::testing::states(&camp, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
         let fac_names = bake::testing::states(&camp, names_reg, &names_inst);
 

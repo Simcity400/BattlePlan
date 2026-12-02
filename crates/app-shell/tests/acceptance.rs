@@ -3419,18 +3419,19 @@ fn moving_only_the_sidebar_heading_back_to_panel_fails_its_ground_check() {
     let mut styles = family_styles();
     styles["chrome"]["groupInk"]["on"] = json!(["panel"]);
     let problems = site_problems(&styles);
-    assert!(problems.iter().any(|p| p == "group_ink is drawn by chrome.rs sidebar on chrome, and its pairing does not declare that ground"), "{problems:#?}");
+    assert!(problems.iter().any(|p| p == "group_ink is drawn by chrome.rs nav_group on chrome, and its pairing does not declare that ground"), "{problems:#?}");
 }
 
 #[test]
-fn sidebar_fill_follows_the_configured_flat_chrome_recipe() {
+fn sidebar_fill_follows_the_configured_chrome_material() {
     use app_state::settings::Settings;
     use scene_style::{GlassSurface, GlassTier, Mode};
     for (mode, chrome_glass) in [(Mode::Dark, 40.0), (Mode::Dark, 100.0), (Mode::Light, 40.0)] {
         let mut settings = Settings::default();
         settings.appearance.chrome_glass = chrome_glass;
         let styled = app_shell::style::styled(&app_shell::style::theme(&settings, mode).unwrap(), 1.0).unwrap();
-        let recipe = styled.tokens.glass(GlassTier::Flat, GlassSurface::Chrome).tint;
+        let tier = if styled.tokens.material(GlassSurface::Chrome).solid { GlassTier::Solid } else { GlassTier::Flat };
+        let recipe = styled.tokens.glass(tier, GlassSurface::Chrome).tint;
         let drawn = egui::Color32::from_rgba_unmultiplied(recipe.srgb.r, recipe.srgb.g, recipe.srgb.b, scene_style::pack_alpha(recipe.alpha));
         let style = app_shell::style::egui_style(&styled.tokens, &styled.styles, false);
         assert_eq!((style.visuals.panel_fill, style.visuals.widgets.noninteractive.bg_fill), (drawn, drawn), "{mode:?} at chrome glass {chrome_glass}");

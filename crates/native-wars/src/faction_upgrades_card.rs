@@ -287,7 +287,7 @@ mod tests {
         bake::testing::check_dataset(&camp, registration, &instance, &CUTS).unwrap();
         bake::carried::check_dataset(&camp, registration, &instance, &CUTS).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&camp, registration, &instance, &CUTS, 1, "PENDING");
+        bake::testing::assert_pin(&camp, registration, &instance, &CUTS, 1, "6387 bytes 6687a45bd9e7c0230ca797953b2e4fc8d543a9c11d8243bffb2d093865ddc62d");
     }
 
     #[test]

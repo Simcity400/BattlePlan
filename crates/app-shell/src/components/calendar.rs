@@ -987,10 +987,15 @@ fn calendar_grid(
         let first_month = bounds.first_month().unwrap_or(0);
         let last_month = bounds.last_month().unwrap_or(0);
         let nav = ui.ctx().input(|input| {
-            let shift = input.modifiers.shift;
-            if input.key_pressed(Key::PageUp) {
+            let paged = |wanted: Key| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } if *key == wanted => Some(modifiers.shift || input.modifiers.shift),
+                    _ => None,
+                })
+            };
+            if let Some(shift) = paged(Key::PageUp) {
                 Some(DayKey::Page(if shift { -12 } else { -1 }))
-            } else if input.key_pressed(Key::PageDown) {
+            } else if let Some(shift) = paged(Key::PageDown) {
                 Some(DayKey::Page(if shift { 12 } else { 1 }))
             } else if any_day_focused && input.key_pressed(Key::ArrowLeft) {
                 Some(DayKey::Step(-1))
@@ -1253,7 +1258,7 @@ mod tests {
 
         let mut page_up = raw.clone();
         page_up.events.push(egui::Event::Key { key: Key::PageUp, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
-        let _ = ctx.run_ui(page_up, |ui| {
+        ctx.run_ui(page_up, |ui| {
             let _ = date_time_picker(
                 ui,
                 &kit,
@@ -1272,13 +1277,13 @@ mod tests {
                 },
                 None,
             );
-        });
+        }).textures_delta.clear();
         let after_up = ctx.data(|data| data.get_temp::<PickerMemory>(mem_key)).unwrap();
         assert_eq!(after_up.view_month, bounds.first_month().unwrap(), "PageUp at first month stays at first month");
 
         let mut page_down = raw.clone();
         page_down.events.push(egui::Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT });
-        let _ = ctx.run_ui(page_down, |ui| {
+        ctx.run_ui(page_down, |ui| {
             let _ = date_time_picker(
                 ui,
                 &kit,
@@ -1297,7 +1302,7 @@ mod tests {
                 },
                 None,
             );
-        });
+        }).textures_delta.clear();
         let after_down = ctx.data(|data| data.get_temp::<PickerMemory>(mem_key)).unwrap();
         assert_eq!(after_down.view_month, bounds.last_month().unwrap(), "Shift+PageDown clamps at last recorded month");
 
@@ -1305,13 +1310,31 @@ mod tests {
         ctx.data_mut(|data| {
             let mut m = data.get_temp::<PickerMemory>(mem_key).unwrap();
             m.year_input = "1945-01-01".to_owned();
+            m.focus_day_next = false;
             data.insert_temp(mem_key, m);
         });
         ctx.memory_mut(|m| m.request_focus(year_id));
+        let config = || DatePickerConfig {
+            id,
+            label: "Date",
+            hide_label: true,
+            value: Some(h(1939, 1, 15, 1)),
+            other_value: None,
+            bounds: Some(&bounds),
+            commit_label: "Go to date",
+            require_armed: true,
+            muted_icon: true,
+            width: HEADER_DATE_WIDTH,
+            align: PopoverAlign::Start,
+        };
+        ctx.run_ui(raw.clone(), |ui| {
+            let _ = date_time_picker(ui, &kit, config(), None);
+        }).textures_delta.clear();
+        assert!(ctx.memory(|m| m.has_focus(year_id)), "the year field holds focus before Enter");
         let mut enter = raw;
         enter.events.push(egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
         let mut outcome = DatePickerOutcome::default();
-        let _ = ctx.run_ui(enter, |ui| {
+        ctx.run_ui(enter, |ui| {
             outcome = date_time_picker(
                 ui,
                 &kit,
@@ -1330,7 +1353,7 @@ mod tests {
                 },
                 None,
             );
-        });
+        }).textures_delta.clear();
         assert_eq!(outcome.committed, None, "out-of-recording keyboard date is refused, never committed");
         let after_refused = ctx.data(|data| data.get_temp::<PickerMemory>(mem_key)).unwrap();
         assert!(after_refused.error.as_deref().is_some_and(|e| e.contains("outside this recording")), "{:?}", after_refused.error);
