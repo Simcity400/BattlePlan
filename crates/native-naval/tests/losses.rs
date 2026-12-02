@@ -144,7 +144,7 @@ fn naval_losses_count_ships_and_convoys_lost_and_sunk_by_each_country_from_when_
     assert!(matches!(stream.at(4, key(1, SUNK_BY, SHIPS)), Held::Missing(why) if *why == *uncounted));
 
     let h5 = &by_hour[&5];
-    let retention = retention_note(SHIPS, 5);
+    let retention = retention_note(SHIPS, 5_i64);
     assert_eq!(cell(h5, "KRR#0", "lost:ships"), &at_least(3, &retention));
     assert_eq!(cell(h5, "MNN#1", "sunk:ships"), &at_least(3, &format!("{retention} {uncounted}")));
     assert_eq!(cell(h5, "KRR#0", "sunk:convoys"), &count(5), "convoys keep their own retention");

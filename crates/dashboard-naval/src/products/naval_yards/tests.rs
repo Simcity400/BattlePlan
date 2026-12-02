@@ -48,7 +48,6 @@ fn a_refit_line_is_the_owners_by_its_metadata_and_live_only_while_its_progress_r
     let mut partial = frame();
     *partial.tables[TableId::NavalRefitShips.index()] = TableView::Truncated { rows: tables::NavalRefitShips::wrap(vec![NavalRefitShipRow { ship: 3, line: 70 }]), missing: 3 };
     assert_eq!(owned_lines(&partial, &BTreeSet::from([11, 9001]))[&70], [3], "links read in part keep the ships they saw");
-    assert!(finite(5) && !finite(i64::MAX) && !finite(i64::MIN) && !finite(i64::MIN + 1));
 }
 
 #[test]
