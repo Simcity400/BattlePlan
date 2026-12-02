@@ -174,6 +174,10 @@ fn lit(lines: &[(u64, Held)]) -> BTreeMap<u64, Held> {
     lines.iter().cloned().chain([(RECORDED, Held::Value(1))]).collect()
 }
 
+fn part(seen: &BTreeMap<u64, Held>, part: u64) -> BTreeMap<u64, Held> {
+    seen.iter().filter(|(key, _)| **key == RECORDED || **key & u64::from(u32::MAX) == part).map(|(key, held)| (if *key == RECORDED { RECORDED } else { *key >> 32 }, held.clone())).collect()
+}
+
 fn dark(dark: Dark) -> BTreeMap<u64, Held> {
     [(RECORDED, Held::Dark(dark))].into_iter().collect()
 }
@@ -195,12 +199,12 @@ fn the_game_score_series_says_why_a_total_is_missing_and_goes_dark_while_scores_
     let registration = native_world::DATASETS[0];
     let (seen, _) = seen_of(&Plan::new(vec![RunPlan::new(hours)]), registration, &defaults(registration));
     let not_recorded = missing("The total score was not recorded: CountryGameScoreInputs was not complete");
-    assert_eq!(seen[0], lit(&[(0, Held::Value(20)), (1, Held::Value(21)), (2, Held::Value(22)), (3, Held::Value(23))]), "every country's total, keyed by the slot holding its id");
-    assert_eq!(seen[1], lit(&[(0, not_recorded.clone()), (1, Held::Value(21)), (2, Held::Value(7)), (3, Held::Value(23))]), "a total not recorded says why, from the row's own reason");
-    assert_eq!(seen[2], lit(&[(0, not_recorded.clone()), (2, Held::Value(7)), (3, Held::Value(23))]), "a country with no row is absent, not zero");
+    assert_eq!(part(&seen[0], 0), lit(&[(0, Held::Value(20)), (1, Held::Value(21)), (2, Held::Value(22)), (3, Held::Value(23))]), "every country's total, keyed by the slot holding its id");
+    assert_eq!(part(&seen[1], 0), lit(&[(0, not_recorded.clone()), (1, Held::Value(21)), (2, Held::Value(7)), (3, Held::Value(23))]), "a total not recorded says why, from the row's own reason");
+    assert_eq!(part(&seen[2], 0), lit(&[(0, not_recorded.clone()), (2, Held::Value(7)), (3, Held::Value(23))]), "a country with no row is absent, not zero");
     assert_eq!(seen[3], dark(Dark::Blind(Arc::from("Country game scores read only in part at this hour (1 rows not read)"))), "a table read in part is dark for every key");
     assert_eq!(seen[4], dark(Dark::Gap(Arc::from(drive::GAP))), "an hour no session recorded is a gap");
-    assert_eq!(seen[5], lit(&[(0, not_recorded), (2, Held::Value(7)), (3, Held::Value(23))]), "the next recorded hour lists every key again");
+    assert_eq!(part(&seen[5], 0), lit(&[(0, not_recorded), (2, Held::Value(7)), (3, Held::Value(23))]), "the next recorded hour lists every key again");
 }
 
 #[test]
@@ -220,8 +224,8 @@ fn a_score_whose_id_no_slot_holds_is_withheld_and_comes_back_with_its_holder() {
     let hours = vec![HourPlan::recorded(Vec::new()), HourPlan::recorded(vec![Op::Release { slot: 2, number: 2 }]), HourPlan::recorded(vec![Op::Hold { slot: 2, number: 2 }])];
     let registration = Registration::Stream(&native_world::score::DATASET);
     let (seen, _) = seen_of(&Plan::new(vec![RunPlan::new(hours)]), registration, &defaults(registration));
-    assert_eq!(seen[1], lit(&[(0, Held::Value(20)), (1, Held::Value(21)), (3, Held::Value(23))]), "a country id no slot holds has no line");
-    assert_eq!(seen[2], lit(&[(0, Held::Value(20)), (1, Held::Value(21)), (2, Held::Value(22)), (3, Held::Value(23))]), "it comes back keyed by the slot that holds it again");
+    assert_eq!(part(&seen[1], 0), lit(&[(0, Held::Value(20)), (1, Held::Value(21)), (3, Held::Value(23))]), "a country id no slot holds has no line");
+    assert_eq!(part(&seen[2], 0), lit(&[(0, Held::Value(20)), (1, Held::Value(21)), (2, Held::Value(22)), (3, Held::Value(23))]), "it comes back keyed by the slot that holds it again");
 }
 
 static SLOTTED_DESCRIPTOR: dataset::Descriptor = dataset::Descriptor {
@@ -295,14 +299,14 @@ fn the_two_state_datasets_emit_their_series_from_the_same_fold() {
     let plan = Plan::new(vec![RunPlan::new(hours)]);
     let army = dataset::Registration::Chain(&dataset::army::DATASET);
     let (seen, _) = seen_of(&plan, army, &defaults(army));
-    assert_eq!(seen[0], lit(&[(0, Held::Value(10)), (1, Held::Value(11)), (2, Held::Value(12)), (3, Held::Value(13))]), "army size per ArmyTotals slot");
+    assert_eq!(part(&seen[0], 0), lit(&[(0, Held::Value(10)), (1, Held::Value(11)), (2, Held::Value(12)), (3, Held::Value(13))]), "army size per ArmyTotals slot");
     let no_total = missing("battalions was not recorded at this hour");
-    assert_eq!(seen[1], lit(&[(0, no_total.clone()), (1, Held::Value(11)), (2, Held::Value(12)), (3, Held::Value(13))]), "a total not recorded is missing with its reason");
-    assert_eq!(seen[2], lit(&[(0, no_total), (2, Held::Value(12)), (3, Held::Value(13))]), "a slot with no row is absent");
+    assert_eq!(part(&seen[1], 0), lit(&[(0, no_total.clone()), (1, Held::Value(11)), (2, Held::Value(12)), (3, Held::Value(13))]), "a total not recorded is missing with its reason");
+    assert_eq!(part(&seen[2], 0), lit(&[(0, no_total), (2, Held::Value(12)), (3, Held::Value(13))]), "a slot with no row is absent");
     let factories = dataset::Registration::Chain(&dataset::factories::DATASET);
     let (seen, _) = seen_of(&plan, factories, &defaults(factories));
-    assert_eq!(seen[0], lit(&[(0, Held::Value(5)), (1, Held::Value(6)), (2, Held::Value(7)), (3, Held::Value(8))]), "the top-bar factory count per holder slot");
-    assert_eq!(seen[1], lit(&[(0, Held::Value(5)), (1, Held::Value(9)), (2, Held::Value(7)), (3, Held::Value(8))]), "a changed count is set");
+    assert_eq!(part(&seen[0], 2), lit(&[(0, Held::Value(5)), (1, Held::Value(6)), (2, Held::Value(7)), (3, Held::Value(8))]), "the top-bar factory count per holder slot");
+    assert_eq!(part(&seen[1], 2), lit(&[(0, Held::Value(5)), (1, Held::Value(9)), (2, Held::Value(7)), (3, Held::Value(8))]), "a changed count is set");
     assert_eq!(seen[2], dark(Dark::Blind(Arc::from("Country factories not recorded at this hour"))), "a table not recorded is dark");
 }
 
