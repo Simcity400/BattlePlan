@@ -131,11 +131,15 @@ impl Sum {
     }
 
     pub fn summary(&self) -> Summary {
-        self.summary_scaled(0)
+        self.summary_at(widget_core::Scale::ONE)
     }
 
     pub fn summary_scaled(&self, decimals: u8) -> Summary {
-        let f = |v: i64| widget_core::Fixed::from_i64(v, decimals).map_or(f32::NAN, widget_core::Fixed::plotted);
+        self.summary_at(widget_core::Scale::Decimal(decimals))
+    }
+
+    pub fn summary_at(&self, scale: widget_core::Scale) -> Summary {
+        let f = |v: i64| scale.plotted(v);
         let flags = self.flags & !VARIED;
         if !self.has_value() {
             return Summary { flags, ..Summary::EMPTY };
@@ -221,8 +225,12 @@ impl Held {
     }
 
     pub fn scaled(&self, decimals: u8) -> Option<widget_core::Fixed> {
+        self.scaled_by(widget_core::Scale::Decimal(decimals))
+    }
+
+    pub fn scaled_by(&self, scale: widget_core::Scale) -> Option<widget_core::Fixed> {
         match self {
-            Held::Value(v) => widget_core::Fixed::from_i64(*v, decimals).ok(),
+            Held::Value(v) => scale.fixed(*v).ok(),
             Held::AtLeast(..) | Held::Missing(_) | Held::Dark(_) | Held::Absent => None,
         }
     }

@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use widget_core::Scale;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
     Table,
@@ -33,16 +35,25 @@ pub struct ColumnSpec {
     pub meaning: &'static str,
     pub family: bool,
     pub decimals: u8,
+    pub scale: Scale,
     pub indexed: bool,
 }
 
 impl ColumnSpec {
     pub const fn new(key: &'static str, kind: CellKind, meaning: &'static str) -> Self {
-        Self { key, label: key, kind, unit: None, meaning, family: false, decimals: 0, indexed: false }
+        Self { key, label: key, kind, unit: None, meaning, family: false, decimals: 0, scale: Scale::ONE, indexed: false }
     }
 
     pub const fn decimals(self, decimals: u8) -> Self {
-        Self { decimals, ..self }
+        Self { decimals, scale: Scale::Decimal(decimals), ..self }
+    }
+
+    pub const fn scale(self, scale: Scale) -> Self {
+        Self { decimals: scale.decimals(), scale, ..self }
+    }
+
+    pub const fn binary(self, bits: u8) -> Self {
+        self.scale(Scale::Binary(bits))
     }
 
     pub const fn label(self, label: &'static str) -> Self {

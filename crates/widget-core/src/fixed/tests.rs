@@ -77,6 +77,19 @@ fn ratios_reduce_and_compare_without_overflow() {
     assert_eq!(Ratio::of(Fixed::integer(1), Fixed::ZERO), Ok(None));
 }
 
+#[test]
+fn binary_and_decimal_scales_convert_every_i64_without_overflow() {
+    let fuel = Scale::Binary(15);
+    assert_eq!(fuel.decimals(), 15);
+    assert_eq!(fuel.denominator(), Some(32_768));
+    assert_eq!(Scale::Decimal(5).denominator(), Some(100_000));
+    assert_eq!(Scale::Binary(MAX_SCALE + 1).fixed(1), Err(NumberError::ScaleTooLarge));
+    for raw in [0, 1, -1, 16_384, 32_768, 302_231_455, 1_000_000 * 32_768 + 1, i64::MAX, i64::MIN, i64::MIN + 1] {
+        assert_eq!(fuel.fixed(raw).unwrap(), Fixed::from_ratio(i128::from(raw), 32_768).unwrap(), "raw {raw}");
+    }
+    assert_eq!(fuel.fixed(1_000_000 * 32_768 + 1).unwrap().to_string(), "1000000.000030517578125");
+}
+
 proptest! {
     #[test]
     fn display_round_trips_and_order_matches_the_integers(a in any::<i64>(), b in any::<i64>(), scale in 0_u8..=MAX_SCALE) {

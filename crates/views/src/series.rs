@@ -7,7 +7,7 @@ use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use widget_bars::{BarsBuilder, BarsModel, PartSpec, Who as BarWho};
 use widget_core::model::series::{Exact, Summary, flag};
 use widget_core::model::{Cell, Column, Paint, Row, RowKey, Table, TableDelta, Valid};
-use widget_core::{Art, Bound, Direction, Fixed, Format, TextValue, Value};
+use widget_core::{Art, Bound, Direction, Fixed, Format, Scale, TextValue, Value};
 use dataset::stream::Dark;
 use widget_time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, Who};
 
@@ -94,7 +94,7 @@ fn value_column(descriptor: &Descriptor) -> Column {
             let label = if spec.label.is_empty() { spec.key } else { spec.label };
             let format = match spec.unit {
                 Some("%") => Format::RecordedPercent,
-                _ if spec.decimals == 0 => Format::Integer,
+                _ if spec.scale == Scale::ONE => Format::Integer,
                 _ => Format::Decimal1,
             };
             Column::new(spec.key, label).format(format)
@@ -130,17 +130,17 @@ pub fn state(descriptor: &Descriptor, held: &BTreeMap<u64, Held>) -> Arc<State> 
         if k == RECORDED || *h == Held::Absent {
             continue;
         }
-        let (slot, part_cell, decimals, row_key) = if composite {
+        let (slot, part_cell, scale, row_key) = if composite {
             let (slot, part) = split(k);
-            let decimals = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).or_else(|| descriptor.columns.first()).map_or(0, |c| c.decimals);
-            (slot, Cell::Int(i64::from(part)), decimals, format!("#{slot}:{part}"))
+            let scale = descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).or_else(|| descriptor.columns.first()).map_or(Scale::ONE, |c| c.scale);
+            (slot, Cell::Int(i64::from(part)), scale, format!("#{slot}:{part}"))
         } else {
-            let decimals = descriptor.columns.first().map_or(0, |c| c.decimals);
-            (k, Cell::Empty, decimals, format!("#{k}"))
+            let scale = descriptor.columns.first().map_or(Scale::ONE, |c| c.scale);
+            (k, Cell::Empty, scale, format!("#{k}"))
         };
         let value = match h {
-            Held::Value(v) => Fixed::new(i128::from(*v), decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
-            Held::AtLeast(v, why) => Fixed::new(i128::from(*v), decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
+            Held::Value(v) => scale.fixed(*v).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
+            Held::AtLeast(v, why) => scale.fixed(*v).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
             Held::Missing(why) => Value::NotRecorded(reason(why)),
             Held::Dark(dark) => Value::NotRecorded(reason(dark.reason())),
             Held::Absent => continue,
@@ -821,9 +821,13 @@ fn said(why: &Arc<str>) -> Arc<str> {
 const UNSCALED: &str = "The stored value does not fit the chart's number at this scale.";
 
 pub fn value(look: &Look, held: &Held) -> Value {
+    value_scaled(look, Scale::Decimal(look.decimals), held)
+}
+
+pub fn value_scaled(look: &Look, scale: Scale, held: &Held) -> Value {
     match held {
-        Held::Value(v) => Fixed::new(i128::from(*v), look.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
-        Held::AtLeast(v, why) => Fixed::new(i128::from(*v), look.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
+        Held::Value(v) => scale.fixed(*v).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
+        Held::AtLeast(v, why) => scale.fixed(*v).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
         Held::Missing(why) => Value::NotRecorded(reason(why)),
         Held::Dark(dark) => Value::NotRecorded(reason(dark.reason())),
         Held::Absent => Value::NotApplicable(reason(look.absent)),
@@ -879,8 +883,8 @@ fn band_of(coverage: &Bucket) -> (Darkness, Arc<str>) {
     }
 }
 
-fn held(own: Option<&Bucket>, decimals: u8) -> Summary {
-    own.map_or(Summary { flags: flag::ABSENT | BREAKS, ..Summary::EMPTY }, |b| b.sum.summary_scaled(decimals))
+fn held(own: Option<&Bucket>, scale: Scale) -> Summary {
+    own.map_or(Summary { flags: flag::ABSENT | BREAKS, ..Summary::EMPTY }, |b| b.sum.summary_at(scale))
 }
 
 fn partly(coverage: Option<&Bucket>) -> bool {
@@ -983,6 +987,7 @@ fn settled(mut readings: Vec<(i32, Value)>) -> Vec<(i32, Value)> {
 
 struct Window<'a> {
     look: &'a Look,
+    scale: Scale,
     read: &'a Read,
     changed: &'a BTreeMap<u64, Vec<(i32, Value)>>,
     hourly: Option<&'a BTreeMap<u64, Vec<(i32, Held)>>>,
@@ -997,13 +1002,13 @@ impl Window<'_> {
     }
 
     fn line(&self, b: &mut TimeChartBuilder, line_key: &str, who: Who, segs: &[(u64, i32, i32)]) {
-        let (look, read) = (self.look, self.read);
-        let absent = value(look, &Held::Absent);
+        let (look, scale, read) = (self.look, self.scale, self.read);
+        let absent = value_scaled(look, scale, &Held::Absent);
         let changed = |key: u64| self.changed.get(&key).map_or(&[][..], Vec::as_slice);
         let mut readings: Vec<(i32, Value)> = Vec::new();
         if let Some(hourly) = self.hourly.filter(|_| !read.closed.is_empty()) {
             for &(key, a, z) in segs {
-                let mut all: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value(look, held))).collect()).unwrap_or_default();
+                let mut all: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value_scaled(look, scale, held))).collect()).unwrap_or_default();
                 all.extend(changed(key).iter().cloned());
                 stint(&mut readings, &all, a, z, false);
                 if self.ends(segs, z) {
@@ -1018,7 +1023,7 @@ impl Window<'_> {
         for &(key, a, z) in segs {
             let from = a.max(edge);
             if from <= z.min(self.hour) {
-                let mut all: Vec<(i32, Value)> = read.entered.get(&key).map(|held| (edge - 1, value(look, held))).into_iter().collect();
+                let mut all: Vec<(i32, Value)> = read.entered.get(&key).map(|held| (edge - 1, value_scaled(look, scale, held))).into_iter().collect();
                 all.extend(changed(key).iter().cloned());
                 stint(&mut readings, &all, from, z, windowed && a < edge);
             }
@@ -1040,7 +1045,7 @@ impl Window<'_> {
             let (s, e) = span(i);
             match segs.iter().find(|(_, a, z)| *a <= s && *z >= e) {
                 Some(&(key, ..)) => {
-                    sums.push(held(bucket.get(&key), look.decimals));
+                    sums.push(held(bucket.get(&key), scale));
                     extremes.push(bucket.get(&key).map_or((0, 0), |b| b.sum.extent()));
                 }
                 None if segs.iter().any(|(_, a, z)| *a <= e && *z >= s) => {
@@ -1048,13 +1053,13 @@ impl Window<'_> {
                     extremes.push((0, 0));
                 }
                 None => {
-                    sums.push(held(None, look.decimals));
+                    sums.push(held(None, scale));
                     extremes.push((0, 0));
                 }
             }
         }
-        let enter = segs.iter().find(|(_, a, z)| *a <= edge - 1 && *z >= edge - 1).and_then(|&(key, ..)| read.entered.get(&key)).map(|held| (edge - 1, value(look, held)));
-        b.line(line_key, who).window(shift, origin, sums, Some(Exact::new(look.decimals, extremes)), enter).readings(settled(readings));
+        let enter = segs.iter().find(|(_, a, z)| *a <= edge - 1 && *z >= edge - 1).and_then(|&(key, ..)| read.entered.get(&key)).map(|held| (edge - 1, value_scaled(look, scale, held)));
+        b.line(line_key, who).window(shift, origin, sums, Some(Exact::scaled(scale, extremes)), enter).readings(settled(readings));
     }
 }
 
@@ -1065,6 +1070,10 @@ pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Val
 const AXIS_EMPTY: &str = "The view declares a fixed axis whose top is not above its bottom";
 
 pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    chart_scaled(look, Scale::Decimal(look.decimals), axis, lines, slice, hour)
+}
+
+pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     lines.check()?;
     let read = read_of(slice)?;
     let shift = read.shift;
@@ -1082,7 +1091,7 @@ pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i
     for (_, gain) in &gains {
         if let Gain::Series(chart_read::Gain::Hour { hour, changes }) = gain {
             for (key, held) in changes.iter().filter(|(k, _)| *k != RECORDED) {
-                changed.entry(*key).or_default().push((*hour, value(look, held)));
+                changed.entry(*key).or_default().push((*hour, value_scaled(look, scale, held)));
             }
         }
     }
@@ -1105,7 +1114,7 @@ pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i
         Axis::FromZero => {
             b.min(Fixed::ZERO);
         }
-        Axis::Fixed { min, max } => match (Fixed::new(i128::from(min), look.decimals), Fixed::new(i128::from(max), look.decimals)) {
+        Axis::Fixed { min, max } => match (scale.fixed(min), scale.fixed(max)) {
             (Ok(lo), Ok(hi)) if hi > lo => {
                 b.min(lo);
                 b.max(hi);
@@ -1130,7 +1139,7 @@ pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i
         let (a, z) = (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX));
         b.partly(a, z);
     }
-    let window = Window { look, read, changed: &changed, hourly: hourly.as_ref(), stored: &stored, first, hour: hour.max(first) };
+    let window = Window { look, scale, read, changed: &changed, hourly: hourly.as_ref(), stored: &stored, first, hour: hour.max(first) };
     for (line, colour) in plan.lines.iter().zip(colours) {
         let who = lines.who(&line.id, colour);
         let whole = match line.segs.as_slice() {
@@ -1143,21 +1152,21 @@ pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i
         };
         let mut readings = changed.get(&key).cloned().unwrap_or_default();
         if let Some(hourly) = hourly.as_ref().filter(|_| !read.closed.is_empty()) {
-            let mut before: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value(look, held))).collect()).unwrap_or_default();
+            let mut before: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value_scaled(look, scale, held))).collect()).unwrap_or_default();
             before.append(&mut readings);
             b.line(&line.id, who).readings(before);
             continue;
         }
         if read.closed.is_empty() || !stored.contains(&key) {
             if let Some(held) = read.entered.get(&key).filter(|_| readings.first().is_none_or(|(at, _)| *at > origin)) {
-                readings.insert(0, (origin, value(look, held)));
+                readings.insert(0, (origin, value_scaled(look, scale, held)));
             }
             b.line(&line.id, who).readings(readings);
             continue;
         }
-        let sums: Vec<Summary> = read.closed.iter().map(|m| held(m.get(&key), look.decimals)).collect();
-        let exact = Exact::new(look.decimals, read.closed.iter().map(|m| m.get(&key).map_or((0, 0), |b| b.sum.extent())).collect());
-        let enter = read.entered.get(&key).map(|held| (edge - 1, value(look, held)));
+        let sums: Vec<Summary> = read.closed.iter().map(|m| held(m.get(&key), scale)).collect();
+        let exact = Exact::scaled(scale, read.closed.iter().map(|m| m.get(&key).map_or((0, 0), |b| b.sum.extent())).collect());
+        let enter = read.entered.get(&key).map(|held| (edge - 1, value_scaled(look, scale, held)));
         b.line(&line.id, who).window(shift, origin, sums, Some(exact), enter).readings(readings);
     }
     b.build().map_err(|e| e.to_string())
@@ -1181,6 +1190,10 @@ const ROLED: &str = "A part with its own role enters at this hour, so the chart 
 const REHELD: &str = "A slot changes holder at this hour, so the chart is projected again";
 
 pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    step_scaled(look, Scale::Decimal(look.decimals), lines, slice, model, gains, hour)
+}
+
+pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     lines.check()?;
     let base = model.hour();
     let tenancy = lines.labels.tenancy();
@@ -1253,7 +1266,7 @@ pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeCha
                         fresh.push(Arc::clone(&id));
                     }
                 }
-                s.reading_at(&id, *at, &value(look, held));
+                s.reading_at(&id, *at, &value_scaled(look, scale, held));
             }
         }
         let mut looks = TableDelta::default();

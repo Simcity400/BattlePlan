@@ -11,7 +11,7 @@ use scene_marks::Key;
 
 pub use history::{BASE_SHIFT, BLOCK_HOURS, BLOCK_SHIFT, BLOCK_SUMMARIES, Block, Exact, GapKind, History, MAX_SHIFT, Point, Prefix, PushError, Reading, Summary, flag};
 
-use crate::fixed::Fixed;
+use crate::fixed::{Fixed, Scale};
 use crate::model::{DeltaError, Model};
 use crate::model::cell::RowKey;
 use crate::model::codec::{Codec, CodecError, Reader, Writer};
@@ -93,15 +93,21 @@ fn intern(reasons: &[Reason], fresh: &mut Vec<Reason>, reason: &Reason) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
+const MAX_READING_UNITS: i128 = i128::MAX / 2;
+
+fn reading_units(units: i128) -> Option<i128> {
+    (-MAX_READING_UNITS..=MAX_READING_UNITS).contains(&units).then_some(units)
+}
+
 fn to_reading(value: &Value, reason: &mut impl FnMut(&Reason) -> u32) -> Option<Reading> {
     Some(match value {
         Value::Known(n) => {
             let f = n.get();
-            Reading::Value { units: i64::try_from(f.units()).ok()?, scale: f.scale(), bound: None, reason: 0 }
+            Reading::Value { units: reading_units(f.units())?, scale: f.scale(), bound: None, reason: 0 }
         }
         Value::Zero => Reading::Value { units: 0, scale: 0, bound: None, reason: 0 },
         Value::Partial { value, reason: r, bound } => {
-            Reading::Value { units: i64::try_from(value.units()).ok()?, scale: value.scale(), bound: Some(*bound), reason: reason(r) }
+            Reading::Value { units: reading_units(value.units())?, scale: value.scale(), bound: Some(*bound), reason: reason(r) }
         }
         Value::NotRecorded(r) => Reading::Gap { kind: GapKind::NotRecorded, reason: reason(r) },
         Value::NotApplicable(r) => Reading::Gap { kind: GapKind::NotApplicable, reason: reason(r) },
@@ -157,7 +163,7 @@ impl Series {
         let reason = |i: u32| self.reasons.get(i as usize).cloned().unwrap_or_else(|| crate::value::fixed_reason("The recording gives no reason."));
         match *reading {
             Reading::Value { units, scale, bound, reason: r } => {
-                let f = Fixed::new(i128::from(units), scale).unwrap_or(Fixed::ZERO);
+                let f = Fixed::new(units, scale).unwrap_or(Fixed::ZERO);
                 match bound {
                     None => Value::known(f),
                     Some(b) => Value::partial(f, reason(r), b),
@@ -600,9 +606,27 @@ impl Model for Series {
     }
 }
 
+const BINARY_SCALE: u8 = 0x80;
+
+fn write_scale(w: &mut Writer, scale: Scale) {
+    match scale {
+        Scale::Decimal(d) => w.u8(d),
+        Scale::Binary(b) => w.u8(b | BINARY_SCALE),
+    }
+}
+
+fn read_scale(r: &mut Reader<'_>) -> Result<Scale, CodecError> {
+    let raw = r.u8()?;
+    let (binary, n) = (raw & BINARY_SCALE != 0, raw & !BINARY_SCALE);
+    if n > crate::fixed::MAX_SCALE {
+        return Err(CodecError::BadNumber);
+    }
+    Ok(if binary { Scale::Binary(n) } else { Scale::Decimal(n) })
+}
+
 fn write_stamped(w: &mut Writer, anchor: i32, points: &[(i32, Reading)]) {
     w.usize(points.len());
-    let mut prev = 0i64;
+    let mut prev = 0i128;
     for (hour, reading) in points {
         w.i64(i64::from(anchor) - i64::from(*hour));
         write_reading(w, reading, &mut prev);
@@ -611,7 +635,7 @@ fn write_stamped(w: &mut Writer, anchor: i32, points: &[(i32, Reading)]) {
 
 fn read_stamped(r: &mut Reader<'_>, anchor: i32, reasons: u32) -> Result<Stamped, CodecError> {
     let n = r.usize()?;
-    let mut prev = 0i64;
+    let mut prev = 0i128;
     let mut out = Vec::with_capacity(n.min(BLOCK_HOURS as usize));
     for _ in 0..n {
         let hour = i64::from(anchor).checked_sub(r.i64()?).and_then(|h| i32::try_from(h).ok()).ok_or(CodecError::BadNumber)?;
@@ -626,7 +650,7 @@ fn write_window(w: &mut Writer, h: &History) {
         w.u64(p.first);
         w.list(&p.sums, |w, s| history::write_summary(w, s));
         w.opt(&p.exact, |w, e| {
-            w.u8(e.scale);
+            write_scale(w, e.scale);
             w.list(&e.units, |w, (lo, hi)| {
                 w.i64(*lo);
                 w.i64(*hi);
@@ -643,10 +667,10 @@ fn read_window(r: &mut Reader<'_>, reasons: u32, covered: u64) -> Result<Option<
         let first = r.u64()?;
         let sums = r.list(history::read_summary)?;
         let exact = r.opt(|r| {
-            let scale = r.u8()?;
-            Ok(Exact::new(scale, r.list(|r| Ok((r.i64()?, r.i64()?)))?))
+            let scale = read_scale(r)?;
+            Ok(Exact::scaled(scale, r.list(|r| Ok((r.i64()?, r.i64()?)))?))
         })?;
-        if exact.as_ref().is_some_and(|e| e.units.len() != sums.len() || e.scale > crate::fixed::MAX_SCALE) {
+        if exact.as_ref().is_some_and(|e| e.units.len() != sums.len()) {
             return Err(CodecError::BadNumber);
         }
         let enter = r.opt(|r| match read_points(r, 0, reasons, 1)?.as_slice() {

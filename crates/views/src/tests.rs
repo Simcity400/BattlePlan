@@ -2180,3 +2180,84 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
         }
     }
 }
+
+#[test]
+fn a_binary_scaled_chart_and_state_read_values_above_the_i64_decimal_limit_exactly_at_hourly_and_coarse_zoom() {
+    use crate::series::{Axis, HOLDERS, Lines, Look, chart_scaled, state, step_scaled};
+    use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
+    use widget_core::Scale;
+
+    let scale = Scale::Binary(15);
+    let lo_raw = 50_000 * 32_768 + 1;
+    let hi_raw = 250_000 * 32_768 + 32_767;
+    let later_raw = 1_000_000 * 32_768 + 5;
+    let lo = Fixed::from_ratio(i128::from(lo_raw), 32_768).unwrap();
+    let hi = Fixed::from_ratio(i128::from(hi_raw), 32_768).unwrap();
+    let later = Fixed::from_ratio(i128::from(later_raw), 32_768).unwrap();
+
+    static DESC: Descriptor = Descriptor {
+        name: "test.binary",
+        version: 1,
+        title: "Binary test",
+        shape: Shape::Series,
+        key: "Holder slot",
+        columns: &[ColumnSpec::new("stock", CellKind::Value, "Binary scaled stock").label("Stock").binary(15)],
+        cadence: Cadence::Hourly,
+        content: false,
+        params: &[],
+        missing: "absent",
+    };
+
+    let mut held_map = std::collections::BTreeMap::new();
+    held_map.insert(dataset::level::RECORDED, dataset::level::Held::Value(1));
+    held_map.insert(3, dataset::level::Held::Value(lo_raw));
+    let st = state(&DESC, &held_map);
+    let val_col = st.table.column("stock").unwrap();
+    assert_eq!(st.table.cell(0, val_col), &Cell::Value(Value::known(lo)));
+
+    let mut src = series_hours(0, 35, |hour, out| {
+        out.lit();
+        let val = match hour {
+            0..8 => lo_raw,
+            8..32 => hi_raw,
+            _ => later_raw,
+        };
+        out.set(3, Stored::Value(val));
+    });
+    let holders = holders_state(&[("KAA", 3, 0, None, "Kandor", 1)]);
+    let reads = [HOLDERS];
+    let sides = [crate::Side::Read(holders)];
+    let beside = crate::Beside::new(&reads, &sides);
+    let look = Look { measure: "Fuel", format: widget_core::Format::Integer, decimals: 15, step: false, absent: NO_ROW };
+    let lines = Lines::of(&crate::Options::defaults(crate::series::OPTIONS), &beside);
+
+    let hourly = Played::open(&mut src, 0, 31, 0);
+    let mut model = chart_scaled(&look, scale, Axis::FromZero, &lines, &hourly.slice(31), 31).unwrap();
+    match model.answer(&RowKey::from("KAA"), 0) {
+        Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(lo)),
+        other => panic!("unexpected hourly answer at 0: {other:?}"),
+    }
+    match model.answer(&RowKey::from("KAA"), 20) {
+        Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(hi)),
+        other => panic!("unexpected hourly answer at 20: {other:?}"),
+    }
+    let mut stepped = hourly;
+    let gains = stepped.extend(&mut src, 35);
+    step_scaled(&look, scale, &lines, &stepped.slice(35), &mut model, &gains, 35).unwrap();
+    match model.answer(&RowKey::from("KAA"), 35) {
+        Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(later)),
+        other => panic!("unexpected stepped answer at 35: {other:?}"),
+    }
+
+    let coarse = Played::open(&mut src, 0, 35, 4);
+    let coarse_model = chart_scaled(&look, scale, Axis::FromZero, &lines, &coarse.slice(35), 35).unwrap();
+    match coarse_model.answer(&RowKey::from("KAA"), 0) {
+        Some(widget_time_chart::Answer::Held { exact: Some((e_lo, e_hi)), .. }) => {
+            assert_eq!((e_lo, e_hi), (lo, hi));
+            let fmt = &coarse_model.spec().format;
+            assert_eq!(widget_core::format_value(&Value::known(e_lo), fmt, &widget_core::FormatOptions::default()).unwrap().exact, "50,000.000030517578125");
+            assert_eq!(widget_core::format_value(&Value::known(e_hi), fmt, &widget_core::FormatOptions::default()).unwrap().exact, "250,000.999969482421875");
+        }
+        other => panic!("unexpected coarse answer at 0: {other:?}"),
+    }
+}
