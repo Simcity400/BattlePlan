@@ -290,28 +290,6 @@ pub struct ContextMenuOutcome {
     pub closed: bool,
 }
 
-const POPOVER_GAP: f32 = 6.0;
-const POPOVER_EDGE: f32 = 12.0;
-const POPOVER_PAD: f32 = 10.0;
-const POPOVER_HEADING_HEIGHT: f32 = 30.0;
-const POPOVER_ACTION_SIZE: f32 = 28.0;
-const POPOVER_RESET_HEIGHT: f32 = 26.0;
-const POPOVER_RESET_PAD_X: f32 = 7.0;
-const POPOVER_IN_OFFSET_Y: f32 = -6.0;
-const POPOVER_OUT_OFFSET_Y: f32 = -4.0;
-const MENU_ROW_MIN_HEIGHT: f32 = 34.0;
-const MENU_ROW_PAD_X: f32 = 8.0;
-const MENU_ROW_PAD_Y: f32 = 6.0;
-const MENU_ROW_GAP: f32 = 10.0;
-const MENU_ICON_SIZE: f32 = 16.0;
-const MENU_SEPARATOR_PAD_Y: f32 = 4.0;
-const MENU_SEPARATOR_INSET_X: f32 = 2.0;
-const CONFIRM_WIDTH: f32 = 260.0;
-const TOOLTIP_PAD_X: f32 = 9.0;
-const TOOLTIP_PAD_Y: f32 = 6.0;
-const TOOLTIP_COMPACT_PAD_Y: f32 = 3.0;
-const TOOLTIP_MAX_WIDTH: f32 = 340.0;
-const TOOLTIP_FADE_SECONDS: f32 = 0.12;
 const ACTIVE_POPOVERS_KEY: &str = "battleplan active popovers";
 const OPEN_POPOVERS_KEY: &str = "battleplan open popovers";
 
@@ -335,25 +313,6 @@ pub fn colour(tokens: &Tokens, role: ColourRole) -> Color32 {
     Color32::from_rgba_unmultiplied(c.srgb.r, c.srgb.g, c.srgb.b, scene_style::pack_alpha(c.alpha))
 }
 
-fn cubic_bezier(p1x: f32, p1y: f32, p2x: f32, p2y: f32, x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    let sample = |a: f32, b: f32, t: f32| {
-        let inv = 1.0 - t;
-        3.0 * inv * inv * t * a + 3.0 * inv * t * t * b + t * t * t
-    };
-    let mut lo = 0.0_f32;
-    let mut hi = 1.0_f32;
-    for _ in 0..8 {
-        let mid = 0.5 * (lo + hi);
-        if sample(p1x, p2x, mid) < x {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    sample(p1y, p2y, 0.5 * (lo + hi)).clamp(0.0, 1.0)
-}
-
 fn shadow_of(layer: &scene_style::ShadowLayer) -> egui::Shadow {
     let whole = |v: f32| v.round().clamp(0.0, f32::from(u8::MAX)) as u8;
     egui::Shadow {
@@ -372,9 +331,9 @@ pub fn overlay_plate(kit: &Kit, level: SurfaceLevel) -> egui::Frame {
         SurfaceLevel::Tooltip => shadow_of(&glass.shadow[0]),
     };
     let (radius, pad_x, pad_y) = match level {
-        SurfaceLevel::Overlay => (kit.radius(c.overlay_radius), POPOVER_PAD, POPOVER_PAD),
+        SurfaceLevel::Overlay => (kit.radius(c.overlay_radius), c.popover_pad, c.popover_pad),
         SurfaceLevel::Window => (kit.radius(c.overlay_radius), 0.0, 0.0),
-        SurfaceLevel::Tooltip => (kit.radius(c.chip_radius), TOOLTIP_PAD_X, TOOLTIP_PAD_Y),
+        SurfaceLevel::Tooltip => (kit.radius(c.chip_radius), c.text_tooltip_pad_x, c.text_tooltip_pad_y),
     };
     egui::Frame::new()
         .fill(kit.ink(c.overlay_plate))
@@ -422,6 +381,11 @@ impl Kit {
         Margin::symmetric(at(x), at(y))
     }
 
+    pub fn insets(left: f32, right: f32, top: f32, bottom: f32) -> Margin {
+        let at = |v: f32| v.round().clamp(0.0, f32::from(i8::MAX)) as i8;
+        Margin { left: at(left), right: at(right), top: at(top), bottom: at(bottom) }
+    }
+
     pub fn overlay(&self) -> egui::Frame {
         overlay_plate(self, SurfaceLevel::Overlay)
     }
@@ -448,12 +412,12 @@ fn focus_ring_inset(ui: &Ui, kit: &Kit, rect: egui::Rect, radius: CornerRadius) 
     ui.painter().rect_stroke(rect, radius, Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)), StrokeKind::Inside);
 }
 
-pub fn popover_placement(anchor: AnchorRect, size: Vec2, viewport: egui::Rect, align: PopoverAlign) -> egui::Pos2 {
-    let below = anchor.rect.bottom() + POPOVER_GAP;
-    let fits_below = below + size.y <= viewport.bottom() - POPOVER_EDGE;
+pub fn popover_placement(c: &ChromeStyle, anchor: AnchorRect, size: Vec2, viewport: egui::Rect, align: PopoverAlign) -> egui::Pos2 {
+    let below = anchor.rect.bottom() + c.popover_gap;
+    let fits_below = below + size.y <= viewport.bottom() - c.popover_edge;
     let beside = !fits_below && anchor.aside.is_some();
     let left = if let Some(aside) = anchor.aside.filter(|_| beside) {
-        aside + POPOVER_GAP
+        aside + c.popover_gap
     } else {
         match align {
             PopoverAlign::Start => anchor.rect.left(),
@@ -465,12 +429,12 @@ pub fn popover_placement(anchor: AnchorRect, size: Vec2, viewport: egui::Rect, a
     } else if beside {
         anchor.rect.top()
     } else {
-        anchor.rect.top() - size.y - POPOVER_GAP
+        anchor.rect.top() - size.y - c.popover_gap
     };
-    let min_x = viewport.left() + POPOVER_EDGE;
-    let min_y = viewport.top() + POPOVER_EDGE;
-    let max_x = (viewport.right() - size.x - POPOVER_EDGE).max(min_x);
-    let max_y = (viewport.bottom() - size.y - POPOVER_EDGE).max(min_y);
+    let min_x = viewport.left() + c.popover_edge;
+    let min_y = viewport.top() + c.popover_edge;
+    let max_x = (viewport.right() - size.x - c.popover_edge).max(min_x);
+    let max_y = (viewport.bottom() - size.y - c.popover_edge).max(min_y);
     egui::pos2(left.clamp(min_x, max_x), top.clamp(min_y, max_y))
 }
 
@@ -577,13 +541,13 @@ pub fn popover_motion_out(ctx: &egui::Context, id: egui::Id, kit: &Kit) -> Optio
         set_managed(ctx, id, None);
         return None;
     }
-    let t = (elapsed / duration) as f32;
-    let eased = cubic_bezier(0.4, 0.0, 1.0, 1.0, t);
+    let eased = kit.tokens.motion.overlay_out.progress(elapsed as f32);
     ctx.request_repaint();
-    Some((1.0 - eased, POPOVER_OUT_OFFSET_Y * eased))
+    Some((1.0 - eased, -kit.c.popover_out_offset * eased))
 }
 
 pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add: impl FnOnce(&mut Ui, &mut PopoverScope) -> R) -> PopoverResponse<R> {
+    let c = &kit.c;
     let frame_nr = ctx.cumulative_frame_nr();
     let now = ctx.input(|input| input.time);
     let session_key = config.id.with("popover session");
@@ -595,10 +559,10 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         previous.and_then(|s| s.opener).or(config.opener)
     };
     let opened_at = if just_opened { now } else { previous.map_or(now, |s| s.opened_at) };
-    let estimated_w = config.width.or(config.min_width).unwrap_or(kit.c.menu_width);
-    let estimated_size = previous.filter(|_| !just_opened).map_or(Vec2::new(estimated_w, 160.0), |s| s.size);
+    let estimated_w = config.width.or(config.min_width).unwrap_or(c.menu_width);
+    let estimated_size = previous.filter(|_| !just_opened).map_or(Vec2::new(estimated_w, c.popover_initial_extent), |s| s.size);
     let viewport = ctx.content_rect();
-    let base_pos = popover_placement(config.anchor, estimated_size, viewport, config.align);
+    let base_pos = popover_placement(c, config.anchor, estimated_size, viewport, config.align);
     let in_seconds = f64::from(kit.tokens.motion.overlay_in.seconds());
     let (opacity, offset_y) = if kit.reduced || in_seconds <= 0.0 {
         (1.0, 0.0)
@@ -606,8 +570,8 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         let elapsed = (now - opened_at).max(0.0);
         if elapsed < in_seconds {
             ctx.request_repaint();
-            let eased = cubic_bezier(0.16, 1.0, 0.3, 1.0, (elapsed / in_seconds) as f32);
-            (eased, POPOVER_IN_OFFSET_Y * (1.0 - eased))
+            let eased = kit.tokens.motion.overlay_in.progress(elapsed as f32);
+            (eased, -c.popover_in_offset * (1.0 - eased))
         } else {
             (1.0, 0.0)
         }
@@ -630,16 +594,16 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
                     node.set_label(config.label);
                 });
             }
-            let max_w = (viewport.width() - POPOVER_EDGE * 2.0).max(120.0);
-            let max_h = config.max_height.unwrap_or_else(|| (viewport.height() - POPOVER_EDGE * 2.0).max(120.0));
+            let max_w = (viewport.width() - c.popover_edge - c.popover_edge).max(c.popover_min_size);
+            let max_h = config.max_height.unwrap_or_else(|| (viewport.height() - c.popover_edge - c.popover_edge).max(c.popover_min_size));
             overlay(ui, kit, plate, |ui| {
                 ui.set_max_width(max_w);
                 ui.set_max_height(max_h);
                 if let Some(width) = config.width {
-                    let inner_w = (width - f32::from(plate.inner_margin.left) - f32::from(plate.inner_margin.right)).max(60.0);
+                    let inner_w = (width - f32::from(plate.inner_margin.left) - f32::from(plate.inner_margin.right)).max(c.popover_min_inner_width);
                     ui.set_width(inner_w.min(max_w));
                 } else if let Some(min_width) = config.min_width {
-                    let inner_w = (min_width - f32::from(plate.inner_margin.left) - f32::from(plate.inner_margin.right)).max(60.0);
+                    let inner_w = (min_width - f32::from(plate.inner_margin.left) - f32::from(plate.inner_margin.right)).max(c.popover_min_inner_width);
                     ui.set_min_width(inner_w.min(max_w));
                 }
                 add(ui, &mut scope)
@@ -690,8 +654,8 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
 pub fn popover_heading(ui: &mut Ui, kit: &Kit, title: &str, actions: PopoverHeadingActions<'_>) -> PopoverHeadingOutcome {
     let c = &kit.c;
     let mut out = PopoverHeadingOutcome::default();
-    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), POPOVER_HEADING_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), c.popover_heading_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = c.menu_item_gap;
         if popover_icon_action(ui, kit, Icon::Close, actions.close, false).clicked() {
             out.close = true;
         }
@@ -709,13 +673,13 @@ pub fn popover_heading(ui: &mut Ui, kit: &Kit, title: &str, actions: PopoverHead
             ui.label(kit.text(title, c.heading_font, c.overlay_ink));
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(c.popover_gap);
     out
 }
 
 fn popover_icon_action(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, danger: bool) -> Response {
     let c = &kit.c;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(POPOVER_ACTION_SIZE), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(c.popover_action_size), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     let active = response.hovered() || response.has_focus();
     let radius = kit.radius(c.chip_radius);
@@ -741,7 +705,7 @@ fn popover_icon_action(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, danger: 
     } else {
         kit.ink(c.overlay_quiet_ink)
     };
-    let box_ = egui::Rect::from_center_size(rect.center(), Vec2::splat(MENU_ICON_SIZE));
+    let box_ = egui::Rect::from_center_size(rect.center(), Vec2::splat(c.menu_icon_size));
     icons::paint(ui.painter(), box_, icon, ink);
     on_hover_tooltip(response, kit, label, false)
 }
@@ -750,8 +714,8 @@ fn popover_reset_button(ui: &mut Ui, kit: &Kit, label: &str) -> Response {
     let c = &kit.c;
     let text = kit.text("Reset", TypeRole::Ui, c.overlay_quiet_ink);
     let galley = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
-    let width = (POPOVER_RESET_PAD_X * 2.0 + 14.0 + 5.0 + galley.size().x).ceil();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, POPOVER_RESET_HEIGHT), Sense::click());
+    let width = (c.popover_reset_pad_x + c.popover_reset_pad_x + c.popover_icon_slot + c.popover_reset_gap + galley.size().x).ceil();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.popover_reset_height), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     let active = response.hovered() || response.has_focus();
     let radius = kit.radius(c.chip_radius);
@@ -763,29 +727,33 @@ fn popover_reset_button(ui: &mut Ui, kit: &Kit, label: &str) -> Response {
         focus_ring(ui, kit, rect, radius);
     }
     let ink = if active { kit.ink(c.overlay_ink) } else { kit.ink(c.overlay_quiet_ink) };
-    let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + POPOVER_RESET_PAD_X + 7.0, rect.center().y), Vec2::splat(13.0));
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + c.popover_reset_pad_x + f32::midpoint(c.popover_icon_slot, 0.0), rect.center().y),
+        Vec2::splat(c.popover_small_icon_size),
+    );
     icons::paint(ui.painter(), icon_rect, Icon::Refresh, ink);
-    let text_pos = egui::pos2(icon_rect.right() + 5.0, rect.center().y - galley.size().y * 0.5);
+    let text_pos = egui::pos2(icon_rect.right() + c.popover_reset_gap, rect.center().y - f32::midpoint(galley.size().y, 0.0));
     ui.painter().galley(text_pos, galley, ink);
     on_hover_tooltip(response, kit, label, false)
 }
 
 pub fn menu_separator(ui: &mut Ui, kit: &Kit) {
-    ui.add_space(MENU_SEPARATOR_PAD_Y);
+    let c = &kit.c;
+    ui.add_space(c.menu_separator_pad_y);
     let width = ui.available_width().max(0.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, kit.c.control_stroke), Sense::hover());
-    let line = egui::Rect::from_min_max(egui::pos2(rect.left() + MENU_SEPARATOR_INSET_X, rect.top()), egui::pos2((rect.right() - MENU_SEPARATOR_INSET_X).max(rect.left()), rect.bottom()));
-    ui.painter().rect_filled(line, CornerRadius::ZERO, kit.ink(kit.c.divider_line));
-    ui.add_space(MENU_SEPARATOR_PAD_Y);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, c.control_stroke), Sense::hover());
+    let line = egui::Rect::from_min_max(egui::pos2(rect.left() + c.menu_separator_inset_x, rect.top()), egui::pos2((rect.right() - c.menu_separator_inset_x).max(rect.left()), rect.bottom()));
+    ui.painter().rect_filled(line, CornerRadius::ZERO, kit.ink(c.divider_line));
+    ui.add_space(c.menu_separator_pad_y);
 }
 
 pub fn menu_row(ui: &mut Ui, kit: &Kit, item: &MenuItem<'_>) -> Response {
     let c = &kit.c;
-    let width = ui.available_width().max(120.0);
+    let width = ui.available_width().max(c.popover_min_size);
     let has_slot = item.icon.is_some() || item.reserve_icon_slot;
-    let left_offset = MENU_ROW_PAD_X + if has_slot { MENU_ICON_SIZE + MENU_ROW_GAP } else { 0.0 };
-    let right_offset = MENU_ROW_PAD_X + if item.checked { MENU_ICON_SIZE + MENU_ROW_GAP } else { 0.0 };
-    let text_max = (width - left_offset - right_offset).max(40.0);
+    let left_offset = c.menu_row_pad_x + if has_slot { c.menu_icon_size + c.menu_row_gap } else { 0.0 };
+    let right_offset = c.menu_row_pad_x + if item.checked { c.menu_icon_size + c.menu_row_gap } else { 0.0 };
+    let text_max = (width - left_offset - right_offset).max(c.menu_row_text_min_width);
     let base_ink = if item.danger { kit.ink(c.negative_ink) } else { kit.ink(c.row_ink) };
     let title_ink = if item.disabled { base_ink.gamma_multiply(c.disabled_opacity) } else { base_ink };
     let icon_base = if item.danger { kit.ink(c.negative_ink) } else { kit.ink(c.overlay_quiet_ink) };
@@ -793,8 +761,8 @@ pub fn menu_row(ui: &mut Ui, kit: &Kit, item: &MenuItem<'_>) -> Response {
     let hint_ink = kit.ink(c.overlay_quiet_ink);
     let title_galley = ui.painter().layout(item.label.to_owned(), kit.font(TypeRole::Body), title_ink, text_max);
     let hint_galley = item.hint.map(|hint| ui.painter().layout(hint.to_owned(), kit.font(TypeRole::Label), hint_ink, text_max));
-    let text_h = title_galley.size().y + hint_galley.as_ref().map_or(0.0, |g| 2.0 + g.size().y);
-    let height = (text_h + MENU_ROW_PAD_Y * 2.0).max(MENU_ROW_MIN_HEIGHT);
+    let text_h = title_galley.size().y + hint_galley.as_ref().map_or(0.0, |g| c.menu_item_gap + g.size().y);
+    let height = (text_h + c.menu_row_pad_y + c.menu_row_pad_y).max(c.menu_row_min_height);
     let sense = if item.disabled { Sense::hover() } else { Sense::click() };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     response.widget_info(|| {
@@ -820,17 +788,17 @@ pub fn menu_row(ui: &mut Ui, kit: &Kit, item: &MenuItem<'_>) -> Response {
         focus_ring_inset(ui, kit, rect, radius);
     }
     if let Some(icon) = item.icon {
-        let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + MENU_ROW_PAD_X + MENU_ICON_SIZE * 0.5, rect.center().y), Vec2::splat(MENU_ICON_SIZE));
+        let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + c.menu_row_pad_x + f32::midpoint(c.menu_icon_size, 0.0), rect.center().y), Vec2::splat(c.menu_icon_size));
         icons::paint(ui.painter(), icon_rect, icon, icon_ink);
     }
     let title_h = title_galley.size().y;
-    let text_y = rect.center().y - text_h * 0.5;
+    let text_y = rect.center().y - f32::midpoint(text_h, 0.0);
     ui.painter().galley(egui::pos2(rect.left() + left_offset, text_y), title_galley, title_ink);
     if let Some(hint) = hint_galley {
-        ui.painter().galley(egui::pos2(rect.left() + left_offset, text_y + title_h + 2.0), hint, hint_ink);
+        ui.painter().galley(egui::pos2(rect.left() + left_offset, text_y + title_h + c.menu_item_gap), hint, hint_ink);
     }
     if item.checked {
-        let check_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - MENU_ROW_PAD_X - MENU_ICON_SIZE * 0.5, rect.center().y), Vec2::splat(MENU_ICON_SIZE));
+        let check_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - c.menu_row_pad_x - f32::midpoint(c.menu_icon_size, 0.0), rect.center().y), Vec2::splat(c.menu_icon_size));
         icons::paint(ui.painter(), check_rect, Icon::Check, kit.ink(c.primary_band));
     }
     response
@@ -876,15 +844,15 @@ pub fn menu_keys(ctx: &egui::Context, enabled_ids: &[egui::Id]) {
 pub fn confirm_step(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, confirmation: Confirmation<'_>, just_entered: bool) -> ConfirmChoice {
     let c = &kit.c;
     let mut choice = ConfirmChoice::Pending;
-    ui.allocate_ui(Vec2::new(CONFIRM_WIDTH, 0.0), |ui| {
-        ui.set_min_width(CONFIRM_WIDTH);
-        ui.set_max_width(CONFIRM_WIDTH);
-        ui.spacing_mut().item_spacing.y = 4.0;
+    ui.allocate_ui(Vec2::new(c.confirm_width, 0.0), |ui| {
+        ui.set_min_width(c.confirm_width);
+        ui.set_max_width(c.confirm_width);
+        ui.spacing_mut().item_spacing.y = c.popover_compact_pad;
         ui.add(egui::Label::new(kit.text(confirmation.title, TypeRole::BodyStrong, c.overlay_ink)).wrap());
         ui.add(egui::Label::new(kit.text(confirmation.detail, TypeRole::Label, c.overlay_quiet_ink)).wrap());
-        ui.add_space(4.0);
+        ui.add_space(c.popover_compact_pad);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = c.popover_gap;
             if button(ui, kit, Kind::Danger, Size::Small, confirmation.action).clicked() {
                 choice = ConfirmChoice::Confirm;
             }
@@ -913,17 +881,18 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
     if items.is_empty() {
         return ContextMenuOutcome { chosen: None, closed: true };
     }
+    let c = &kit.c;
     let state_key = id.with("context confirm");
     let mut state = ctx.data(|data| data.get_temp::<ContextConfirmState>(state_key)).unwrap_or_default();
     let has_hints = items.iter().any(|item| item.hint.is_some());
     let menu_width = if state.confirming.is_some() {
-        CONFIRM_WIDTH + 12.0
+        c.confirm_width + c.menu_pad + c.menu_pad
     } else if has_hints {
-        292.0
+        c.context_menu_wide_width
     } else {
-        212.0
+        c.context_menu_width
     };
-    let config = PopoverConfig::new(id, anchor, label).align(PopoverAlign::Start).width(menu_width).padding(Vec2::splat(6.0)).opener(popover_opener(ctx, id));
+    let config = PopoverConfig::new(id, anchor, label).align(PopoverAlign::Start).width(menu_width).padding(Vec2::splat(c.menu_pad)).opener(popover_opener(ctx, id));
     let mut chosen = None;
     let out = popover(ctx, kit, config, |ui, scope| {
         if scope.just_opened {
@@ -958,7 +927,7 @@ pub fn context_menu(ctx: &egui::Context, kit: &Kit, id: egui::Id, anchor: Anchor
         let mut enabled_ids = Vec::new();
         let mut first_response = None;
         let mut restore_response = None;
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = c.menu_item_gap;
         for (index, item) in items.iter().enumerate() {
             if item.danger && index > 0 && !items[index - 1].danger {
                 menu_separator(ui, kit);
@@ -1003,6 +972,7 @@ pub fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, an
     if text.is_empty() {
         return;
     }
+    let c = &kit.c;
     let now = ctx.input(|input| input.time);
     let frame_nr = ctx.cumulative_frame_nr();
     let fade_key = id.with("tip fade");
@@ -1012,31 +982,33 @@ pub fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, an
         _ => now,
     };
     ctx.data_mut(|data| data.insert_temp(fade_key, (started_at, frame_nr)));
-    let opacity = if kit.reduced {
+    let fade = scene_style::Motion { duration_ms: c.text_tooltip_fade_ms, easing: kit.tokens.motion.overlay_in.easing };
+    let fade_seconds = fade.seconds();
+    let opacity = if kit.reduced || fade_seconds <= 0.0 {
         1.0
     } else {
         let elapsed = (now - started_at).max(0.0) as f32;
-        if elapsed < TOOLTIP_FADE_SECONDS {
+        if elapsed < fade_seconds {
             ctx.request_repaint();
-            cubic_bezier(0.2, 0.8, 0.2, 1.0, elapsed / TOOLTIP_FADE_SECONDS)
+            fade.progress(elapsed)
         } else {
             1.0
         }
     };
     let viewport = ctx.content_rect();
-    let max_width = TOOLTIP_MAX_WIDTH.min((viewport.width() - 16.0).max(80.0));
-    let pad_y = if compact { TOOLTIP_COMPACT_PAD_Y } else { TOOLTIP_PAD_Y };
-    let plate = overlay_plate(kit, SurfaceLevel::Tooltip).inner_margin(Kit::margin(TOOLTIP_PAD_X, pad_y));
+    let max_width = c.text_tooltip_max_width.min((viewport.width() - c.text_tooltip_edge - c.text_tooltip_edge).max(c.text_tooltip_min_width));
+    let pad_y = if compact { c.text_tooltip_compact_pad_y } else { c.text_tooltip_pad_y };
+    let plate = overlay_plate(kit, SurfaceLevel::Tooltip).inner_margin(Kit::margin(c.text_tooltip_pad_x, pad_y));
     let size_key = id.with("tip size");
-    let estimated = ctx.data(|data| data.get_temp::<Vec2>(size_key)).unwrap_or(Vec2::new(160.0, 28.0));
-    let below = anchor.bottom() + POPOVER_GAP;
-    let top = if below + estimated.y <= viewport.bottom() - 8.0 {
+    let estimated = ctx.data(|data| data.get_temp::<Vec2>(size_key)).unwrap_or(Vec2::new(c.popover_initial_extent, c.button_small_height));
+    let below = anchor.bottom() + c.popover_gap;
+    let top = if below + estimated.y <= viewport.bottom() - c.text_tooltip_edge {
         below
     } else {
-        (anchor.top() - estimated.y - POPOVER_GAP).max(viewport.top() + 8.0)
+        (anchor.top() - estimated.y - c.popover_gap).max(viewport.top() + c.text_tooltip_edge)
     };
-    let ideal_left = anchor.center().x - estimated.x * 0.5;
-    let left = ideal_left.clamp(viewport.left() + 8.0, (viewport.right() - estimated.x - 8.0).max(viewport.left() + 8.0));
+    let ideal_left = anchor.center().x - f32::midpoint(estimated.x, 0.0);
+    let left = ideal_left.clamp(viewport.left() + c.text_tooltip_edge, (viewport.right() - estimated.x - c.text_tooltip_edge).max(viewport.left() + c.text_tooltip_edge));
     let area = egui::Area::new(id)
         .order(egui::Order::Tooltip)
         .fixed_pos(egui::pos2(left, top))
@@ -1045,8 +1017,8 @@ pub fn text_tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, an
         .show(ctx, |ui| {
             ui.multiply_opacity(opacity);
             overlay(ui, kit, plate, |ui| {
-                ui.set_max_width(max_width - TOOLTIP_PAD_X * 2.0);
-                ui.add(egui::Label::new(kit.text(text, TypeRole::Label, kit.c.overlay_ink)).wrap());
+                ui.set_max_width(max_width - c.text_tooltip_pad_x - c.text_tooltip_pad_x);
+                ui.add(egui::Label::new(kit.text(text, TypeRole::Label, c.overlay_ink)).wrap());
             });
         });
     let measured = area.response.rect.size();
@@ -1458,23 +1430,25 @@ mod tests {
 
     #[test]
     fn popover_placement_aligns_flips_and_clamps_to_viewport() {
+        let styles = FamilyStyles::at(Scale::ONE);
+        let c = &styles.chrome;
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
         let anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(500.0, 100.0), egui::vec2(80.0, 24.0)));
-        let end = popover_placement(anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::End);
+        let end = popover_placement(c, anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::End);
         assert_eq!(end, egui::pos2(280.0, 130.0));
-        let start = popover_placement(anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::Start);
+        let start = popover_placement(c, anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::Start);
         assert_eq!(start, egui::pos2(500.0, 130.0));
         let bottom_anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(500.0, 720.0), egui::vec2(80.0, 24.0)));
-        let flipped = popover_placement(bottom_anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::End);
+        let flipped = popover_placement(c, bottom_anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::End);
         assert_eq!(flipped, egui::pos2(280.0, 514.0));
         let left_anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(20.0, 100.0), egui::vec2(40.0, 24.0)));
-        let clamped_left = popover_placement(left_anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::End);
+        let clamped_left = popover_placement(c, left_anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::End);
         assert_eq!(clamped_left.x, 12.0);
         let right_anchor = AnchorRect::of(egui::Rect::from_min_size(egui::pos2(1220.0, 100.0), egui::vec2(40.0, 24.0)));
-        let clamped_right = popover_placement(right_anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::Start);
+        let clamped_right = popover_placement(c, right_anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::Start);
         assert_eq!(clamped_right.x, 968.0);
         let beside_anchor = bottom_anchor.with_aside(600.0);
-        let beside = popover_placement(beside_anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::End);
+        let beside = popover_placement(c, beside_anchor, egui::vec2(300.0, 200.0), viewport, PopoverAlign::End);
         assert_eq!(beside, egui::pos2(606.0, 588.0));
     }
 
