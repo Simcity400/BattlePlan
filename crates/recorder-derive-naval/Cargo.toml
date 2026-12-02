@@ -21,7 +21,7 @@ replay-frame.workspace = true
 
 [dev-dependencies]
 engine-executable.workspace = true
-game-model.workspace = true
+game-base.workspace = true
 recorder-derive-framework = { workspace = true, features = ["test-support"] }
 
 [lints]

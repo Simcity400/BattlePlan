@@ -1,6 +1,6 @@
 
 use super::fresh_search::Inputs;
-use game_model::movement::{army::MovementSpeedInputs, unit::eta_ratio};
+use game_base::movement::{army::MovementSpeedInputs, unit::eta_ratio};
 use content_reader_unit_path::{unit_path::CounterRequest, unit_path::Fact, unit_path::MoveWorld};
 use replay_data::{rows::FreshRailwayCounterEta, rows::RailwayGunCounterInputRow, rows::tables};
 use viewer_unit_reads::movement_reads::Moves;

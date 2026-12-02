@@ -642,7 +642,7 @@ pub struct Organisation {
     pub trait_count: i32,
     pub bonuses: Vec<OrganisationBonus>,
 }
-pub use game_model::equipment::OrganisationBonus;
+pub use game_base::equipment::OrganisationBonus;
 
 pub const INDUSTRIAL_ORGANISATION: usize = 0x488;
 pub const ORGANISATION_BONUSES: usize = 0x498;

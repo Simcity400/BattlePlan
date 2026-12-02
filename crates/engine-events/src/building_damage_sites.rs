@@ -11,7 +11,7 @@ use engine_sites::Rva;
 
 pub const APPLY_DAMAGE_RVA: Rva = Rva(0x0116_3cd0);
 
-pub use game_model::building_damage::Cause;
+pub use game_base::building_damage::Cause;
 
 pub const CALLERS: [(Rva, Cause); 10] = [
     (Rva(0x0100_02cb), Cause::AirMission),

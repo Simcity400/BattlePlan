@@ -48,7 +48,7 @@ impl ProductionLineRow {
         let sum = values
             .iter()
             .fold(0_u64, |sum, &value| sum.wrapping_add(value as u64));
-        Some(game_model::production::efficiency_average(sum, count))
+        Some(game_base::production::efficiency_average(sum, count))
     }
 }
 typed_codec!(ProductionLineRow, 64, |row| row.handle as u128, |key| Self { handle: key as u64, ..Default::default() },
@@ -868,7 +868,7 @@ pub struct IndustrialOrganisationDetailsRow {
     pub allowed_policies: Vec<u32>,
     pub tasks: Vec<IndustrialOrganisationTask>,
     pub variables: IndustrialOrganisationVariables,
-    pub flags: Vec<game_model::script_flag::Row>,
+    pub flags: Vec<game_base::script_flag::Row>,
 }
 typed_codec!(IndustrialOrganisationDetailsRow, 64, |row| row.organisation as u128,
     |key| Self { organisation: key as u64, ..Default::default() }, {

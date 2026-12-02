@@ -85,7 +85,7 @@ fn selection_travel(
                 result.route = Ok(preview.route);
                 result.hours = preview
                     .duration
-                    .map(|duration| game_model::movement::unit::eta_hours(duration) as i32);
+                    .map(|duration| game_base::movement::unit::eta_hours(duration) as i32);
             }
             Err(reason) => {
                 result.route = Err(reason.clone());
@@ -124,7 +124,7 @@ fn fallback_hours(
         occupied += 1;
         match query(unit)
             .and_then(|preview| preview.duration)
-            .map(|duration| game_model::movement::unit::eta_hours(duration) as i32)
+            .map(|duration| game_base::movement::unit::eta_hours(duration) as i32)
         {
             Ok(1) => return Ok(1),
             Ok(hours) if hours > 0 => best = Some(best.map_or(hours, |old: i32| old.min(hours))),

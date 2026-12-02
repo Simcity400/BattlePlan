@@ -19,7 +19,7 @@ engine-native-memory.workspace = true
 engine-native-politics.workspace = true
 engine-native-air.workspace = true
 engine-executable.workspace = true
-game-model.workspace = true
+game-base.workspace = true
 engine-sites.workspace = true
 engine-native.workspace = true
 

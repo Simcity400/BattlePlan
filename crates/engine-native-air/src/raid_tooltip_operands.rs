@@ -46,7 +46,7 @@ pub const SUBUNIT_ACTIVE: u32 = 32;
 pub const UNREADABLE: u32 = 33;
 pub const WING_NAME: u32 = 34;
 pub const SOURCE_CACHED_NAME: u32 = 35;
-pub use game_model::nukes::{NUCLEAR_BOMB_TOKEN, THERMONUCLEAR_BOMB_TOKEN};
+pub use game_base::nukes::{NUCLEAR_BOMB_TOKEN, THERMONUCLEAR_BOMB_TOKEN};
 pub fn definition_key(token: u32) -> u64 {
     u64::from(token) << 32
 }

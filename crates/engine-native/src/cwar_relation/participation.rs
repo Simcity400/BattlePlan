@@ -40,7 +40,7 @@ pub const SCORE_FIELDS: [usize; 10] = [
 ];
 pub const ALL_SCORE_FIELDS: u16 = (1 << SCORE_FIELDS.len()) - 1;
 
-pub use game_model::war_participation::Scores;
+pub use game_base::war_participation::Scores;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
@@ -239,7 +239,7 @@ fn read_captures(
     Ok(())
 }
 
-pub use game_model::war_participation::DeliveryHistory;
+pub use game_base::war_participation::DeliveryHistory;
 
 pub const DELIVERY_FIELDS: [usize; 4] = [0x240, 0x248, 0x250, 0x258];
 

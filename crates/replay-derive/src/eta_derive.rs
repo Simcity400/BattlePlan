@@ -1,7 +1,7 @@
 
 use crate::rows::{DivisionMovementRow, RailwayGunCounterInputRow, RailwayGunEtaOperands};
-use game_model::movement::army::{NormalEdgeOperands, PreparedNormalSpeed};
-use game_model::movement::unit::{EtaInputs, EtaLeg, EtaSpeed, eta_remaining};
+use game_base::movement::army::{NormalEdgeOperands, PreparedNormalSpeed};
+use game_base::movement::unit::{EtaInputs, EtaLeg, EtaSpeed, eta_remaining};
 
 const MOVEMENT_ONE: i64 = 100_000;
 
