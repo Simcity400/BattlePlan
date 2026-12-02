@@ -53,3 +53,4 @@ pub mod subjects;
 pub mod war_transitions;
 pub mod leader_career;
 pub mod battle_link;
+pub mod decisions;
