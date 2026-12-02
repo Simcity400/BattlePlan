@@ -1,0 +1,380 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::definitions::Definitions;
+use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::rows::{Population, reason};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Names, Shape, Shown, State};
+use replay_data::rows::TableId;
+use widget_core::model::{Cell, Column, RowKey};
+use widget_core::{Fixed, Format, TextValue, Value};
+
+pub const UNDATED: &str = "The focus was already complete when the list was first read, or was completed while the list was not recorded";
+pub const NO_ROW: &str = "No focus row was recorded for this country";
+pub const INCOMPLETE: &str = "The country's completed focus list was not recorded whole";
+pub const UNREAD: &str = "The country's focus row was not recorded at this hour";
+pub const NONE_IN_PROGRESS: &str = "No focus is in progress";
+
+pub const COMPLETED: i64 = 0;
+pub const CURRENT: i64 = 1;
+pub const CONTINUOUS: i64 = 2;
+
+pub static FOCUS: Descriptor = Descriptor {
+    name: "politics.focus",
+    version: 1,
+    title: "National focus",
+    shape: Shape::Table,
+    key: "The holder's TAG#slot, then /current for the focus in progress (or the continuous focus, or none) and /done/<ordinal> for each completed focus in the order the recording lists them; a country with no focus row has no rows",
+    columns: &[
+        ColumnSpec::new("name", CellKind::Text, "The focus's name from the recording's own focus definitions and localisation, else its token as a localisation key; partial with the key where the localisation needs scripted text; not applicable on /current while no focus is in progress").label("Focus"),
+        ColumnSpec::new("role", CellKind::Value, "0 for a completed focus, 1 for the national focus in progress (or none), 2 for a continuous focus").label("Role"),
+        ColumnSpec::new("progress", CellKind::Value, "Days of progress on the focus in progress, as recorded; not recorded naming why; empty on a completed or continuous focus").label("Progress").unit("days").decimals(5),
+        ColumnSpec::new("paused", CellKind::Value, "1 where the focus in progress is paused, else 0; empty on a completed focus").label("Paused"),
+        ColumnSpec::new("completed", CellKind::Value, "The game hour a completed focus was first seen in the completed list after the list was read at the hour before: the hour by which it was completed; not recorded naming why when its completion was not seen").label("Completed"),
+        ColumnSpec::new("listed", CellKind::Value, "On /current, the number of completed focuses; not recorded naming why where the completed list was not recorded whole, and then no /done rows are given").label("Completed focuses"),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "The hour is refused, naming why, while who holds each tag, Focus or CompletedFocuses is not complete; a country whose completed list does not match its recorded count keeps its /current row with listed not recorded and no /done rows; completion hours are known only for focuses completed after the stretch's first hour while the list was read hour by hour, others are not recorded naming why",
+};
+
+pub const NAME_AT: usize = 0;
+pub const ROLE_AT: usize = 1;
+pub const PROGRESS_AT: usize = 2;
+pub const PAUSED_AT: usize = 3;
+pub const COMPLETED_AT: usize = 4;
+pub const LISTED_AT: usize = 5;
+
+const FOCUS_FIELDS: [&str; 5] = ["current", "continuous", "progress", "paused", "completed_count"];
+const DONE_FIELDS: [&str; 1] = ["token"];
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &FOCUS,
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::Focus, columns: &FOCUS_FIELDS, keyed: false },
+        Input { table: TableId::CompletedFocuses, columns: &DONE_FIELDS, keyed: false },
+    ],
+    stored: Stored::Chain,
+    seed: Seed::RunStart,
+    series: false,
+    open: |_, facts| fold::lent(Focuses::new(facts), facts, DATASET.inputs),
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    current: Option<Option<String>>,
+    continuous: Option<Option<String>>,
+    progress: Option<i64>,
+    paused: Option<i64>,
+    count: Option<i64>,
+}
+
+#[derive(Default)]
+struct Dated {
+    list: Vec<(String, Option<i32>)>,
+    whole: bool,
+    contiguous: bool,
+}
+
+pub struct Focuses {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    shown: Shown<(u32, u32)>,
+    fields: [usize; 6],
+    rows: HashMap<u32, Row>,
+    done: BTreeMap<u128, String>,
+    dated: HashMap<u32, Dated>,
+    emitted: BTreeMap<u32, BTreeSet<u32>>,
+    named: HashMap<String, TextValue>,
+    stale: bool,
+    refused: Option<String>,
+    seen: u64,
+}
+
+fn columns() -> Vec<Column> {
+    FOCUS
+        .columns
+        .iter()
+        .map(|c| match c.kind {
+            CellKind::Value => Column::new(c.key, c.label).format(Format::Integer),
+            _ => Column::new(c.key, c.label),
+        })
+        .collect()
+}
+
+fn text_of(rows: &In<'_>, column: usize, slot: u32) -> Option<Option<String>> {
+    let bytes = rows.opaque::<Option<Vec<u8>>>(column, slot)?.ok()?;
+    Some(bytes.filter(|bytes| !bytes.is_empty()).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn value(raw: Option<i64>, why: &str) -> Cell {
+    Cell::Value(raw.map_or_else(|| Value::NotRecorded(reason(why)), |raw| Value::known(Fixed::from(raw))))
+}
+
+fn progress(raw: Option<i64>) -> Cell {
+    Cell::Value(match raw.map(|raw| Fixed::from_i64(raw, 5)) {
+        Some(Ok(days)) => Value::known(days),
+        _ => Value::NotRecorded(reason(UNREAD)),
+    })
+}
+
+impl Focuses {
+    pub fn new(facts: &Facts) -> Self {
+        let focus = |name| fold::column(TableId::Focus, name);
+        Self {
+            names: Arc::clone(&facts.names),
+            definitions: Arc::clone(&facts.definitions),
+            shown: Shown::new(columns()),
+            fields: [focus("current"), focus("continuous"), focus("progress"), focus("paused"), focus("completed_count"), fold::column(TableId::CompletedFocuses, "token")],
+            rows: HashMap::new(),
+            done: BTreeMap::new(),
+            dated: HashMap::new(),
+            emitted: BTreeMap::new(),
+            named: HashMap::new(),
+            stale: true,
+            refused: None,
+            seen: u64::MAX,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.shown.clear();
+        self.rows.clear();
+        self.done.clear();
+        self.dated.clear();
+        self.emitted.clear();
+        self.stale = true;
+        self.refused = None;
+        self.seen = u64::MAX;
+    }
+
+    fn refuse(&mut self, why: String) {
+        self.stale = true;
+        for dated in self.dated.values_mut() {
+            dated.contiguous = false;
+        }
+        if self.refused.as_deref() == Some(why.as_str()) {
+            return;
+        }
+        self.shown.clear();
+        self.emitted.clear();
+        self.shown.populate(Population::default());
+        self.shown.refuse(Some(Arc::from(why.as_str())));
+        self.refused = Some(why);
+    }
+
+    fn name(&mut self, token: &str) -> TextValue {
+        if let Some(found) = self.named.get(token) {
+            return found.clone();
+        }
+        let found = match self.definitions.focus(token) {
+            Ok(Some(focus)) => self.names.text(&focus.name_key),
+            Ok(None) | Err(_) => self.names.text(token),
+        };
+        self.named.insert(token.to_owned(), found.clone());
+        found
+    }
+
+    fn read_row(&self, rows: &In<'_>, slot: u32) -> Row {
+        let [current, continuous, progress, paused, count, _] = self.fields;
+        Row { current: text_of(rows, current, slot), continuous: text_of(rows, continuous, slot), progress: rows.number(progress, slot), paused: rows.number(paused, slot), count: rows.number(count, slot) }
+    }
+
+    fn read(&mut self, focus: &In<'_>, done: &In<'_>) -> (bool, BTreeSet<u32>) {
+        let mut dirty = BTreeSet::new();
+        let all = self.stale || focus.whole || done.whole;
+        if self.stale || focus.whole {
+            self.rows = focus.rows().into_iter().map(|(at, key)| (key as u32, self.read_row(focus, at))).collect();
+        } else {
+            for &(_, key) in focus.deleted() {
+                if self.rows.remove(&(key as u32)).is_some() {
+                    dirty.insert(key as u32);
+                }
+            }
+            for (at, key) in focus.touched() {
+                let row = self.read_row(focus, at);
+                if self.rows.insert(key as u32, row.clone()) != Some(row) {
+                    dirty.insert(key as u32);
+                }
+            }
+        }
+        let token = self.fields[5];
+        let read = |at: u32| done.text(token, at).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+        if self.stale || done.whole {
+            self.done = done.rows().into_iter().filter_map(|(at, key)| Some((key, read(at)?))).collect();
+        } else {
+            for &(_, key) in done.deleted() {
+                if self.done.remove(&key).is_some() {
+                    dirty.insert((key >> 32) as u32);
+                }
+            }
+            for (at, key) in done.touched() {
+                let next = read(at);
+                let same = match next {
+                    Some(next) => self.done.insert(key, next.clone()).is_some_and(|was| was == next),
+                    None => self.done.remove(&key).is_none(),
+                };
+                if !same {
+                    dirty.insert((key >> 32) as u32);
+                }
+            }
+        }
+        self.stale = false;
+        (all, dirty)
+    }
+
+    fn date(&mut self, id: u32, hour: i32) {
+        let row = self.rows.get(&id);
+        let range = (u128::from(id) << 32)..(u128::from(id) + 1) << 32;
+        let listed: Vec<(u32, &String)> = self.done.range(range).map(|(&key, token)| (key as u32, token)).collect();
+        let whole = row.and_then(|row| row.count).is_some_and(|count| usize::try_from(count).ok() == Some(listed.len())) && listed.iter().enumerate().all(|(at, (ordinal, token))| *ordinal as usize == at && !token.is_empty());
+        let dated = self.dated.entry(id).or_default();
+        if !whole {
+            dated.whole = false;
+            dated.contiguous = false;
+            return;
+        }
+        let tokens: Vec<String> = listed.into_iter().map(|(_, token)| token.clone()).collect();
+        let extends = dated.contiguous && dated.list.len() <= tokens.len() && dated.list.iter().zip(&tokens).all(|((was, _), now)| was == now);
+        let list = if extends {
+            let mut list = std::mem::take(&mut dated.list);
+            list.extend(tokens[list.len()..].iter().map(|token| (token.clone(), Some(hour))));
+            list
+        } else {
+            let mut count: HashMap<&str, usize> = HashMap::new();
+            for token in tokens.iter().chain(dated.list.iter().map(|(token, _)| token)) {
+                *count.entry(token.as_str()).or_default() += 1;
+            }
+            let before: HashMap<&str, Option<i32>> = dated.list.iter().map(|(token, at)| (token.as_str(), *at)).collect();
+            tokens.iter().map(|token| (token.clone(), if count.get(token.as_str()) == Some(&2) { before.get(token.as_str()).copied().flatten() } else { None })).collect()
+        };
+        dated.list = list;
+        dated.whole = true;
+        dated.contiguous = true;
+    }
+
+    fn emit(&mut self, holders: &Holders, slot: u32) {
+        let holding = holders.holding();
+        let mut next: BTreeSet<u32> = BTreeSet::new();
+        let country = holders.country(slot).filter(|_| holding.held(slot)).map(|c| c.key.as_str().to_owned());
+        let id = holding.ids_of_slot(slot).find(|id| self.rows.contains_key(id));
+        if let (Some(country), Some(id)) = (country, id) {
+            let row = self.rows[&id].clone();
+            let (whole, list) = self.dated.get(&id).map_or((false, Vec::new()), |dated| (dated.whole, dated.list.clone()));
+            let (name, role) = match (&row.current, &row.continuous) {
+                (Some(Some(token)), _) => (self.name(token), CURRENT),
+                (Some(None), Some(Some(token))) => (self.name(token), CONTINUOUS),
+                (Some(None), Some(None)) => (TextValue::NotApplicable(reason(NONE_IN_PROGRESS)), CURRENT),
+                _ => (TextValue::NotRecorded(reason(UNREAD)), CURRENT),
+            };
+            let cells = vec![
+                Cell::Text(name),
+                Cell::Value(Value::known(Fixed::from(role))),
+                if role == CURRENT { progress(row.progress) } else { Cell::Empty },
+                value(row.paused.map(|p| i64::from(p != 0)), UNREAD),
+                Cell::Empty,
+                if whole { Cell::Value(Value::known(Fixed::from(i64::try_from(list.len()).unwrap_or(i64::MAX)))) } else { Cell::Value(Value::NotRecorded(reason(INCOMPLETE))) },
+            ];
+            self.shown.set((slot, u32::MAX), RowKey::new(format!("{country}/current")), cells);
+            next.insert(u32::MAX);
+            if whole {
+                for (ordinal, (token, completed)) in list.iter().enumerate() {
+                    let ordinal = u32::try_from(ordinal).unwrap_or(u32::MAX - 1);
+                    let cells = vec![
+                        Cell::Text(self.name(token)),
+                        Cell::Value(Value::known(Fixed::from(COMPLETED))),
+                        Cell::Empty,
+                        Cell::Empty,
+                        value(completed.map(i64::from), UNDATED),
+                        Cell::Empty,
+                    ];
+                    self.shown.set((slot, ordinal), RowKey::new(format!("{country}/done/{ordinal}")), cells);
+                    next.insert(ordinal);
+                }
+            }
+        }
+        for gone in self.emitted.get(&slot).map(|before| before.difference(&next).copied().collect::<Vec<_>>()).unwrap_or_default() {
+            self.shown.remove((slot, gone));
+        }
+        if next.is_empty() {
+            self.emitted.remove(&slot);
+        } else {
+            self.emitted.insert(slot, next);
+        }
+    }
+}
+
+impl Fold for Focuses {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.reset();
+        }
+        let holders = at.holders();
+        let holding = holders.holding();
+        if let Some(why) = holding.refused() {
+            self.refuse(why.to_owned());
+            return;
+        }
+        let (focus, done) = (at.input(2), at.input(3));
+        if !focus.complete() {
+            self.refuse(format!("National focuses are not known at this hour: {}", focus.refusal(TableId::Focus)));
+            return;
+        }
+        if !done.complete() {
+            self.refuse(format!("Completed national focuses are not known at this hour: {}", done.refusal(TableId::CompletedFocuses)));
+            return;
+        }
+        let (all, dirty) = self.read(&focus, &done);
+        let was_refused = self.refused.take().is_some();
+        if was_refused {
+            self.shown.refuse(None);
+        }
+        let holders_changed = holding.version() != self.seen || holders.renamed() || holders.whole();
+        self.seen = holding.version();
+        let ids: Vec<u32> = if all { self.rows.keys().copied().chain(self.done.keys().map(|key| (key >> 32) as u32)).collect::<BTreeSet<_>>().into_iter().collect() } else { dirty.iter().copied().collect() };
+        for &id in &ids {
+            self.date(id, at.hour);
+        }
+        self.dated.retain(|id, _| self.rows.contains_key(id));
+        if !all && dirty.is_empty() && !holders_changed && !was_refused {
+            return;
+        }
+        let mut slots: BTreeSet<u32> = ids.iter().flat_map(|&id| holding.slots_of_id(id).collect::<Vec<_>>()).collect();
+        if all || holders_changed || was_refused {
+            slots.extend(holding.slots());
+            slots.extend(self.emitted.keys().copied());
+        }
+        slots.extend(holders.changed().iter().copied());
+        for slot in slots {
+            self.emit(holders, slot);
+        }
+        let unplaced = self.rows.keys().filter(|&&id| holding.slots_of_id(id).all(|slot| !holding.held(slot))).count();
+        let unplaced = u32::try_from(unplaced).unwrap_or(u32::MAX);
+        let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason("Some countries' focuses could not be placed on a holder slot at this hour")));
+        self.shown.populate(Population { refused, unplaced, breakdown: None });
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.reset();
+        self.refuse(why.to_owned());
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
