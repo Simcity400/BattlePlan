@@ -1,0 +1,308 @@
+use dataset::log::Filter;
+use dataset::log_read::Page;
+use dataset::rows::reason;
+use views::common::COUNTRY;
+use views::log::LogProgram;
+use views::series::{HOLDERS, Labels};
+use views::{Beside, Family, Options, Program, Read, View};
+use widget_core::model::{Cell, Paint, Valid};
+use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
+use widget_table::{Segment, Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+
+use crate::battles_log::{
+    BATTLES_LOG, COL_ATTACKER, COL_ATTACKER_CONVOYS, COL_ATTACKER_CONVOYS_SUNK, COL_ATTACKER_IC, COL_ATTACKER_SHIPS, COL_ATTACKER_SUNK, COL_BATTLE, COL_DATE, COL_DEFENDER,
+    COL_DEFENDER_CONVOYS, COL_DEFENDER_CONVOYS_SUNK, COL_DEFENDER_IC, COL_DEFENDER_SHIPS, COL_DEFENDER_SUNK, COL_RESULT, KEY_COUNTRY, STATUS_ATTACKER_WON, STATUS_DEFENDER_WON,
+    STATUS_ONGOING,
+};
+
+const READS: &[Read] = &[Read { dataset: &BATTLES_LOG, params: &[] }, HOLDERS];
+
+pub const EMPTY: &str = "No recorded battles match these settings.";
+const MISSING_CELL: &str = "The naval battles log holds no reading here";
+
+fn filter(options: &Options) -> Option<Filter> {
+    views::log::country(&BATTLES_LOG, KEY_COUNTRY, options, COUNTRY.name)
+}
+
+fn text(cell: &Cell) -> TextValue {
+    match cell {
+        Cell::Text(text) => text.clone(),
+        _ => TextValue::NotRecorded(reason(MISSING_CELL)),
+    }
+}
+
+fn value(cell: &Cell) -> Value {
+    match cell {
+        Cell::Value(v) => v.clone(),
+        Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
+        _ => Value::NotRecorded(reason(MISSING_CELL)),
+    }
+}
+
+fn sum_vessels(ships: &Cell, convoys: &Cell) -> Value {
+    let s = value(ships);
+    let c = value(convoys);
+    match (s.measured(), c.measured()) {
+        (Some(sv), Some(cv)) => match sv.checked_add(cv) {
+            Ok(total) => match (&s, &c) {
+                (Value::Partial { reason, bound, .. }, _) | (_, Value::Partial { reason, bound, .. }) => Value::partial(total, reason.clone(), *bound),
+                _ => Value::known(total),
+            },
+            Err(_) => Value::NotRecorded(reason(MISSING_CELL)),
+        },
+        _ => {
+            let why = s.reason().or_else(|| c.reason()).cloned().unwrap_or_else(|| reason(MISSING_CELL));
+            Value::NotRecorded(why)
+        }
+    }
+}
+
+fn who_at(labels: &Labels, cell: &Cell, at_hour: i32) -> (Option<Who>, Option<Paint>) {
+    match cell {
+        Cell::Int(slot) => match u64::try_from(*slot).ok() {
+            Some(slot) => {
+                let (name, paint, art) = labels.who_at(slot, at_hour);
+                let clean_paint = match paint {
+                    Some(Paint::Role(_)) | None => None,
+                    Some(other) => Some(other),
+                };
+                let who = Who::new(name);
+                let who = match clean_paint {
+                    Some(p) => who.paint(p),
+                    None => who,
+                };
+                let who = match art {
+                    Some(a) => who.art(a),
+                    None => who,
+                };
+                (Some(who), clean_paint)
+            }
+            None => (None, None),
+        },
+        Cell::Text(text) => (Some(Who::new(text.clone())), None),
+        _ => (None, None),
+    }
+}
+
+fn split_bar(a: &Value, b: &Value, paints: [Option<Paint>; 2]) -> Vec<Segment> {
+    let (Some(av), Some(bv)) = (a.measured(), b.measured()) else {
+        return Vec::new();
+    };
+    if av.is_negative() || bv.is_negative() {
+        return Vec::new();
+    }
+    let Ok(total) = av.checked_add(bv) else {
+        return Vec::new();
+    };
+    if total.is_zero() {
+        return Vec::new();
+    }
+    let total_f = total.approx_f64();
+    if total_f <= 0.0 {
+        return Vec::new();
+    }
+    let share_a = ((av.approx_f64() / total_f) * 10_000.0).round() as i64;
+    let share_a = share_a.clamp(0, 10_000);
+    let share_b = 10_000 - share_a;
+    let mut out = Vec::with_capacity(2);
+    if share_a > 0
+        && let Ok(f) = Fixed::from_i64(share_a, 4)
+    {
+        out.push(Segment { share: f, paint: paints[0].unwrap_or(Paint::Series(0)), hatched: paints[0].is_none() });
+    }
+    if share_b > 0
+        && let Ok(f) = Fixed::from_i64(share_b, 4)
+    {
+        out.push(Segment { share: f, paint: paints[1].unwrap_or(Paint::Series(1)), hatched: paints[1].is_none() });
+    }
+    out
+}
+
+fn status_cell(cell: &Cell) -> (Status, bool) {
+    let word = text(cell);
+    match word.text().map(|t| t.as_str()) {
+        Some(STATUS_ONGOING) => (Status { word, mark: StatusMark::Dot, tone: Tone::Positive }, true),
+        Some(STATUS_ATTACKER_WON | STATUS_DEFENDER_WON) => (Status { word, mark: StatusMark::Fill, tone: Tone::Plain }, false),
+        _ => (Status { word, mark: StatusMark::Outline, tone: Tone::Grey }, false),
+    }
+}
+
+pub fn battles_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let labels = Labels::of(beside);
+    let mut t = TableBuilder::log(hour, None);
+    let date = t.date("date", "Date").id();
+    let countries = t.flags("countries", "Countries").id();
+    let battle = t.text("battle", "Battle").id();
+    let ships_sunk = t.pair("ships_sunk", "Ships sunk", Format::Integer, ("Atk", "Def")).id();
+    let ic_lost = t.pair("ic_lost", "IC lost", Format::Number(NumberFormat::new(1)), ("Atk", "Def")).id();
+    let ships = t.pair("ships", "Ships", Format::Integer, ("Atk", "Def")).id();
+    let result = t.status("result", "Result").id();
+    t.title(BATTLES_LOG.title);
+
+    for gap in &page.gaps {
+        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+    }
+
+    for row in page.rows.iter().rev() {
+        let o = &row.occurrence;
+        let key = format!("{}-{}", o.born, o.id);
+        let cells = &o.cells;
+        let battle_hour = match cells[COL_DATE] {
+            Cell::Int(at) => i32::try_from(at).unwrap_or(o.born),
+            _ => o.born,
+        };
+        let (atk_who, atk_paint) = who_at(&labels, &cells[COL_ATTACKER], battle_hour);
+        let (def_who, def_paint) = who_at(&labels, &cells[COL_DEFENDER], battle_hour);
+        let mut flags = Vec::with_capacity(2);
+        flags.extend(atk_who);
+        flags.extend(def_who);
+        let paints = [atk_paint, def_paint];
+
+        let atk_sunk = sum_vessels(&cells[COL_ATTACKER_SUNK], &cells[COL_ATTACKER_CONVOYS_SUNK]);
+        let def_sunk = sum_vessels(&cells[COL_DEFENDER_SUNK], &cells[COL_DEFENDER_CONVOYS_SUNK]);
+        let sunk_split = split_bar(&atk_sunk, &def_sunk, paints);
+
+        let atk_ic = value(&cells[COL_ATTACKER_IC]);
+        let def_ic = value(&cells[COL_DEFENDER_IC]);
+        let ic_split = split_bar(&atk_ic, &def_ic, paints);
+
+        let atk_ships = sum_vessels(&cells[COL_ATTACKER_SHIPS], &cells[COL_ATTACKER_CONVOYS]);
+        let def_ships = sum_vessels(&cells[COL_DEFENDER_SHIPS], &cells[COL_DEFENDER_CONVOYS]);
+
+        let (status, is_live) = status_cell(&cells[COL_RESULT]);
+        let r = t
+            .row(&key)
+            .hour(battle_hour)
+            .at(date, battle_hour)
+            .flags(countries, flags)
+            .text(battle, text(&cells[COL_BATTLE]))
+            .pair(ships_sunk, atk_sunk, def_sunk, sunk_split)
+            .pair(ic_lost, atk_ic, def_ic, ic_split)
+            .pair(ships, atk_ships, def_ships, Vec::new())
+            .status(result, status);
+        if is_live {
+            r.live();
+        }
+    }
+
+    let noun = if page.total == 1 { "battle" } else { "battles" };
+    let note = if page.bounded {
+        format!("At least {} {noun}: some hours' naval battles were not recorded", page.total)
+    } else {
+        format!("{} {noun}", page.total)
+    };
+    t.end_note(&note);
+    t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
+    if page.total == 0 {
+        t.empty(EMPTY, None);
+    }
+    t.build().map_err(|e| e.to_string())
+}
+
+pub static NAVAL_BATTLES: View = View {
+    kind: "naval-battles",
+    view: "default",
+    title: "Naval battles",
+    group: "Navy",
+    label: "Log",
+    family: Family::Table,
+    reads: READS,
+    options: &[COUNTRY],
+    choose: None,
+    program: Program::Log(LogProgram { project: battles_table, filter }),
+};
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dataset::State;
+    use dataset::log::{Birth, Occurrence};
+    use dataset::log_read::{Ask, Cost, Page, Row as LogRow};
+    use views::{OptionValue, Side};
+    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_core::{Fixed, Text, TextValue, Value};
+
+    use super::*;
+    use crate::battles_log::{COL_COUNTRY, FIXED5};
+
+    fn known(s: &str) -> Cell {
+        Cell::Text(TextValue::Known(Text::new(s).unwrap()))
+    }
+
+    fn holders() -> Arc<State> {
+        let mut table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        table
+            .push(
+                RowKey::from("KQA#1"),
+                vec![known("Aldenmark"), Cell::Paint(Paint::Series(1)), Cell::Art(dataset::art::flag(["KQA"], "KQA")), known("KQA")],
+            )
+            .unwrap();
+        table
+            .push(
+                RowKey::from("KQB#2"),
+                vec![known("Bexholm"), Cell::Paint(Paint::Series(2)), Cell::Art(dataset::art::flag(["KQB"], "KQB")), known("KQB")],
+            )
+            .unwrap();
+        Arc::new(dataset::testing::holders_of(&State::new(table), 0))
+    }
+
+    #[test]
+    fn naval_battles_view_projects_pairs_holders_live_status_gaps_and_filter() {
+        assert_eq!(NAVAL_BATTLES.hosted(), Ok(()));
+        let zero = Cell::Value(Value::known(Fixed::ZERO));
+        let one = Cell::Value(Value::known(Fixed::integer(1)));
+        let two = Cell::Value(Value::known(Fixed::integer(2)));
+        let ic = Cell::Value(Value::known(Fixed::from_i64(350_000, FIXED5).unwrap()));
+        let page = Page {
+            hour: 10,
+            ask: Ask { offset: 0, limit: 10, filter: None },
+            total: 1,
+            bounded: false,
+            gaps: Vec::new(),
+            light: None,
+            cost: Cost::default(),
+            rows: vec![LogRow {
+                position: 0,
+                occurrence: Occurrence::of(
+                    2,
+                    Birth {
+                        id: 0,
+                        index: vec![(COL_COUNTRY as u8, 1), (COL_COUNTRY as u8, 2)],
+                        cells: vec![
+                            Cell::Int(2),
+                            known("Sea zone 42"),
+                            Cell::Int(1),
+                            Cell::Int(2),
+                            two,
+                            one.clone(),
+                            zero.clone(),
+                            zero.clone(),
+                            zero.clone(),
+                            one,
+                            zero.clone(),
+                            zero.clone(),
+                            zero,
+                            ic,
+                            known(STATUS_ONGOING),
+                            Cell::Empty,
+                        ],
+                        children: Vec::new(),
+                    },
+                ),
+            }],
+        };
+        let sides = [Side::Read(holders())];
+        let beside = Beside::new(NAVAL_BATTLES.beside(), &sides);
+        let options = NAVAL_BATTLES.options([]).unwrap();
+        let model = battles_table(&options, &page, &beside, 10).unwrap();
+        assert_eq!(model.rows().len(), 1);
+        assert_eq!(model.spec().end_note.as_deref(), Some("1 battle"));
+        let countries_col = model.column("countries").unwrap();
+        let flags_text = widget_table::exact_text(&model, 0, countries_col);
+        assert!(flags_text.contains("Aldenmark") && flags_text.contains("Bexholm"), "{flags_text}");
+
+        let opts_filter = NAVAL_BATTLES.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KQB#2"))))]).unwrap();
+        assert_eq!(filter(&opts_filter), Some(Filter { column: COL_COUNTRY as u8, value: 2 }));
+    }
+}
