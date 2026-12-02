@@ -840,7 +840,7 @@ impl Losses {
                             let dpart = self.design_part(at, holders, v);
                             tree.add(&[ship_part.clone(), tpart, dpart], &val);
                         } else {
-                            tree.add(&[ship_part.clone()], &val);
+                            tree.add(std::slice::from_ref(&ship_part), &val);
                         }
                     }
                 }
