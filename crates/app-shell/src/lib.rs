@@ -3,6 +3,7 @@ pub mod args;
 pub mod arrange;
 pub mod art;
 pub mod bake;
+pub mod brand;
 pub mod catalogue;
 pub mod chrome;
 pub mod components;
