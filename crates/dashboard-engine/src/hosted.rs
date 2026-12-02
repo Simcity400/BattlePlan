@@ -380,6 +380,8 @@ pub trait Hosted {
 
     fn body(&self) -> &Body;
 
+    fn shown(&self) -> Option<Shown>;
+
     fn frame(&self) -> &FrameContent;
 
     fn scene(&self) -> &Scene;
@@ -406,6 +408,12 @@ pub trait Hosted {
 
     #[cfg(test)]
     fn shows(&self) -> Option<(Content, i32)>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Hour(i32),
+    Fixed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1003,6 +1011,14 @@ impl<P: Projection> Hosted for Widget<P> {
 
     fn body(&self) -> &Body {
         self.panel.body()
+    }
+
+    fn shown(&self) -> Option<Shown> {
+        let decision = self.decision.as_ref().filter(|_| matches!(self.panel.body(), Body::Picture))?;
+        Some(match decision.chip {
+            TimeChip::Live { .. } => Shown::Hour(decision.hour),
+            _ => Shown::Fixed,
+        })
     }
 
     fn frame(&self) -> &FrameContent {

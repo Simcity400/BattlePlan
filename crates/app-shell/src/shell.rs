@@ -403,7 +403,7 @@ fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
         .sum()
 }
 
-fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
+pub(crate) fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
     match settings.appearance.frame_rate {
         app_state::settings::FrameRate::Thirty => 30.0,
         app_state::settings::FrameRate::Sixty | app_state::settings::FrameRate::Uncapped => 60.0,
@@ -3868,6 +3868,14 @@ impl Shell {
 
     pub fn frame_cpu_ns(&self) -> u64 {
         self.frame_cpu_ns
+    }
+
+    pub fn pool_cpu_ns(&self) -> u64 {
+        self.pool.cpu_ns()
+    }
+
+    pub fn data_roots(&self) -> &[PathBuf] {
+        &self.folders.roots
     }
 
     pub fn renderer_memory(&self) -> scene_render::MemoryStats {
