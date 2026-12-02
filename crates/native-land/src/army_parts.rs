@@ -100,11 +100,11 @@ fn known_cell(text: &str) -> Cell {
 
 fn name_cell(meta: &PartMeta) -> Cell {
     match &meta.partial {
-        Some(why) => match Text::new(&meta.label) {
+        Some(why) => match Text::new(meta.label.as_str()) {
             Ok(text) => Cell::Text(TextValue::Partial { text, reason: reason(why), bound: Bound::Partial }),
             Err(_) => Cell::Text(TextValue::NotRecorded(reason(why))),
         },
-        None => match Text::new(&meta.label) {
+        None => match Text::new(meta.label.as_str()) {
             Ok(text) => Cell::Text(TextValue::Known(text)),
             Err(_) => Cell::Text(TextValue::NotRecorded(reason(UNRESOLVED_GROUP))),
         },
@@ -273,7 +273,7 @@ impl ArmyParts {
         if entry.len() > 1 {
             let why = format!("Two unit groups collide on part id {part}");
             let cells = vec![Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty, Cell::Empty, Cell::Empty];
-            self.shown.set(part, RowKey::from(format!("#{part}")), cells);
+            self.shown.set(part, RowKey::new(format!("#{part}")), cells);
             return;
         }
         let Some(meta) = entry.keys().next() else {
@@ -282,7 +282,7 @@ impl ArmyParts {
         };
         let paint = meta.paint.map_or(Cell::Empty, |slot| Cell::Paint(Paint::Series(slot)));
         let cells = vec![name_cell(meta), paint, Cell::Empty, known_cell(&meta.key)];
-        self.shown.set(part, RowKey::from(format!("#{part}")), cells);
+        self.shown.set(part, RowKey::new(format!("#{part}")), cells);
     }
 
     fn update_slot(&mut self, holders: &Holders, slot: u32, tokens: &In<'_>, dirty_parts: &mut BTreeSet<u32>) {

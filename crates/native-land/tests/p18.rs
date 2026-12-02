@@ -68,7 +68,7 @@ fn part_labels(entries: &[(u32, &str, u8)]) -> Arc<State> {
     let mut t = Table::new(ARMY_PARTS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     for &(part, label, paint) in entries {
         t.push(
-            RowKey::from(format!("#{part}")),
+            RowKey::new(format!("#{part}")),
             vec![Cell::Text(known(label)), Cell::Paint(Paint::Series(paint)), Cell::Empty, Cell::Text(known(label))],
         )
         .unwrap();
@@ -194,7 +194,7 @@ fn land_army_parts_splits_battalions_by_unit_group_with_unattributed_refusal_gap
     let states = bake::testing::states(&campaign, reg, &owner);
     let at12 = &states[&12];
     assert!(at12.missing.is_none());
-    let foot_row = at12.table.row(&RowKey::from(format!("#{foot}"))).expect("foot label row");
+    let foot_row = at12.table.row(&RowKey::new(format!("#{foot}"))).expect("foot label row");
     assert_eq!(foot_row.cells[0].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Foot troops"));
     let unattr_row = at12.table.row(&RowKey::from("#0")).expect("unattributed label row");
     assert_eq!(unattr_row.cells[0].text().and_then(TextValue::text).map(|t| t.as_str()), Some("Unattributed"));
