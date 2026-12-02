@@ -9,8 +9,13 @@ struct Lights {
 
 struct Pass {
     texel: vec2f,
-    saturation: f32,
-    pad: f32,
+    dir: vec2f,
+    count: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    offsets: array<vec4f, 4>,
+    weights: array<vec4f, 4>,
 };
 
 @group(0) @binding(0) var<uniform> lights: Lights;
@@ -68,19 +73,15 @@ fn down(v: V) -> @location(0) vec4f {
 }
 
 @fragment
-fn up(v: V) -> @location(0) vec4f {
-    let h = pass_.texel * 0.5;
-    var c = textureSampleLevel(src, lin, v.uv + vec2f(-h.x * 2.0, 0.0), 0.0);
-    c += textureSampleLevel(src, lin, v.uv + vec2f(-h.x, h.y), 0.0) * 2.0;
-    c += textureSampleLevel(src, lin, v.uv + vec2f(0.0, h.y * 2.0), 0.0);
-    c += textureSampleLevel(src, lin, v.uv + vec2f(h.x, h.y), 0.0) * 2.0;
-    c += textureSampleLevel(src, lin, v.uv + vec2f(h.x * 2.0, 0.0), 0.0);
-    c += textureSampleLevel(src, lin, v.uv + vec2f(h.x, -h.y), 0.0) * 2.0;
-    c += textureSampleLevel(src, lin, v.uv + vec2f(0.0, -h.y * 2.0), 0.0);
-    c += textureSampleLevel(src, lin, v.uv + vec2f(-h.x, -h.y), 0.0) * 2.0;
-    let rgb = c.rgb / 12.0;
-    let luma = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
-    return vec4f(clamp(mix(vec3f(luma), rgb, pass_.saturation), vec3f(0.0), vec3f(1.0)), 1.0);
+fn gauss(v: V) -> @location(0) vec4f {
+    let step = pass_.dir * pass_.texel;
+    var c = textureSampleLevel(src, lin, v.uv, 0.0).rgb * pass_.weights[0].x;
+    for (var i = 1u; i < pass_.count; i = i + 1u) {
+        let at = step * pass_.offsets[i / 4u][i % 4u];
+        let w = pass_.weights[i / 4u][i % 4u];
+        c += (textureSampleLevel(src, lin, v.uv + at, 0.0).rgb + textureSampleLevel(src, lin, v.uv - at, 0.0).rgb) * w;
+    }
+    return vec4f(c, 1.0);
 }
 
 @fragment
