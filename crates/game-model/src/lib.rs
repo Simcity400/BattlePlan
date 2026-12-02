@@ -4,6 +4,8 @@ pub mod air_losses;
 pub mod air_missions;
 pub mod air_participants;
 pub mod air_power;
+pub mod air_statistics;
+pub mod air_superiority;
 pub mod apm;
 pub mod autonomy;
 pub mod building_damage;

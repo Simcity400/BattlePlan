@@ -930,20 +930,20 @@ mod tests {
     #[test]
     fn membership_changes_apply_at_their_hour_and_unobserved_groups_assign_no_sides() {
         let groups = Groups {
-            factions: [(9, FactionHistory { first_hour: 100, members: vec![run("GER", 100, 100), run("FRA", 101, 103)], leaders: vec![run("GER", 100, 100), run("FRA", 101, 103)], incomplete: vec![] })].into(),
+            factions: [(9, FactionHistory { first_hour: 100, members: vec![run("KQA", 100, 100), run("KQB", 101, 103)], leaders: vec![run("KQA", 100, 100), run("KQB", 101, 103)], incomplete: vec![] })].into(),
             wars: vec![],
             unobserved_factions: vec![(102, 102)],
             unobserved_wars: vec![],
-            identities: [("GER".to_owned(), identity(1)), ("FRA".to_owned(), identity(2))].into(),
+            identities: [("KQA".to_owned(), identity(1)), ("KQB".to_owned(), identity(2))].into(),
         };
         let index = GroupIndex::new(&groups);
         let anchors = historical_anchors(&groups);
-        let tags = countries(&["GER", "FRA"]);
+        let tags = countries(&["KQA", "KQB"]);
         let at = |hour| indexed_roster(&groups, &index, hour, &tags).and_then(|sides| keyed(&groups, hour, sides, &anchors));
-        assert_eq!(side(&at(100).unwrap(), "f:9").leader.as_deref(), Some("GER"));
+        assert_eq!(side(&at(100).unwrap(), "f:9").leader.as_deref(), Some("KQA"));
         let next = at(101).unwrap();
-        assert_eq!(side(&next, "f:9").leader.as_deref(), Some("FRA"));
-        assert_eq!(side(&next, "c:GER").leader.as_deref(), Some("GER"));
+        assert_eq!(side(&next, "f:9").leader.as_deref(), Some("KQB"));
+        assert_eq!(side(&next, "c:KQA").leader.as_deref(), Some("KQA"));
         assert!(at(102).is_none());
         assert!(at(104).unwrap().iter().all(|side| side.faction.is_none()), "a faction with no member then is no side");
     }
@@ -952,33 +952,33 @@ mod tests {
     fn solo_faction_keeps_its_own_key_and_anchor_before_later_coalition_merge() {
         let groups = Groups {
             factions: [
-                (10, FactionHistory { first_hour: 0, members: vec![run("GER", 0, 400)], leaders: vec![run("GER", 0, 400)], incomplete: vec![] }),
-                (20, FactionHistory { first_hour: 100, members: vec![run("JAP", 100, 400)], leaders: vec![run("JAP", 100, 400)], incomplete: vec![] }),
+                (10, FactionHistory { first_hour: 0, members: vec![run("KQA", 0, 400)], leaders: vec![run("KQA", 0, 400)], incomplete: vec![] }),
+                (20, FactionHistory { first_hour: 100, members: vec![run("KQC", 100, 400)], leaders: vec![run("KQC", 100, 400)], incomplete: vec![] }),
             ]
             .into(),
             wars: vec![
-                WarRun { first: "JAP".into(), second: "CHI".into(), first_hour: 100, last_hour: 400 },
-                WarRun { first: "GER".into(), second: "ENG".into(), first_hour: 200, last_hour: 400 },
-                WarRun { first: "JAP".into(), second: "ENG".into(), first_hour: 300, last_hour: 400 },
+                WarRun { first: "KQC".into(), second: "KQE".into(), first_hour: 100, last_hour: 400 },
+                WarRun { first: "KQA".into(), second: "KQD".into(), first_hour: 200, last_hour: 400 },
+                WarRun { first: "KQC".into(), second: "KQD".into(), first_hour: 300, last_hour: 400 },
             ],
             unobserved_factions: vec![],
             unobserved_wars: vec![],
             identities: [
-                ("GER".to_owned(), identity(1)),
-                ("JAP".to_owned(), identity(2)),
-                ("ENG".to_owned(), identity(3)),
-                ("CHI".to_owned(), identity(4)),
+                ("KQA".to_owned(), identity(1)),
+                ("KQC".to_owned(), identity(2)),
+                ("KQD".to_owned(), identity(3)),
+                ("KQE".to_owned(), identity(4)),
             ]
             .into(),
         };
         let index = GroupIndex::new(&groups);
         let anchors = historical_anchors(&groups);
-        let tags = countries(&["GER", "JAP", "ENG", "CHI"]);
+        let tags = countries(&["KQA", "KQC", "KQD", "KQE"]);
         let at = |hour| indexed_roster(&groups, &index, hour, &tags).and_then(|sides| keyed(&groups, hour, sides, &anchors)).unwrap();
         let early = at(50);
-        let axis_early = side(&early, "f:10");
-        assert_eq!(axis_early.faction, Some(10));
-        assert_eq!(axis_early.factions, [10]);
+        let pact_early = side(&early, "f:10");
+        assert_eq!(pact_early.faction, Some(10));
+        assert_eq!(pact_early.factions, [10]);
         let separate = at(250);
         assert_eq!(side(&separate, "f:10").faction, Some(10));
         assert_eq!(side(&separate, "f:20").faction, Some(20));

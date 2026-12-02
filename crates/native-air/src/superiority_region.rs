@@ -1,24 +1,61 @@
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dataset::State;
 use dataset::rows::reason;
+use game_model::air_superiority::{SuperiorityState, sides_lead_and_total, superiority_state, view_lead_and_total};
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
-use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_bars::{BarsBuilder, BarsModel, PartSpec, Who};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
+use widget_bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
 use widget_core::model::{Cell, Paint, Valid};
 use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::superiority::{COL_ENEMY, COL_FRIENDLY, COL_NAME, COL_REGION, COL_VIEWER, SCORE_MISSING, SUPERIORITY};
+use crate::superiority_sides::{self, COL_FACTION, COL_SCORE, COL_SIDE, COL_SIDE_NAME, COL_SIDE_PAINT, SIDE_SCORE_UNKNOWN, SUPERIORITY_SIDES};
 
-pub const READS: &[Read] = &[Read { dataset: &SUPERIORITY, params: &[] }, LABELS];
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY];
+pub const MODE: OptionSpec = OptionSpec {
+    name: "mode",
+    label: "Comparison",
+    kind: OptionKind::Choice { choices: &[("sides", "Per side"), ("viewpoint", "Country viewpoint")], default: "sides" },
+};
+
+pub const ORDER: OptionSpec = OptionSpec {
+    name: "order",
+    label: "Sort regions by",
+    kind: OptionKind::Choice { choices: &[("contested", "Most contested first"), ("active", "Most active"), ("name", "Name")], default: "contested" },
+};
+
+pub const READS: &[Read] = &[
+    Read { dataset: &SUPERIORITY, params: &[] },
+    LABELS,
+    Read { dataset: &SUPERIORITY_SIDES, params: &[] },
+];
+pub const OPTIONS: &[OptionSpec] = &[MODE, ORDER, COUNTRY];
 pub const CHOOSE_PROMPT: &str = "Choose a country to see air superiority from its viewpoint";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
+pub const NO_SIDES_READ: &str = "This view reads no per-side air superiority dataset (air.superiority-sides).";
 const UNRANKED_WHY: &str = "A region's air superiority scores are not recorded at this hour.";
 const PART_FRIENDLY: &str = "friendly";
 const PART_ENEMY: &str = "enemy";
 const ENEMIES: &str = "Enemies";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegionOrder {
+    Contested,
+    Active,
+    Name,
+}
+
+impl RegionOrder {
+    fn of(options: &Options) -> Self {
+        match options.choice(ORDER.name) {
+            "active" => Self::Active,
+            "name" => Self::Name,
+            _ => Self::Contested,
+        }
+    }
+}
 
 struct Viewer {
     slot: u32,
@@ -58,24 +95,51 @@ fn u32_cell(cell: &Cell) -> Option<u32> {
     cell.value()?.measured().and_then(|f| (f.scale() == 0).then(|| u32::try_from(f.trunc()).ok()).flatten())
 }
 
+fn u64_cell(cell: &Cell) -> Option<u64> {
+    cell.value()?.measured().and_then(|f| (f.scale() == 0).then(|| u64::try_from(f.trunc()).ok()).flatten())
+}
+
 fn value_cell(cell: &Cell) -> Value {
     cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(SCORE_MISSING)))
 }
 
-struct Entry {
+fn raw_fixed5(value: &Value) -> Option<i64> {
+    let fixed = value.measured()?;
+    let scale = fixed.scale();
+    let scaled = if scale <= 5 {
+        fixed.units().checked_mul(10_i128.pow(u32::from(5 - scale)))?
+    } else {
+        fixed.units() / 10_i128.pow(u32::from(scale - 5))
+    };
+    i64::try_from(scaled).ok()
+}
+
+fn sort_name(name: &TextValue, region: u32) -> String {
+    name.text().map_or_else(|| format!("Region {region}"), |t| t.as_str().to_owned())
+}
+
+fn known_text(text: &str) -> TextValue {
+    Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("State label is empty")), TextValue::Known)
+}
+
+struct ViewpointEntry {
     region: u32,
     name: TextValue,
-    total: Option<Fixed>,
+    known: bool,
+    lead: f64,
+    total_raw: i64,
     whole: Value,
     friendly: Value,
     enemy: Value,
+    state: TextValue,
 }
 
-pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn project_viewpoint(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
     let viewer = resolve_viewer(options, beside)?;
+    let order = RegionOrder::of(options);
     let col = |name: &str| state.table.column(name).ok_or_else(|| format!("air.superiority is missing column {name}"));
     let (viewer_col, region_col, name_col, friendly_col, enemy_col) = (col(COL_VIEWER)?, col(COL_REGION)?, col(COL_NAME)?, col(COL_FRIENDLY)?, col(COL_ENEMY)?);
 
@@ -92,21 +156,49 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let friendly = value_cell(state.table.cell(row, friendly_col));
         let enemy = value_cell(state.table.cell(row, enemy_col));
         let total = friendly.measured().zip(enemy.measured()).and_then(|(f, e)| f.checked_add(e).ok());
-        let whole = match total {
-            Some(total) => Value::known(total),
-            None => Value::NotRecorded(friendly.reason().or_else(|| enemy.reason()).cloned().unwrap_or_else(|| reason(SCORE_MISSING))),
+        let (known, lead, total_raw, whole, friendly, enemy, state_label) = match (total, raw_fixed5(&friendly), raw_fixed5(&enemy)) {
+            (Some(total_fixed), Some(f_raw), Some(e_raw)) => {
+                let (lead, total_raw) = view_lead_and_total(f_raw, e_raw);
+                let label = match superiority_state(f_raw, e_raw) {
+                    Some(st) => known_text(st.label()),
+                    None => TextValue::NotApplicable(reason("No air activity")),
+                };
+                (true, lead, total_raw, Value::known(total_fixed), friendly, enemy, label)
+            }
+            _ => {
+                let why = friendly.reason().or_else(|| enemy.reason()).cloned().unwrap_or_else(|| reason(SCORE_MISSING));
+                let missing = Value::NotRecorded(why.clone());
+                (false, f64::INFINITY, 0, missing.clone(), missing.clone(), missing, TextValue::NotRecorded(why))
+            }
         };
-        let (friendly, enemy) = if total.is_some() { (friendly, enemy) } else { (whole.clone(), whole.clone()) };
-        entries.push(Entry { region, name, total, whole, friendly, enemy });
+        entries.push(ViewpointEntry { region, name, known, lead, total_raw, whole, friendly, enemy, state: state_label });
     }
-    entries.sort_by(|a, b| a.total.is_none().cmp(&b.total.is_none()).then_with(|| b.total.cmp(&a.total)).then_with(|| a.region.cmp(&b.region)));
+    entries.sort_by(|a, b| match order {
+        RegionOrder::Contested => (!a.known)
+            .cmp(&(!b.known))
+            .then_with(|| a.lead.total_cmp(&b.lead))
+            .then_with(|| b.total_raw.cmp(&a.total_raw))
+            .then_with(|| a.region.cmp(&b.region)),
+        RegionOrder::Active => (!a.known)
+            .cmp(&(!b.known))
+            .then_with(|| b.total_raw.cmp(&a.total_raw))
+            .then_with(|| a.region.cmp(&b.region)),
+        RegionOrder::Name => {
+            let an = sort_name(&a.name, a.region);
+            let bn = sort_name(&b.name, b.region);
+            an.to_lowercase().cmp(&bn.to_lowercase()).then_with(|| an.cmp(&bn)).then_with(|| a.region.cmp(&b.region))
+        }
+    });
 
     let friendly_paint = viewer.paint.unwrap_or(Paint::Series(0));
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
     b.unit("air score");
-    if entries.iter().any(|entry| entry.total.is_none()) {
+    b.readout_header("State");
+    if let Some(why) = &population.refused {
+        b.unranked(why.as_str());
+    } else if entries.iter().any(|entry| !entry.known) {
         b.unranked(UNRANKED_WHY);
     }
     for entry in entries {
@@ -115,12 +207,230 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             Who::unpainted(entry.name),
             entry.whole,
             [(Arc::from(PART_FRIENDLY), entry.friendly), (Arc::from(PART_ENEMY), entry.enemy)],
-        );
+        )
+        .readout(Readout::of(entry.state));
     }
     if let Ok(caption) = Text::new("The chosen country's own reading of friendly and enemy air superiority per region") {
         b.caption(TextValue::Known(caption), None);
     }
     b.build().map_err(|e| e.to_string())
+}
+
+struct SideMeta {
+    key: String,
+    label: String,
+    paint: Option<Paint>,
+    faction: Option<u64>,
+}
+
+struct SideRegion {
+    region: u32,
+    name: TextValue,
+    known: bool,
+    lead: f64,
+    total_raw: i64,
+    whole: Value,
+    parts: Vec<(String, Value)>,
+    state: TextValue,
+}
+
+fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    let sides_state = match beside.of(&SUPERIORITY_SIDES) {
+        None => return Err(NO_SIDES_READ.to_owned()),
+        Some(Side::Without(why)) => return Err(why.to_string()),
+        Some(Side::Read(state)) => {
+            if let Some(why) = &state.missing {
+                return Err(why.to_string());
+            }
+            state
+        }
+    };
+    let order = RegionOrder::of(options);
+    let col = |name: &str| sides_state.table.column(name).ok_or_else(|| format!("air.superiority-sides is missing column {name}"));
+    let region_col = col(superiority_sides::COL_REGION)?;
+    let name_col = col(superiority_sides::COL_NAME)?;
+    let side_col = col(COL_SIDE)?;
+    let side_name_col = col(COL_SIDE_NAME)?;
+    let side_paint_col = col(COL_SIDE_PAINT)?;
+    let score_col = col(COL_SCORE)?;
+    let faction_col = col(COL_FACTION)?;
+
+    let mut side_info: HashMap<String, SideMeta> = HashMap::new();
+    let mut by_region: BTreeMap<u32, (TextValue, Vec<(String, String, Value)>)> = BTreeMap::new();
+
+    for row in 0..sides_state.table.len() {
+        let Some(region) = u32_cell(sides_state.table.cell(row, region_col)) else { continue };
+        let region_name = match sides_state.table.cell(row, name_col) {
+            Cell::Text(text) => text.clone(),
+            _ => TextValue::NotRecorded(reason("The air.superiority-sides table holds no region name for this row")),
+        };
+        let side_key = sides_state
+            .table
+            .cell(row, side_col)
+            .text()
+            .and_then(TextValue::text)
+            .map(|t| t.as_str().to_owned())
+            .unwrap_or_else(|| "*".to_owned());
+        let side_label = sides_state
+            .table
+            .cell(row, side_name_col)
+            .text()
+            .and_then(TextValue::text)
+            .map_or_else(|| side_key.clone(), |t| t.as_str().to_owned());
+        let side_paint = match sides_state.table.cell(row, side_paint_col).paint() {
+            Some(Paint::Role(_)) | None => None,
+            Some(paint) => Some(paint),
+        };
+        let faction = u64_cell(sides_state.table.cell(row, faction_col));
+        let score = sides_state
+            .table
+            .cell(row, score_col)
+            .value()
+            .cloned()
+            .unwrap_or_else(|| Value::NotRecorded(reason(SIDE_SCORE_UNKNOWN)));
+
+        if side_key != "*" {
+            side_info.entry(side_key.clone()).or_insert_with(|| SideMeta {
+                key: side_key.clone(),
+                label: side_label.clone(),
+                paint: side_paint,
+                faction,
+            });
+        }
+        by_region.entry(region).or_insert_with(|| (region_name, Vec::new())).1.push((side_key, side_label, score));
+    }
+
+    let mut ordered_sides: Vec<SideMeta> = side_info.into_values().collect();
+    ordered_sides.sort_by(|a, b| match (a.faction, b.faction) {
+        (Some(fa), Some(fb)) => fa.cmp(&fb).then_with(|| a.key.cmp(&b.key)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.key.cmp(&b.key),
+    });
+    let side_rank: HashMap<&str, usize> = ordered_sides.iter().enumerate().map(|(i, s)| (s.key.as_str(), i)).collect();
+    let part_specs: Vec<PartSpec> = ordered_sides
+        .iter()
+        .enumerate()
+        .map(|(i, s)| PartSpec::new(s.key.as_str(), s.label.as_str(), s.paint.unwrap_or(Paint::Series((i % 256) as u8))))
+        .collect();
+
+    let mut entries = Vec::with_capacity(by_region.len());
+    for (region, (name, mut rows)) in by_region {
+        let missing_why = rows.iter().find_map(|(_, _, value)| value.reason().cloned());
+        if let Some(why) = missing_why {
+            entries.push(SideRegion {
+                region,
+                name,
+                known: false,
+                lead: f64::INFINITY,
+                total_raw: 0,
+                whole: Value::NotRecorded(why.clone()),
+                parts: Vec::new(),
+                state: TextValue::NotRecorded(why),
+            });
+            continue;
+        }
+        rows.sort_by_key(|(key, _, _)| side_rank.get(key.as_str()).copied().unwrap_or(usize::MAX));
+        let mut raw_scores: Vec<i64> = Vec::with_capacity(rows.len());
+        let mut total_fixed = Fixed::ZERO;
+        let mut best: Option<(&str, i64)> = None;
+        let mut parts = Vec::with_capacity(rows.len());
+        let mut overflow = false;
+        for (key, label, value) in &rows {
+            if key == "*" {
+                continue;
+            }
+            let (Some(fixed), Some(raw)) = (value.measured(), raw_fixed5(value)) else {
+                overflow = true;
+                break;
+            };
+            let Ok(next_total) = total_fixed.checked_add(fixed) else {
+                overflow = true;
+                break;
+            };
+            total_fixed = next_total;
+            raw_scores.push(raw);
+            if best.is_none_or(|(_, top)| raw > top) {
+                best = Some((label.as_str(), raw));
+            }
+            parts.push((key.clone(), value.clone()));
+        }
+        if overflow || raw_scores.is_empty() {
+            let why = reason(SIDE_SCORE_UNKNOWN);
+            entries.push(SideRegion {
+                region,
+                name,
+                known: false,
+                lead: f64::INFINITY,
+                total_raw: 0,
+                whole: Value::NotRecorded(why.clone()),
+                parts: Vec::new(),
+                state: TextValue::NotRecorded(why),
+            });
+            continue;
+        }
+        let (lead, total_raw) = sides_lead_and_total(raw_scores.iter().copied());
+        let state_label = match best {
+            Some((leader_name, score)) if total_raw > 0 => {
+                if superiority_state(score, total_raw.saturating_sub(score)) == Some(SuperiorityState::Friendly) {
+                    known_text(&format!("{leader_name}: {}", SuperiorityState::Friendly.label()))
+                } else {
+                    known_text(SuperiorityState::Contested.label())
+                }
+            }
+            _ => TextValue::NotApplicable(reason("No air activity")),
+        };
+        entries.push(SideRegion {
+            region,
+            name,
+            known: true,
+            lead,
+            total_raw,
+            whole: Value::known(total_fixed),
+            parts,
+            state: state_label,
+        });
+    }
+
+    entries.sort_by(|a, b| match order {
+        RegionOrder::Contested => (!a.known)
+            .cmp(&(!b.known))
+            .then_with(|| a.lead.total_cmp(&b.lead))
+            .then_with(|| b.total_raw.cmp(&a.total_raw))
+            .then_with(|| a.region.cmp(&b.region)),
+        RegionOrder::Active => (!a.known)
+            .cmp(&(!b.known))
+            .then_with(|| b.total_raw.cmp(&a.total_raw))
+            .then_with(|| a.region.cmp(&b.region)),
+        RegionOrder::Name => {
+            let an = sort_name(&a.name, a.region);
+            let bn = sort_name(&b.name, b.region);
+            an.to_lowercase().cmp(&bn.to_lowercase()).then_with(|| an.cmp(&bn)).then_with(|| a.region.cmp(&b.region))
+        }
+    });
+
+    let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
+    b.unit("air score");
+    b.readout_header("State");
+    if entries.iter().any(|entry| !entry.known) {
+        b.unranked(UNRANKED_WHY);
+    }
+    for entry in entries {
+        let parts: Vec<(Arc<str>, Value)> = entry.parts.into_iter().map(|(k, v)| (Arc::from(k.as_str()), v)).collect();
+        b.share_row(&entry.region.to_string(), Who::unpainted(entry.name), entry.whole, parts)
+            .readout(Readout::of(entry.state));
+    }
+    if let Ok(caption) = Text::new("Air superiority per war side across active strategic regions") {
+        b.caption(TextValue::Known(caption), None);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+pub fn project(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    match options.choice(MODE.name) {
+        "viewpoint" => project_viewpoint(options, state, population, beside, hour),
+        _ => project_sides(options, beside, hour),
+    }
 }
 
 pub static REGION: View = View {
@@ -132,6 +442,6 @@ pub static REGION: View = View {
     family: Family::Bars,
     reads: READS,
     options: OPTIONS,
-    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE_PROMPT }),
+    choose: None,
     program: Program::BarsAt(project),
 };

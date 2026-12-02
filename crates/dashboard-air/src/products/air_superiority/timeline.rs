@@ -134,26 +134,15 @@ impl AirDaySides {
 }
 
 fn lead_of(parts: &[AirDayPart]) -> AirLead {
-    let mut total: i128 = 0;
-    let mut best: Option<(u32, i128)> = None;
-    for part in parts {
-        let score = part.friendly.parse::<i128>().unwrap_or(0).max(0);
-        total += score;
-        if best.is_none_or(|(_, top)| score > top) {
-            best = Some((part.side, score));
-        }
-    }
-    match best {
-        Some((side, score)) if total > 0 && score * 2 > total => AirLead::Leading { side, share_bp: ((score * 10_000 + total / 2) / total) as i32 },
-        _ if total > 0 => AirLead::Contested,
-        _ => AirLead::NoActivity,
+    match game_model::air_superiority::sides_lead(parts.iter().map(|part| (part.side, part.friendly.parse::<i128>().unwrap_or(0)))) {
+        game_model::air_superiority::SideLead::Leading { side, share_bp } => AirLead::Leading { side, share_bp },
+        game_model::air_superiority::SideLead::Contested => AirLead::Contested,
+        game_model::air_superiority::SideLead::NoActivity => AirLead::NoActivity,
     }
 }
 
 fn view_share(friendly: &str, enemy: &str) -> Option<i32> {
-    let f = friendly.parse::<i128>().unwrap_or(0).max(0);
-    let total = f + enemy.parse::<i128>().unwrap_or(0).max(0);
-    (total > 0).then(|| ((f * 10_000 + total / 2) / total) as i32)
+    game_model::air_superiority::view_share(friendly.parse::<i64>().unwrap_or(0), enemy.parse::<i64>().unwrap_or(0))
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]

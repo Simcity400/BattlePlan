@@ -3,8 +3,12 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
+use dataset::level::RECORDED;
 use dataset::rows::{Population, count, reason};
+use dataset::stream::{Dark, Reading};
+use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use game_model::air_superiority::view_share;
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, NumberFormat, TextValue, Value};
@@ -16,30 +20,34 @@ pub const COL_REGION: &str = "region";
 pub const COL_NAME: &str = "name";
 pub const COL_FRIENDLY: &str = "friendly";
 pub const COL_ENEMY: &str = "enemy";
+pub const COL_SHARE: &str = "share";
 
+pub const ABSENT: &str = "RaidAirScores holds no active reading for this country and region at this hour";
 pub const NEGATIVE_SCORE: &str = "The recorded air superiority score is negative, so it is not shown as a score";
 pub const SCORE_MISSING: &str = "The air superiority score was not recorded at this hour";
 pub const SHARED_SLOT: &str = "More than one of this country's link ids holds air superiority scores in this region at this hour, so which reading is the country's is not known";
 pub const UNSCALED: &str = "The recorded air superiority score does not fit a number the table can show";
+const NO_ACTIVITY: &str = "No air activity";
 const UNPLACED_WHY: &str = "Some air superiority scores belong to a country id with no CountryLinks row at this hour, so they cannot be placed on a country";
 
 pub static SUPERIORITY: Descriptor = Descriptor {
     name: "air.superiority",
-    version: 1,
+    version: 2,
     title: "Air superiority by region",
     shape: Shape::Table,
-    key: "The country's canonical holder slot and the strategic region's recorded id (slot>region), one row per region where the country's friendly or enemy air superiority score is not zero",
+    key: "The country's canonical holder slot and the strategic region's recorded id (slot>region), one row per region where the country's friendly or enemy air superiority score is not zero; the companion series is keyed by (slot << 32) | region and holds the friendly share in basis points (0..=10000)",
     columns: &[
         ColumnSpec::new(COL_VIEWER, CellKind::Value, "The country's canonical holder slot (matching #slot in world.countries)").label("Country"),
         ColumnSpec::new(COL_REGION, CellKind::Value, "The strategic region's recorded id").label("Region id"),
         ColumnSpec::new(COL_NAME, CellKind::Text, "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial with why").label("Region"),
         ColumnSpec::new(COL_FRIENDLY, CellKind::Value, "The air superiority score of the country and its friends in the region, as the game reads it for this country (hundred-thousandths)").label("Friendly score").unit("air score").decimals(5),
         ColumnSpec::new(COL_ENEMY, CellKind::Value, "The air superiority score of the country's enemies in the region, as the game reads it for this country (hundred-thousandths)").label("Enemy score").unit("air score").decimals(5),
+        ColumnSpec::new(COL_SHARE, CellKind::Value, "The friendly share of total air superiority in the region in percent (0..=100%), rounded half up in basis points").label("Friendly share").unit("%").decimals(2),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while RaidAirScores or CountryLinks is not complete; a negative score is not recorded by name; a region where more than one link id of one country holds scores marks both scores not recorded by name; scores of a country id with no CountryLinks row are counted as unplaced; region names fall back to Region <id> as partial with why",
+    missing: "The hour is refused, naming why, while RaidAirScores or CountryLinks is not complete; a negative score is not recorded by name; a region where more than one link id of one country holds scores marks both scores and share not recorded by name; scores of a country id with no CountryLinks row are counted as unplaced; region names fall back to Region <id> as partial with why",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -50,7 +58,7 @@ pub static DATASET: Dataset = Dataset {
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
-    series: false,
+    series: true,
     open: |_, facts| Box::new(AirSuperiority::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
 };
 
@@ -61,12 +69,17 @@ pub const fn row_id(slot: u32, region: u32) -> u64 {
     ((slot as u64) << 32) | (region as u64)
 }
 
+pub const fn split_row_id(id: u64) -> (u32, u32) {
+    ((id >> 32) as u32, id as u32)
+}
+
 pub fn table_columns() -> Vec<Column> {
     SUPERIORITY
         .columns
         .iter()
         .map(|c| match c.key {
             COL_NAME => Column::new(c.key, c.label),
+            COL_SHARE => Column::new(c.key, c.label).format(Format::RecordedPercent),
             COL_FRIENDLY | COL_ENEMY => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
             _ => Column::new(c.key, c.label).format(Format::Integer),
         })
@@ -87,11 +100,41 @@ fn score_cell(value: Option<i64>) -> Cell {
     })
 }
 
+enum ShareState {
+    Absent,
+    Known(i32),
+    Missing(&'static str),
+}
+
+fn share_of(readings: &[Score]) -> ShareState {
+    match readings {
+        [] => ShareState::Absent,
+        [(friendly, enemy)] => match (*friendly, *enemy) {
+            (Some(f), Some(e)) if f < 0 || e < 0 => ShareState::Missing(NEGATIVE_SCORE),
+            (Some(f), Some(e)) => match view_share(f, e) {
+                Some(bps) => ShareState::Known(bps),
+                None => ShareState::Absent,
+            },
+            _ => ShareState::Missing(SCORE_MISSING),
+        },
+        _ => ShareState::Missing(SHARED_SLOT),
+    }
+}
+
+fn share_cell(state: &ShareState) -> Cell {
+    Cell::Value(match *state {
+        ShareState::Absent => Value::NotApplicable(reason(NO_ACTIVITY)),
+        ShareState::Known(bps) => Fixed::from_i64(i64::from(bps), 2).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
+        ShareState::Missing(why) => Value::NotRecorded(reason(why)),
+    })
+}
+
 pub struct AirSuperiority {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     region_names: HashMap<u32, TextValue>,
     shown: Shown<u64>,
+    series: SeriesOut,
     friendly: usize,
     enemy: usize,
     link_slot: usize,
@@ -110,6 +153,7 @@ impl AirSuperiority {
             definitions,
             region_names: HashMap::new(),
             shown: Shown::new(table_columns()),
+            series: SeriesOut::new(ABSENT),
             friendly: fold::column(TableId::RaidAirScores, "friendly"),
             enemy: fold::column(TableId::RaidAirScores, "enemy"),
             link_slot: fold::column(TableId::CountryLinks, "canonical_slot"),
@@ -172,7 +216,7 @@ impl AirSuperiority {
         }
     }
 
-    fn read_links(&mut self, input: &In<'_>) -> HashMap<u32, u32> {
+    fn read_links(&self, input: &In<'_>) -> HashMap<u32, u32> {
         let mut links = HashMap::with_capacity(self.links.len());
         for (slot, key) in input.rows() {
             if let Some(canonical) = input.number(self.link_slot, slot).and_then(|v| u32::try_from(v).ok()) {
@@ -203,16 +247,21 @@ impl AirSuperiority {
         changed
     }
 
-    fn emit(&mut self, id: u64) {
-        let (slot, region) = ((id >> 32) as u32, id as u32);
-        let readings: Vec<Score> = self
-            .groups
+    fn active_readings(&self, id: u64) -> Vec<Score> {
+        let (_, region) = split_row_id(id);
+        self.groups
             .get(&id)
             .into_iter()
             .flatten()
             .filter_map(|&raw| self.scores.get(&(raw, region)).copied())
             .filter(|&score| active(score))
-            .collect();
+            .collect()
+    }
+
+    fn emit(&mut self, id: u64) {
+        let (slot, region) = split_row_id(id);
+        let readings = self.active_readings(id);
+        let share = share_of(&readings);
         let (friendly, enemy) = match readings.as_slice() {
             [] => {
                 self.shown.remove(id);
@@ -225,8 +274,27 @@ impl AirSuperiority {
             }
         };
         let name = Cell::Text(self.region_name_for(region));
-        let cells = vec![count(Some(i64::from(slot)), None, None), count(Some(i64::from(region)), None, None), name, friendly, enemy];
+        let cells = vec![
+            count(Some(i64::from(slot)), None, None),
+            count(Some(i64::from(region)), None, None),
+            name,
+            friendly,
+            enemy,
+            share_cell(&share),
+        ];
         self.shown.set(id, RowKey::new(format!("{slot}>{region}")), cells);
+    }
+
+    fn write_series_key(&mut self, id: u64) {
+        if id == RECORDED {
+            return;
+        }
+        let readings = self.active_readings(id);
+        match share_of(&readings) {
+            ShareState::Absent => self.series.gone(id),
+            ShareState::Known(bps) => self.series.set(id, Reading::Value(i64::from(bps))),
+            ShareState::Missing(why) => self.series.set(id, Reading::Missing(Arc::from(why))),
+        }
     }
 
     fn refuse(&mut self, why: String) {
@@ -239,6 +307,7 @@ impl AirSuperiority {
 
 impl Fold for AirSuperiority {
     fn hour(&mut self, at: &Hour<'_>) {
+        self.series.begin(at.hour);
         let scores = at.input(SCORES_AT);
         let links = at.input(LINKS_AT);
 
@@ -255,6 +324,7 @@ impl Fold for AirSuperiority {
             self.groups.clear();
             self.unlinked.clear();
             self.stale = true;
+            self.series.dark(Dark::Blind(Arc::from(why.as_str())));
             if !self.refused || scores.moved || links.moved {
                 self.refuse(why);
             }
@@ -307,14 +377,29 @@ impl Fold for AirSuperiority {
             all = true;
         }
 
+        let lit = self.series.lit();
         if all {
             touched.extend(self.shown.ids());
             touched.extend(self.groups.keys().copied());
-        } else if touched.is_empty() && !unlinked_moved {
+        } else if touched.is_empty() && !unlinked_moved && !lit {
             return;
         }
-        for id in touched {
+        for &id in &touched {
             self.emit(id);
+        }
+        if lit || all {
+            let live: BTreeSet<u64> = self.groups.keys().copied().filter(|&k| k != RECORDED).collect();
+            let stale: Vec<u64> = self.series.keys().filter(|k| !live.contains(k)).collect();
+            for key in stale {
+                self.series.gone(key);
+            }
+            for key in live {
+                self.write_series_key(key);
+            }
+        } else {
+            for id in touched {
+                self.write_series_key(id);
+            }
         }
         let unplaced = self.unlinked.iter().filter(|key| self.scores.get(key).is_some_and(|&score| active(score))).count();
         let unplaced = u32::try_from(unplaced).unwrap_or(u32::MAX);
@@ -331,6 +416,18 @@ impl Fold for AirSuperiority {
         shown.refuse(Some(Arc::from(why)));
         self.shown = shown;
         self.refused = true;
+    }
+
+    fn gap_at(&mut self, hour: i32, why: &str) {
+        let mut series = std::mem::replace(&mut self.series, SeriesOut::new(ABSENT));
+        self.gap(why);
+        series.begin(hour);
+        series.dark(Dark::Gap(Arc::from(why)));
+        self.series = series;
+    }
+
+    fn series(&mut self) -> Option<&mut SeriesOut> {
+        Some(&mut self.series)
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
