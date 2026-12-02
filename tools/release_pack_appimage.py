@@ -30,12 +30,18 @@ def runtime_problems(runtime, pin):
     """Why `runtime` is not the pinned Type 2 runtime, or nothing."""
     if not pin.get("sha256") or not pin.get("size") or not pin.get("release"):
         return [f"the AppImage runtime is not pinned yet: packaging/linux/appimage/shipped.json needs the release, size and SHA-256 of {pin['name']} from {pin['source']}"]
+    if not pin.get("notices"):
+        return [f"the AppImage runtime has no redistribution notices pinned in packaging/linux/appimage/shipped.json"]
     if not Path(runtime).is_file():
         return [f"AppImage runtime {runtime} does not exist; it is {pin['name']} {pin['release']} from {pin['source']}"]
     problems = []
     size, digest = Path(runtime).stat().st_size, rl.sha256_file(runtime)
     if (size, digest) != (pin["size"], pin["sha256"]):
         problems.append(f"AppImage runtime {runtime} is {size} bytes with SHA-256 {digest}, not the pinned {pin['size']} bytes with {pin['sha256']}")
+    try:
+        rl.elf_x86_64(runtime, "AppImage runtime")
+    except rl.PackError as error:
+        problems.append(str(error))
     with open(runtime, "rb") as file:
         header = file.read(11)
     if header[8:11] != APPIMAGE_TYPE_2:

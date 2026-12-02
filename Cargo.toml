@@ -410,6 +410,7 @@ recorder-derive-naval = { path = "crates/recorder-derive-naval" }
 recorder-derive-politics = { path = "crates/recorder-derive-politics" }
 recorder-derive-world = { path = "crates/recorder-derive-world" }
 app-update = { path = "crates/app-update" }
+app-update-linux = { path = "crates/app-update-linux" }
 replay-data = { path = "crates/replay-data" }
 replay-rows = { path = "crates/replay-rows" }
 replay-rows-world = { path = "crates/replay-rows-world" }

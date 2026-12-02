@@ -4,10 +4,12 @@
   "runtime": {
     "name": "AppImage type2-runtime, runtime-x86_64",
     "source": "https://github.com/AppImage/type2-runtime/releases",
-    "release": null,
-    "size": null,
-    "sha256": null,
-    "notices": []
+    "release": "20251108",
+    "size": 944632,
+    "sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+    "notices": [
+      {"files": ["packaging/linux/appimage/AppImage-type2-runtime-LICENSE.txt"]}
+    ]
   },
   "squashfs": {"compression": "zstd", "block_size": 131072},
   "entries": [
