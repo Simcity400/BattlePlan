@@ -215,7 +215,7 @@ const SUMMARIES: usize = 64;
 const PARTIAL_ROSTER: &str = "Some divisions' countries or medal totals were not recorded at this hour";
 
 fn award(key: u128) -> bool {
-    (key >> 32) & 3 == u128::from(DivisionHistoryRow::AWARDS)
+    game_model::division_career::is_award_key(key)
 }
 
 fn occurrence(id: u32, subject: u128, date: i32, states: Box<[(i32, u8)]>, kind: u16, payload: Entry) -> Occurrence<Entry> {
@@ -317,9 +317,7 @@ fn battle_entries(
             unreachable!()
         };
         let same = |primary: &[u32], secondary: &[u32]| {
-            let mut refs = primary.iter().chain(secondary);
-            let first = *refs.next()?;
-            refs.all(|&r| r == first).then(|| links.slot_at(first, at)).flatten()
+            game_model::division_career::single_side_country(primary, secondary).and_then(|first| links.slot_at(first, at))
         };
         if let Some(row) = rows.first() {
             sides.insert(
@@ -701,12 +699,7 @@ fn render_history(
                 kind: if award { "award" } else { "career" }.into(),
                 title,
                 status: entry
-                    .and_then(|row| match (award, row.kind) {
-                        (true, _) => Some("Awarded"),
-                        (false, DivisionHistoryRow::OPERATION | DivisionHistoryRow::NAVAL_COMBAT) => Some("Took part"),
-                        (false, DivisionHistoryRow::OPERATION_EXCELLED | DivisionHistoryRow::NAVAL_COMBAT_EXCELLED) => Some("Cited"),
-                        _ => None,
-                    })
+                    .and_then(|row| game_model::division_career::history_status(award, row.kind))
                     .map(str::to_owned),
                 tag,
                 other,

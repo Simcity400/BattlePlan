@@ -5,15 +5,16 @@ use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
-use replay_data::rows::{LocalSubunitRequirement, TableId, TemplateSubunit};
+use replay_data::rows::{LocalSubunitRequirement, TableId, TemplateSettings, TemplateSubunit};
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_core::{Fixed, Format, TextValue, Value};
 
+use crate::division_name;
 use crate::template::{self, share};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country training the divisions, as world.countries shows it").label("Country");
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a training order's row; on a division's row, the key of the order it trains under");
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "On an order's row, its template's name; on a division's row, the division's own recorded name, or else its place in the order, partial with the reason the game's generated name is not given").label("Division");
+pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "On an order's row, its template's name; on a division's row, the division's own recorded or generated name from its template's name group, or else its place in the order marked partial with the reason").label("Division");
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "On an order's row, its template's counter, drawn from the installed game; empty on a division's row");
 pub const DIVISIONS: ColumnSpec = ColumnSpec::new("divisions", CellKind::Value, "On an order's row, the divisions training in parallel under it; not applicable on a division's row").label("Divisions").unit("divisions");
 pub const TRAINING: ColumnSpec = ColumnSpec::new("training", CellKind::Value, "On a division's row, its training as a share of its maximum, in percentage points, five decimals; not applicable on an order's row").label("Training").unit("%").decimals(5);
@@ -35,7 +36,7 @@ pub static TRAINING_QUEUE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A figure the recording does not hold is not recorded with its reason, never zero: manpower while DeploymentManpower is not complete, equipment while DeploymentEquipment, DivisionTemplateIcons, VariantDefinitions, LexicalTokens, local sub-unit requirements or the recording's sub-unit definitions are incomplete, training while a division's maximum is not recorded, priority while the recording's interface definitions do not name it. A division the game names from its template's name group is shown by its place in the order, partial with that reason. An order whose country has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DeploymentConveyors, DeploymentLines or CountryLinks is not complete or who holds each tag is not known",
+    missing: "A figure the recording does not hold is not recorded with its reason, never zero: manpower while DeploymentManpower is not complete, equipment while DeploymentEquipment, DivisionTemplateIcons, VariantDefinitions, LexicalTokens, local sub-unit requirements or the recording's sub-unit definitions are incomplete, training while a division's maximum is not recorded, priority while the recording's interface definitions do not name it. A division whose generated name cannot be resolved from its template's name group is shown by its place in the order, partial with that reason. An order whose country has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DeploymentConveyors, DeploymentLines or CountryLinks is not complete or who holds each tag is not known",
 };
 
 const LINKS: usize = 2;
@@ -50,8 +51,8 @@ const VARIANTS: usize = 10;
 const LEXICAL: usize = 11;
 
 const ORDER_FIELDS: [&str; 4] = ["country", "template", "ordinal", "priority"];
-const LINE_FIELDS: [&str; 6] = ["conveyor", "ordinal", "training_raw", "max_training_raw", "custom_name", "custom_flag_b"];
-const ICON_FIELDS: [&str; 6] = ["priority_unit", "priority_unit_name", "custom_icon", "subunits", "country", "model_unreadable"];
+const LINE_FIELDS: [&str; 8] = ["conveyor", "ordinal", "name_order", "training_raw", "max_training_raw", "custom_name", "custom_flag_a", "custom_flag_b"];
+const ICON_FIELDS: [&str; 7] = ["priority_unit", "priority_unit_name", "custom_icon", "subunits", "country", "model_unreadable", "settings"];
 const EQUIPMENT_FIELDS: [&str; 2] = ["variant_handle", "amount_raw"];
 
 const CONVEYOR_VIEW: &str = "military_deployment_conveyor_view";
@@ -80,8 +81,7 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const UNPLACED: &str = "Some training orders are not listed: their country has no recorded link, or no slot holds it, at this hour";
-pub const GENERATED: &str = "The game names this division from its template's name group, which the recording's facts do not give yet";
-pub const SCRIPTED: &str = "This division's name is scripted text, which a table does not evaluate";
+pub const SCRIPTED: &str = crate::division_name::SCRIPTED;
 const NO_MAXIMUM: &str = "Maximum training not recorded";
 const NO_EQUIPMENT_NEED: &str = "This template needs no equipment";
 const UNRESOLVED_DESIGN: &str = "A held design's equipment type is unresolved";
@@ -90,15 +90,24 @@ const ON_ORDER: &str = "Shown on the order";
 
 type Id = (u64, u64);
 
-pub fn division_name(custom: &[u8], scripted: bool, ordinal: i64) -> TextValue {
-    if !custom.is_empty() && !scripted {
-        return std::str::from_utf8(custom).ok().and_then(|name| Text::new(name).ok()).map_or_else(|| TextValue::NotRecorded(reason("The division's recorded name is not text")), TextValue::Known);
-    }
-    let why = if custom.is_empty() { GENERATED } else { SCRIPTED };
-    match Text::new(format!("Division {} in training", ordinal.saturating_add(1))) {
-        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason(why)),
-    }
+pub fn division_name(
+    custom: &[u8],
+    programmatic: bool,
+    group: Result<Option<&[u8]>, &str>,
+    name_order: i32,
+    historical: bool,
+    ordinal: i64,
+    definitions: &Definitions,
+) -> TextValue {
+    let resolved = if !custom.is_empty() {
+        division_name::resolve_training_name(custom, programmatic, None, name_order, historical, definitions)
+    } else {
+        match group {
+            Ok(group) => division_name::resolve_training_name(custom, programmatic, group, name_order, historical, definitions),
+            Err(why) => Err(why.to_owned()),
+        }
+    };
+    division_name::text_or_partial(resolved, || Some(format!("Division {} in training", ordinal.saturating_add(1))))
 }
 
 pub struct Training {
@@ -116,11 +125,12 @@ pub struct Training {
     look: template::Look,
     link: usize,
     order: [usize; 4],
-    line: [usize; 6],
+    line: [usize; 8],
     amount: usize,
     icon_subunits: usize,
     icon_country: usize,
     icon_unreadable: usize,
+    icon_settings: usize,
     equipment_cols: [usize; 2],
     local_requirements: usize,
     variant_equipment: usize,
@@ -172,6 +182,7 @@ impl Training {
             icon_subunits: fold::column(TableId::DivisionTemplateIcons, "subunits"),
             icon_country: fold::column(TableId::DivisionTemplateIcons, "country"),
             icon_unreadable: fold::column(TableId::DivisionTemplateIcons, "model_unreadable"),
+            icon_settings: fold::column(TableId::DivisionTemplateIcons, "settings"),
             equipment_cols: EQUIPMENT_FIELDS.map(|f| fold::column(TableId::DeploymentEquipment, f)),
             local_requirements: fold::column(TableId::CountryLocalSubunits, "requirements"),
             variant_equipment: fold::column(TableId::VariantDefinitions, "equipment_token"),
@@ -500,11 +511,29 @@ impl Training {
                         let mut members: Vec<(i64, u64, u32)> = self.lines.get(&order).into_iter().flatten().filter_map(|&line| Some((line, lines.find(u128::from(line))?))).map(|(line, row)| (lines.number(self.line[1], row).unwrap_or(0), line, row)).collect();
                         members.sort_unstable();
                         let template_need = (!members.is_empty()).then(|| self.template_need(at, template));
+                        let name_group: Result<Option<Vec<u8>>, String> = if !icons.complete() {
+                            Err(format!("Template settings were not read: {}", icons.refusal(TableId::DivisionTemplateIcons)))
+                        } else if let Some(icon_row) = icons.find(u128::from(template)) {
+                            match icons.opaque::<Option<Arc<TemplateSettings>>>(self.icon_settings, icon_row) {
+                                Some(Ok(Some(settings))) => Ok(settings.names_group.clone()),
+                                Some(Ok(None)) | None => Ok(None),
+                                Some(Err(why)) => Err(format!("Template settings are unreadable: {why}")),
+                            }
+                        } else {
+                            Ok(None)
+                        };
                         let mut totals = (Vec::new(), Vec::new());
                         for &(ordinal, line, row) in &members {
-                            let custom = lines.text(self.line[4], row).unwrap_or_default();
-                            let name = division_name(custom, lines.number(self.line[5], row).unwrap_or(0) != 0, ordinal);
-                            let training = share(lines.number(self.line[2], row), lines.number(self.line[3], row).filter(|&max| max > 0), NO_MAXIMUM);
+                            let custom = lines.text(self.line[5], row).unwrap_or_default();
+                            let name_order = lines.number(self.line[2], row).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
+                            let historical = lines.number(self.line[6], row).unwrap_or(0) != 0;
+                            let programmatic = lines.number(self.line[7], row).unwrap_or(0) != 0;
+                            let group_ref = match &name_group {
+                                Ok(group) => Ok(group.as_deref()),
+                                Err(why) => Err(why.as_str()),
+                            };
+                            let name = division_name(custom, programmatic, group_ref, name_order, historical, ordinal, &self.definitions);
+                            let training = share(lines.number(self.line[3], row), lines.number(self.line[4], row).filter(|&max| max > 0), NO_MAXIMUM);
                             let equipment = self.equipment_of(at, template_need.as_ref().expect("computed for members"), line);
                             let (have, need) = self.manpower_of(&manpower, line);
                             totals.0.push(have.measured().map(|v| v.trunc() as i64));

@@ -6,10 +6,11 @@ use dataset::log::{Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
-use replay_data::rows::{DivisionDeletionDisposition as Disposition, DivisionEventRow, EquipmentDestructionCause as Cause, TableId, TagHolderRow};
+use replay_data::rows::{DivisionDeletionDisposition as Disposition, DivisionEventRow, EquipmentDestructionCause as Cause, NameOperands, TableId, TagHolderRow};
 use widget_core::model::Cell;
 use widget_core::{Bound, Text, TextValue, Value};
 
+use crate::division_name;
 use crate::template;
 
 pub const DATE: usize = 0;
@@ -29,7 +30,7 @@ pub static DIVISION_LOG: Descriptor = Descriptor {
     key: "One occurrence for every recorded division creation, loss, transfer or disappearance in DivisionEvents, ordered by hour and event key",
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the division event occurred (native_hour when recorded, else observation hour)").label("Date"),
-        ColumnSpec::new("division", CellKind::Text, "The division's recorded custom name, or its template name / id marked partial when the game generated it from a name group").label("Division"),
+        ColumnSpec::new("division", CellKind::Text, "The division's own recorded or generated name from its name group; template name or id marked partial with its reason when unavailable").label("Division"),
         ColumnSpec::new("template", CellKind::Text, "The division's template name from the recording's template definitions and localisation").label("Template"),
         ColumnSpec::new("counter", CellKind::Art, "The division template's unit counter or custom icon from the installed game").label("Counter"),
         ColumnSpec::new("country", CellKind::Value, "The division owner's holder slot at the event hour; indexed for country filtering").label("Country").indexed(),
@@ -40,16 +41,17 @@ pub static DIVISION_LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour where DivisionEvents or TagHolders is not complete, or that no session recorded, is dark and placed as a gap; generated division names (from name groups not yet in Facts.definitions) show as partial with their reason; unknown removal causes, missing owners, and unlocalised provinces show as not recorded or partial naming why",
+    missing: "An hour where DivisionEvents or TagHolders is not complete, or that no session recorded, is dark and placed as a gap; unresolved division names, unknown removal causes, missing owners, and unlocalised provinces show as not recorded or partial naming why",
 };
 
-const EVENT_FIELDS: [&str; 14] = [
+const EVENT_FIELDS: [&str; 15] = [
     "disposition",
     "cause",
     "slot",
     "native_hour",
     "province",
     "name",
+    "naming",
     "icon_unit",
     "icon_custom",
     "icon_name",
@@ -83,13 +85,11 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
 }
 
 pub const CREATED_LABEL: &str = "First seen";
-pub const GENERATED_NAME_WHY: &str = "The game names this division from its template's name group, which the recording's facts do not give yet";
 const NO_OWNER: &str = "Division owner was not recorded for this event";
 const NO_PLACE: &str = "Location not recorded";
 const NO_CAUSE: &str = "Removal cause not recorded";
 const NO_ATTACKER: &str = "No attacker attributed";
 const MULTIPLE_DEATHS: &str = "Multiple deaths matched this observation";
-const NOT_TEXT: &str = "The recorded name is not valid UTF-8 text";
 
 pub fn event_status(kind: u8, disposition: Option<i64>, cause: Option<i64>) -> TextValue {
     if kind == DivisionEventRow::CREATED {
@@ -207,27 +207,20 @@ pub fn resolve_place(
     }
 }
 
-fn division_name(raw_name: Option<std::io::Result<Option<Vec<u8>>>>, division: u64, template_name: &TextValue) -> TextValue {
-    match raw_name {
-        Some(Ok(Some(bytes))) if !bytes.is_empty() => match std::str::from_utf8(&bytes) {
-            Ok(text) => match Text::new(text) {
-                Ok(valid) => TextValue::Known(valid),
-                Err(_) => TextValue::NotRecorded(reason(NOT_TEXT)),
-            },
-            Err(_) => TextValue::NotRecorded(reason(NOT_TEXT)),
-        },
-        Some(Err(err)) => TextValue::NotRecorded(reason(&format!("Division name failed to decode: {err}"))),
-        _ => {
-            let fallback = match template_name.text() {
-                Some(t) => format!("{} (#{division})", t.as_str()),
-                None => format!("Division #{division}"),
-            };
-            match Text::new(fallback) {
-                Ok(text) => TextValue::Partial { text, reason: reason(GENERATED_NAME_WHY), bound: Bound::Partial },
-                Err(_) => TextValue::NotRecorded(reason(GENERATED_NAME_WHY)),
-            }
-        }
-    }
+fn division_name(
+    raw_name: Option<std::io::Result<Option<Vec<u8>>>>,
+    raw_naming: Option<std::io::Result<Option<NameOperands>>>,
+    division: u64,
+    template_name: &TextValue,
+    definitions: &Definitions,
+) -> TextValue {
+    let resolved = division_name::resolve_army_name(division, raw_name, raw_naming, definitions);
+    division_name::text_or_partial(resolved, || {
+        Some(match template_name.text() {
+            Some(t) => format!("{} (#{division})", t.as_str()),
+            None => format!("Division #{division}"),
+        })
+    })
 }
 
 struct Fields {
@@ -242,6 +235,7 @@ struct Fields {
     native_hour: usize,
     province: usize,
     name: usize,
+    naming: usize,
     icon_unit: usize,
     icon_custom: usize,
     icon_name: usize,
@@ -266,6 +260,7 @@ impl Fields {
             native_hour: fold::column(TableId::DivisionEvents, "native_hour"),
             province: fold::column(TableId::DivisionEvents, "province"),
             name: fold::column(TableId::DivisionEvents, "name"),
+            naming: fold::column(TableId::DivisionEvents, "naming"),
             icon_unit: fold::column(TableId::DivisionEvents, "icon_unit"),
             icon_custom: fold::column(TableId::DivisionEvents, "icon_custom"),
             icon_name: fold::column(TableId::DivisionEvents, "icon_name"),
@@ -359,7 +354,13 @@ impl Stream for DivisionLog {
                 events.text(self.fields.template_literal, row),
                 events.text(self.fields.template_key, row),
             );
-            let div_name = division_name(events.opaque::<Option<Vec<u8>>>(self.fields.name, row), division, &tpl_name);
+            let div_name = division_name(
+                events.opaque::<Option<Vec<u8>>>(self.fields.name, row),
+                events.opaque::<Option<NameOperands>>(self.fields.naming, row),
+                division,
+                &tpl_name,
+                &self.definitions,
+            );
             let counter = template::counter(
                 events.number(self.fields.icon_unit, row).unwrap_or(0),
                 events.text(self.fields.icon_name, row).unwrap_or_default(),

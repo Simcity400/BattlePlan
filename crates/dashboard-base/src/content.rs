@@ -169,6 +169,8 @@ struct RecordedDefinitions {
     naval_orders: Loaded<std::collections::BTreeMap<String, u32>>,
     guis: Loaded<Arc<content_reader_gui::gui::native::Guis>>,
     catalogue: Loaded<Arc<crate::catalogue::Catalogue>>,
+    division_names: Loaded<dashboard_text::unit_names::DivisionNameGroups>,
+    medals: Loaded<content_reader_military::unit_medals::Medals>,
 }
 
 fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
@@ -213,6 +215,8 @@ impl RecordedDefinitions {
             naval_orders: Default::default(),
             guis: Default::default(),
             catalogue: Default::default(),
+            division_names: Default::default(),
+            medals: Default::default(),
         }
     }
 
@@ -439,6 +443,22 @@ impl RecordedDefinitions {
             ));
         }
         crate::catalogue::plain_text(&text)
+    }
+
+    fn division_names(&self) -> Result<&dashboard_text::unit_names::DivisionNameGroups, String> {
+        loaded(&self.division_names, || {
+            let layers = self.layers()?;
+            self.source.in_scope(|| dashboard_text::unit_names::DivisionNameGroups::load(layers))
+        })
+    }
+
+    fn medals(&self) -> Result<&content_reader_military::unit_medals::Medals, String> {
+        loaded(&self.medals, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_military::unit_medals::Medals::load(layers, &|_| Some(true)))
+                .map_err(|error| format!("The recording's medal definitions are unreadable: {error}"))
+        })
     }
 }
 
@@ -963,6 +983,36 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
         Err(selected.err().unwrap_or_else(|| format!("no sprite of {} is declared in the recording's content", candidates.join(", "))))
     }
 
+    fn division_name_group(&self, group: &[u8], order: i32, ordered: bool) -> Result<String, String> {
+        let name = self.division_names()?.resolve(group, order, ordered)?;
+        crate::catalogue::plain_text(&name)
+    }
+
+    fn medal(&self, ordinal: i32, token: &str) -> Result<Option<dataset::definitions::Medal>, String> {
+        let medals = self.medals()?;
+        if let Some(why) = medals.refusals.first() {
+            return Err(why.clone());
+        }
+        let target = content_reader_parser::parser::c_string(token.as_bytes());
+        let Some(definition) = ordinal
+            .checked_sub(1)
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| medals.definitions.get(at))
+            .filter(|medal| medal.name.eq_ignore_ascii_case(target))
+        else {
+            return Ok(None);
+        };
+        let icon = match definition.icon.as_deref().filter(|icon| !icon.is_empty()) {
+            Some(bytes) => Some(text_of(bytes, "The medal's icon")?),
+            None => None,
+        };
+        Ok(Some(dataset::definitions::Medal { icon, frame: definition.frame.unwrap_or(1).saturating_sub(1) }))
+    }
+
+    fn define_fixed5_array(&self, section: &str, name: &str) -> Result<Vec<i64>, String> {
+        self.defines()?.fixed5_array(section, name).map_err(|error| error.to_string())
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher) {
         let language = recorded_language(self.source.replay_ref());
         hash.update(b"recorded-definitions/v1");
@@ -1473,6 +1523,64 @@ mod tests {
         )
         .unwrap();
         assert!(std::sync::Arc::ptr_eq(&first, &second));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recorded_division_name_group_medal_and_fixed5_array_definitions_are_read_from_the_recordings_own_content() {
+        crate::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-defs-k12-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (path, options) = crate::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                ("common/defines/zz.lua", "NDefines={NMilitary={UNIT_EXP_LEVELS={0.1,0.3,0.75,0.9}}}"),
+                (
+                    "common/units/names_divisions/00_zz.txt",
+                    "ZZ_INF_GROUP = {\n\
+                        name = \"Zed Foot\"\n\
+                        fallback_name = \"%d. Zed Reserve\"\n\
+                        ordered = {\n\
+                            1 = { \"%d. Zed Guard\" }\n\
+                            3 = { \"%s Zed Legion\" }\n\
+                        }\n\
+                        unordered = {\n\
+                            0 = { \"Zed Free Band\" }\n\
+                        }\n\
+                    }\n",
+                ),
+                (
+                    "common/unit_medals/00_zz.txt",
+                    "unit_medals = {\n\
+                        zz_iron_quill = { icon = GFX_zz_medal_strip frame = 3 }\n\
+                        zz_plain_pin = { }\n\
+                    }\n",
+                ),
+            ],
+        );
+        let key = crate::SourceKey { source_id: "definitions-k12-test".into(), revision: path.display().to_string() };
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let defs = super::definitions(&source, Some(&options));
+
+        assert_eq!(defs.division_name_group(b"ZZ_INF_GROUP", 1, true).as_deref(), Ok("1. Zed Guard"));
+        assert_eq!(defs.division_name_group(b"ZZ_INF_GROUP", 3, true).as_deref(), Ok("III Zed Legion"));
+        assert_eq!(defs.division_name_group(b"ZZ_INF_GROUP", 5, true).as_deref(), Ok("5. Zed Reserve"));
+        assert_eq!(defs.division_name_group(b"ZZ_INF_GROUP", 0, false).as_deref(), Ok("Zed Free Band"));
+        assert!(defs.division_name_group(b"ZZ_ABSENT_GROUP", 1, true).is_err());
+
+        assert_eq!(
+            defs.medal(1, "zz_iron_quill"),
+            Ok(Some(dataset::definitions::Medal { icon: Some("GFX_zz_medal_strip".to_owned()), frame: 2 }))
+        );
+        assert_eq!(defs.medal(2, "zz_plain_pin"), Ok(Some(dataset::definitions::Medal { icon: None, frame: 0 })));
+        assert_eq!(defs.medal(1, "zz_plain_pin"), Ok(None));
+        assert_eq!(defs.medal(9, "zz_iron_quill"), Ok(None));
+
+        assert_eq!(defs.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS"), Ok(vec![10_000, 30_000, 75_000, 90_000]));
+        assert!(defs.define_fixed5_array("NMilitary", "ZZ_ABSENT_ARRAY").is_err());
+
+        drop(source);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
