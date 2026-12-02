@@ -962,13 +962,90 @@ fn the_renderer_draws_what_the_design_may_ask_for() {
 }
 
 #[test]
-fn the_gate_saturates_with_the_coefficients_the_backdrop_shader_uses() {
-    let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scene-render/src/backdrop.wgsl"));
-    let line = shader.lines().find(|l| l.contains("let luma = dot(rgb, vec3f(")).expect("the shader saturates around a luma");
-    let inside = line.split("vec3f(").nth(1).and_then(|t| t.split(')').next()).expect("three coefficients");
-    let read: Vec<f64> = inside.split(',').map(|v| v.trim().parse().expect("a number")).collect();
-    assert_eq!(read, crate::colour::LUMA.to_vec(), "{line}");
-    assert!(shader.contains("mix(vec3f(luma), rgb, pass_.saturation)"), "the shader mixes from luma towards the colour by the saturation");
+fn the_gate_and_the_material_saturate_and_hold_with_the_coefficients_the_glass_shader_uses() {
+    let shader = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../scene-render/src/marks.wgsl"));
+    for needle in ["let luma = dot(rgb, vec3f(", "let y = dot(lin, vec3f("] {
+        let line = shader.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("the shader computes {needle}"));
+        let inside = line.split("vec3f(").nth(1).and_then(|t| t.split(')').next()).expect("three coefficients");
+        let read: Vec<f64> = inside.split(',').map(|v| v.trim().parse().expect("a number")).collect();
+        assert_eq!(read, crate::colour::LUMA.to_vec(), "{line}");
+    }
+    assert!(shader.contains("clamp(mix(vec3f(luma), rgb, amount), vec3f(0.0), vec3f(1.0))"), "the shader mixes from luma towards the colour by the saturation");
+    assert!(shader.contains("lin * (window.y / y)") && shader.contains("lin + (vec3f(1.0) - lin) * ((window.x - y) / (1.0 - y))"), "the shader holds luminance as the material does");
+    assert!(shader.contains(&format!("{:.1}", crate::glass::WINDOW_STEPS)), "the shader unpacks the window in the steps the material quantises to");
+}
+
+fn worst_text_ratio(material: &Material, inks: &[(ColourRole, Colour)]) -> (f64, ColourRole, [f64; 3]) {
+    let n = 33;
+    let mut worst = (f64::INFINITY, ColourRole::TextPrimary, [0.0; 3]);
+    for r in 0..n {
+        for g in 0..n {
+            for b in 0..n {
+                let ground = [r, g, b].map(|v| f64::from(v) / f64::from(n - 1));
+                let glass = material.composite(ground);
+                for &(role, ink) in inks {
+                    let ratio = crate::colour::ratio_encoded(ink.srgb.encoded(), glass);
+                    if ratio < worst.0 {
+                        worst = (ratio, role, ground);
+                    }
+                }
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn every_legible_role_holds_the_text_ratio_on_every_glass_level_over_any_backdrop() {
+    let mut themes = appearance_themes();
+    for glass in [40.0, 60.0, 100.0] {
+        themes.push(Theme::built_in(Mode::Dark).with_appearance(&Appearance { glass, chrome_glass: glass, ..Appearance::REFERENCE }));
+        themes.push(Theme::built_in(Mode::Light).with_appearance(&Appearance { glass, chrome_glass: glass, ..Appearance::REFERENCE }));
+    }
+    let mut held = 0;
+    for theme in &themes {
+        let t = Tokens::resolve(theme, Scale::ONE);
+        let inks: Vec<(ColourRole, Colour)> = crate::generated::GLASS_LEGIBLE.iter().map(|&r| (r, t.colour(r))).collect();
+        for surface in GlassSurface::ALL {
+            let m = t.material(surface);
+            assert!(m.legible, "{:?} {surface:?} found no window that keeps its text legible: tint {:?}, inks {:?}", t.mode, m.tint, inks.iter().map(|(r, c)| (r.name(), c.srgb.to_hex(), crate::colour::ratio_encoded(c.srgb.encoded(), m.tint.srgb.encoded()))).collect::<Vec<_>>());
+            let (ratio, role, ground) = worst_text_ratio(&m, &inks);
+            assert!(ratio >= GATE.text, "{:?} {surface:?}: {} is {ratio:.3}:1 over {ground:?} inside window {:?}", t.mode, role.name(), m.window);
+            held += usize::from(m.window != [0.0, 1.0]);
+        }
+    }
+    assert!(held > 0, "no level needed its luminance held, so the test proves nothing about the window");
+}
+
+#[test]
+fn the_window_follows_the_palette_and_is_open_when_the_tint_is_opaque() {
+    let t = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let solid = Tokens::resolve(&Theme::built_in(Mode::Dark).with_appearance(&Appearance { glass: 100.0, ..Appearance::REFERENCE }), Scale::ONE);
+    let (m, s) = (t.material(GlassSurface::Overlay), solid.material(GlassSurface::Overlay));
+    assert_eq!(s.window, [0.0, 1.0], "an opaque tint needs no window");
+    let inks = crate::generated::GLASS_LEGIBLE.map(|r| t.colour(r));
+    let (thinner, legible) = crate::glass::legible_window(m.tint.with_alpha(m.tint.alpha * 0.6), &inks, GATE.text);
+    assert!(legible && thinner[1] < m.window[1], "a thinner tint holds the backdrop darker: {thinner:?} against {:?}", m.window);
+    let light = Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE).material(GlassSurface::Overlay);
+    assert!(light.window[0] > 0.0 && light.window[1] == 1.0, "dark ink on a light tint lifts the backdrop: {:?}", light.window);
+    assert_eq!(m.tint, t.colour(GlassSurface::Overlay.spec().tint), "the material takes its tint from the palette's role");
+}
+
+#[test]
+fn materials_resolve_every_level_from_the_design() {
+    let one = Tokens::resolve(Theme::built_in(Mode::Light), Scale::ONE);
+    let two = Tokens::resolve(Theme::built_in(Mode::Light), Scale::new(2.0).unwrap());
+    for surface in GlassSurface::ALL {
+        let spec = surface.spec();
+        let (a, b) = (one.material(surface), two.material(surface));
+        assert_eq!((b.blur, b.radius, b.edge_width), (a.blur * 2.0, a.radius * 2.0, two.stroke.get(crate::generated::GLASS_EDGE_WIDTH)), "{surface:?} scales");
+        assert_eq!((b.saturation, b.solid, b.rim, b.flat_tint), (spec.saturation[1], spec.solid, spec.rim, one.colour(spec.flat_tint)), "{surface:?}");
+        assert_eq!(b.shadow, two.elevation.get(spec.elevation));
+    }
+    assert!(one.material(GlassSurface::Chrome).solid && !one.material(GlassSurface::Overlay).solid, "glass is for floating surfaces; the chrome is solid");
+    assert_eq!(Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE).material(GlassSurface::Window).saturation, GlassSurface::Window.spec().saturation[0]);
+    let solid = one.glass(GlassTier::Solid, GlassSurface::Overlay);
+    assert_eq!((solid.tint.alpha, solid.blur), (1.0, 0.0), "reduce transparency is opaque");
 }
 
 fn appearance_themes() -> Vec<Theme> {
@@ -1062,7 +1139,12 @@ fn radius_scales_every_radius_role_but_the_round_one() {
         }
         assert_eq!(double.focus_ring.row_radius, double.radius.get(RadiusRole::Control), "the focus ring follows the radius");
         assert_eq!(double.glass(GlassTier::Full, GlassSurface::Panel).radius, double.radius.get(RadiusRole::Panel));
-        assert_eq!(Tokens { radius: plain.radius, focus_ring: plain.focus_ring, appearance: plain.appearance, ..double }, plain, "radius changes nothing else");
+        for surface in GlassSurface::ALL {
+            let spec = surface.spec();
+            assert_eq!(double.material(surface).radius, double.radius.get(spec.radius), "the {surface:?} material follows the radius");
+            assert_eq!(Material { radius: plain.material(surface).radius, ..double.material(surface) }, plain.material(surface), "radius changes nothing else in the {surface:?} material");
+        }
+        assert_eq!(Tokens { radius: plain.radius, focus_ring: plain.focus_ring, appearance: plain.appearance, materials: plain.materials, ..double }, plain, "radius changes nothing else");
     }
 }
 

@@ -5,10 +5,20 @@ use bytemuck::{Pod, Zeroable};
 pub(crate) struct UniformGpu {
     pub page: [f32; 2],
     pub tier: u32,
-    pub live: u32,
+    pub pad0: u32,
     pub text_gamma: [f32; 2],
-    pub pad: [f32; 2],
-    pub live_rect: [f32; 4],
+    pub saturation: f32,
+    pub pad1: f32,
+}
+
+pub(crate) const REGIONS: usize = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct BandGpu {
+    pub rects: [[f32; 4]; REGIONS],
+    pub count: u32,
+    pub pad: [u32; 3],
 }
 
 #[repr(C)]
@@ -53,12 +63,17 @@ pub(crate) struct LightsGpu {
     pub colours: [[f32; 4]; 4],
 }
 
+pub(crate) const TAPS: usize = 16;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub(crate) struct PassGpu {
     pub texel: [f32; 2],
-    pub saturation: f32,
-    pub pad: f32,
+    pub dir: [f32; 2],
+    pub count: u32,
+    pub pad: [u32; 3],
+    pub offsets: [[f32; 4]; TAPS / 4],
+    pub weights: [[f32; 4]; TAPS / 4],
 }
 
 pub(crate) struct Grow {

@@ -3,7 +3,7 @@ use scene_marks::{
     Area, AreaPaint, ArtId, Build, Color, Corners, Fades, Glass, GlassSource, GradientStyle, Hatch, Key, Paint, Point, RampId, Rect,
     RectStyle, Scene, SceneBuilder, Shadow, SlotId, TextMeasure, Transform, Tween,
 };
-use scene_render::{ArtError, BackdropSpec, Buffer, GlassTier, Layer, OptionsError, PatchError, Placement, QueueWrites, RenderError, Renderer, RendererOptions};
+use scene_render::{ArtError, BackdropSpec, Buffer, GlassTier, Layer, OptionsError, PatchError, Placement, QueueWrites, RenderError, Renderer, RendererOptions, Target};
 use scene_style::{ColourRole, GlassSurface, Mode, RampKind, Scale, Theme, Tokens, TypeRole};
 use scene_text::TextSystem;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -365,10 +365,14 @@ fn the_flat_tier_bakes_no_blur_until_the_full_tier_needs_it() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
-    let mut off = offscreen(&gpu, &t, GlassTier::Flat, &text);
-    off.renderer.add_widget(full()).expect("a widget handle");
-    let _ = off.shot(&gpu);
     let sharp = u64::from(SIZE.0 / 2) * u64::from(SIZE.1 / 2) * 4;
+    let mut bare = offscreen(&gpu, &t, GlassTier::Full, &text);
+    bare.renderer.add_widget(full()).expect("a widget handle");
+    let _ = bare.shot(&gpu);
+    assert_eq!(bare.renderer.memory().gpu.backdrop, sharp, "a page with no glass on it baked a blur");
+    let mut off = offscreen(&gpu, &t, GlassTier::Flat, &text);
+    add_build(&mut off, Layer::Page, sampler(&t, &text, 20.0, &[0, 1, 2], 0.0));
+    let _ = off.shot(&gpu);
     assert_eq!(off.renderer.memory().gpu.backdrop, sharp);
     off.renderer.set_tier(GlassTier::Full);
     let _ = off.shot(&gpu);
@@ -676,9 +680,9 @@ fn every_queue_write_is_counted_and_a_frame_with_nothing_new_makes_none() {
     assert_eq!(off.renderer.take_queue_writes(), QueueWrites::default(), "a frame with nothing new wrote to the queue");
     off.renderer.set_text_gamma(1.3, 1.0);
     let _ = off.shot(&gpu);
-    assert_eq!(off.renderer.take_queue_writes(), QueueWrites { calls: 1, bytes: 48 }, "the new text gamma is one uniform write");
+    assert_eq!(off.renderer.take_queue_writes(), QueueWrites { calls: 1, bytes: 32 }, "the new text gamma is one uniform write");
     let m = off.renderer.memory();
-    assert_eq!((m.gpu.ramps, m.gpu.uniforms), (256 * 17 * 16, 48));
+    assert_eq!((m.gpu.ramps, m.gpu.uniforms), (256 * 17 * 16, 32));
     assert!(m.gpu.widget_table > 0 && m.gpu.art_table > 0 && m.cpu.mirrors > 0 && m.cpu.shadows > 0, "{m:?}");
 }
 
@@ -696,7 +700,7 @@ fn overlay(glass: bool, t: &Tokens) -> Build {
 }
 
 #[test]
-fn only_live_glass_captures_and_an_unchanged_live_blur_allocates_nothing() {
+fn only_live_glass_captures_and_an_unchanged_frame_reuses_its_blur() {
     let gpu = gpu();
     let text = Arc::new(TextSystem::bundled_only());
     let t = tokens(Mode::Dark);
@@ -718,7 +722,7 @@ fn only_live_glass_captures_and_an_unchanged_live_blur_allocates_nothing() {
         (b.passes - a.passes, b.allocations - a.allocations)
     };
     assert_eq!(per_frame(false), (0, 0), "an overlay without live glass ran the live blur");
-    assert_eq!(per_frame(true), (4, 0), "an unchanged live blur allocated its passes again");
+    assert_eq!(per_frame(true), (0, 0), "an unchanged frame blurred or allocated again");
 }
 
 #[test]
@@ -921,12 +925,11 @@ fn culled_live_glass_asks_for_no_capture() {
         let mut p = o.patch();
         p.widget = Some(scene_marks::WidgetState { fraction: 1.0, opacity });
         off.renderer.apply(pop, &p).expect("the patch applies");
-        let _ = off.shot(&gpu);
         let a = off.renderer.blur_stats().live.passes;
         let _ = off.shot(&gpu);
         off.renderer.blur_stats().live.passes - a
     };
-    assert_eq!(passes(live_glass(&t, GlassSource::Live, 1.0, None), 1.0), 4, "visible live glass is blurred");
+    assert!(passes(live_glass(&t, GlassSource::Live, 1.0, None), 1.0) > 0, "visible live glass is blurred");
     let culled = [
         ("widget opacity 0", passes(live_glass(&t, GlassSource::Live, 1.0, None), 0.0)),
         ("slot opacity 0", passes(live_glass(&t, GlassSource::Live, 0.0, None), 1.0)),
@@ -1036,7 +1039,6 @@ fn glass_outside_the_target_asks_for_no_capture() {
     let mut s = Scene::new();
     s.reconcile(b.finish(), Fades::NONE);
     off.renderer.apply(pop, &s.patch()).expect("the patch applies");
-    let _ = off.shot(&gpu);
     let a = off.renderer.blur_stats().live.passes;
     let _ = off.shot(&gpu);
     assert_eq!(off.renderer.blur_stats().live.passes - a, 0, "glass wholly outside the target was captured and blurred");
@@ -1077,7 +1079,6 @@ fn live_glass_whose_quad_begins_at_x_223_75_on_a_224_pixel_target_asks_for_no_ca
     let mut s = Scene::new();
     s.reconcile(b.finish(), Fades::NONE);
     off.renderer.apply(pop, &s.patch()).expect("the patch applies");
-    let _ = off.shot(&gpu);
     let a = off.renderer.blur_stats().live.passes;
     let _ = off.shot(&gpu);
     assert_eq!(off.renderer.blur_stats().live.passes - a, 0, "glass covering no pixel centre was captured and blurred");
@@ -1319,4 +1320,292 @@ fn budget_ledger_separates_gpu_categories_tracks_phases_and_enforces_one_gb_admi
             ..
         }
     ));
+}
+
+const TEXT_RATIO: f64 = 4.5;
+
+fn add_build(off: &mut Offscreen, layer: Layer, build: Build) -> (scene_render::WidgetId, Scene) {
+    let id = off.renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer }).expect("a widget handle");
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    off.renderer.apply(id, &scene.patch()).expect("the patch applies");
+    (id, scene)
+}
+
+fn plate(t: &Tokens, surface: GlassSurface, rect: Rect) -> Build {
+    let mut b = SceneBuilder::new();
+    b.glass_surface(Key::of(("plate", surface as u8)), rect, &t.material(surface));
+    b.finish()
+}
+
+fn solid(colour: u32) -> Build {
+    let mut b = SceneBuilder::new();
+    b.rect(Key::of("ground"), Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), &RectStyle::fill(Color::hex(colour)));
+    b.finish()
+}
+
+fn pixel(s: &Shot, x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * s.width + x) * 4) as usize;
+    [s.rgba[i], s.rgba[i + 1], s.rgba[i + 2]]
+}
+
+fn wcag(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let l = |c: [u8; 3]| {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    };
+    let (x, y) = (l(a), l(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn mean_difference(a: &Shot, b: &Shot) -> f64 {
+    a.rgba.iter().zip(&b.rgba).map(|(x, y)| f64::from(x.abs_diff(*y))).sum::<f64>() / a.rgba.len() as f64
+}
+
+#[test]
+fn glass_on_glass_sees_the_glass_beneath_it() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let red = scene_style::Colour::opaque(scene_style::Srgb8::new(220, 40, 40)).with_alpha(0.9);
+    let window = scene_style::Material { tint: red, ..t.material(GlassSurface::Window) };
+    let thin = t.material(GlassSurface::Overlay);
+    let thin = scene_style::Material { tint: thin.tint.with_alpha(0.5), window: [0.0, 1.0], ..thin };
+    let draw = |under: bool| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        add_build(&mut off, Layer::Page, sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0));
+        if under {
+            let mut b = SceneBuilder::new();
+            b.glass_surface(Key::of("window"), Rect::new(0.0, 0.0, 100.0, 136.0), &window);
+            add_build(&mut off, Layer::Window, b.finish());
+        }
+        let mut b = SceneBuilder::new();
+        b.glass_surface(Key::of("popover"), Rect::new(60.0, 30.0, 180.0, 100.0), &thin);
+        add_build(&mut off, Layer::Overlay, b.finish());
+        off.shot(&gpu).crop(66, 44, 24, 40).expect("the popover over the window")
+    };
+    let redness = |s: &Shot| s.rgba.chunks_exact(4).map(|p| f64::from(p[0]) - f64::from(p[1])).sum::<f64>() / (s.rgba.len() / 4) as f64;
+    let (over, alone) = (draw(true), draw(false));
+    assert!(redness(&over) > redness(&alone) + 30.0, "the popover over a red glass window did not show it: {:.1} against {:.1}", redness(&over), redness(&alone));
+    assert!(mean_difference(&over, &alone) > 10.0);
+}
+
+#[test]
+fn an_unchanged_frame_reuses_every_blur_and_a_change_beneath_reblurs_only_the_bands_above_it() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    let (page, mut page_scene) = add_build(&mut off, Layer::Page, sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0));
+    let (window, mut window_scene) = add_build(&mut off, Layer::Window, plate(&t, GlassSurface::Window, Rect::new(0.0, 0.0, 100.0, 136.0)));
+    add_build(&mut off, Layer::Overlay, plate(&t, GlassSurface::Overlay, Rect::new(60.0, 30.0, 180.0, 100.0)));
+    let frame = |off: &mut Offscreen| {
+        let before = off.renderer.blur_stats().live;
+        let _ = off.shot(&gpu);
+        let after = off.renderer.blur_stats().live;
+        (after.passes - before.passes, after.allocations - before.allocations)
+    };
+    let first = frame(&mut off);
+    assert!(first.0 > 0 && first.1 > 0, "the first frame blurs both bands: {first:?}");
+    assert_eq!(frame(&mut off), (0, 0), "an unchanged frame blurred again");
+    page_scene.reconcile(sampler(&t, &text, 30.0, &[0, 1, 2, 3, 4], 0.0), Fades::NONE);
+    off.renderer.apply(page, &page_scene.patch()).expect("the patch applies");
+    let both = frame(&mut off);
+    assert_eq!(both, (first.0, 0), "a change on the page re-blurs both bands above it, allocating nothing");
+    let mut b = SceneBuilder::new();
+    b.glass_surface(Key::of(("plate", GlassSurface::Window as u8)), Rect::new(0.0, 0.0, 100.0, 136.0), &t.material(GlassSurface::Window));
+    b.rect(Key::of("label"), Rect::new(10.0, 10.0, 40.0, 20.0), &RectStyle::fill(t.colour(ColourRole::TextPrimary).into()));
+    window_scene.reconcile(b.finish(), Fades::NONE);
+    off.renderer.apply(window, &window_scene.patch()).expect("the patch applies");
+    let upper = frame(&mut off);
+    assert!(upper.0 > 0 && upper.0 < both.0 && upper.1 == 0, "a change in the window re-blurs only the overlay above it: {upper:?} against {both:?}");
+}
+
+#[test]
+fn content_drawn_beneath_by_others_is_reblurred_each_frame_unless_the_host_says_it_is_still() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut renderer = Renderer::new(&gpu.device, FORMAT, RendererOptions::default(), text).expect("a renderer");
+    renderer.set_backdrop(look(&t, GlassTier::Full).backdrop);
+    let id = renderer.add_widget(Placement { rect: Rect::new(0.0, 0.0, SIZE.0 as f32, SIZE.1 as f32), layer: Layer::Overlay }).expect("a widget handle");
+    let mut scene = Scene::new();
+    scene.reconcile(plate(&t, GlassSurface::Overlay, Rect::new(40.0, 30.0, 180.0, 100.0)), Fades::NONE);
+    renderer.apply(id, &scene.patch()).expect("the patch applies");
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: SIZE.0, height: SIZE.1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let frame = |renderer: &mut Renderer, still: bool| {
+        if still {
+            renderer.beneath_unchanged();
+        }
+        let before = renderer.blur_stats().live.passes;
+        renderer.prepare(&gpu.device, &gpu.queue);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        renderer.render(&gpu.device, &gpu.queue, &mut encoder, &Target { view: &view, texture: Some(&texture), size: SIZE, backdrop: false });
+        gpu.queue.submit([encoder.finish()]);
+        renderer.blur_stats().live.passes - before
+    };
+    let first = frame(&mut renderer, false);
+    assert!(first > 0);
+    assert_eq!(frame(&mut renderer, false), first, "what others drew beneath may have moved, so it is blurred again");
+    assert_eq!(frame(&mut renderer, true), 0, "the host said it is still, so the blur is reused");
+    assert_eq!(frame(&mut renderer, false), first, "the promise lasts one frame");
+}
+
+#[test]
+fn every_legible_role_stays_readable_on_material_glass_over_white_and_black_on_the_gpu() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    for mode in [Mode::Dark, Mode::Light] {
+        let t = tokens(mode);
+        let roles = [ColourRole::TextPrimary, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::AccentInk, ColourRole::TextNegative, ColourRole::TextPositive, ColourRole::TextWarning];
+        for surface in [GlassSurface::Overlay, GlassSurface::Window] {
+            for ground in [0xffffff, 0x000000, 0xff2020, 0x20ff20] {
+                let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+                add_build(&mut off, Layer::Page, solid(ground));
+                add_build(&mut off, Layer::Window, plate(&t, surface, Rect::new(30.0, 20.0, 190.0, 116.0)));
+                let shot = off.shot(&gpu);
+                for y in (40..96).step_by(8) {
+                    for x in (50..170).step_by(8) {
+                        let glass = pixel(&shot, x, y);
+                        for role in roles {
+                            let ink = t.colour(role).srgb;
+                            let ratio = wcag([ink.r, ink.g, ink.b], glass);
+                            assert!(ratio >= TEXT_RATIO, "{mode:?} {surface:?} over #{ground:06x}: {} is {ratio:.3}:1 on {glass:?}", role.name());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn material_glass_is_dithered_so_a_dark_gradient_beneath_it_shows_no_flat_bands() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let gradient = || {
+        let mut b = SceneBuilder::new();
+        for i in 0..SIZE.0 {
+            let v = (i * 24 / SIZE.0) as u8;
+            b.rect(Key::of(("g", i)), Rect::new(i as f32, 0.0, i as f32 + 1.0, SIZE.1 as f32), &RectStyle::fill(Color::rgba(v, v, v, 255)));
+        }
+        b.finish()
+    };
+    let longest = |material: bool| {
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        add_build(&mut off, Layer::Page, gradient());
+        let r = Rect::new(4.0, 20.0, 220.0, 116.0);
+        let build = if material {
+            plate(&t, GlassSurface::Window, r)
+        } else {
+            let o = t.glass(GlassTier::Full, GlassSurface::Window);
+            let f = t.glass(GlassTier::Flat, GlassSurface::Window);
+            let mut b = SceneBuilder::new();
+            b.glass(Key::of("legacy"), r, o.radius, &Glass { tint: o.tint.into(), flat_tint: f.tint.into(), highlight: o.highlight.into(), edge: o.edge.into(), edge_width: o.edge_width, source: GlassSource::Live });
+            b.finish()
+        };
+        add_build(&mut off, Layer::Window, build);
+        let shot = off.shot(&gpu);
+        let column = |x: u32| (40..96).map(|y| u32::from(pixel(&shot, x, y)[1])).sum::<u32>();
+        let (mut longest, mut run) = (1, 1);
+        for x in 22..204 {
+            run = if column(x) == column(x - 1) { run + 1 } else { 1 };
+            longest = longest.max(run);
+        }
+        longest
+    };
+    let (dithered, plain) = (longest(true), longest(false));
+    assert!(dithered * 4 <= plain, "the column means stair-step over {dithered} px with dithering against {plain} px without");
+}
+
+#[test]
+fn the_solid_tier_is_opaque_whatever_is_beneath_and_the_lite_tier_still_blurs_for_less() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let draw = |tier: GlassTier, ground: u32| {
+        let mut off = offscreen(&gpu, &t, tier, &text);
+        add_build(&mut off, Layer::Page, if ground == 0 { sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0) } else { solid(ground) });
+        add_build(&mut off, Layer::Window, plate(&t, GlassSurface::Window, Rect::new(30.0, 20.0, 190.0, 116.0)));
+        let shot = off.shot(&gpu).crop(60, 40, 100, 50).expect("inside the glass");
+        (shot, off.renderer.memory().gpu.live_blur)
+    };
+    let (white, black) = (draw(GlassTier::Solid, 0xffffff).0, draw(GlassTier::Solid, 0x000000).0);
+    assert_eq!(white, black, "solid glass let what is beneath show through");
+    let flat = t.material(GlassSurface::Window).flat_tint.srgb;
+    assert_eq!(pixel(&white, 50, 25), [flat.r, flat.g, flat.b], "solid glass is the flat tint, opaque");
+    let ((full, full_bytes), (lite, lite_bytes)) = (draw(GlassTier::Full, 0), draw(GlassTier::Lite, 0));
+    let plate_of = |s: &Shot| {
+        let px: Vec<i32> = s.rgba.chunks_exact(4).map(|p| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2])).collect();
+        px.iter().max().copied().unwrap_or(0) - px.iter().min().copied().unwrap_or(0)
+    };
+    assert!(plate_of(&lite) > 6 && plate_of(&full) > 6, "both tiers show what is beneath");
+    assert!(lite_bytes < full_bytes, "the lite tier blurs in less memory: {lite_bytes} against {full_bytes}");
+    let stacked = |tier: GlassTier| {
+        let mut off = offscreen(&gpu, &t, tier, &text);
+        add_build(&mut off, Layer::Page, sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0));
+        add_build(&mut off, Layer::Window, plate(&t, GlassSurface::Window, Rect::new(0.0, 0.0, 100.0, 136.0)));
+        add_build(&mut off, Layer::Overlay, plate(&t, GlassSurface::Overlay, Rect::new(60.0, 30.0, 180.0, 100.0)));
+        let _ = off.shot(&gpu);
+        (off.renderer.blur_stats().live.passes, off.renderer.blur_targets().live)
+    };
+    let ((full_passes, full_targets), (lite_passes, lite_targets)) = (stacked(GlassTier::Full), stacked(GlassTier::Lite));
+    assert!(lite_passes < full_passes && lite_targets < full_targets, "the lite tier takes one capture for every layer: {lite_passes} passes and {lite_targets} targets against {full_passes} and {full_targets}");
+}
+
+#[test]
+fn the_material_levels_match_their_goldens_over_a_busy_page_in_both_themes() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    for (mode, name) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+        let t = tokens(mode);
+        let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+        add_build(&mut off, Layer::Page, sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0));
+        add_build(&mut off, Layer::Chrome, plate(&t, GlassSurface::Chrome, Rect::new(0.0, 0.0, 224.0, 18.0)));
+        add_build(&mut off, Layer::Window, plate(&t, GlassSurface::Window, Rect::new(14.0, 30.0, 120.0, 126.0)));
+        add_build(&mut off, Layer::Overlay, plate(&t, GlassSurface::Overlay, Rect::new(90.0, 56.0, 210.0, 120.0)));
+        golden(&format!("material_levels_{name}"), &off.shot(&gpu));
+    }
+}
+
+#[test]
+fn shell_glass_lays_the_shell_s_plates_beneath_its_content_in_their_layers() {
+    let gpu = gpu();
+    let text = Arc::new(TextSystem::bundled_only());
+    let t = tokens(Mode::Dark);
+    let mut off = offscreen(&gpu, &t, GlassTier::Full, &text);
+    add_build(&mut off, Layer::Page, sampler(&t, &text, 20.0, &[0, 1, 2, 3, 4], 0.0));
+    let mut chrome = scene_render::ShellGlass::new(&mut off.renderer, Layer::Chrome).expect("a chrome surface");
+    let mut popups = scene_render::ShellGlass::new(&mut off.renderer, Layer::Overlay).expect("a popup surface");
+    let docked = scene_style::Material { radius: 0.0, ..t.material(GlassSurface::Chrome) };
+    let sidebar = scene_render::Plate::from_points(1, [0.0, 0.0, 56.0, 136.0], 1.0, docked);
+    let menu = scene_render::Plate::from_points(2, [40.0, 30.0, 170.0, 110.0], 1.0, t.material(GlassSurface::Overlay));
+    chrome.show(&mut off.renderer, SIZE, &[sidebar]).expect("the chrome plates");
+    popups.show(&mut off.renderer, SIZE, &[menu]).expect("the popup plates");
+    let mut content = SceneBuilder::new();
+    let label = text.shape("Germany", &t.type_scale.get(TypeRole::Ui), None);
+    content.text(Key::of("item"), Point::new(56.0, 52.0), &label, t.colour(ColourRole::TextPrimary).into());
+    add_build(&mut off, Layer::Overlay, content.finish());
+    let shot = off.shot(&gpu);
+    golden("shell_glass_dark", &shot);
+    let flat = t.material(GlassSurface::Chrome).flat_tint.srgb;
+    assert_eq!(pixel(&shot, 10, 120), [flat.r, flat.g, flat.b], "the chrome level is solid by default, as the reference keeps its sidebar");
+    let writes = off.renderer.take_queue_writes();
+    chrome.show(&mut off.renderer, SIZE, &[sidebar]).expect("the same plates");
+    let _ = off.shot(&gpu);
+    assert!(off.renderer.take_queue_writes().calls < writes.calls, "showing the same plates again patched nothing");
 }

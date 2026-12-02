@@ -929,6 +929,9 @@ class Gen:
         for k in ("tint", "flat_tint"):
             self.w(f"    pub {k}: ColourRole,")
         self.w("    pub blur: BlurRole,")
+        self.w("    pub saturation: [f32; 2],")
+        self.w("    pub rim: f32,")
+        self.w("    pub solid: bool,")
         self.w("    pub radius: RadiusRole,")
         self.w("    pub elevation: ElevationRole,")
         self.w("}")
@@ -938,10 +941,14 @@ class Gen:
         self.w("        match self {")
         for r in roles:
             spec, where = surfaces[r], f"glass.surfaces.{r}"
+            saturation = ", ".join(bounded(spec["saturation"][m], f"{where}.saturation.{m}", low=0, high=4) for m in MODES)
             self.w(f"            Self::{pascal(r)} => GlassSpec {{")
             self.w(f"                tint: {self.role('ColourRole', spec['tint'], where)},")
             self.w(f"                flat_tint: {self.role('ColourRole', spec['flatTint'], where)},")
             self.w(f"                blur: {self.role('BlurRole', spec['blur'], where)},")
+            self.w(f"                saturation: [{saturation}],")
+            self.w(f"                rim: {bounded(spec['rim'], f'{where}.rim', low=0, high=1)},")
+            self.w(f"                solid: {'true' if spec['solid'] else 'false'},")
             self.w(f"                radius: {self.role('RadiusRole', spec['radius'], where)},")
             self.w(f"                elevation: {self.role('ElevationRole', spec['elevation'], where)},")
             self.w("            },")
@@ -954,6 +961,11 @@ class Gen:
         self.w(f"pub(crate) const GLASS_HIGHLIGHT: ColourRole = {self.role('ColourRole', g['highlight'], 'glass.highlight')};")
         self.w(f"pub(crate) const GLASS_EDGE: ColourRole = {self.role('ColourRole', g['edge'], 'glass.edge')};")
         self.w(f"pub(crate) const GLASS_EDGE_WIDTH: StrokeRole = {self.role('StrokeRole', g['edgeWidth'], 'glass.edgeWidth')};")
+        if not g["legible"]:
+            fail("glass.legible: empty; the material keeps at least one text role legible")
+        legible = ", ".join(self.role("ColourRole", r, "glass.legible") for r in g["legible"])
+        self.w(f"pub(crate) const GLASS_LEGIBLE: [ColourRole; {len(g['legible'])}] = [{legible}];")
+        self.w(f"pub(crate) const GLASS_GRAIN: f32 = {bounded(g['grain'], 'glass.grain', low=0, high=3.9)};")
         self.w(f"pub(crate) const BACKDROP_CANVAS: ColourRole = {self.role('ColourRole', b['canvas'], 'glass.backdrop')};")
         lights = ", ".join(self.role("ColourRole", r, "glass.backdrop.lights") for r in b["lights"])
         self.w(f"pub(crate) const BACKDROP_LIGHTS: [ColourRole; {len(b['lights'])}] = [{lights}];")
