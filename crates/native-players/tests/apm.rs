@@ -226,6 +226,7 @@ fn eapm_is_one_widget_with_a_graph_and_a_table_named_through_world_countries() {
 
 #[test]
 fn players_apm_pin_v1() {
+    bake::carried::check_dataset(&campaign(), Registration::Chain(&DATASET), &instance(), &[12, 18]).unwrap();
     assert_pin(&campaign(), Registration::Chain(&DATASET), &instance(), &[12, 18], 1, "5639 bytes d7d40fd37f7869e3d68fa909e1036409d0c697b28f72b90890a0f9c9e9eb97a4");
 }
 
