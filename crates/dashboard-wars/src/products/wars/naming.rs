@@ -6,6 +6,7 @@ use super::{
 use dashboard_base::catalogue::{self, Catalogue};
 use content_reader_country_names::country_names::CountryNames;
 use content_reader_localisation::localisation::Argument;
+use game_model::war_overview;
 
 pub(super) fn unknown(reason: impl Into<String>) -> WarName {
     WarName {
@@ -24,12 +25,7 @@ pub(super) struct Facts<'a> {
 }
 
 fn sides(hour: &Hour, p: Pair) -> (u32, u32, u32) {
-    let relation = &hour.world.relations[&p];
-    if relation.first_was_instigator != 0 {
-        (relation.first_country, relation.second_country, 0)
-    } else {
-        (relation.second_country, relation.first_country, 1)
-    }
+    war_overview::naming_sides(&hour.world.relations[&p])
 }
 
 pub(super) fn first_goal(inputs: &RunWars, hour: &Hour, p: Pair, at: i32) -> Result<Option<Goal>, String> {
@@ -38,15 +34,10 @@ pub(super) fn first_goal(inputs: &RunWars, hour: &Hour, p: Pair, at: i32) -> Res
         .goal_owned
         .get(&p)
         .ok_or("Not recorded: representative's owned goal list")?;
-    let count = if side == 0 {
-        owned.first_goal_count
-    } else {
-        owned.second_goal_count
-    };
-    if count == 0 {
+    if war_overview::goal_count(owned.first_goal_count, owned.second_goal_count, side) == 0 {
         return Ok(None);
     }
-    let key = u128::from(owned.owner) << 96 | u128::from(owned.ordinal) << 64 | u128::from(side) << 32;
+    let key = war_overview::goal_key(owned.owner, owned.ordinal, side);
     match inputs.goals.at(key, at) {
         Some(Held::Value(goal)) => Ok(Some(*goal)),
         Some(Held::Unknown) => Err("Not recorded: a cell of the instigator's first war goal".into()),
@@ -78,11 +69,9 @@ pub(super) fn country(names: &CountryNames<'_>, slot: u32) -> Option<String> {
 struct Shared {
     instigator: u32,
     defender: u32,
-    extra: String,
+    keys: war_overview::NameKeys,
     extra_exists: bool,
-    pair_key: String,
     pair_exists: bool,
-    prefix: String,
     arguments: Result<Arguments, String>,
 }
 
@@ -100,79 +89,43 @@ pub(super) fn name(facts: &Facts<'_>, names: &CountryNames<'_>, hour: &Hour, p: 
         Ok(shared) => shared,
         Err(reason) => return unknown(reason),
     };
-    let allied = |target: u32| -> Result<bool, String> {
-        if hour.view == target {
-            return Ok(true);
-        }
-        if hour.world.active(hour.view, target) {
-            return Ok(false);
-        }
-        if hour
-            .world
-            .factions
-            .get(&hour.view)
-            .is_some_and(|f| *f != 0 && hour.world.factions.get(&target) == Some(f))
-        {
-            return Ok(true);
-        }
-        if hour.recorded_view != Some(hour.view) {
-            return Err("Not recorded: cached subject naming predicate for the selected viewpoint (only the recording client's is captured)".into());
-        }
-        hour.world
-            .scores
-            .get(&target)
-            .filter(|s| s.score_available == 1)
-            .map(|s| s.view_subject != 0)
-            .ok_or_else(|| "Not recorded: cached subject naming predicate".into())
+    let allied = |target: u32| hour.world.allied(hour.view, hour.recorded_view, target);
+    let extra = match war_overview::extra_name(shared.extra_exists, allied, shared.instigator, shared.defender) {
+        Ok(extra) => extra,
+        Err(reason) => return unknown(reason),
     };
-    let extra = if shared.extra_exists {
-        let either = match allied(shared.instigator) {
-            Ok(false) => allied(shared.defender),
-            either => either,
-        };
-        match either {
-            Ok(extra) => extra,
-            Err(reason) => return unknown(reason),
-        }
-    } else {
-        false
-    };
-    let key = if extra {
-        &shared.extra
-    } else if shared.pair_exists {
-        &shared.pair_key
-    } else {
-        &shared.prefix
-    };
+    let key = shared.keys.chosen(extra, shared.pair_exists).to_owned();
     let arguments = match &shared.arguments {
         Ok(arguments) => arguments,
         Err(reason) => return unknown(reason.clone()),
     };
-    match text(facts.cat, key, arguments) {
+    match text(facts.cat, &key, arguments) {
         Ok(text) => WarName {
             text,
             known: true,
             reason: None,
-            key: Some(key.clone()),
+            key: Some(key),
         },
         Err(reason) => unknown(reason),
     }
 }
 
 fn text(cat: &Catalogue, key: &str, arguments: &Arguments) -> Result<String, String> {
+    let [first, second, first_country, second_country, order] = war_overview::NAME_ARGUMENTS;
     let mut held = vec![
-        ("FIRST", Argument::Text(&arguments.first)),
-        ("SECOND", Argument::Text(&arguments.second)),
-        ("FIRST_COUNTRY", Argument::Text(&arguments.first_country)),
-        ("SECOND_COUNTRY", Argument::Text(&arguments.second_country)),
-        ("ORDER", Argument::Text("")),
+        (first, Argument::Text(&arguments.first)),
+        (second, Argument::Text(&arguments.second)),
+        (first_country, Argument::Text(&arguments.first_country)),
+        (second_country, Argument::Text(&arguments.second_country)),
+        (order, Argument::Text("")),
     ];
     if let Some(state) = &arguments.state {
-        held.push(("STATE", Argument::Text(state)));
+        held.push((war_overview::NAME_STATE, Argument::Text(state)));
     }
     if let Some((name, adj)) = &arguments.country {
-        held.push(("COUNTRY", Argument::Text(name)));
-        held.push(("COUNTRY_ADJ", Argument::Text(adj)));
+        let [country, adjective] = war_overview::NAME_COUNTRY;
+        held.push((country, Argument::Text(name)));
+        held.push((adjective, Argument::Text(adj)));
     }
     catalogue::localised_with(&cat.localisation, key, &held, catalogue::View::Plain)
 }
@@ -192,25 +145,20 @@ fn shared_part(facts: &Facts<'_>, names: &CountryNames<'_>, hour: &Hour, p: Pair
     let (instigator, defender, _) = sides(hour, p);
     let goal = first_goal(facts.inputs, hour, p, facts.at)?.filter(|goal| goal.resolved != 0);
     let prefix = facts.prefix.ok_or("native war naming prefix is missing")?;
-    let mut prefix = std::str::from_utf8(prefix).map_err(|_| "native war naming prefix is not UTF-8")?;
+    let prefix = std::str::from_utf8(prefix).map_err(|_| "native war naming prefix is not UTF-8")?;
+    let mut override_key = None;
     if let Some(goal) = goal {
         let token = match facts.inputs.tokens.at(u128::from(goal.type_token), facts.at) {
             Some(Held::Value(literal)) => literal,
             _ => return Err("Not recorded: war goal type token".into()),
         };
         let token = std::str::from_utf8(token).map_err(|_| "war goal type is not UTF-8")?;
-        let override_key = cat.war_names()?.prefix(token)?;
-        if !override_key.is_empty() {
-            prefix = override_key;
-        }
+        override_key = Some(cat.war_names()?.prefix(token)?);
     }
-    let first_tag = &hour.tags[&instigator];
-    let second_tag = &hour.tags[&defender];
-    let pair_key = format!("{prefix}_{first_tag}_{second_tag}");
-    let extra = format!("{pair_key}_{second_tag}");
+    let keys = war_overview::NameKeys::new(prefix, override_key, &hour.tags[&instigator], &hour.tags[&defender]);
     let arguments = (|| -> Result<Arguments, String> {
-        let first = names.name_with(instigator, "_ADJ")?;
-        let second = names.name_with(defender, "_ADJ")?;
+        let first = names.name_with(instigator, war_overview::ADJECTIVE)?;
+        let second = names.name_with(defender, war_overview::ADJECTIVE)?;
         let first_country = names.name(instigator)?;
         let second_country = names.name(defender)?;
         let mut state = String::new();
@@ -220,7 +168,7 @@ fn shared_part(facts: &Facts<'_>, names: &CountryNames<'_>, hour: &Hour, p: Pair
                 state = state_name(facts, goal.first_state)?;
             }
             if let Some(slot) = goal_country(hour, &goal)? {
-                country = Some((names.name(slot)?, names.name_with(slot, "_ADJ")?));
+                country = Some((names.name(slot)?, names.name_with(slot, war_overview::ADJECTIVE)?));
             }
         }
         Ok(Arguments {
@@ -235,11 +183,9 @@ fn shared_part(facts: &Facts<'_>, names: &CountryNames<'_>, hour: &Hour, p: Pair
     Ok(Shared {
         instigator,
         defender,
-        extra_exists: localisation.get(&extra).is_some(),
-        extra,
-        pair_exists: localisation.get(&pair_key).is_some(),
-        pair_key,
-        prefix: prefix.to_owned(),
+        extra_exists: localisation.get(&keys.extra).is_some(),
+        pair_exists: localisation.get(&keys.pair).is_some(),
+        keys,
         arguments,
     })
 }
