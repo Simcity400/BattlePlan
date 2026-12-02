@@ -37,7 +37,7 @@ fn a_map_view_is_asked_for_ready_failed_or_closed_follows_its_recording_and_neve
                     change: match pick % 4 {
                         0 => ViewerChange::Options(ViewerOptions { fog: pick % 8 == 0, ..ViewerOptions::default() }),
                         1 => ViewerChange::Toggle(MapSetting::Fog),
-                        2 => ViewerChange::Camera { mode: [CameraMode::Map, CameraMode::Fly, CameraMode::Walk][pick as usize % 3], overlays: pick % 2 == 0 },
+                        2 => ViewerChange::Aircraft(AircraftStatus { aircraft: Some("fighter".into()), state: [AircraftState::Loading, AircraftState::Ready][pick as usize / 4 % 2].clone() }),
                         _ => ViewerChange::Observe(ObservedCountry { slot: 1, tag: "ZZA".into(), sequence: u64::from(pick % 3) }),
                     },
                 },
@@ -99,66 +99,43 @@ fn map_toggles_resolve_widget_over_campaign_over_global() {
 }
 
 #[test]
-fn viewer_changes_reach_map_reducer_once_with_generation_and_suppress_stale_echoes() {
+fn a_viewer_change_reaches_the_map_once_and_one_made_before_the_newest_instruction_is_stale() {
     let mut map = Map::default();
     map.step(MapEvent::Shows(Some(showing(0, 0))));
-    let [MapEffect::Create { token, .. }] = map.step(MapEvent::Open).effects()[..] else { panic!() };
-    let created_gen = map.generation();
-    assert!(map.step(MapEvent::Created { token }).applied());
+    let [MapEffect::Create { token, generation: made, .. }] = map.step(MapEvent::Open).effects()[..] else { panic!() };
+    let [MapEffect::Configure { generation: configured, .. }] = map.step(MapEvent::Created { token }).effects()[..] else { panic!() };
+    assert_eq!((made, configured), (map.generation(), map.generation()), "the instructions carry the generation the viewer will answer with");
+    let changed = |generation, change| MapEvent::Changed { token, generation, change };
 
-    let opts = ViewerOptions { fog: false, map_mode: Some("supply".into()), ..ViewerOptions::default() };
-    assert_eq!(
-        map.step(MapEvent::Changed { token, generation: created_gen, change: ViewerChange::Options(opts.clone()) }),
-        Outcome::none(),
-        "first viewer change is accepted without echoing Configure back to the viewer"
-    );
-    assert_eq!(map.feedback().options.as_ref(), Some(&opts));
-    assert_eq!(
-        map.step(MapEvent::Changed { token, generation: created_gen, change: ViewerChange::Options(opts) }),
-        Outcome::Ignored(Ignored::Unchanged),
-        "duplicate echo at the same generation is suppressed"
-    );
+    let options = ViewerOptions { map_mode: Some("supply".into()), ..ViewerOptions::default() };
+    assert_eq!(map.step(changed(configured, ViewerChange::Options(options.clone()))), Outcome::none(), "a viewer change is kept and sends nothing back to the viewer");
+    assert_eq!(map.feedback().options.as_ref(), Some(&options));
+    assert_eq!(map.step(changed(configured, ViewerChange::Options(options.clone()))), Outcome::Ignored(Ignored::Unchanged), "the same report twice is taken once");
 
     let modes = vec![MapModeChoice { token: "default".into(), label: "Default".into(), unavailable: None }];
-    assert_eq!(
-        map.step(MapEvent::Changed { token, generation: created_gen, change: ViewerChange::Modes(modes.clone()) }),
-        Outcome::none()
-    );
-    assert_eq!(map.feedback().modes, modes);
-
+    assert_eq!(map.step(changed(configured, ViewerChange::Modes(modes.clone()))), Outcome::none());
     let aircraft = AircraftStatus { aircraft: Some("fighter".into()), state: AircraftState::Ready };
-    assert_eq!(
-        map.step(MapEvent::Changed { token, generation: created_gen, change: ViewerChange::Aircraft(aircraft.clone()) }),
-        Outcome::none()
-    );
-    assert_eq!(map.feedback().aircraft.as_ref(), Some(&aircraft));
+    assert_eq!(map.step(changed(configured, ViewerChange::Aircraft(aircraft.clone()))), Outcome::none());
+    assert_eq!(map.step(changed(configured, ViewerChange::Toggle(MapSetting::Fog))), Outcome::none());
+    assert_eq!((map.feedback().modes.clone(), map.feedback().aircraft.clone(), map.feedback().toggles, map.feedback().last_toggle), (modes, Some(aircraft), 1, Some(MapSetting::Fog)));
 
-    assert_eq!(
-        map.step(MapEvent::Changed { token, generation: created_gen, change: ViewerChange::Observe(ObservedCountry { slot: 3, tag: "ZZA".into(), sequence: 5 }) }),
-        Outcome::none()
-    );
-    assert_eq!(
-        map.step(MapEvent::Changed { token, generation: created_gen, change: ViewerChange::Observe(ObservedCountry { slot: 2, tag: "ZZB".into(), sequence: 4 }) }),
-        Outcome::Ignored(Ignored::Stale),
-        "older observe sequence is rejected"
-    );
+    let observed = |slot, sequence| ViewerChange::Observe(ObservedCountry { slot, tag: "ZZA".into(), sequence });
+    assert_eq!(map.step(changed(configured, observed(3, 5))), Outcome::none());
+    assert_eq!(map.step(changed(configured, observed(2, 4))), Outcome::Ignored(Ignored::Stale), "an older observation is stale");
 
     let fly = Camera { mode: CameraMode::Fly, overlays: true, aircraft: Some("fighter".into()) };
-    assert!(matches!(map.step(MapEvent::Camera(fly)).effects()[..], [MapEffect::Configure { .. }]));
-    let next_gen = map.generation();
-    assert!(next_gen > created_gen);
-
+    let [MapEffect::Configure { generation: newer, .. }] = map.step(MapEvent::Camera(fly)).effects()[..] else { panic!() };
+    assert!(newer > configured);
     assert_eq!(
-        map.step(MapEvent::Changed { token, generation: created_gen, change: ViewerChange::Camera { mode: CameraMode::Map, overlays: false } }),
+        map.step(changed(configured, ViewerChange::Options(ViewerOptions::default()))),
         Outcome::Ignored(Ignored::Stale),
-        "stale generation echo cannot overwrite the host's newer camera state"
+        "a report the viewer made before it was given the newest instruction is a stale echo"
     );
-    assert_eq!(map.camera().mode, CameraMode::Fly);
+    assert_eq!(map.feedback().options.as_ref(), Some(&options));
+    assert_eq!(map.step(changed(newer, ViewerChange::Options(ViewerOptions::default()))), Outcome::none());
 
-    assert_eq!(
-        map.step(MapEvent::Changed { token, generation: next_gen, change: ViewerChange::Camera { mode: CameraMode::Walk, overlays: false } }),
-        Outcome::none(),
-        "current-generation viewer mode change applies once with no Configure echo"
-    );
-    assert_eq!((map.camera().mode, map.camera().overlays), (CameraMode::Walk, false));
+    let [MapEffect::Destroy { .. }, MapEffect::Create { token: again, .. }] = map.step(MapEvent::Retry).effects()[..] else { panic!() };
+    assert_eq!(map.feedback(), &Default::default(), "a new viewer starts with nothing reported");
+    assert_eq!(map.step(changed(newer, ViewerChange::Toggle(MapSetting::Fog))), Outcome::Ignored(Ignored::Stale), "the old viewer's report is stale by its token");
+    assert_ne!(again, token);
 }
