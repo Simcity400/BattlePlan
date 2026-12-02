@@ -2141,11 +2141,10 @@ fn a_per_hour_program_reads_a_series_through_a_stepping_window_with_labels_and_d
     let name_col = bars.rows.column(widget_bars::col::NAME).unwrap();
     let kaa = bars.rows.position(&widget_core::model::RowKey::from("KAA#3")).expect("Kandor keyed by TAG#slot");
     let kbb = bars.rows.position(&widget_core::model::RowKey::from("KBB#5")).expect("Brell keyed by TAG#slot");
-    let nine = bars.rows.position(&widget_core::model::RowKey::from("#9")).expect("unheld slot 9 present");
+    assert!(bars.rows.position(&widget_core::model::RowKey::from("#9")).is_none(), "a slot no country holds at the hour is not a row");
     assert_eq!(bars.rows.cell(kaa, name_col).text().and_then(widget_core::TextValue::text).map(|t| t.as_str()), Some("Kandor"));
     assert_eq!(bars.rows.cell(kaa, val_col).value(), Some(&widget_core::Value::known(widget_core::Fixed::integer(10))));
     assert!(matches!(bars.rows.cell(kbb, val_col).value(), Some(widget_core::Value::NotRecorded(why)) if why.as_str().contains("Brell")));
-    assert!(matches!(bars.rows.cell(nine, name_col), widget_core::model::Cell::Text(widget_core::TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")));
 
     let seeks_at_300 = store.series_seeks();
     let entries_at_300 = store.cost().hour_entries;

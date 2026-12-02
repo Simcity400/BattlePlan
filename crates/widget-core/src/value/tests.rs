@@ -122,8 +122,8 @@ fn sorting_puts_absent_values_last_in_both_directions_and_breaks_ties_by_name_th
     assert!(ranks_zero(Direction::Ascending, values.iter().copied()));
     let below = known(-1.0);
     assert!(ranks_zero(Direction::Descending, values.iter().copied().chain([&below])), "a zero above a value below zero is a place");
-    assert!(Value::Zero.is_zero() && !known(0.5).is_zero() && !at_least(0.0, "Gaps").is_zero());
-    assert!(below.is_below_zero() && !Value::Zero.is_below_zero());
+    assert!(Value::<Fixed>::Zero.is_zero() && !known(0.5).is_zero() && !at_least(0.0, "Gaps").is_zero());
+    assert!(below.is_below_zero() && !Value::<Fixed>::Zero.is_below_zero());
     let huge = Value::known(Fixed::integer(1 << 80));
     let huger = Value::known(Fixed::integer((1 << 80) + 1));
     assert_eq!(

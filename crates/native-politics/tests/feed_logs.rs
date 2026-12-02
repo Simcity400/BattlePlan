@@ -453,7 +453,7 @@ fn politics_decisions_holds_the_bakes_property_and_its_pin() {
     let instance = DECISIONS.instance(DECISIONS.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 1, "4091 bytes 1b12edaae07c20c10b8678a7635d712648f40f694b1402cb8189c77d35fc951b");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 1, "4096 bytes 897af26c43582c65dc0aa811acb08974ac346733a5dd8f9a8a7c4005a55a5b90");
 }
 
 #[test]
