@@ -24,6 +24,7 @@ dashboard-query = { workspace = true }
 dashboard-text = { workspace = true }
 dataset = { workspace = true }
 engine-allocation = { workspace = true }
+game-model = { workspace = true }
 replay-data = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true }
