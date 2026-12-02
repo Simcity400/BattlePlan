@@ -147,7 +147,7 @@ impl Demo {
             i32::try_from(seed % u64::try_from(span.max(1)).unwrap_or(1)).unwrap_or(0)
         };
         let (first, last) = (self.span.first(), self.span.last());
-        for descriptor in dataset::all() {
+        for descriptor in catalogue::datasets().map(dataset::Registration::descriptor) {
             let instance = descriptor.instance(descriptor.defaults());
             let timed = |store: &mut Store, hours: &[i32]| {
                 let start = platform::meter::precise_thread_ns();

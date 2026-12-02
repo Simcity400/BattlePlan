@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dashboard_engine::{BuiltProgram, Clock, Page, Placement, Store};
-use dataset::{Instance, State};
+use dataset::{Instance, Registration, State};
 use scene_marks::{Fades, Rect};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use timeline::Cache;
-use views::{OptionValue, Options, View};
+use views::{OptionValue, Options, Program, View};
 use widget_bars::Bars;
 use widget_core::testing::MonoMeasure;
 use widget_core::body::{Choice, Subject};
@@ -22,6 +22,7 @@ pub struct Pictures {
     pub compared: u32,
     pub equal: u32,
     pub first_difference: Option<(i32, String, String)>,
+    pub not_covered: Vec<(String, String)>,
     pub stopped: bool,
 }
 
@@ -78,28 +79,50 @@ pub(crate) fn difference(shown: &Panel<Bars>, direct: &Panel<Bars>) -> Option<St
 }
 
 pub fn verify_pictures(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &AtomicBool) -> io::Result<Pictures> {
-    pictures_in(opened, cache, samples, seed, stop)
+    let views: Vec<&'static View> = catalogue::views().collect();
+    pictures_in(opened, cache, &views, samples, seed, stop)
 }
 
-fn pictures_in(opened: &Opened, cache: &Cache, samples: u32, seed: u64, stop: &AtomicBool) -> io::Result<Pictures> {
+fn coverage(view: &'static View) -> Result<Vec<Instance>, String> {
+    if !matches!(view.program, Program::Bars(_) | Program::BarsAt(_)) {
+        return Err("its program does not draw bars, and picture verification compares bars only".to_owned());
+    }
+    let sources = options(view, None).map_err(|e| e.to_string()).and_then(|options| view.sources(&options).map_err(|e| e.to_string()))?;
+    for instance in &sources {
+        match catalogue::dataset(instance.name()) {
+            Some(Registration::Chain(_)) => {}
+            Some(Registration::Stream(_)) => return Err(format!("it reads {}, a stream dataset, and picture verification folds table chains only", instance.name())),
+            None => return Err(format!("it reads {}, which no batch registers", instance.name())),
+        }
+    }
+    Ok(sources)
+}
+
+pub(crate) fn pictures_in(opened: &Opened, cache: &Cache, candidates: &[&'static View], samples: u32, seed: u64, stop: &AtomicBool) -> io::Result<Pictures> {
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
     let text = MonoMeasure { em: 0.55 };
     let cx = Ctx::new(&tokens, &styles, &text, 0);
-    let all: Vec<&'static View> = catalogue::views().filter(|view| view.family == views::Family::Bars).collect();
+    let mut out = Pictures::default();
+    let mut all: Vec<&'static View> = Vec::new();
     let mut instances: Vec<Instance> = Vec::new();
-    for view in &all {
-        for instance in view.sources(&options(view, None)?).map_err(|e| io::Error::other(e.to_string()))? {
-            if !instances.contains(&instance) {
-                instances.push(instance);
+    for &view in candidates {
+        match coverage(view) {
+            Ok(sources) => {
+                all.push(view);
+                for instance in sources {
+                    if !instances.contains(&instance) {
+                        instances.push(instance);
+                    }
+                }
             }
+            Err(why) => out.not_covered.push((view.id(), why)),
         }
     }
     let hours = sample_hours(opened.span.first(), opened.span.last(), samples, seed);
     let baked: Vec<(Instance, std::collections::BTreeMap<i32, Arc<State>>)> = instances.iter().map(|i| fresh(opened, i, &hours).map(|states| (i.clone(), states))).collect::<io::Result<_>>()?;
     let mut store = Store::new(cache.clone(), opened.recording.clone(), opened.span, catalogue::dataset);
     let rect = Rect::new(0.0, 0.0, 520.0, 340.0);
-    let mut out = Pictures::default();
     for (i, hour) in hours.into_iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             out.stopped = true;
