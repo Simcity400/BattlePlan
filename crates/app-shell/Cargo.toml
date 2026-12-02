@@ -46,7 +46,9 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 shader-pipeline = { path = "../shader-pipeline" }
 timeline.workspace = true
+video-export.workspace = true
 viewer = { path = "../viewer" }
+viewer-audio = { path = "../viewer-audio" }
 viewer-runtime.workspace = true
 catalogue.workspace = true
 views.workspace = true
