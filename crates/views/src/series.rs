@@ -7,7 +7,7 @@ use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use widget_bars::{BarsBuilder, BarsModel, PartSpec, Who as BarWho};
 use widget_core::model::series::{Exact, Summary, flag};
 use widget_core::model::{Cell, Column, Paint, Row, RowKey, Table, TableDelta, Valid};
-use widget_core::{Art, Direction, Fixed, Format, TextValue, Value};
+use widget_core::{Art, Bound, Direction, Fixed, Format, TextValue, Value};
 use dataset::stream::Dark;
 use widget_time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, Who};
 
@@ -24,10 +24,19 @@ pub struct Look {
     pub absent: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Axis {
+    #[default]
+    Fitted,
+    FromZero,
+    Fixed { min: i64, max: i64 },
+}
+
 pub const LABELS: crate::Read = crate::Read { dataset: &dataset::countries::COUNTRIES, params: &[] };
 pub const HOLDERS: crate::Read = crate::Read { dataset: &dataset::holders::HOLDERS, params: &[] };
 pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 pub const PART_OPTIONS: &[crate::OptionSpec] = &[COUNTRY];
+pub const EACH_OPTIONS: &[crate::OptionSpec] = &[COUNTRIES, COUNTRY];
 
 pub const fn part_key(slot: u64, part: u32) -> u64 {
     (slot << 32) | part as u64
@@ -131,6 +140,7 @@ pub fn state(descriptor: &Descriptor, held: &BTreeMap<u64, Held>) -> Arc<State> 
         };
         let value = match h {
             Held::Value(v) => Fixed::new(i128::from(*v), decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
+            Held::AtLeast(v, why) => Fixed::new(i128::from(*v), decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
             Held::Missing(why) => Value::NotRecorded(reason(why)),
             Held::Dark(dark) => Value::NotRecorded(reason(dark.reason())),
             Held::Absent => continue,
@@ -326,12 +336,18 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         let mut raw_values: Vec<(Arc<str>, Value)> = Vec::with_capacity(parts.len());
         let mut sum = Fixed::ZERO;
         let mut missing_whole: Option<Value> = None;
+        let mut bounded: Option<(widget_core::Reason, Bound)> = None;
         let mut negative: Option<(Arc<str>, Fixed)> = None;
         for (&part, spec) in parts.iter().zip(&specs) {
             let val = entry.get(&part).cloned().unwrap_or_else(|| Value::NotApplicable(reason(look.absent)));
             match &val {
                 Value::NotRecorded(why) if missing_whole.is_none() => missing_whole = Some(Value::NotRecorded(why.clone())),
                 _ => {
+                    if let Value::Partial { reason, bound, .. } = &val
+                        && bounded.as_ref().is_none_or(|(_, held)| *held == Bound::AtLeast)
+                    {
+                        bounded = Some((reason.clone(), *bound));
+                    }
                     if let Some(n) = val.measured() {
                         if n.is_negative() && negative.is_none() {
                             negative = Some((spec.label.clone(), n));
@@ -346,9 +362,10 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
             }
             raw_values.push((spec.key.clone(), val));
         }
-        let whole = match missing_whole {
-            Some(missing) => missing,
-            None => Value::known(sum),
+        let whole = match (missing_whole, bounded) {
+            (Some(missing), _) => missing,
+            (None, Some((why, bound))) => Value::partial(sum, why, bound),
+            (None, None) => Value::known(sum),
         };
         let row_parts = match negative {
             Some((label, n)) => {
@@ -384,7 +401,8 @@ enum Keys {
     #[default]
     Countries,
     Part(u32),
-    Parts { parts: &'static Parts, names: Labels, tag: Result<Arc<str>, Arc<str>> },
+    Parts { parts: &'static Parts, names: Labels, tag: Result<Arc<str>, Arc<str>>, lone: bool },
+    Each { parts: &'static Parts, names: Labels, countries: Result<Vec<usize>, Arc<str>> },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -414,6 +432,35 @@ struct Plan {
     follow: Option<Arc<str>>,
 }
 
+fn each_of(id: &str) -> Option<(&str, u32)> {
+    let (country, part) = id.rsplit_once("~part")?;
+    Some((country, part.parse().ok()?))
+}
+
+fn joined(name: TextValue, part: Option<&str>) -> TextValue {
+    let Some(part) = part else { return name };
+    let text = |t: &widget_core::Text| widget_core::Text::new(format!("{} · {part}", t.as_str()));
+    match name {
+        TextValue::Known(t) => text(&t).map_or(TextValue::Known(t), TextValue::Known),
+        TextValue::Partial { text: t, reason, bound } => match text(&t) {
+            Ok(joined) => TextValue::Partial { text: joined, reason, bound },
+            Err(_) => TextValue::Partial { text: t, reason, bound },
+        },
+        other => other,
+    }
+}
+
+fn shared_paints(ranks: &[u64]) -> Vec<Paint> {
+    let mut distinct: Vec<u64> = Vec::new();
+    for rank in ranks {
+        if !distinct.contains(rank) {
+            distinct.push(*rank);
+        }
+    }
+    let colours = paints(&distinct);
+    ranks.iter().map(|rank| colours[distinct.iter().position(|d| d == rank).unwrap_or(0)]).collect()
+}
+
 fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
     let rest = id.strip_prefix("part")?;
     match rest.split_once('@') {
@@ -432,8 +479,38 @@ impl Lines {
     }
 
     pub fn parts(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
+        Lines::parts_of(options.country(COUNTRY.name), beside, parts, false)
+    }
+
+    pub fn each(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
+        let chosen = options.countries(COUNTRIES.name);
+        if chosen.len() < 2 {
+            return Lines::parts_of(chosen.first().map(|tag| &**tag).or(options.country(COUNTRY.name)), beside, parts, true);
+        }
         let labels = Labels::of(beside);
-        let tag = match (options.country(COUNTRY.name), labels.why(), labels.tenancy()) {
+        let countries = match (labels.why(), labels.tenancy()) {
+            (Some(why), _) => Err(Arc::clone(why)),
+            (None, None) => Err(Arc::from(NO_HISTORY)),
+            (None, Some(tenancy)) => {
+                let held: Vec<usize> = chosen.iter().flat_map(|tag| tenancy.countries(tag).iter().copied()).collect();
+                if held.is_empty() {
+                    let tags: Vec<&str> = chosen.iter().map(|tag| &**tag).collect();
+                    Err(Arc::from(format!("world.holders holds none of the chosen countries ({}) up to this hour, so their parts cannot be found.", tags.join(", "))))
+                } else {
+                    Ok(held)
+                }
+            }
+        };
+        let names = match parts.names {
+            Names::Labels(source) => Labels::from(beside, source),
+            Names::Columns(_) => Labels::default(),
+        };
+        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries } }
+    }
+
+    fn parts_of(chosen: Option<&str>, beside: &Beside<'_>, parts: &'static Parts, lone: bool) -> Lines {
+        let labels = Labels::of(beside);
+        let tag = match (chosen, labels.why(), labels.tenancy()) {
             (None, _, _) => Err(Arc::from(UNCHOSEN)),
             (Some(_), Some(why), _) => Err(Arc::clone(why)),
             (Some(_), None, None) => Err(Arc::from(NO_HISTORY)),
@@ -444,12 +521,12 @@ impl Lines {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag } }
+        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag, lone } }
     }
 
     fn check(&self) -> Result<(), String> {
         match &self.keys {
-            Keys::Parts { tag: Err(why), .. } => Err(why.to_string()),
+            Keys::Parts { tag: Err(why), .. } | Keys::Each { countries: Err(why), .. } => Err(why.to_string()),
             _ => Ok(()),
         }
     }
@@ -458,27 +535,27 @@ impl Lines {
         match &self.keys {
             Keys::Countries => true,
             Keys::Part(part) => split(key).1 == *part,
-            Keys::Parts { parts, .. } => parts.role(split(key).1).is_some(),
+            Keys::Parts { parts, .. } | Keys::Each { parts, .. } => parts.role(split(key).1).is_some(),
         }
     }
 
     fn key_of(&self, slot: u64) -> u64 {
         match &self.keys {
             Keys::Part(part) => part_key(slot, *part),
-            Keys::Countries | Keys::Parts { .. } => slot,
+            Keys::Countries | Keys::Parts { .. } | Keys::Each { .. } => slot,
         }
     }
 
     fn owner(&self, key: u64) -> u64 {
         match &self.keys {
             Keys::Countries => key,
-            Keys::Part(_) | Keys::Parts { .. } => split(key).0,
+            Keys::Part(_) | Keys::Parts { .. } | Keys::Each { .. } => split(key).0,
         }
     }
 
     fn form(&self) -> (Form, bool) {
         match &self.keys {
-            Keys::Parts { parts, .. } => (parts.form, parts.area),
+            Keys::Parts { parts, .. } | Keys::Each { parts, .. } => (parts.form, parts.area),
             Keys::Countries | Keys::Part(_) => (Form::Lines, false),
         }
     }
@@ -488,7 +565,7 @@ impl Lines {
     }
 
     fn ranks(&self) -> bool {
-        self.chosen.is_empty() && self.top.is_some() && !matches!(self.keys, Keys::Parts { .. })
+        self.chosen.is_empty() && self.top.is_some() && !matches!(self.keys, Keys::Parts { .. } | Keys::Each { .. })
     }
 
     fn by_tag(&self, tag: &str) -> Vec<u64> {
@@ -560,12 +637,27 @@ impl Lines {
                     }
                 }
             }
+            Keys::Each { countries, .. } => {
+                let Ok(countries) = countries else { return };
+                let part = split(key).1;
+                for (a, z, held) in tenancy.timeline(owner, from, to) {
+                    if let Holding::One(country) = held
+                        && countries.contains(&country)
+                    {
+                        out(Arc::from(format!("{}~part{part}", tenancy.id(country))), a, z);
+                    }
+                }
+            }
         }
     }
 
     fn rank(&self, id: &Arc<str>) -> Rank {
         if let Ok(key) = id.parse::<u64>() {
             return (self.owner(key), 0, key, Arc::clone(id));
+        }
+        if let (Some((country, part)), Keys::Each { .. }) = (each_of(id), &self.keys) {
+            let seed = self.labels.tenancy().and_then(|t| t.country(country).map(|c| t.seed(c))).unwrap_or(u64::MAX);
+            return (seed, 1, u64::from(part), Arc::clone(id));
         }
         if let Some((part, country)) = part_of(id) {
             return (u64::from(part), u8::from(country.is_some()), 0, Arc::clone(id));
@@ -597,7 +689,7 @@ impl Lines {
             });
         }
         let followed: Vec<Arc<str>> = self.follow.as_deref().map(|tag| self.country_ids(tenancy, tag)).unwrap_or_default();
-        let allowed: Option<BTreeSet<Arc<str>>> = if matches!(self.keys, Keys::Parts { .. }) {
+        let allowed: Option<BTreeSet<Arc<str>>> = if matches!(self.keys, Keys::Parts { .. } | Keys::Each { .. }) {
             None
         } else if !self.chosen.is_empty() {
             Some(self.chosen.iter().flat_map(|tag| self.country_ids(tenancy, tag)).chain(followed.iter().cloned()).collect())
@@ -642,8 +734,22 @@ impl Lines {
             };
             return (name, None, None, Role::Primary);
         }
-        if let (Some((part, country)), Keys::Parts { parts, names, .. }) = (part_of(id), &self.keys) {
+        if let (Some((country, part)), Keys::Each { parts, names, .. }) = (each_of(id), &self.keys) {
             let role = parts.role(part).unwrap_or(Role::Primary);
+            let label = Self::part_label(parts, names, part);
+            return match self.labels.tenancy().and_then(|t| t.country(country)) {
+                Some(country) => {
+                    let (name, paint, art) = self.labels.country_who(country);
+                    (joined(name, label.as_deref()), paint, art, role)
+                }
+                None => (TextValue::NotRecorded(reason(NOBODY)), None, None, role),
+            };
+        }
+        if let (Some((part, country)), Keys::Parts { parts, names, lone, .. }) = (part_of(id), &self.keys) {
+            let role = match parts.role(part).unwrap_or(Role::Primary) {
+                Role::Comparison if *lone => Role::Primary,
+                role => role,
+            };
             if let Some(country) = country.and_then(|c| names.tenancy().and_then(|t| t.country(c))) {
                 let (name, paint, art) = names.country_who(country);
                 return (name, paint, art, role);
@@ -669,6 +775,20 @@ impl Lines {
                 (name, paint, art, Role::Primary)
             }
             None => (TextValue::NotRecorded(reason(NOBODY)), None, None, Role::Primary),
+        }
+    }
+
+    fn part_label(parts: &Parts, names: &Labels, part: u32) -> Option<String> {
+        match parts.names {
+            Names::Columns(descriptor) => descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() }),
+            Names::Labels(_) => names.who(u64::from(part)).0.text().map(|t| t.as_str().to_owned()),
+        }
+    }
+
+    fn colours(&self, ranks: &[u64]) -> Vec<Paint> {
+        match self.keys {
+            Keys::Each { .. } => shared_paints(ranks),
+            _ => paints(ranks),
         }
     }
 
@@ -703,6 +823,7 @@ const UNSCALED: &str = "The stored value does not fit the chart's number at this
 pub fn value(look: &Look, held: &Held) -> Value {
     match held {
         Held::Value(v) => Fixed::new(i128::from(*v), look.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
+        Held::AtLeast(v, why) => Fixed::new(i128::from(*v), look.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
         Held::Missing(why) => Value::NotRecorded(reason(why)),
         Held::Dark(dark) => Value::NotRecorded(reason(dark.reason())),
         Held::Absent => Value::NotApplicable(reason(look.absent)),
@@ -787,7 +908,7 @@ fn coverage_changes(bands: &mut Vec<Band>, hour: i32, held: &Held) {
     let open = bands.last_mut().filter(|g| g.1.is_none());
     let now = match held {
         Held::Dark(dark) => Some(explained(dark)),
-        Held::Missing(_) | Held::Value(_) | Held::Absent => None,
+        Held::Missing(_) | Held::Value(_) | Held::AtLeast(..) | Held::Absent => None,
     };
     match (now, open) {
         (Some((kind, why)), None) => bands.push((hour, None, kind, why)),
@@ -920,7 +1041,7 @@ impl Window<'_> {
             match segs.iter().find(|(_, a, z)| *a <= s && *z >= e) {
                 Some(&(key, ..)) => {
                     sums.push(held(bucket.get(&key), look.decimals));
-                    extremes.push(bucket.get(&key).map_or((0, 0), |b| (b.sum.min, b.sum.max)));
+                    extremes.push(bucket.get(&key).map_or((0, 0), |b| b.sum.extent()));
                 }
                 None if segs.iter().any(|(_, a, z)| *a <= e && *z >= s) => {
                     sums.push(Summary { flags: flag::MISSING | BREAKS, ..Summary::EMPTY });
@@ -938,6 +1059,12 @@ impl Window<'_> {
 }
 
 pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    chart_with(look, Axis::Fitted, lines, slice, hour)
+}
+
+const AXIS_EMPTY: &str = "The view declares a fixed axis whose top is not above its bottom";
+
+pub fn chart_with(look: &Look, axis: Axis, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     lines.check()?;
     let read = read_of(slice)?;
     let shift = read.shift;
@@ -962,7 +1089,7 @@ pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Val
     let keys: Vec<u64> = stored.iter().chain(changed.keys()).copied().filter(|&key| lines.admits(key)).collect::<BTreeSet<u64>>().into_iter().collect();
     let values = if lines.ranks() { slice.window.values_at(hour) } else { None };
     let plan = lines.plan(&keys, first, hour.max(first), values.as_deref());
-    let colours = paints(&plan.lines.iter().map(|line| line.rank.0).collect::<Vec<u64>>());
+    let colours = lines.colours(&plan.lines.iter().map(|line| line.rank.0).collect::<Vec<u64>>());
     let hourly = if shift == 0 { read.hourly() } else { None };
     let (form, area) = lines.form();
     let mut b = match form {
@@ -972,6 +1099,19 @@ pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Val
     };
     if look.step {
         b.step();
+    }
+    match axis {
+        Axis::Fitted => {}
+        Axis::FromZero => {
+            b.min(Fixed::ZERO);
+        }
+        Axis::Fixed { min, max } => match (Fixed::new(i128::from(min), look.decimals), Fixed::new(i128::from(max), look.decimals)) {
+            (Ok(lo), Ok(hi)) if hi > lo => {
+                b.min(lo);
+                b.max(hi);
+            }
+            _ => return Err(AXIS_EMPTY.to_owned()),
+        },
     }
     if area {
         b.area();
@@ -1016,7 +1156,7 @@ pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Val
             continue;
         }
         let sums: Vec<Summary> = read.closed.iter().map(|m| held(m.get(&key), look.decimals)).collect();
-        let exact = Exact::new(look.decimals, read.closed.iter().map(|m| m.get(&key).map_or((0, 0), |b| (b.sum.min, b.sum.max))).collect());
+        let exact = Exact::new(look.decimals, read.closed.iter().map(|m| m.get(&key).map_or((0, 0), |b| b.sum.extent())).collect());
         let enter = read.entered.get(&key).map(|held| (edge - 1, value(look, held)));
         b.line(&line.id, who).window(shift, origin, sums, Some(exact), enter).readings(readings);
     }
@@ -1117,6 +1257,9 @@ pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeCha
             }
         }
         let mut looks = TableDelta::default();
+        if !fresh.is_empty() && matches!(lines.keys, Keys::Each { .. }) {
+            return Err(RESELECTED.to_owned());
+        }
         if !fresh.is_empty() {
             let mut fresh: Vec<(Rank, Arc<str>)> = fresh.into_iter().map(|id| (lines.rank(&id), id)).collect();
             fresh.sort_unstable_by(|a, b| a.0.cmp(&b.0));

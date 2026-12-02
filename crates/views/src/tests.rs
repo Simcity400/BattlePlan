@@ -1814,3 +1814,172 @@ fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hou
     let projected6 = crate::history::timeline(&flat_look, &beside, &crate::window::Slice { window, through: 6 }, 6).unwrap();
     assert_eq!(*stepped, *projected6, "stepped timeline with labels and 1-hour event equals freshly projected timeline");
 }
+
+const BELOW: &str = "Some of these losses have no recorded country, so this is the least it lost";
+
+#[test]
+fn a_lower_bound_is_drawn_and_spoken_as_at_least_at_every_zoom_never_as_a_break_or_an_exact_value() {
+    use widget_time_chart::Answer;
+    let mut source = series_hours(0, 63, |hour, out| {
+        out.lit();
+        match hour {
+            0 => out.set(3, Stored::Value(10)),
+            12 => out.set(3, Stored::AtLeast(15, Arc::from(BELOW))),
+            30 => out.set(3, Stored::AtLeast(18, Arc::from(BELOW))),
+            50 => out.set(3, Stored::Value(30)),
+            _ => {}
+        }
+    });
+    let side = || crate::Side::Read(holders_state(&[("AAA", 3, 0, None, "Alpha", 1)]));
+    let all = vec![("top".to_owned(), OptionValue::Count(None))];
+    let lines = lines_with(side(), all);
+    let alpha = RowKey::from("AAA");
+    for shift in [0, 4] {
+        let mut played = Played::open(&mut source, 0, 25, shift);
+        let mut stepped = crate::series::chart(&score_look(), &lines, &played.slice(25), 25).unwrap();
+        let gains = played.extend(&mut source, 63);
+        crate::series::step(&score_look(), &lines, &played.slice(63), &mut stepped, &gains, 63).unwrap();
+        let projected = crate::series::chart(&score_look(), &lines, &played.slice(63), 63).unwrap();
+        assert_eq!(*stepped, *projected, "shift {shift}: a lower bound steps in as a projection draws it");
+        if shift != 0 {
+            continue;
+        }
+        for hour in [33, 40] {
+            match projected.answer(&alpha, hour) {
+                Some(Answer::At { value: value @ Value::Partial { bound: widget_core::Bound::AtLeast, .. }, .. }) => {
+                    assert_eq!(value.measured(), Some(Fixed::from(18)), "shift {shift} hour {hour}: the bound's figure");
+                    let spoken = widget_core::fact::printed(&value, &widget_core::Format::Integer).spoken;
+                    assert_eq!(spoken, format!("at least 18: {BELOW}"), "shift {shift} hour {hour}: the tooltip and the spoken text say at least, with the reason");
+                }
+                other => panic!("shift {shift} hour {hour}: a lower bound is read as at least, never exact nor missing: {other:?}"),
+            }
+        }
+        assert!(matches!(projected.answer(&alpha, 55), Some(Answer::At { value: Value::Known(_), .. })), "an exact value after the bound is exact again");
+    }
+    let played = Played::open(&mut source, 0, 63, 4);
+    let coarse = crate::series::chart(&score_look(), &lines, &played.slice(63), 63).unwrap();
+    let flags = held_flags(&coarse, "AAA", 5);
+    assert!(flags & flag::PARTIAL != 0 && flags & flag::EXACT != 0 && flags & flag::VALUE != 0, "a bucket holding exact hours and lower bounds is drawn as held, partly at least: {flags:#b}");
+    assert_eq!(flags & (flag::MISSING | flag::BREAK_BEFORE | flag::BREAK_AFTER), 0, "a lower bound never breaks the line: {flags:#b}");
+    for (hour, extents) in [(20, (15.0, 18.0)), (33, (18.0, 18.0))] {
+        match coarse.answer(&alpha, hour) {
+            Some(Answer::Held { sum, exact, .. }) => {
+                assert!(sum.is_partial() && !sum.is_exact() && sum.has_value(), "hour {hour}: a bucket of lower bounds only is all partial and unbroken: {sum:?}");
+                assert_eq!(exact.map(|(lo, hi)| (lo.approx_f64(), hi.approx_f64())), Some(extents), "hour {hour}: its extents are the stored bounds");
+            }
+            other => panic!("hour {hour}: a coarse bucket of lower bounds is held: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_view_declares_its_axis_as_fixed_bounds_from_zero_or_fitted_and_a_step_keeps_it() {
+    use crate::series::{Axis, chart_with, step};
+    let look = crate::series::Look { measure: "Made-up share", format: widget_core::Format::RecordedPercent, decimals: 3, step: true, absent: NO_ROW };
+    let mut source = series_hours(0, 40, |hour, out| {
+        out.lit();
+        out.set(3, Stored::Value(40_000 + i64::from(hour) * 100));
+    });
+    let lines = lines_with(crate::Side::Read(holders_state(&[("AAA", 3, 0, None, "Alpha", 1)])), vec![("top".to_owned(), OptionValue::Count(None))]);
+    let bounds = |axis: Axis, played: &Played, at: i32| {
+        let rule = chart_with(&look, axis, &lines, &played.slice(at), at).unwrap().spec().axis.clone();
+        (rule.min.map(Fixed::approx_f64), rule.max.map(Fixed::approx_f64), rule.full.map(Fixed::approx_f64))
+    };
+    let mut played = Played::open(&mut source, 0, 20, 0);
+    assert_eq!(bounds(Axis::Fixed { min: 0, max: 100_000 }, &played, 20), (Some(0.0), Some(100.0), None), "a fixed axis in stored units at the look's decimals: 0 to 100%");
+    assert_eq!(bounds(Axis::Fixed { min: -100_000, max: 100_000 }, &played, 20), (Some(-100.0), Some(100.0), None), "a signed fixed axis");
+    assert_eq!(bounds(Axis::FromZero, &played, 20), (Some(0.0), None, None), "from zero fixes only the bottom");
+    assert_eq!(bounds(Axis::Fitted, &played, 20), (None, None, None), "fitted is today's rule");
+    assert_eq!(crate::series::chart(&look, &lines, &played.slice(20), 20).unwrap().spec().axis, widget_time_chart::AxisRule::default(), "a view that declares nothing is fitted");
+    assert!(chart_with(&look, Axis::Fixed { min: 5, max: 5 }, &lines, &played.slice(20), 20).is_err_and(|why| why.contains("fixed axis")), "an empty fixed axis is refused by name");
+    let axis = Axis::Fixed { min: 0, max: 100_000 };
+    let mut stepped = chart_with(&look, axis, &lines, &played.slice(20), 20).unwrap();
+    let gains = played.extend(&mut source, 40);
+    step(&look, &lines, &played.slice(40), &mut stepped, &gains, 40).unwrap();
+    assert_eq!(*stepped, *chart_with(&look, axis, &lines, &played.slice(40), 40).unwrap(), "a step keeps the declared axis");
+}
+
+static POWER: dataset::Descriptor = dataset::Descriptor {
+    name: "test.power",
+    version: 1,
+    title: "Invented power",
+    shape: dataset::Shape::Series,
+    key: "(slot << 32) | part",
+    columns: &[dataset::ColumnSpec::new("power", dataset::CellKind::Value, "power").label("Power"), dataset::ColumnSpec::new("most", dataset::CellKind::Value, "most").label("Maximum")],
+    cadence: dataset::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "none",
+};
+static WITH_CEILING: crate::series::Parts = crate::series::Parts { drawn: &[(0, widget_time_chart::Role::Primary), (1, widget_time_chart::Role::Ceiling)], ..crate::series::Parts::lines(crate::series::Names::Columns(&POWER)) };
+static WITH_COMPARISON: crate::series::Parts = crate::series::Parts { drawn: &[(0, widget_time_chart::Role::Primary), (1, widget_time_chart::Role::Comparison)], ..crate::series::Parts::lines(crate::series::Names::Columns(&POWER)) };
+
+#[test]
+fn several_countries_are_each_drawn_with_their_parts_in_one_colour_and_a_role_decides_each_parts_stroke() {
+    use crate::series::{EACH_OPTIONS, Lines, chart, part_key, step};
+    use widget_time_chart::Role;
+    let mut source = series_hours(0, 30, |hour, out| {
+        out.lit();
+        let alpha = if hour < 15 { 3 } else { 7 };
+        if hour == 15 {
+            out.gone(part_key(3, 0));
+            out.gone(part_key(3, 1));
+        }
+        out.set(part_key(alpha, 0), Stored::Value(10 + i64::from(hour)));
+        out.set(part_key(alpha, 1), Stored::Value(50));
+        out.set(part_key(5, 0), Stored::Value(7));
+        out.set(part_key(5, 1), Stored::Value(9));
+        out.set(part_key(9, 0), Stored::Value(1));
+    });
+    let side = crate::Side::Read(holders_state(&[("AAA", 3, 0, Some(14), "Alpha", 1), ("AAA", 7, 15, None, "Alpha", 1), ("BBB", 5, 0, None, "Beta", 2), ("CCC", 9, 0, None, "Gamma", 3)]));
+    let reads = [crate::series::HOLDERS];
+    let sides = [side];
+    let beside = crate::Beside::new(&reads, &sides);
+    let options = |countries: &[&str], country: Option<&str>| {
+        let mut given = vec![("countries".to_owned(), OptionValue::Countries(countries.iter().map(|&t| Arc::from(t)).collect()))];
+        given.extend(country.map(|tag| ("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))));
+        crate::Options::of(EACH_OPTIONS, given).unwrap()
+    };
+    let looks = |m: &widget_time_chart::TimeChartModel| m.keys().map(|k| (k.as_str().to_owned(), m.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), m.role(k), m.paint(k))).collect::<Vec<_>>();
+    let mut played = Played::open(&mut source, 0, 20, 0);
+    let several = Lines::each(&options(&["AAA", "BBB"], Some("CCC")), &beside, &WITH_CEILING);
+    let mut model = chart(&score_look(), &several, &played.slice(20), 20).unwrap();
+    assert_eq!(
+        looks(&model),
+        [
+            ("AAA~part0".to_owned(), Some("Alpha · Power".to_owned()), Role::Primary, Paint::Series(1)),
+            ("AAA~part1".to_owned(), Some("Alpha · Maximum".to_owned()), Role::Ceiling, Paint::Series(1)),
+            ("BBB~part0".to_owned(), Some("Beta · Power".to_owned()), Role::Primary, Paint::Series(2)),
+            ("BBB~part1".to_owned(), Some("Beta · Maximum".to_owned()), Role::Ceiling, Paint::Series(2)),
+        ],
+        "each chosen country with each part, in its country's colour, the part's role deciding its stroke; the header country is not added to a chosen comparison"
+    );
+    let gains = played.extend(&mut source, 30);
+    step(&score_look(), &several, &played.slice(30), &mut model, &gains, 30).unwrap();
+    let projected = chart(&score_look(), &several, &played.slice(30), 30).unwrap();
+    assert_eq!(*model, *projected, "a comparison steps as it projects");
+    let mut early = Played::open(&mut source, 0, 10, 0);
+    let mut before = chart(&score_look(), &several, &early.slice(10), 10).unwrap();
+    let gains = early.extend(&mut source, 20);
+    assert!(step(&score_look(), &several, &early.slice(20), &mut before, &gains, 20).is_err_and(|why| why.contains("projected again")), "a holder change inside the stepped hours projects again");
+    let power = |m: &widget_time_chart::TimeChartModel, hour: i32| match m.answer(&RowKey::from("AAA~part0"), hour) {
+        Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+        other => panic!("Alpha's power at {hour}: {other:?}"),
+    };
+    assert_eq!((power(&projected, 10), power(&projected, 20)), (Some(Fixed::from(20)), Some(Fixed::from(30))), "a country's part follows it from slot to slot");
+    let followed = chart(&score_look(), &Lines::each(&options(&[], Some("BBB")), &beside, &WITH_CEILING), &played.slice(30), 30).unwrap();
+    assert_eq!(
+        looks(&followed).into_iter().map(|(k, n, r, _)| (k, n, r)).collect::<Vec<_>>(),
+        [("part0".to_owned(), Some("Power".to_owned()), Role::Primary), ("part1".to_owned(), Some("Maximum".to_owned()), Role::Ceiling)],
+        "with no countries chosen it follows the header's country, as the parts of one country"
+    );
+    let one = chart(&score_look(), &Lines::each(&options(&["CCC"], Some("BBB")), &beside, &WITH_CEILING), &played.slice(30), 30).unwrap();
+    assert_eq!(one.keys().map(|k| k.as_str().to_owned()).collect::<Vec<_>>(), ["part0"], "one chosen country is its parts, ahead of the header's");
+    let roles = |m: &widget_time_chart::TimeChartModel| m.keys().map(|k| m.role(k)).collect::<Vec<_>>();
+    let lone = chart(&score_look(), &Lines::each(&options(&[], Some("AAA")), &beside, &WITH_COMPARISON), &played.slice(30), 30).unwrap();
+    assert_eq!(roles(&lone), [Role::Primary, Role::Primary], "one country's parts differ by colour, so a comparison part is drawn as a value");
+    let pair = chart(&score_look(), &Lines::each(&options(&["AAA", "BBB"], None), &beside, &WITH_COMPARISON), &played.slice(30), 30).unwrap();
+    assert_eq!(roles(&pair), [Role::Primary, Role::Comparison, Role::Primary, Role::Comparison], "beside other countries a part sharing its country's colour is drawn in its role");
+    assert!(chart(&score_look(), &Lines::each(&options(&[], None), &beside, &WITH_CEILING), &played.slice(30), 30).is_err(), "nothing chosen and no header country is refused");
+    assert!(chart(&score_look(), &Lines::each(&options(&["ZZA", "ZZB"], None), &beside, &WITH_CEILING), &played.slice(30), 30).is_err_and(|why| why.contains("ZZA")), "chosen countries never held are refused by name");
+}

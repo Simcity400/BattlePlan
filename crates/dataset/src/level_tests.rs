@@ -15,11 +15,13 @@ use crate::stream_replay::SeriesReplay;
 pub(crate) const ABSENT: &str = "Scores holds no row for this country at this hour";
 const WHY: [&str; 3] = ["the total was not recorded", "the inputs were not complete", GAP];
 const GAP: &str = "No session was recorded at this hour";
+const BOUND: [&str; 2] = ["some losses have no recorded country", "raids in a gap are not counted"];
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Op {
     Set(u8, u8),
     Missing(u8, u8),
+    AtLeast(u8, u8, u8),
     Gone(u8),
 }
 
@@ -31,7 +33,7 @@ pub(crate) enum Hour {
 }
 
 fn hour() -> impl Strategy<Value = Hour> {
-    let op = prop_oneof![6 => (0..6u8, 0..5u8).prop_map(|(k, v)| Op::Set(k, v)), 1 => (0..6u8, 0..2u8).prop_map(|(k, w)| Op::Missing(k, w)), 1 => (0..6u8).prop_map(Op::Gone)];
+    let op = prop_oneof![6 => (0..6u8, 0..5u8).prop_map(|(k, v)| Op::Set(k, v)), 1 => (0..6u8, 0..2u8).prop_map(|(k, w)| Op::Missing(k, w)), 1 => (0..6u8, 0..5u8, 0..2u8).prop_map(|(k, v, w)| Op::AtLeast(k, v, w)), 1 => (0..6u8).prop_map(Op::Gone)];
     prop_oneof![
         30 => (proptest::bool::weighted(0.03), proptest::collection::vec(op, 0..3)).prop_map(|(fresh, ops)| Hour::Lit { fresh, ops }),
         1 => (0..3u8).prop_map(Hour::Blind),
@@ -69,6 +71,10 @@ pub(crate) fn write(first: i32, hours: &[Hour], seeds: &[i32]) -> Vec<(i32, Vec<
                         Op::Missing(k, w) => {
                             held.insert(k, ());
                             out.set(u64::from(k), Reading::Missing(Arc::from(WHY[usize::from(w)])));
+                        }
+                        Op::AtLeast(k, v, w) => {
+                            held.insert(k, ());
+                            out.set(u64::from(k), Reading::AtLeast(i64::from(v), Arc::from(BOUND[usize::from(w)])));
                         }
                         Op::Gone(k) => {
                             held.remove(&k);
@@ -362,6 +368,39 @@ fn chunked(first: i32, hours: &[Hour], starts: &[i32]) -> Read {
         })
         .collect();
     read(&built).unwrap()
+}
+
+fn fnv(bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn exact_plan() -> Vec<Hour> {
+    (0..600)
+        .map(|i: u32| match i % 97 {
+            40..=42 => Hour::Gap,
+            70 => Hour::Blind(1),
+            _ => {
+                let k = u8::try_from(i % 6).unwrap_or(0);
+                let ops = match i % 11 {
+                    3 => vec![Op::Missing(k, u8::from(i % 2 == 0))],
+                    7 => vec![Op::Gone(k)],
+                    _ => vec![Op::Set(k, u8::try_from(i % 5).unwrap_or(0)), Op::Set((k + 1) % 6, u8::try_from(i % 3).unwrap_or(0))],
+                };
+                Hour::Lit { fresh: i % 211 == 0, ops }
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_series_without_a_lower_bound_stores_exactly_the_bytes_it_stored_before_lower_bounds_existed() {
+    let hours = exact_plan();
+    let stream = write(0, &hours, &[256, 512]);
+    let levels: Vec<[Vec<(i32, Vec<u8>)>; LEVELS.len()]> = [(0, 255), (256, 511), (512, 599)].iter().map(|&(a, z)| level::build(Span::new(a, z).unwrap(), &stream[usize::try_from(a).unwrap()..=usize::try_from(z).unwrap()]).unwrap()).collect();
+    let hour_bytes: Vec<u8> = stream.iter().flat_map(|(_, b)| b.iter().copied()).collect();
+    let level_bytes: Vec<u8> = levels.iter().flat_map(|chunk| chunk.iter().flat_map(|level| level.iter().flat_map(|(_, b)| b.iter().copied()))).collect();
+    let counted = (hour_bytes.len(), fnv(hour_bytes), level_bytes.len(), fnv(level_bytes));
+    assert_eq!(counted, (3_327, 16_351_254_506_487_491_365, 6_546, 252_460_640_026_169_312), "the hour stream and its three levels of a series holding values, missing readings, absences, a gap and a blind hour, but no lower bound");
 }
 
 #[test]

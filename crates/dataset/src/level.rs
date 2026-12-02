@@ -48,20 +48,44 @@ pub struct Sum {
     pub last: i64,
     pub min: i64,
     pub max: i64,
+    pub partial_min: i64,
+    pub partial_max: i64,
     pub flags: u8,
+}
+
+fn extent(a: (bool, i64, i64), b: (bool, i64, i64)) -> (i64, i64) {
+    match (a.0, b.0) {
+        (true, true) => (a.1.min(b.1), a.2.max(b.2)),
+        (true, false) => (a.1, a.2),
+        (false, true) => (b.1, b.2),
+        (false, false) => (0, 0),
+    }
 }
 
 const BREAKS: u8 = flag::BREAK_BEFORE | flag::BREAK_AFTER;
 
 impl Sum {
-    pub const EMPTY: Sum = Sum { first: 0, last: 0, min: 0, max: 0, flags: 0 };
+    pub const EMPTY: Sum = Sum { first: 0, last: 0, min: 0, max: 0, partial_min: 0, partial_max: 0, flags: 0 };
 
     pub fn held(state: &Held) -> Sum {
         match state {
             Held::Absent => Sum { flags: flag::ABSENT | BREAKS, ..Sum::EMPTY },
             Held::Missing(_) | Held::Dark(_) => Sum { flags: flag::MISSING | BREAKS, ..Sum::EMPTY },
-            Held::Value(v) => Sum { first: *v, last: *v, min: *v, max: *v, flags: flag::VALUE | flag::EXACT },
+            Held::Value(v) => Sum { first: *v, last: *v, min: *v, max: *v, flags: flag::VALUE | flag::EXACT, ..Sum::EMPTY },
+            Held::AtLeast(v, _) => Sum { first: *v, last: *v, partial_min: *v, partial_max: *v, flags: flag::VALUE | flag::PARTIAL, ..Sum::EMPTY },
         }
+    }
+
+    pub fn is_exact(&self) -> bool {
+        self.flags & flag::EXACT != 0
+    }
+
+    pub fn is_partial(&self) -> bool {
+        self.flags & flag::PARTIAL != 0
+    }
+
+    pub fn extent(&self) -> (i64, i64) {
+        extent((self.is_exact(), self.min, self.max), (self.is_partial(), self.partial_min, self.partial_max))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -101,13 +125,9 @@ impl Sum {
             (false, true) => (b.first, b.last),
             (false, false) => (0, 0),
         };
-        let (min, max) = match (av, bv) {
-            (true, true) => (self.min.min(b.min), self.max.max(b.max)),
-            (true, false) => (self.min, self.max),
-            (false, true) => (b.min, b.max),
-            (false, false) => (0, 0),
-        };
-        Sum { first, last, min, max, flags }
+        let (min, max) = extent((self.is_exact(), self.min, self.max), (b.is_exact(), b.min, b.max));
+        let (partial_min, partial_max) = extent((self.is_partial(), self.partial_min, self.partial_max), (b.is_partial(), b.partial_min, b.partial_max));
+        Sum { first, last, min, max, partial_min, partial_max, flags }
     }
 
     pub fn summary(&self) -> Summary {
@@ -120,24 +140,42 @@ impl Sum {
         if !self.has_value() {
             return Summary { flags, ..Summary::EMPTY };
         }
-        Summary { first: f(self.first), last: f(self.last), min: f(self.min), max: f(self.max), partial_min: 0.0, partial_max: 0.0, flags }
+        let (min, max) = if self.is_exact() { (f(self.min), f(self.max)) } else { (0.0, 0.0) };
+        let (partial_min, partial_max) = if self.is_partial() { (f(self.partial_min), f(self.partial_max)) } else { (0.0, 0.0) };
+        Summary { first: f(self.first), last: f(self.last), min, max, partial_min, partial_max, flags }
     }
 
     fn encode(&self, w: &mut Writer) {
         w.u8(self.flags);
-        if self.has_value() {
-            for v in [self.first, self.last, self.min, self.max] {
-                w.i64(v);
-            }
+        if !self.has_value() {
+            return;
+        }
+        w.i64(self.first);
+        w.i64(self.last);
+        if self.is_exact() {
+            w.i64(self.min);
+            w.i64(self.max);
+        }
+        if self.is_partial() {
+            w.i64(self.partial_min);
+            w.i64(self.partial_max);
         }
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Sum, CodecError> {
         let flags = r.u8()?;
-        if flags & flag::VALUE == 0 {
-            return Ok(Sum { flags, ..Sum::EMPTY });
+        let mut sum = Sum { flags, ..Sum::EMPTY };
+        if !sum.has_value() {
+            return Ok(sum);
         }
-        Ok(Sum { flags, first: r.i64()?, last: r.i64()?, min: r.i64()?, max: r.i64()? })
+        (sum.first, sum.last) = (r.i64()?, r.i64()?);
+        if sum.is_exact() {
+            (sum.min, sum.max) = (r.i64()?, r.i64()?);
+        }
+        if sum.is_partial() {
+            (sum.partial_min, sum.partial_max) = (r.i64()?, r.i64()?);
+        }
+        Ok(sum)
     }
 }
 
@@ -148,6 +186,7 @@ pub enum Held {
     Value(i64),
     Missing(Arc<str>),
     Dark(Dark),
+    AtLeast(i64, Arc<str>),
 }
 
 impl Held {
@@ -155,12 +194,14 @@ impl Held {
         match reading {
             Reading::Value(v) => Held::Value(*v),
             Reading::Missing(why) => Held::Missing(Arc::clone(why)),
+            Reading::AtLeast(v, why) => Held::AtLeast(*v, Arc::clone(why)),
         }
     }
 
     pub fn reading(&self) -> Reading {
         match self {
             Held::Value(v) => Reading::Value(*v),
+            Held::AtLeast(v, why) => Reading::AtLeast(*v, Arc::clone(why)),
             Held::Missing(why) => Reading::Missing(Arc::clone(why)),
             Held::Dark(dark) => Reading::Missing(Arc::clone(dark.reason())),
             Held::Absent => Reading::Missing(Arc::from("")),
@@ -171,7 +212,7 @@ impl Held {
         match self {
             Held::Missing(why) => Some(why),
             Held::Dark(dark) => Some(dark.reason()),
-            Held::Value(_) | Held::Absent => None,
+            Held::Value(_) | Held::AtLeast(..) | Held::Absent => None,
         }
     }
 
@@ -182,7 +223,7 @@ impl Held {
     pub fn scaled(&self, decimals: u8) -> Option<widget_core::Fixed> {
         match self {
             Held::Value(v) => widget_core::Fixed::from_i64(*v, decimals).ok(),
-            Held::Missing(_) | Held::Dark(_) | Held::Absent => None,
+            Held::AtLeast(..) | Held::Missing(_) | Held::Dark(_) | Held::Absent => None,
         }
     }
 
@@ -224,6 +265,12 @@ fn put_held(w: &mut Writer, encoder: &mut Encoder, held: &Held, out: &mut Vec<u8
             w.u8(3);
             w.u64(id);
         }
+        Held::AtLeast(v, why) => {
+            let id = define(encoder, why, out);
+            w.u8(4);
+            w.i64(*v);
+            w.u64(id);
+        }
     }
 }
 
@@ -241,6 +288,10 @@ fn take_held(r: &mut Reader<'_>, decoder: &mut Decoder, coverage: bool) -> Resul
         2 if coverage => Held::Dark(Dark::Gap(decoder.reason(r)?)),
         2 => Held::Missing(decoder.reason(r)?),
         3 if coverage => Held::Dark(Dark::Blind(decoder.reason(r)?)),
+        4 if !coverage => {
+            let v = r.i64()?;
+            Held::AtLeast(v, decoder.reason(r)?)
+        }
         tag => return Err(CodecError::BadTag(tag)),
     })
 }

@@ -158,7 +158,7 @@ fn advanced<'g>(mut values: Values, gains: impl Iterator<Item = &'g (i32, Gain)>
         let dark = values.contains_key(&RECORDED);
         for (key, held) in changes.iter().filter(|(key, _)| *key != RECORDED) {
             match held {
-                Held::Value(v) => {
+                Held::Value(v) | Held::AtLeast(v, _) => {
                     Arc::make_mut(&mut values).insert(*key, *v);
                 }
                 Held::Dark(_) => {}
@@ -178,7 +178,7 @@ fn ranked(key: u64, held: &Held) -> Option<(u64, i64)> {
     match (key, held) {
         (RECORDED, Held::Dark(_)) => Some((RECORDED, 0)),
         (RECORDED, _) => None,
-        (_, Held::Value(v)) => Some((key, *v)),
+        (_, Held::Value(v) | Held::AtLeast(v, _)) => Some((key, *v)),
         _ => None,
     }
 }

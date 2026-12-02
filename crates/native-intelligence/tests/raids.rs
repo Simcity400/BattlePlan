@@ -1,13 +1,19 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bake::testing::{Dark, Held};
+use dataset::stream::Reading;
+use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, recording, snapshot};
-use dataset::{Facts, Registration};
+use dataset::{Facts, Registration, State};
 use native_intelligence::raid_tally;
-use native_intelligence::raids::{self, RAIDS};
+use native_intelligence::raids::{self, ABSENT, RAIDS, SINCE_BREAK};
 use replay_data::rows::{RaidRow, TableId};
 use timeline::Span;
-use views::Param;
+use views::{Beside, Param, Program, Side, Slice, Window};
+use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_time_chart::Answer;
 
 const PREPARING: i32 = 2;
 const PREPARED: i32 = 3;
@@ -53,8 +59,15 @@ fn read(count: &str) -> bake::testing::SeriesHours {
     bake::testing::series(&campaign(), registration, &instance)
 }
 
+fn at_least(read: &bake::testing::SeriesHours, hour: i32, key: u64) -> Option<i64> {
+    match read.at(hour, key) {
+        Held::AtLeast(count, why) if why.starts_with(SINCE_BREAK) && why.contains("not recorded") => Some(count),
+        other => panic!("the count of {key} at hour {hour} is a lower bound naming the first break: {other:?}"),
+    }
+}
+
 #[test]
-fn raids_launched_are_counted_once_per_raid_and_start_again_after_a_break() {
+fn raids_launched_are_counted_once_per_raid_and_carried_across_a_break_as_at_least() {
     let read = read("launched");
     assert_eq!(read.at(0, 0), Held::Absent, "a raid still preparing is not launched");
     assert_eq!(read.at(1, 1), Held::Value(1), "a raid travelling is launched");
@@ -64,16 +77,16 @@ fn raids_launched_are_counted_once_per_raid_and_start_again_after_a_break() {
     assert_eq!(read.at(5, 0), Held::Value(2));
     assert_eq!(read.at(7, 1), Held::Value(1));
     assert!(matches!(read.dark(8), Some(Dark::Blind(why)) if why.contains("not recorded")));
-    assert_eq!(read.at(9, 0), Held::Value(1), "the count starts again after an hour Raids is not complete");
-    assert_eq!(read.at(9, 1), Held::Absent);
-    assert_eq!(read.at(10, 0), Held::Value(1), "a raid whose phase goes back is a new raid, not yet launched");
-    assert_eq!(read.at(11, 0), Held::Value(2));
-    assert_eq!(read.at(12, 1), Held::Value(1), "a raid id taken by another raider is a new raid");
-    assert_eq!(read.at(12, 0), Held::Value(2));
+    assert_eq!(at_least(&read, 9, 0), Some(3), "after an hour Raids is not complete the count carries on, at least, never from nothing");
+    assert_eq!(at_least(&read, 9, 1), Some(1), "a country that raided before the break keeps its count as at least");
+    assert_eq!(at_least(&read, 10, 0), Some(3), "a raid whose phase goes back is a new raid, not yet launched");
+    assert_eq!(at_least(&read, 11, 0), Some(4));
+    assert_eq!(at_least(&read, 12, 1), Some(2), "a raid id taken by another raider is a new raid");
+    assert_eq!(at_least(&read, 12, 0), Some(4));
     assert!(matches!(read.dark(14), Some(Dark::Gap(_))));
-    assert_eq!(read.at(16, 1), Held::Value(1));
-    assert_eq!(read.at(16, 0), Held::Absent, "the count starts again after a gap");
-    assert_eq!(read.at(29, 1), Held::Value(1));
+    assert_eq!(at_least(&read, 16, 1), Some(2), "a raid under way on both sides of a gap is counted once");
+    assert_eq!(at_least(&read, 16, 0), Some(4), "the count carries across a gap");
+    assert_eq!(at_least(&read, 29, 1), Some(2));
 }
 
 #[test]
@@ -83,7 +96,89 @@ fn raids_succeeded_count_success_and_critical_success_only() {
     assert_eq!(read.at(3, 0), Held::Value(1));
     assert_eq!(read.at(3, 1), Held::Absent, "a limited success is not a success");
     assert_eq!(read.at(6, 0), Held::Value(2));
-    assert_eq!(read.at(9, 0), Held::Absent);
+    assert_eq!(at_least(&read, 9, 0), Some(2));
+}
+
+struct Hours {
+    chunks: Vec<Span>,
+    hours: Vec<(i32, Vec<u8>)>,
+    levels: [Vec<(i32, Vec<u8>)>; dataset::level::LEVELS.len()],
+}
+
+impl dataset::chart_read::Source for Hours {
+    fn chunks(&self) -> &[Span] {
+        &self.chunks
+    }
+
+    fn hours(&mut self, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        let shows = through.min(self.chunks[0].last());
+        self.hours.iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
+        Ok(shows)
+    }
+
+    fn level(&mut self, level: usize, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+        let span = dataset::level::level_span(self.chunks[0], dataset::level::LEVELS[level]);
+        let shows = through.min(span.last());
+        self.levels[level].iter().filter(|(at, _)| (from..=shows).contains(at)).for_each(|(at, bytes)| each(*at, bytes));
+        Ok(shows)
+    }
+}
+
+fn countries() -> State {
+    let mut t = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    t.push(RowKey::from("KRR#0"), vec![text("Korrland"), Cell::Paint(Paint::Series(1)), Cell::Empty, text("KRR")]).unwrap();
+    State::new(t)
+}
+
+#[test]
+fn raid_tally_lines_draw_a_count_after_a_break_as_at_least_with_its_reason() {
+    let why: Arc<str> = Arc::from(format!("{SINCE_BREAK}. The first break: No session of this branch was recorded at this hour"));
+    let mut out = SeriesOut::new(ABSENT);
+    let hours: Vec<(i32, Vec<u8>)> = (0..=20)
+        .map(|hour| {
+            out.begin(hour);
+            match hour {
+                8 | 9 => out.dark(dataset::stream::Dark::Gap(Arc::from("No session of this branch was recorded at this hour"))),
+                _ => {
+                    out.lit();
+                    let count = if hour < 4 { 1 } else { 2 };
+                    out.set(0, if hour < 8 { Reading::Value(count) } else { Reading::AtLeast(count + i64::from(hour >= 15), Arc::clone(&why)) });
+                }
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let chunk = Span::new(0, 20).unwrap();
+    let levels = dataset::level::build(chunk, &hours).unwrap();
+    let mut source = Hours { chunks: vec![chunk], hours, levels };
+    let view = &raid_tally::LINES;
+    let Program::TimeChart(stepping) = view.program else { panic!("the raid tally is a time chart") };
+    let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&countries(), 0)))];
+    let beside = Beside::new(view.beside(), &sides);
+    let options = view.options(Vec::new()).unwrap();
+    let korr = RowKey::from("KRR");
+    for shift in [0] {
+        let mut read = dataset::chart_read::read(&mut source, None, 0, 20, shift).unwrap();
+        let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read.gains).into_iter().map(|g| (20, views::Gain::Series(g))).collect();
+        let slice = Slice { window: Window::new(views::Base::Series(Box::new(read)), 0, 20, gains), through: 20 };
+        let model = (stepping.project)(&options, &slice, &beside, 20).unwrap();
+        assert!(matches!(model.answer(&korr, 5), Some(Answer::At { value: Value::Known(_), .. })), "shift {shift}: before the break the count is exact");
+        match model.answer(&korr, 20) {
+            Some(Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
+                assert_eq!(value.measured(), Some(Fixed::from(3)));
+                assert_eq!(widget_core::fact::printed(&value, &Format::Integer).spoken, format!("at least 3: {why}"), "shift {shift}: spoken as at least, with the gap as the reason");
+            }
+            other => panic!("shift {shift}: the count after the gap is at least, never exact and never from nothing: {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -100,10 +195,10 @@ fn raid_tally_lines_read_the_chosen_count() {
 fn raids_are_a_function_of_the_recording_and_pinned() {
     let campaign = campaign();
     let registration = Registration::Stream(&raids::DATASET);
-    for (count, digest) in [("launched", "2328 bytes 615a5a49ff0b3ba58b5c28a9270c01fd388e0597d4dbab062826da5f53da9071"), ("succeeded", "2142 bytes b9e694b187cb647d422b9dfda2362b7e048cd36c518883c15d5630c97aad5594")] {
+    for (count, digest) in [("launched", "PENDING"), ("succeeded", "PENDING")] {
         let instance = RAIDS.instance(RAIDS.params([("count", count)]).unwrap());
         bake::testing::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
         bake::carried::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
-        bake::testing::assert_pin(&campaign, registration, &instance, &[6, 11, 20], 1, digest);
+        bake::testing::assert_pin(&campaign, registration, &instance, &[6, 11, 20], 2, digest);
     }
 }

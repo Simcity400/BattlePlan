@@ -30,6 +30,7 @@ impl Dark {
 pub enum Reading {
     Value(i64),
     Missing(Arc<str>),
+    AtLeast(i64, Arc<str>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +54,7 @@ const OPEN_KNOWN: u8 = 6;
 const OPEN_CARRIED: u8 = 7;
 const CLOSE: u8 = 8;
 const REASON: u8 = 9;
+const AT_LEAST: u8 = 10;
 
 #[derive(Clone, Debug, Default)]
 pub struct Encoder {
@@ -124,6 +126,13 @@ impl Encoder {
                 let id = self.reason(w, why);
                 w.u8(MISSING);
                 w.u64(*key);
+                w.u64(id);
+            }
+            Record::Set { key, reading: Reading::AtLeast(v, why) } => {
+                let id = self.reason(w, why);
+                w.u8(AT_LEAST);
+                w.u64(*key);
+                w.i64(*v);
                 w.u64(id);
             }
             Record::Gone { key } => {
@@ -229,6 +238,10 @@ impl Decoder {
                 GAP => Record::Dark(Dark::Gap(self.reason(&mut r)?)),
                 BLIND => Record::Dark(Dark::Blind(self.reason(&mut r)?)),
                 VALUE => Record::Set { key: r.u64()?, reading: Reading::Value(r.i64()?) },
+                AT_LEAST => {
+                    let (key, v) = (r.u64()?, r.i64()?);
+                    Record::Set { key, reading: Reading::AtLeast(v, self.reason(&mut r)?) }
+                }
                 MISSING => {
                     let key = r.u64()?;
                     let id = self.id(&mut r)?;
