@@ -1,13 +1,12 @@
 schema = 1
 scenario = "map-flight"
 tier = "core"
-nightly_trajectory = "full-legs"
-owner_package = 3
-status = "standalone-seam-ready"
 package = "viewer"
-target = "lib"
+target = { kind = "lib" }
 test = "playback_cost::fixed_turn::tests::map_flight_paused_and_playing_traces_are_identical_and_cover_all_legs"
-placement = []
+definition = ["fixture", "flight", "schedule", "allowances", "item_boundaries", "coverage"]
+phases = { turn = 48 }
+owners = "lanes"
 
 [fixture]
 generator_version = "viewer-fixed-turn-v1"
@@ -26,16 +25,6 @@ map_width = 32
 map_height = 32
 viewport = [1920, 1080]
 actor_targets = 64
-
-[warm]
-hour = 240
-generation = 1
-
-[play]
-frames = 48
-speed = 1440
-frame_rate = 60
-stride_hours = 24
 
 [flight]
 start = [24.0, 16.0]
@@ -91,31 +80,25 @@ reject_future_only = true
 reject_carried_layer = true
 
 [[metric]]
-name = "total_draws"
+name = "draws"
 unit = "draws"
-phase = "play"
+phase = "turn"
 reduction = "max-per-frame"
 
 [[metric]]
-name = "total_upload_bytes"
+name = "upload_bytes"
 unit = "bytes"
-phase = "play"
+phase = "turn"
 reduction = "max-per-frame"
 
 [[metric]]
 name = "worst_layer_lag_hours"
 unit = "hours"
-phase = "play"
+phase = "turn"
 reduction = "max-per-frame"
 
 [[metric]]
 name = "worst_overlay_lag_hours"
 unit = "hours"
-phase = "play"
+phase = "turn"
 reduction = "max-per-frame"
-
-[metrics]
-primary_work = "total_draws"
-primary_bytes = "total_upload_bytes"
-primary_progress = "worst_layer_lag_hours"
-secondary_progress = "worst_overlay_lag_hours"
