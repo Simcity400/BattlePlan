@@ -308,11 +308,19 @@ pub(crate) fn objects_from_files(files: &[Arc<Path>], dst: &Path) -> Result<Vec<
 
         // Make the dirname relative (if possible) to avoid full system paths influencing the sha
         // and making the output system-dependent
-        let dirname = if let Some(root) = cargo_env_var_os("CARGO_MANIFEST_DIR") {
-            let root = root.to_string_lossy();
-            Cow::Borrowed(dirname.strip_prefix(&*root).unwrap_or(&dirname))
-        } else {
-            dirname
+        // BattlePlan: a source generated in OUT_DIR is named relative to it too, or its
+        // object's name (and the output folder's bytes) differs in every checkout.
+        let slashes = |s: &str| s.replace('\\', "/");
+        let out_dir = cargo_env_var_os("OUT_DIR").map(|o| slashes(&o.to_string_lossy()));
+        let dirname = match out_dir.and_then(|o| slashes(&dirname).strip_prefix(&o).map(|rest| format!("OUT_DIR{rest}"))) {
+            Some(generated) => Cow::Owned(generated),
+            None => match cargo_env_var_os("CARGO_MANIFEST_DIR") {
+                Some(root) => {
+                    let root = root.to_string_lossy();
+                    Cow::Owned(dirname.strip_prefix(&*root).unwrap_or(&dirname).to_owned())
+                }
+                None => dirname,
+            },
         };
 
         hasher.write(dirname.as_bytes());
