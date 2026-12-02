@@ -68,15 +68,46 @@ fn cases() -> u32 {
     std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
-    #[test]
-    fn a_datasets_stored_state_is_a_function_of_the_recording(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), order in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12, boundary in any::<bool>(), renew in any::<bool>()) {
-        let (plan, cuts) = at_stretch_starts(plan, cuts, boundary, renew);
-        let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
-        let kill = kill.0.then_some((kill.1, kill.2));
-        check_units(&plan.write(), &all_units(), &Chunking { cuts: &cuts, order: &order, kill, commit }).map_err(TestCaseError::fail)?;
-    }
+const SHARDS: usize = 8;
+
+fn shard(of: usize) -> Vec<(Registration, Instance)> {
+    all_units().into_iter().enumerate().filter(|(at, _)| at % SHARDS == of).map(|(_, unit)| unit).collect()
+}
+
+macro_rules! stored_state {
+    ($($name:ident: $of:expr),* $(,)?) => {
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
+            $(
+                #[test]
+                fn $name(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), order in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12, boundary in any::<bool>(), renew in any::<bool>()) {
+                    let (plan, cuts) = at_stretch_starts(plan, cuts, boundary, renew);
+                    let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
+                    let kill = kill.0.then_some((kill.1, kill.2));
+                    check_units(&plan.write(), &shard($of), &Chunking { cuts: &cuts, order: &order, kill, commit }).map_err(TestCaseError::fail)?;
+                }
+            )*
+        }
+    };
+}
+
+stored_state! {
+    a_datasets_stored_state_is_a_function_of_the_recording_0: 0,
+    a_datasets_stored_state_is_a_function_of_the_recording_1: 1,
+    a_datasets_stored_state_is_a_function_of_the_recording_2: 2,
+    a_datasets_stored_state_is_a_function_of_the_recording_3: 3,
+    a_datasets_stored_state_is_a_function_of_the_recording_4: 4,
+    a_datasets_stored_state_is_a_function_of_the_recording_5: 5,
+    a_datasets_stored_state_is_a_function_of_the_recording_6: 6,
+    a_datasets_stored_state_is_a_function_of_the_recording_7: 7,
+}
+
+#[test]
+fn every_catalogued_unit_is_in_exactly_one_shard_of_the_stored_state_property() {
+    let all = all_units().len();
+    let sharded: usize = (0..SHARDS).map(|of| shard(of).len()).sum();
+    assert_eq!(sharded, all, "the shards of the stored-state property cover every catalogued unit once");
+    assert!((0..SHARDS).all(|of| !shard(of).is_empty()), "no shard is empty: {all} units over {SHARDS} shards");
 }
 
 fn day(mut hours: Vec<HourPlan>) -> Vec<HourPlan> {
