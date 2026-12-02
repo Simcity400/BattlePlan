@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
@@ -14,7 +15,7 @@ use crate::template::{self, count, items, partial, share};
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country whose divisions hold the equipment, as world.countries shows it; expeditionary divisions count for the country that sent them").label("Country");
 pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on an equipment type's row; on a design's row, the key of its equipment type's row");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The equipment type's name through the recording's localisation, or the design's name; the key or the reason when the recording names neither").label("Equipment");
-pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "On a design's row, the design's icon, drawn from the installed game; empty on an equipment type's row");
+pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "On an equipment type's row, the type's icon resolved through the recording's definitions (empty when unclassified); on a design's row, the design's icon, drawn from the installed game");
 pub const DESIGNS: ColumnSpec = ColumnSpec::new("designs", CellKind::Text, "Empty when the type's designs are the rows beneath it; the reason when the recording does not hold which designs the divisions hold at the hour").label("Designs");
 pub const HELD: ColumnSpec = ColumnSpec::new("held", CellKind::Value, "Items of the type, or of the design, the country's divisions hold, in whole items (DivisionEquipmentByType.held)").label("In divisions").unit("items");
 pub const NEEDED: ColumnSpec = ColumnSpec::new("needed", CellKind::Value, "Items of the type the country's divisions need, in whole items; partial while some divisions' equipment was not recorded").label("Needed").unit("items");
@@ -26,7 +27,7 @@ pub const COLUMNS: [ColumnSpec; 10] = [COUNTRY, PARENT, NAME, ART, DESIGNS, HELD
 
 pub static DIVISION_EQUIPMENT: Descriptor = Descriptor {
     name: "land.division-equipment",
-    version: 1,
+    version: 2,
     title: "Division equipment by type",
     shape: Shape::Table,
     key: "s<slot>/t<type token> for an equipment type the country's divisions hold or need (s<slot>/unclassified for designs whose type is not resolved), and s<slot>/t<type>/v<design> for each design of it they hold; counted for the owner, expeditionary divisions for the country that sent them",
@@ -62,7 +63,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Equipment::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Equipment::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 pub const UNPLACED: &str = "Some countries' division equipment is not listed: no slot holds them at this hour";
@@ -111,6 +112,7 @@ fn type_key(slot: u32, archetype: Option<u32>) -> String {
 
 pub struct Equipment {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     designs: Designs,
     shown: Shown<Id>,
     types: HashMap<u32, BTreeSet<u128>>,
@@ -160,6 +162,10 @@ fn index(map: &mut HashMap<u32, BTreeSet<u128>>, input: &In<'_>, shift: u32) -> 
 
 impl Equipment {
     pub fn new(names: Arc<Names>) -> Self {
+        Self::with_definitions(names, Arc::new(Definitions::default()))
+    }
+
+    pub fn with_definitions(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let columns = COLUMNS.iter().map(|c| match c.key {
             "fill" => Column::new(c.key, c.label).format(Format::Progress),
             _ if matches!(c.kind, CellKind::Value) => Column::new(c.key, c.label).format(Format::Integer),
@@ -168,6 +174,7 @@ impl Equipment {
         Self {
             designs: Designs::new(Arc::clone(&names), FIRST),
             names,
+            definitions,
             shown: Shown::new(columns.collect()),
             types: HashMap::new(),
             held: HashMap::new(),
@@ -182,11 +189,16 @@ impl Equipment {
         }
     }
 
-    fn type_name(&self, lexical: &In<'_>, archetype: Option<u32>) -> TextValue {
-        let Some(token) = archetype else { return template::known("Unclassified equipment") };
+    fn type_look(&self, lexical: &In<'_>, archetype: Option<u32>, tag: Option<&str>) -> (TextValue, Cell) {
+        let Some(token) = archetype else { return (template::known("Unclassified equipment"), Cell::Empty) };
         match template::literal(lexical, self.literal, token) {
-            Ok(key) => self.names.text(&key),
-            Err(why) => TextValue::NotRecorded(reason(&format!("The equipment type is not named: {why}"))),
+            Ok(key) => {
+                let name = self.names.text(&key);
+                let short = name.text().map_or(key.as_str(), |text| text.as_str()).to_owned();
+                let art = Cell::Art(dataset::art::equipment_type(&self.definitions, &key, tag, short));
+                (name, art)
+            }
+            Err(why) => (TextValue::NotRecorded(reason(&format!("The equipment type is not named: {why}"))), Cell::Empty),
         }
     }
 
@@ -244,11 +256,12 @@ impl Equipment {
             let short = if needed.is_some() { count(number(4), NO_SHORT) } else { Value::NotRecorded(reason(NOT_NEEDED)) };
             let parent = type_key(slot, archetype);
             let designs = designs_missing.as_deref().map_or_else(|| Cell::Text(TextValue::NotApplicable(reason("The type's designs are the rows beneath it"))), |why| Cell::Text(TextValue::NotRecorded(reason(why))));
+            let (name, art) = self.type_look(&lexical, archetype, template::tag(held, slot));
             let cells = vec![
                 tag.clone(),
                 Cell::Empty,
-                Cell::Text(self.type_name(&lexical, archetype)),
-                Cell::Empty,
+                Cell::Text(name),
+                art,
                 designs,
                 Cell::Value(items(number(0), NOT_HELD)),
                 Cell::Value(partial(items(needed, NOT_NEEDED), why.as_deref())),
