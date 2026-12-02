@@ -7,6 +7,7 @@ pub mod catalogue;
 pub mod chrome;
 pub mod components;
 pub mod dashboard;
+pub mod details;
 pub mod export_nv12;
 pub mod header;
 pub mod headless;

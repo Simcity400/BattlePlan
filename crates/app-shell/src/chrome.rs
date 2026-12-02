@@ -123,6 +123,8 @@ pub enum Act {
     StaleActivation,
     FocusWidget { placement: app_state::layout::PlacementId },
     MapAccess(egui::accesskit::ActionRequest),
+    ActivateDetail { id: app_state::details::DetailId, key: scene_marks::Key },
+    FocusDetail { id: app_state::details::DetailId },
 }
 
 impl Act {
@@ -153,6 +155,7 @@ pub struct Shown<'a> {
     pub pointer: Option<egui::Pos2>,
     pub announcement: Option<&'a str>,
     pub map_access: Option<crate::access::MapTree<'a>>,
+    pub details: &'a [crate::access::Window],
 }
 
 #[derive(Clone, Debug)]
@@ -363,8 +366,12 @@ impl Chrome {
                     central = rect;
                     scroll = offset;
                     crate::access::join(ui, shown.semantics, pixels_per_point * zoom, editing, &mut acts);
+                    crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
                 }
-                Location::Map | Location::Analytics => page(ui, &kit, shown, &mut acts),
+                Location::Map | Location::Analytics => {
+                    page(ui, &kit, shown, &mut acts);
+                    crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
+                }
             });
             if !analytics {
                 central = response.response.rect;

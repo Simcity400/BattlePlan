@@ -444,7 +444,7 @@ fn header_widget_icon_right_click_time_marks_and_pills_match_spec() {
     panel.press(&cx, icon_pt, Button::Secondary);
     let intents = panel.release(&cx, icon_pt, Button::Secondary);
     assert!(
-        matches!(intents.as_slice(), [Intent::Menu { at: Some(_), subject: Some(s) }] if s.as_ref() == "icon"),
+        matches!(intents.as_slice(), [Intent::Menu { at: Some(_), subject: Some(s), .. }] if s.as_ref() == "icon"),
         "right-clicking the widget icon emits the icon menu intent: {intents:?}"
     );
 }
@@ -1938,4 +1938,72 @@ fn activating_a_state_prompt_by_keyboard_or_semantic_key_emits_the_same_intent_a
     let details = semantics.iter().find(|n| n.role == Role::Button && n.name == "Details").expect("Details button");
     assert_eq!(panel.activate(&cx, details.key), vec![Intent::State(Action::Details { technical: "missing unit".into() })]);
     assert_eq!(panel.key(&cx, Nav::Activate, Mods::default(), 0), vec![Intent::State(Action::Retry(Retry::Stream))]);
+}
+
+struct Opener;
+
+impl Family for Opener {
+    type Model = ();
+    type State = ();
+    type Layout = Rect;
+    type Target = u8;
+    type Hover = ();
+
+    const SKELETON: Skeleton = Skeleton::Rows;
+
+    fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
+        body
+    }
+
+    fn marks(_: &(), body: &Rect, _: &(), _: &Ctx<'_>, out: &mut Out<u8>) {
+        let rect = Rect::new(body.x0 + 20.0, body.y0 + 30.0, body.x0 + 220.0, body.y0 + 60.0);
+        out.area(1, rect);
+        out.node(scene_marks::Node::new(scene_marks::Key::of(("opener", "row")), Role::Row, rect).name("row"));
+    }
+
+    fn reduce(_: &(), _: &Rect, _: &(), input: &Input<u8>, _: &Ctx<'_>) -> ((), Vec<Intent>) {
+        let open = || vec![Intent::OpenDetail(crate::family::Open::new("flow:others", "Others(L)"))];
+        match input {
+            Input::Release { over: Some(hit), button: Button::Primary, .. } if hit.target == 1 => ((), open()),
+            Input::Key { nav: Nav::Activate, .. } => ((), open()),
+            _ => ((), Vec::new()),
+        }
+    }
+
+    fn pointed(_: &(), _: &(), _: &Rect) -> Option<u8> {
+        Some(1)
+    }
+
+    fn tooltip(_: &(), _: &Rect, _: &u8, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+
+    fn drawn(_: &(), _: &Rect) -> Vec<Drawn> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn pointer_keyboard_and_screen_reader_open_the_same_detail_from_the_same_mark() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut p: Panel<Opener> = Panel::new(content(), subject(), (600.0, 400.0));
+    p.set_body(Body::Picture);
+    p.set_model(unit(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let row = p.semantics().into_iter().find(|n| n.role == Role::Row).expect("the row node");
+    let at = row.bounds.centre();
+    let mut pointer = p.press(&cx, at, Button::Primary);
+    pointer.extend(p.release(&cx, at, Button::Primary));
+    let keyboard = p.key(&cx, Nav::Activate, Mods::default(), 0);
+    let reader = p.activate(&cx, row.key);
+    let source = |intents: &[Intent]| match intents {
+        [Intent::OpenDetail(open)] => open.source,
+        other => panic!("one detail opens: {other:?}"),
+    };
+    assert_eq!(pointer, keyboard);
+    assert_eq!(pointer, reader);
+    assert_eq!(source(&pointer), Some(row.bounds), "the source is the mark that was activated");
+    assert_eq!(source(&keyboard), source(&pointer));
+    assert_eq!(source(&reader), source(&pointer));
 }

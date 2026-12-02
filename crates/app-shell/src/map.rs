@@ -206,9 +206,9 @@ impl MapView {
         self.page.as_mut().map(|held| held.map.prepare(encoder, size)).unwrap_or_default()
     }
 
-    pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+    pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, clip: Option<embed::Area>) {
         if let Some(held) = &mut self.page {
-            held.map.render(encoder, target);
+            held.map.render_within(encoder, target, clip);
         }
     }
 

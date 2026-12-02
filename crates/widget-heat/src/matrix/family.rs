@@ -85,7 +85,7 @@ impl Family for HeatMatrix {
         let intents = events
             .into_iter()
             .filter_map(|e| match e {
-                ListEvent::Menu { target, at } => Some(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()) }),
+                ListEvent::Menu { target, at } => Some(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()), hour: None }),
                 ListEvent::Activate(_) => None,
             })
             .collect();

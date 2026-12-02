@@ -489,6 +489,17 @@ impl<F: Family> Panel<F> {
         };
         let Some((model, layout)) = self.shown() else { return Vec::new() };
         let (state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
+        let source = match &input {
+            Input::Press { over: Some(hit), .. } | Input::Release { over: Some(hit), .. } => Some(hit.rect),
+            _ => F::pointed(model, &self.state, layout).and_then(|target| self.posed(&target)),
+        };
+        let intents = intents
+            .into_iter()
+            .map(|intent| match (intent, source) {
+                (Intent::OpenDetail(open), Some(rect)) if open.source.is_none() => Intent::OpenDetail(open.from(rect)),
+                (intent, _) => intent,
+            })
+            .collect();
         if state != self.state {
             self.state = state;
             self.dirty = true;
@@ -551,6 +562,7 @@ impl<F: Family> Panel<F> {
             Some(Target::Frame(FrameControl::Icon)) if secondary && pressed == Some(Target::Frame(FrameControl::Icon)) => vec![Intent::Menu {
                 at: Some((at.x.round() as i32, at.y.round() as i32)),
                 subject: Some(std::sync::Arc::from("icon")),
+                hour: None,
             }],
             Some(Target::Frame(c)) if primary && pressed == Some(Target::Frame(*c)) => vec![match *c {
                 FrameControl::View(i) => Intent::SetView(i),

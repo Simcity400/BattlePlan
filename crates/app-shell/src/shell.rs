@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use app_state::app::{App, AppEffect, AppEvent, Location, Start};
 use app_state::country::HeaderEffect;
+use app_state::details::DetailsEvent;
 use app_state::document::{Document, SaveEffect, SaveEvent, Stored};
 use app_state::export::{ExportEffect, ExportEvent};
 use app_state::files::{FilesEffect, FilesEvent};
@@ -34,6 +35,8 @@ pub const DASHBOARD: &str = "dashboard";
 pub const WATCHER: &str = "recordings folder watcher";
 pub const BAKE: &str = "background bake";
 pub const REFUSED: &str = "refused";
+pub const FRAME: &str = "frame";
+pub const DETAIL: &str = "detail window";
 pub const FLAGS: &str = "flags";
 pub const BACKDROP_IMAGE: &str = "backdrop image";
 pub const NO_IMAGE_BACKDROP: &str = "The backdrop image is stored, but the renderer can’t draw an image backdrop yet, so the backdrop is solid.";
@@ -217,6 +220,8 @@ struct Routing {
     given: Vec<String>,
     under_popover: Option<Surface>,
     widget_focus: Option<app_state::layout::PlacementId>,
+    drag: Option<(app_state::details::DetailId, egui::Pos2)>,
+    pressed: Option<(app_state::details::DetailId, crate::details::Part)>,
     typed_key: Option<char>,
     copied_key: bool,
 }
@@ -308,8 +313,21 @@ pub struct Shell {
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
+    pub(crate) details: crate::details::Host,
+    menus: BTreeMap<app_state::details::DetailId, Vec<MenuItem>>,
     exit: bool,
 }
+
+#[derive(Clone, Debug, PartialEq)]
+enum MenuItem {
+    Seek(i32),
+    Settings(app_state::layout::PlacementId),
+}
+
+pub const MENU: &str = "menu";
+pub const JUMP_TO: &str = "Jump to";
+pub const WIDGET_SETTINGS: &str = "Widget settings";
+const MENU_SIZE: (f32, f32) = (260.0, 120.0);
 
 fn restored<T: Document>(path: &Path) -> Restored<T> {
     match std::fs::read(path) {
@@ -509,6 +527,8 @@ impl Shell {
             updates,
             cursor_grab: None,
             map_cursor: egui::CursorIcon::Default,
+            details: crate::details::Host::default(),
+            menus: BTreeMap::new(),
             exit: false,
             gpu,
         };
@@ -825,6 +845,7 @@ impl Shell {
         self.redraw = true;
         self.last_lost = Some(why.clone());
         self.dashboard.forget();
+        self.details.forget();
         let stopped = self.map.lose_device();
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
@@ -837,6 +858,7 @@ impl Shell {
         let kit = self.chrome.kit().clone();
         self.chrome = Chrome::new(gpu.device(), gpu.format, &kit.tokens, &FamilyStyles::at(scale), kit.reduced);
         self.renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&self.text)).map_err(|error| error.to_string())?;
+        self.details.forget();
         self.gpu = gpu;
         self.dress();
         Ok(())
@@ -961,6 +983,7 @@ impl Shell {
             let to_next = left.fract();
             self.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
         }
+        self.details_pass(location);
         if let Some(target) = target {
             self.draw(target, location == Location::Map, analytics);
         }
@@ -999,6 +1022,7 @@ impl Shell {
         let row_choices = self.row_choices();
         let country_flags = self.country_flags(header.as_ref(), row_choices.as_ref());
         let columns = self.columns(&arrangement);
+        let windows = if self.details_shown() { self.details.access(self.app.details(), self.pixels_per_point) } else { Vec::new() };
         let shown = crate::chrome::Shown {
             grid_height,
             semantics: &semantics,
@@ -1026,6 +1050,7 @@ impl Shell {
             pointer: self.routing.pointer,
             announcement: self.announcement.as_deref(),
             map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
+            details: &windows,
         };
         let zoom = zoom(self.app.settings().value());
         self.drawn_zoom = zoom;
@@ -1076,6 +1101,12 @@ impl Shell {
                 }
                 Act::FocusWidget { placement } => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Widget(placement)))),
                 Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
+                Act::FocusDetail { id } => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+                Act::ActivateDetail { id, key } => {
+                    if let Some(part) = self.details.part_of(id, key) {
+                        self.press_detail(id, part);
+                    }
+                }
                 Act::ActivateWidget { placement, key, stamp: _ } => {
                     if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
                         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
@@ -1160,6 +1191,7 @@ impl Shell {
             serde_json::json!({ "role": role.0, "path": reader.path(), "identity": reader.id.0, "branch": branch, "bake": bake, "contentShown": branch.and_then(|branch| reader.variant(branch)) })
         }).collect();
         let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
+        let census = self.details.census();
         let report = serde_json::json!({
             "versions": { "battleplan": env!("CARGO_PKG_VERSION"), "timelineFormat": timeline::FORMAT_VERSION },
             "folders": { "saved": settings.folders, "session": self.app.session() },
@@ -1171,6 +1203,7 @@ impl Shell {
                 Some(CacheMeasure::Measuring) | None => serde_json::json!({ "measuring": true }),
             },
             "failures": failures,
+            "detailWindows": { "windows": census.windows, "retainedTargets": census.targets, "gpuBytes": census.gpu_bytes, "cpuBytes": census.cpu_bytes },
         });
         serde_json::to_string_pretty(&report).unwrap_or_default()
     }
@@ -1633,26 +1666,253 @@ impl Shell {
     }
 
     fn draw(&mut self, target: &wgpu::Texture, map: bool, analytics: bool) {
+        use crate::headless::draw::{DrawLayout, DrawPasses, DrawTarget};
         let (device, queue) = (self.gpu.map.device.clone(), self.gpu.map.queue.clone());
-        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let size = (target.width(), target.height());
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan frame") });
-        let mut buffers = Vec::new();
-        buffers.extend(self.map.prepare(&mut encoder, [size.0, size.1]));
-        if analytics {
-            self.renderer.prepare(&device, &queue);
+        let size = [target.width(), target.height()];
+        let windows = if self.details_shown() { self.details.order(self.app.details(), size) } else { Vec::new() };
+        let central = self.central_pixels();
+        let map_pass: Option<(&mut dyn crate::headless::draw::PreparedPass, _)> = map.then_some((&mut self.map as &mut dyn crate::headless::draw::PreparedPass, central));
+        let layers = crate::details::layers(analytics, map_pass, windows, Some(&mut self.chrome));
+        let passes = DrawPasses { canvas_clear: Some(self.tokens.colour(scene_style::ColourRole::SurfaceCanvas)), renderers: vec![&mut self.renderer], layers };
+        let drawn = DrawLayout::screen(size, self.pixels_per_point).and_then(|layout| crate::headless::draw::draw_frame(&device, &queue, &DrawTarget { texture: target, layout, frame: app_harness::capture::FrameKey::screen(self.counts.frames) }, passes));
+        if let Err(why) = drawn {
+            self.post(About::Fact(FRAME.into()), format!("The frame couldn’t be drawn: {why:?}"), Dismissal::ByUser);
         }
-        buffers.extend(self.chrome.prepare(&device, &queue, &mut encoder));
-        if analytics {
-            self.renderer.render(&device, &queue, &mut encoder, &scene_render::Target { view: &view, texture: Some(target), size, backdrop: true });
-        } else {
-            clear(&mut encoder, &view, self.tokens.colour(scene_style::ColourRole::SurfaceCanvas));
-            if map {
-                self.map.render(&mut encoder, &view);
+    }
+
+    fn central_pixels(&self) -> Option<crate::headless::draw::PixelClip> {
+        let area = pixels(self.central, self.pixels_per_point);
+        (area.width() >= 1.0 && area.height() >= 1.0).then(|| crate::headless::draw::PixelClip { x: area.x0.max(0.0) as u32, y: area.y0.max(0.0) as u32, width: area.width() as u32, height: area.height() as u32 })
+    }
+
+    fn details_shown(&self) -> bool {
+        matches!(self.app.location(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some()
+    }
+
+    fn details_pass(&mut self, location: Location) {
+        let viewport = app_state::details::Area::new(self.central.min.x, self.central.min.y, self.central.width(), self.central.height());
+        if viewport.w > 0.0 && viewport.h > 0.0 && self.app.details().viewport() != Some(viewport) && matches!(location, Location::Map | Location::Analytics) {
+            self.act(AppEvent::Details(DetailsEvent::Viewport(viewport)));
+        }
+        self.menus.retain(|id, _| self.app.details().window(*id).is_some());
+        let view = pixels(self.central, self.pixels_per_point);
+        let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision);
+        if let Err(why) = synced {
+            self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
+        }
+    }
+
+    pub fn detail_census(&self) -> crate::details::Census {
+        self.details.census()
+    }
+
+    fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
+        let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
+        let Some(spec) = crate::details::spec(&endpoint) else {
+            self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
+            return;
+        };
+        let facts = match (&open.facts, spec.facts) {
+            (Some(facts), _) => Some(Arc::clone(facts)),
+            (None, false) => None,
+            (None, true) => {
+                self.post(About::Fact(DETAIL.into()), crate::details::NOTHING_TO_SHOW.into(), Dismissal::ByUser);
+                return;
             }
+        };
+        let Some((recording, branch)) = self.app.campaigns().shown() else { return };
+        let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
+        let hour = facts.as_ref().and_then(|facts| facts.hour).or_else(|| self.app.sample().map(|sample| sample.hour())).unwrap_or(branch.extent.first);
+        let source = open.source.map(|rect| {
+            let points = self.points(self.dashboard.scrolled(rect));
+            app_state::details::Area::new(points.min.x, points.min.y, points.width(), points.height())
+        });
+        let from = match placement {
+            Some(placement) => app_state::details::Origin::Widget { placement, key: scene_marks::Key::of(subject.as_str()).0 },
+            None => app_state::details::Origin::Chrome,
+        };
+        let title = facts.as_ref().map_or_else(|| subject.clone(), |facts| facts.title.clone());
+        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false };
+        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+        if let Some(facts) = facts
+            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
+        {
+            self.details.adopt(window.id, facts);
         }
-        self.chrome.render(&mut encoder, &view);
-        queue.submit(buffers.into_iter().chain([encoder.finish()]));
+        self.redraw = true;
+    }
+
+    fn open_menu(&mut self, placement: app_state::layout::PlacementId, at: Option<(i32, i32)>, hour: i32) {
+        let Some((recording, branch)) = self.app.campaigns().shown() else { return };
+        let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
+        let date = widget_core::date::format_date_time(hour);
+        let rows = vec![
+            widget_core::TipRow::new(format!("{JUMP_TO} {date}"), widget_core::TipValue::Text(String::new())),
+            widget_core::TipRow::new(WIDGET_SETTINGS, widget_core::TipValue::Text(String::new())),
+        ];
+        let source = at.map(|(x, y)| {
+            let point = self.points(self.dashboard.scrolled(scene_marks::Rect::new(x as f32, y as f32, x as f32 + 1.0, y as f32 + 1.0)));
+            app_state::details::Area::new(point.min.x, point.min.y, 1.0, 1.0)
+        });
+        let subject = format!("{}@{hour}", placement.0);
+        let opening = app_state::details::Opening {
+            endpoint: MENU.into(),
+            subject: subject.clone(),
+            title: date,
+            from: app_state::details::Origin::Widget { placement, key: 0 },
+            source,
+            size: MENU_SIZE,
+            fit: app_state::details::Fit::Popup,
+            shown,
+            hour,
+            stamp: self.dashboard.generation(),
+            parent: None,
+            pauses: false,
+            playing: false,
+        };
+        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+        if let Some(id) = self.app.details().windows().iter().find(|window| window.endpoint == MENU && window.subject == subject).map(|window| window.id) {
+            self.details.adopt(id, Arc::new(widget_core::Tooltip::new(WIDGET_SETTINGS, None, rows, scene_marks::Rect::new(0.0, 0.0, 0.0, 0.0))));
+            self.menus.insert(id, vec![MenuItem::Seek(hour), MenuItem::Settings(placement)]);
+            self.details.focus(id, Some(crate::details::Part::Row(0)));
+        }
+        self.redraw = true;
+    }
+
+    fn press_detail(&mut self, id: app_state::details::DetailId, part: crate::details::Part) {
+        use crate::details::Part;
+        match part {
+            Part::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+            Part::Row(at) => {
+                if let Some(item) = self.menus.get(&id).and_then(|items| items.get(at)).cloned() {
+                    self.act(AppEvent::Details(DetailsEvent::Close(id)));
+                    match item {
+                        MenuItem::Seek(hour) => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))),
+                        MenuItem::Settings(placement) => self.act(AppEvent::Frames(app_state::frame::FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
+                    }
+                } else {
+                    self.details.focus(id, Some(part));
+                    self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                }
+            }
+            Part::Title | Part::Body => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
+        }
+        self.redraw = true;
+    }
+
+    fn detail_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        use crate::details::Part;
+        let ppp = self.pixels_per_point;
+        let px = |at: egui::Pos2| [at.x * ppp, at.y * ppp];
+        match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
+                let part = self.details.at(self.app.details(), px(*pos)).filter(|(over, _)| *over == id).map(|(_, part)| part);
+                for popup in self.app.details().windows().iter().filter(|window| window.fit == app_state::details::Fit::Popup && window.id != id).map(|window| window.id).collect::<Vec<_>>() {
+                    self.act(AppEvent::Details(DetailsEvent::Close(popup)));
+                }
+                self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+                self.routing.pressed = part.map(|part| (id, part));
+                if part == Some(Part::Title) {
+                    self.routing.drag = Some((id, *pos));
+                }
+            }
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
+                self.routing.drag = None;
+                let over = self.details.at(self.app.details(), px(*pos)).filter(|(over, _)| *over == id).map(|(_, part)| part);
+                if let Some((pressed, part)) = self.routing.pressed.take()
+                    && pressed == id
+                    && over == Some(part)
+                    && matches!(part, Part::Close | Part::Row(_))
+                {
+                    self.press_detail(id, part);
+                }
+            }
+            egui::Event::PointerMoved(at) => {
+                if let Some((dragged, from)) = self.routing.drag
+                    && dragged == id
+                {
+                    let delta = *at - from;
+                    self.routing.drag = Some((id, *at));
+                    self.act(AppEvent::Details(DetailsEvent::Drag { id, dx: delta.x, dy: delta.y }));
+                    self.redraw = true;
+                }
+            }
+            egui::Event::MouseWheel { unit, delta, .. } => {
+                let line = crate::details::layout::ROW * ppp;
+                let by = match unit {
+                    egui::MouseWheelUnit::Point => -delta.y * ppp,
+                    egui::MouseWheelUnit::Line => -delta.y * line,
+                    egui::MouseWheelUnit::Page => -delta.y * self.app.details().window(id).map_or(line, |window| window.rect.h * ppp),
+                };
+                self.details.scroll_by(id, by);
+                self.redraw = true;
+            }
+            egui::Event::Key { key, pressed: true, modifiers, .. } => self.detail_key(id, *key, *modifiers),
+            _ => {}
+        }
+    }
+
+    fn detail_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
+        use crate::details::Part;
+        use egui::Key;
+        let nudge = app_state::details::NUDGE;
+        let rows = self.details.facts(id).map_or(0, |facts| facts.rows.len());
+        let line = crate::details::layout::ROW * self.pixels_per_point;
+        let focused = self.details.focused(id);
+        let menu = self.menus.contains_key(&id);
+        match key {
+            Key::Escape => self.act(AppEvent::Details(DetailsEvent::Escape)),
+            Key::Tab if modifiers.shift => self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome))),
+            Key::Tab => {
+                let next = match focused {
+                    None => Some(Part::Close),
+                    Some(Part::Close) if rows > 0 => Some(Part::Row(0)),
+                    Some(Part::Row(at)) if at + 1 < rows => Some(Part::Row(at + 1)),
+                    _ => None,
+                };
+                self.details.focus(id, next);
+                if next.is_none() {
+                    self.act(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+                }
+            }
+            Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if modifiers.ctrl => {
+                let (dx, dy) = match key {
+                    Key::ArrowLeft => (-nudge, 0.0),
+                    Key::ArrowRight => (nudge, 0.0),
+                    Key::ArrowUp => (0.0, -nudge),
+                    _ => (0.0, nudge),
+                };
+                self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
+            }
+            Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
+            Key::ArrowDown | Key::ArrowUp if rows > 0 => {
+                let at = match (focused, key) {
+                    (Some(Part::Row(at)), Key::ArrowDown) => (at + 1).min(rows - 1),
+                    (Some(Part::Row(at)), _) => at.saturating_sub(1),
+                    (_, Key::ArrowDown) => 0,
+                    _ => rows - 1,
+                };
+                self.details.focus(id, Some(Part::Row(at)));
+                if !menu {
+                    self.details.scroll_to(id, (at as f32 - 2.0).max(0.0) * line);
+                }
+            }
+            Key::PageDown | Key::PageUp => {
+                let page = self.app.details().window(id).map_or(line, |window| window.rect.h * self.pixels_per_point - 2.0 * line);
+                self.details.scroll_by(id, if key == Key::PageDown { page } else { -page });
+            }
+            Key::Home => self.details.scroll_to(id, 0.0),
+            Key::End => {
+                self.details.scroll_by(id, f32::MAX / 4.0);
+            }
+            Key::Enter | Key::Space => {
+                if let Some(part @ (Part::Close | Part::Row(_))) = focused {
+                    self.press_detail(id, part);
+                }
+            }
+            _ => {}
+        }
+        self.redraw = true;
     }
 
     pub(crate) fn keys_given(&self) -> &[String] {
@@ -1761,6 +2021,11 @@ impl Shell {
         if overlay || !self.central.contains(at) {
             return Surface::Chrome;
         }
+        if self.details_shown()
+            && let Some((id, _)) = self.details.at(self.app.details(), [at.x * self.pixels_per_point, at.y * self.pixels_per_point])
+        {
+            return Surface::Detail(id);
+        }
         match self.app.location() {
             Location::Map if self.map.is_open() => Surface::Map(0),
             Location::Analytics if crate::arrange::editing(&self.app).is_some() => Surface::Chrome,
@@ -1789,6 +2054,7 @@ impl Shell {
                 Surface::Chrome | Surface::Text(_) => "chrome",
                 Surface::Map(_) => "map",
                 Surface::Dashboard | Surface::Widget(_) => "widget",
+                Surface::Detail(_) => "detail",
             };
             self.routing.given.push(format!("{surface} {}", key.name()));
         }
@@ -1803,6 +2069,7 @@ impl Shell {
             Surface::Dashboard | Surface::Widget(_) => {
                 self.widget_input(to, &event);
             }
+            Surface::Detail(id) => self.detail_input(id, &event),
         }
     }
 
@@ -1984,13 +2251,12 @@ impl Shell {
                         }
                     }
                 }
-                IntentAction::OpenDetail { detail, subject } => {
-                    self.post(
-                        About::NotBuilt(format!("detail:{detail}")),
-                        format!("The detail view “{detail}” for “{subject}” isn’t built in the native app yet."),
-                        Dismissal::ByUser,
-                    );
-                }
+                IntentAction::OpenDetail(open) => self.open_detail(placement, open),
+                IntentAction::Menu { at, hour } => match (placement, hour) {
+                    (Some(placement), Some(hour)) => self.open_menu(placement, at, hour),
+                    (Some(placement), None) => self.act(AppEvent::Frames(FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
+                    (None, _) => {}
+                },
                 IntentAction::Announce(text) => {
                     self.announcement = Some(text);
                     self.redraw = true;
@@ -2847,30 +3113,13 @@ fn saved<T>(token: Token, result: Result<Option<String>, String>) -> SaveEvent<T
     }
 }
 
-fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, colour: scene_style::Colour) {
-    let channel = |value: u8| f64::from(value) / f64::from(u8::MAX);
-    let color = wgpu::Color { r: channel(colour.srgb.r), g: channel(colour.srgb.g), b: channel(colour.srgb.b), a: 1.0 };
-    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("canvas"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    }));
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum IntentAction {
     Seek(i32),
     Copy(String),
     ShowCountry(Arc<str>),
-    OpenDetail { detail: Arc<str>, subject: Arc<str> },
+    OpenDetail(widget_core::family::Open),
+    Menu { at: Option<(i32, i32)>, hour: Option<i32> },
     Announce(String),
     SetView(u16),
     OpenPopover(app_state::frame::Popover),
@@ -2888,11 +3137,11 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::Seek { hour } => IntentAction::Seek(hour),
         Intent::Copy { text } => IntentAction::Copy(text),
         Intent::ShowCountry { tag } => IntentAction::ShowCountry(tag),
-        Intent::OpenDetail { detail, subject } => IntentAction::OpenDetail { detail, subject },
+        Intent::OpenDetail(open) => IntentAction::OpenDetail(open),
         Intent::Announce(text) => IntentAction::Announce(text),
         Intent::SetView(at) => IntentAction::SetView(at),
-        Intent::Menu { at, subject } if subject.as_deref() == Some("icon") => IntentAction::OpenIconMenu { at },
-        Intent::Menu { .. } => IntentAction::OpenPopover(Popover::Settings),
+        Intent::Menu { at, subject, .. } if subject.as_deref() == Some("icon") => IntentAction::OpenIconMenu { at },
+        Intent::Menu { at, hour, .. } => IntentAction::Menu { at, hour },
         Intent::Control(control) => match control {
             FrameControl::Menu => IntentAction::OpenPopover(Popover::Settings),
             FrameControl::Country => IntentAction::OpenPopover(Popover::Countries),
@@ -3051,11 +3300,12 @@ mod tests {
             (Intent::Seek { hour: 42 }, IntentAction::Seek(42)),
             (Intent::Copy { text: "row".into() }, IntentAction::Copy("row".into())),
             (Intent::ShowCountry { tag: Arc::from("ZZA") }, IntentAction::ShowCountry(Arc::from("ZZA"))),
-            (Intent::OpenDetail { detail: Arc::from("war"), subject: Arc::from("w1") }, IntentAction::OpenDetail { detail: Arc::from("war"), subject: Arc::from("w1") }),
+            (Intent::OpenDetail(widget_core::family::Open::new("war", "w1")), IntentAction::OpenDetail(widget_core::family::Open::new("war", "w1"))),
             (Intent::Announce("spoken".into()), IntentAction::Announce("spoken".into())),
             (Intent::SetView(2), IntentAction::SetView(2)),
-            (Intent::Menu { at: None, subject: None }, IntentAction::OpenPopover(Popover::Settings)),
-            (Intent::Menu { at: Some((12, 18)), subject: Some(Arc::from("icon")) }, IntentAction::OpenIconMenu { at: Some((12, 18)) }),
+            (Intent::Menu { at: None, subject: None, hour: None }, IntentAction::Menu { at: None, hour: None }),
+            (Intent::Menu { at: Some((12, 18)), subject: Some(Arc::from("icon")), hour: None }, IntentAction::OpenIconMenu { at: Some((12, 18)) }),
+            (Intent::Menu { at: Some((3, 4)), subject: None, hour: Some(48) }, IntentAction::Menu { at: Some((3, 4)), hour: Some(48) }),
             (Intent::Control(FrameControl::Menu), IntentAction::OpenPopover(Popover::Settings)),
             (Intent::Control(FrameControl::Country), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),

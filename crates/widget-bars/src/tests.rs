@@ -2003,7 +2003,7 @@ fn a_country_bar_selects_its_country_by_click_and_by_keyboard_and_a_detail_comes
     nav(&mut p, &cx, widget_core::Nav::Home);
     assert_eq!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0), show, "and so does the keyboard");
     nav(&mut p, &cx, widget_core::Nav::Down);
-    assert_eq!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0), vec![widget_core::Intent::OpenDetail { detail: Arc::from("detail:VXX"), subject: Arc::from("VXX#3") }]);
+    assert_eq!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0), vec![widget_core::Intent::OpenDetail(widget_core::family::Open::new("detail:VXX", "VXX#3"))]);
     nav(&mut p, &cx, widget_core::Nav::Down);
     assert!(p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 0).is_empty(), "a row that is no country offers nothing");
 }
@@ -2022,7 +2022,7 @@ fn clearing_the_model_cancels_a_press_made_before_it() {
     p.set_model(model(), None);
     p.rebuild(&cx, Fades::NONE);
     let at = p.layout().expect("layout").row_rect(0).centre();
-    let open = vec![widget_core::Intent::OpenDetail { detail: Arc::from("detail:A"), subject: Arc::from("A") }];
+    let open = vec![widget_core::Intent::OpenDetail(widget_core::family::Open::new("detail:A", "A"))];
     let _ = p.press(&cx, at, widget_core::Button::Primary);
     assert_eq!(p.release(&cx, at, widget_core::Button::Primary), open, "a click on A opens its detail");
     let _ = p.press(&cx, at, widget_core::Button::Primary);

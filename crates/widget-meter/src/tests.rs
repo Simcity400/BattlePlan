@@ -347,7 +347,7 @@ fn headings_are_not_navigable_and_activation_opens_the_detail() {
     let _ = p.key(&cx, widget_core::Nav::Home, widget_core::Mods::default(), 1);
     assert_eq!(p.state().list.focus, Some(MeterTarget::Row(RowKey::from("land|0"))));
     let intents = p.key(&cx, widget_core::Nav::Activate, widget_core::Mods::default(), 2);
-    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::OpenDetail { detail, .. } if &**detail == "doctrine:armored_spearhead")), "{intents:?}");
+    assert!(intents.iter().any(|i| matches!(i, widget_core::Intent::OpenDetail(open) if &*open.endpoint.0 == "doctrine:armored_spearhead")), "{intents:?}");
     let _ = p.key(&cx, widget_core::Nav::Down, widget_core::Mods::default(), 3);
     let _ = p.key(&cx, widget_core::Nav::Down, widget_core::Mods::default(), 4);
     assert_eq!(p.state().list.focus, Some(MeterTarget::Row(RowKey::from("orbital|0"))), "the heading between is skipped");
