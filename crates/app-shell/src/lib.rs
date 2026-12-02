@@ -16,6 +16,7 @@ pub mod io;
 pub mod lane;
 pub mod linux_update;
 pub mod map;
+pub mod map_controls;
 pub mod pool;
 pub mod progress;
 pub mod publish;

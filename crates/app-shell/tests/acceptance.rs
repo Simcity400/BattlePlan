@@ -3066,6 +3066,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
     ("chrome.rs", "page", PAGE, &[]),
     ("chrome.rs", "detail_modal", PLATE, &[]),
+    ("map_controls.rs", "segment", CHROME, &[]),
     ("arrange.rs", "toolbar", PAGE, &["tab_ink", "tab_selected_ink", "quiet_ink", "button_ink", "primary_ink"]),
     ("arrange.rs", "toolbar", PAGE_PLATE, &["row_ink", "overlay_quiet_ink", "danger_ink"]),
     ("arrange.rs", "edit_spot", WIDGET, &[]),

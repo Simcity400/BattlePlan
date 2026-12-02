@@ -34,6 +34,27 @@ impl Default for Camera {
     }
 }
 
+impl Camera {
+    pub fn with_mode(&self, mode: CameraMode) -> Self {
+        Camera { mode, ..self.clone() }
+    }
+
+    pub fn with_overlays(&self, overlays: bool) -> Self {
+        Camera { overlays, ..self.clone() }
+    }
+
+    pub fn with_aircraft(&self, aircraft: Option<String>) -> Self {
+        Camera { aircraft, ..self.clone() }
+    }
+
+    pub fn active_aircraft(&self) -> Option<&str> {
+        match self.mode {
+            CameraMode::Fly => self.aircraft.as_deref(),
+            CameraMode::Map | CameraMode::Walk => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapToggles {
     pub fog: Option<bool>,
@@ -129,6 +150,7 @@ pub enum ViewerChange {
     Modes(Vec<MapModeChoice>),
     Observe(ObservedCountry),
     Aircraft(AircraftStatus),
+    Camera { mode: CameraMode, overlays: bool },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,7 +362,7 @@ impl Machine for Map {
                 self.state = MapView::Failed { camera, showing, why };
                 Outcome::none()
             }
-            (MapView::Ready { .. }, MapEvent::Changed { generation, change, .. }) => {
+            (MapView::Ready { camera, .. }, MapEvent::Changed { generation, change, .. }) => {
                 if generation != self.generation {
                     return Outcome::Ignored(Ignored::Stale);
                 }
@@ -381,6 +403,14 @@ impl Machine for Map {
                             return Outcome::Ignored(Ignored::Unchanged);
                         }
                         self.feedback.aircraft = Some(status);
+                        Outcome::none()
+                    }
+                    ViewerChange::Camera { mode, overlays } => {
+                        if camera.mode == mode && camera.overlays == overlays {
+                            return Outcome::Ignored(Ignored::Unchanged);
+                        }
+                        camera.mode = mode;
+                        camera.overlays = overlays;
                         Outcome::none()
                     }
                 }

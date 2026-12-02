@@ -69,7 +69,7 @@ pub fn route(event: &egui::Event, over: impl Fn(egui::Pos2) -> Surface, last: Op
         }
         egui::Event::Key { key: released, physical_key, pressed: false, .. } => Routed::Router(InputEvent::KeyUp { code: code(*released, *physical_key) }),
         egui::Event::Text(text) => Routed::Router(InputEvent::Text(text.clone())),
-        egui::Event::Copy => Routed::Focused,
+        egui::Event::Copy | egui::Event::MouseMoved(_) => Routed::Focused,
         egui::Event::Paste(text) => Routed::Router(InputEvent::Paste(text.clone())),
         egui::Event::Ime(egui::ImeEvent::Commit(text)) => Routed::Router(InputEvent::Compose(text.clone())),
         egui::Event::WindowFocused(false) => Routed::Router(InputEvent::FocusLost),
