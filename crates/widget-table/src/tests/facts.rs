@@ -460,7 +460,10 @@ fn every_kind(e: &Every) -> TableModel {
 
 fn tip_says(row: &TipRow, f: &widget_core::Formatted) -> bool {
     use widget_core::Look;
-    let exact = |printed: &String| row.exact.as_ref().unwrap_or(printed) == &f.exact;
+    let exact = |printed: &String| match &row.exact {
+        Some(exact) => exact == &f.exact,
+        None => printed == &f.exact || (f.exact.contains('/') && printed == &f.drawn),
+    };
     match (&row.value, f.look) {
         (TipValue::Figure(x), Look::Figure | Look::Zero) => exact(x),
         (TipValue::AtLeast { figure, reason }, Look::AtLeast) => exact(figure) && f.reason.as_ref().is_some_and(|r| r.as_str() == reason),
