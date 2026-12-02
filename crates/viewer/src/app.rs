@@ -7048,6 +7048,23 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn camera_mode(&self) -> (CameraMode, bool) {
+        (self.camera_mode, self.free_overlays)
+    }
+
+    pub(crate) fn pointer_grabbed(&self) -> bool {
+        self.pointer_grabbed
+    }
+
+    pub(crate) fn release_input(&mut self, ctx: &egui::Context) {
+        let active = self.input.active() || self.pointer_grabbed;
+        self.input.release();
+        self.grab_pointer(ctx);
+        if active {
+            ctx.request_repaint();
+        }
+    }
+
     pub(crate) fn set_camera_mode(
         &mut self,
         mode: CameraMode,
