@@ -87,9 +87,19 @@ fn alone(title: &str, presentation: &dashboard_engine::Presentation, why: String
     panel
 }
 
-fn present(page: &mut Page, presentations: Vec<dashboard_engine::Presentation>) {
-    for (at, presentation) in presentations.into_iter().enumerate() {
+fn present(page: &mut Page, presentations: Vec<dashboard_engine::Presentation>, times: Vec<dashboard_engine::TimeBind>) {
+    for (at, (presentation, time)) in presentations.into_iter().zip(times).enumerate() {
         page.set_presentation(at, presentation);
+        page.set_time(at, time);
+    }
+}
+
+fn time_bind(mode: app_state::layout::TimeMode) -> dashboard_engine::TimeBind {
+    match mode {
+        app_state::layout::TimeMode::Follow => dashboard_engine::TimeBind::Follow,
+        app_state::layout::TimeMode::Campaign => dashboard_engine::TimeBind::Campaign,
+        app_state::layout::TimeMode::Pin(hour) => dashboard_engine::TimeBind::Pin(hour),
+        app_state::layout::TimeMode::Range { from, to } => dashboard_engine::TimeBind::Range { from, to },
     }
 }
 
@@ -160,7 +170,7 @@ impl Dashboard {
         self.page.is_some() && self.content.as_ref().is_some_and(|held| held.recording == content.recording && held.role == content.role && held.branch == content.branch && held.extent == content.extent && held.revision == content.revision)
     }
 
-    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<(Vec<dashboard_engine::Placement>, Vec<dashboard_engine::Presentation>), String> {
+    fn build(&mut self, content: &Content, rects: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) -> Result<(Vec<dashboard_engine::Placement>, Vec<dashboard_engine::Presentation>, Vec<dashboard_engine::TimeBind>), String> {
         let mut kept: BTreeMap<PlacementId, WidgetId> = BTreeMap::new();
         for widget in self.widgets.drain(..) {
             if matches!(widget.drawn, Drawn::Engine(_)) {
@@ -171,6 +181,7 @@ impl Dashboard {
         }
         let mut engine = Vec::new();
         let mut presentations = Vec::new();
+        let mut times = Vec::new();
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
             let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
@@ -192,6 +203,7 @@ impl Dashboard {
                     engine.push(dashboard_engine::Placement { key: u64::from(placement.id.0), view, options, rect });
                     let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
                     presentations.push(presentation);
+                    times.push(time_bind(placement.time));
                     (title, Drawn::Engine(engine.len() - 1))
                 }
                 (Some((view, Err(why))), None) => {
@@ -220,7 +232,7 @@ impl Dashboard {
         for id in kept.into_values() {
             let _ = renderer.remove_widget(id);
         }
-        Ok((engine, presentations))
+        Ok((engine, presentations, times))
     }
 
     pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
@@ -232,10 +244,10 @@ impl Dashboard {
             return Ok(());
         }
         if self.same_base(&content) {
-            let (placements, presentations) = self.build(&content, rects, renderer)?;
+            let (placements, presentations, times) = self.build(&content, rects, renderer)?;
             if let Some(page) = self.page.as_mut() {
                 page.arrange(placements).map_err(|error| error.to_string())?;
-                present(page, presentations);
+                present(page, presentations, times);
             }
             self.arranged += 1;
             self.content = Some(content);
@@ -245,10 +257,10 @@ impl Dashboard {
         self.clear(renderer);
         self.generation += 1;
         let span = timeline::Span::new(content.extent.first, content.extent.last).ok_or("The shown history holds no hours.")?;
-        let (placements, presentations) = self.build(&content, rects, renderer)?;
+        let (placements, presentations, times) = self.build(&content, rects, renderer)?;
         let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
         page.set_late(LATE_FRAMES);
-        present(&mut page, presentations);
+        present(&mut page, presentations, times);
         self.page = Some(page);
         self.content = Some(content);
         self.reveal();

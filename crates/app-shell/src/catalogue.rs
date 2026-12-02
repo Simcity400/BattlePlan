@@ -370,7 +370,7 @@ pub fn build() -> Catalogue {
             min: MIN,
             size: SIZE,
             options: view.options.iter().map(option).collect(),
-            times: vec![TimeKind::Follow],
+            times: time_kinds(view.program),
             map: false,
         })
         .collect();
@@ -389,6 +389,23 @@ pub fn build() -> Catalogue {
         page.views.push((entry.view.clone(), Cell { x: n % columns * SIZE.w, y: n / columns * SIZE.h, w: SIZE.w, h: SIZE.h }));
     }
     Catalogue { views, pages }
+}
+
+fn time_kinds(program: views::Program) -> Vec<TimeKind> {
+    match program {
+        views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) => {
+            vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range]
+        }
+        views::Program::Bars(_)
+        | views::Program::BarsAt(_)
+        | views::Program::Table(_)
+        | views::Program::Meter(_)
+        | views::Program::Breakdown(_)
+        | views::Program::Card(_)
+        | views::Program::Flow(_)
+        | views::Program::HeatMatrix(_)
+        | views::Program::Stamped(_) => vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
+    }
 }
 
 fn page_id(group: &str) -> PageId {

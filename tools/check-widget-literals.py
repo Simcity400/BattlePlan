@@ -53,6 +53,7 @@ CHROME = (
     "crates/app-shell/src/arrange.rs",
     "crates/app-shell/src/chrome.rs",
     "crates/app-shell/src/components/mod.rs",
+    "crates/app-shell/src/components/calendar.rs",
     "crates/app-shell/src/components/picker.rs",
     "crates/app-shell/src/details/aircraft.rs",
     "crates/app-shell/src/details/layout.rs",

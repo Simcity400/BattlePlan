@@ -17,7 +17,7 @@ use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
-use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId, Wanted};
+use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId, TimeBind, Wanted};
 use crate::hosted::{At, BuiltProgram, Hosted, Sided, Steps, Widget};
 use crate::store::Read;
 
@@ -84,6 +84,7 @@ impl FrameStats {
 pub struct Page {
     engine: Engine,
     widgets: Vec<Box<dyn Hosted>>,
+    times: Vec<TimeBind>,
     due: Vec<(SourceId, Reading)>,
     hidden: Vec<u64>,
     reduced: bool,
@@ -142,6 +143,30 @@ fn kept_scope(scope: Scope, zoom: Option<(i32, i32)>, rows: Option<u32>, held: O
     Scope { zoom, log, ..scope }
 }
 
+fn effective_zoom(time: TimeBind, zoom: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    match time {
+        TimeBind::Range { from, to } => Some(zoom.map_or((from, to), |(a, z)| (a.max(from), z.min(to)))),
+        _ => zoom,
+    }
+}
+
+fn bound_scope(scope: Scope, time: TimeBind, zoom: Option<(i32, i32)>, rows: Option<u32>, held: Option<Scope>) -> Scope {
+    let trailing = match time {
+        TimeBind::Campaign | TimeBind::Range { .. } => None,
+        TimeBind::Follow | TimeBind::Pin(_) => scope.trailing,
+    };
+    kept_scope(Scope { trailing, ..scope }, effective_zoom(time, zoom), rows, held)
+}
+
+fn side_bind(time: TimeBind) -> TimeBind {
+    match time {
+        TimeBind::Follow => TimeBind::Follow,
+        TimeBind::Campaign => TimeBind::Campaign,
+        TimeBind::Pin(h) => TimeBind::Pin(h),
+        TimeBind::Range { to, .. } => TimeBind::Pin(to),
+    }
+}
+
 fn source_of(placement: &Placement) -> Result<Sourced, ViewError> {
     placement.view.hosted()?;
     let mut sources = placement.view.sources(&placement.options)?.into_iter();
@@ -176,44 +201,47 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true };
+        let mut page = Self { engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true };
         page.arrange(placements)?;
         Ok(page)
     }
 
     pub fn arrange(&mut self, placements: Vec<Placement>) -> Result<(), ViewError> {
         let sources = placements.iter().map(source_of).collect::<Result<Vec<_>, _>>()?;
-        let mut old: Vec<Option<Box<dyn Hosted>>> = std::mem::take(&mut self.widgets).into_iter().map(Some).collect();
+        let old_times = std::mem::take(&mut self.times);
+        let mut old: Vec<Option<(Box<dyn Hosted>, TimeBind)>> = std::mem::take(&mut self.widgets).into_iter().zip(old_times).map(Some).collect();
         for (placement, (instance, scope, beside)) in placements.into_iter().zip(sources) {
-            let sides: Vec<SourceId> = beside.into_iter().map(|instance| self.engine.source(instance, None)).collect();
-            let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|w| w.placement().key == placement.key)).and_then(Option::take);
-            let kept = same.filter(|w| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
-            let widget = match kept {
-                Some(mut widget) => {
+            let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|(w, _)| w.placement().key == placement.key)).and_then(Option::take);
+            let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options == placement.options);
+            let (mut widget, time) = match kept {
+                Some((mut widget, time)) => {
                     let zoom = widget.zoom();
                     let rows = widget.rows();
                     let held = self.engine.scope(widget.source());
-                    let source = self.engine.source(instance, scope.map(|s| kept_scope(s, zoom, rows, held)));
+                    let source = self.engine.source_bound(instance, scope.map(|s| bound_scope(s, time, zoom, rows, held)), time);
                     let moved = source != widget.source();
                     widget.place(placement.rect, source);
                     if let Some(reading) = self.engine.held(source).filter(|_| moved && !self.hidden.contains(&placement.key)) {
                         widget.offer(reading);
                     }
-                    widget
+                    (widget, time)
                 }
                 None => {
-                    let source = self.engine.source(instance, scope);
+                    let time = TimeBind::Follow;
+                    let source = self.engine.source_bound(instance, scope, time);
                     let hidden = self.hidden.contains(&placement.key);
                     let mut widget = host(placement, source);
                     if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {
                         widget.offer(reading);
                     }
-                    widget
+                    (widget, time)
                 }
             };
-            let mut widget = widget;
+            let s_bind = side_bind(time);
+            let sides: Vec<SourceId> = beside.into_iter().map(|instance| self.engine.source_bound(instance, None, s_bind)).collect();
             widget.set_sides(sides);
             self.widgets.push(widget);
+            self.times.push(time);
         }
         let keys: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).collect();
         self.hidden.retain(|key| keys.contains(key));
@@ -235,20 +263,22 @@ impl Page {
     pub fn place(&mut self, widget: usize, rect: Rect) {
         let source = self.widgets[widget].source();
         let placement = self.widgets[widget].placement();
+        let time = self.times[widget];
         let zoom = self.widgets[widget].zoom();
         let rows = self.widgets[widget].rows();
-        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect).map(|s| kept_scope(s, zoom, rows, self.engine.scope(source)));
+        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect).map(|s| bound_scope(s, time, zoom, rows, self.engine.scope(source)));
         self.resource(widget, rect, scope);
     }
 
     fn resource(&mut self, widget: usize, rect: Rect, scope: Option<Scope>) {
         let source = self.widgets[widget].source();
+        let time = self.times[widget];
         if scope == self.engine.scope(source) {
             self.widgets[widget].place(rect, source);
             return;
         }
         let instance = self.engine.instance(source).clone();
-        let moved = self.engine.source(instance, scope);
+        let moved = self.engine.source_bound(instance, scope, time);
         self.widgets[widget].place(rect, moved);
         let shown = !self.hidden.contains(&self.widgets[widget].placement().key);
         if let Some(reading) = self.engine.held(moved).filter(|_| shown) {
@@ -256,6 +286,36 @@ impl Page {
         }
         self.refilter_all = true;
         self.settle();
+    }
+
+    pub fn set_time(&mut self, widget: usize, time: TimeBind) {
+        if self.times[widget] == time {
+            return;
+        }
+        self.times[widget] = time;
+        let old_source = self.widgets[widget].source();
+        let instance = self.engine.instance(old_source).clone();
+        let rect = self.widgets[widget].placement().rect;
+        let zoom = self.widgets[widget].zoom();
+        let rows = self.widgets[widget].rows();
+        let placement = self.widgets[widget].placement();
+        let scope = scope(placement.view, &placement.options, &instance, rect).map(|s| bound_scope(s, time, zoom, rows, self.engine.scope(old_source)));
+        let next_source = self.engine.source_bound(instance, scope, time);
+        let side_instances: Vec<Instance> = self.widgets[widget].sides().iter().map(|&s| self.engine.instance(s).clone()).collect();
+        let s_bind = side_bind(time);
+        let next_sides: Vec<SourceId> = side_instances.into_iter().map(|inst| self.engine.source_bound(inst, None, s_bind)).collect();
+        self.widgets[widget].reset_source(next_source);
+        self.widgets[widget].set_sides(next_sides);
+        let shown = !self.hidden.contains(&self.widgets[widget].placement().key);
+        if let Some(reading) = self.engine.held(next_source).filter(|_| shown) {
+            self.widgets[widget].offer(reading);
+        }
+        self.refilter_all = true;
+        self.settle();
+    }
+
+    pub fn time(&self, widget: usize) -> TimeBind {
+        self.times[widget]
     }
 
     pub fn set_views(&mut self, widget: usize, views: Option<widget_core::ViewSwitch>) {
@@ -387,7 +447,7 @@ impl Page {
             self.retry(widget);
         }
         let source = self.widgets[widget].source();
-        let zoom = self.widgets[widget].zoom();
+        let zoom = effective_zoom(self.times[widget], self.widgets[widget].zoom());
         if let Some(scope) = self.engine.scope(source).filter(|s| s.zoom != zoom && s.px > 0) {
             let rect = self.widgets[widget].placement().rect;
             self.resource(widget, rect, Some(Scope { zoom, ..scope }));

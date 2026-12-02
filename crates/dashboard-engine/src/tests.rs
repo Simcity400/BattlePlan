@@ -1205,6 +1205,7 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
             views: Some(ViewSwitch { label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),
             zoom: 150,
             editing: true,
+            time_static: false,
         },
     );
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
@@ -1333,4 +1334,88 @@ fn a_quiet_hour_moves_only_the_stamp_and_its_tooltip_and_tree_read_as_a_full_reb
     assert_eq!((moved.0, moved.1), (1, 1), "a side that changed rebuilds what shows it");
     let (_, changed) = stamped_at(&mut page, &kit, 172, &second, &renamed);
     assert_eq!((changed.0, changed.1), (1, 1), "a table that changed rebuilds what shows it");
+}
+
+#[test]
+fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_not_recorded() {
+    let kit = Kit::new();
+    let mut page = stamped_page();
+    let pinned_hour = 100;
+    page.set_time(0, crate::TimeBind::Pin(pinned_hour));
+    let (first, second) = (army_parts(pinned_hour), army_parts(200));
+    let (alpha, renamed) = (labels("Alpha"), labels("Renamed"));
+
+    let step_playing = |page: &mut Page, play_hour: i32, army: &Arc<State>, side: &Arc<State>| {
+        let clock = Clock { position: f64::from(play_hour), speed: 24.0, frame_rate: 60.0, playing: true, generation: 1 };
+        let frame = page.frame(&clock);
+        let source = page.hosted(0).source();
+        let side_source = page.hosted(0).sides()[0];
+        for request in frame.requests {
+            let content = if request.source == source {
+                Content::Table(Arc::clone(army))
+            } else if request.source == side_source {
+                Content::Table(Arc::clone(side))
+            } else {
+                continue;
+            };
+            page.deliver(Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content } });
+        }
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {})
+    };
+
+    let settled = step_playing(&mut page, 100, &first, &alpha);
+    assert_eq!(settled.rebuilt, 1);
+    assert_eq!(page.hosted(0).frame().time, Some(TimeChip::Pinned { hour: Some(pinned_hour) }));
+
+    for play_hour in [124, 148, 172, 200, 240] {
+        let stats = step_playing(&mut page, play_hour, &second, &renamed);
+        assert_eq!(stats.models, 0, "play hour {play_hour}: pinned widget builds no models");
+        assert_eq!(stats.rebuilt, 0, "play hour {play_hour}: pinned widget never rebuilds");
+        assert_eq!(stats.retimes, 0, "play hour {play_hour}: pinned widget is never retimed");
+        assert_eq!(stats.restamps, 0, "play hour {play_hour}: pinned widget is never restamped");
+        assert_eq!(stats.projections, 0, "play hour {play_hour}: pinned widget projects nothing");
+        assert_eq!(stats.placements_touched, 0, "play hour {play_hour}: pinned widget touches no placement");
+        assert_eq!(stats.patch_bytes, 0, "play hour {play_hour}: pinned widget emits zero patch bytes");
+    }
+
+    page.set_time(0, crate::TimeBind::Pin(9_999));
+    let outside_clock = Clock { position: 240.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 2 };
+    let outside_frame = page.frame(&outside_clock);
+    assert!(outside_frame.requests.is_empty(), "an out-of-recording pin issues no store request");
+    page.update(&kit.cx(), &outside_clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(page.hosted(0).body(), &Body::NotRecorded { reason: Some(crate::PINNED_OUTSIDE.to_owned()), span: None });
+    assert_eq!(page.hosted(0).frame().time, Some(TimeChip::Pinned { hour: None }));
+
+    let mut range_engine = Engine::new();
+    range_engine.set_extent(timeline::Span::new(0, 5_000).unwrap());
+    let range_scope = views::Scope { trailing: None, px: 640, zoom: Some((100, 400)), log: None };
+    let range_source = range_engine.source_bound(
+        army(),
+        Some(range_scope.clone()),
+        crate::TimeBind::Range { from: 100, to: 400 },
+    );
+    let initial = range_engine.frame(&clock(200.0, 24.0, true, 1));
+    assert_eq!(initial.requests.len(), 1);
+    assert_eq!(initial.requests[0].hour, 400);
+    assert_eq!(initial.requests[0].scope, Some(range_scope));
+    range_engine.deliver(exact(&initial.requests[0]));
+    for play_hour in [224, 248, 300, 500] {
+        let playing = range_engine.frame(&clock(f64::from(play_hour), 24.0, true, 2));
+        assert!(playing.requests.is_empty(), "play hour {play_hour}: settled range issues no new requests");
+        let decision = range_engine.decide(range_source, true);
+        assert_eq!(decision.body, Body::Picture);
+        assert_eq!(decision.hour, 400);
+    }
+
+    let outside_range = range_engine.source_bound(
+        army(),
+        Some(views::Scope { trailing: None, px: 640, zoom: Some((9_000, 9_500)), log: None }),
+        crate::TimeBind::Range { from: 9_000, to: 9_500 },
+    );
+    let outside = range_engine.frame(&clock(200.0, 0.0, false, 3));
+    assert!(outside.requests.is_empty(), "an out-of-recording range issues no store request");
+    assert_eq!(
+        range_engine.decide(outside_range, false).body,
+        Body::OutsideRecording { covers: Some(widget_core::body::Span { first: 0, last: 5_000 }) }
+    );
 }
