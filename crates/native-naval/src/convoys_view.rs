@@ -56,6 +56,9 @@ fn known_tile(v: i64) -> Tile {
 fn held_tile(held: &Held) -> Option<Tile> {
     match held {
         Held::Value(v) => Some(known_tile(*v)),
+        Held::AtLeast(v, why) => Some(Tile::Level(
+            Fixed::from_i64(*v, PERCENT_DECIMALS).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
+        )),
         Held::Missing(why) => Some(Tile::Level(Value::NotRecorded(reason(why)))),
         Held::Dark(_) | Held::Absent => None,
     }
@@ -65,11 +68,24 @@ fn summarised_tile(bucket: &Bucket) -> Option<Tile> {
     let sum = &bucket.sum;
     if let Some(why) = views::lanes::mixed(bucket) {
         return Some(match known_tile(sum.last) {
-            Tile::Level(Value::Known(n)) => Tile::Level(Value::partial(n.get(), reason(&why), Bound::Partial)),
+            Tile::Level(v) => match v.measured() {
+                Some(f) => Tile::Level(Value::partial(f, reason(&why), Bound::Partial)),
+                None => Tile::Level(v),
+            },
             other => other,
         });
     }
     if sum.has_value() {
+        if sum.is_partial() && !sum.is_exact() {
+            let why = match &bucket.reason {
+                _ if sum.varied() => VARIES,
+                Some(why) => why,
+                None => "Some readings in these hours are lower bounds.",
+            };
+            return Some(Tile::Level(
+                Fixed::from_i64(sum.last, PERCENT_DECIMALS).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
+            ));
+        }
         return Some(known_tile(sum.last));
     }
     if sum.flags & flag::MISSING == 0 {
@@ -628,22 +644,45 @@ mod tests {
         Hours { chunks: vec![chunk], hours, levels }
     }
 
-    fn slice_at(source: &mut Hours, shift: u8, through: i32) -> (Slice, Vec<(i32, Gain)>) {
-        let read = chart_read::read(source, shift, 0, through).unwrap();
-        let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap();
-        let mut state = Edge::from_read(&read, edge);
-        let mut gains = Vec::new();
-        source
-            .hours(0, edge, through, &mut |at, bytes| {
-                let gain = state.hour(at, bytes).unwrap();
-                gains.push((at, Gain::Series(gain)));
+    fn tagged(gains: Vec<chart_read::Gain>, shift: u32) -> Vec<(i32, Gain)> {
+        gains
+            .into_iter()
+            .map(|g| {
+                let hour = match &g {
+                    chart_read::Gain::Hour { hour, .. } => *hour,
+                    chart_read::Gain::Closed { bucket } => i32::try_from((bucket + 1) << shift).unwrap(),
+                };
+                (hour, Gain::Series(g))
             })
-            .unwrap();
-        let window = Window::new(0, Base::Series(Arc::new(read)));
-        for (at, gain) in &gains {
-            window.push(*at, gain.clone());
+            .collect()
+    }
+
+    struct Played {
+        window: Arc<Window>,
+        edge: Edge,
+        shift: u32,
+    }
+
+    impl Played {
+        fn open(source: &mut Hours, first: i32, last: i32, shift: u32) -> Self {
+            let mut read = chart_read::read(source, None, first, last, shift).unwrap();
+            let gains = tagged(std::mem::take(&mut read.gains), shift);
+            let edge = read.edge.clone();
+            let from = i32::try_from(bucket_start(read.first, shift)).unwrap().max(source.chunks[0].first());
+            Self { window: Window::new(Base::Series(Box::new(read)), from, last, gains), edge, shift }
         }
-        (Slice { window, through }, gains)
+
+        fn slice(&self, through: i32) -> Slice {
+            Slice { window: Arc::clone(&self.window), through }
+        }
+
+        fn extend(&mut self, source: &mut Hours, through: i32) -> Vec<(i32, Gain)> {
+            let appended = self.edge.append(source, through);
+            assert_eq!(appended.failed, None);
+            let gains = tagged(appended.gains, self.shift);
+            assert!(self.window.extend(through, gains.clone()));
+            gains
+        }
     }
 
     #[test]
@@ -675,22 +714,25 @@ mod tests {
         let beside = Beside::new(CONVOY_HEALTH.beside(), &sides);
         let options = CONVOY_HEALTH.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
 
-        let (slice_70, _) = slice_at(&mut source, 4, 70);
+        let mut played = Played::open(&mut source, 0, 70, 4);
+        let slice_70 = played.slice(70);
         let mut stepped = project(&options, &slice_70, &beside, 70).unwrap();
         assert_eq!(stepped.lanes.len(), 2);
         assert_eq!(stepped.lanes.rows()[0].key.as_str(), "10");
         assert_eq!(stepped.lanes.rows()[1].key.as_str(), "11");
         assert_eq!(stepped.spec.0.gaps.len(), 1);
 
-        let (slice_71, gains_71) = slice_at(&mut source, 4, 71);
+        let gains_71 = played.extend(&mut source, 71);
+        let slice_71 = played.slice(71);
         step(&options, &slice_71, &beside, &mut stepped, &gains_71, 71).unwrap();
         let fresh_71 = project(&options, &slice_71, &beside, 71).unwrap();
         assert_eq!(*stepped, *fresh_71);
 
-        let (slice_72, gains_72) = slice_at(&mut source, 4, 72);
+        let gains_72 = played.extend(&mut source, 72);
+        let slice_72 = played.slice(72);
         assert!(step(&options, &slice_72, &beside, &mut stepped, &gains_72, 72).is_err());
 
-        let has_missing_r11 = fresh_71.runs.rows().iter().any(|row| {
+        let has_missing_r11 = fresh_71.runs.rows().any(|row| {
             row.cells.first().is_some_and(|run| {
                 run.lane.as_str() == "11"
                     && matches!(&run.tile, Tile::Level(Value::NotRecorded(why)) if why.as_str() == ROUTE_NOT_RECORDED)
