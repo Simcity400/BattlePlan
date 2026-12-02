@@ -11,6 +11,7 @@ pub const NOT_BUILT: &str = "Map widgets and the pop-out map aren’t built in t
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "The map couldn’t open this campaign";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
+pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
 
 pub struct Folders {
     pub game: Option<PathBuf>,
@@ -27,8 +28,20 @@ struct Held {
     fog: Option<bool>,
 }
 
+pub struct Given {
+    pub showing: app_state::map::Showing,
+    replay: Arc<replay::campaign::Replay>,
+}
+
+impl Given {
+    pub fn pieces(&self, branch: u64) -> Vec<(u64, i32, i32)> {
+        self.replay.pieces(branch).iter().map(|piece| (piece.segment, piece.first_hour, piece.last_hour)).collect()
+    }
+}
+
 pub struct MapView {
     page: Option<Held>,
+    pub given: Option<Given>,
     wake: Arc<dyn Fn(Duration) + Send + Sync>,
     pub refused: Option<String>,
     pub opened: u64,
@@ -41,8 +54,8 @@ pub struct Showing {
     pub shown: Option<(u64, i32, bool)>,
 }
 
-fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, folders: &Folders, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
-    let setup = embed::Setup::open(path).map_err(|error| error.to_string())?;
+fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (replay, revision): (Arc<replay::campaign::Replay>, String), folders: &Folders, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
+    let setup = embed::Setup::open(path).map_err(|error| error.to_string())?.replay(replay, revision);
     let setup = match (&folders.game, &folders.user) {
         (Some(game), Some(user)) => setup.folders(game, user),
         _ => setup,
@@ -53,15 +66,20 @@ fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, folders: &
 
 impl MapView {
     pub fn new(wake: Arc<dyn Fn(Duration) + Send + Sync>) -> Self {
-        Self { page: None, wake, refused: None, opened: 0, destroyed: 0 }
+        Self { page: None, given: None, wake, refused: None, opened: 0, destroyed: 0 }
     }
 
-    pub fn create(&mut self, surface: MapSurface, token: Token, camera: Camera, (recording, path): (&RecordingId, &Path), gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
+    #[expect(clippy::too_many_arguments, reason = "one map's whole making: what it shows, from what, on which device")]
+    pub fn create(&mut self, surface: MapSurface, token: Token, camera: Camera, showing: &app_state::map::Showing, source: Option<(Arc<replay::campaign::Replay>, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
         if surface != MapSurface::Page {
             return Err(NOT_BUILT.into());
         }
         self.drop_page();
-        let mut map = opened(gpu, format, path, folders, &self.wake)?;
+        self.given = None;
+        let (replay, revision) = source.ok_or(NO_SELECTION)?;
+        self.given = Some(Given { showing: showing.clone(), replay: Arc::clone(&replay) });
+        let recording = &showing.recording;
+        let mut map = opened(gpu, format, &showing.path, (replay, revision), folders, &self.wake)?;
         apply(&mut map, &camera);
         self.opened += 1;
         self.page = Some(Held { token, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None });
@@ -78,6 +96,7 @@ impl MapView {
     pub fn destroy(&mut self, token: Token) {
         if self.page.as_ref().is_some_and(|held| held.token == token) {
             self.drop_page();
+            self.given = None;
         }
     }
 

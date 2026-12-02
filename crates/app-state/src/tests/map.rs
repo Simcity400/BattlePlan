@@ -7,7 +7,7 @@ use crate::session::RecordingId;
 use crate::settings::Settings;
 
 fn showing(recording: u32, branch: u64) -> Showing {
-    Showing { recording: RecordingId(format!("r{recording}")), path: PathBuf::from(format!("r{recording}.battleplan")), branch }
+    Showing { recording: RecordingId(format!("r{recording}")), path: PathBuf::from(format!("r{recording}.battleplan")), branch, revision: format!("revision {recording}"), joins: Default::default() }
 }
 
 #[test]

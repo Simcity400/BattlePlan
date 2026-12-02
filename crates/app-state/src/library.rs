@@ -10,6 +10,8 @@ pub struct Entry {
     pub id: RecordingId,
     pub path: PathBuf,
     pub name: String,
+    #[serde(default)]
+    pub unread: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,7 @@ pub enum Listing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Library {
     state: Listing,
+    unread: Vec<Entry>,
     mint: Mint,
 }
 
@@ -81,7 +84,7 @@ pub const UNREAD: &str = "Couldn’t read the recordings folder.";
 
 impl Default for Library {
     fn default() -> Self {
-        Library { state: Listing::NoFolder, mint: Mint::default() }
+        Library { state: Listing::NoFolder, unread: Vec::new(), mint: Mint::default() }
     }
 }
 
@@ -95,6 +98,10 @@ impl Library {
             Listing::NoFolder => &[],
             Listing::Reading { entries, .. } | Listing::Listed { entries, .. } | Listing::Failed { entries, .. } => entries,
         }
+    }
+
+    pub fn unread(&self) -> &[Entry] {
+        &self.unread
     }
 
     fn folder(&self) -> Option<&PathBuf> {
@@ -158,7 +165,12 @@ impl Machine for Library {
                 }
             },
             (_, LibraryEvent::SetFolder(chosen)) => {
-                let entries = if self.folder() == Some(&chosen) { self.entries().to_vec() } else { Vec::new() };
+                let entries = if self.folder() == Some(&chosen) {
+                    self.entries().to_vec()
+                } else {
+                    self.unread.clear();
+                    Vec::new()
+                };
                 self.read(chosen, entries)
             }
             (Listing::Reading { then, .. }, LibraryEvent::Refresh) => match then {
@@ -171,12 +183,15 @@ impl Machine for Library {
             (Listing::NoFolder, LibraryEvent::Refresh | LibraryEvent::Clear) => Outcome::Ignored(Ignored::NotNow),
             (_, LibraryEvent::Clear) => {
                 self.state = Listing::NoFolder;
+                self.unread.clear();
                 Outcome::none()
             }
             (_, LibraryEvent::Refresh) => self.reread(),
             (Listing::Failed { .. }, LibraryEvent::Retry) => self.reread(),
             (Listing::Reading { folder, then, .. }, LibraryEvent::Listed { entries, .. }) => {
                 let (folder, then) = (folder.clone(), *then);
+                let (entries, unread): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|entry| entry.unread.is_none());
+                self.unread = unread;
                 match then {
                     Then::Again => self.read(folder, entries),
                     Then::Done => {
