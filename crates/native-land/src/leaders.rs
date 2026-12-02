@@ -1,19 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
-use replay_data::rows::TableId;
+use game_model::leader_career::{LAND_SKILL_ICONS, NAVY_SKILL_ICONS, portrait_category};
+use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, TextValue, Value};
+use widget_core::{Art, Fixed, Format, TextValue, Value};
 
-pub const ARMY: u8 = 1;
-pub const NAVY: u8 = 2;
+pub const ARMY: u8 = game_model::leader_career::KIND_ARMY;
+pub const NAVY: u8 = game_model::leader_career::KIND_NAVY;
+pub const SKILL_PARENT: &str = "__skill";
+pub const SKILL_KEYS: [&str; 5] = ["skill", "attack", "defense", "third", "fourth"];
 
-pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a commander's row; on a trait row, the key of the commander holding the trait");
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The commander's name, or the trait's name, from the recording's own localisation; the key with the reason when the recording names neither").label("Commander");
-pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "On a trait row, the trait's sprite (GFX_trait_ and the recorded trait token), drawn from the installed game; empty on a commander's row");
+pub const PARENT: ColumnSpec = ColumnSpec::new("parent", CellKind::Text, "Empty on a commander's row; on a trait row, the key of the commander holding the trait; __skill on a skill-sprite row");
+pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The commander's name, the trait's name, or the skill column key on a skill-sprite row, from the recording's own localisation; the key with the reason when the recording names neither").label("Commander");
+pub const ART: ColumnSpec = ColumnSpec::new("art", CellKind::Art, "On a commander's row, the character's recorded portrait when set; on a trait row, the trait's sprite (GFX_trait_ and the recorded trait token); on a skill-sprite row, the recorded interface sprite");
 pub const RANK: ColumnSpec = ColumnSpec::new("rank", CellKind::Text, "The commander's rank as the recording's localisation names it: field marshal, general or admiral").label("Rank");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander serves, as world.countries shows it (TAG, or TAG#slot where a tag is held by more than one slot)").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country the commander serves").label("Flag");
@@ -58,13 +62,14 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Characters, columns: &["token"], keyed: true },
         Input { table: TableId::UnitLeaderTraits, columns: &["token"], keyed: false },
         Input { table: TableId::LeaderBattleTotals, columns: &BATTLE_FIELDS, keyed: true },
+        Input { table: TableId::CharacterPortraits, columns: &["portraits"], keyed: true },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
     open: |instance, facts| {
         let force = if instance.params.get("force") == Some("navy") { NAVY } else { ARMY };
-        fold::lent(Leaders::new(force, Arc::clone(&facts.names)), facts, DATASET.inputs)
+        fold::lent(Leaders::with_definitions(force, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
     },
 };
 
@@ -147,6 +152,44 @@ pub fn trait_cells(names: &Names, token: &[u8], parent: &str) -> Vec<Cell> {
     cells
 }
 
+pub fn portrait_cell(portraits: &In<'_>, col: usize, character: u32, kind: u8, short: &str) -> Cell {
+    if !portraits.complete() {
+        return Cell::Empty;
+    }
+    let Some(slot) = portraits.find(u128::from(character)) else { return Cell::Empty };
+    let Some(Ok(list)) = portraits.opaque::<Vec<CharacterPortrait>>(col, slot) else { return Cell::Empty };
+    match portrait_entry(&list, portrait_category(kind), PORTRAIT_LARGE) {
+        Some(entry) if entry.is_set != 0 => match std::str::from_utf8(&entry.identity) {
+            Ok(identity) if !identity.is_empty() => Cell::Art(dataset::art::portrait(entry.kind, identity, short)),
+            _ => Cell::Empty,
+        },
+        _ => Cell::Empty,
+    }
+}
+
+fn skill_icons(force: u8, definitions: &Definitions) -> [Option<Art>; 5] {
+    let specs = if force == NAVY { NAVY_SKILL_ICONS } else { LAND_SKILL_ICONS };
+    let labels = if force == NAVY { ["Skill", "Attack", "Defense", "Maneuvering", "Coordination"] } else { ["Skill", "Attack", "Defense", "Planning", "Logistics"] };
+    std::array::from_fn(|at| {
+        let (window, icon) = specs[at];
+        definitions
+            .gui_icon_sprite(window, icon)
+            .ok()
+            .flatten()
+            .filter(|sprite| !sprite.is_empty())
+            .map(|sprite| dataset::art::sprite(&sprite, labels[at]))
+    })
+}
+
+fn skill_row_cells(key: &str, art: Art) -> Vec<Cell> {
+    let text = |t: &str| Cell::Text(TextValue::from_option(Some(t), reason("The recording gives no key")));
+    let mut cells = vec![Cell::Empty; COLUMNS.len()];
+    cells[0] = text(SKILL_PARENT);
+    cells[1] = text(key);
+    cells[2] = Cell::Art(art);
+    cells
+}
+
 fn integer(n: i64) -> Value {
     Value::known(Fixed::integer(i128::from(n)))
 }
@@ -154,22 +197,29 @@ fn integer(n: i64) -> Value {
 pub struct Leaders {
     force: u8,
     names: Arc<Names>,
-    shown: Shown<(u64, u64)>,
+    shown: Shown<(u8, u64, u64)>,
     leaders: HashMap<u64, Leader>,
     by_character: HashMap<u32, BTreeSet<u64>>,
     traits: BTreeMap<(u64, u32), Vec<u8>>,
     listed: HashMap<u64, Vec<u32>>,
     withheld: BTreeMap<u64, Standing>,
+    skill_icons: [Option<Art>; 5],
+    skills_written: bool,
     fields: [usize; 13],
     character: usize,
     token: usize,
     battles: [usize; 2],
+    portraits: usize,
     refused: bool,
     seen: u64,
 }
 
 impl Leaders {
     pub fn new(force: u8, names: Arc<Names>) -> Self {
+        Self::with_definitions(force, names, Arc::new(Definitions::default()))
+    }
+
+    pub fn with_definitions(force: u8, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let (third, fourth) = if force == NAVY { ("Maneuvering", "Coordination") } else { ("Planning", "Logistics") };
         let columns = COLUMNS.iter().map(|c| {
             let label = match c.key {
@@ -182,6 +232,7 @@ impl Leaders {
                 _ => Column::new(c.key, label),
             }
         });
+        let skill_icons = skill_icons(force, &definitions);
         Self {
             force,
             names,
@@ -191,10 +242,13 @@ impl Leaders {
             traits: BTreeMap::new(),
             listed: HashMap::new(),
             withheld: BTreeMap::new(),
+            skill_icons,
+            skills_written: false,
             fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
             character: fold::column(TableId::Characters, "token"),
             token: fold::column(TableId::UnitLeaderTraits, "token"),
             battles: BATTLE_FIELDS.map(|f| fold::column(TableId::LeaderBattleTotals, f)),
+            portraits: fold::column(TableId::CharacterPortraits, "portraits"),
             refused: false,
             seen: u64::MAX,
         }
@@ -241,10 +295,23 @@ impl Leaders {
     }
 
     fn drop_rows(&mut self, handle: u64) {
-        self.shown.remove((handle, 0));
+        self.shown.remove((1, handle, 0));
         for ordinal in self.listed.remove(&handle).unwrap_or_default() {
-            self.shown.remove((handle, u64::from(ordinal) + 1));
+            self.shown.remove((1, handle, u64::from(ordinal) + 1));
         }
+    }
+
+    fn write_skill_icons(&mut self) {
+        if self.skills_written {
+            return;
+        }
+        for (at, icon) in self.skill_icons.iter().enumerate() {
+            if let Some(art) = icon {
+                let row_key = RowKey::new(format!("{SKILL_PARENT}/{at}"));
+                self.shown.set((0, 0, at as u64), row_key, skill_row_cells(SKILL_KEYS[at], art.clone()));
+            }
+        }
+        self.skills_written = true;
     }
 
     fn population(&self) -> Population {
@@ -287,12 +354,13 @@ impl Leaders {
             let why = reason(&format!("Battle counts are not known at this hour: {}", battles.refusal(TableId::LeaderBattleTotals)));
             [Value::NotRecorded(why.clone()), Value::NotRecorded(why)]
         };
+        let portrait = portrait_cell(&at.input(6), self.portraits, leader.character, leader.kind, "LD");
         let [_, _, flag, tag] = country.cells.clone();
         let key = handle.to_string();
         let mut cells = vec![
             Cell::Empty,
             Cell::Text(name),
-            Cell::Empty,
+            portrait,
             Cell::Text(rank(&self.names, leader.kind, leader.category)),
             tag,
             flag,
@@ -301,16 +369,16 @@ impl Leaders {
         ];
         cells.extend(leader.components.map(|n| Cell::Value(integer(n))));
         cells.extend(counts.map(Cell::Value));
-        self.shown.set((handle, 0), RowKey::new(key.clone()), cells);
+        self.shown.set((1, handle, 0), RowKey::new(key.clone()), cells);
         let held_traits: Vec<(u32, Vec<u8>)> = if traits.complete() { self.traits.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ordinal), token)| (ordinal, token.clone())).collect() } else { Vec::new() };
         let ordinals: Vec<u32> = held_traits.iter().map(|(ordinal, _)| *ordinal).collect();
         for ordinal in self.listed.remove(&handle).unwrap_or_default() {
             if !ordinals.contains(&ordinal) {
-                self.shown.remove((handle, u64::from(ordinal) + 1));
+                self.shown.remove((1, handle, u64::from(ordinal) + 1));
             }
         }
         for (ordinal, token) in held_traits {
-            self.shown.set((handle, u64::from(ordinal) + 1), RowKey::new(format!("{key}/{ordinal}")), trait_cells(&self.names, &token, &key));
+            self.shown.set((1, handle, u64::from(ordinal) + 1), RowKey::new(format!("{key}/{ordinal}")), trait_cells(&self.names, &token, &key));
         }
         if !ordinals.is_empty() {
             self.listed.insert(handle, ordinals);
@@ -321,6 +389,7 @@ impl Leaders {
         self.shown.clear();
         self.listed.clear();
         self.withheld.clear();
+        self.skills_written = false;
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.refused = true;
@@ -331,7 +400,7 @@ impl Fold for Leaders {
     fn hour(&mut self, at: &Hour<'_>) {
         let held = at.holders();
         let holding = held.holding();
-        let (holders, leaders, characters, traits, battles) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5));
+        let (holders, leaders, characters, traits, battles, portraits) = (at.input(0), at.input(2), at.input(3), at.input(4), at.input(5), at.input(6));
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
         if leaders.whole {
             self.leaders.clear();
@@ -369,6 +438,9 @@ impl Fold for Leaders {
         for (_, key) in characters.touched().into_iter().chain(characters.deleted().iter().copied()) {
             dirty.extend(self.by_character.get(&(key as u32)).into_iter().flatten().copied());
         }
+        for (_, key) in portraits.touched().into_iter().chain(portraits.deleted().iter().copied()) {
+            dirty.extend(self.by_character.get(&(key as u32)).into_iter().flatten().copied());
+        }
         for (_, key) in battles.touched().into_iter().chain(battles.deleted().iter().copied()) {
             dirty.insert(key as u64);
         }
@@ -379,17 +451,29 @@ impl Fold for Leaders {
             }
             return;
         }
-        let all = self.refused || leaders.whole || traits.whole || traits.moved || characters.whole || characters.moved || battles.whole || battles.moved || held.renamed() || holding.version() != self.seen;
+        let all = self.refused
+            || leaders.whole
+            || traits.whole
+            || traits.moved
+            || characters.whole
+            || characters.moved
+            || battles.whole
+            || battles.moved
+            || portraits.whole
+            || portraits.moved
+            || held.renamed()
+            || holding.version() != self.seen;
         self.seen = holding.version();
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
         }
+        self.write_skill_icons();
         if all {
             dirty.extend(self.leaders.keys().copied());
             dirty.extend(self.listed.keys().copied());
             dirty.extend(self.withheld.keys().copied());
-            dirty.extend(self.shown.ids().map(|(handle, _)| handle));
+            dirty.extend(self.shown.ids().filter(|(kind, ..)| *kind == 1).map(|(_, handle, _)| handle));
         }
         for handle in dirty {
             self.row(handle, held, at);

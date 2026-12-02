@@ -45,3 +45,4 @@ pub use game_base::war_participation;
 pub mod wargoals;
 pub mod peace;
 pub mod war_overview;
+pub mod leader_career;

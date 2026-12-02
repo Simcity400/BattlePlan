@@ -11,7 +11,7 @@ use dashboard_query::{Query, log::{FacetFilter, Reader}};
 use replay_lanes::lanes::{Cell as Step, History, Keys as LaneKeys};
 use replay_data::{
     codec::Decoder,
-    rows::{LeaderBattleRow, LeaderCommandRow as Command, LeaderTraitGainRow, TableId, tables},
+    rows::{LeaderBattleRow, LeaderCommandRow as Command, TableId, tables},
     value::Value as _,
 };
 use replay_frame::frame::DecodedFrame;
@@ -240,15 +240,7 @@ pub fn join_battles(rows: &[BattleRow]) -> Vec<CareerBattle> {
 }
 
 pub fn career_gains(rows: &[(i32, String, u8)]) -> Vec<(i32, String, u8)> {
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for (hour, token, class) in rows {
-        if *class == LeaderTraitGainRow::GAINED || seen.insert(token.as_str()) {
-            seen.insert(token.as_str());
-            out.push((*hour, token.clone(), *class));
-        }
-    }
-    out
+    game_model::leader_career::career_gains(rows)
 }
 
 fn command_kind(kind: u8) -> CommandKind {
@@ -1230,29 +1222,32 @@ fn service_start(query: &Query<'_>, leader: u64, hour: i32) -> io::Result<Option
         }
     }
     let Some(first) = first else { return Ok(None) };
-    if first <= query.timeline.first {
-        return Ok(Some(LeaderServiceStart::Before { hour: first }));
-    }
-    let prev = first - 1;
-    let Some(prev_stretch) = query.timeline.at(prev) else {
-        return Ok(Some(LeaderServiceStart::Unknown {
-            reason: "Unit leaders were not recorded before this leader was observed".into(),
-        }));
+    let prior = if first <= query.timeline.first {
+        game_model::leader_career::PriorLeaders::BranchStart
+    } else {
+        let prev = first - 1;
+        match query.timeline.at(prev) {
+            None => game_model::leader_career::PriorLeaders::Gap,
+            Some(prev_stretch) if matches!(recording.table_coverage(TableId::UnitLeaders.index(), prev_stretch.run), TableCoverage::WithheldAll(_)) => {
+                game_model::leader_career::PriorLeaders::Withheld
+            }
+            Some(prev_stretch) => {
+                let runs = dashboard_query::cost::storage(|| replay_lanes::lanes::statuses(recording, prev_stretch.run, TableId::UnitLeaders, prev, prev))?;
+                match runs.first().map(|run| run.status).unwrap_or(Status::NotRecorded) {
+                    Status::Complete => game_model::leader_career::PriorLeaders::Complete,
+                    Status::Truncated { .. } => game_model::leader_career::PriorLeaders::Truncated,
+                    Status::Unavailable { .. } => game_model::leader_career::PriorLeaders::Unavailable,
+                    Status::NotRecorded => game_model::leader_career::PriorLeaders::NotRecorded,
+                }
+            }
+        }
     };
-    if matches!(recording.table_coverage(TableId::UnitLeaders.index(), prev_stretch.run), TableCoverage::WithheldAll(_)) {
-        return Ok(Some(LeaderServiceStart::Unknown {
-            reason: "Unit leaders were withheld before this leader was observed".into(),
-        }));
-    }
-    let runs = dashboard_query::cost::storage(|| replay_lanes::lanes::statuses(recording, prev_stretch.run, TableId::UnitLeaders, prev, prev))?;
-    let status = runs.first().map(|run| run.status).unwrap_or(Status::NotRecorded);
-    let reason = match status {
-        Status::Complete => return Ok(Some(LeaderServiceStart::Since { hour: first })),
-        Status::Truncated { .. } => "Unit leaders were only partly recorded before this leader was observed",
-        Status::Unavailable { .. } => "Unit leaders were unavailable before this leader was observed",
-        Status::NotRecorded => "Unit leaders were not recorded before this leader was observed",
+    let start = match game_model::leader_career::classify_service_start(first, prior) {
+        game_model::leader_career::ServiceStart::Since { hour } => LeaderServiceStart::Since { hour },
+        game_model::leader_career::ServiceStart::Before { hour } => LeaderServiceStart::Before { hour },
+        game_model::leader_career::ServiceStart::Unknown { reason } => LeaderServiceStart::Unknown { reason: reason.into() },
     };
-    Ok(Some(LeaderServiceStart::Unknown { reason: reason.into() }))
+    Ok(Some(start))
 }
 
 fn one_leader(frame: &DecodedFrame, branch_id: &str, leader: u64, at: &At<'_, LeadersContext>) -> io::Result<LeaderHourReply> {
@@ -1366,7 +1361,7 @@ fn finish_one_leader(
             for row in rows.iter().filter(|row| row.leader_reference == leader) {
                 let token = spelled(row.token_id);
                 let name = token.as_deref().and_then(|token| content.trait_name(token));
-                if row.list == 1 {
+                if game_model::leader_career::trait_experience_kind(row.list) == game_model::leader_career::TraitExperienceKind::Factor {
                     factors.push(LeaderFactor { token, name, factor_raw: row.experience.to_string() });
                 } else {
                     let key = (u128::from(row.leader_reference) << 33) | (u128::from(row.list) << 32) | u128::from(row.ordinal);
