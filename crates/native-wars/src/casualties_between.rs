@@ -194,7 +194,7 @@ fn totals_by_entity(pairs: &BTreeMap<(u64, u64), Value>) -> (HashMap<u64, Value>
 #[derive(Clone)]
 enum Axis {
     Entity(u64),
-    Unheld(Arc<str>),
+    Unheld,
 }
 
 struct AxisEnd {
@@ -287,7 +287,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
     for tag in unheld_tags {
         ends.push(AxisEnd {
             key: format!("unheld:{tag}"),
-            axis: Axis::Unheld(Arc::clone(&tag)),
+            axis: Axis::Unheld,
             tag: tag.to_string(),
             base_name: TextValue::from_option(Some(&*tag), reason(UNHELD)),
             paint: None,
@@ -298,13 +298,15 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         });
     }
 
-    ends.sort_by(|a, b| {
-        let group = |end: &AxisEnd| match &end.faction {
+    fn axis_group(end: &AxisEnd) -> (u8, &str, &str) {
+        match &end.faction {
             Some((id, name)) => (0u8, name.as_str(), id.as_str()),
             None => (1u8, "", ""),
-        };
-        group(a)
-            .cmp(&group(b))
+        }
+    }
+    ends.sort_by(|a, b| {
+        axis_group(a)
+            .cmp(&axis_group(b))
             .then_with(|| size(&b.dealt).cmp(&size(&a.dealt)))
             .then_with(|| a.tag.cmp(&b.tag))
             .then_with(|| a.key.cmp(&b.key))
@@ -347,12 +349,12 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
         let mut row = b.row(&from.key, head.clone());
         let absent = match &from.axis {
             Axis::Entity(entity) => read.owners.get(entity).map_or_else(|| Value::NotRecorded(reason(NOT_READ)), |o| o.absent.clone()),
-            Axis::Unheld(_) => Value::NotRecorded(reason(UNHELD)),
+            Axis::Unheld => Value::NotRecorded(reason(UNHELD)),
         };
         row = row.absent(Entry::value(absent)).margin(from.dealt.clone());
         for to in ends.iter().filter(|to| to.key != from.key) {
             match (&from.axis, &to.axis) {
-                (Axis::Entity(_), Axis::Unheld(_)) => row = row.cell(&to.key, Entry::value(Value::NotRecorded(reason(UNHELD)))),
+                (Axis::Entity(_), Axis::Unheld) => row = row.cell(&to.key, Entry::value(Value::NotRecorded(reason(UNHELD)))),
                 (Axis::Entity(a), Axis::Entity(z)) => {
                     let in_scope = !filtered
                         || if between_only {
@@ -366,7 +368,7 @@ fn project_matrix(options: &Options, state: &State, _: &Population, beside: &Bes
                         row = row.cell(&to.key, Entry::value(value.clone()));
                     }
                 }
-                (Axis::Unheld(_), _) => {}
+                (Axis::Unheld, _) => {}
             }
         }
     }

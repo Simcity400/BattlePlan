@@ -340,19 +340,19 @@ fn entry<'m>(model: &'m widget_heat::MatrixModel, row: &str, column: &str) -> &'
 
 fn margin_value(model: &widget_heat::MatrixModel, row: &str) -> Option<Value> {
     let at = model.rows.position(&RowKey::from(row))?;
-    let col = model.rows.column(widget_heat::matrix::col::MARGIN)?;
+    let col = model.rows.column("margin")?;
     model.rows.get(at, col)?.base().value().cloned()
 }
 
 fn head_group(model: &widget_heat::MatrixModel, row: &str) -> Option<String> {
     let at = model.rows.position(&RowKey::from(row))?;
-    let col = model.rows.column(widget_heat::matrix::col::GROUP_LABEL)?;
+    let col = model.rows.column("group.label")?;
     model.rows.get(at, col)?.base().text().and_then(|t| t.text()).map(|s| s.as_str().to_owned())
 }
 
 fn head_name(model: &widget_heat::MatrixModel, row: &str) -> String {
     let at = model.rows.position(&RowKey::from(row)).unwrap_or_else(|| panic!("no matrix row {row}"));
-    let col = model.rows.column(widget_heat::matrix::col::NAME).unwrap();
+    let col = model.rows.column("name").unwrap();
     model.rows.get(at, col).unwrap().base().text().and_then(|t| t.text()).map(|s| s.as_str().to_owned()).unwrap_or_default()
 }
 

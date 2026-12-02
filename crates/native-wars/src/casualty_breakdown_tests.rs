@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::definitions::{DefinitionSource, Definitions, NamingLook};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, NamingLook, Operation, TokenOf};
 use dataset::fold::Facts;
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Names, Registration, State};
+use dataset::{Arg, Identities, Identity, NameSource, Names, Registration, State};
 use game_model::casualties::{NO_WAR, SEVERAL_WARS};
 use replay_data::rows::{
     CasualtyLifetimeRow, CasualtyTotalRow, CountryAppearanceRow, CountryLinkRow, FactionMemberRow, LocalPlayerRow, PoliticalPartyRow, PoliticsRow, Recorded, TableId, TagHolderRow, TagNameRow,
@@ -13,8 +13,8 @@ use replay_data::rows::{
 use timeline::Span;
 use views::{OptionValue, Program, Side};
 use widget_breakdown::{Form, child_key, col};
-use widget_core::model::{Cell, RowKey};
-use widget_core::{Bound, Fixed, Value};
+use widget_core::model::{Cell, Paint, RowKey};
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::casualty_breakdown::{self, DEFAULT, WAR_NONE};
 use crate::casualties_tests::{Variant, defaults};
@@ -40,9 +40,64 @@ fn old_four(variant: Variant) -> u32 {
     variant.ids + 4
 }
 
+struct WarNames;
+
+impl NameSource for WarNames {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok((key == "WAR_NAME").then(|| "$FIRST$-$SECOND$ War".to_owned()))
+    }
+
+    fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        Ok(self.lookup(key)?.map(|mut text| {
+            for (name, arg) in args {
+                if let Arg::Text(value) = arg {
+                    text = text.replace(&format!("${name}$"), value);
+                }
+            }
+            text
+        }))
+    }
+
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"k8-war-names");
+    }
+}
+
 struct WarDefs;
 
 impl DefinitionSource for WarDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> {
+        Ok(None)
+    }
+
     fn country_name_with(&self, chain: &[NamingLook], suffix: &str) -> Result<String, String> {
         let tag = &chain[0].tag;
         Ok(format!("{tag}{suffix}"))
@@ -51,18 +106,25 @@ impl DefinitionSource for WarDefs {
     fn war_goal_name_prefix(&self, _goal_type: &str) -> Result<String, String> {
         Ok(String::new())
     }
+
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"k8-war-defs");
+    }
 }
 
-fn facts() -> Facts {
-    let mut strings: HashMap<String, String> = HashMap::new();
-    strings.insert("WAR_NAME".into(), "$FIRST$-$SECOND$ War".into());
+fn facts(last: i32) -> Facts {
+    let mut identities = Identities::default();
+    identities.known(0, last);
     for slot in 0..COUNT {
-        let t = tag(slot);
-        strings.insert(t.clone(), format!("Realm {t}"));
+        identities.push(
+            &tag(slot),
+            0,
+            Identity { name: TextValue::Known(Text::new(format!("Zland {slot}")).unwrap()), paint: Paint::Series(u8::try_from(slot).unwrap()), art: None },
+        );
     }
-    let names = Arc::new(Names::from_map(strings));
-    let definitions = Arc::new(Definitions::from_source(Arc::new(WarDefs)));
-    Facts { names, definitions, ..Facts::default() }
+    let names = Arc::new(Names::with_source(Arc::new(WarNames)));
+    let definitions = Arc::new(Definitions::with_source(Arc::new(WarDefs)));
+    Facts { identities: Arc::new(identities), names, definitions, ..Facts::default() }
 }
 
 fn score(country: u32, major: u8, factories: i32) -> WarOverviewCountryRow {
@@ -84,10 +146,10 @@ fn campaign(variant: Variant) -> Campaign {
             .iter()
             .map(|&slot| CountryAppearanceRow { country: id(variant, slot, h), name_tag: tag(slot).into_bytes(), ..Default::default() })
             .collect();
-        let politics: Vec<PoliticsRow> = live_slots.iter().map(|&slot| PoliticsRow { country: id(variant, slot, h), ruling_party: Recorded::Value(0), ..Default::default() }).collect();
+        let politics: Vec<PoliticsRow> = live_slots.iter().map(|&slot| PoliticsRow { country: id(variant, slot, h), ruling_party: Some(0), ..Default::default() }).collect();
         let parties: Vec<PoliticalPartyRow> = live_slots
             .iter()
-            .map(|&slot| PoliticalPartyRow { country: id(variant, slot, h), slot: 0, token: b"neutrality".to_vec(), ..Default::default() })
+            .map(|&slot| PoliticalPartyRow { country: id(variant, slot, h), id: 0, is_ruling: 1, token: b"neutrality".to_vec(), ..Default::default() })
             .collect();
         snapshot(synthetic, TableId::TagHolders, &holders);
         snapshot(synthetic, TableId::TagNames, &tags);
@@ -103,8 +165,8 @@ fn campaign(variant: Variant) -> Campaign {
 
         let c = |slot: u32| id(variant, slot, h);
         let at = |slot: u32| (slot, c(slot));
-        snapshot(synthetic, TableId::LocalPlayer, &[LocalPlayerRow { slot: 0, country: c(0), observer_country: 0 }]);
-        snapshot(synthetic, TableId::WarNameRules, &[WarNameRuleRow { slot: 0, viewpoint: c(0), prefix: b"WAR_NAME".to_vec(), ..Default::default() }]);
+        snapshot(synthetic, TableId::LocalPlayer, &[LocalPlayerRow { country: c(0), observer_country: 0 }]);
+        snapshot(synthetic, TableId::WarNameRules, &[WarNameRuleRow { index: 0, viewpoint: c(0), prefix: b"WAR_NAME".to_vec() }]);
         snapshot(synthetic, TableId::FactionMembers, &[FactionMemberRow { country: c(0), faction: 1, ..Default::default() }, FactionMemberRow { country: c(1), faction: 1, ..Default::default() }]);
         snapshot(
             synthetic,
@@ -174,7 +236,7 @@ fn campaign(variant: Variant) -> Campaign {
     });
     let last = i32::try_from(HOURS).unwrap() - 1;
     Campaign {
-        facts: facts(),
+        facts: facts(last),
         recording,
         stretches: vec![(0, 0, i32::try_from(GAP.start).unwrap() - 1), (0, i32::try_from(GAP.end).unwrap(), last)],
         span: Span::new(0, last).unwrap(),
