@@ -259,7 +259,7 @@ impl FactionPools {
                         let name = match info.name_key {
                             Ok(Some(key)) => self.names.text(&key),
                             Ok(None) => self.names.text(&spelling),
-                            Err(why) => Text::new(&spelling).map_or_else(
+                            Err(why) => Text::new(spelling.as_str()).map_or_else(
                                 |_| TextValue::NotRecorded(reason(&why)),
                                 |text| TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
                             ),
@@ -276,7 +276,7 @@ impl FactionPools {
                     Ok(None) => (self.names.text(&spelling), Cell::Empty),
                     Err(why) if why == NOT_OPENED => (self.names.text(&spelling), Cell::Empty),
                     Err(why) => (
-                        Text::new(&spelling).map_or_else(
+                        Text::new(spelling.as_str()).map_or_else(
                             |_| TextValue::NotRecorded(reason(&why)),
                             |text| TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
                         ),
