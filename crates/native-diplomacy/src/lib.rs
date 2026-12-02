@@ -1,5 +1,7 @@
 pub mod autonomy;
 pub mod autonomy_view;
+pub mod civil_wars;
+pub mod civil_wars_view;
 pub mod pacts;
 pub mod pacts_view;
 pub mod relations;
@@ -21,6 +23,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&volunteers::DATASET),
     dataset::Registration::Stream(&pacts::DATASET),
     dataset::Registration::Chain(&pacts::KINDS_DATASET),
+    dataset::Registration::Stream(&civil_wars::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -30,4 +33,5 @@ pub static VIEWS: &[&views::View] = &[
     &war_goals_view::DEFAULT,
     &volunteers_view::DEFAULT,
     &pacts_view::DEFAULT,
+    &civil_wars_view::DEFAULT,
 ];

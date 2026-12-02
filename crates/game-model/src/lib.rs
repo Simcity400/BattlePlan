@@ -7,6 +7,7 @@ pub mod air_power;
 pub mod autonomy;
 pub mod building_damage;
 pub mod calendar;
+pub mod civil_wars;
 pub mod diplomacy;
 pub mod elections;
 pub mod equipment;
