@@ -294,10 +294,9 @@ impl CasualtyBreakdownFold {
         by_key.into_iter().map(|(key, wars)| (key, Attribution::from_wars(wars))).collect()
     }
 
-    fn update_lives(&mut self, at: &Hour<'_>, attributions: &HashMap<u128, Attribution<WarId>>, truncated: Option<&str>, reload: bool) -> bool {
+    fn update_lives(&mut self, at: &Hour<'_>, attributions: &HashMap<u128, Attribution<WarId>>, is_truncated: bool, reload: bool) -> bool {
         let input = at.input(LIFETIMES_INPUT);
         let mut changed = reload;
-        let is_truncated = truncated.is_some();
         if is_truncated || reload || !input.quiet() {
             let mut present: HashMap<u128, (Option<i64>, Option<i64>)> = HashMap::new();
             for (slot, key) in input.rows() {
@@ -603,7 +602,8 @@ impl Fold for CasualtyBreakdownFold {
         self.truncated = truncated_now;
         let attributions = self.attributions(at);
         let mut changed = !book_dirty.is_empty() || truncated_changed || recovering;
-        changed |= self.update_lives(at, &attributions, self.truncated.as_deref(), reload);
+        let is_truncated = self.truncated.is_some();
+        changed |= self.update_lives(at, &attributions, is_truncated, reload);
         changed |= self.update_totals(at, reload);
         changed |= held.whole() || held.renamed() || holding.version() != self.seen;
         self.seen = holding.version();
