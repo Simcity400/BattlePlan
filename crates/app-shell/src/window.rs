@@ -6,9 +6,10 @@ use app_harness::present::{Acquired, SurfaceAction, SurfaceState};
 use app_state::app::AppEvent;
 use app_state::leaving::Leave;
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::dpi::PhysicalPosition;
+use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::window::{Window as Winit, WindowId};
+use winit::window::{CursorGrabMode, Window as Winit, WindowId};
 
 use crate::shell::{FrameInput, Gpu, Shell, Turn, Window};
 
@@ -225,6 +226,23 @@ pub struct Stats {
     pub frame_cpu_ns: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Grab {
+    Free,
+    Warped,
+    Locked,
+}
+
+fn centre(window: &Winit) -> PhysicalPosition<f64> {
+    let size = window.inner_size();
+    PhysicalPosition::new(f64::from(size.width / 2), f64::from(size.height / 2))
+}
+
+fn warped_delta(at: PhysicalPosition<f64>, middle: PhysicalPosition<f64>) -> Option<egui::Vec2> {
+    let delta = egui::vec2((at.x - middle.x) as f32, (at.y - middle.y) as f32);
+    (delta != egui::Vec2::ZERO).then_some(delta)
+}
+
 struct Main {
     build: Option<Build>,
     script: Vec<crate::script::Action>,
@@ -237,6 +255,28 @@ struct Main {
     proxy: EventLoopProxy<Back>,
     frame: Option<std::thread::JoinHandle<()>>,
     close: Arc<crate::update_host::CloseCoordinator>,
+    grab: Grab,
+}
+
+impl Main {
+    fn grab(&mut self, wanted: bool) {
+        let Some(window) = &self.window else { return };
+        self.grab = if wanted {
+            window.set_cursor_visible(false);
+            if window.set_cursor_grab(CursorGrabMode::Confined).is_ok()
+                && window.set_cursor_position(centre(window)).is_ok()
+            {
+                Grab::Warped
+            } else {
+                let _ = window.set_cursor_grab(CursorGrabMode::Locked);
+                Grab::Locked
+            }
+        } else {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+            Grab::Free
+        };
+    }
 }
 
 fn window_state(window: &Winit, occluded: bool) -> Window {
@@ -296,7 +336,10 @@ impl ApplicationHandler<Back> for Main {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, back: Back) {
         match back {
-            Back::Platform(output) => {
+            Back::Platform(mut output) => {
+                if self.grab != Grab::Free {
+                    output.cursor_icon = egui::CursorIcon::None;
+                }
                 if let (Some(state), Some(window)) = (&mut self.state, &self.window) {
                     state.handle_platform_output(window, *output);
                 }
@@ -328,38 +371,60 @@ impl ApplicationHandler<Back> for Main {
                 }
             }
             Back::Grab(on) => {
-                if let Some(window) = &self.window {
-                    use winit::window::CursorGrabMode;
-                    let mode = if on { CursorGrabMode::Confined } else { CursorGrabMode::None };
-                    if window.set_cursor_grab(mode).is_err() && on {
-                        let _ = window.set_cursor_grab(CursorGrabMode::Locked);
-                    }
-                    window.set_cursor_visible(!on);
+                if on != (self.grab != Grab::Free) {
+                    self.grab(on);
                 }
             }
-            Back::Exit => event_loop.exit(),
+            Back::Exit => {
+                self.grab(false);
+                event_loop.exit();
+            }
         }
     }
 
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let (Some(window), Some(sender)) = (&self.window, &self.sender) else { return };
+        let window = Arc::clone(window);
+        let sender = sender.clone();
         let send = |message| drop(sender.send(message));
         match &event {
             WindowEvent::CloseRequested => return send(Message::Close),
             WindowEvent::RedrawRequested => send(Message::Redraw),
-            WindowEvent::Resized(_) => send(Message::Window(window_state(window, false))),
-            WindowEvent::Occluded(occluded) => send(Message::Window(window_state(window, *occluded))),
+            WindowEvent::Resized(_) => send(Message::Window(window_state(&window, false))),
+            WindowEvent::Occluded(occluded) => send(Message::Window(window_state(&window, *occluded))),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => send(Message::Scale(*scale_factor as f32)),
-            WindowEvent::Focused(on) => send(Message::Focused(*on)),
+            WindowEvent::Focused(on) => {
+                if !*on && self.grab != Grab::Free {
+                    self.grab(false);
+                }
+                send(Message::Focused(*on));
+            }
             WindowEvent::ThemeChanged(theme) => send(Message::Theme(*theme == winit::window::Theme::Dark)),
+            WindowEvent::CursorMoved { position, .. } if self.grab == Grab::Warped => {
+                let middle = centre(&window);
+                if let Some(delta) = warped_delta(*position, middle) {
+                    send(Message::Events(vec![egui::Event::MouseMoved(delta)]));
+                    let _ = window.set_cursor_position(middle);
+                }
+                return;
+            }
             _ => {}
         }
         if let Some(state) = &mut self.state {
-            let _ = state.on_window_event(window, &event);
+            let _ = state.on_window_event(&window, &event);
             let events = std::mem::take(&mut state.egui_input_mut().events);
             if !events.is_empty() {
                 send(Message::Events(events));
             }
+        }
+    }
+
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _device: DeviceId, event: DeviceEvent) {
+        if self.grab == Grab::Locked
+            && let DeviceEvent::MouseMotion { delta: (x, y) } = event
+            && let Some(sender) = &self.sender
+        {
+            let _ = sender.send(Message::Events(vec![egui::Event::MouseMoved(egui::vec2(x as f32, y as f32))]));
         }
     }
 }
@@ -491,7 +556,7 @@ pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::scrip
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
     let close = Arc::new(crate::update_host::CloseCoordinator::interactive());
-    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close) };
+    let mut main = Main { build: Some(build), script, title, size, window: None, state: None, sender: None, failed: Arc::clone(&failed), proxy: event_loop.create_proxy(), frame: None, close: Arc::clone(&close), grab: Grab::Free };
     event_loop.run_app(&mut main).map_err(|error| error.to_string())?;
     drop(main.sender.take());
     if let Some(frame) = main.frame.take() {
@@ -579,5 +644,17 @@ fn unzoomed(event: egui::Event, zoom: f32) -> egui::Event {
         egui::Event::PointerMoved(at) => egui::Event::PointerMoved((at.to_vec2() / zoom).to_pos2()),
         egui::Event::PointerButton { pos, button, pressed, modifiers } => egui::Event::PointerButton { pos: (pos.to_vec2() / zoom).to_pos2(), button, pressed, modifiers },
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grabbed_pointer_reports_movement_from_the_centre_and_ignores_the_warp_back() {
+        let middle = PhysicalPosition::new(640.0, 400.0);
+        assert_eq!(warped_delta(PhysicalPosition::new(652.0, 391.0), middle), Some(egui::vec2(12.0, -9.0)));
+        assert_eq!(warped_delta(middle, middle), None);
     }
 }

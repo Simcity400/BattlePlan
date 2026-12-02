@@ -171,6 +171,10 @@ impl Input {
         self.captured
     }
 
+    pub fn active(&self) -> bool {
+        self.captured || !self.held.is_empty()
+    }
+
     pub fn capture(&mut self) {
         self.captured = true;
     }
