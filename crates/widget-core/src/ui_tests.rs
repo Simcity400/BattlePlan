@@ -899,7 +899,7 @@ fn every_declaration_through_out_survives_a_kept_group() {
 }
 
 #[test]
-fn a_pulse_that_runs_while_paused_advances_and_takes_the_body_dimming() {
+fn a_pulse_that_runs_while_paused_is_declared_once_and_waves_by_the_clock_inside_the_body_dimming() {
     use crate::out::Pulse;
     use scene_marks::Key;
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
@@ -907,18 +907,55 @@ fn a_pulse_that_runs_while_paused_advances_and_takes_the_body_dimming() {
     out.begin();
     out.begin_body(0.5);
     out.pulse(Pulse { key: Key::of("skeleton"), low: 0.4, high: 1.0, period: 1.0, only_playing: false });
+    out.b.rect(Key::of("bone"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x123456)));
     assert!(out.picture().pulses.iter().all(|p| p.high <= 0.5 && p.low <= 0.2), "{:?}", out.picture().pulses);
     let mut scene = Scene::new();
     scene.reconcile_from(&mut out.b, Fades::NONE);
+    let _ = scene.patch();
     let mut pose = Pose::new();
     let paused = Clock { dt: 0.25, fraction: 0.0, interval: 1.0, playing: false, reduced: false, reset: false };
-    let mut seen = Vec::new();
+    let mut written = Vec::new();
     for _ in 0..4 {
         pose.apply(out.picture(), &paused, &tokens, &mut scene);
-        seen.push(scene.transform(Key::of("skeleton")).map(|t| t.opacity).unwrap_or(-1.0));
+        written.push(scene.patch().slots.len());
     }
+    assert_eq!(written, [1, 0, 0, 0], "the pulse is declared on its first frame and never written again");
+    let (_, slot) = scene.draw_list().into_iter().find(|(_, s)| s.wave().is_some()).expect("the skeleton's marks wave");
+    let seen: Vec<f32> = [0.0, 0.25, 0.5, 0.75].iter().map(|&clock| slot.opacity_at(clock)).collect();
     assert!(seen.iter().any(|o| (o - seen[0]).abs() > 0.05), "the skeleton pulse moves while paused: {seen:?}");
     assert!(seen.iter().all(|o| *o <= 0.5 + 1e-6), "and stays inside the dimmed body: {seen:?}");
+    assert!((seen[0] - 0.5).abs() < 1e-6 && (seen[2] - 0.2).abs() < 1e-6, "it starts at its high and is at its low half a period on: {seen:?}");
+    pose.apply(out.picture(), &Clock { reduced: true, ..paused }, &tokens, &mut scene);
+    assert_eq!(scene.wave(Key::of("skeleton")), None, "reduced motion holds it still at its high");
+}
+
+#[test]
+fn a_live_header_while_playing_declares_its_pulse_once_and_a_quiet_frame_patches_nothing() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
+    panel.set_model(unit(), None);
+    panel.set_body(Body::Picture);
+    panel.rebuild(&cx, Fades::NONE);
+    let playing = Clock { dt: 1.0 / 60.0, fraction: 0.0, interval: 1.0, playing: true, reduced: false, reset: false };
+    panel.pose(&cx, &playing);
+    let first = panel.patch();
+    assert!(first.slots.iter().any(|s| s.wave().is_some()), "the first playing frame declares the Live dot's pulse");
+    for frame in 0..30 {
+        assert!(!panel.rebuild(&cx, Fades::NONE), "frame {frame}: nothing to rebuild");
+        panel.pose(&cx, &playing);
+        let patch = panel.patch();
+        assert!(patch.is_empty(), "frame {frame}: a playing header with nothing new patches nothing, not {} bytes", patch.bytes());
+    }
+    let (_, halo) = panel.scene().draw_list().into_iter().find(|(_, s)| s.wave().is_some()).expect("the halo is drawn in the waving slot");
+    let period = crate::pose::seconds(k.styles.frame.pulse_ms);
+    assert_eq!(halo.opacity_at(0.0), halo.opacity, "at clock zero the halo is at its high, as before");
+    assert!(halo.opacity_at(period * 0.5) < halo.opacity * 0.5, "half a period on the renderer's clock it has dimmed");
+    panel.pose(&cx, &Clock { reduced: true, ..playing });
+    let reduced = panel.patch();
+    assert!(!reduced.slots.is_empty() && reduced.slots.iter().all(|s| s.wave().is_none()), "reduced motion writes the pulse still, once");
+    panel.pose(&cx, &Clock { reduced: true, ..playing });
+    assert!(panel.patch().is_empty(), "and then nothing");
 }
 
 #[test]

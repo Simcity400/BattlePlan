@@ -215,7 +215,7 @@ pub static NAVAL_BATTLES: View = View {
     reads: READS,
     options: &[COUNTRY],
     choose: None,
-    program: Program::Log(LogProgram { project: battles_table, filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: battles_table, filter })),
 };
 
 #[cfg(test)]

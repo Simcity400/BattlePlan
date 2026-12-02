@@ -43,6 +43,15 @@ pub fn step(page: &Page, gains: &[(i32, Gain)], through: i32) -> Result<Page, St
     page.stepped(logged(gains), through).ok_or_else(|| PROMOTED_STEP.to_owned())
 }
 
+pub fn still(page: &Page, gains: &[(i32, Gain)], through: i32) -> bool {
+    page.still(logged(gains), through)
+}
+
+pub fn stamped(project: Project, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let stamped = project(options, page, beside, crate::stamp::UNSTAMPED).ok().and_then(|mut model| crate::stamp::stamp(&mut model, hour).is_ok().then_some(model));
+    stamped.map_or_else(|| project(options, page, beside, hour), Ok)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Chosen {
     Ready(Options, Option<Filter>),

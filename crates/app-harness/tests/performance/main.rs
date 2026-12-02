@@ -590,9 +590,75 @@ fn stamp_only<M: views::stamp::Stamp + PartialEq + std::fmt::Debug>(program: vie
     }
 }
 
+fn log_page_at(store: &mut Store, view: &views::View, options: &views::Options, primary: &Instance, hour: i32) -> Option<dataset::log_read::Page> {
+    let window = dashboard_engine::scope(view, options, primary, Rect::new(0.0, 0.0, 480.0, 300.0));
+    let request = Request { source: 0, hour, generation: 0, serial: 0, window };
+    match store.read(primary, &request).found {
+        Found::Reading { content, .. } => content.slice().and_then(|slice| views::log::page(slice, hour).ok()),
+        _ => None,
+    }
+}
+
+fn log_stamp_only(project: views::log::Project, options: &views::Options, page: &dataset::log_read::Page, beside: &views::Beside<'_>, later: i32) -> Result<(), String> {
+    let quiet = dataset::log_read::Page { hour: later, ..page.clone() };
+    let direct = project(options, &quiet, beside, later);
+    let engine = views::log::stamped(project, options, &quiet, beside, later);
+    if engine != direct {
+        return Err(format!("projected at {later} it is {direct:?}, and stamped by the engine it is {engine:?}"));
+    }
+    let restamped = project(options, page, beside, page.hour).and_then(|mut model| views::stamp::stamp(&mut model, later).map(|()| model));
+    match (&direct, restamped) {
+        (Ok(direct), Ok(restamped)) if *direct != restamped => Err(format!("projected at {} and stamped {later} it is {restamped:?}, not {direct:?}", page.hour)),
+        (Ok(_), Err(why)) => Err(format!("projected at {} it could not be stamped {later}: {why}", page.hour)),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn perf_every_stamped_log_gives_the_same_rows_at_two_hours_when_no_entry_arrived() {
+    let declared: Vec<&'static views::View> = catalogue::views().filter(|v| matches!(v.program, views::Program::Stamped(views::Stamped::Log(_)))).collect();
+    assert!(declared.len() >= 12, "the catalogue declares its stamped logs");
+    let span = timeline::Span::new(0, 1_999).expect("span");
+    let rect = Rect::new(0.0, 0.0, 480.0, 300.0);
+    let placements = declared.iter().enumerate().map(|(i, &view)| Placement { key: i as u64, view, options: fixture::default_options(view, "K000"), rect }).collect();
+    let probe = Page::new(placements, span).expect("a page of every stamped log");
+    let units = fixture::collect_units(&probe);
+    drop(probe);
+    let built = fixture::build_fixture("stamped-logs", &fixture::FixtureConfig::mod_default(300, 2_000), &units);
+    let mut store = Store::new(built.cache.clone(), built.recording.clone(), built.span, catalogue::dataset);
+    let mut failures = Vec::new();
+    for view in &declared {
+        let views::Program::Stamped(views::Stamped::Log(program)) = view.program else { unreachable!("only stamped logs are checked") };
+        let chosen = fixture::default_options(view, "K000");
+        let mut sources = view.sources(&chosen).expect("its sources").into_iter();
+        let primary = sources.next().expect("a first read");
+        let reads = view.sides();
+        let mut checked = 0;
+        for hour in [264, 1_032, 1_500] {
+            let Some(page) = log_page_at(&mut store, view, &chosen, &primary, hour) else { panic!("{}: its log is read at {hour}", view.id()) };
+            if page.light.is_some() {
+                continue;
+            }
+            let sides: Vec<views::Side> = sources.clone().map(|side| table_at(&mut store, &side, hour).map_or_else(|| views::Side::Without(std::sync::Arc::from("not read")), views::Side::Read)).collect();
+            let beside = views::Beside::new(&reads, &sides);
+            let options = views::log::options_for(&program, &chosen, &beside).unwrap_or_else(|why| panic!("{}: its options at {hour}: {why}", view.id()));
+            for later in [hour + 1, hour + 8_760] {
+                checked += 1;
+                if let Err(why) = log_stamp_only(program.project, &options, &page, &beside, later) {
+                    failures.push(format!("{} (log of {hour}, {} rows): {why}", view.id(), page.rows.len()));
+                }
+            }
+        }
+        if checked == 0 {
+            failures.push(format!("{}: no hour of the fixture showed its log lit, so nothing was checked", view.id()));
+        }
+    }
+    assert!(failures.is_empty(), "a stamped log read the hour beyond its stamp:\n{}", failures.join("\n"));
+}
+
 #[test]
 fn perf_every_stamped_program_uses_the_hour_only_as_its_stamp() {
-    let declared: Vec<&'static views::View> = catalogue::views().filter(|v| matches!(v.program, views::Program::Stamped(_))).collect();
+    let declared: Vec<&'static views::View> = catalogue::views().filter(|v| matches!(v.program, views::Program::Stamped(s) if !matches!(s, views::Stamped::Log(_)))).collect();
     assert!(declared.len() > 50, "the catalogue declares its stamped programs");
     let span = timeline::Span::new(0, 1_999).expect("span");
     let rect = Rect::new(0.0, 0.0, 480.0, 300.0);

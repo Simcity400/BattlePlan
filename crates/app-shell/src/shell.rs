@@ -980,6 +980,7 @@ impl Shell {
         self.counts.frames += 1;
         let dt = self.resting + input.dt;
         self.time += input.dt;
+        self.renderer.set_clock(self.time);
         self.redraw = false;
         self.deadline = f64::INFINITY;
         self.window_ppp = input.pixels_per_point;
@@ -1022,7 +1023,7 @@ impl Shell {
         let analytics = location == Location::Analytics && sample.is_some();
         if analytics && let Some(sample) = sample {
             self.dashboard_pass(&sample, dt);
-            self.redraw |= self.dashboard.patched;
+            self.redraw |= self.dashboard.patched || self.renderer.waving();
             if sample.playing && self.trace {
                 let held = (0..self.dashboard.widgets().len()).filter(|at| matches!(self.dashboard.body(*at), Some(widget_core::Body::Held { .. }))).count();
                 self.held_frames.push(u32::try_from(held).unwrap_or(u32::MAX));

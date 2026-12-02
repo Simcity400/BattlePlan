@@ -136,15 +136,23 @@ pub enum Stamped {
     Card(PerHour<widget_card::CardModel>),
     Flow(PerHour<widget_flow::FlowModel>),
     HeatMatrix(PerHour<widget_heat::MatrixModel>),
+    Log(log::LogProgram),
 }
 
 impl Program {
+    pub fn log(&self) -> Option<log::LogProgram> {
+        match self {
+            Program::Log(program) | Program::Stamped(Stamped::Log(program)) => Some(*program),
+            _ => None,
+        }
+    }
+
     pub fn trailing(&self, options: &Options) -> Option<Option<u32>> {
         match self {
             Program::TimeChart(s) => Some((s.trailing)(options)),
             Program::Timeline(s) => Some((s.trailing)(options)),
             Program::HeatLanes(s) => Some((s.trailing)(options)),
-            Program::Log(_) => Some(None),
+            Program::Log(_) | Program::Stamped(Stamped::Log(_)) => Some(None),
             Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) | Program::Meter(_) | Program::Breakdown(_) | Program::Card(_) | Program::Flow(_) | Program::HeatMatrix(_) | Program::Stamped(_) => None,
         }
     }
@@ -172,6 +180,7 @@ impl fmt::Debug for Program {
             Program::Stamped(Stamped::Card(_)) => "Stamped(Card)",
             Program::Stamped(Stamped::Flow(_)) => "Stamped(Flow)",
             Program::Stamped(Stamped::HeatMatrix(_)) => "Stamped(HeatMatrix)",
+            Program::Stamped(Stamped::Log(_)) => "Stamped(Log)",
         })
     }
 }
@@ -255,7 +264,7 @@ impl View {
     pub fn sides(&self) -> Vec<Read> {
         let mut sides = self.beside().to_vec();
         let chooses_countries = self.options.iter().any(|o| matches!(o.kind, OptionKind::Country | OptionKind::Countries));
-        if matches!(self.program, Program::Log(_)) && chooses_countries && !sides.iter().any(|read| read.dataset.name == dataset::holders::HOLDERS.name) {
+        if self.program.log().is_some() && chooses_countries && !sides.iter().any(|read| read.dataset.name == dataset::holders::HOLDERS.name) {
             sides.push(series::HOLDERS);
         }
         sides

@@ -162,5 +162,5 @@ pub static LEDGER_VIEW: View = View {
     reads: READS,
     options: &[CHOSEN],
     choose: None,
-    program: Program::Log(LogProgram { project: ledger_table, filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: ledger_table, filter })),
 };

@@ -91,7 +91,8 @@ fn expected(b: &Build) -> Vec<(Record, SlotRecord)> {
                     translate: [t.translate.x, t.translate.y],
                     scale: [t.scale.x, t.scale.y],
                     opacity: t.opacity,
-                    pad: [0.0; 3],
+                    wave: [0.0, 0.0],
+                    pad: 0.0,
                 }
             };
             out.push((Record { slot: 0, ..*r }, s));
@@ -1289,6 +1290,38 @@ fn a_clocked_node_and_what_inherits_from_it_read_the_scene_clock_and_moving_the_
     b.node(Node::new(Key::of("list"), Role::List, Rect::new(0.0, 0.0, 10.0, 10.0)).clocked());
     scene.reconcile_from(&mut b, Fades::NONE);
     assert_eq!(hours(&scene), [None], "a build that gives no clock leaves a clocked node without an hour");
+}
+
+#[test]
+fn a_waving_slot_is_written_once_and_its_opacity_is_the_clock_s_value() {
+    let mut scene = Scene::new();
+    let mut b = SceneBuilder::new();
+    let slot = b.slot(Key::of("pulse"), Transform::IDENTITY.with_opacity(0.5));
+    b.set_slot(slot);
+    b.rect(Key::of("halo"), Rect::new(0.0, 0.0, 8.0, 8.0), &RectStyle::fill(Color::hex(0x336699)));
+    scene.reconcile_from(&mut b, Fades::NONE);
+    let mut shown = Presented::default();
+    shown.apply(&scene.patch());
+    let wave = Wave::between(0.0, 0.5, 2.0);
+    assert!(scene.set_wave(Key::of("pulse"), Some(wave)));
+    let declared = scene.patch();
+    assert_eq!(declared.slots.len(), 1, "declaring the wave writes its slot once");
+    shown.apply(&declared);
+    for _ in 0..3 {
+        scene.set_wave(Key::of("pulse"), Some(wave));
+        scene.set_transform(Key::of("pulse"), Transform::IDENTITY.with_opacity(0.5));
+        assert!(scene.patch().is_empty(), "the same wave again writes nothing");
+    }
+    let (_, s) = shown.draw_list()[0];
+    assert_eq!(s.wave(), Some(wave));
+    assert_eq!(s.opacity_at(0.0), 0.5, "at its start it is at its high");
+    assert_eq!(s.opacity_at(2.0), 0.5, "a whole period later it is back at its high");
+    assert!(s.opacity_at(1.0) < 1e-6, "half a period on it is at its low");
+    assert_eq!(s.opacity_at(0.5), s.opacity_at(4.5), "it is the clock's value, not the number of frames that passed");
+    assert!(scene.set_wave(Key::of("pulse"), None));
+    shown.apply(&scene.patch());
+    assert_eq!(shown.draw_list()[0].1.opacity_at(1.0), 0.5, "a stilled wave rests at its high");
+    assert!(!scene.set_wave(Key::of("gone"), None), "a slot the scene does not hold is not waved");
 }
 
 #[test]

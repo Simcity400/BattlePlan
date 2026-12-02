@@ -252,6 +252,7 @@ impl ApplicationHandler for App {
 
 fn advance(st: &mut State, dt: f64) {
     let t = Instant::now();
+    st.renderer.set_clock(st.renderer.clock() + dt);
     let renderer = &mut st.renderer;
     let ids = &st.ids;
     let text = &st.text;

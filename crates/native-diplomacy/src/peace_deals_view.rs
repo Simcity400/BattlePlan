@@ -91,5 +91,5 @@ pub static DEFAULT: View = View {
     reads: &[Read { dataset: &PEACE_LOG, params: &[] }],
     options: &[COUNTRY],
     choose: None,
-    program: Program::Log(LogProgram { project: peace_table, filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: peace_table, filter })),
 };

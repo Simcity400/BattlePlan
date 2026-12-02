@@ -505,7 +505,7 @@ pub fn run_many_widgets(case: &ManyWidgetsCase) -> ManyWidgetsSummary {
             let log_rows: u64 = frame
                 .placements
                 .iter()
-                .filter(|p| matches!(selected[p.key as usize].program, views::Program::Log(_)))
+                .filter(|p| selected[p.key as usize].program.log().is_some())
                 .map(|p| p.work.rows_visited())
                 .sum();
             if ordinal == 1 {

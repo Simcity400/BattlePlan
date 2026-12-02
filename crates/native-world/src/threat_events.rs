@@ -438,7 +438,7 @@ pub static EVENTS: View = View {
     reads: READS,
     options: &[CHOSEN],
     choose: None,
-    program: Program::Log(LogProgram { project: events_table, filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: events_table, filter })),
 };
 
 #[cfg(test)]

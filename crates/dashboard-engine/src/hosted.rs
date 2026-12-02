@@ -39,6 +39,11 @@ pub trait Projection: 'static {
         Err(NOT_STEPPED.to_owned())
     }
 
+    fn hour_only(&mut self, slice: &Slice, from: i32, gains: &[(i32, Gain)], hour: i32) -> bool {
+        let _ = (slice, from, gains, hour);
+        false
+    }
+
     fn zoom(&self, state: &<Self::Family as Family>::State) -> Option<(i32, i32)> {
         let _ = state;
         None
@@ -174,12 +179,25 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
 
 pub struct Logs {
     program: views::log::LogProgram,
+    stamped: bool,
     page: Option<(Arc<views::Window>, Page)>,
 }
 
 impl Logs {
     pub fn new(program: views::log::LogProgram) -> Self {
-        Logs { program, page: None }
+        Logs { program, stamped: false, page: None }
+    }
+
+    pub fn stamped(program: views::log::LogProgram) -> Self {
+        Logs { program, stamped: true, page: None }
+    }
+
+    fn table(&self, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
+        if self.stamped {
+            views::log::stamped(self.program.project, options, page, beside, hour)
+        } else {
+            (self.program.project)(options, page, beside, hour)
+        }
     }
 }
 
@@ -190,12 +208,40 @@ impl Projection for Logs {
         let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
         let options = views::log::options_for(&self.program, options, beside)?;
         let page = views::log::page(slice, hour)?;
-        let model = (self.program.project)(&options, &page, beside, hour);
+        let model = self.table(&options, &page, beside, hour);
         self.page = Some((Arc::clone(&slice.window), page));
         model
     }
 
+    fn stamps(&self) -> bool {
+        self.stamped
+    }
+
+    fn stamp(&self, model: &mut Model<Self>, hour: i32) -> Result<(), String> {
+        if !self.stamped {
+            return Err(NOT_RESTAMPED.to_owned());
+        }
+        views::stamp::stamp(model, hour)
+    }
+
     fn steps(&self) -> bool {
+        true
+    }
+
+    fn hour_only(&mut self, slice: &Slice, from: i32, gains: &[(i32, Gain)], hour: i32) -> bool {
+        if !self.stamped {
+            return false;
+        }
+        let through = hour.min(slice.through);
+        let Some((window, page)) = self.page.as_mut() else { return false };
+        if !Arc::ptr_eq(window, &slice.window) || page.hour < from || page.hour > through {
+            return false;
+        }
+        let fresh = &gains[gains.partition_point(|(at, _)| *at <= page.hour)..];
+        if !views::log::still(page, fresh, through) {
+            return false;
+        }
+        page.hour = through;
         true
     }
 
@@ -211,7 +257,7 @@ impl Projection for Logs {
             None => (views::log::page(slice, hour)?, window_rows(slice, hour)),
         };
         let rows = read + page.rows.len() as u64;
-        *model = (self.program.project)(&options, &page, beside, hour)?;
+        *model = self.table(&options, &page, beside, hour)?;
         self.page = Some((Arc::clone(&slice.window), page));
         Ok(rows)
     }
@@ -570,8 +616,36 @@ impl<P: Projection> Widget<P> {
         }
     }
 
+    fn step_quietly(&mut self, target: &Slice, hour: i32) -> Option<Result<(), String>> {
+        if !self.projection.stamps() || self.panel.model().is_none() {
+            return None;
+        }
+        let from = self.drawn.as_ref().filter(|(c, h, _)| *h <= hour && c.slice().is_some_and(|s| target.follows(s)))?.1;
+        let projection = &mut self.projection;
+        if !target.gains(from, |gains| projection.hour_only(target, from, gains, hour)) {
+            return None;
+        }
+        if self.panel.retime(hour, None) {
+            self.lookahead = None;
+            self.retimed = true;
+            self.work.retimed += 1;
+            return Some(Ok(()));
+        }
+        let mut model = self.panel.model()?.clone();
+        self.work.cloned += 1;
+        Some(self.projection.stamp(&mut model, hour).map(|()| {
+            self.retiring = self.drawn.as_ref().map(|(c, h, _)| (c.clone(), *h));
+            self.restamped = true;
+            self.work.restamped += 1;
+            self.set_model(model, None);
+        }))
+    }
+
     fn step_to(&mut self, state: &Content, hour: i32) -> Option<Result<(), String>> {
         let target = state.slice()?;
+        if let Some(quiet) = self.step_quietly(target, hour) {
+            return Some(quiet);
+        }
         let fits = |at: Option<&(Content, i32)>| at.is_some_and(|(c, h)| *h <= hour && c.slice().is_some_and(|s| target.follows(s)));
         let (mut model, from) = match (self.spare.take(), self.spare_at.take()) {
             (Some(spare), Some(at)) if fits(Some(&at)) => (spare, at.1),

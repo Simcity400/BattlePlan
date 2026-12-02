@@ -8,7 +8,7 @@ pub(crate) struct UniformGpu {
     pub pad0: u32,
     pub text_gamma: [f32; 2],
     pub saturation: f32,
-    pub pad1: f32,
+    pub clock: f32,
 }
 
 pub(crate) const REGIONS: usize = 4;
