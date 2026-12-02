@@ -98,7 +98,8 @@ pub const DIAGNOSTICS: &str = "Diagnostics";
 pub fn page(ui: &mut egui::Ui, kit: &Kit, app: &App, section: Section, (diagnostics, draft_refused): (Option<&str>, &DraftRefused), drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
     egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
-        egui::Frame::new().inner_margin(kit.c.modal_pad_x as i8).show(ui, |ui| {
+        let pad = kit.c.page_pad_x.round().clamp(0.0, f32::from(i8::MAX)) as i8;
+        egui::Frame::new().inner_margin(pad).show(ui, |ui| {
             ui.set_max_width(kit.c.page_width);
             if let Save::Failed { why, .. } = app.settings().state()
                 && kit_ui::notice(ui, kit, Severity::Error, &format!("Couldn’t save your settings: {why}"), Some(crate::chrome::TRY_AGAIN))
@@ -315,7 +316,7 @@ fn appearance(ui: &mut egui::Ui, kit: &Kit, app: &App, settings: &Settings, draf
         ("Corner radius", look.radius, app_state::settings::RADIUS, |s, v| s.appearance.radius = v, None),
     ] {
         let mut shown = value;
-        if ui.add(egui::Slider::new(&mut shown, range).text(label)).changed() && shown != value {
+        if ui.add(egui::Slider::new(&mut shown, range).text(kit.text(label, TypeRole::Body, kit.c.button_ink))).changed() && shown != value {
             out.push(with(&|s| set(s, shown)));
         }
         if let Some(used) = held.filter(|used| format!("{used:.0}") != format!("{value:.0}")) {
@@ -340,7 +341,7 @@ fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
         ("Mute map audio", map.muted, |s, v| s.map.muted = v),
     ] {
         let mut on = value;
-        if ui.checkbox(&mut on, label).changed() {
+        if ui.checkbox(&mut on, kit.text(label, TypeRole::Body, kit.c.button_ink)).changed() {
             let mut next = settings.clone();
             set(&mut next, on);
             out.push(next);
@@ -351,7 +352,7 @@ fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
         ("Map interface scale %", map.map_scale, app_state::settings::MAP_SCALE, |s, v| s.map.map_scale = v),
     ] {
         let mut shown = f32::from(value);
-        if ui.add(egui::Slider::new(&mut shown, range).integer().text(label)).changed() && shown.round() as u16 != value {
+        if ui.add(egui::Slider::new(&mut shown, range).integer().text(kit.text(label, TypeRole::Body, kit.c.button_ink))).changed() && shown.round() as u16 != value {
             let mut next = settings.clone();
             set(&mut next, shown.round() as u16);
             out.push(next);
