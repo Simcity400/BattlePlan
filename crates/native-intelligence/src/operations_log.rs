@@ -327,7 +327,8 @@ impl OperationsLog {
                     let name = match self.names.text(&def.name_key) {
                         TextValue::Known(t) => TextValue::Known(t),
                         TextValue::Partial { text, reason, bound } => TextValue::Partial { text, reason, bound },
-                        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why) => match Text::new(spelling) {
+                        TextValue::Pending(why) => TextValue::Pending(why),
+                        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => match Text::new(spelling) {
                             Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
                             Err(_) => TextValue::NotRecorded(why),
                         },

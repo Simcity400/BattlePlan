@@ -253,7 +253,7 @@ fn operations_log_is_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Stream(&operations_log::DATASET);
     let instance = OPERATIONS_LOG.instance(OPERATIONS_LOG.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[4, 10]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[4, 10], 1, "1943 bytes 1160633309a7852c34d13abb1230f060f2bb5fbb33e961091c461529a1099477");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[4, 10], 1, "PENDING");
 }
 
 fn raid_campaign() -> Campaign {
@@ -397,5 +397,5 @@ fn raid_log_is_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Stream(&raid_log::DATASET);
     let instance = RAID_LOG.instance(RAID_LOG.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 8]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 8], 1, "1608 bytes f7ce4d76b29a5f18322f089cb51637ab662dc8cc438a57b7a60a21b8c8db82b9");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 8], 1, "PENDING");
 }

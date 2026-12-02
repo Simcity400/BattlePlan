@@ -28,6 +28,7 @@ fn text_of(cell: &Cell) -> TextValue {
         Cell::Text(t) => t.clone(),
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
+        Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
         _ => TextValue::NotRecorded(reason(NOT_TEXT)),
     }
 }
@@ -88,6 +89,7 @@ fn progress_text(cells: &[Cell], hour: i32) -> TextValue {
             _ => TextValue::NotRecorded(reason("Execution progress was not recorded")),
         },
         Some(STATUS_PREPARING) => match &cells[PREPARATION] {
+            Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
             Cell::Value(v) => match v.measured() {
                 Some(pct) => Text::new(format!("{}% prepared", pct.trunc())).map_or_else(|_| TextValue::NotRecorded(reason("Preparation could not be formatted")), TextValue::Known),
                 None => TextValue::NotRecorded(v.reason().cloned().unwrap_or_else(|| reason("Preparation was not recorded"))),
