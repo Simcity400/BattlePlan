@@ -132,6 +132,26 @@ impl Trace<'_> {
         let held = (a..=z).filter_map(|b| p.sums.get(usize::try_from(b - p.first).ok()?)).fold(Summary::EMPTY, |s, b| s.then(*b));
         if hi > p.end() { held.then(self.history.range(p.end(), hi, shift)) } else { held }
     }
+
+    pub(crate) fn prefix_end(&self) -> u64 {
+        self.history.prefix().map_or(0, |p| p.end())
+    }
+
+    pub(crate) fn count(&self) -> u64 {
+        self.history.count()
+    }
+
+    pub(crate) fn last(&self) -> Option<widget_core::model::series::Point> {
+        self.history.last()
+    }
+
+    pub(crate) fn has_value_at(&self, offset: u64) -> bool {
+        self.history.at(offset).and_then(|p| p.reading.drawn()).is_some()
+    }
+
+    pub(crate) fn runs(&self, lo: u64, hi: u64, f: impl FnMut(u64, u64, Option<&widget_core::model::series::Reading>)) {
+        self.history.runs(lo, hi, f);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
