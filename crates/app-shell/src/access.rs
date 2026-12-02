@@ -118,8 +118,12 @@ pub fn join(ui: &mut egui::Ui, frames: &[Frame], ppp: f32, editing: bool, acts: 
     let area = ui.max_rect();
     let seen: HashMap<egui::Id, u64> = ui.ctx().data(|data| data.get_temp(egui::Id::new(PUBLISHED))).unwrap_or_default();
     let mut published = HashMap::with_capacity(seen.len());
-    let mut region = ui.new_child(egui::UiBuilder::new().id(egui::Id::new(DASHBOARD)).max_rect(area));
+    let mut region = ui.new_child(egui::UiBuilder::new().id(region()).max_rect(area));
     labelled(&region, Role::Region, DASHBOARD, None, area, false);
+    if editing {
+        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(PUBLISHED), published));
+        return;
+    }
     for frame in frames {
         let rect = frame.rect.intersect(area);
         let placement = PlacementId(frame.placement);
@@ -128,8 +132,7 @@ pub fn join(ui: &mut egui::Ui, frames: &[Frame], ppp: f32, editing: bool, acts: 
         let mut ids: Vec<Option<egui::Id>> = Vec::with_capacity(frame.nodes.len());
         let mut repeats: HashMap<scene_marks::Key, u32> = HashMap::new();
         for (at, node) in frame.nodes.iter().enumerate() {
-            let shown = if editing { Some(rect) } else { node_rect(frame.rect, rect, node.bounds, ppp) };
-            let Some(child_rect) = shown else {
+            let Some(child_rect) = node_rect(frame.rect, rect, node.bounds, ppp) else {
                 ids.push(None);
                 continue;
             };
@@ -147,7 +150,7 @@ pub fn join(ui: &mut egui::Ui, frames: &[Frame], ppp: f32, editing: bool, acts: 
             let id = egui::Id::new((DASHBOARD, frame.placement, node.key, *repeat));
             *repeat += 1;
             let child = held.new_child(egui::UiBuilder::new().id(id).max_rect(child_rect).accessibility_parent(parent));
-            let actionable = !editing && node.actionable;
+            let actionable = node.actionable;
             labelled(&child, node.role, &node.name, node.value.as_deref(), child_rect, actionable);
             published.insert(id, frame.stamp);
             if actionable && requested(ui, id, Action::Click) {
@@ -163,6 +166,38 @@ pub fn join(ui: &mut egui::Ui, frames: &[Frame], ppp: f32, editing: bool, acts: 
         }
     }
     ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(PUBLISHED), published));
+}
+
+pub fn region() -> egui::Id {
+    egui::Id::new(DASHBOARD)
+}
+
+pub fn edit_node(ui: &egui::Ui, label: &str, value: Option<&str>, stepped: bool) {
+    let bounds = ui.max_rect();
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(Role::Button);
+        node.set_bounds(rect(bounds));
+        node.set_label(label);
+        if let Some(value) = value {
+            node.set_value(value);
+        }
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
+        if stepped {
+            node.add_action(Action::Increment);
+            node.add_action(Action::Decrement);
+        }
+    });
+}
+
+pub fn stepped(ui: &egui::Ui, id: egui::Id) -> Option<i32> {
+    if requested(ui, id, Action::Increment) {
+        Some(1)
+    } else if requested(ui, id, Action::Decrement) {
+        Some(-1)
+    } else {
+        None
+    }
 }
 
 pub const DETAILS: &str = "Details";

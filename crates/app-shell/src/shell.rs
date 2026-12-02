@@ -311,6 +311,7 @@ pub struct Shell {
     detail_modal: Option<crate::chrome::FailureDetail>,
     icon_menu: Option<crate::popovers::IconMenu>,
     announcement: Option<String>,
+    lift: Option<crate::arrange::Lift>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
@@ -526,6 +527,7 @@ impl Shell {
             detail_modal: None,
             icon_menu: None,
             announcement: None,
+            lift: None,
             updates,
             cursor_grab: None,
             map_cursor: egui::CursorIcon::Default,
@@ -1016,7 +1018,7 @@ impl Shell {
         let on_diagnostics = self.app.location() == Location::Settings(app_state::app::Section::Diagnostics);
         self.diagnostics_shown &= on_diagnostics;
         let diagnostics = on_diagnostics.then(|| self.diagnostics());
-        let arrangement = self.app.arrangement();
+        let arrangement = self.shown_arrangement();
         let grid_height = arrangement.height;
         let semantics = self.semantics();
         let spots = self.spots();
@@ -1027,7 +1029,6 @@ impl Shell {
         let aircraft_flags = self.aircraft_pass(header.as_ref());
         let aircraft_status = self.app.map(MapSurface::Page).and_then(|map| map.feedback().aircraft.as_ref());
         let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
-        let columns = self.columns(&arrangement);
         let windows = if self.details_shown() { self.details.access(self.app.details(), self.pixels_per_point) } else { Vec::new() };
         let shown = crate::chrome::Shown {
             grid_height,
@@ -1040,10 +1041,9 @@ impl Shell {
             tooltip_art: &tooltip_art,
             country_flags: &country_flags,
             row_choices: row_choices.as_ref(),
-            columns: &columns,
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 columns: arrangement.columns,
-                width: self.central.width(),
+                width: self.central.width().max(0.0).round(),
                 metrics: self.grid,
                 origin: self.central.min - egui::vec2(0.0, self.dashboard.offset() / self.pixels_per_point),
             }),
@@ -1068,6 +1068,7 @@ impl Shell {
             self.due_for("chrome repaint", delay);
         }
         let mut queue = VecDeque::new();
+        let mut lift = None;
         let focus = self.app.input().focus();
         match out.typing.map(Surface::Text) {
             Some(field) if focus != field => queue.push_back(AppEvent::Input(InputEvent::Focus(field))),
@@ -1119,6 +1120,11 @@ impl Shell {
                         self.redraw = true;
                     }
                 }
+                Act::Lifted(lifted) => lift = Some(lifted),
+                Act::Announce(text) => {
+                    self.announcement = Some(text);
+                    self.redraw = true;
+                }
                 Act::ActivateWidget { placement, key, stamp: _ } => {
                     if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
                         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
@@ -1141,6 +1147,13 @@ impl Shell {
                     self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
                 }
             }
+        }
+        if lift != self.lift {
+            if let Some(lifted) = lift.as_ref().filter(|lifted| self.lift.as_ref().is_none_or(|held| held.placement != lifted.placement)) {
+                self.dashboard.raise(lifted.placement, &mut self.renderer);
+            }
+            self.lift = lift;
+            self.redraw = true;
         }
         let width = (out.central.width().max(0.0)).round() as u32;
         queue.push_back(AppEvent::Width(width));
@@ -1370,6 +1383,7 @@ impl Shell {
                 let rect = self.points(shown);
                 let mut controls = crate::arrange::SpotControls::default();
                 let menu_name = format!("Configure {}", widget.title);
+                let grip_name = format!("Move {}", widget.title);
                 let country_name = format!("{}: choose countries", widget.title);
                 let time_prefix = format!("{}: time, ", widget.title);
                 let view_prefix = format!("{} view: ", widget.title);
@@ -1385,6 +1399,8 @@ impl Shell {
                         scene_marks::Role::Button => {
                             if node.name == menu_name {
                                 controls.menu = Some(mapped);
+                            } else if node.name == grip_name {
+                                controls.grip = Some(mapped);
                             } else if node.name == country_name {
                                 controls.country = Some(mapped);
                                 controls.country_label = node.value.as_ref().map(|v| v.spoken.clone());
@@ -1414,17 +1430,10 @@ impl Shell {
         }).collect()
     }
 
-    fn columns(&self, arrangement: &app_state::layout::Arrangement) -> Vec<(f32, f32)> {
-        if crate::arrange::editing(&self.app).is_none() {
-            return Vec::new();
-        }
-        let width = self.central.width();
-        (0..arrangement.columns)
-            .map(|x| {
-                let r = app_state::layout::cell_rect(app_state::layout::Cell { x, y: 0, w: 1, h: 1 }, arrangement.columns, width, self.grid);
-                (r.x, r.x + r.w)
-            })
-            .collect()
+    fn shown_arrangement(&self) -> app_state::layout::Arrangement {
+        let width = (self.central.width().max(0.0)).round() as u32;
+        let previewed = self.lift.as_ref().and_then(|lift| self.app.pages().arranged_with(lift.placement, lift.cell));
+        previewed.map_or_else(|| self.app.arrangement(), |placements| app_state::layout::arranged(&placements, width, self.grid))
     }
 
     fn semantics(&self) -> Vec<crate::access::Frame> {
@@ -1624,16 +1633,17 @@ impl Shell {
         };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let area = pixels(self.central, self.pixels_per_point);
-        let arrangement = self.app.arrangement();
+        let arrangement = self.shown_arrangement();
         let ppp = self.pixels_per_point;
-        let rects: BTreeMap<_, _> = arrangement
-            .widgets
-            .iter()
-            .map(|arranged| {
-                let r = arranged.rect;
-                (arranged.id, scene_marks::Rect::new((area.x0 + r.x * ppp).round(), (area.y0 + r.y * ppp).round(), (area.x0 + (r.x + r.w) * ppp).round(), (area.y0 + (r.y + r.h) * ppp).round()))
-            })
-            .collect();
+        let placed = |r: app_state::layout::Rect| scene_marks::Rect::new((area.x0 + r.x * ppp).round(), (area.y0 + r.y * ppp).round(), (area.x0 + (r.x + r.w) * ppp).round(), (area.y0 + (r.y + r.h) * ppp).round());
+        let mut rects: BTreeMap<_, _> = arrangement.widgets.iter().map(|arranged| (arranged.id, placed(arranged.rect))).collect();
+        if let Some(lift) = &self.lift {
+            let r = lift.rect;
+            let (x0, y0) = ((area.x0 + r.x * ppp).round(), (area.y0 + r.y * ppp).round());
+            let held = self.app.arrangement().widgets.into_iter().find(|arranged| arranged.id == lift.placement && arranged.rect.w == r.w && arranged.rect.h == r.h).map(|arranged| placed(arranged.rect));
+            let (w, h) = held.map_or(((r.w * ppp).round(), (r.h * ppp).round()), |base| (base.width(), base.height()));
+            rects.insert(lift.placement, scene_marks::Rect::new(x0, y0, x0 + w, y0 + h));
+        }
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
         let catalogue = self.app.pages().catalogue();
@@ -1684,6 +1694,7 @@ impl Shell {
                     country,
                     views: crate::catalogue::switch(&placement.view, display_title),
                     zoom: placement.zoom,
+                    editing: crate::arrange::editing(&self.app).is_some(),
                 },
             );
         }

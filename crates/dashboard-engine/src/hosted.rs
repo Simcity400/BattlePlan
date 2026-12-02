@@ -289,11 +289,12 @@ pub struct Presentation {
     pub country: Option<CountryChip>,
     pub views: Option<ViewSwitch>,
     pub zoom: u16,
+    pub editing: bool,
 }
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self { title: None, icon: None, subtitle: None, country: None, views: None, zoom: 100 }
+        Self { title: None, icon: None, subtitle: None, country: None, views: None, zoom: 100, editing: false }
     }
 }
 
@@ -454,7 +455,7 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
         country: presentation.country.clone(),
         views: presentation.views.clone(),
         time: chip,
-        editing: false,
+        editing: presentation.editing,
     }
 }
 
