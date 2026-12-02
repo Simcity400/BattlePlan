@@ -53,6 +53,11 @@ CHROME = (
     "crates/app-shell/src/arrange.rs",
     "crates/app-shell/src/chrome.rs",
     "crates/app-shell/src/components.rs",
+    "crates/app-shell/src/details/aircraft.rs",
+    "crates/app-shell/src/details/layout.rs",
+    "crates/app-shell/src/icons.rs",
+    "crates/app-shell/src/map_controls.rs",
+    "crates/app-shell/src/popovers.rs",
     "crates/app-shell/src/settings_page.rs",
     "crates/app-shell/src/style.rs",
 )
@@ -201,7 +206,8 @@ def scan(root, problems=None):
         if crate.is_dir() and not (root / name).is_file():
             problems.append(f"{name}: listed in NON_VISUAL but missing; remove it from the list")
     for name in CHROME:
-        if (root / Path(name).parents[1]).is_dir() and not (root / name).is_file():
+        crate = root / Path(*Path(name).parts[:2])
+        if crate.is_dir() and not (root / name).is_file():
             problems.append(f"{name}: listed in CHROME but missing; remove it from the list")
     paths = sorted(crates.glob("widget-*/**/*.rs")) + [root / name for name in CHROME if (root / name).is_file()] if crates.is_dir() else []
     for path in paths:

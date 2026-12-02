@@ -22,23 +22,6 @@ use crate::icons::{self, Icon};
 pub const NO_COUNTRY_CHOICE: &str = "This view has no country choice.";
 pub const ICON_CUSTOM_NOT_BUILT: &str = "Custom widget icons aren’t built in the native app yet.";
 
-const WIDGET_SETTINGS_WIDTH: f32 = 300.0;
-const WIDGET_COUNTRIES_WIDTH: f32 = 300.0;
-const WIDGET_TIME_WIDTH: f32 = 296.0;
-const WIDGET_VIEW_WIDTH: f32 = 172.0;
-const LAYOUT_MENU_WIDTH: f32 = 240.0;
-const SPEED_POPOVER_WIDTH: f32 = 336.0;
-const SPEED_BUTTON_HEIGHT: f32 = 32.0;
-const CATALOGUE_MAX_WIDTH: f32 = 1120.0;
-const CATALOGUE_MAX_HEIGHT: f32 = 720.0;
-const CATALOGUE_RAIL_WIDTH: f32 = 168.0;
-const CATALOGUE_DETAILS_MIN: f32 = 380.0;
-const CATALOGUE_DETAILS_MAX: f32 = 460.0;
-const CATALOGUE_CARD_MIN_WIDTH: f32 = 96.0;
-const CATALOGUE_CARD_HEIGHT: f32 = 92.0;
-const CATALOGUE_CARD_GAP: f32 = 4.0;
-const CATALOGUE_HIDE_DETAILS_BELOW: f32 = 900.0;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconMenu {
     pub placement: PlacementId,
@@ -110,6 +93,15 @@ pub fn page_menu(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PageAction {
+    Rename,
+    MoveLeft,
+    MoveRight,
+    Delete,
+    Reset,
+}
+
 fn page_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
     let document = app.pages().document();
     let shown = app.pages().shown().clone();
@@ -117,24 +109,31 @@ fn page_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: Ancho
     let label = document.shown().label.clone();
     let delete_title = format!("Delete “{label}”?");
     let only_page = document.pages.len() <= 1;
-    let items = [
-        MenuItem::new(RENAME).icon(Icon::Edit),
-        MenuItem::new("Move page left").icon(Icon::ChevronLeft).disabled(index == 0),
-        MenuItem::new("Move page right").icon(Icon::ChevronRight).disabled(index + 1 >= document.pages.len()),
-        MenuItem::new(DELETE_PAGE)
-            .icon(Icon::Trash)
-            .danger(true)
-            .disabled(only_page)
-            .hint(if only_page { "Keep at least one page" } else { "" })
-            .confirm(Confirmation { title: &delete_title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE }),
-        MenuItem::new(RESET_PAGES)
-            .icon(Icon::Refresh)
-            .danger(true)
-            .confirm(Confirmation { title: "Reset all pages?", detail: "Every page returns to its default widgets.", action: "Reset all pages" }),
+    let entries = [
+        (PageAction::Rename, MenuItem::new(RENAME).icon(Icon::Edit)),
+        (PageAction::MoveLeft, MenuItem::new("Move page left").icon(Icon::ChevronLeft).disabled(index == 0)),
+        (PageAction::MoveRight, MenuItem::new("Move page right").icon(Icon::ChevronRight).disabled(index + 1 >= document.pages.len())),
+        (
+            PageAction::Delete,
+            MenuItem::new(DELETE_PAGE)
+                .icon(Icon::Trash)
+                .danger(true)
+                .disabled(only_page)
+                .hint(if only_page { "Keep at least one page" } else { "" })
+                .confirm(Confirmation { title: &delete_title, detail: "Its widgets and layouts are removed.", action: CONFIRM_DELETE }),
+        ),
+        (
+            PageAction::Reset,
+            MenuItem::new(RESET_PAGES)
+                .icon(Icon::Refresh)
+                .danger(true)
+                .confirm(Confirmation { title: "Reset all pages?", detail: "Every page returns to its default widgets.", action: "Reset all pages" }),
+        ),
     ];
-    let items: Vec<MenuItem<'_>> = items
+    let actions: Vec<PageAction> = entries.iter().map(|(action, _)| *action).collect();
+    let items: Vec<MenuItem<'_>> = entries
         .into_iter()
-        .map(|mut item| {
+        .map(|(_, mut item)| {
             if item.hint == Some("") {
                 item.hint = None;
             }
@@ -142,17 +141,16 @@ fn page_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: Ancho
         })
         .collect();
     let out = kit_ui::context_menu(ctx, kit, id, anchor, "Page actions", &items);
-    if let Some(chosen) = out.chosen {
-        match chosen {
-            0 => acts.push(pages(PagesEvent::BeginRename(shown))),
-            1 => acts.push(pages(PagesEvent::MovePage(shown, Shift::Up))),
-            2 => acts.push(pages(PagesEvent::MovePage(shown, Shift::Down))),
-            3 => {
+    if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied()) {
+        match action {
+            PageAction::Rename => acts.push(pages(PagesEvent::BeginRename(shown))),
+            PageAction::MoveLeft => acts.push(pages(PagesEvent::MovePage(shown, Shift::Up))),
+            PageAction::MoveRight => acts.push(pages(PagesEvent::MovePage(shown, Shift::Down))),
+            PageAction::Delete => {
                 acts.push(pages(PagesEvent::DeletePage(shown)));
                 acts.push(pages(PagesEvent::Confirm));
             }
-            4 => acts.push(pages(PagesEvent::ResetPages)),
-            _ => {}
+            PageAction::Reset => acts.push(pages(PagesEvent::ResetPages)),
         }
     }
     if out.closed {
@@ -173,20 +171,21 @@ pub fn layout_menu(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
 }
 
 fn layout_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
+    let c = &kit.c;
     let page = app.pages().document().shown();
     let edit = editing(app).is_some();
     let config = PopoverConfig::new(id, anchor, "Saved layouts")
         .align(PopoverAlign::End)
-        .width(LAYOUT_MENU_WIDTH)
-        .padding(Vec2::splat(6.0))
+        .width(c.menu_width)
+        .padding(Vec2::splat(c.menu_pad))
         .opener(kit_ui::popover_opener(ctx, id));
     let out = kit_ui::popover(ctx, kit, config, |ui, scope| {
-        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.spacing_mut().item_spacing.y = c.menu_item_gap;
         ui.horizontal(|ui| {
-            ui.add_space(8.0);
+            ui.add_space(c.menu_row_pad_x);
             kit_ui::group(ui, kit, "Saved layouts");
         });
-        ui.add_space(2.0);
+        ui.add_space(c.menu_item_gap);
         let mut enabled_ids = Vec::new();
         let mut first_response = None;
         for layout in &page.layouts {
@@ -264,8 +263,8 @@ pub fn speed_menu(ui: &mut Ui, kit: &Kit, current: Speed, acts: &mut Vec<Act>) {
     let text_ink = if enabled { kit.ink(c.button_ink) } else { kit.faded(c.button_ink, c.disabled_opacity) };
     let chevron_ink = if enabled { kit.ink(c.quiet_ink) } else { kit.faded(c.quiet_ink, c.disabled_opacity) };
     let galley = ui.painter().layout_no_wrap(label, kit.font(c.button_font), text_ink);
-    ui.painter().galley(egui::pos2(rect.left() + c.button_small_pad_x, rect.center().y - galley.size().y * 0.5), galley, text_ink);
-    let chevron_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - c.button_small_pad_x - 6.0, rect.center().y), Vec2::splat(12.0));
+    ui.painter().galley(egui::pos2(rect.left() + c.button_small_pad_x, rect.center().y - f32::midpoint(galley.size().y, 0.0)), galley, text_ink);
+    let chevron_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - c.button_small_pad_x - f32::midpoint(c.chevron_icon_size, 0.0), rect.center().y), Vec2::splat(c.chevron_icon_size));
     icons::paint(ui.painter(), chevron_rect, Icon::ChevronDown, chevron_ink);
     if enabled && response.clicked() {
         kit_ui::popover_toggle(ui.ctx(), id, Some(response.id));
@@ -279,16 +278,17 @@ pub fn speed_menu(ui: &mut Ui, kit: &Kit, current: Speed, acts: &mut Vec<Act>) {
 }
 
 fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor: AnchorRect, acts: &mut Vec<Act>) {
+    let c = &kit.c;
     let config = PopoverConfig::new(id, anchor, "Playback speed")
         .align(PopoverAlign::End)
-        .width(SPEED_POPOVER_WIDTH)
+        .width(c.speed_popover_width)
         .opener(kit_ui::popover_opener(ctx, id));
     let out = kit_ui::popover(ctx, kit, config, |ui, scope| {
         kit_ui::group(ui, kit, "Playback speed");
-        ui.add_space(6.0);
-        let gap = 6.0;
-        let columns = 4usize;
-        let cell_w = ((ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32).floor().max(48.0);
+        ui.add_space(c.popover_gap);
+        let gap = c.popover_gap;
+        let columns = (c.speed_column_count as usize).max(1);
+        let cell_w = ((ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32).floor().max(c.speed_button_min_width);
         let speeds: Vec<Speed> = Speed::all().collect();
         let mut first_selected = None;
         for row in speeds.chunks(columns) {
@@ -296,7 +296,7 @@ fn speed_popover(ctx: &egui::Context, kit: &Kit, current: Speed, id: Id, anchor:
                 ui.spacing_mut().item_spacing.x = gap;
                 for &speed in row {
                     let selected = speed == current;
-                    let response = speed_preset_button(ui, kit, &speed.label(), selected, Vec2::new(cell_w, SPEED_BUTTON_HEIGHT));
+                    let response = speed_preset_button(ui, kit, &speed.label(), selected, Vec2::new(cell_w, c.speed_button_height));
                     if selected {
                         first_selected = Some(response.clone());
                     }
@@ -479,9 +479,11 @@ fn naming_modal(ctx: &egui::Context, kit: &Kit, app: &App, name: &str, acts: &mu
 }
 
 fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Option<&ViewRef>, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
     let viewport = ctx.content_rect();
-    let width = CATALOGUE_MAX_WIDTH.min((viewport.width() - 48.0).max(320.0));
-    let height = CATALOGUE_MAX_HEIGHT.min((viewport.height() - 48.0).max(280.0));
+    let inset = c.catalogue_inset + c.catalogue_inset;
+    let width = c.catalogue_max_width.min((viewport.width() - inset).max(c.catalogue_min_width));
+    let height = c.catalogue_max_height.min((viewport.height() - inset).max(c.catalogue_min_height));
     let filter_key = Id::new("catalogue filter");
     let mut filter = ctx.data(|data| data.get_temp::<CatalogueFilter>(filter_key)).unwrap_or(CatalogueFilter::All);
     let search_id = Id::new("picker query");
@@ -533,13 +535,13 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
 
     kit_ui::modal_window(ctx, kit, "picker", "Add widgets", Vec2::new(width, height), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 12, top: 12, bottom: 0 }).show(ui, |ui| {
+        egui::Frame::new().inner_margin(Kit::insets(c.catalogue_header_pad_left, c.catalogue_pad, c.catalogue_pad, 0.0)).show(ui, |ui| {
             let head = kit_ui::popover_heading(ui, kit, "Add widgets", PopoverHeadingActions { reset: None, delete: None, close: CLOSE_PICKER });
             if head.close {
                 close_now = true;
             }
         });
-        egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 4, bottom: 12 }).show(ui, |ui| {
+        egui::Frame::new().inner_margin(Kit::insets(c.catalogue_section_pad_x, c.catalogue_section_pad_x, c.catalogue_card_gap, c.catalogue_pad)).show(ui, |ui| {
             let mut text = query.to_owned();
             let placeholder = if total_matching == 1 { "Search 1 widget".to_owned() } else { format!("Search {total_matching} widgets") };
             let resp = catalogue_search_bar(ui, kit, &mut text, &placeholder, search_id);
@@ -554,17 +556,17 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
             }
         });
 
-        let show_details = viewport.width() > CATALOGUE_HIDE_DETAILS_BELOW;
-        let details_w = if show_details { (width * 0.36).clamp(CATALOGUE_DETAILS_MIN, CATALOGUE_DETAILS_MAX) } else { 0.0 };
-        let body_h = ui.available_height().max(120.0);
-        let cards_w = (ui.available_width() - CATALOGUE_RAIL_WIDTH - details_w).max(120.0);
+        let show_details = viewport.width() > c.compact_below;
+        let details_w = if show_details { (width * c.catalogue_details_ratio).clamp(c.catalogue_details_min_width, c.catalogue_details_max_width) } else { 0.0 };
+        let body_h = ui.available_height().max(c.popover_min_size);
+        let cards_w = (ui.available_width() - c.catalogue_rail_width - details_w).max(c.popover_min_size);
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(Vec2::new(CATALOGUE_RAIL_WIDTH, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.allocate_ui_with_layout(Vec2::new(c.catalogue_rail_width, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                 let rail_rect = ui.max_rect();
                 egui::ScrollArea::vertical().id_salt("catalogue rail").max_height(body_h).show(ui, |ui| {
-                    egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 12 }).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(Kit::insets(c.menu_row_pad_x, c.menu_row_pad_x, 0.0, c.catalogue_pad)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         if catalogue_rail_row(ui, kit, Icon::Grid, "All widgets", total_matching, filter == CatalogueFilter::All, true).clicked() {
                             filter = CatalogueFilter::All;
@@ -583,14 +585,14 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
                         }
                     });
                 });
-                ui.painter().line_segment([egui::pos2(rail_rect.right(), rail_rect.top()), egui::pos2(rail_rect.right(), rail_rect.bottom())], Stroke::new(kit.c.control_stroke, kit.ink(kit.c.divider_line)));
+                ui.painter().line_segment([egui::pos2(rail_rect.right(), rail_rect.top()), egui::pos2(rail_rect.right(), rail_rect.bottom())], Stroke::new(c.control_stroke, kit.ink(c.divider_line)));
             });
 
             ui.allocate_ui_with_layout(Vec2::new(cards_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                 egui::ScrollArea::vertical().id_salt("catalogue cards").max_height(body_h).show(ui, |ui| {
-                    egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 10 }).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(Kit::insets(c.popover_pad, c.popover_pad, 0.0, c.popover_pad)).show(ui, |ui| {
                         if visible.is_empty() {
-                            ui.add_space(36.0);
+                            ui.add_space(c.catalogue_control_height);
                             ui.vertical_centered(|ui| {
                                 let empty = if !query.trim().is_empty() {
                                     format!("No widgets match “{}”.", query.trim())
@@ -599,22 +601,22 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
                                 } else {
                                     "No widgets in this category.".to_owned()
                                 };
-                                ui.label(kit.text(empty, TypeRole::Body, kit.c.overlay_quiet_ink));
+                                ui.label(kit.text(empty, TypeRole::Body, c.overlay_quiet_ink));
                             });
                             return;
                         }
-                        let avail = ui.available_width().max(CATALOGUE_CARD_MIN_WIDTH);
-                        let cols = ((avail + CATALOGUE_CARD_GAP) / (CATALOGUE_CARD_MIN_WIDTH + CATALOGUE_CARD_GAP)).floor().max(1.0) as usize;
-                        let card_w = ((avail - CATALOGUE_CARD_GAP * (cols as f32 - 1.0)) / cols as f32).floor().max(CATALOGUE_CARD_MIN_WIDTH);
-                        ui.spacing_mut().item_spacing.y = CATALOGUE_CARD_GAP;
+                        let avail = ui.available_width().max(c.catalogue_card_min_width);
+                        let cols = ((avail + c.catalogue_card_gap) / (c.catalogue_card_min_width + c.catalogue_card_gap)).floor().max(1.0) as usize;
+                        let card_w = ((avail - c.catalogue_card_gap * (cols as f32 - 1.0)) / cols as f32).floor().max(c.catalogue_card_min_width);
+                        ui.spacing_mut().item_spacing.y = c.catalogue_card_gap;
                         for row_entries in visible.chunks(cols) {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = CATALOGUE_CARD_GAP;
+                                ui.spacing_mut().item_spacing.x = c.catalogue_card_gap;
                                 for entry in row_entries {
                                     let why = unavailable.get(&entry.view).map(String::as_str);
                                     let is_selected = selected_entry.is_some_and(|sel| sel.view == entry.view);
                                     let count = placed_count(&entry.view);
-                                    let (picked, added) = catalogue_card(ui, kit, entry, count, is_selected, why, Vec2::new(card_w, CATALOGUE_CARD_HEIGHT));
+                                    let (picked, added) = catalogue_card(ui, kit, entry, count, is_selected, why, Vec2::new(card_w, c.catalogue_card_height));
                                     if picked {
                                         acts.push(pages(PagesEvent::Pick(entry.view.clone())));
                                     }
@@ -631,8 +633,8 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
             if show_details {
                 ui.allocate_ui_with_layout(Vec2::new(details_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                     let det_rect = ui.max_rect();
-                    ui.painter().line_segment([egui::pos2(det_rect.left(), det_rect.top()), egui::pos2(det_rect.left(), det_rect.bottom())], Stroke::new(kit.c.control_stroke, kit.ink(kit.c.divider_line)));
-                    egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 16 }).show(ui, |ui| {
+                    ui.painter().line_segment([egui::pos2(det_rect.left(), det_rect.top()), egui::pos2(det_rect.left(), det_rect.bottom())], Stroke::new(c.control_stroke, kit.ink(c.divider_line)));
+                    egui::Frame::new().inner_margin(Kit::insets(c.catalogue_section_pad_x, c.catalogue_section_pad_x, 0.0, c.catalogue_section_pad_x)).show(ui, |ui| {
                         catalogue_details(ui, kit, selected_entry, unavailable, acts);
                     });
                 });
@@ -652,25 +654,25 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
 fn catalogue_search_bar(ui: &mut Ui, kit: &Kit, text: &mut String, placeholder: &str, id: Id) -> egui::Response {
     let c = &kit.c;
     let width = ui.available_width();
-    let height = 36.0;
+    let height = c.catalogue_control_height;
     let focused = ui.memory(|memory| memory.has_focus(id));
     let frame = egui::Frame::new()
         .fill(kit.ink(c.row_hover_band))
         .corner_radius(kit.radius(c.control_radius))
         .stroke(if focused { Stroke::new(c.control_stroke, kit.ink(c.guide_line)) } else { Stroke::NONE })
-        .inner_margin(egui::Margin { left: 12, right: 8, top: 0, bottom: 0 });
+        .inner_margin(Kit::insets(c.catalogue_pad, c.catalogue_search_gap, 0.0, 0.0));
     frame
         .show(ui, |ui| {
-            ui.set_min_size(Vec2::new((width - 20.0).max(80.0), height));
+            ui.set_min_size(Vec2::new((width - c.catalogue_pad - c.catalogue_search_gap).max(c.catalogue_search_min_width), height));
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let (kbd_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                ui.spacing_mut().item_spacing.x = c.catalogue_search_gap;
+                let (kbd_rect, _) = ui.allocate_exact_size(Vec2::splat(c.catalogue_kbd_size), Sense::hover());
                 ui.painter().rect_stroke(kbd_rect, kit.radius(scene_style::RadiusRole::Mark), Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
                 let slash = ui.painter().layout_no_wrap("/".to_owned(), kit.font(TypeRole::Micro), kit.ink(c.overlay_quiet_ink));
                 ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(kbd_rect.center(), slash.size()).min, slash, kit.ink(c.overlay_quiet_ink));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    icons::draw(ui, 16.0, Icon::Search, kit.ink(c.overlay_quiet_ink));
+                    ui.spacing_mut().item_spacing.x = c.catalogue_search_gap;
+                    icons::draw(ui, c.menu_icon_size, Icon::Search, kit.ink(c.overlay_quiet_ink));
                     let response = ui.add(
                         egui::TextEdit::singleline(text)
                             .id(id)
@@ -693,7 +695,7 @@ fn catalogue_search_bar(ui: &mut Ui, kit: &Kit, text: &mut String, placeholder: 
 fn catalogue_rail_row(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, count: usize, active: bool, enabled: bool) -> egui::Response {
     let c = &kit.c;
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.catalogue_rail_row_height), if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(WidgetType::Button, enabled, label);
         info.selected = active.then_some(true);
@@ -716,16 +718,16 @@ fn catalogue_rail_row(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, count: us
     let alpha = if enabled { 1.0 } else { c.disabled_opacity };
     let text_ink = if active || (enabled && response.hovered()) { kit.ink(c.overlay_ink) } else { kit.ink(c.overlay_quiet_ink) }.gamma_multiply(alpha);
     let icon_ink = if active { kit.ink(c.primary_band) } else { kit.ink(c.overlay_quiet_ink) }.gamma_multiply(alpha);
-    let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 19.0, rect.center().y), Vec2::splat(16.0));
+    let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + c.catalogue_rail_pad_left + f32::midpoint(c.menu_icon_size, 0.0), rect.center().y), Vec2::splat(c.menu_icon_size));
     icons::paint(ui.painter(), icon_rect, icon, icon_ink);
     let count_str = count.to_string();
     let count_ink = kit.ink(c.overlay_quiet_ink).gamma_multiply(alpha);
     let count_galley = ui.painter().layout_no_wrap(count_str, kit.font(TypeRole::Label), count_ink);
-    let count_x = rect.right() - 10.0 - count_galley.size().x;
-    ui.painter().galley(egui::pos2(count_x, rect.center().y - count_galley.size().y * 0.5), count_galley, count_ink);
-    let label_max = (count_x - (icon_rect.right() + 9.0) - 6.0).max(24.0);
+    let count_x = rect.right() - c.catalogue_rail_pad_right - count_galley.size().x;
+    ui.painter().galley(egui::pos2(count_x, rect.center().y - f32::midpoint(count_galley.size().y, 0.0)), count_galley, count_ink);
+    let label_max = (count_x - (icon_rect.right() + c.catalogue_rail_gap) - c.popover_gap).max(c.catalogue_rail_label_min_width);
     let label_galley = ui.painter().layout(label.to_owned(), kit.font(TypeRole::Ui), text_ink, label_max);
-    ui.painter().galley(egui::pos2(icon_rect.right() + 9.0, rect.center().y - label_galley.size().y * 0.5), label_galley, text_ink);
+    ui.painter().galley(egui::pos2(icon_rect.right() + c.catalogue_rail_gap, rect.center().y - f32::midpoint(label_galley.size().y, 0.0)), label_galley, text_ink);
     response
 }
 
@@ -757,47 +759,47 @@ fn catalogue_card(ui: &mut Ui, kit: &Kit, entry: &ViewEntry, placed: usize, sele
     }
 
     let alpha = if enabled { 1.0 } else { c.disabled_opacity };
-    let tile_rect = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 29.0), Vec2::splat(34.0));
+    let tile_rect = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + c.catalogue_pad + f32::midpoint(c.catalogue_card_tile_size, 0.0)), Vec2::splat(c.catalogue_card_tile_size));
     ui.painter().rect_filled(tile_rect, kit.radius(c.chip_radius), kit.ink(c.row_selected_band).gamma_multiply(alpha));
-    let icon_rect = egui::Rect::from_center_size(tile_rect.center(), Vec2::splat(19.0));
+    let icon_rect = egui::Rect::from_center_size(tile_rect.center(), Vec2::splat(c.catalogue_card_icon_size));
     let icon = crate::catalogue::icon(&entry.view);
     icons::paint(ui.painter(), icon_rect, icon, kit.ink(c.primary_band).gamma_multiply(alpha));
 
     let label = view_name(entry);
     let title_ink = kit.ink(c.overlay_ink).gamma_multiply(alpha);
     let mut job = egui::text::LayoutJob::single_section(label, crate::style::text_format(&kit.tokens, TypeRole::LabelStrong, title_ink));
-    job.wrap.max_width = (rect.width() - 10.0).max(20.0);
-    job.wrap.max_rows = 2;
+    job.wrap.max_width = (rect.width() - c.catalogue_card_pad_x - c.catalogue_card_pad_x).max(c.catalogue_card_text_min_width);
+    job.wrap.max_rows = c.catalogue_card_title_lines_count as usize;
     job.wrap.overflow_character = Some('…');
     job.halign = egui::Align::Center;
     let title_galley = ui.painter().layout_job(job);
     let title_h = title_galley.size().y;
-    let title_y = tile_rect.bottom() + 6.0;
+    let title_y = tile_rect.bottom() + c.popover_gap;
     ui.painter().galley(egui::pos2(rect.center().x, title_y), title_galley, title_ink);
 
-    let sub_y = title_y + title_h + 2.0;
+    let sub_y = title_y + title_h + c.menu_item_gap;
     if let Some(why) = unavailable {
         let note_ink = kit.ink(c.overlay_quiet_ink);
         let note = ui.painter().layout_no_wrap(NOT_AVAILABLE.to_owned(), kit.font(TypeRole::Micro), note_ink);
-        ui.painter().galley(egui::pos2(rect.center().x - note.size().x * 0.5, sub_y), note, note_ink);
+        ui.painter().galley(egui::pos2(rect.center().x - f32::midpoint(note.size().x, 0.0), sub_y), note, note_ink);
         kit_ui::on_hover_tooltip(response.clone(), kit, why, false);
     } else if placed > 0 {
         let placed_text = if placed > 1 { format!("On page ×{placed}") } else { "On page".to_owned() };
         let note_ink = kit.ink(c.positive_ink);
         let note = ui.painter().layout_no_wrap(placed_text, kit.font(TypeRole::Micro), note_ink);
-        ui.painter().galley(egui::pos2(rect.center().x - note.size().x * 0.5, sub_y), note, note_ink);
+        ui.painter().galley(egui::pos2(rect.center().x - f32::midpoint(note.size().x, 0.0), sub_y), note, note_ink);
     }
 
     let mut quick_added = false;
     if enabled && (hovered || selected) {
-        let add_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - 24.0, rect.top() + 2.0), Vec2::splat(22.0));
+        let add_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - c.catalogue_quick_add_size - c.menu_item_gap, rect.top() + c.menu_item_gap), Vec2::splat(c.catalogue_quick_add_size));
         let add_resp = ui.interact(add_rect, response.id.with("quick add"), Sense::click());
         add_resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Add {}", entry.title)));
         if add_resp.hovered() {
             ui.painter().rect_filled(add_rect, kit.radius(c.chip_radius), kit.ink(c.button_press_band));
         }
         let plus_ink = if add_resp.hovered() { kit.ink(c.overlay_ink) } else { kit.ink(c.overlay_quiet_ink) };
-        icons::paint(ui.painter(), egui::Rect::from_center_size(add_rect.center(), Vec2::splat(13.0)), Icon::Plus, plus_ink);
+        icons::paint(ui.painter(), egui::Rect::from_center_size(add_rect.center(), Vec2::splat(c.popover_small_icon_size)), Icon::Plus, plus_ink);
         if add_resp.clicked() {
             quick_added = true;
         }
@@ -819,18 +821,18 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavaila
     let why = unavailable.get(&entry.view);
     let icon = crate::catalogue::icon(&entry.view);
     let avail_w = ui.available_width();
-    let preview_h = 180.0_f32.min((ui.available_height() - 180.0).max(96.0));
+    let preview_h = c.catalogue_preview_max_height.min((ui.available_height() - c.catalogue_preview_max_height).max(c.catalogue_preview_min_height));
     let (preview_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, preview_h), Sense::hover());
     ui.painter().rect_filled(preview_rect, kit.radius(c.control_radius), kit.ink(c.row_hover_band));
     ui.painter().rect_stroke(preview_rect, kit.radius(c.control_radius), Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
-    let big_icon = egui::Rect::from_center_size(egui::pos2(preview_rect.center().x, preview_rect.center().y - 12.0), Vec2::splat(28.0));
+    let big_icon = egui::Rect::from_center_size(egui::pos2(preview_rect.center().x, preview_rect.center().y - c.catalogue_pad), Vec2::splat(c.catalogue_preview_icon_size));
     icons::paint(ui.painter(), big_icon, icon, kit.ink(c.overlay_quiet_ink));
     let preview_note = ui.painter().layout_no_wrap(view_name(entry), kit.font(TypeRole::Label), kit.ink(c.overlay_quiet_ink));
-    ui.painter().galley(egui::pos2(preview_rect.center().x - preview_note.size().x * 0.5, big_icon.bottom() + 8.0), preview_note, kit.ink(c.overlay_quiet_ink));
+    ui.painter().galley(egui::pos2(preview_rect.center().x - f32::midpoint(preview_note.size().x, 0.0), big_icon.bottom() + c.catalogue_search_gap), preview_note, kit.ink(c.overlay_quiet_ink));
 
-    ui.add_space(14.0);
+    ui.add_space(c.catalogue_details_title_gap);
     kit_ui::heading(ui, kit, &entry.title);
-    ui.add_space(6.0);
+    ui.add_space(c.popover_gap);
     let scope_tag = if entry.times.contains(&TimeKind::Range) || entry.times.contains(&TimeKind::Campaign) { "Over time" } else { "One moment" };
     let country_tag = if entry.options.iter().any(|opt| opt.kind == OptionKind::Countries) {
         Some("Several countries")
@@ -840,7 +842,7 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavaila
         None
     };
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+        ui.spacing_mut().item_spacing = Vec2::splat(c.popover_gap);
         detail_tag(ui, kit, &entry.category, true);
         detail_tag(ui, kit, scope_tag, false);
         if let Some(tag) = country_tag {
@@ -851,13 +853,13 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavaila
         }
     });
     if let Some(why) = why {
-        ui.add_space(10.0);
+        ui.add_space(c.popover_pad);
         ui.add(egui::Label::new(kit.text(why, TypeRole::Label, c.negative_ink)).wrap());
     }
-    let remaining = (ui.available_height() - 36.0).max(12.0);
+    let remaining = (ui.available_height() - c.catalogue_control_height).max(c.catalogue_pad);
     ui.add_space(remaining);
     let can = why.is_none();
-    let (btn_rect, btn_resp) = ui.allocate_exact_size(Vec2::new(avail_w, 36.0), if can { Sense::click() } else { Sense::hover() });
+    let (btn_rect, btn_resp) = ui.allocate_exact_size(Vec2::new(avail_w, c.catalogue_control_height), if can { Sense::click() } else { Sense::hover() });
     btn_resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, can, ADD));
     let alpha = if can { 1.0 } else { c.disabled_opacity };
     let radius = kit.radius(c.chip_radius);
@@ -867,10 +869,10 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavaila
     }
     let ink = kit.ink(c.primary_ink).gamma_multiply(alpha);
     let text_galley = ui.painter().layout_no_wrap("Add to page".to_owned(), kit.font(c.button_font), ink);
-    let total_w = 14.0 + 6.0 + text_galley.size().x;
-    let start_x = btn_rect.center().x - total_w * 0.5;
-    icons::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(start_x + 7.0, btn_rect.center().y), Vec2::splat(14.0)), Icon::Plus, ink);
-    ui.painter().galley(egui::pos2(start_x + 20.0, btn_rect.center().y - text_galley.size().y * 0.5), text_galley, ink);
+    let total_w = c.popover_icon_slot + c.popover_gap + text_galley.size().x;
+    let start_x = btn_rect.center().x - f32::midpoint(total_w, 0.0);
+    icons::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(start_x + f32::midpoint(c.popover_icon_slot, 0.0), btn_rect.center().y), Vec2::splat(c.popover_icon_slot)), Icon::Plus, ink);
+    ui.painter().galley(egui::pos2(start_x + c.popover_icon_slot + c.popover_gap, btn_rect.center().y - f32::midpoint(text_galley.size().y, 0.0)), text_galley, ink);
     if can && btn_resp.clicked() {
         acts.push(pages(PagesEvent::Add(entry.view.clone())));
     }
@@ -879,20 +881,25 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavaila
 fn detail_tag(ui: &mut Ui, kit: &Kit, text: &str, dot: bool) {
     let c = &kit.c;
     let galley = ui.painter().layout_no_wrap(text.to_owned(), kit.font(TypeRole::Label), kit.ink(c.overlay_quiet_ink));
-    let w = (18.0 + galley.size().x + if dot { 13.0 } else { 0.0 }).ceil();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
+    let dot_step = c.tag_dot_size + c.popover_gap;
+    let w = (c.tag_pad_x + c.tag_pad_x + galley.size().x + if dot { dot_step } else { 0.0 }).ceil();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, c.tag_height), Sense::hover());
     ui.painter().rect_filled(rect, kit.radius(c.round_radius), kit.ink(c.row_hover_band));
-    let mut x = rect.left() + 9.0;
+    let mut x = rect.left() + c.tag_pad_x;
     if dot {
-        let dot_rect = egui::Rect::from_center_size(egui::pos2(x + 3.5, rect.center().y), Vec2::splat(7.0));
-        ui.painter().rect_filled(dot_rect, CornerRadius::same(2), kit.ink(c.primary_band));
-        x += 13.0;
+        let dot_rect = egui::Rect::from_center_size(egui::pos2(x + f32::midpoint(c.tag_dot_size, 0.0), rect.center().y), Vec2::splat(c.tag_dot_size));
+        let dot_radius = CornerRadius::same(c.tooltip_swatch_radius.round().clamp(0.0, f32::from(u8::MAX)) as u8);
+        ui.painter().rect_filled(dot_rect, dot_radius, kit.ink(c.primary_band));
+        x += dot_step;
     }
-    ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y * 0.5), galley, kit.ink(c.overlay_quiet_ink));
+    ui.painter().galley(egui::pos2(x, rect.center().y - f32::midpoint(galley.size().y, 0.0)), galley, kit.ink(c.overlay_quiet_ink));
 }
 
-fn control_anchor(spot: &Spot, popover: Popover, bar: f32) -> AnchorRect {
-    let fallback = egui::Rect::from_min_size(egui::pos2(spot.rect.right() - 34.0, spot.rect.top() + (bar - 28.0) * 0.5), Vec2::splat(28.0));
+fn control_anchor(c: &scene_style::ChromeStyle, spot: &Spot, popover: Popover, bar: f32) -> AnchorRect {
+    let fallback = egui::Rect::from_min_size(
+        egui::pos2(spot.rect.right() - c.popover_action_size - c.popover_gap, spot.rect.top() + f32::midpoint(bar - c.popover_action_size, 0.0)),
+        Vec2::splat(c.popover_action_size),
+    );
     let rect = match popover {
         Popover::Settings => spot.controls.menu,
         Popover::Countries => spot.controls.country.or(spot.controls.menu),
@@ -905,18 +912,19 @@ fn control_anchor(spot: &Spot, popover: Popover, bar: f32) -> AnchorRect {
 
 #[expect(clippy::too_many_arguments, reason = "per-control widget popover renders one placement anchored to its header control")]
 fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, popover: Popover, chooser: &CountryChooser<'_>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
     let id = placement.id;
     let shown = app.pages().catalogue().view(&placement.view);
     let has_rows = shown.is_some_and(|entry| entry.options.iter().any(|option| matches!(option.kind, OptionKind::Row { .. } | OptionKind::Rows { .. })));
     let label_kind = if popover == Popover::Countries && has_rows { CHOICES } else { popover_name(popover) };
     let accessible_label = format!("{} · {label_kind}", spot.title);
-    let anchor = control_anchor(spot, popover, kit.bar);
+    let anchor = control_anchor(c, spot, popover, kit.bar);
     let pop_id = Id::new(("widget popover", id.0, popover as u8));
     let config = match popover {
-        Popover::Settings => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(WIDGET_SETTINGS_WIDTH),
-        Popover::View => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(WIDGET_VIEW_WIDTH).padding(Vec2::splat(4.0)),
-        Popover::Countries => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(WIDGET_COUNTRIES_WIDTH),
-        Popover::Time => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(WIDGET_TIME_WIDTH),
+        Popover::Settings => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(c.popover_width),
+        Popover::View => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(c.view_popover_width).padding(Vec2::splat(c.popover_compact_pad)),
+        Popover::Countries => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(c.popover_width),
+        Popover::Time => PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).width(c.time_popover_width),
     };
     let out = kit_ui::popover(ctx, kit, config, |ui, scope| {
         let Some(entry) = shown else {
@@ -945,22 +953,30 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     }
 }
 
+#[derive(Clone, Copy)]
+enum IconAction {
+    Settings,
+    Remove,
+}
+
 fn icon_context_menu(ctx: &egui::Context, kit: &Kit, app: &App, menu: &IconMenu, acts: &mut Vec<Act>) {
-    let mut items = vec![
-        MenuItem::new("Change icon").icon(Icon::Image).disabled(true).hint(ICON_CUSTOM_NOT_BUILT),
-        MenuItem::new("Change icon colour").icon(Icon::Palette).disabled(true).hint(ICON_CUSTOM_NOT_BUILT),
-        MenuItem::new("Widget settings").icon(Icon::Settings),
+    let mut entries = vec![
+        (None, MenuItem::new("Change icon").icon(Icon::Image).disabled(true).hint(ICON_CUSTOM_NOT_BUILT)),
+        (None, MenuItem::new("Change icon colour").icon(Icon::Palette).disabled(true).hint(ICON_CUSTOM_NOT_BUILT)),
+        (Some(IconAction::Settings), MenuItem::new("Widget settings").icon(Icon::Settings)),
     ];
     let can_remove = editing(app).is_some();
     if can_remove {
-        items.push(MenuItem::new(REMOVE).icon(Icon::Trash).danger(true));
+        entries.push((Some(IconAction::Remove), MenuItem::new(REMOVE).icon(Icon::Trash).danger(true)));
     }
+    let actions: Vec<Option<IconAction>> = entries.iter().map(|(action, _)| *action).collect();
+    let items: Vec<MenuItem<'_>> = entries.into_iter().map(|(_, item)| item).collect();
     let out = kit_ui::context_menu(ctx, kit, Id::new(("widget icon menu", menu.placement.0)), AnchorRect::at(menu.anchor), &format!("{} icon", menu.title), &items);
-    if let Some(chosen) = out.chosen {
-        match chosen {
-            2 => acts.push(frames(FramesEvent::Open(menu.placement, Popover::Settings))),
-            3 if can_remove => acts.push(pages(PagesEvent::Remove(menu.placement))),
-            _ => {}
+    if let Some(action) = out.chosen.and_then(|at| actions.get(at).copied().flatten()) {
+        match action {
+            IconAction::Settings => acts.push(frames(FramesEvent::Open(menu.placement, Popover::Settings))),
+            IconAction::Remove if can_remove => acts.push(pages(PagesEvent::Remove(menu.placement))),
+            IconAction::Remove => {}
         }
     }
     if out.closed {
@@ -1009,7 +1025,7 @@ fn time_tooltip_text(app: &App, spot: &Spot) -> String {
 }
 
 fn view_menu(ui: &mut Ui, kit: &Kit, placement: &Placement, scope: &mut PopoverScope, acts: &mut Vec<Act>, set: &dyn Fn(Change) -> Act) {
-    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().item_spacing.y = kit.c.menu_item_gap;
     let mut enabled_ids = Vec::new();
     let mut focus_target = None;
     for (other, label) in own_views(&placement.view.kind) {
@@ -1067,8 +1083,8 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     }
     let views = own_views(&placement.view.kind);
     if views.len() > 1 {
-        ui.add_space(6.0);
-        if views.len() <= 3 {
+        ui.add_space(c.popover_gap);
+        if views.len() <= c.popover_inline_view_count as usize {
             ui.horizontal(|ui| {
                 kit_ui::group(ui, kit, "View");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1097,7 +1113,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
         }
     }
     for option in &entry.options {
-        ui.add_space(4.0);
+        ui.add_space(c.popover_compact_pad);
         match option.kind {
             OptionKind::Country | OptionKind::Countries => {
                 kit_ui::group(ui, kit, &option.label);
@@ -1139,7 +1155,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
             }
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(c.popover_gap);
     kit_ui::group(ui, kit, ZOOM);
     let mut zoom = f32::from(placement.zoom);
     let range = app_state::layout::ZOOMS;
@@ -1148,7 +1164,7 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     if slider.changed() && zoom.round() as u16 != placement.zoom {
         acts.push(set(Change::Zoom(zoom.round() as u16)));
     }
-    ui.add_space(6.0);
+    ui.add_space(c.popover_gap);
     let add_below_id = Id::new(("add below menu", id.0));
     let add_below_btn = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, ADD_BELOW);
     if add_below_btn.clicked() {
@@ -1157,12 +1173,12 @@ fn settings(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &Vi
     if kit_ui::popover_is_open(ui.ctx(), add_below_id) {
         let sub_config = PopoverConfig::new(add_below_id, AnchorRect::of(add_below_btn.rect), ADD_BELOW)
             .align(PopoverAlign::Start)
-            .width(240.0)
-            .max_height(300.0)
-            .padding(Vec2::splat(6.0))
+            .width(c.menu_width)
+            .max_height(c.sub_popover_max_height)
+            .padding(Vec2::splat(c.menu_pad))
             .opener(Some(add_below_btn.id));
         let sub = kit_ui::popover(ui.ctx(), kit, sub_config, |ui, sub_scope| {
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(c.sub_popover_scroll_height).show(ui, |ui| {
                 for other in &app.pages().catalogue().views {
                     let row = kit_ui::menu_row(ui, kit, &MenuItem::new(&view_name(other)).icon(crate::catalogue::icon(&other.view)));
                     if row.clicked() {
@@ -1470,9 +1486,11 @@ mod tests {
                 view_label: None,
             },
         };
-        assert_eq!(control_anchor(&spot, Popover::Settings, 38.0).rect, menu);
-        assert_eq!(control_anchor(&spot, Popover::Time, 38.0).rect, time);
-        assert_eq!(control_anchor(&spot, Popover::View, 38.0).rect, view);
-        assert_eq!(control_anchor(&spot, Popover::Countries, 38.0).rect, country);
+        let styles = scene_style::FamilyStyles::at(scene_style::Scale::ONE);
+        let c = &styles.chrome;
+        assert_eq!(control_anchor(c, &spot, Popover::Settings, 38.0).rect, menu);
+        assert_eq!(control_anchor(c, &spot, Popover::Time, 38.0).rect, time);
+        assert_eq!(control_anchor(c, &spot, Popover::View, 38.0).rect, view);
+        assert_eq!(control_anchor(c, &spot, Popover::Countries, 38.0).rect, country);
     }
 }

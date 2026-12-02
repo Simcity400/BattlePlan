@@ -1,1 +1,7 @@
-{}
+{
+  "crates/app-shell/src/details/aircraft.rs": 31,
+  "crates/app-shell/src/details/layout.rs": 8,
+  "crates/app-shell/src/icons.rs": 4,
+  "crates/app-shell/src/map_controls.rs": 4,
+  "crates/app-shell/src/popovers.rs": 2
+}
