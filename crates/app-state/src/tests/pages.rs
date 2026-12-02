@@ -233,6 +233,26 @@ fn moving_a_widget_onto_another_pushes_it_down_and_the_grid_compacts_up() {
 }
 
 #[test]
+fn the_arrangement_previewed_during_a_drag_is_the_one_the_drop_commits() {
+    let mut pages = pages();
+    let (bars, chart) = (pages.placements()[0].id, pages.placements()[1].id);
+    let cell_of = |pages: &Pages, id| pages.placement(id).unwrap().cell;
+    assert_eq!(pages.arranged_with(bars, Cell { x: 6, y: 0, w: 6, h: 8 }), None, "nothing is previewed outside editing");
+    pages.step(PagesEvent::Edit);
+    let before = pages.placements().to_vec();
+    let preview = pages.arranged_with(chart, Cell { x: 0, y: 0, w: 6, h: 8 }).unwrap();
+    assert_eq!(pages.placements(), before, "a preview changes nothing");
+    assert_eq!(preview.iter().find(|p| p.id == bars).unwrap().cell.y, 8, "the preview reflows the widget it lands on");
+    pages.step(PagesEvent::Move(chart, 0, 0));
+    assert_eq!(pages.placements(), preview, "the drop commits exactly the arrangement shown while dragging");
+    let shrunk = pages.arranged_with(chart, Cell { w: 1, h: 1, ..cell_of(&pages, chart) }).unwrap();
+    pages.step(PagesEvent::Resize(chart, 1, 1));
+    assert_eq!(pages.placements(), shrunk);
+    assert_eq!((cell_of(&pages, chart).w, cell_of(&pages, chart).h), (2, 2), "preview and commit both stop at the catalogue minimum");
+    assert_eq!(pages.arranged_with(PlacementId(99), Cell { x: 0, y: 0, w: 2, h: 2 }), None);
+}
+
+#[test]
 fn page_structure_keeps_one_page_and_one_layout() {
     let mut pages = pages();
     pages.step(PagesEvent::DeletePage(PageId("land".into())));

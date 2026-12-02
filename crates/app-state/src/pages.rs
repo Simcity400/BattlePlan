@@ -128,6 +128,12 @@ pub const NO_WIDGET: &str = "That widget is no longer on this layout.";
 pub const NAME_A_LAYOUT: &str = "Enter a layout name.";
 pub const NAME_A_PAGE: &str = "Enter a page name.";
 
+fn rearranged(draft: Vec<Placement>, catalogue: &Catalogue, id: PlacementId, target: impl FnOnce(Cell) -> Cell) -> Option<Vec<Placement>> {
+    let placement = draft.iter().find(|placement| placement.id == id)?;
+    let (cell, min) = (target(placement.cell), catalogue.minimum(&placement.view));
+    layout::arrange(draft, id, cell, min)
+}
+
 pub fn taken(name: &str) -> String {
     format!("“{name}” is already a layout. Choose another name.")
 }
@@ -239,6 +245,13 @@ impl Pages {
         match self.edits.get_mut(&page) {
             Some(Edit::Editing { draft, panel }) => Some((draft, panel)),
             _ => None,
+        }
+    }
+
+    pub fn arranged_with(&self, id: PlacementId, cell: Cell) -> Option<Vec<Placement>> {
+        match self.edit(self.shown()) {
+            Edit::Editing { draft, .. } => rearranged(draft.clone(), &self.catalogue, id, |_| cell),
+            Edit::Viewing => None,
         }
     }
 
@@ -610,16 +623,8 @@ impl Pages {
                 };
                 self.set_edit(Edit::Editing { draft: layout::add(draft, placement), panel })
             }
-            (Edit::Editing { .. }, PagesEvent::Move(id, x, y)) => self.arranged(|draft, catalogue| {
-                let placement = draft.iter().find(|placement| placement.id == id)?;
-                let (cell, min) = (placement.cell, catalogue.minimum(&placement.view));
-                layout::arrange(draft, id, Cell { x, y, ..cell }, min)
-            }),
-            (Edit::Editing { .. }, PagesEvent::Resize(id, w, h)) => self.arranged(|draft, catalogue| {
-                let placement = draft.iter().find(|placement| placement.id == id)?;
-                let (cell, min) = (placement.cell, catalogue.minimum(&placement.view));
-                layout::arrange(draft, id, Cell { w, h, ..cell }, min)
-            }),
+            (Edit::Editing { .. }, PagesEvent::Move(id, x, y)) => self.arranged(|draft, catalogue| rearranged(draft, catalogue, id, |cell| Cell { x, y, ..cell })),
+            (Edit::Editing { .. }, PagesEvent::Resize(id, w, h)) => self.arranged(|draft, catalogue| rearranged(draft, catalogue, id, |cell| Cell { w, h, ..cell })),
             (Edit::Editing { .. }, PagesEvent::Remove(id)) => self.arranged(|draft, _| layout::remove(draft, id)),
             (Edit::Editing { draft, panel: Panel::Naming { name } }, PagesEvent::Name(next)) => {
                 if name == next {
