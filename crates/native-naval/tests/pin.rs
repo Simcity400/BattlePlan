@@ -1,11 +1,67 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use dataset::Facts;
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, Terrain, TokenOf};
+use dataset::{Facts, Names};
 use dataset::testing::{Campaign, recording, snapshot};
 use replay_data::rows::{
     AirCountryRelationRow, CountryLinkRow, CountryRow, NavalMissionLedgerRow, NavalRegionControlRow, Recorded, ShipRow, TableId,
 };
 use timeline::Span;
+
+struct PinDefs;
+
+impl DefinitionSource for PinDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+
+    fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+        let naval_terrain = (id % 2 == 0).then(|| "zz_shoals".to_owned());
+        Ok((10..=16).contains(&id).then(|| StrategicRegion {
+            name_key: format!("ZZ_SEA_{id}"),
+            sea: Ok(true),
+            naval_terrain,
+        }))
+    }
+
+    fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {
+        Ok(match name {
+            "zz_shoals" => Some(Terrain { minimum_seazone_dominance: 61_000 }),
+            "ocean" => Some(Terrain { minimum_seazone_dominance: 137_000 }),
+            _ => None,
+        })
+    }
+
+    fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
+        if section == "NNavy" && name == "DOMINANCE_CONTROLLED_THRESHOLD_RATIO" {
+            Ok(73_000)
+        } else {
+            Err(format!("NDefines.{section}.{name} is absent"))
+        }
+    }
+
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"naval-pin-defs/v1");
+    }
+}
+
+fn pin_facts() -> Facts {
+    let mut names = Names::default();
+    for id in 10..=16 {
+        names.insert(format!("ZZ_SEA_{id}"), format!("Sea Reach {id}"));
+    }
+    Facts {
+        names: Arc::new(names),
+        definitions: Arc::new(Definitions::with_source(Arc::new(PinDefs))),
+        ..Facts::default()
+    }
+}
 
 fn synthetic_supremacy_campaign(viewers: u32, regions: u32, hours: u32) -> Campaign {
     let every = NavalRegionControlRow::EVERY_VIEWER;
@@ -80,7 +136,7 @@ fn synthetic_supremacy_campaign(viewers: u32, regions: u32, hours: u32) -> Campa
         snapshot(s, TableId::NavalRegionControl, &control);
     });
     Campaign {
-        facts: Facts::default(),
+        facts: pin_facts(),
         recording: rec,
         stretches: vec![(0, 0, hours as i32 - 1)],
         span: Span::new(0, hours as i32 - 1).unwrap(),
@@ -99,7 +155,7 @@ fn naval_supremacy_stored_bytes_and_version_pin() {
         registration,
         &instance,
         &[24, 48],
-        1,
-        "22983 bytes 43ff1102aea4f4ec6321d7dbf36a526dc641df4e8772033a846824d9e80acb62",
+        2,
+        "19013 bytes 994b17325a864c09ef401faeedf35fbe3e13a96d48b85d3d4bd7433f710b7165",
     );
 }
