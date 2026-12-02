@@ -70,21 +70,67 @@ impl Census {
     }
 }
 
+pub const MAP: usize = usize::MAX;
+
+fn on_map(shell: &Shell) -> bool {
+    shell.app.location() == app_state::app::Location::Map
+}
+
 pub fn playhead(shell: &Shell) -> Option<playback_clock::Sample> {
     let shown = shell.app.campaigns().shown()?.0;
-    let content = shell.dashboard.shown()?;
-    (content.recording == shown.id && shell.app.location() == app_state::app::Location::Analytics).then(|| shell.app.sample()).flatten()
+    let showing = if on_map(shell) {
+        shell.map.showing().is_some_and(|showing| showing.recording == shown.id)
+    } else {
+        shell.app.location() == app_state::app::Location::Analytics && shell.dashboard.shown().is_some_and(|content| content.recording == shown.id)
+    };
+    showing.then(|| shell.app.sample()).flatten()
+}
+
+pub fn map_standing(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Standing {
+    if shell.map.refused.is_some() {
+        return Standing::Named("map-refused");
+    }
+    match shell.map.showing().and_then(|showing| showing.shown) {
+        None => Standing::Pending("map-loading"),
+        Some((_, _, true)) => Standing::Pending("map-stale"),
+        Some((_, hour, false)) if wanted(hour) => Standing::Current,
+        Some(_) => Standing::Pending("map-other-hour"),
+    }
+}
+
+pub fn map_hour(shell: &Shell) -> Option<i32> {
+    shell.map.showing().and_then(|showing| showing.shown).map(|(_, hour, _)| hour)
 }
 
 pub fn census(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Census {
+    if on_map(shell) {
+        return Census { widgets: vec![(MAP, map_standing(shell, wanted))] };
+    }
     let dashboard = &shell.dashboard;
     let widgets = dashboard.widgets().iter().enumerate().filter(|(_, widget)| !widget.hidden).map(|(at, _)| (at, standing(dashboard.body(at), dashboard.shown_hour(at), &wanted))).collect();
     Census { widgets }
 }
 
 pub fn widget(shell: &Shell, at: usize) -> Value {
-    let widget = &shell.dashboard.widgets()[at];
-    json!({ "title": widget.title, "view": widget.name })
+    match shell.dashboard.widgets().get(at) {
+        Some(widget) if at != MAP => json!({ "title": widget.title, "view": widget.name }),
+        _ => json!({ "title": "Map", "view": "map" }),
+    }
+}
+
+fn page(shell: &Shell) -> Option<String> {
+    if on_map(shell) { Some("map".into()) } else { shell.dashboard.shown().map(|content| content.page.0.clone()) }
+}
+
+fn shows(shell: &Shell, at: usize) -> Option<i32> {
+    if at == MAP {
+        return map_hour(shell);
+    }
+    match (shell.dashboard.body(at), shell.dashboard.shown_hour(at)) {
+        (Some(Body::Held { since }), _) => Some(*since),
+        (_, Some(Shown::Hour(shown))) => Some(shown),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -191,6 +237,10 @@ impl Default for Pace {
 
 pub type Turn<'a> = dyn FnMut(&mut Shell, f64, Vec<AppEvent>) -> Result<(), String> + 'a;
 
+fn presented(shell: &Shell) -> Result<(), String> {
+    shell.gpu().device().poll(wgpu::PollType::wait_indefinitely()).map(drop).map_err(|error| error.to_string())
+}
+
 fn playback(event: PlaybackEvent) -> AppEvent {
     AppEvent::Playback(event)
 }
@@ -216,6 +266,29 @@ fn spread(values: &mut [f64]) -> Value {
     values.sort_by(f64::total_cmp);
     let at = |share| percentile(values, share).map(round);
     json!({ "p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": values.last().copied().map(round) })
+}
+
+#[derive(Default)]
+struct Work {
+    requests: Vec<f64>,
+    rebuilt: Vec<f64>,
+    patch_bytes: Vec<f64>,
+}
+
+impl Work {
+    fn add(&mut self, shell: &Shell) {
+        if on_map(shell) {
+            return;
+        }
+        let stats = &shell.dashboard.stats;
+        self.requests.push(stats.requests as f64);
+        self.rebuilt.push(stats.rebuilt as f64);
+        self.patch_bytes.push(stats.patch_bytes as f64);
+    }
+
+    fn report(mut self) -> Value {
+        json!({ "requestsPerFrame": spread(&mut self.requests), "modelsRebuiltPerFrame": spread(&mut self.rebuilt), "patchBytesPerFrame": spread(&mut self.patch_bytes) })
+    }
 }
 
 fn share(part: usize, whole: usize) -> Option<f64> {
@@ -330,13 +403,39 @@ struct Start {
     beside: Option<PathBuf>,
 }
 
+pub type Peak = std::rc::Rc<std::cell::Cell<(u64, u64)>>;
+
+pub fn sample_memory(peak: &Peak) {
+    let now = platform::meter::memory();
+    let (private, working) = peak.get();
+    peak.set((private.max(now.private), working.max(now.working_set)));
+}
+
+fn memory(shell: &Shell, peak: (u64, u64)) -> Value {
+    let now = platform::meter::memory();
+    let renderer = shell.renderer_memory();
+    json!({
+        "privateBytes": now.private,
+        "workingSetBytes": now.working_set,
+        "peakPrivateBytes": peak.0.max(now.private),
+        "peakWorkingSetBytes": peak.1.max(now.working_set),
+        "processPeakPrivateBytes": now.peak_private,
+        "owners": { "rendererGpuBytes": renderer.gpu.tracked_total(), "rendererCpuBytes": renderer.cpu.tracked_total(), "openReaders": shell.readers.len() },
+    })
+}
+
 #[derive(Default)]
 pub struct Session {
     watches: BTreeMap<String, Start>,
     report: Map<String, Value>,
+    peak: Peak,
 }
 
 impl Session {
+    pub fn peak(&self) -> Peak {
+        std::rc::Rc::clone(&self.peak)
+    }
+
     pub fn start(&mut self, shell: &Shell, name: String, beside: Option<PathBuf>) {
         let beside = beside.or_else(|| recording(shell));
         let bytes = Bytes::now(shell, beside.as_deref());
@@ -344,6 +443,7 @@ impl Session {
     }
 
     fn begun(&mut self, shell: &Shell, name: &str) -> Start {
+        self.peak.set((0, 0));
         self.watches.remove(name).unwrap_or_else(|| {
             let beside = recording(shell);
             Start { reading: Reading::now(shell), bytes: Bytes::now(shell, beside.as_deref()), beside }
@@ -354,6 +454,7 @@ impl Session {
         let end = Reading::now(shell);
         entry["cpu"] = end.since(&start.reading);
         entry["disk"] = Bytes::now(shell, start.beside.as_deref()).since(&start.bytes);
+        entry["memory"] = memory(shell, self.peak.get());
         self.report.insert(name, entry);
     }
 
@@ -370,7 +471,7 @@ impl Session {
             "firstFrameMs": settled.first_frame_ms,
             "picturedMs": settled.done_ms,
             "frames": settled.frames,
-            "page": shell.dashboard.shown().map(|content| content.page.0.clone()),
+            "page": page(shell),
             "hour": hour,
             "visible": census.map(Census::visible),
             "pending": census.map(Census::pending),
@@ -407,6 +508,7 @@ impl Session {
             passes.insert(pass.into(), entry);
         }
         let mut entry = Value::Object(passes);
+        entry["page"] = json!(page(shell));
         entry["hours"] = json!(hours);
         self.insert(shell, name, &start, entry);
         Ok(())
@@ -428,11 +530,14 @@ impl Session {
             let (mut frame_ms, mut lag_frames, mut lag_hours) = (Vec::new(), Vec::new(), Vec::new());
             let (mut exact, mut widget_frames, mut blank, mut unknown) = (0usize, 0usize, 0usize, 0usize);
             let mut per: BTreeMap<usize, Lag> = BTreeMap::new();
+            let mut work = Work::default();
             for (index, &hour) in hours.iter().enumerate() {
                 let dt = pace.wait();
                 let began = Instant::now();
                 turn(shell, dt, vec![playback(PlaybackEvent::ScrubMove(f64::from(hour)))])?;
+                presented(shell)?;
                 frame_ms.push(began.elapsed().as_secs_f64() * 1000.0);
+                work.add(shell);
                 seen.insert(hour, index);
                 let census = census(shell, |shown| shown == hour);
                 for (at, standing) in &census.widgets {
@@ -444,12 +549,7 @@ impl Session {
                         lag.exact += 1;
                         continue;
                     }
-                    let shows = match (shell.dashboard.body(*at), shell.dashboard.shown_hour(*at)) {
-                        (Some(Body::Held { since }), _) => Some(*since),
-                        (_, Some(Shown::Hour(shown))) => Some(shown),
-                        _ => None,
-                    };
-                    let Some(shown) = shows else {
+                    let Some(shown) = shows(shell, *at) else {
                         blank += 1;
                         continue;
                     };
@@ -481,13 +581,14 @@ impl Session {
                 "lagFrames": spread(&mut lag_frames),
                 "lagFramesUnknown": unknown,
                 "lagHours": spread(&mut lag_hours),
-                "frameMs": spread(&mut frame_ms),
+                "presentMs": spread(&mut frame_ms),
+                "work": work.report(),
                 "widgets": per.iter().map(|(at, lag)| json!({ "widget": widget(shell, *at), "exactShare": share(lag.exact, lag.frames), "maxLagFrames": lag.lag_frames, "maxLagHours": lag.lag_hours })).collect::<Vec<_>>(),
                 "settledAfterMs": after.done_ms,
                 "cpu": end.since(&begun),
             }));
         }
-        self.insert(shell, name, &start, json!({ "exactShare": share(all_exact, all_frames), "widgetFrames": all_frames, "sweeps": runs }));
+        self.insert(shell, name, &start, json!({ "page": page(shell), "exactShare": share(all_exact, all_frames), "widgetFrames": all_frames, "sweeps": runs }));
         Ok(())
     }
 
@@ -506,14 +607,17 @@ impl Session {
             let (mut frame_ms, mut frame_cpu_ms) = (Vec::new(), Vec::new());
             let (mut over, mut behind_frames, mut behind, mut widget_frames, mut frames) = (0usize, 0usize, 0usize, 0usize, 0usize);
             let mut last = from;
+            let mut work = Work::default();
             while begun.at.elapsed().as_secs_f64() < seconds {
                 let dt = pace.wait();
                 let began = Instant::now();
                 turn(shell, dt, first.take().unwrap_or_default())?;
+                presented(shell)?;
                 let wall = began.elapsed();
                 frames += 1;
                 frame_ms.push(wall.as_secs_f64() * 1000.0);
                 frame_cpu_ms.push(shell.frame_cpu_ns() as f64 / 1e6);
+                work.add(shell);
                 over += usize::from(wall > FRAME);
                 let Some(sample) = playhead(shell) else { continue };
                 last = sample.hour();
@@ -547,10 +651,11 @@ impl Session {
                 "widgetFrames": widget_frames,
                 "frameMs": spread(&mut frame_ms),
                 "frameThreadCpuMsPerFrame": spread(&mut frame_cpu_ms),
+                "work": work.report(),
                 "cpu": cpu,
             }));
         }
-        self.insert(shell, name, &start, json!({ "from": from, "runs": runs }));
+        self.insert(shell, name, &start, json!({ "page": page(shell), "from": from, "runs": runs }));
         Ok(())
     }
 

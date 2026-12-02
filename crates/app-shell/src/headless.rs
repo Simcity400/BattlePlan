@@ -114,6 +114,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let mut pointer = egui::Pos2::ZERO;
     let mut writers = Vec::new();
     let mut measured = crate::measure::Session::default();
+    let peak = measured.peak();
     let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>| -> Result<(), String> {
         let mut dt = dt;
         loop {
@@ -242,7 +243,9 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::Measure(step) => {
                 let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
                     app.extend(more);
-                    turn(shell, &mut target, &window, dt, &mut app, &mut events)
+                    let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events);
+                    crate::measure::sample_memory(&peak);
+                    turned
                 };
                 match step {
                     script::Measure::Start { name, beside } => measured.start(&shell, name, beside),
