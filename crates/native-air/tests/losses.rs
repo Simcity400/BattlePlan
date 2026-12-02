@@ -11,7 +11,7 @@ use native_air::losses::{self, ABSENT, CAUSE_PREFIX, DEALT_COL, DEALT_PART, LOSS
 use native_air::losses_view;
 use replay_data::rows::{AirLossTotalRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
-use views::series::{LABELS, part_key};
+use views::series::{HOLDERS, part_key};
 use views::{Beside, OptionValue, Program, Side, Window};
 use widget_bars::{Bind, project as project_bars};
 use widget_core::model::{Cell, Paint, RowKey};
@@ -81,8 +81,10 @@ fn synthetic_losses_campaign() -> Campaign {
             snapshot(synthetic, TableId::AirLossTotals, &rows);
         }
     });
+    let stretches = vec![(0, 0, 7), (0, 9, 10)];
+    let tenures = Arc::new(dataset::tenures::Tenures::read(&recorded, &stretches));
     Campaign {
-        facts: facts(),
+        facts: Facts { tenures, ..facts() },
         recording: recorded,
         stretches: vec![(0, 0, 7), (0, 9, 10)],
         span: Span::new(0, 10).unwrap(),
@@ -190,7 +192,7 @@ fn hour_of(gain: &dataset::chart_read::Gain) -> i32 {
 #[test]
 fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
     let campaign = synthetic_losses_campaign();
-    let countries = states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let holders = states(&campaign, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
     let mut out = SeriesOut::new(ABSENT);
     let mut records: Vec<(i32, Vec<u8>)> = Vec::new();
     for hour in 0..=2 {
@@ -217,8 +219,8 @@ fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
     let mut edge = r.edge.clone();
     let window = Window::new(views::Base::Series(Box::new(r)), 0, 1, initial_gains);
     let slice = views::Slice { window: Arc::clone(&window), through: 1 };
-    let reads = [LABELS];
-    let sides = [Side::Read(Arc::new(countries[&0].clone()))];
+    let reads = [HOLDERS];
+    let sides = [Side::Read(Arc::new(holders[&0].clone()))];
     let beside = Beside::new(&reads, &sides);
 
     let Program::TimeChart(stepping) = losses_view::LINES.program else { panic!("expected time chart") };
@@ -226,7 +228,7 @@ fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
     let taken_model = (stepping.project)(&taken_opts, &slice, &beside, 1).unwrap();
     assert_eq!(taken_model.spec.0.measure.as_ref(), "Own losses");
     let taken_keys: Vec<String> = taken_model.keys().map(|k| k.as_str().to_owned()).collect();
-    assert_eq!(taken_keys, vec![views::series::line_key(part_key(0, TAKEN_PART)), views::series::line_key(part_key(1, TAKEN_PART))]);
+    assert_eq!(taken_keys, vec!["KRR".to_owned(), "MNN".to_owned()], "a line is a country through its slots");
 
     let dealt_opts = losses_view::LINES
         .options([("measure".to_owned(), OptionValue::Choice(Arc::from("dealt")))])
@@ -234,7 +236,7 @@ fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
     let dealt_model = (stepping.project)(&dealt_opts, &slice, &beside, 1).unwrap();
     assert_eq!(dealt_model.spec.0.measure.as_ref(), "Enemy losses");
     let dealt_keys: Vec<String> = dealt_model.keys().map(|k| k.as_str().to_owned()).collect();
-    assert_eq!(dealt_keys, vec![views::series::line_key(part_key(0, DEALT_PART)), views::series::line_key(part_key(1, DEALT_PART))]);
+    assert_eq!(dealt_keys, vec!["KRR".to_owned(), "MNN".to_owned()]);
 
     let mut stepped = (stepping.project)(&taken_opts, &slice, &beside, 1).unwrap();
     let appended = edge.append(&mut source, 2);

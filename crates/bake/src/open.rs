@@ -117,6 +117,7 @@ fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>
         names: Arc::new(dashboard_base::content::names(&source, load.content.as_ref())),
         definitions: Arc::new(dashboard_base::content::definitions(&source, load.content.as_ref())),
         commands: Arc::new(crate::commands::load(&source, branch, &stretches)),
+        tenures: Arc::new(dataset::tenures::Tenures::read(source.replay_ref().recording(), &stretches)),
     };
     let content = content_key(&load, |options| resolved_key(&source, options, &facts))?;
     let recording = recording(identity, branch, &stretches, content);

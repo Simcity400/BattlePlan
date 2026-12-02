@@ -309,17 +309,17 @@ const LINE_VIEWS: &[(&View, u8)] = &[(&crate::lines::AIR_FORCE_LINES, 0), (&crat
 fn every_country_line_view_names_its_lines_from_the_labels_and_shows_the_top_countries() {
     let mut source = three_countries(10);
     let slice = slice(&mut source, 10);
-    let sides = [views::Side::Read(labels())];
+    let sides = [views::Side::Read(Arc::new(dataset::testing::holders_of(&labels(), 0)))];
     for &(view, decimals) in LINE_VIEWS {
         let Program::TimeChart(stepping) = view.program else { panic!("{} is a line chart", view.kind) };
-        assert_eq!(view.reads[1].dataset.name, "world.countries", "{} reads the labels beside its series", view.kind);
+        assert_eq!(view.reads[1].dataset.name, "world.holders", "{} reads the holders beside its series", view.kind);
         let options = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
         let model = (stepping.project)(&options, &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
         let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
-        assert_eq!(keys, ["3", "5"], "{}: the two highest countries at the playhead", view.kind);
-        let name = model.name(&RowKey::from("3")).and_then(TextValue::text).map(|t| t.as_str().to_owned());
-        assert_eq!(name.as_deref(), Some("Kandor"), "{}: a line is named by the country in its slot", view.kind);
-        let at = match model.answer(&RowKey::from("3"), 10) {
+        assert_eq!(keys, ["KAA", "KBB"], "{}: the two highest countries at the playhead", view.kind);
+        let name = model.name(&RowKey::from("KAA")).and_then(TextValue::text).map(|t| t.as_str().to_owned());
+        assert_eq!(name.as_deref(), Some("Kandor"), "{}: a line is a country, named as itself", view.kind);
+        let at = match model.answer(&RowKey::from("KAA"), 10) {
             Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
             other => panic!("{}: no reading at the playhead: {other:?}", view.kind),
         };

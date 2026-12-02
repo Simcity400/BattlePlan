@@ -860,3 +860,38 @@ mod lists {
         assert_eq!(totals, [vec![(11, 3)], vec![(11, 1), (12, 5)]]);
     }
 }
+
+#[test]
+fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_keeps_ended_ones() {
+    let held = recording(1, |synthetic, hour| {
+        if hour == 5 {
+            synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Unavailable { reason: "withheld for the test", read: false, sample: replay_journal::synthetic::Sample::FromReadBit }).unwrap();
+            return;
+        }
+        let mut rows = vec![holder("AAA", 1, if hour < 2 { 7 } else { 3 }, 70)];
+        if hour < 2 {
+            rows.push(holder("BBB", 2, 3, 20));
+        } else {
+            rows.push(holder("CCC", 3, 7, 30));
+        }
+        snapshot(synthetic, TableId::TagHolders, &rows);
+    });
+    let stretches = [(0, 0, 7)];
+    let tenures = crate::tenures::Tenures::read(&held, &stretches);
+    let spans: Vec<(&str, u32, i32, i32)> = tenures.list().iter().map(|t| (&*t.tag, t.slot, t.first, t.last)).collect();
+    assert_eq!(spans, [("BBB", 3, 0, 1), ("AAA", 7, 0, 1), ("AAA", 3, 2, 4), ("CCC", 7, 2, 4), ("AAA", 3, 6, 7), ("CCC", 7, 6, 7)], "each stretch a tag held a slot, broken where the holders were not known");
+    let mut identities = Identities::default();
+    identities.known(0, 7);
+    identities.push("AAA", 0, Identity { name: TextValue::from_option(Some("Alpha"), Reason::new("no name").unwrap()), paint: widget_core::model::Paint::Series(4), art: None });
+    let facts = Facts { identities: Arc::new(identities), tenures: Arc::new(tenures), ..Facts::default() };
+    let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &facts, &[], 8, &[]);
+    assert_eq!(keys(&states[1]), ["AAA#7@0", "BBB#3@0"]);
+    assert_eq!(keys(&states[3]), ["AAA#3@2", "AAA#7@0", "BBB#3@0", "CCC#7@2"], "an ended stretch stays listed beside the new ones");
+    let last = |state: &State, key: &str| cell(state, key, "last").value().and_then(Value::measured).map(Fixed::trunc);
+    assert_eq!((last(&states[3], "AAA#7@0"), last(&states[3], "AAA#3@2")), (Some(1), None), "an ended stretch has its last hour, a held one none");
+    assert_eq!(text(cell(&states[3], "AAA#7@0", "name")), Some("Alpha"));
+    assert_eq!(keys(&states[7]).len(), 6, "a hour the holders were not known breaks the stretch, and the stretch after it is a row of its own");
+    let unread = Facts { identities: facts.identities.clone(), ..Facts::default() };
+    let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &unread, &[], 2, &[]);
+    assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not read")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
+}

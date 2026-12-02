@@ -9,7 +9,7 @@ use widget_core::{Text, TextValue};
 use widget_timeline::{Gap, L, LANES, R, Shape, Since, TimelineBuilder, TimelineDelta, TimelineModel, Until, run_key, tag};
 
 use crate::Beside;
-use crate::series::Labels;
+use crate::series::{Holding, Labels, Tenancy};
 use crate::window::{Base, Gain, Slice};
 
 #[derive(Clone, Copy, Debug)]
@@ -47,14 +47,51 @@ pub fn lane_key(lane: u64) -> String {
     format!("lane{lane}")
 }
 
-fn run_id(run: &Run) -> String {
-    format!("{}@{}#{}", run.key, run.start, run.id)
+fn run_id(run: &Run, held: bool) -> String {
+    if held { format!("{}@{}#{}~{}", run.key, run.start, run.id, run.lane) } else { format!("{}@{}#{}", run.key, run.start, run.id) }
 }
 
-fn key_of(id: &str) -> Option<(u64, i32, i64)> {
+fn key_of(id: &str) -> Option<(u64, i32, i64, Option<u64>)> {
     let (key, rest) = id.split_once('@')?;
     let (start, identity) = rest.split_once('#')?;
-    Some((key.parse().ok()?, start.parse().ok()?, identity.parse().ok()?))
+    let (identity, lane) = match identity.split_once('~') {
+        Some((identity, lane)) => (identity, Some(lane.parse().ok()?)),
+        None => (identity, None),
+    };
+    Some((key.parse().ok()?, start.parse().ok()?, identity.parse().ok()?, lane))
+}
+
+struct Lanes<'a> {
+    labels: &'a Labels,
+    held: Option<&'a Tenancy>,
+}
+
+impl<'a> Lanes<'a> {
+    fn of(look: &Look, labels: &'a Labels) -> Lanes<'a> {
+        Lanes { labels, held: labels.tenancy().filter(|_| look.parent.is_none()) }
+    }
+
+    fn key(&self, run: &Run) -> String {
+        match self.held.map(|t| (t, t.at(run.lane, run.start))) {
+            Some((t, Holding::One(country))) => format!("lane@{}", t.id(country)),
+            _ => lane_key(run.lane),
+        }
+    }
+
+    fn rank(&self, key: &str, lane: u64) -> (u64, String) {
+        match self.held.and_then(|t| key.strip_prefix("lane@").and_then(|id| t.country(id)).map(|c| t.seed(c))) {
+            Some(seed) => (seed, key.to_owned()),
+            None => (lane, key.to_owned()),
+        }
+    }
+
+    fn who(&self, key: &str, run: &Run) -> (TextValue, Option<Paint>, Option<widget_core::Art>) {
+        match self.held.and_then(|t| key.strip_prefix("lane@").and_then(|id| t.country(id))) {
+            Some(country) => self.labels.country_who(country),
+            None if self.held.is_some() => self.labels.who_at(run.lane, run.start),
+            None => self.labels.who(run.lane),
+        }
+    }
 }
 
 fn from_of(slice: &Slice) -> Result<i32, String> {
@@ -109,7 +146,7 @@ fn with_figure(name: TextValue, figure: Option<String>) -> TextValue {
 }
 
 fn run_label_and_paint(look: &Look, beside: &Beside<'_>, run_labels: &Labels, run: &Run) -> (TextValue, Option<Paint>) {
-    let (name, label_paint, _) = run_labels.who((look.run)(run));
+    let (name, label_paint, _) = if run_labels.tenancy().is_some() { run_labels.who_at((look.run)(run), run.start) } else { run_labels.who((look.run)(run)) };
     let label = with_figure(name, look.figure.and_then(|f| f(run, beside)));
     let paint = match look.kind {
         Some(kind) => data_paint(kind(run)),
@@ -118,11 +155,11 @@ fn run_label_and_paint(look: &Look, beside: &Beside<'_>, run_labels: &Labels, ru
     (label, paint)
 }
 
-fn run_cells(look: &Look, beside: &Beside<'_>, run_labels: &Labels, run: &Run) -> Vec<Cell> {
+fn run_cells(look: &Look, beside: &Beside<'_>, run_labels: &Labels, lane: &str, run: &Run) -> Vec<Cell> {
     let start = run.start;
     let (label, paint) = run_label_and_paint(look, beside, run_labels, run);
     let mut cells = vec![Cell::Empty; widget_timeline::RUNS.len()];
-    cells[R::Lane.at()] = Cell::Key(RowKey::new(lane_key(run.lane)));
+    cells[R::Lane.at()] = Cell::Key(RowKey::new(lane));
     cells[R::Start.at()] = Cell::Int(i64::from(start));
     cells[R::End.at()] = run.end.map_or(Cell::Empty, |e| Cell::Int(i64::from(e.max(start))));
     cells[R::Label.at()] = Cell::Text(label);
@@ -133,8 +170,8 @@ fn run_cells(look: &Look, beside: &Beside<'_>, run_labels: &Labels, run: &Run) -
     cells
 }
 
-fn lane_cells(lane_labels: &Labels, lane: u64) -> Vec<Cell> {
-    let (name, paint, art) = lane_labels.who(lane);
+fn lane_cells(lanes: &Lanes<'_>, key: &str, run: &Run) -> Vec<Cell> {
+    let (name, paint, art) = lanes.who(key, run);
     let mut cells = vec![Cell::Empty; LANES.len()];
     cells[L::Name.at()] = Cell::Text(name);
     cells[L::Flag.at()] = art.map_or(Cell::Empty, Cell::Art);
@@ -237,17 +274,32 @@ pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> R
     let mut gaps: Vec<Gap> = Vec::new();
     slice.window.gains(None, hour, |g| replay(&mut r, g, None, hour, &mut gaps, |_| {}));
     let runs = r.shown(first).runs;
-    let raw_lanes: Vec<u64> = runs.iter().map(|run| run.lane).collect();
-    let lanes = ordered_lanes(&raw_lanes, look.parent);
     let lane_labels = Labels::from(beside, look.lanes);
     let run_labels = if look.runs.name == look.lanes.name { lane_labels.clone() } else { Labels::from(beside, look.runs) };
+    let lanes = Lanes::of(look, &lane_labels);
+    let held = lanes.held.is_some();
     let mut b = TimelineBuilder::new(hour, first);
     for g in gaps.into_iter().filter(|g| g.last.is_none_or(|l| l >= first)) {
         b.gap(g.first.max(first), g.last, g.kind, g.reason);
     }
-    for (lane, parent, has_children) in lanes {
-        let (name, paint, art) = lane_labels.who(lane);
-        let mut l = b.lane(&lane_key(lane), name);
+    let keys: Vec<String> = runs.iter().map(|run| lanes.key(run)).collect();
+    let ordered: Vec<(String, Option<u64>, bool, usize)> = if held {
+        let mut first_run: BTreeMap<(u64, String), usize> = BTreeMap::new();
+        for (at, (key, run)) in keys.iter().zip(&runs).enumerate() {
+            first_run.entry(lanes.rank(key, run.lane)).or_insert(at);
+        }
+        first_run.into_iter().map(|((_, key), at)| (key, None, false, at)).collect()
+    } else {
+        let raw_lanes: Vec<u64> = runs.iter().map(|run| run.lane).collect();
+        let at = |lane: u64| runs.iter().position(|run| run.lane == lane);
+        ordered_lanes(&raw_lanes, look.parent).into_iter().map(|(lane, parent, kids)| (lane_key(lane), parent, kids, at(lane).unwrap_or(usize::MAX))).collect()
+    };
+    for (key, parent, has_children, at) in ordered {
+        let (name, paint, art) = match runs.get(at) {
+            Some(run) => lanes.who(&key, run),
+            None => lane_labels.who(key.strip_prefix("lane").and_then(|l| l.parse().ok()).unwrap_or(u64::MAX)),
+        };
+        let mut l = b.lane(&key, name);
         if let Some(paint) = data_paint(paint) {
             l = l.swatch(paint);
         }
@@ -261,14 +313,13 @@ pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> R
             l.opens(true);
         }
     }
-    for run in &runs {
+    for (run, key) in runs.iter().zip(&keys) {
         let (label, paint) = run_label_and_paint(look, beside, &run_labels, run);
-        let key = lane_key(run.lane);
-        let id = run_id(run);
+        let id = run_id(run, held);
         let mut r = if shape(run) == Shape::Event {
-            b.event(&key, &id, run.start)
+            b.event(key, &id, run.start)
         } else {
-            b.run(&key, &id, run.start, run.end.map(|e| e.max(run.start)))
+            b.run(key, &id, run.start, run.end.map(|e| e.max(run.start)))
         };
         r = r.label(label).since(since(run)).until(until(run));
         if let Some(paint) = paint {
@@ -278,15 +329,26 @@ pub fn timeline(look: &Look, beside: &Beside<'_>, slice: &Slice, hour: i32) -> R
     b.build().map_err(|e| e.to_string())
 }
 
+const REHELD: &str = "A slot changes holder at this hour, so the timeline is projected again";
+
 pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     let base = model.hour;
+    let lane_labels = Labels::from(beside, look.lanes);
+    let lanes = Lanes::of(look, &lane_labels);
+    let held = lanes.held.is_some();
+    if lanes.held.is_some_and(|t| t.changes_in(base, hour)) {
+        return Err(REHELD.to_owned());
+    }
     let open: Vec<Run> = model
         .open_runs()
         .filter_map(|row| {
             let lane = widget_timeline::lane_of(row)?;
             let id = widget_timeline::run_id(&row.key, lane)?;
-            let (key, start, id) = key_of(id)?;
-            let lane = lane.as_str().strip_prefix("lane")?.parse().ok()?;
+            let (key, start, id, carried) = key_of(id)?;
+            let lane = match carried {
+                Some(lane) => lane,
+                None => lane.as_str().strip_prefix("lane")?.parse().ok()?,
+            };
             Some(Run { key, lane, start, id, held_before: false, end: None, unseen: false })
         })
         .collect();
@@ -303,12 +365,13 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
             touched.insert((run.start, run.key), run);
         }
     });
-    let mut lanes = TableDelta::default();
+    let mut lanes_delta = TableDelta::default();
     let mut runs = LogDelta::default();
-    let mut new_lanes: Vec<u64> = Vec::new();
+    let mut new_lanes: Vec<(u64, String, Run)> = Vec::new();
     let mut run_labels: Option<Labels> = None;
     for run in touched.values() {
-        let key = run_key(&lane_key(run.lane), &run_id(run));
+        let lane = lanes.key(run);
+        let key = run_key(&lane, &run_id(run, held));
         if model.runs.position(&key).is_some() {
             let end_cell = run.end.map_or(Cell::Empty, |e| Cell::Int(i64::from(e.max(run.start))));
             let shape_cell = Cell::Int(tag(widget_timeline::SHAPES, &shape(run)));
@@ -322,36 +385,31 @@ pub fn step(look: &Look, beside: &Beside<'_>, model: &mut Valid<TimelineModel>, 
                 runs.cells.push((key, u32::try_from(R::Label.at()).unwrap_or(u32::MAX), Cell::Text(label)));
             }
         } else {
-            if model.lanes.position(&RowKey::new(lane_key(run.lane))).is_none() && !new_lanes.contains(&run.lane) {
-                if look.parent.is_some() {
+            if model.lanes.position(&RowKey::new(&*lane)).is_none() && !new_lanes.iter().any(|(_, l, _)| *l == lane) {
+                if look.parent.is_some() || held {
                     return Err(NESTED_LANE.to_owned());
                 }
-                new_lanes.push(run.lane);
+                new_lanes.push((run.lane, lane.clone(), run.clone()));
             }
             let labels = run_labels.get_or_insert_with(|| Labels::from(beside, look.runs));
-            let cells = run_cells(look, beside, labels, run);
+            let cells = run_cells(look, beside, labels, &lane, run);
             runs.appended.push(Row { key, cells });
         }
     }
     if !new_lanes.is_empty() {
-        new_lanes.sort_unstable();
+        new_lanes.sort_by_key(|(lane, ..)| *lane);
         let drawn: Vec<u64> = model.lanes.rows().iter().filter_map(|row| row.key.as_str().strip_prefix("lane")?.parse().ok()).collect();
-        for (i, &lane) in new_lanes.iter().enumerate() {
-            let at = drawn.partition_point(|&d| d < lane) + i;
+        for (i, (lane, key, _)) in new_lanes.iter().enumerate() {
+            let at = drawn.partition_point(|d| d < lane) + i;
             if at != drawn.len() + i {
-                lanes.moves.push((RowKey::new(lane_key(lane)), u32::try_from(at).unwrap_or(u32::MAX)));
+                lanes_delta.moves.push((RowKey::new(&**key), u32::try_from(at).unwrap_or(u32::MAX)));
             }
         }
-        let lane_labels = if look.lanes.name == look.runs.name {
-            run_labels.take().unwrap_or_else(|| Labels::from(beside, look.lanes))
-        } else {
-            Labels::from(beside, look.lanes)
-        };
-        lanes.inserted = new_lanes.iter().map(|&lane| Row { key: RowKey::new(lane_key(lane)), cells: lane_cells(&lane_labels, lane) }).collect();
+        lanes_delta.inserted = new_lanes.iter().map(|(_, key, run)| Row { key: RowKey::new(&**key), cells: lane_cells(&lanes, key, run) }).collect();
     }
-    let held = usize::from(open_gap.is_some());
+    let held_gaps = usize::from(open_gap.is_some());
     let tail = open_gap.zip(gaps.first()).filter(|(was, now)| was != now).map(|(_, now)| now.clone());
-    let gaps = widget_timeline::GapStep { tail, appended: gaps.split_off(held) };
-    let delta = TimelineDelta { hour: (hour != base).then_some(hour), gaps, lanes, runs, ..TimelineDelta::default() };
+    let gaps = widget_timeline::GapStep { tail, appended: gaps.split_off(held_gaps) };
+    let delta = TimelineDelta { hour: (hour != base).then_some(hour), gaps, lanes: lanes_delta, runs, ..TimelineDelta::default() };
     model.apply(&delta).map_err(|e| e.to_string())
 }
