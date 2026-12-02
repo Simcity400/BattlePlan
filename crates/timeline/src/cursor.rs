@@ -34,6 +34,19 @@ pub struct Frontier {
     pub coarse_through: Option<i32>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadStats {
+    pub payloads: u64,
+    pub payload_bytes: u64,
+}
+
+impl ReadStats {
+    fn record(&mut self, len: usize) {
+        self.payloads += 1;
+        self.payload_bytes += len as u64;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Target {
     Fine(i32),
@@ -106,11 +119,12 @@ pub(crate) struct Engine<S> {
     current: Option<Current<S>>,
     shown: Shown,
     path: Vec<Ref>,
+    read_stats: ReadStats,
 }
 
 impl<S: Clone> Engine<S> {
     pub(crate) fn new() -> Self {
-        Self { end: None, current: None, shown: Shown::Nothing, path: Vec::new() }
+        Self { end: None, current: None, shown: Shown::Nothing, path: Vec::new(), read_stats: ReadStats::default() }
     }
 
     pub(crate) fn state(&self) -> Option<&S> {
@@ -124,7 +138,9 @@ impl<S: Clone> Engine<S> {
     pub(crate) fn materialize<C: Codec<State = S>>(&mut self, view: &View<'_>, codec: &mut C, target: Target) -> Result<(), Error> {
         let result = self.place(view, codec, target);
         if result.is_err() {
+            let stats = self.read_stats;
             *self = Self::new();
+            self.read_stats = stats;
         }
         result
     }
@@ -161,7 +177,7 @@ impl<S: Clone> Engine<S> {
             }
         }
         let current = self.current.as_mut().expect("the reading is held");
-        apply_through(current, &record, count, view, codec)?;
+        apply_through(current, &record, count, view, codec, &mut self.read_stats)?;
         self.shown = Shown::Current;
         Ok(())
     }
@@ -177,7 +193,7 @@ impl<S: Clone> Engine<S> {
         if !holds(current, &record, count) {
             return Ok(());
         }
-        apply_through(current, &record, count, view, codec)?;
+        apply_through(current, &record, count, view, codec, &mut self.read_stats)?;
         let state = self.current.take().expect("the reading is held").state;
         self.end = Some(End { pass: Pass::Fine, day: i64::from(previous), state });
         Ok(())
@@ -215,12 +231,22 @@ impl<S: Clone> Engine<S> {
         };
         let mut state = match start {
             Start::Held => self.end.take().expect("held day state").state,
-            Start::Initial => codec.decode_full(&view.initial()?)?,
-            Start::Key(key) => codec.decode_full(&view.payload(key)?)?,
+            Start::Initial => {
+                let bytes = view.initial()?;
+                self.read_stats.record(bytes.len());
+                codec.decode_full(&bytes)?
+            }
+            Start::Key(key) => {
+                let bytes = view.payload(key)?;
+                self.read_stats.record(bytes.len());
+                codec.decode_full(&bytes)?
+            }
         };
         self.end = None;
         for &delta in self.path.iter().rev() {
-            codec.apply_delta(&mut state, &view.payload(delta)?)?;
+            let bytes = view.payload(delta)?;
+            self.read_stats.record(bytes.len());
+            codec.apply_delta(&mut state, &bytes)?;
         }
         self.end = Some(End { pass, day, state });
         Ok(())
@@ -235,10 +261,12 @@ fn holds<S>(current: &Current<S>, record: &Record<'_>, count: usize) -> bool {
     current.applied <= count && current.applied.checked_sub(1).map(|last| record.entry(last).payload) == current.last
 }
 
-fn apply_through<C: Codec>(current: &mut Current<C::State>, record: &Record<'_>, count: usize, view: &View<'_>, codec: &mut C) -> Result<(), Error> {
+fn apply_through<C: Codec>(current: &mut Current<C::State>, record: &Record<'_>, count: usize, view: &View<'_>, codec: &mut C, stats: &mut ReadStats) -> Result<(), Error> {
     while current.applied < count {
         let payload = record.entry(current.applied).payload;
-        codec.apply_delta(&mut current.state, &view.payload(payload)?)?;
+        let bytes = view.payload(payload)?;
+        stats.record(bytes.len());
+        codec.apply_delta(&mut current.state, &bytes)?;
         (current.applied, current.last) = (current.applied + 1, Some(payload));
     }
     Ok(())
@@ -255,6 +283,14 @@ impl<C: Codec> Cursor<C> {
     pub fn open(path: &Path, key: &CacheKey, span: Span, codec: C) -> Result<Self, Error> {
         let timeline = Timeline::open(path, key, span)?.of(Kind::Chain)?;
         Ok(Self { timeline, codec, engine: Engine::new(), position: None })
+    }
+
+    pub fn read_stats(&self) -> ReadStats {
+        self.engine.read_stats
+    }
+
+    pub fn take_read_stats(&mut self) -> ReadStats {
+        std::mem::take(&mut self.engine.read_stats)
     }
 
     pub fn span(&self) -> Span {
@@ -494,9 +530,11 @@ mod tests {
             let mut cursor = Cursor::open(&path, &key(), span, Raw).expect("open");
             assert_eq!(matches!(cursor.timeline.source, Source::Settled(_)), settle);
             cursor.seek(28).expect("seek");
+            let _ = cursor.take_read_stats();
             crate::view::PAYLOADS.set(0);
             cursor.step_to(29).expect("step");
             assert_eq!(cursor.state(), Some(&salted(29, 0)));
+            assert_eq!(cursor.take_read_stats(), ReadStats { payloads: 1, payload_bytes: 256 });
             fetched.push(crate::view::PAYLOADS.get());
         }
         assert_eq!(fetched, [1, 1], "following and settled");
