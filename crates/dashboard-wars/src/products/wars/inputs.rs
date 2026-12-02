@@ -277,15 +277,7 @@ pub struct RunWars {
     pub(crate) states: Stepped<(Box<[u8]>, Box<[u8]>)>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Goal {
-    pub resolved: u8,
-    pub type_token: u32,
-    pub state_count: u32,
-    pub first_state: u32,
-    pub country_count: u32,
-    pub first_country: u32,
-}
+pub(crate) use game_model::war_overview::WarGoal as Goal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Held<T> {
@@ -496,7 +488,7 @@ fn naming_inputs((recording, run, first, last): (&Recording, u32, i32, i32)) -> 
         })
     });
     let text = |h: &History, cells: &[Cell], column: usize| -> Option<Box<[u8]>> { Some(Box::from(h.text(*cells.get(h.columns.binary_search(&column).ok()?)?)?)) };
-    let mut named: Vec<u128> = goals.values().filter(|goal| goal.resolved != 0).map(|goal| u128::from(goal.type_token)).collect();
+    let mut named: Vec<u128> = goals.values().filter(|goal| goal.names()).map(|goal| u128::from(goal.type_token)).collect();
     named.sort_unstable();
     named.dedup();
     let tokens = if named.is_empty() {
@@ -505,7 +497,7 @@ fn naming_inputs((recording, run, first, last): (&Recording, u32, i32, i32)) -> 
         let (history, c) = history(TOKENS, Keys::These(&named))?;
         Stepped::of(&history, |_| true, |h, cells| text(h, cells, c[0]))
     };
-    let mut named: Vec<u128> = goals.values().filter(|goal| goal.resolved != 0 && goal.state_count != 0).map(|goal| u128::from(goal.first_state)).collect();
+    let mut named: Vec<u128> = goals.values().filter(|goal| goal.names()).filter_map(Goal::state).map(u128::from).collect();
     named.sort_unstable();
     named.dedup();
     let states = if named.is_empty() {

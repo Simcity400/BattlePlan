@@ -304,9 +304,8 @@ pub(crate) struct Walk {
     previous: Option<i32>,
     previous_view: Option<(u32, u32)>,
     open: Vec<OpenWar>,
-    seen_caps: HashSet<(String, i32)>,
+    capitulations: war_overview::Capitulations<String>,
     dated_caps: HashMap<String, Vec<i32>>,
-    identity_since: HashMap<u32, (String, i32)>,
     pub warnings: BTreeSet<String>,
     last_frame: Option<i32>,
     held: Option<(Viewed, Vec<Observed>)>,
@@ -337,9 +336,8 @@ impl Walk {
             previous: None,
             previous_view: None,
             open: Vec::new(),
-            seen_caps: HashSet::new(),
+            capitulations: war_overview::Capitulations::default(),
             dated_caps: HashMap::new(),
-            identity_since: HashMap::new(),
             warnings: BTreeSet::new(),
             last_frame: first.checked_sub(1),
             held: None,
@@ -368,7 +366,7 @@ impl Walk {
             self.settle_open();
             self.previous = None;
             self.open.clear();
-            self.identity_since.clear();
+            self.capitulations.forget_identities();
         }
         self.last_frame = Some(hour);
         let (viewed, observed) = match seen.read {
@@ -380,7 +378,7 @@ impl Walk {
                 self.settle_open();
                 self.previous = None;
                 self.open.clear();
-                self.identity_since.clear();
+                self.capitulations.forget_identities();
                 self.held = None;
                 return;
             }
@@ -418,28 +416,20 @@ impl Walk {
         }
         if self.previous.is_none() || !identified {
             let countries = &viewed.countries;
-            self.identity_since.retain(|raw, _| countries.raw_to_slot.get(raw).is_some_and(|slot| countries.tags.contains_key(slot)));
-            for (&raw, &slot) in &countries.raw_to_slot {
-                let Some(tag) = countries.tags.get(&slot) else { continue };
-                let entry = self.identity_since.entry(raw).or_insert_with(|| (tag.clone(), hour));
-                if &entry.0 != tag || self.previous.is_none() {
-                    *entry = (tag.clone(), hour);
-                }
-            }
+            let held = countries.raw_to_slot.iter().filter_map(|(&raw, slot)| Some((raw, countries.tags.get(slot)?.clone())));
+            self.capitulations.identities(held, hour, self.previous.is_none());
             self.identified = Some(Arc::clone(countries));
         }
         match seen.capitulations {
             Ok(rows) => {
                 for &(country, capitulated) in rows {
-                    let Some((tag, since)) = self.identity_since.get(&country) else { continue };
-                    if capitulated < *since || capitulated > hour {
-                        self.warnings.insert(CAPITULATIONS_UNOBSERVED.into());
-                        continue;
+                    match self.capitulations.see(country, capitulated, hour) {
+                        war_overview::Capitulated::New(tag, capitulated) => self.dated_caps.entry(tag).or_default().push(capitulated),
+                        war_overview::Capitulated::Unobserved => {
+                            self.warnings.insert(CAPITULATIONS_UNOBSERVED.into());
+                        }
+                        war_overview::Capitulated::Again | war_overview::Capitulated::Unknown => {}
                     }
-                    if !self.seen_caps.insert((tag.clone(), capitulated)) {
-                        continue;
-                    }
-                    self.dated_caps.entry(tag.clone()).or_default().push(capitulated);
                 }
             }
             Err(()) => span(&mut self.reply.capitulations_unobserved, hour, hour),
@@ -519,7 +509,7 @@ impl Walk {
             for participant in &war.participants {
                 let Some(hours) = self.dated_caps.get(&participant.tag) else { continue };
                 let first = hours.partition_point(|h| *h < participant.first_hour);
-                for &hour in hours[first..].iter().take_while(|h| **h <= participant.last_hour) {
+                for &hour in hours[first..].iter().take_while(|&&h| war_overview::capitulated_during(participant.first_hour, participant.last_hour, h)) {
                     if attached.insert((participant.tag.clone(), hour)) {
                         war.capitulations.push(WarCapitulation { tag: participant.tag.clone(), hour });
                     }

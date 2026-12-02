@@ -273,6 +273,7 @@ pub struct War {
     pub shown: Option<usize>,
     pub viewpoint_attacks: Option<bool>,
     pub participants: usize,
+    pub groups: Vec<usize>,
 }
 
 pub struct Seen {
@@ -343,7 +344,7 @@ impl Follow {
             let relations: Vec<RelationKey> = held.iter().flat_map(|&g| groups[g].relations.iter().copied()).filter(|key| seen.insert(*key)).collect();
             let participants = viewpoint.iter().chain(&opposing).collect::<HashSet<_>>().len();
             open.push(Open { index, relations });
-            wars.push(War { index, id: self.ids[index], viewpoint, opposing, shown, viewpoint_attacks, participants });
+            wars.push(War { index, id: self.ids[index], viewpoint, opposing, shown, viewpoint_attacks, participants, groups: held.clone() });
         }
         self.open = open;
         Seen { read, groups, wars }
