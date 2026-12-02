@@ -2026,11 +2026,7 @@ impl Shell {
     }
 
     fn first_instance(&self) -> Result<Instance, String> {
-        let catalogue = self.app.pages().catalogue();
-        let first = catalogue.pages.first().and_then(|page| page.views.first()).ok_or("The catalogue has no default widget.")?;
-        let view = crate::catalogue::find(&first.0).ok_or("The first default widget has no view.")?;
-        let options = crate::catalogue::options(view, &BTreeMap::new())?;
-        view.sources(&options).map_err(|error| error.to_string())?.into_iter().next().ok_or_else(|| "The first default widget reads nothing.".to_owned())
+        first_chain_instance(self.app.pages().placements())
     }
 
     pub fn damage_unit(&self, recording: &Path) -> Result<PathBuf, String> {
@@ -2780,6 +2776,22 @@ fn nav(key: egui::Key) -> Option<widget_core::Nav> {
     })
 }
 
+fn first_chain_instance(placements: &[app_state::layout::Placement]) -> Result<Instance, String> {
+    for placement in placements {
+        let Some(view) = crate::catalogue::find(&placement.view) else { continue };
+        let options = crate::catalogue::options(view, &placement.options)?;
+        if let Some(instance) = view
+            .sources(&options)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|instance| matches!(::catalogue::dataset(instance.name()), Some(dataset::Registration::Chain(_))))
+        {
+            return Ok(instance);
+        }
+    }
+    Err("The shown page has no placed view that reads a chain dataset.".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -2871,5 +2883,20 @@ mod tests {
         assert_eq!(super::widget_wheel_delta(egui::MouseWheelUnit::Page, egui::vec2(-1.0, -1.0), 1.0, 36.0, 1.0, rect), scene_marks::Point::new(400.0, 300.0));
         assert_eq!(super::nav(egui::Key::T), Some(widget_core::Nav::Char('t')));
         assert_eq!(super::nav(egui::Key::Num7), Some(widget_core::Nav::Char('7')));
+    }
+
+    #[test]
+    fn first_chain_instance_skips_series_datasets_and_names_their_absence() {
+        let catalogue = crate::catalogue::build();
+        let placed = |kind: &str, view: &str, id: u32| {
+            let view = app_state::layout::ViewRef { kind: kind.into(), view: view.into() };
+            catalogue.placement(&view, app_state::layout::PlacementId(id), None).expect("view is in the catalogue")
+        };
+        let series_first = super::first_chain_instance(&[placed("game-score", "lines", 1)]).expect("skips the stream dataset to pick its chain label source");
+        assert!(matches!(::catalogue::dataset(series_first.name()), Some(dataset::Registration::Chain(_))), "picked a chain dataset: {series_first}");
+        let chain_first = super::first_chain_instance(&[placed("army-size", "lines", 2)]).expect("picks the first placed chain dataset");
+        assert_eq!(chain_first.name(), "land.army");
+        let missing = super::first_chain_instance(&[]).expect_err("an empty page names that no placed view reads a chain dataset");
+        assert!(missing.contains("chain dataset"), "{missing}");
     }
 }
