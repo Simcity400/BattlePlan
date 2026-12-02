@@ -2,12 +2,12 @@ use std::any::Any;
 use std::sync::Arc;
 use dataset::State;
 use dataset::rows::Population;
-use scene_marks::{Fades, Node, Patch, Point, Rect, Scene};
+use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene};
 use views::{Beside, Gain, Options, Program, Side, Slice, Stepping, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
 use widget_core::body::{Choice, Subject};
 use widget_core::model::Valid;
-use widget_core::{Body, Ctx, Family, FrameContent, Panel, TimeChip, Tooltip, ViewSwitch};
+use widget_core::{Body, CountryChip, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
 
 use crate::core::{Content, Decision, Progress, Reading, SourceId};
 use crate::page::{Handled, Input, Placement};
@@ -38,6 +38,11 @@ pub trait Projection: 'static {
     }
 
     fn zoom(&self, state: &<Self::Family as Family>::State) -> Option<(i32, i32)> {
+        let _ = state;
+        None
+    }
+
+    fn rows(&self, state: &<Self::Family as Family>::State) -> Option<u32> {
         let _ = state;
         None
     }
@@ -107,6 +112,36 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     }
 }
 
+pub struct Logs(pub views::log::LogProgram);
+
+impl Projection for Logs {
+    type Family = widget_table::TableFamily;
+
+    fn project(&self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
+        let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
+        views::log::project(&self.0, options, slice, beside, hour)
+    }
+
+    fn steps(&self) -> bool {
+        true
+    }
+
+    fn step(&self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+        let _ = gains;
+        *model = views::log::project(&self.0, options, slice, beside, hour)?;
+        Ok(())
+    }
+
+    fn rows(&self, state: &widget_table::TableState) -> Option<u32> {
+        state.seen.map(offset_for)
+    }
+}
+
+pub(crate) fn offset_for(seen: u64) -> u32 {
+    let step = u64::from(views::log::ROWS / 4).max(1);
+    u32::try_from((seen / step).saturating_sub(1) * step).unwrap_or(u32::MAX)
+}
+
 pub enum BuiltProgram {
     Bind(Box<Bind>),
     PerHour(views::PerHour<BarsModel>),
@@ -155,6 +190,21 @@ impl Projection for BuiltProgram {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Presentation {
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub country: Option<CountryChip>,
+    pub views: Option<ViewSwitch>,
+    pub zoom: u16,
+}
+
+impl Default for Presentation {
+    fn default() -> Self {
+        Self { title: None, subtitle: None, country: None, views: None, zoom: 100 }
+    }
+}
+
 pub trait Hosted {
     fn placement(&self) -> &Placement;
 
@@ -167,6 +217,10 @@ pub trait Hosted {
     fn set_sides(&mut self, sides: Vec<SourceId>);
 
     fn set_views(&mut self, views: Option<ViewSwitch>);
+
+    fn set_presentation(&mut self, presentation: Presentation);
+
+    fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent>;
 
     fn beside(&mut self, at: usize, side: Sided);
 
@@ -203,6 +257,8 @@ pub trait Hosted {
     fn work(&self) -> Work;
 
     fn zoom(&self) -> Option<(i32, i32)>;
+
+    fn rows(&self) -> Option<u32>;
 
     fn panel(&self) -> &dyn Any;
 
@@ -248,14 +304,14 @@ pub(crate) struct Widget<P: Projection> {
     cut: bool,
     lookahead: Option<i32>,
     posed: f32,
-    views: Option<ViewSwitch>,
+    presentation: Presentation,
 }
 
 pub(crate) fn subject(view: &View) -> Subject {
     Subject { subject: view.title.to_lowercase(), things: "rows".into(), loading_label: None, pinned: false }
 }
 
-pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeChip>, views: Option<&ViewSwitch>) -> FrameContent {
+pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeChip>, presentation: &Presentation) -> FrameContent {
     let summary = decision.and_then(|d| d.progress.map(|p: Progress| (p, d.waiting.as_deref()))).map(|(p, why)| {
         let baked = format!("Baked {:.0}% hourly, {:.0}% daily", p.hourly() * 100.0, p.daily() * 100.0);
         match why {
@@ -264,12 +320,12 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
         }
     });
     FrameContent {
-        title: view.title.to_owned(),
+        title: presentation.title.clone().unwrap_or_else(|| view.title.to_owned()),
         icon: None,
-        subtitle: views.is_none().then(|| view.label.to_owned()),
+        subtitle: presentation.subtitle.clone().or_else(|| presentation.views.is_none().then(|| view.label.to_owned())),
         summary,
-        country: None,
-        views: views.cloned(),
+        country: presentation.country.clone(),
+        views: presentation.views.clone(),
         time: chip,
         editing: false,
     }
@@ -278,7 +334,8 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
 impl<P: Projection> Widget<P> {
     pub(crate) fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
-        let panel = Panel::new(frame(placement.view, None, None, None), subject(placement.view), size);
+        let presentation = Presentation::default();
+        let panel = Panel::new(frame(placement.view, None, None, &presentation), subject(placement.view), size);
         let count = placement.view.beside().len();
         let beside = vec![Side::Without(Arc::from(UNSIDED)); count];
         Box::new(Widget {
@@ -304,7 +361,7 @@ impl<P: Projection> Widget<P> {
             cut: false,
             lookahead: None,
             posed: 0.0,
-            views: None,
+            presentation,
         })
     }
 
@@ -482,10 +539,23 @@ impl<P: Projection> Hosted for Widget<P> {
     }
 
     fn set_views(&mut self, views: Option<ViewSwitch>) {
-        if self.views != views {
-            self.views = views;
-            self.panel.set_frame(frame(self.placement.view, self.decision.as_ref(), self.panel.frame().time, self.views.as_ref()));
+        if self.presentation.views != views {
+            let mut next = self.presentation.clone();
+            next.views = views;
+            self.set_presentation(next);
         }
+    }
+
+    fn set_presentation(&mut self, presentation: Presentation) {
+        if self.presentation != presentation {
+            self.panel.set_zoom(f32::from(presentation.zoom) / 100.0);
+            self.presentation = presentation;
+            self.panel.set_frame(frame(self.placement.view, self.decision.as_ref(), self.panel.frame().time, &self.presentation));
+        }
+    }
+
+    fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
+        self.panel.activate(cx, key)
     }
 
     fn beside(&mut self, at: usize, sided: Sided) {
@@ -585,7 +655,7 @@ impl<P: Projection> Hosted for Widget<P> {
             }
         }
         self.panel.set_body(body);
-        self.panel.set_frame(frame(self.placement.view, Some(&decision), Some(chip), self.views.as_ref()));
+        self.panel.set_frame(frame(self.placement.view, Some(&decision), Some(chip), &self.presentation));
         self.decision = Some(decision);
         built
     }
@@ -677,6 +747,10 @@ impl<P: Projection> Hosted for Widget<P> {
 
     fn zoom(&self) -> Option<(i32, i32)> {
         self.projection.zoom(self.panel.state())
+    }
+
+    fn rows(&self) -> Option<u32> {
+        self.projection.rows(self.panel.state())
     }
 
     #[cfg(test)]

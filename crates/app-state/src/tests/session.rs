@@ -16,6 +16,7 @@ pub fn recording(at: &PathBuf, branches: u32) -> Recording {
         revision: format!("revision-{}", at.display()),
         path: at.clone(),
         name: format!("Campaign {}", at.display()),
+        player_slot: None,
         branches: (0..u64::from(branches))
             .map(|id| Branch {
                 id,

@@ -12,10 +12,6 @@ pub struct Plan {
     pub registered: Vec<dataset::Registration>,
 }
 
-pub fn chains() -> Vec<dataset::Registration> {
-    dataset::datasets().map(dataset::Registration::Chain).collect()
-}
-
 pub fn instances_of(descriptor: &'static dataset::Descriptor) -> Vec<Instance> {
     let mut sets: Vec<Vec<(&'static str, &'static str)>> = vec![Vec::new()];
     for spec in descriptor.params {

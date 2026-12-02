@@ -277,7 +277,11 @@ fn verify_streams(opened: &Opened, cache: &Cache, registration: Registration, in
             out.not_exact += 1;
             continue;
         }
-        let levels = match dataset::level::build(chunk, &hours) {
+        let built = match registration.streams() {
+            Some(dataset::Kind::Log) => dataset::log::build(chunk, &hours),
+            _ => dataset::level::build(chunk, &hours),
+        };
+        let levels = match built {
             Ok(levels) => levels,
             Err(why) => {
                 out.first_difference.get_or_insert((chunk.first(), format!("{}: the stored hours do not build levels: {why}", whereabouts(instance, chunk, Level::Hour))));

@@ -112,7 +112,7 @@ fn a_recording_moved_on_disk_is_repointed_from_the_library_listing() {
     let role = open(&mut app, 0);
     let token = app.library().awaiting()[0];
     let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
-    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("moved/campaign-0.battleplan"), name: recording.name }];
+    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("moved/campaign-0.battleplan"), name: recording.name, unread: None }];
     let effects = app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects();
     let [AppEffect::Campaign(r, CampaignEffect::Check { token, revision, paths })] = &effects[..] else { panic!("{effects:?}") };
     assert_eq!((*r, revision.as_str()), (role, recording.revision.as_str()), "the files are checked for the revision the reader was opened at");
@@ -144,7 +144,7 @@ fn listed(app: &mut App, paths: &[&str]) -> Vec<AppEffect> {
             }).expect("a listing")
         }
     };
-    let entries = paths.iter().map(|at| Entry { id: crate::session::RecordingId("one campaign".into()), path: PathBuf::from(at), name: (*at).into() }).collect();
+    let entries = paths.iter().map(|at| Entry { id: crate::session::RecordingId("one campaign".into()), path: PathBuf::from(at), name: (*at).into(), unread: None }).collect();
     app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })).effects()
 }
 
@@ -515,7 +515,8 @@ fn closing_with_only_an_export_running_cancels_it_and_exits() {
     open(&mut app, 0);
     app.step(AppEvent::ExportOf(Target::Map));
     let [AppEffect::Export(ExportEffect::Start { token, .. })] = app.step(AppEvent::Export(crate::export::ExportEvent::Start)).effects()[..] else { panic!() };
-    app.step(AppEvent::Leave(Leave::Close));
+    let leave = app.step(AppEvent::Leave(Leave::Close)).effects();
+    super::bake::place_saved(&mut app, &leave);
     assert_eq!(app.prompt().unwrap().title, "Cancel video export and close?");
     assert_eq!(app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects(), [AppEffect::Export(ExportEffect::Cancel { token }), AppEffect::Exit]);
     assert!(matches!(app.export().state(), Exporting::Cancelled { .. }));
@@ -854,7 +855,7 @@ fn clearing_the_folder_invalidates_its_listing() {
     checked(&mut app, stepped);
     assert_eq!(app.library().kind(), "no-folder");
     let Some(Campaign::Open { recording, .. }) = app.campaigns().slot(role).map(|slot| slot.state().clone()) else { panic!() };
-    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("/moved/campaign-0.battleplan"), name: recording.name }];
+    let entries = vec![Entry { id: recording.id.clone(), path: PathBuf::from("/moved/campaign-0.battleplan"), name: recording.name, unread: None }];
     assert_eq!(app.step(AppEvent::Library(LibraryEvent::Listed { token, entries })), Outcome::Ignored(Ignored::Stale), "the cleared folder's listing is stale");
     assert!(app.library().entries().is_empty());
 }
@@ -1395,4 +1396,124 @@ fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_wid
     reset(&mut app);
     set(&mut app, Change::View(score("lines")));
     assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free"))]), "after a reset a flip shows the new view's defaults");
+}
+
+fn start_with(notes: crate::session::CampaignNotes) -> (App, Vec<AppEffect>) {
+    let mut settings = Settings::default();
+    settings.folders.recordings = Some(PathBuf::from("/recordings"));
+    App::new(Start { catalogue: catalogue(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Read(notes), updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: vec!["BattlePlan".into()], paths: PathSyntax::Unix, grid: GRID })
+}
+
+fn notes_written(effects: &[AppEffect]) -> Option<crate::session::CampaignNotes> {
+    effects.iter().rev().find_map(|effect| match effect {
+        AppEffect::Notes(SaveEffect::Write { document, .. }) => Some(document.0.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn opening_from_the_library_shows_the_campaign_opened_in_one_step() {
+    let mut app = start();
+    let first = open(&mut app, 0);
+    let (second, token) = opening(&app.step(AppEvent::Open(path(1))).effects());
+    assert_eq!(app.campaigns().shown_role(), Some(second), "the campaign asked for is the one shown, while it opens");
+    app.step(AppEvent::Campaign(second, CampaignEvent::Opened { token, recording: recording(&path(1), 2) }));
+    assert_eq!(app.campaigns().shown().map(|(recording, _)| recording.path.clone()), Some(path(1)));
+    assert!(app.step(AppEvent::Open(path(0))).applied(), "an open campaign is shown by opening it again");
+    assert_eq!(app.campaigns().shown_role(), Some(first));
+    assert_eq!(app.step(AppEvent::Open(path(0))), Outcome::Ignored(Ignored::Unchanged));
+}
+
+#[test]
+fn a_chosen_history_is_saved_with_the_recording_and_restored_when_it_is_opened_again() {
+    let mut app = start();
+    let role = open(&mut app, 0);
+    assert_eq!(app.campaigns().shown().map(|(_, branch)| branch.id), Some(1), "the main history is shown first");
+    let chosen = app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0))).effects();
+    let notes = notes_written(&chosen).expect("the choice is saved");
+    let id = app.campaigns().shown().map(|(recording, _)| recording.id.clone()).unwrap();
+    assert_eq!(notes.of(&id).and_then(|notes| notes.branch), Some(0));
+    let (mut again, _) = start_with(notes);
+    open(&mut again, 0);
+    assert_eq!(again.campaigns().shown().map(|(_, branch)| branch.id), Some(0), "opened again, it shows the history chosen");
+    assert_eq!(again.sample().map(|sample| sample.branch), Some(0), "and the one clock plays it");
+}
+
+#[test]
+fn a_changed_parent_makes_the_map_again_on_the_one_selection_the_campaign_holds() {
+    use crate::map::{MapEffect, MapSurface};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let held = app.campaigns().slot(role).and_then(crate::session::Slot::selection).unwrap();
+    let showing = app.map(MapSurface::Page).and_then(|map| map.showing()).cloned().unwrap();
+    assert_eq!((&showing.recording, &showing.revision, showing.branch, &showing.joins), (&held.recording, &held.revision, held.branch, &held.joins), "the map is given the campaign's own selection");
+    let effects = app.step(AppEvent::ChooseJoin { role, segment: "s1".into(), parent: Some("p1".into()) }).effects();
+    let (_, token) = opening(&effects);
+    assert!(effects.iter().any(|e| matches!(e, AppEffect::Map(MapSurface::Page, MapEffect::Destroy { .. }))), "the picture of the old selection is not kept while the new one opens: {effects:?}");
+    let opened = app.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let created: Vec<_> = opened.iter().filter_map(|e| match e { AppEffect::Map(MapSurface::Page, MapEffect::Create { showing, .. }) => Some(showing.clone()), _ => None }).collect();
+    let now = app.campaigns().slot(role).and_then(crate::session::Slot::selection).unwrap();
+    assert_eq!(now.joins, crate::session::Joins::from([("s1".to_owned(), "p1".to_owned())]));
+    assert_eq!(created.iter().map(|showing| (&showing.joins, showing.branch)).collect::<Vec<_>>(), [(&now.joins, now.branch)], "the map is made again on the new selection: {opened:?}");
+}
+
+#[test]
+fn back_from_settings_returns_to_the_page_it_was_entered_from() {
+    use crate::app::Section;
+    let mut app = start();
+    open(&mut app, 0);
+    app.step(AppEvent::Go(Location::Analytics));
+    app.step(AppEvent::Go(Location::Settings(Section::Folders)));
+    app.step(AppEvent::Go(Location::Settings(Section::Appearance)));
+    assert_eq!(app.back(), Location::Analytics, "moving between settings sections keeps where they were entered from");
+    app.step(AppEvent::Go(app.back()));
+    assert_eq!(app.location(), Location::Analytics);
+    app.step(AppEvent::Go(Location::Map));
+    app.step(AppEvent::Go(Location::Settings(Section::Folders)));
+    assert_eq!(app.back(), Location::Map);
+}
+
+#[test]
+fn leaving_saves_the_campaigns_place_and_the_next_start_resumes_it_paused() {
+    use crate::country::{HeaderEffect, HeaderEvent};
+    use crate::session::{Last, Pick, Place};
+    let mut app = start();
+    let role = open(&mut app, 0);
+    let chosen = app.step(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(0))).effects();
+    let Some(token) = chosen.iter().find_map(|effect| match effect { AppEffect::Notes(SaveEffect::Write { token, .. }) => Some(*token), _ => None }) else { panic!("{chosen:?}") };
+    app.step(AppEvent::NotesWrite(SaveEvent::Written(token)));
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(30)));
+    let picked = app.step(AppEvent::Header(role, HeaderEvent::Pick { tag: "GER".into(), slot: 3 })).effects();
+    let [AppEffect::Header(_, HeaderEffect::Resolve { token, .. })] = picked[..] else { panic!("{picked:?}") };
+    app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: Some("GER".into()) }));
+    app.step(AppEvent::Go(Location::Analytics));
+    app.step(AppEvent::Playback(PlaybackEvent::Play));
+    app.step(AppEvent::Tick(0.5));
+    let hour = app.sample().unwrap().hour();
+    let left = app.step(AppEvent::Leave(Leave::Close)).effects();
+    let notes = notes_written(&left).expect("leaving saves where the campaign was");
+    let id = app.campaigns().shown().map(|(recording, _)| recording.id.clone()).unwrap();
+    assert_eq!(notes.last, Some(Last { path: path(0), recording: id.clone(), location: Location::Analytics }));
+    assert_eq!(notes.of(&id).and_then(|notes| notes.place.clone()), Some(Place { hour, header: Some(Pick { tag: "GER".into(), slot: 3 }) }));
+
+    let (mut again, effects) = start_with(notes);
+    assert_eq!(again.location(), Location::Analytics, "the next start goes to the page it was left on");
+    let (role, token) = opening(&effects);
+    let opened = again.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording: recording(&path(0), 2) })).effects();
+    let sample = again.sample().unwrap();
+    assert_eq!((sample.branch, sample.hour(), sample.playing), (0, hour, false), "on the history and hour it was left at, paused");
+    assert!(opened.iter().any(|e| matches!(e, AppEffect::Header(r, HeaderEffect::Resolve { slot: 3, branch: 0, hour: h, .. }) if *r == role && *h == hour)), "the header country is asked for again at that hour: {opened:?}");
+}
+
+#[test]
+fn a_last_campaign_that_cannot_be_opened_is_named_and_its_place_is_kept() {
+    use crate::session::{CampaignNotes, Last};
+    let gone = PathBuf::from("/recordings/gone.battleplan");
+    let last = Last { path: gone.clone(), recording: crate::session::RecordingId("gone".into()), location: Location::Map };
+    let (mut app, effects) = start_with(CampaignNotes { last: Some(last.clone()), ..CampaignNotes::default() });
+    let (role, token) = opening(&effects);
+    app.step(AppEvent::Campaign(role, CampaignEvent::NotOpened { token, why: format!("The recording {} isn’t there any more.", gone.display()) }));
+    assert!(matches!(app.campaigns().slot(role).map(crate::session::Slot::state), Some(Campaign::Failed { why, .. }) if why.contains("gone.battleplan")), "the failure names the file");
+    let left = app.step(AppEvent::Leave(Leave::Close)).effects();
+    assert_eq!(notes_written(&left).map_or_else(|| app.notes().value().last.clone(), |notes| notes.last), Some(last), "the saved place is kept for when the file comes back");
 }

@@ -71,6 +71,8 @@ pub struct Recording {
     pub revision: String,
     pub path: PathBuf,
     pub name: String,
+    #[serde(default)]
+    pub player_slot: Option<u32>,
     pub branches: Vec<Branch>,
     pub notices: Vec<Notice>,
 }
@@ -94,6 +96,14 @@ impl Recording {
             None => Ok(()),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub recording: RecordingId,
+    pub revision: String,
+    pub branch: u64,
+    pub joins: Joins,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,6 +237,13 @@ impl Slot {
     pub fn followed(&self) -> Option<(&Recording, &Joins)> {
         match &self.state {
             Campaign::Open { recording, joins, lost: false, .. } => Some((recording, joins)),
+            _ => None,
+        }
+    }
+
+    pub fn selection(&self) -> Option<Selection> {
+        match &self.state {
+            Campaign::Open { recording, branch, joins, .. } => Some(Selection { recording: recording.id.clone(), revision: recording.revision.clone(), branch: *branch, joins: joins.clone() }),
             _ => None,
         }
     }
@@ -493,6 +510,29 @@ pub struct Notes {
     pub joins: Joins,
     pub map: crate::map::MapToggles,
     pub aircraft: Option<String>,
+    #[serde(default)]
+    pub branch: Option<u64>,
+    #[serde(default)]
+    pub place: Option<Place>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pick {
+    pub tag: String,
+    pub slot: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub hour: i32,
+    pub header: Option<Pick>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Last {
+    pub path: PathBuf,
+    pub recording: RecordingId,
+    pub location: crate::app::Location,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,6 +554,8 @@ pub struct CampaignNotes {
     pub campaigns: BTreeMap<RecordingId, Notes>,
     pub shared: BTreeMap<String, Rgb>,
     pub sets: Vec<ColourSet>,
+    #[serde(default)]
+    pub last: Option<Last>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,6 +567,12 @@ pub enum NoteEdit {
     Join(RecordingId, String, Option<String>),
     Map(RecordingId, crate::map::MapToggles),
     Aircraft(RecordingId, Option<String>),
+    #[serde(skip)]
+    Branch(RecordingId, Option<u64>),
+    #[serde(skip)]
+    Place(RecordingId, Option<Place>),
+    #[serde(skip)]
+    Last(Option<Last>),
     Shared(String, Option<Rgb>),
     ColourSet(ColourSet),
     DropColourSet(String),
@@ -602,6 +650,9 @@ impl CampaignNotes {
             }),
             NoteEdit::Map(id, toggles) => next.campaign(id, |notes| notes.map = toggles),
             NoteEdit::Aircraft(id, aircraft) => next.campaign(id, |notes| notes.aircraft = aircraft),
+            NoteEdit::Branch(id, branch) => next.campaign(id, |notes| notes.branch = branch),
+            NoteEdit::Place(id, place) => next.campaign(id, |notes| notes.place = place),
+            NoteEdit::Last(last) => next.last = last,
             NoteEdit::Shared(identity, Some(colour)) => {
                 next.shared.insert(identity, colour);
             }

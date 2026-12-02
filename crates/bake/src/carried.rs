@@ -84,7 +84,7 @@ fn job(cache: &Cache, campaign: &Campaign, units: &[(Registration, Instance)], c
             }
         }
         crate::drive::run_lanes(cache, *chunk, (&mut lanes, &mut streams), &mut folds, &mut feed, &stop, &|_, _| {}, &mut carried);
-        folded += lanes.iter().map(|lane| lane.cost.hours).chain(streams.iter().filter(|lane| !units[lane.fold].0.chain()).map(|lane| lane.cost.hours)).sum::<u64>();
+        folded += lanes.iter().map(|lane| lane.cost.hours).chain(streams.iter().map(|lane| lane.cost.hours)).sum::<u64>();
         if stop.load(Ordering::Relaxed) {
             lanes.iter_mut().for_each(|lane| drop(lane.writer.take()));
             return Ok(folded);

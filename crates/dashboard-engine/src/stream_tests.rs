@@ -55,6 +55,7 @@ pub(crate) fn registered(name: &str) -> Option<Registration> {
     match name {
         "test.scores" => Some(Registration::Stream(&SCORES_SET)),
         "test.pairs" => Some(Registration::Stream(&PAIRS_SET)),
+        "test.diary" => Some(Registration::Stream(&crate::log_tests::DIARY_SET)),
         _ => ::catalogue::dataset(name),
     }
 }
@@ -358,7 +359,7 @@ fn a_series_is_answered_as_a_window_read_from_its_levels_and_an_hour_ahead_is_on
     let root = Root::new("window", branch);
     root.write(&scores(), &hours, branch.last(), true);
     let mut store = root.store();
-    let scope = Scope { trailing: None, px: 512, zoom: None };
+    let scope = Scope { trailing: None, px: 512, zoom: None, log: None };
     let at = branch.last() - 100;
     let found = ask(&mut store, &scores(), at, scope);
     let (slice, shows, quality) = window(&found);
@@ -394,7 +395,7 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     let frontier = 4_320 + 700;
     root.write(&scores(), &hours, frontier, true);
     let mut store = root.store();
-    let scope = Scope { trailing: None, px: 256, zoom: None };
+    let scope = Scope { trailing: None, px: 256, zoom: None, log: None };
     let found = ask(&mut store, &scores(), 4_320 + 900, scope);
     let (slice, shows, quality) = window(&found);
     let partial = dataset::chunks(branch)[1];
@@ -410,9 +411,9 @@ fn a_window_over_a_partly_baked_chunk_shows_what_is_stored_and_a_damaged_level_n
     bytes[at] ^= 0x5a;
     std::fs::write(&path, &bytes).unwrap();
     let mut fresh = root.store();
-    let damaged = ask(&mut fresh, &scores(), 4_000, Scope { trailing: None, px: 16, zoom: None });
+    let damaged = ask(&mut fresh, &scores(), 4_000, Scope { trailing: None, px: 16, zoom: None, log: None });
     assert!(matches!(damaged, Found::Damaged { chunk: c, .. } if c == chunk), "a damaged level file names its unit: {damaged:?}");
-    let again = ask(&mut fresh, &scores(), 4_100, Scope { trailing: None, px: 16, zoom: None });
+    let again = ask(&mut fresh, &scores(), 4_100, Scope { trailing: None, px: 16, zoom: None, log: None });
     assert!(matches!(again, Found::Damaged { chunk: c, .. } if c == chunk), "and is not opened again until it is repaired: {again:?}");
     let progress = root.store().progress(&scores());
     assert_eq!(progress.hours_baked, u64::try_from(unit + 1).unwrap(), "progress is the same answer as the window's");
@@ -1021,7 +1022,7 @@ fn a_complete_army_table_with_a_missing_series_is_incomplete_until_the_series_ar
     root.write(&scores(), &series(branch, 5, &[]), branch.last(), false);
     let hours_only = store.progress(&scores());
     assert_eq!((hours_only.hours_baked, hours_only.days_baked), (0, 0), "an hour file without its levels is not a baked unit: {hours_only:?}");
-    let scope = Scope { trailing: None, px: 512, zoom: None };
+    let scope = Scope { trailing: None, px: 512, zoom: None, log: None };
     assert!(matches!(ask(&mut store, &scores(), branch.last(), scope), Found::Nothing), "and a window shows nothing of it");
 }
 
@@ -1095,12 +1096,12 @@ fn an_invalid_history_record_names_its_chunk_for_rebake() {
     bad[300].1.push(0xff);
     rewrite_hours(&root, &pairs(), early, &bad);
     let mut store = root.store();
-    let found = ask(&mut store, &pairs(), 5_000, Scope { trailing: None, px: 0, zoom: None });
+    let found = ask(&mut store, &pairs(), 5_000, Scope { trailing: None, px: 0, zoom: None, log: None });
     assert!(matches!(found, Found::Damaged { chunk: c, .. } if c == early), "a stream that reads but holds a malformed record is damage of its unit: {found:?}");
     let lines = series(branch, 5, &[]);
     root.write(&scores(), &lines, branch.last(), true);
     let late = dataset::chunks(branch)[1];
-    let scope = Scope { trailing: None, px: 512, zoom: None };
+    let scope = Scope { trailing: None, px: 512, zoom: None, log: None };
     let (_, shift) = window_at(branch, scope, 5_000);
     let edge = i32::try_from(dataset::level::bucket_start(dataset::level::bucket_of(5_000, shift), shift)).unwrap();
     let mut bad = lines;
@@ -1123,7 +1124,7 @@ fn discarding_zoom_scopes_releases_their_store_windows() {
     let mut shown: Option<usize> = None;
     for range in 0..100 {
         let a = branch.first() + range * 97;
-        let source = engine.source(scores(), Some(Scope { trailing: None, px: 512, zoom: Some((a, a + 400)) }));
+        let source = engine.source(scores(), Some(Scope { trailing: None, px: 512, zoom: Some((a, a + 400)), log: None }));
         if let Some(old) = shown.replace(source).filter(|old| *old != source) {
             engine.release(old);
         }
@@ -1340,7 +1341,7 @@ fn a_stream_opened_at_the_minimum_representable_hour_reads_that_hour_once() {
     let root = Root::new("minimum", branch);
     root.write(&scores(), &series(branch, 3, &[]), branch.last(), true);
     let mut store = root.store();
-    let found = ask(&mut store, &scores(), i32::MIN, Scope { trailing: None, px: 512, zoom: None });
+    let found = ask(&mut store, &scores(), i32::MIN, Scope { trailing: None, px: 512, zoom: None, log: None });
     let (slice, shows, quality) = window(&found);
     assert_eq!((shows, quality, slice.through, slice.window.first), (i32::MIN, Quality::Exact, i32::MIN, i32::MIN), "the first representable hour is read");
     assert_eq!(store.cost().hour_entries, 1, "and read once");
@@ -1395,7 +1396,7 @@ fn a_subjects_unit_without_its_initial_seed_cannot_be_shown_as_exact_empty_histo
     bad[0].1.clear();
     rewrite_hours(&root, &pairs(), early, &bad);
     let mut store = root.store();
-    let found = ask(&mut store, &pairs(), 50, Scope { trailing: None, px: 0, zoom: None });
+    let found = ask(&mut store, &pairs(), 50, Scope { trailing: None, px: 0, zoom: None, log: None });
     assert_eq!(damaged_chunk(&found), Some(early), "a chunk whose first entry holds no seed is damage of its unit, not an exact empty history: {found:?}");
 }
 
@@ -1415,7 +1416,7 @@ fn a_bad_history_record_inside_a_short_read_still_names_its_unit() {
     let mut bad = partial.clone();
     bad[200].1.push(0xff);
     rewrite_hours(&root, &pairs(), early, &bad);
-    let scope = Scope { trailing: None, px: 0, zoom: None };
+    let scope = Scope { trailing: None, px: 0, zoom: None, log: None };
     let found = ask(&mut damaged, &pairs(), 500, scope);
     assert_eq!(damaged_chunk(&found), Some(early), "a record that does not decode in the hours that arrived is damage of its unit, however short the read: {found:?}");
     rewrite_hours(&root, &pairs(), early, &partial);
@@ -1680,7 +1681,7 @@ fn an_unreadable_report_cannot_reenable_a_previously_withheld_prefix() {
     settle_paused(&mut page, &mut store, &kit, &clock);
     let Body::Failed { failure, .. } = page.hosted(0).body() else { panic!("an unreadable report does not re-enable the withheld prefix: {:?}", page.hosted(0).body()) };
     assert!(failure.detail.contains(reason), "the last known withholding is kept: {}", failure.detail);
-    let found = ask(&mut root.store(), &pairs(), branch.first() + 1_500, Scope { trailing: None, px: 0, zoom: None });
+    let found = ask(&mut root.store(), &pairs(), branch.first() + 1_500, Scope { trailing: None, px: 0, zoom: None, log: None });
     assert!(matches!(&found, Found::Failed(why) if why.contains("report cannot be read")), "an instance with no known status while the report is unreadable is a named failure: {found:?}");
 }
 
@@ -1785,7 +1786,7 @@ fn a_bad_score_record_in_a_short_prefix_survives_frontier_revalidation() {
     bad[200].1.push(0xff);
     rewrite_hours(&root, &scores(), early, &bad);
     assert!(root.cache.discard_stream(&stream_key(&root.recording, &scores(), early, Level::Shift(LEVELS[1]))).unwrap(), "a sibling level is absent");
-    let found = ask(&mut store, &scores(), 500, Scope { trailing: None, px: 1_024, zoom: Some((0, 500)) });
+    let found = ask(&mut store, &scores(), 500, Scope { trailing: None, px: 1_024, zoom: Some((0, 500)), log: None });
     assert_eq!(damaged_chunk(&found), Some(early), "a decode error in the hours that arrived names its unit on the first request: {found:?}");
 }
 
@@ -1802,7 +1803,7 @@ fn a_subjects_seed_without_coverage_cannot_publish_exact_empty_history() {
     bad[0].1 = w.bytes;
     rewrite_hours(&root, &pairs(), early, &bad);
     let mut store = root.store();
-    let found = ask(&mut store, &pairs(), 50, Scope { trailing: None, px: 0, zoom: None });
+    let found = ask(&mut store, &pairs(), 50, Scope { trailing: None, px: 0, zoom: None, log: None });
     assert_eq!(damaged_chunk(&found), Some(early), "a seed with no lit or dark declaration is damage of its unit: {found:?}");
 }
 

@@ -92,6 +92,15 @@ impl Driver {
                     self.wait = f64::MIN_POSITIVE;
                     app.push(AppEvent::Tick(0.0));
                 }
+                Action::A11yClick(label) => {
+                    let target_node = shell.find_node_id(&label).ok_or_else(|| format!("Nothing in the accessibility tree is labelled “{label}”."))?;
+                    events.push(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::Click,
+                        target_tree: egui::accesskit::TreeId::ROOT,
+                        target_node,
+                        data: None,
+                    }));
+                }
                 Action::HoldFiles(held) => shell.hold_files(held),
                 Action::HoldPool(held) => shell.hold_pool(held),
                 Action::OsClick(label) => {
@@ -356,6 +365,9 @@ fn frames(window: Arc<Winit>, instance: wgpu::Instance, mut surface: wgpu::Surfa
     let mut scale = window.scale_factor() as f32;
     let woken = wake;
     let mut shell = build(gpu, state.size, scale, Arc::new(move || drop(woken.send(Message::Wake))))?;
+    if !driver.actions.is_empty() {
+        shell.enable_trace();
+    }
     shell.system_theme(window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark));
     let mut turned = Turn::Drawn;
     configure(&surface, shell.gpu(), state.size)?;

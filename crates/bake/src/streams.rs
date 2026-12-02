@@ -1,7 +1,8 @@
 use std::io;
 
 use dataset::level::{LEVELS, LevelBuilder};
-use dataset::Level;
+use dataset::log::IndexBuilder;
+use dataset::{Kind, Level, Registration};
 use timeline::{Cache, CacheKey, Error, Span, StreamWriter};
 
 use crate::drive::{COMMIT_BYTES, Folding};
@@ -10,11 +11,32 @@ use crate::{COMMIT_HOURS, Cost, Done, Skip};
 
 pub use dataset::stream_keys;
 
+enum Levels {
+    Series(LevelBuilder),
+    Log(IndexBuilder),
+}
+
+impl Levels {
+    fn hour(&mut self, hour: i32, bytes: &[u8]) -> Result<(), widget_core::model::CodecError> {
+        match self {
+            Levels::Series(builder) => builder.hour(hour, bytes),
+            Levels::Log(builder) => builder.hour(hour, bytes),
+        }
+    }
+
+    fn ready(&mut self, level: usize, hour: i32) -> Vec<(i32, Vec<u8>)> {
+        match self {
+            Levels::Series(builder) => builder.ready(level, hour),
+            Levels::Log(builder) => builder.ready(level, hour),
+        }
+    }
+}
+
 pub(crate) struct StreamLane {
     pub fold: usize,
     pub keys: Vec<(Level, CacheKey)>,
     writers: Vec<Option<StreamWriter>>,
-    builder: LevelBuilder,
+    builder: Levels,
     refused: Option<String>,
     pub done: Option<io::Result<Done>>,
     pub cost: Cost,
@@ -34,8 +56,19 @@ fn skip_of(error: &Error) -> Option<Skip> {
 
 impl StreamLane {
     pub(crate) fn new(fold: usize, keys: Vec<(Level, CacheKey)>, chunk: Span) -> Self {
+        Self::with(fold, keys, Levels::Series(LevelBuilder::new(chunk)))
+    }
+
+    pub(crate) fn of(registration: Registration, fold: usize, keys: Vec<(Level, CacheKey)>, chunk: Span) -> Self {
+        match registration.streams() {
+            Some(Kind::Log) => Self::with(fold, keys, Levels::Log(IndexBuilder::new(chunk))),
+            _ => Self::new(fold, keys, chunk),
+        }
+    }
+
+    fn with(fold: usize, keys: Vec<(Level, CacheKey)>, builder: Levels) -> Self {
         let writers = keys.iter().map(|_| None).collect();
-        Self { fold, keys, writers, builder: LevelBuilder::new(chunk), refused: None, done: None, cost: Cost::default(), since: 0, commit: COMMIT_HOURS, bytes: Vec::new() }
+        Self { fold, keys, writers, builder, refused: None, done: None, cost: Cost::default(), since: 0, commit: COMMIT_HOURS, bytes: Vec::new() }
     }
 
     pub(crate) fn complete(&self) -> bool {

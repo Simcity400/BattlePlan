@@ -159,7 +159,7 @@ fn seen_of(plan: &dataset::testing::Plan, registration: dataset::Registration, i
         .into_iter()
         .map(|view| match view {
             Seen::Series(lines) => lines,
-            Seen::History(..) => BTreeMap::new(),
+            Seen::History(..) | Seen::Log(..) => BTreeMap::new(),
         })
         .collect();
     (series, viewer.runs())

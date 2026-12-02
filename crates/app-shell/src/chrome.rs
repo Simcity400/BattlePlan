@@ -6,7 +6,7 @@ use app_state::layout::{PageId, ViewRef};
 use app_state::library::{LibraryEvent, Listing};
 use app_state::pages::PagesEvent;
 use app_state::playback::{PlaybackEvent, Speed, Step};
-use app_state::session::{Campaign, CampaignEvent, Notice, Role};
+use app_state::session::{Branch, Campaign, CampaignEvent, Evidence, Join, Notice, Role};
 use egui::{Align, Layout};
 use scene_style::{FamilyStyles, SpaceRole, Tokens, TypeRole};
 
@@ -29,6 +29,82 @@ pub const PREVIOUS_HOUR: &str = "Previous hour";
 pub const NEXT_HOUR: &str = "Next hour";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
+pub const FAILURE_DETAILS: &str = "Failure details";
+pub const COPY_DETAILS: &str = "Copy details";
+pub const CLOSE_DETAILS: &str = "Close details";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailureDetail {
+    pub title: String,
+    pub detail: String,
+}
+
+pub const SCANNING: &str = "Reading the recordings folder…";
+pub const EMPTY_FOLDER: &str = "No recordings in this folder yet.";
+pub const READ_AGAIN: &str = "Read the folder again";
+pub const OPEN_ALREADY: &str = "open";
+pub const HISTORY: &str = "Campaign history";
+pub const GOES_ON_FROM: &str = "Goes on from";
+pub const AS_RECORDED: &str = "As the recording decides";
+pub const NOT_OPENED: &str = "This campaign couldn’t be opened";
+
+pub fn no_match(query: &str) -> String {
+    format!("No recordings match “{query}”.")
+}
+
+pub fn unreadable(name: &str, why: &str) -> String {
+    format!("{name} couldn’t be read: {why}")
+}
+
+pub fn history_labels(branches: &[Branch]) -> BTreeMap<u64, String> {
+    use widget_core::date::format_day;
+    let names: Vec<String> = branches
+        .iter()
+        .map(|branch| match (branch.main, branch.fork) {
+            (true, _) => "Main history".to_owned(),
+            (false, Some(fork)) => format!("Left behind {}", format_day(fork)),
+            (false, None) => format!("Separate, from {}", format_day(branch.extent.first)),
+        })
+        .collect();
+    branches
+        .iter()
+        .enumerate()
+        .map(|(at, branch)| {
+            let same = names.iter().filter(|name| **name == names[at]).count();
+            let number = names[..at].iter().filter(|name| **name == names[at]).count() + 1;
+            (branch.id, if same > 1 { format!("{} ({number})", names[at]) } else { names[at].clone() })
+        })
+        .collect()
+}
+
+pub fn history_row(branch: &Branch, labels: &BTreeMap<u64, String>) -> String {
+    use widget_core::date::format_date_time;
+    let label = labels.get(&branch.id).cloned().unwrap_or_else(|| branch.id.to_string());
+    format!("{label} · {} to {}", format_date_time(branch.extent.first), format_date_time(branch.extent.last))
+}
+
+pub fn choice_row(first: i32, last: i32) -> String {
+    use widget_core::date::format_date_time;
+    format!("Play of {} – {}", format_date_time(first), format_date_time(last))
+}
+
+fn join_note(join: &Join) -> String {
+    let at = widget_core::date::format_date_time(join.at);
+    match join.evidence {
+        Evidence::Unconfirmed => format!("From {at}: the recording can’t tell which save this play was loaded from, so it goes on from the latest play."),
+        Evidence::Unrecorded => format!("Before {at}: play the recorder didn’t see. This goes on from the latest recorded play."),
+        Evidence::Chosen => format!("From {at}: goes on from the play you chose."),
+        Evidence::Confirmed => format!("From {at}: goes on from the play the recording confirms."),
+    }
+}
+
+pub fn marks(branch: &Branch) -> Vec<(i32, i32, String)> {
+    use widget_core::date::format_date_time;
+    let gaps = branch.gaps.iter().map(|gap| (gap.first, gap.last, format!("Not recorded · {} – {}", format_date_time(gap.first), format_date_time(gap.last))));
+    let fork = branch.fork.map(|hour| (hour, hour, format!("Fork · {}: this history was left behind here when the game was loaded from an earlier save", format_date_time(hour))));
+    let joins = branch.joins.iter().map(|join| (join.at, join.at, format!("Fork · {}: this history goes on from a load here", format_date_time(join.at))));
+    gaps.chain(fork).chain(joins).collect()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -39,7 +115,10 @@ pub enum Act {
     PickTheme,
     PickImage,
     PickExport(app_state::settings::Theme),
-    CopySnapshot,
+    CopyDiagnostics,
+    CopyText(String),
+    CloseDetail,
+    ActivateWidget { placement: app_state::layout::PlacementId, key: scene_marks::Key },
 }
 
 impl Act {
@@ -57,12 +136,15 @@ pub struct Shown<'a> {
     pub spots: &'a [Spot],
     pub tooltips: &'a [(widget_core::Tooltip, egui::Rect)],
     pub tooltip_art: &'a BTreeMap<Arc<str>, egui::TextureId>,
+    pub country_flags: &'a BTreeMap<Arc<str>, egui::TextureId>,
     pub columns: &'a [(f32, f32)],
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
     pub header: Option<&'a HeaderShown>,
     pub diagnostics: Option<&'a str>,
     pub draft_refused: &'a crate::settings_page::DraftRefused,
+    pub detail: Option<&'a FailureDetail>,
+    pub announcement: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,12 +157,14 @@ pub struct HeaderShown {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct A11y {
+    pub id: egui::accesskit::NodeId,
     pub depth: usize,
     pub role: String,
     pub label: Option<String>,
     pub value: Option<String>,
     pub bounds: Option<egui::Rect>,
     pub focused: bool,
+    pub actions: Vec<String>,
 }
 
 pub struct Out {
@@ -171,6 +255,12 @@ impl Chrome {
         tree.iter().filter(named).rfind(|node| !["Label", "Group", "TextRun"].contains(&node.role.as_str())).or_else(|| tree.iter().filter(named).next_back()).and_then(|node| node.bounds).map(|bounds| bounds.center())
     }
 
+    pub fn find_id(&self, label: &str) -> Option<egui::accesskit::NodeId> {
+        let tree = self.tree();
+        let named = |node: &&A11y| node.label.as_deref() == Some(label) || node.value.as_deref() == Some(label);
+        tree.iter().filter(named).rfind(|node| !["Label", "Group", "TextRun"].contains(&node.role.as_str())).or_else(|| tree.iter().filter(named).next_back()).map(|node| node.id)
+    }
+
     pub fn tree(&self) -> Vec<A11y> {
         let mut out = Vec::new();
         let mut stack: Vec<(egui::accesskit::NodeId, usize)> = self.root.into_iter().map(|root| (root, 0)).collect();
@@ -230,12 +320,13 @@ impl Chrome {
                 Location::Analytics if analytics => {
                     egui::Frame::new().inner_margin(kit.space(SpaceRole::Sm) as i8).show(ui, |ui| crate::arrange::toolbar(ui, &kit, app, &mut acts));
                     let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
-                    if crate::arrange::editing(app).is_some() {
+                    let editing = crate::arrange::editing(app).is_some();
+                    if editing {
                         crate::arrange::guides(ui, &kit, rect, shown.columns);
                     }
                     central = rect;
                     scroll = offset;
-                    crate::access::join(ui, shown.semantics);
+                    crate::access::join(ui, shown.semantics, pixels_per_point * zoom, editing, &mut acts);
                 }
                 Location::Map | Location::Analytics => page(ui, &kit, shown, &mut acts),
             });
@@ -244,12 +335,23 @@ impl Chrome {
             }
             let ctx = ui.ctx().clone();
             if analytics {
-                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &mut acts);
+                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags };
+                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
                         kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art| shown.tooltip_art.get(&art.handle).copied());
                     }
                 }
+            }
+            if let Some(detail) = shown.detail {
+                detail_modal(&ctx, &kit, detail, &mut acts);
+            }
+            if let Some(text) = shown.announcement {
+                let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::NOTHING));
+                ctx.accesskit_node_builder(status.unique_id(), |node| {
+                    node.set_role(egui::accesskit::Role::Status);
+                    node.set_label(text);
+                });
             }
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
         });
@@ -267,7 +369,18 @@ impl Chrome {
             self.focus = Some(update.focus);
             for (id, node) in &update.nodes {
                 let bounds = node.bounds().map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)));
-                let shown = A11y { depth: 0, role: format!("{:?}", node.role()), label: node.label().map(str::to_owned), value: node.value().map(str::to_owned), bounds, focused: false };
+                let actions: Vec<String> = [
+                    egui::accesskit::Action::Click,
+                    egui::accesskit::Action::Focus,
+                    egui::accesskit::Action::SetValue,
+                    egui::accesskit::Action::Increment,
+                    egui::accesskit::Action::Decrement,
+                ]
+                .into_iter()
+                .filter(|action| node.supports_action(*action))
+                .map(|action| format!("{action:?}"))
+                .collect();
+                let shown = A11y { id: *id, depth: 0, role: format!("{:?}", node.role()), label: node.label().map(str::to_owned), value: node.value().map(str::to_owned), bounds, focused: false, actions };
                 self.tree.insert(*id, (shown, node.children().to_vec()));
             }
         }
@@ -400,11 +513,14 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     let field = kit_ui::field(ui, kit, search, SEARCH, search_id());
     let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
     let query = search.trim().to_lowercase();
-    let (entries, problem) = match app.library().state() {
-        Listing::NoFolder => (&[][..], Some(NO_LIBRARY.to_owned())),
-        Listing::Reading { entries, .. } | Listing::Listed { entries, .. } => (entries.as_slice(), None),
-        Listing::Failed { entries, why, .. } => (entries.as_slice(), Some(why.clone())),
+    let library = app.library();
+    let (entries, problem, folder) = match library.state() {
+        Listing::NoFolder => (&[][..], Some(NO_LIBRARY.to_owned()), None),
+        Listing::Reading { entries, folder, .. } if entries.is_empty() => (&[][..], Some(SCANNING.to_owned()), Some(folder)),
+        Listing::Reading { entries, folder, .. } | Listing::Listed { entries, folder } => (entries.as_slice(), None, Some(folder)),
+        Listing::Failed { entries, why, folder } => (entries.as_slice(), Some(why.clone()), Some(folder)),
     };
+    let troubled = problem.is_some();
     if let Some(problem) = problem {
         ui.label(kit.text(problem, TypeRole::Body, kit.c.quiet_ink));
         match app.library().state() {
@@ -413,18 +529,54 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
             _ => {}
         }
     }
-    let matching: Vec<_> = entries.iter().filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query)).collect();
-    if entered && let [only] = matching.as_slice() {
-        acts.push(Act::app(AppEvent::Load(only.path.clone())));
+    let labels = entry_labels(entries, folder.map(std::path::PathBuf::as_path));
+    let matching: Vec<_> = entries.iter().zip(&labels).filter(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query)).collect();
+    if !troubled {
+        let quiet = |ui: &mut egui::Ui, text: String| ui.label(kit.text(text, TypeRole::Body, kit.c.quiet_ink));
+        if entries.is_empty() && library.unread().is_empty() {
+            quiet(ui, EMPTY_FOLDER.to_owned());
+        } else if matching.is_empty() && !query.is_empty() {
+            quiet(ui, no_match(search.trim()));
+        }
+    }
+    if entered && let [(only, _)] = matching.as_slice() {
+        acts.push(Act::app(AppEvent::Open(only.path.clone())));
     }
     egui::ScrollArea::vertical().id_salt("library").show(ui, |ui| {
-        for entry in matching {
-            let held = app.campaigns().holding(&entry.path).is_some();
-            if kit_ui::row(ui, kit, held, &entry.name).on_hover_text(entry.path.display().to_string()).clicked() {
-                acts.push(Act::app(AppEvent::Load(entry.path.clone())));
+        for (entry, label) in matching {
+            let holder = app.campaigns().holding(&entry.path);
+            let shown = holder.is_some() && holder == app.campaigns().shown_role();
+            let text = if holder.is_some() && !shown { format!("{label} · {OPEN_ALREADY}") } else { label.clone() };
+            if kit_ui::row(ui, kit, shown, &text).on_hover_text(entry.path.display().to_string()).clicked() {
+                acts.push(Act::app(AppEvent::Open(entry.path.clone())));
             }
         }
+        for entry in library.unread() {
+            let name = entry.path.file_name().map_or_else(|| entry.name.clone(), |name| name.to_string_lossy().into_owned());
+            ui.label(kit.text(unreadable(&name, entry.unread.as_deref().unwrap_or_default()), TypeRole::Body, kit.c.quiet_ink)).on_hover_text(entry.path.display().to_string());
+        }
+        if !library.unread().is_empty() && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, READ_AGAIN).clicked() {
+            acts.push(Act::app(AppEvent::Library(LibraryEvent::Refresh)));
+        }
     });
+}
+
+pub fn entry_labels(entries: &[app_state::library::Entry], root: Option<&std::path::Path>) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| {
+            let twins = entries.iter().filter(|other| other.name.to_lowercase() == entry.name.to_lowercase()).count();
+            if twins <= 1 {
+                return entry.name.clone();
+            }
+            let parent = entry.path.parent();
+            let within = parent.zip(root).and_then(|(parent, root)| parent.strip_prefix(root).ok()).filter(|within| !within.as_os_str().is_empty());
+            match within.or_else(|| parent.and_then(std::path::Path::file_name).map(std::path::Path::new)) {
+                Some(place) => format!("{} · {}", entry.name, place.display()),
+                None => entry.path.display().to_string(),
+            }
+        })
+        .collect()
 }
 
 fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
@@ -456,10 +608,56 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
 
 fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let app = shown.app;
-    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), acts);
+    let marks = app.campaigns().shown().map(|(_, branch)| marks(branch)).unwrap_or_default();
+    let mut chosen = Vec::new();
+    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &marks, &mut |ui| history(ui, kit, app, &mut chosen), acts);
+    acts.extend(chosen);
 }
 
-fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, acts: &mut Vec<Act>) {
+fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+    let (Some(role), Some((recording, branch))) = (app.campaigns().shown_role(), app.campaigns().shown()) else { return };
+    let notes: Vec<&Join> = branch.joins.iter().filter(|join| matches!(join.evidence, Evidence::Unconfirmed | Evidence::Unrecorded | Evidence::Chosen)).collect();
+    if recording.branches.len() <= 1 && notes.is_empty() {
+        return;
+    }
+    let labels = history_labels(&recording.branches);
+    let title = format!("{HISTORY}: {}", labels.get(&branch.id).cloned().unwrap_or_default());
+    let response = ui.menu_button(title.as_str(), |ui| {
+        ui.set_max_width(kit.c.notice_max_width);
+        for other in &recording.branches {
+            if kit_ui::row(ui, kit, other.id == branch.id, &history_row(other, &labels)).clicked() {
+                if other.id != branch.id {
+                    acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::ChooseBranch(other.id))));
+                }
+                ui.close();
+            }
+        }
+        if let Some(fork) = branch.fork {
+            ui.label(kit.text(format!("Play from {} on was left behind when the game was loaded from an earlier save.", widget_core::date::format_date_time(fork)), TypeRole::Body, kit.c.quiet_ink));
+        }
+        for join in notes {
+            ui.label(kit.text(join_note(join), TypeRole::Body, kit.c.quiet_ink));
+            if join.choices.len() <= 1 && join.evidence != Evidence::Chosen {
+                continue;
+            }
+            ui.label(kit.text(GOES_ON_FROM, TypeRole::Body, kit.c.quiet_ink));
+            for choice in &join.choices {
+                if kit_ui::row(ui, kit, join.parent == choice.segment, &choice_row(choice.extent.first, choice.extent.last)).clicked() {
+                    acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: Some(choice.segment.clone()) }));
+                    ui.close();
+                }
+            }
+            if join.evidence == Evidence::Chosen && kit_ui::row(ui, kit, false, AS_RECORDED).clicked() {
+                acts.push(Act::app(AppEvent::ChooseJoin { role, segment: join.segment.clone(), parent: None }));
+                ui.close();
+            }
+        }
+    });
+    response.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.as_str()));
+}
+
+#[expect(clippy::too_many_arguments, reason = "the transport's whole input, each part from a different owner")]
+fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, marks: &[(i32, i32, String)], history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
     ui.horizontal_centered(|ui| {
         let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
         let hour = sample.map_or(first, |sample| sample.hour());
@@ -483,6 +681,7 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
                 }
             });
         });
+        history(ui);
         let date = sample.map_or_else(|| "No campaign".to_owned(), |sample| widget_core::date::format_date_time(sample.hour()));
         ui.label(kit.text(date, kit.c.date_font, kit.c.button_ink));
         ui.add_enabled_ui(sample.is_some(), |ui| {
@@ -502,6 +701,16 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
                     acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
                 } else if response.changed() {
                     acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(position.floor() as i32))));
+                }
+                let rect = response.rect;
+                let span = f64::from(last - first).max(1.0);
+                let at = |hour: i32| rect.left() + (f64::from(hour - first) / span) as f32 * rect.width();
+                for (from, to, text) in marks {
+                    let (left, right) = (at(*from), at(*to).max(at(*from) + kit.c.tab_track_pad));
+                    let area = egui::Rect::from_x_y_ranges(left..=right, rect.y_range());
+                    ui.painter().rect_filled(area, 0.0, kit.ink(kit.c.quiet_ink));
+                    let mark = ui.interact(area, ui.id().with(("timeline mark", from, to)), egui::Sense::hover()).on_hover_text(text.as_str());
+                    mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
                 }
             });
         });
@@ -612,6 +821,14 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         });
     };
     let opening = app.campaigns().shown_role().and_then(|role| app.campaigns().slot(role)).is_some_and(|slot| matches!(slot.state(), Campaign::Opening { .. }));
+    let failed = app.campaigns().shown_role().and_then(|role| app.campaigns().slot(role)).and_then(|slot| match slot.state() {
+        Campaign::Failed { why, .. } => Some(why.as_str()),
+        _ => None,
+    });
+    if let (Some(why), Location::Map | Location::Analytics) = (failed, app.location()) {
+        message(ui, NOT_OPENED, why);
+        return;
+    }
     match app.location() {
         Location::Map => match shown.map {
             Some(app_state::map::MapView::Failed { why, .. }) => {
@@ -638,6 +855,27 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     }
 }
 
+fn detail_modal(ctx: &egui::Context, kit: &Kit, detail: &FailureDetail, acts: &mut Vec<Act>) {
+    kit_ui::modal(ctx, kit, "failure details", |ui| {
+        kit_ui::heading(ui, kit, &format!("{} · {FAILURE_DETAILS}", detail.title));
+        let mut text = detail.detail.as_str();
+        egui::ScrollArea::vertical().id_salt("failure details text").max_height(kit.c.picker_height).show(ui, |ui| {
+            ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+        });
+        ui.horizontal(|ui| {
+            if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, COPY_DETAILS).clicked() {
+                acts.push(Act::CopyText(detail.detail.clone()));
+            }
+            if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CLOSE_DETAILS).clicked() {
+                acts.push(Act::CloseDetail);
+            }
+        });
+    });
+    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        acts.push(Act::CloseDetail);
+    }
+}
+
 pub fn role_name(role: Role) -> String {
     format!("campaign {}", role.0)
 }
@@ -654,10 +892,10 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, false));
         let mut acts = Vec::new();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &mut acts));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &mut |_| {}, &mut acts));
         for _ in 0..2 {
             out.textures_delta.clear();
-            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &mut acts));
+            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &mut |_| {}, &mut acts));
         }
         out.textures_delta.clear();
         let status: Vec<egui::Color32> = out

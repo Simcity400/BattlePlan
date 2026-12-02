@@ -14,7 +14,7 @@ use timeline::Span;
 use views::{OptionValue, View};
 use widget_core::model::{Paint, RowKey};
 use widget_core::testing::MonoMeasure;
-use widget_core::{Body, Ctx, Fixed, Text, TextValue, Value};
+use widget_core::{Body, Ctx, Fixed, Text, TextValue};
 use widget_time_chart::{Answer, TimeChart};
 
 const MOVE: i32 = 24;

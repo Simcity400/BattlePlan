@@ -14,8 +14,76 @@ use crate::testing::{Chunking, assert_pin, check_dataset, check_units, countries
 
 fn all_units() -> Vec<(Registration, Instance)> {
     catalogue::datasets()
+        .chain(std::iter::once(Registration::Stream(&DIARY_SET)))
         .flat_map(|registration| instances_of(registration.descriptor()).into_iter().map(move |instance| (registration, instance)))
         .collect()
+}
+
+static DIARY: dataset::Descriptor = dataset::Descriptor {
+    name: "test.factory-diary",
+    version: 1,
+    title: "Factory diary",
+    shape: dataset::Shape::Log,
+    key: "One occurrence for each country slot's first military count of the stretch, amended by every later count",
+    columns: &[dataset::ColumnSpec::new("military", dataset::CellKind::Value, "The slot's military count"), dataset::ColumnSpec::new("slot", dataset::CellKind::Value, "The slot").indexed()],
+    cadence: dataset::Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "Dark while factories are not complete or no session recorded",
+};
+
+static DIARY_SET: dataset::StreamDataset = dataset::StreamDataset {
+    descriptor: &DIARY,
+    inputs: &[dataset::fold::Input { table: TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
+    kind: dataset::Kind::Log,
+    seed: dataset::Seed::RunStart,
+    open: |_, _| Box::new(Diary { out: dataset::log::LogOut::new(&DIARY), born: std::collections::BTreeMap::new() }),
+};
+
+struct Diary {
+    out: dataset::log::LogOut,
+    born: std::collections::BTreeMap<u64, i32>,
+}
+
+impl dataset::Stream for Diary {
+    fn hour(&mut self, at: &dataset::Hour<'_>) {
+        self.out.begin(at.hour);
+        if at.fresh {
+            self.born.clear();
+        }
+        let factories = at.input(0);
+        if !factories.complete() {
+            self.out.dark(dataset::stream::Dark::Blind(std::sync::Arc::from(factories.refusal(TableId::CountryFactories))));
+            return;
+        }
+        self.out.lit();
+        let column = dataset::fold::column(TableId::CountryFactories, "military_total_raw");
+        let rows = if factories.whole { factories.rows() } else { factories.touched() };
+        for (slot, key) in rows {
+            let id = u64::try_from(key).unwrap_or(u64::MAX);
+            let cells = vec![factories.number(column, slot).map_or(Cell::Empty, Cell::Int), Cell::Empty];
+            match self.born.get(&id) {
+                Some(&born) => self.out.amend(dataset::log::Amendment { born, id, cells: cells.clone(), children: vec![dataset::log::Child { hour: at.hour, cells }] }),
+                None => {
+                    self.born.insert(id, at.hour);
+                    self.out.born(dataset::log::Birth { id, index: vec![(1, id % 7)], cells, children: Vec::new() });
+                }
+            }
+        }
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.out.begin(hour);
+        self.out.dark(dataset::stream::Dark::Gap(std::sync::Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
 }
 
 pub(crate) fn instances() -> Vec<(&'static Dataset, Instance)> {
@@ -68,15 +136,46 @@ fn cases() -> u32 {
     std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
-    #[test]
-    fn a_datasets_stored_state_is_a_function_of_the_recording(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), order in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12, boundary in any::<bool>(), renew in any::<bool>()) {
-        let (plan, cuts) = at_stretch_starts(plan, cuts, boundary, renew);
-        let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
-        let kill = kill.0.then_some((kill.1, kill.2));
-        check_units(&plan.write(), &all_units(), &Chunking { cuts: &cuts, order: &order, kill, commit }).map_err(TestCaseError::fail)?;
-    }
+const SHARDS: usize = 8;
+
+fn shard(of: usize) -> Vec<(Registration, Instance)> {
+    all_units().into_iter().enumerate().filter(|(at, _)| at % SHARDS == of).map(|(_, unit)| unit).collect()
+}
+
+macro_rules! stored_state {
+    ($($name:ident: $of:expr),* $(,)?) => {
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
+            $(
+                #[test]
+                fn $name(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), order in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12, boundary in any::<bool>(), renew in any::<bool>()) {
+                    let (plan, cuts) = at_stretch_starts(plan, cuts, boundary, renew);
+                    let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
+                    let kill = kill.0.then_some((kill.1, kill.2));
+                    check_units(&plan.write(), &shard($of), &Chunking { cuts: &cuts, order: &order, kill, commit }).map_err(TestCaseError::fail)?;
+                }
+            )*
+        }
+    };
+}
+
+stored_state! {
+    a_datasets_stored_state_is_a_function_of_the_recording_0: 0,
+    a_datasets_stored_state_is_a_function_of_the_recording_1: 1,
+    a_datasets_stored_state_is_a_function_of_the_recording_2: 2,
+    a_datasets_stored_state_is_a_function_of_the_recording_3: 3,
+    a_datasets_stored_state_is_a_function_of_the_recording_4: 4,
+    a_datasets_stored_state_is_a_function_of_the_recording_5: 5,
+    a_datasets_stored_state_is_a_function_of_the_recording_6: 6,
+    a_datasets_stored_state_is_a_function_of_the_recording_7: 7,
+}
+
+#[test]
+fn every_catalogued_unit_is_in_exactly_one_shard_of_the_stored_state_property() {
+    let all = all_units().len();
+    let sharded: usize = (0..SHARDS).map(|of| shard(of).len()).sum();
+    assert_eq!(sharded, all, "the shards of the stored-state property cover every catalogued unit once");
+    assert!((0..SHARDS).all(|of| !shard(of).is_empty()), "no shard is empty: {all} units over {SHARDS} shards");
 }
 
 fn day(mut hours: Vec<HourPlan>) -> Vec<HourPlan> {
@@ -112,6 +211,8 @@ fn catalogue_enumeration_covers_every_registered_dataset_and_its_parameter_choic
     assert!(listed.contains(&"world.countries".to_owned()));
     assert!(listed.contains(&"world.score".to_owned()));
     assert!(listed.contains(&"diplomacy.subjects".to_owned()));
+    assert!(listed.contains(&"economy.market-ledger".to_owned()), "the property bakes log datasets too");
+    assert!(listed.contains(&"test.factory-diary".to_owned()), "and a log that amends and children its occurrences on the generated campaigns");
 }
 
 #[test]

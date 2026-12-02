@@ -250,7 +250,8 @@ fn execute(args: &[String]) -> io::Result<i32> {
             return Ok(interrupted_check());
         }
         differed |= p.first_difference.is_some();
-        pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference }));
+        let not_covered: Vec<_> = p.not_covered.iter().map(|(view, why)| json!({ "view": view, "why": why })).collect();
+        pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference, "notCovered": not_covered }));
     }
     let hours = dataset::hours(opened.span);
     let total = report.as_ref().map(crate::Report::total).unwrap_or_default();

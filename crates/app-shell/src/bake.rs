@@ -104,7 +104,7 @@ pub fn part(damage: &dashboard_engine::Damage) -> Part {
 }
 
 pub fn damage(part: &Part) -> Result<dashboard_engine::Damage, String> {
-    let descriptor = dataset::find(&part.dataset).ok_or_else(|| format!("No dataset is named {}.", part.dataset))?;
+    let descriptor = ::catalogue::dataset(&part.dataset).ok_or_else(|| format!("No dataset is named {}.", part.dataset))?.descriptor();
     let params = descriptor.params(part.params.iter().map(|(name, value)| (name.as_str(), value.as_str()))).map_err(|error| error.to_string())?;
     let chunk = timeline::Span::new(part.first, part.last).ok_or_else(|| format!("Hours {} to {} are not a span.", part.first, part.last))?;
     Ok(dashboard_engine::Damage { instance: descriptor.instance(params), chunk })
@@ -246,6 +246,16 @@ mod tests {
             Order { program: root.join("System32").join("PING.EXE"), args: ["-n", "60", "127.0.0.1"].map(OsString::from).into() }
         } else {
             Order { program: PathBuf::from("/bin/sleep"), args: vec!["60".into()] }
+        }
+    }
+
+    #[test]
+    fn a_damaged_part_of_every_registered_dataset_is_identified_for_repair() {
+        let chunk = timeline::Span::new(0, 47).unwrap();
+        for registration in ::catalogue::datasets() {
+            let descriptor = registration.descriptor();
+            let reported = dashboard_engine::Damage { instance: descriptor.instance(descriptor.defaults()), chunk };
+            assert_eq!(damage(&part(&reported)), Ok(reported.clone()), "{} is read by the store, so its damage can be repaired", descriptor.name);
         }
     }
 
