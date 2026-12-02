@@ -70,9 +70,13 @@ pub fn planned(instance: &dataset::Instance) -> impl Fn(&Wants) -> bool + '_ {
     move |wants: &Wants| default(instance) || wants.also.contains(&label)
 }
 
+pub fn workers() -> usize {
+    std::thread::available_parallelism().map_or(1, |cores| cores.get().saturating_sub(1).max(1))
+}
+
 pub fn order(baker: &Baker, recording: &Path, branch: u64, from: Option<i32>, cache: &Path, content_cache: &Path, joins: &BTreeMap<u64, u64>, wants: &Wants) -> Order {
     let mut args = baker.prefix.clone();
-    args.extend([recording.into(), "--cache".into(), cache.into(), "--branch".into(), branch.to_string().into(), "--content-cache".into(), content_cache.into()]);
+    args.extend([recording.into(), "--cache".into(), cache.into(), "--branch".into(), branch.to_string().into(), "--content-cache".into(), content_cache.into(), "--workers".into(), workers().to_string().into()]);
     if let Some(hour) = from {
         args.extend(["--from".into(), hour.to_string().into()]);
     }
@@ -300,7 +304,8 @@ mod tests {
     fn the_bake_is_asked_for_the_shown_branch_into_the_app_s_own_cache() {
         let root = std::env::temp_dir();
         let (exe, recording, cache, content) = (root.join("battleplan-absent.exe"), root.join("r.battleplan"), root.join("data"), root.join("viewer"));
-        let rest: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--content-cache".as_ref(), content.as_os_str(), "--from".as_ref(), "40".as_ref(), "--join".as_ref(), "3:2".as_ref()].into_iter().map(OsString::from).collect();
+        let workers = workers().to_string();
+        let rest: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--content-cache".as_ref(), content.as_os_str(), "--workers".as_ref(), workers.as_ref(), "--from".as_ref(), "40".as_ref(), "--join".as_ref(), "3:2".as_ref()].into_iter().map(OsString::from).collect();
         let worker = order(&Baker::worker(exe.clone()), &recording, 7, Some(40), &cache, &content, &[(3, 2)].into(), &Wants::default());
         let mut expected = vec![OsString::from(WORKER)];
         expected.extend(rest.iter().cloned());
