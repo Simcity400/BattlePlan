@@ -2,7 +2,6 @@ use content_reader_layers::{ResolveOptions, ResolvedLayers};
 use content_reader_gui::flags::FlagSet;
 use content_reader_image::Rgba8Image;
 use replay_data::identity::Identity;
-use serde::Serialize;
 use std::io;
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
@@ -29,7 +28,7 @@ impl Drop for BackgroundPriority {
 
 const MAX_FLAG_EDGE: u32 = 128;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlagImage {
     pub width: u32,
     pub height: u32,
