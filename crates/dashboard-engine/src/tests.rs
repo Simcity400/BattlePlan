@@ -1199,6 +1199,7 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
         0,
         crate::Presentation {
             title: Some("Frontline Force".into()),
+            icon: None,
             subtitle: Some("Zedland".into()),
             country: Some(CountryChip { label: "Following".into(), art: None }),
             views: Some(ViewSwitch { label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),

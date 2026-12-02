@@ -279,15 +279,15 @@ pub fn size(kind: CardKind) -> (f32, f32) {
 }
 
 pub fn frame(kind: CardKind, playing: bool) -> FrameContent {
-    let (title, summary) = match kind {
-        CardKind::Heroes => (format!("{} at a glance", NAMES[0]), "Followed country"),
-        CardKind::Sections => ("General career".to_owned(), "Dossier"),
-        CardKind::MissingHero => (format!("{} at a glance", NAMES[4]), "Partly recorded"),
-        CardKind::LongText => ("National spirits".to_owned(), "5 held"),
-        CardKind::Narrow => ("War goals".to_owned(), "5 goals"),
+    let (title, summary, icon) = match kind {
+        CardKind::Heroes => (format!("{} at a glance", NAMES[0]), "Followed country", widget_core::Icon::Grid),
+        CardKind::Sections => ("General career".to_owned(), "Dossier", widget_core::Icon::History),
+        CardKind::MissingHero => (format!("{} at a glance", NAMES[4]), "Partly recorded", widget_core::Icon::Grid),
+        CardKind::LongText => ("National spirits".to_owned(), "5 held", widget_core::Icon::Star),
+        CardKind::Narrow => ("War goals".to_owned(), "5 goals", widget_core::Icon::Handshake),
     };
     FrameContent {
-        icon: Some(Art::new(format!("icon:{title}"), title.chars().next().map(String::from).unwrap_or_default())),
+        icon: Some(icon.art()),
         title: title.into(),
         subtitle: None,
         summary: Some(summary.into()),
