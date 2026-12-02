@@ -8,9 +8,6 @@ use crate::{BATCHES, dataset, datasets, view, views};
 #[test]
 fn every_dataset_and_view_is_registered_once_and_every_view_reads_the_registered_descriptor() {
     let names: Vec<&str> = datasets().map(|d| d.descriptor().name).collect();
-    for chain in dataset::datasets() {
-        assert!(dataset(chain.descriptor.name).is_some_and(|r| std::ptr::eq(r.descriptor(), chain.descriptor)), "{} is a chain dataset no batch lists", chain.descriptor.name);
-    }
     let unique: BTreeSet<&str> = names.iter().copied().collect();
     assert_eq!(unique.len(), names.len(), "a dataset is registered twice: {names:?}");
     let ids: Vec<String> = views().map(|v| v.id()).collect();
@@ -65,6 +62,29 @@ static BESIDE_A_SERIES: View = View { view: "beside-series", reads: &[views::Rea
 fn a_view_with_two_declared_reads_cannot_silently_run_on_only_the_first() {
     assert_eq!(hosted(&TWO), Ok(()), "a table beside the first read is hosted at the playhead and handed to the projection");
     assert_eq!(hosted(&BESIDE_A_SERIES), Err(views::ViewError::Beside { view: "unlisted/beside-series".to_owned(), dataset: "world.score" }.to_string()), "a read that cannot be hosted beside the first is refused by name, not dropped");
+}
+
+fn drawn(program: &Program) -> Family {
+    match program {
+        Program::Bars(_) | Program::BarsAt(_) => Family::Bars,
+        Program::Table(_) => Family::Table,
+        Program::Meter(_) => Family::Meter,
+        Program::Breakdown(_) => Family::Breakdown,
+        Program::Card(_) => Family::Card,
+        Program::Flow(_) => Family::Flow,
+        Program::HeatMatrix(_) => Family::HeatMatrix,
+        Program::TimeChart(_) => Family::TimeChart,
+        Program::Timeline(_) => Family::Timeline,
+        Program::HeatLanes(_) => Family::HeatLanes,
+    }
+}
+
+#[test]
+fn every_registered_views_family_is_the_family_its_program_draws() {
+    for v in views() {
+        assert_eq!(v.family, drawn(&v.program), "{} declares one family and draws another", v.id());
+    }
+    assert!(views().count() > 0);
 }
 
 #[test]

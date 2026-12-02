@@ -515,7 +515,7 @@ fn folded(dataset: &str, hours: u32, mut write: impl FnMut(&mut replay_journal::
     let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
     let (bytes, _) = replay_journal::fixtures::written(writers, b"engine tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
     let recording = Recording::open(bytes).unwrap();
-    let dataset = dataset::dataset(dataset).unwrap();
+    let Some(dataset::Registration::Chain(dataset)) = ::catalogue::dataset(dataset) else { panic!("{dataset} is a registered table chain") };
     let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
     let mut fold = (dataset.open)(&instance, &Facts::default());
     let mut readers: Vec<TableReader> = dataset
