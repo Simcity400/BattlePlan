@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use dataset::definitions::{Definitions, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::resources::{ResourceDefs, ResolvedResource};
 use dataset::rows::{Population, count, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Fixed, TextValue, Value};
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::factions::{FACTION, columns, key, link, text};
 
@@ -19,12 +21,12 @@ pub static FACTION_POOLS: Descriptor = Descriptor {
     version: 2,
     title: "Faction pooled strength",
     shape: Shape::Table,
-    key: "faction#id/manpower for a faction's manpower pool, faction#id/manpower#n for its n-th contribution, faction#id/resource#n for the resource in its n-th slot, faction#id/research for a faction's research pool, faction#id/research#n for its n-th sharing member, faction#id/doctrine#n for its n-th shared doctrine; pool/research and pool/doctrine carry per-pool refusals when FactionResearch or FactionDoctrine is not complete",
+    key: "faction#id/manpower for a faction's manpower pool, faction#id/manpower#n for its n-th contribution, faction#id/resource#n for the resource in its n-th slot, faction#id/research for a faction's research pool, faction#id/research#n for its n-th sharing member, faction#id/doctrine#n for its n-th shared doctrine; pool/manpower, pool/resources, pool/unlocks, pool/research and pool/doctrine carry per-pool refusals when their table is not complete",
     columns: &[FACTION, POOL, NAME, PAINT, ART, TAG, MANPOWER, AMOUNT],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A contributor, resource or doctrine the recording cannot name is not recorded with why; a faction's manpower or research pool not unlocked is not applicable, and a faction with neither a contribution nor a recorded unlock has no manpower rows; the hour is refused, naming why, while FactionManpower, FactionResources or FactionUnlocks is not complete or who holds each tag is not known; while FactionResearch or FactionDoctrine is not complete, pool/research or pool/doctrine carries its refusal",
+    missing: "Each pool (manpower, resources, research, doctrine) is read independently: while a pool's own table is not complete, its pool/* status row carries the refusal while complete pools still show; a contributor, resource or doctrine the recording cannot name (or whose name holds an unexpanded scripted expression) is not recorded with why",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -40,6 +42,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
         Input { table: TableId::FactionResearch, columns: &["scientist_base_raw", "countries"], keyed: false },
         Input { table: TableId::FactionDoctrine, columns: &["token"], keyed: false },
+        Input { table: TableId::ReservedCountryNaming, columns: &["tag"], keyed: false },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
@@ -55,25 +58,42 @@ const TOKENS_AT: usize = 6;
 const LINKS_AT: usize = 7;
 const RESEARCH_AT: usize = 8;
 const DOCTRINE_AT: usize = 9;
+const RESERVED_AT: usize = 10;
 
+const STATUS_MANPOWER_ID: u128 = (1u128 << 127) | 1;
+const STATUS_RESOURCES_ID: u128 = (1u128 << 127) | 2;
 const STATUS_RESEARCH_ID: u128 = (1u128 << 127) | 3;
+const STATUS_UNLOCKS_ID: u128 = (1u128 << 127) | 4;
 const STATUS_DOCTRINE_ID: u128 = (1u128 << 127) | 5;
 
 pub const MANPOWER_POOL: &str = "manpower";
 pub const RESOURCE_POOL: &str = "resources";
 pub const RESEARCH_POOL: &str = "research";
 pub const DOCTRINE_POOL: &str = "doctrine";
+pub const MANPOWER_STATUS_KEY: &str = "pool/manpower";
+pub const RESOURCES_STATUS_KEY: &str = "pool/resources";
+pub const UNLOCKS_STATUS_KEY: &str = "pool/unlocks";
 pub const RESEARCH_STATUS_KEY: &str = "pool/research";
 pub const DOCTRINE_STATUS_KEY: &str = "pool/doctrine";
 pub const LOCKED: &str = "This faction has not unlocked its manpower pool at this hour";
 pub const RESEARCH_LOCKED: &str = "This faction has not unlocked its research sharing pool at this hour";
 pub const NO_RESEARCH_ROW: &str = "Faction research sharing has no row at this hour";
-const RESERVED: &str = "The contribution names the reserved country (id 0), which no slot holds";
+const NO_RESERVED: &str = "Country zero has no unique reserved name";
+const RESERVED_NOT_UTF8: &str = "The reserved country's tag is not UTF-8";
 const NO_DEFINITION: &str = "This resource slot has no recorded definition at this hour";
 const DISAGREES: &str = "This resource slot's token disagrees with its recorded definition";
-const NO_SPELLING: &str = "The resource's token has no recorded spelling";
 const NO_DOCTRINE_SPELLING: &str = "The doctrine's token has no recorded spelling";
 const UNSCALED: &str = "The recorded amount does not fit a number the chart can show";
+
+pub(crate) fn reject_scripted(value: TextValue, what: &str) -> TextValue {
+    let Some(s) = value.text().map(Text::as_str) else { return value };
+    let Some(open) = s.find('[') else { return value };
+    let end = s[open..].find(']').map_or(s.len(), |at| open + at + 1);
+    TextValue::NotRecorded(reason(&format!(
+        "{what} holds the scripted expression {:?}, which the game evaluates for the faction and viewer at the hour",
+        &s[open..end]
+    )))
+}
 
 pub fn total_key(faction: &str) -> String {
     format!("{faction}/{MANPOWER_POOL}")
@@ -102,6 +122,7 @@ struct Read<'a> {
     links: In<'a>,
     definitions: In<'a>,
     tokens: In<'a>,
+    reserved: In<'a>,
     held: &'a Holders,
 }
 
@@ -119,12 +140,15 @@ struct Fields {
     scientist_base: usize,
     research_countries: usize,
     doctrine_token: usize,
+    reserved_tag: usize,
 }
 
 pub struct FactionPools {
     shown: Shown<u128>,
     fields: Fields,
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    resource_defs: ResourceDefs,
     seen: bool,
     refused: bool,
 }
@@ -144,13 +168,45 @@ impl FactionPools {
             scientist_base: fold::column(TableId::FactionResearch, "scientist_base_raw"),
             research_countries: fold::column(TableId::FactionResearch, "countries"),
             doctrine_token: fold::column(TableId::FactionDoctrine, "token"),
+            reserved_tag: fold::column(TableId::ReservedCountryNaming, "tag"),
         };
-        Self { shown: Shown::new(columns(&FACTION_POOLS)), fields, names: Arc::clone(&facts.names), seen: false, refused: false }
+        Self {
+            shown: Shown::new(columns(&FACTION_POOLS)),
+            fields,
+            names: Arc::clone(&facts.names),
+            definitions: Arc::clone(&facts.definitions),
+            resource_defs: ResourceDefs::new(),
+            seen: false,
+            refused: false,
+        }
     }
 
     fn member(&self, read: &Read<'_>, raw: u32) -> [Cell; 4] {
         if raw == 0 {
-            return missing_who(RESERVED);
+            if !read.reserved.complete() {
+                return missing_who(&read.reserved.refusal(TableId::ReservedCountryNaming));
+            }
+            let rows = read.reserved.rows();
+            if rows.len() != 1 {
+                return missing_who(NO_RESERVED);
+            }
+            let Some(bytes) = read.reserved.text(self.fields.reserved_tag, rows[0].0) else {
+                return missing_who(NO_RESERVED);
+            };
+            let Ok(tag) = std::str::from_utf8(bytes) else {
+                return missing_who(RESERVED_NOT_UTF8);
+            };
+            if tag.is_empty() {
+                return missing_who(NO_RESERVED);
+            }
+            let display = match self.names.get(tag) {
+                Ok(Some(localised)) => Text::new(localised).map_or_else(|_| TextValue::NotRecorded(reason(NO_RESERVED)), TextValue::Known),
+                _ => Text::new(tag).map_or_else(|_| TextValue::NotRecorded(reason(NO_RESERVED)), TextValue::Known),
+            };
+            return [Cell::Text(display), Cell::Paint(Paint::Series(0)), Cell::Art(dataset::art::flag([tag], tag)), text(tag)];
+        }
+        if let Some(why) = read.held.holding().refused() {
+            return missing_who(why);
         }
         if !read.links.complete() {
             return missing_who(&read.links.refusal(TableId::CountryLinks));
@@ -164,25 +220,23 @@ impl FactionPools {
         }
     }
 
-    fn resource(&self, read: &Read<'_>, ordinal: u32, token: Option<i64>) -> [Cell; 4] {
-        let named = (|| -> Result<String, String> {
-            for (table, id) in [(&read.definitions, TableId::ResourceDefinitions), (&read.tokens, TableId::LexicalTokens)] {
-                if !table.complete() {
-                    return Err(table.refusal(id));
-                }
-            }
-            let definition = read.definitions.find(u128::from(ordinal)).ok_or(NO_DEFINITION)?;
-            let token = token.filter(|&token| read.definitions.number(self.fields.definition, definition) == Some(token)).ok_or(DISAGREES)?;
-            let spelled = u32::try_from(token).ok().and_then(|token| read.tokens.find(u128::from(token))).and_then(|at| read.tokens.text(self.fields.literal, at)).ok_or(NO_SPELLING)?;
-            std::str::from_utf8(spelled).map(str::to_owned).map_err(|_| NO_SPELLING.to_owned())
-        })();
+    fn resource(&self, read: &Read<'_>, resolved: &BTreeMap<u32, ResolvedResource>, ordinal: u32, token: Option<i64>) -> [Cell; 4] {
         let paint = Cell::Paint(Paint::Series((ordinal % 256) as u8));
-        match named {
-            Ok(spelling) => {
-                let name = self.names.text(&game_model::resources::name_key(&spelling));
-                [Cell::Text(name), paint, Cell::Art(dataset::art::resource(&spelling, ordinal, spelling.as_str())), Cell::Empty]
+        if !read.definitions.complete() {
+            return [Cell::Text(TextValue::NotRecorded(reason(&read.definitions.refusal(TableId::ResourceDefinitions)))), paint, Cell::Empty, Cell::Empty];
+        }
+        let Some(definition) = read.definitions.find(u128::from(ordinal)) else {
+            return [Cell::Text(TextValue::NotRecorded(reason(NO_DEFINITION))), paint, Cell::Empty, Cell::Empty];
+        };
+        if token.filter(|&tok| read.definitions.number(self.fields.definition, definition) == Some(tok)).is_none() {
+            return [Cell::Text(TextValue::NotRecorded(reason(DISAGREES))), paint, Cell::Empty, Cell::Empty];
+        }
+        match resolved.get(&ordinal) {
+            Some(entry) => {
+                let art = entry.art().map_or(Cell::Empty, Cell::Art);
+                [Cell::Text(entry.name.clone()), Cell::Paint(entry.paint()), art, Cell::Empty]
             }
-            Err(why) => [Cell::Text(TextValue::NotRecorded(reason(&why))), paint, Cell::Empty, Cell::Empty],
+            None => [Cell::Text(TextValue::NotRecorded(reason(&self.resource_defs.missing_reason(ordinal)))), paint, Cell::Empty, Cell::Empty],
         }
     }
 
@@ -199,7 +253,39 @@ impl FactionPools {
             std::str::from_utf8(spelled).map(str::to_owned).map_err(|_| NO_DOCTRINE_SPELLING.to_owned())
         })();
         match named {
-            Ok(spelling) => [Cell::Text(self.names.text(&spelling)), Cell::Empty, Cell::Empty, Cell::Empty],
+            Ok(spelling) => {
+                let (name, art) = match self.definitions.doctrine_folder(&spelling) {
+                    Ok(Some(info)) => {
+                        let name = match info.name_key {
+                            Ok(Some(key)) => self.names.text(&key),
+                            Ok(None) => self.names.text(&spelling),
+                            Err(why) => Text::new(&spelling).map_or_else(
+                                |_| TextValue::NotRecorded(reason(&why)),
+                                |text| TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
+                            ),
+                        };
+                        let art = match info.icon {
+                            Ok(Some(sprite)) => {
+                                let short: String = name.text().map_or(spelling.as_str(), Text::as_str).chars().take(12).collect();
+                                Cell::Art(dataset::art::sprite(&sprite, short))
+                            }
+                            Ok(None) | Err(_) => Cell::Empty,
+                        };
+                        (name, art)
+                    }
+                    Ok(None) => (self.names.text(&spelling), Cell::Empty),
+                    Err(why) if why == NOT_OPENED => (self.names.text(&spelling), Cell::Empty),
+                    Err(why) => (
+                        Text::new(&spelling).map_or_else(
+                            |_| TextValue::NotRecorded(reason(&why)),
+                            |text| TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
+                        ),
+                        Cell::Empty,
+                    ),
+                };
+                let name = reject_scripted(name, &format!("Doctrine {spelling}"));
+                [Cell::Text(name), Cell::Empty, art, Cell::Empty]
+            }
             Err(why) => [Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty, Cell::Empty, Cell::Empty],
         }
     }
@@ -223,40 +309,82 @@ impl FactionPools {
     ) -> BTreeMap<u128, (RowKey, Vec<Cell>)> {
         let f = self.fields;
         let mut rows = BTreeMap::new();
-        let mut contributions: BTreeMap<u64, Vec<i64>> = BTreeMap::new();
-        let unlocked: BTreeMap<u64, bool> = unlocks.rows().into_iter().map(|(row, faction)| (faction as u64, unlocks.number(f.unlocked, row).is_some_and(|open| open != 0))).collect();
-        for (row, entry) in manpower.rows() {
-            let (faction, ordinal) = ((entry >> 32) as u64, entry as u32);
-            let value = manpower.number(f.value, row);
-            contributions.entry(faction).or_default().extend(value);
-            if unlocked.get(&faction) == Some(&false) {
-                continue;
-            }
-            let faction_key = key(faction);
-            let mut cells = vec![text(&faction_key), text(MANPOWER_POOL)];
-            cells.extend(self.member(read, manpower.number(f.country, row).and_then(|raw| u32::try_from(raw).ok()).unwrap_or(0)));
-            cells.extend([count(value, Some("This contribution was not recorded at this hour"), None), Cell::Empty]);
-            rows.insert(u128::from(faction) << 40 | 1 << 32 | u128::from(ordinal), (RowKey::new(format!("{faction_key}/{MANPOWER_POOL}#{ordinal}")), cells));
+        let unlocks_complete = unlocks.complete();
+        if !unlocks_complete {
+            let why = format!("Faction pool unlocks are not known at this hour: {}", unlocks.refusal(TableId::FactionUnlocks));
+            rows.insert(
+                STATUS_UNLOCKS_ID,
+                (
+                    RowKey::new(UNLOCKS_STATUS_KEY),
+                    vec![Cell::Empty, text(MANPOWER_POOL), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Value(Value::NotRecorded(reason(&why))), Cell::Value(Value::NotRecorded(reason(&why)))],
+                ),
+            );
         }
-        let factions: BTreeSet<u64> = unlocked.keys().chain(contributions.keys()).copied().collect();
-        for faction in factions {
-            let faction_key = key(faction);
-            let total = manpower_total(unlocked.get(&faction) == Some(&false), contributions.get(&faction).map_or(&[][..], Vec::as_slice));
-            let mut cells = vec![text(&faction_key), text(MANPOWER_POOL)];
-            cells.extend([Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Value(total), Cell::Empty]);
-            rows.insert(u128::from(faction) << 40, (RowKey::new(total_key(&faction_key)), cells));
-        }
-        for (row, entry) in resources.rows() {
-            let (faction, ordinal) = ((entry >> 32) as u64, entry as u32);
-            let raw = resources.number(f.raw, row);
-            if ordinal == 0 && raw == Some(0) {
-                continue;
+        if !manpower.complete() {
+            let why = format!("Faction manpower pool is not known at this hour: {}", manpower.refusal(TableId::FactionManpower));
+            rows.insert(
+                STATUS_MANPOWER_ID,
+                (
+                    RowKey::new(MANPOWER_STATUS_KEY),
+                    vec![Cell::Empty, text(MANPOWER_POOL), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Value(Value::NotRecorded(reason(&why))), Cell::Value(Value::NotRecorded(reason(&why)))],
+                ),
+            );
+        } else {
+            let mut contributions: BTreeMap<u64, Vec<i64>> = BTreeMap::new();
+            let unlocked: BTreeMap<u64, bool> = if unlocks_complete {
+                unlocks.rows().into_iter().map(|(row, faction)| (faction as u64, unlocks.number(f.unlocked, row).is_some_and(|open| open != 0))).collect()
+            } else {
+                BTreeMap::new()
+            };
+            for (row, entry) in manpower.rows() {
+                let (faction, ordinal) = ((entry >> 32) as u64, entry as u32);
+                let value = manpower.number(f.value, row);
+                contributions.entry(faction).or_default().extend(value);
+                if unlocked.get(&faction) == Some(&false) {
+                    continue;
+                }
+                let faction_key = key(faction);
+                let mut cells = vec![text(&faction_key), text(MANPOWER_POOL)];
+                let member_cells = match manpower.number(f.country, row).and_then(|raw| u32::try_from(raw).ok()) {
+                    Some(raw) => self.member(read, raw),
+                    None => missing_who("This contributor was not recorded at this hour"),
+                };
+                cells.extend(member_cells);
+                cells.extend([count(value, Some("This contribution was not recorded at this hour"), None), Cell::Empty]);
+                rows.insert(u128::from(faction) << 40 | 1 << 32 | u128::from(ordinal), (RowKey::new(format!("{faction_key}/{MANPOWER_POOL}#{ordinal}")), cells));
             }
-            let faction_key = key(faction);
-            let mut cells = vec![text(&faction_key), text(RESOURCE_POOL)];
-            cells.extend(self.resource(read, ordinal, resources.number(f.token, row)));
-            cells.extend([Cell::Empty, raw.map_or_else(|| Cell::Value(Value::NotRecorded(reason("This pooled amount was not recorded at this hour"))), amount)]);
-            rows.insert(u128::from(faction) << 40 | 2 << 32 | u128::from(ordinal), (RowKey::new(format!("{faction_key}/resource#{ordinal}")), cells));
+            let factions: BTreeSet<u64> = unlocked.keys().chain(contributions.keys()).copied().collect();
+            for faction in factions {
+                let faction_key = key(faction);
+                let total = manpower_total(unlocked.get(&faction) == Some(&false), contributions.get(&faction).map_or(&[][..], Vec::as_slice));
+                let mut cells = vec![text(&faction_key), text(MANPOWER_POOL)];
+                cells.extend([Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Value(total), Cell::Empty]);
+                rows.insert(u128::from(faction) << 40, (RowKey::new(total_key(&faction_key)), cells));
+            }
+        }
+        if !resources.complete() {
+            let why = format!("Faction resources pool is not known at this hour: {}", resources.refusal(TableId::FactionResources));
+            rows.insert(
+                STATUS_RESOURCES_ID,
+                (
+                    RowKey::new(RESOURCES_STATUS_KEY),
+                    vec![Cell::Empty, text(RESOURCE_POOL), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Value(Value::NotRecorded(reason(&why)))],
+                ),
+            );
+        } else {
+            let resolved = self.resource_defs.resolved(&read.tokens, &self.names);
+            for (row, entry) in resources.rows() {
+                let (faction, ordinal) = ((entry >> 32) as u64, entry as u32);
+                let raw = resources.number(f.raw, row);
+                if ordinal == 0 && raw == Some(0) {
+                    continue;
+                }
+                let faction_key = key(faction);
+                let mut cells = vec![text(&faction_key), text(RESOURCE_POOL)];
+                cells.extend(self.resource(read, &resolved, ordinal, resources.number(f.token, row)));
+                cells.extend([Cell::Empty, raw.map_or_else(|| Cell::Value(Value::NotRecorded(reason("This pooled amount was not recorded at this hour"))), amount)]);
+                rows.insert(u128::from(faction) << 40 | 2 << 32 | u128::from(ordinal), (RowKey::new(format!("{faction_key}/resource#{ordinal}")), cells));
+            }
         }
         if !research.complete() {
             let why = format!("Faction research pool is not known at this hour: {}", research.refusal(TableId::FactionResearch));
@@ -268,7 +396,11 @@ impl FactionPools {
                 ),
             );
         } else {
-            let research_unlocked: BTreeMap<u64, bool> = unlocks.rows().into_iter().map(|(row, faction)| (faction as u64, unlocks.number(f.research_unlocked, row).is_some_and(|open| open != 0))).collect();
+            let research_unlocked: BTreeMap<u64, bool> = if unlocks_complete {
+                unlocks.rows().into_iter().map(|(row, faction)| (faction as u64, unlocks.number(f.research_unlocked, row).is_some_and(|open| open != 0))).collect()
+            } else {
+                BTreeMap::new()
+            };
             let mut headers: BTreeMap<u64, u32> = BTreeMap::new();
             for (row, entry) in research.rows() {
                 if entry as u32 == 0 {
@@ -342,34 +474,28 @@ impl Fold for FactionPools {
         let held = at.holders();
         let (manpower, resources, unlocks) = (at.input(MANPOWER_AT), at.input(RESOURCES_AT), at.input(UNLOCKS_AT));
         let (research, doctrine) = (at.input(RESEARCH_AT), at.input(DOCTRINE_AT));
-        let read = Read { links: at.input(LINKS_AT), definitions: at.input(DEFINITIONS_AT), tokens: at.input(TOKENS_AT), held };
-        let pools = [(&manpower, TableId::FactionManpower), (&resources, TableId::FactionResources), (&unlocks, TableId::FactionUnlocks)];
-        if let Some((table, id)) = pools.iter().find(|(table, _)| !table.complete()) {
-            if !self.refused || pools.iter().any(|(table, _)| table.moved) {
-                self.refuse(&format!("Faction pools are not known at this hour: {}", table.refusal(*id)));
-            }
-            return;
-        }
-        if let Some(why) = held.holding().refused() {
-            let why = format!("Faction pools are not known at this hour: {why}");
-            if self.shown.shown().missing.as_deref() != Some(why.as_str()) {
-                self.refuse(&why);
-            }
-            return;
-        }
-        let quiet = pools
+        let read = Read {
+            links: at.input(LINKS_AT),
+            definitions: at.input(DEFINITIONS_AT),
+            tokens: at.input(TOKENS_AT),
+            reserved: at.input(RESERVED_AT),
+            held,
+        };
+        let defs_changed = self.resource_defs.update(&read.definitions, &read.tokens);
+        let quiet = !defs_changed
+            && [
+                &manpower,
+                &resources,
+                &unlocks,
+                &research,
+                &doctrine,
+                &read.links,
+                &read.definitions,
+                &read.tokens,
+                &read.reserved,
+            ]
             .iter()
-            .chain(
-                [
-                    (&research, TableId::FactionResearch),
-                    (&doctrine, TableId::FactionDoctrine),
-                    (&read.links, TableId::CountryLinks),
-                    (&read.definitions, TableId::ResourceDefinitions),
-                    (&read.tokens, TableId::LexicalTokens),
-                ]
-                .iter(),
-            )
-            .all(|(table, _)| table.quiet() && !table.moved);
+            .all(|table| table.quiet() && !table.moved);
         if quiet && self.seen && !self.refused && !held.whole() && !held.renamed() && held.changed().is_empty() {
             return;
         }
@@ -389,6 +515,7 @@ impl Fold for FactionPools {
     }
 
     fn gap(&mut self, why: &str) {
+        self.resource_defs.forget();
         self.refuse(why);
     }
 

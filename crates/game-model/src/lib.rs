@@ -58,3 +58,4 @@ pub mod aircraft_catalogue;
 pub mod division_career;
 pub mod casualties;
 pub mod focus;
+pub mod doctrines;

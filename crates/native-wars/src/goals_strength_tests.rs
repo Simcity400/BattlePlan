@@ -5,7 +5,7 @@ use views::{Program, View};
 use widget_core::model::RowKey;
 use widget_core::{Fixed, TextValue};
 
-use crate::faction_tests::{EMBER, GREY, ORDINARY, UNLINKED, Variant, built, campaign, cell, country, defaults, figure, goal_progress, keys, members_side, pinned, pool_row, states, stored, tag, text, why};
+use crate::faction_tests::{EMBER, GREY, ORDINARY, UNLINKED, Variant, built, campaign, cell, country, defaults, faction_names_side, figure, goal_progress, keys, members_side, pinned, pool_row, states, stored, tag, text, why};
 
 #[test]
 fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_hour() {
@@ -16,6 +16,9 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
     let ember: Vec<&str> = keys(at(10)).into_iter().filter(|key| key.starts_with(&format!("{ember_key}/"))).collect();
     assert_eq!(ember, [pool_row(EMBER, "cancelled#0"), pool_row(EMBER, "completed#0"), held(0), held(1), held(2)], "the held goals and the completed and cancelled lists; no row for a list this app does not show");
     assert_eq!(text(cell(at(10), &held(0), "name")), Some(("Unity of the Pact".to_owned(), true)), "a goal is named by its recorded definition");
+    assert!(matches!(cell(at(10), &held(0), "art"), Some(widget_core::model::Cell::Art(a)) if a.handle.contains("GFX_zz_goal_unity_group")), "goal sprite comes from faction_goal_icon");
+    assert_eq!(text(cell(at(10), &held(0), "term")), Some(("Long Term".to_owned(), true)), "goal term name is carried");
+    assert_eq!(text(cell(at(10), &held(0), "description")), Some(("Unite every member under one banner.".to_owned(), true)), "goal description is carried");
     assert_eq!(text(cell(at(10), &held(1), "name")), Some(("zz_goal_march".to_owned(), false)), "a goal the recorded content does not define is shown by its token, marked");
     assert!(why(cell(at(10), &held(1), "name")).is_some_and(|why| why.contains("not in the recording's content")), "and says why");
     assert!(why(cell(at(10), &held(2), "name")).is_some_and(|why| why.contains("scripted expression")), "a name its definition cannot give says why");
@@ -36,7 +39,7 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
 
 #[test]
 fn faction_goals_are_a_function_of_the_recording_and_pinned() {
-    pinned(Registration::Chain(&crate::faction_goals::DATASET), 2, "9838 bytes 0e8b4d3175e96da738f715f68fc0bf17bb6c29e2b68f36ea5dcc5d0d84e8dc1c");
+    pinned(Registration::Chain(&crate::faction_goals::DATASET), 2, "PENDING");
 }
 
 #[test]
@@ -92,7 +95,7 @@ fn the_faction_strength_lines_are_named_by_their_factions() {
     assert_eq!((view.kind, view.view), ("faction-strength", "lines"));
     let mut source = crate::tests::source(crate::faction_strength::ABSENT, &[(EMBER, 60), (GREY, 110)], 10);
     let slice = crate::tests::slice(&mut source, 10);
-    let sides = [members_side(10)];
+    let sides = [faction_names_side(10)];
     let model = (stepping.project)(&view.options(Vec::new()).unwrap(), &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     let mut keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
     keys.sort_unstable();

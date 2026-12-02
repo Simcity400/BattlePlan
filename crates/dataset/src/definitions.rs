@@ -207,6 +207,60 @@ pub fn focus_duration_fixed5(cost: f64, point_days: f64) -> Option<i64> {
     game_model::focus::duration_fixed5(cost, point_days)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResearchFolder {
+    pub key: String,
+    pub available: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TechnologyDetails {
+    pub name_key: Result<String, String>,
+    pub folder: Result<Option<String>, String>,
+    pub icon: Result<Option<String>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoctrineFolderInfo {
+    pub name_key: Result<Option<String>, String>,
+    pub icon: Result<Option<String>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoctrineChoice {
+    pub name_key: Result<Option<String>, String>,
+    pub icon: Result<Option<String>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoctrineReward {
+    pub token: String,
+    pub name_key: String,
+    pub threshold_fixed5: Result<i64, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoctrineSubInfo {
+    pub choice: DoctrineChoice,
+    pub rewards: Result<Vec<DoctrineReward>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecialProjectInfo {
+    pub name_key: String,
+    pub specialization: Option<String>,
+    pub specialization_key: Result<Option<String>, String>,
+    pub icon: Result<Option<String>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FactionGoalDetails {
+    pub name: Result<String, String>,
+    pub description: Result<Option<String>, String>,
+    pub term: Option<String>,
+    pub term_name: Option<String>,
+}
+
 pub type Hasher = blake3::Hasher;
 
 pub type TokenOf<'a> = dyn FnMut(&[u8]) -> Result<Option<u32>, String> + 'a;
@@ -377,6 +431,50 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn province_state(&self, _province: u32) -> Result<Option<u32>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn research_folders(&self) -> Result<Vec<ResearchFolder>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn technology_details(&self, _token: &str, _database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn doctrine_folders(&self) -> Result<Vec<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn doctrine_folder(&self, _token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn doctrine_grand(&self, _token: &str) -> Result<Option<DoctrineChoice>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn doctrine_track_name_key(&self, _grand_token: &str, _track_ordinal: usize) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn doctrine_sub(&self, _token: &str) -> Result<Option<DoctrineSubInfo>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn special_project(&self, _token: &str, _tag: Option<&str>) -> Result<Option<SpecialProjectInfo>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn faction_goal_details(&self, _goal: &str, _token_of: &mut TokenOf<'_>) -> Result<Option<FactionGoalDetails>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn faction_upgrade_name_key(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn faction_upgrade_group_name_key(&self, _token: &str) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -621,6 +719,50 @@ impl Definitions {
 
     pub fn province_state(&self, province: u32) -> Result<Option<u32>, String> {
         self.source()?.province_state(province)
+    }
+
+    pub fn research_folders(&self) -> Result<Vec<ResearchFolder>, String> {
+        self.source()?.research_folders()
+    }
+
+    pub fn technology_details(&self, token: &str, database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
+        self.source()?.technology_details(token, database_index)
+    }
+
+    pub fn doctrine_folders(&self) -> Result<Vec<String>, String> {
+        self.source()?.doctrine_folders()
+    }
+
+    pub fn doctrine_folder(&self, token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
+        self.source()?.doctrine_folder(token)
+    }
+
+    pub fn doctrine_grand(&self, token: &str) -> Result<Option<DoctrineChoice>, String> {
+        self.source()?.doctrine_grand(token)
+    }
+
+    pub fn doctrine_track_name_key(&self, grand_token: &str, track_ordinal: usize) -> Result<Option<String>, String> {
+        self.source()?.doctrine_track_name_key(grand_token, track_ordinal)
+    }
+
+    pub fn doctrine_sub(&self, token: &str) -> Result<Option<DoctrineSubInfo>, String> {
+        self.source()?.doctrine_sub(token)
+    }
+
+    pub fn special_project(&self, token: &str, tag: Option<&str>) -> Result<Option<SpecialProjectInfo>, String> {
+        self.source()?.special_project(token, tag)
+    }
+
+    pub fn faction_goal_details(&self, goal: &str, lexicon: &mut Lexicon, tokens: &In<'_>) -> Result<Option<FactionGoalDetails>, String> {
+        self.source()?.faction_goal_details(goal, &mut |name| lexicon.token_of(tokens, name))
+    }
+
+    pub fn faction_upgrade_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.faction_upgrade_name_key(token)
+    }
+
+    pub fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.faction_upgrade_group_name_key(token)
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {
@@ -946,6 +1088,16 @@ mod tests {
         assert!(unopened.idea_description_key("zz_idea").unwrap_err().contains("not opened"));
         assert!(unopened.character_info("zz_char").unwrap_err().contains("not opened"));
         assert!(unopened.advisor_character("zz_adv").unwrap_err().contains("not opened"));
+        assert!(unopened.research_folders().unwrap_err().contains("not opened"));
+        assert!(unopened.technology_details("zz_tech", None).unwrap_err().contains("not opened"));
+        assert!(unopened.doctrine_folders().unwrap_err().contains("not opened"));
+        assert!(unopened.doctrine_folder("zz_folder").unwrap_err().contains("not opened"));
+        assert!(unopened.doctrine_grand("zz_grand").unwrap_err().contains("not opened"));
+        assert!(unopened.doctrine_track_name_key("zz_grand", 0).unwrap_err().contains("not opened"));
+        assert!(unopened.doctrine_sub("zz_sub").unwrap_err().contains("not opened"));
+        assert!(unopened.special_project("zz_sp", None).unwrap_err().contains("not opened"));
+        assert!(unopened.faction_upgrade_name_key("zz_upg").unwrap_err().contains("not opened"));
+        assert!(unopened.faction_upgrade_group_name_key("zz_grp").unwrap_err().contains("not opened"));
     }
 
     #[test]

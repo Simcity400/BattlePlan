@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use dataset::definitions::Definitions;
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::definitions::{Definitions, NOT_OPENED};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{ResearchAssignmentRow, ResearchModifierRow as M, TableId};
-use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_core::model::{Cell, Column, Paint, RowKey};
+use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_SLOT: &str = "slot";
 pub const COL_STATUS: &str = "status";
@@ -18,6 +18,9 @@ pub const COL_DAYS_LEFT: &str = "days-left";
 pub const COL_BANKED_DAYS: &str = "banked-days";
 pub const COL_READ_HOUR: &str = "read-hour";
 pub const COL_TOKEN: &str = "token";
+pub const COL_FOLDER_KEY: &str = "folder-key";
+pub const COL_FOLDER_NAME: &str = "folder-name";
+pub const COL_ORDINAL: &str = "ordinal";
 
 pub const STATUS_RESEARCHING: &str = "Researching";
 pub const STATUS_IDLE: &str = "Idle";
@@ -52,11 +55,39 @@ pub static SLOTS: Descriptor = Descriptor {
         ColumnSpec::new(COL_BANKED_DAYS, CellKind::Value, "Saved research days recorded on the slot (fixed5 days)").label("Saved days"),
         ColumnSpec::new(COL_READ_HOUR, CellKind::Value, "The game hour of the ResearchInputs slice read supplying these slots").label("Read hour"),
         ColumnSpec::new(COL_TOKEN, CellKind::Text, "The raw recorded technology token while researching; empty when idle").label("Token"),
+        ColumnSpec::new(COL_FOLDER_KEY, CellKind::Text, "The authored research folder key from the recording's content definitions; empty when idle or unplaced").label("Folder key"),
+        ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The localised research folder name from the recording's content definitions; empty when idle or unplaced").label("Folder"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
     missing: "The hour is refused, naming why, while who holds each tag, CountryLinks, ResearchCoverage, SliceReads or ResearchInputs is not complete; a country without holder coverage or a consistent ResearchInputs read carries a country-level refusal row; ResearchModifiers and ResearchAssignments absence withholds only the days-left estimate",
+};
+
+pub static FOLDERS: Descriptor = Descriptor {
+    name: "research.folders",
+    version: 1,
+    title: "Research folders",
+    shape: Shape::Table,
+    key: "The authored research folder token for every available research folder in the recording's content",
+    columns: &[
+        NAME,
+        PAINT,
+        ColumnSpec::new(COL_ORDINAL, CellKind::Value, "Authored 0-based order of the research folder").label("Order"),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read research folders",
+};
+
+pub static FOLDERS_DATASET: Dataset = Dataset {
+    descriptor: &FOLDERS,
+    inputs: &[],
+    stored: Stored::Chain,
+    seed: Seed::HourBefore,
+    series: false,
+    open: |_, facts| Box::new(ResearchFolders::new(facts)),
 };
 
 const LINK_FIELDS: [&str; 1] = ["canonical_slot"];
@@ -360,11 +391,187 @@ fn short_of(token: &str, name: &TextValue) -> String {
     source.chars().take(12).collect()
 }
 
+fn partial_text(key: &str, why: &str) -> TextValue {
+    let r = reason(why);
+    match Text::new(key) {
+        Ok(text) => TextValue::Partial { text, reason: r, bound: Bound::Partial },
+        Err(_) => TextValue::NotRecorded(r),
+    }
+}
+
 fn tech_art(definitions: &Definitions, token: &str, name: &TextValue) -> Cell {
     let sprite = format!("GFX_{token}_medium");
     match definitions.sprite(&sprite) {
         Ok(Some(_)) => Cell::Art(dataset::art::sprite(&sprite, short_of(token, name))),
         Ok(None) | Err(_) => Cell::Empty,
+    }
+}
+
+pub(crate) struct TechResolution {
+    pub name: TextValue,
+    pub art: Cell,
+    pub folder_key: Cell,
+    pub folder_name: Cell,
+    pub folder_ordinal: Option<usize>,
+}
+
+pub(crate) fn folder_ordinals(definitions: &Definitions) -> HashMap<String, usize> {
+    let Ok(list) = definitions.research_folders() else {
+        return HashMap::new();
+    };
+    list.into_iter()
+        .filter(|f| f.available != Some(false))
+        .enumerate()
+        .map(|(ord, f)| (f.key, ord))
+        .collect()
+}
+
+pub(crate) fn resolve_technology(
+    names: &Names,
+    definitions: &Definitions,
+    folder_order: &HashMap<String, usize>,
+    token: &str,
+    database_index: Option<u32>,
+) -> TechResolution {
+    if token.is_empty() {
+        let missing = TextValue::NotRecorded(reason("The technology's token was not recorded"));
+        return TechResolution {
+            name: missing,
+            art: Cell::Empty,
+            folder_key: Cell::Empty,
+            folder_name: Cell::Empty,
+            folder_ordinal: None,
+        };
+    }
+    match definitions.technology_details(token, database_index) {
+        Ok(Some(details)) => {
+            let name = match details.name_key {
+                Ok(key) => names.text(&key),
+                Err(why) => partial_text(token, &why),
+            };
+            let art = match details.icon {
+                Ok(Some(sprite)) => Cell::Art(dataset::art::sprite(&sprite, short_of(token, &name))),
+                Ok(None) | Err(_) => Cell::Empty,
+            };
+            let (folder_key, folder_name, folder_ordinal) = match details.folder {
+                Ok(Some(key)) => {
+                    let ord = folder_order.get(&key).copied();
+                    let label = names.text(&key);
+                    (Cell::Text(known_text(&key)), Cell::Text(label), ord)
+                }
+                Ok(None) => (Cell::Empty, Cell::Empty, None),
+                Err(why) => {
+                    let nr = TextValue::NotRecorded(reason(&why));
+                    (Cell::Text(nr.clone()), Cell::Text(nr), None)
+                }
+            };
+            TechResolution { name, art, folder_key, folder_name, folder_ordinal }
+        }
+        Ok(None) => {
+            let name = names.text(token);
+            let art = tech_art(definitions, token, &name);
+            let nr = TextValue::NotRecorded(reason(&format!("Technology {token} is absent from the recording's content definitions")));
+            TechResolution { name, art, folder_key: Cell::Text(nr.clone()), folder_name: Cell::Text(nr), folder_ordinal: None }
+        }
+        Err(why) if why == NOT_OPENED => {
+            let name = names.text(token);
+            let art = tech_art(definitions, token, &name);
+            TechResolution { name, art, folder_key: Cell::Empty, folder_name: Cell::Empty, folder_ordinal: None }
+        }
+        Err(why) => {
+            let name = partial_text(token, &why);
+            let nr = TextValue::NotRecorded(reason(&why));
+            TechResolution { name, art: Cell::Empty, folder_key: Cell::Text(nr.clone()), folder_name: Cell::Text(nr), folder_ordinal: None }
+        }
+    }
+}
+
+pub fn folders_columns() -> Vec<Column> {
+    FOLDERS
+        .columns
+        .iter()
+        .map(|c| match c.key {
+            COL_ORDINAL => Column::new(c.key, c.label).format(Format::Integer),
+            _ => Column::new(c.key, c.label),
+        })
+        .collect()
+}
+
+pub struct ResearchFolders {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    shown: Shown<u32>,
+    populated: bool,
+}
+
+impl ResearchFolders {
+    pub fn new(facts: &Facts) -> Self {
+        Self {
+            names: Arc::clone(&facts.names),
+            definitions: Arc::clone(&facts.definitions),
+            shown: Shown::new(folders_columns()),
+            populated: false,
+        }
+    }
+}
+
+impl Fold for ResearchFolders {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.shown.clear();
+            self.shown.refuse(None);
+            self.populated = false;
+        }
+        if self.populated {
+            return;
+        }
+        self.shown.refuse(None);
+        self.populated = true;
+        match self.definitions.research_folders() {
+            Ok(list) => {
+                for (ord, folder) in list.into_iter().filter(|f| f.available != Some(false)).enumerate() {
+                    let row_id = u32::try_from(ord).unwrap_or(u32::MAX);
+                    self.shown.set(
+                        row_id,
+                        RowKey::new(folder.key.clone()),
+                        vec![
+                            Cell::Text(self.names.text(&folder.key)),
+                            Cell::Paint(Paint::Series((ord % 10) as u8)),
+                            Cell::Value(Value::known(Fixed::integer(ord as i128))),
+                        ],
+                    );
+                }
+                self.shown.populate(Population::default());
+            }
+            Err(why) => {
+                self.shown.clear();
+                self.shown.populate(Population::default());
+                self.shown.refuse(Some(Arc::from(why)));
+            }
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.clear();
+        self.populated = false;
+        self.shown.populate(Population::default());
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
     }
 }
 
@@ -377,6 +584,7 @@ enum RowId {
 pub struct Slots {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    folder_order: HashMap<String, usize>,
     shown: Shown<RowId>,
     link_col: usize,
     slice_col: usize,
@@ -400,9 +608,11 @@ pub struct Slots {
 
 impl Slots {
     pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        let folder_order = folder_ordinals(&definitions);
         Self {
             names,
             definitions,
+            folder_order,
             shown: Shown::new(table_columns()),
             link_col: fold::column(TableId::CountryLinks, LINK_FIELDS[0]),
             slice_col: fold::column(TableId::SliceReads, SLICE_FIELDS[0]),
@@ -825,11 +1035,13 @@ impl Slots {
                 Cell::Value(banked),
                 read_cell,
                 Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
             ];
         }
         let token = std::str::from_utf8(&input.token).unwrap_or("");
-        let name = self.names.text(token);
-        let art = tech_art(&self.definitions, token, &name);
+        let db_idx = input.database_index.and_then(|v| (v > 0).then_some(v as u32));
+        let tech = resolve_technology(&self.names, &self.definitions, &self.folder_order, token, db_idx);
         let cost = base_cost(input.cost_debug, input.cost_raw, input.cost_scale_raw);
         let progress = match cost.and_then(|c| progress_percent(input.progress_raw, c)) {
             Some(pct) => Value::known(pct),
@@ -854,13 +1066,15 @@ impl Slots {
         vec![
             slot_cell,
             Cell::Text(known_text(STATUS_RESEARCHING)),
-            Cell::Text(name),
-            art,
+            Cell::Text(tech.name),
+            tech.art,
             Cell::Value(progress),
             Cell::Value(days_left),
             Cell::Value(banked),
             read_cell,
             Cell::Text(known_text(token)),
+            tech.folder_key,
+            tech.folder_name,
         ]
     }
 }
@@ -989,7 +1203,9 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
+    use dataset::definitions::{
+        Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, ResearchFolder, Sprite, TechnologyDetails, TokenOf,
+    };
     use dataset::testing::{Campaign, holder, recording, snapshot};
     use dataset::{Facts, Names};
     use replay_data::rows::{
@@ -1015,6 +1231,22 @@ pub(crate) mod tests {
         fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
             Ok(self.sprites.contains(&name).then(|| Sprite { texture: Some("gfx/syn.png".to_owned()), frames: 1 }))
         }
+        fn research_folders(&self) -> Result<Vec<ResearchFolder>, String> {
+            Ok(vec![
+                ResearchFolder { key: "zz_optics_folder".to_owned(), available: Some(true) },
+                ResearchFolder { key: "zz_chassis_folder".to_owned(), available: Some(true) },
+            ])
+        }
+        fn technology_details(&self, token: &str, _database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
+            match token {
+                "zz_optic_relay" => Ok(Some(TechnologyDetails {
+                    name_key: Ok("zz_optic_relay_eq".to_owned()),
+                    folder: Ok(Some("zz_optics_folder".to_owned())),
+                    icon: Ok(Some("GFX_zz_optic_relay_medium".to_owned())),
+                })),
+                _ => Ok(None),
+            }
+        }
         fn digest(&self, hash: &mut Hasher) {
             hash.update(b"syn-research-defs");
         }
@@ -1022,7 +1254,9 @@ pub(crate) mod tests {
 
     pub(crate) fn slots_campaign() -> Campaign {
         let mut names = Names::default();
-        names.insert("zz_optic_relay", "Optic Relay");
+        names.insert("zz_optic_relay_eq", "Optic Relay Mk I");
+        names.insert("zz_optics_folder", "Optics");
+        names.insert("zz_chassis_folder", "Chassis");
         let defs = Definitions::with_source(Arc::new(TestDefs { sprites: vec!["GFX_zz_optic_relay_medium"] }));
         let rec = recording(50, |s, h| {
             snapshot(
@@ -1168,7 +1402,9 @@ pub(crate) mod tests {
         assert!(s0.missing.is_none());
         let row0 = s0.table.position(&RowKey::from("KQA#0/s/0")).expect("slot 0");
         let col = |name: &str| s0.table.column(name).unwrap();
-        assert_eq!(s0.table.cell(row0, col(COL_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay"));
+        assert_eq!(s0.table.cell(row0, col(COL_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay Mk I"));
+        assert_eq!(s0.table.cell(row0, col(COL_FOLDER_KEY)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("zz_optics_folder"));
+        assert_eq!(s0.table.cell(row0, col(COL_FOLDER_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optics"));
         assert!(matches!(s0.table.cell(row0, col(COL_ART)), Cell::Art(a) if a.handle.contains("GFX_zz_optic_relay_medium")));
         assert_eq!(s0.table.cell(row0, col(COL_PROGRESS)).value().and_then(Value::measured), Fixed::from_i64(40_000, 3).ok());
         assert_eq!(s0.table.cell(row0, col(COL_DAYS_LEFT)).value().and_then(Value::measured), Some(Fixed::integer(2)));
