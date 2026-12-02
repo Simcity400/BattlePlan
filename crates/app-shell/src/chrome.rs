@@ -118,6 +118,7 @@ pub enum Act {
     CopyDiagnostics,
     CopyText(String),
     CloseDetail,
+    CloseIconMenu,
     ActivateWidget { placement: app_state::layout::PlacementId, key: scene_marks::Key, stamp: u64 },
     StaleActivation,
     FocusWidget { placement: app_state::layout::PlacementId },
@@ -148,6 +149,8 @@ pub struct Shown<'a> {
     pub diagnostics: Option<&'a str>,
     pub draft_refused: &'a crate::settings_page::DraftRefused,
     pub detail: Option<&'a FailureDetail>,
+    pub icon_menu: Option<&'a crate::popovers::IconMenu>,
+    pub pointer: Option<egui::Pos2>,
     pub announcement: Option<&'a str>,
     pub map_access: Option<crate::access::MapTree<'a>>,
 }
@@ -369,7 +372,7 @@ impl Chrome {
             let ctx = ui.ctx().clone();
             if analytics {
                 let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags, rows: shown.row_choices };
-                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, &mut acts);
+                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, shown.icon_menu, shown.pointer, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
                         kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art| shown.tooltip_art.get(&art.handle).copied());
@@ -710,13 +713,7 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
             if kit_ui::mark(ui, kit, Mark::On, NEXT_HOUR, sample.is_some() && hour < last).clicked() {
                 acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourOn))));
             }
-            egui::ComboBox::from_id_salt("speed").selected_text(kit.text(current.label(), kit.c.button_font, kit.c.button_ink)).show_ui(ui, |ui| {
-                for speed in Speed::all() {
-                    if kit_ui::row(ui, kit, speed == current, &speed.label()).clicked() && speed != current {
-                        acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Speed(speed))));
-                    }
-                }
-            });
+            crate::popovers::speed_menu(ui, kit, current, acts);
         });
         history(ui);
         let date = sample.map_or_else(|| "No campaign".to_owned(), |sample| widget_core::date::format_date_time(sample.hour()));
