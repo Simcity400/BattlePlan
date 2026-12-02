@@ -1883,6 +1883,8 @@
   "timelinePreparedOpacity": 0.65,
   "timelineHoverOffset": 12,
   "timelineHoverFlip": 140,
-  "timelineHoverFont": "type-data"
+  "timelineHoverFont": "type-data",
+  "gameFollowWidth": 72,
+  "gameNotesHeight": 24
  }
 }

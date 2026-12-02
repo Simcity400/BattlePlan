@@ -799,6 +799,10 @@ impl IconTextures {
     pub fn same_pages(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.bound, &other.bound)
     }
+
+    pub fn identity(&self) -> usize {
+        Arc::as_ptr(&self.bound).cast::<GuiTexture>() as usize
+    }
 }
 
 pub fn texture_bytes(texture: &wgpu::Texture) -> u64 {

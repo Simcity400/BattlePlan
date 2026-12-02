@@ -212,3 +212,42 @@ pub trait Window: Send + Sync {
         cancel: &AtomicBool,
     ) -> Result<Composition, GameWindowError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(hour: i32) -> Asked {
+        Asked {
+            kind: "game:test".to_owned(),
+            subject: "design:7".to_owned(),
+            recording: "campaign".to_owned(),
+            revision: "rev-1".to_owned(),
+            branch: 1,
+            hour,
+        }
+    }
+
+    #[derive(Debug, PartialEq, Hash)]
+    struct Design {
+        name: Result<String, String>,
+    }
+
+    #[test]
+    fn facts_carry_one_typed_read_and_a_fingerprint_of_everything_it_draws() {
+        let named = Facts::new(asked(10), Some(9), Design { name: Ok("Mk I".to_owned()) }, Vec::new());
+        assert_eq!(named.get::<Design>().unwrap().name.as_deref(), Ok("Mk I"));
+        assert_eq!(named.read_hour(), Some(9));
+        assert!(matches!(named.get::<u32>(), Err(GameWindowError::Failed(text)) if text.contains("game:test")));
+        let same = Facts::new(asked(10), Some(9), Design { name: Ok("Mk I".to_owned()) }, Vec::new());
+        assert_eq!(named.fingerprint(), same.fingerprint());
+        for other in [
+            Facts::new(asked(11), Some(9), Design { name: Ok("Mk I".to_owned()) }, Vec::new()),
+            Facts::new(asked(10), Some(8), Design { name: Ok("Mk I".to_owned()) }, Vec::new()),
+            Facts::new(asked(10), Some(9), Design { name: Err("not recorded".to_owned()) }, Vec::new()),
+            Facts::new(asked(10), Some(9), Design { name: Ok("Mk I".to_owned()) }, vec!["a table was sampled earlier".to_owned()]),
+        ] {
+            assert_ne!(named.fingerprint(), other.fingerprint());
+        }
+    }
+}
