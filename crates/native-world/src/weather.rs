@@ -142,12 +142,15 @@ impl RegionalWeather {
         let resolved = match self.definitions.strategic_region(region) {
             Ok(Some(def)) => match self.names.text(&def.name_key) {
                 TextValue::Known(text) => TextValue::Known(text),
+                TextValue::Pending(reason) => TextValue::Pending(reason),
                 TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => partial_region_name(region, reason.as_str()),
             },
             Ok(None) => partial_region_name(region, REGION_MISSING),
             Err(why) => partial_region_name(region, &why),
         };
-        self.region_names.insert(region, resolved.clone());
+        if !matches!(resolved, TextValue::Pending(_)) {
+            self.region_names.insert(region, resolved.clone());
+        }
         resolved
     }
 
@@ -496,8 +499,8 @@ mod tests {
         let l20 = model.lanes.position(&RowKey::from("20")).unwrap();
         assert_eq!(model.lanes.cell(l10, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Korval Highlands"));
         assert_eq!(model.lanes.cell(l20, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Mirell Drift Sea"));
-        assert!(model.runs.rows().iter().any(|r| r.cells[0].lane == RowKey::from("10") && r.cells[0].tile == Tile::Category(Arc::from("heavy_rain"))));
-        assert!(model.runs.rows().iter().any(|r| r.cells[0].lane == RowKey::from("20") && r.cells[0].tile == Tile::Category(Arc::from("blizzard"))));
+        assert!(model.runs.rows().any(|r| r.cells[0].lane == RowKey::from("10") && r.cells[0].tile == Tile::Category(Arc::from("heavy_rain"))));
+        assert!(model.runs.rows().any(|r| r.cells[0].lane == RowKey::from("20") && r.cells[0].tile == Tile::Category(Arc::from("blizzard"))));
 
         step(&options, &slice, &beside, &mut model, &[(8, gain_at_8)], 8).unwrap();
         let direct = project(&options, &slice, &beside, 8).unwrap();
