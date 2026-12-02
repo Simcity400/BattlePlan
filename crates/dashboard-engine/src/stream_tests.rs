@@ -784,7 +784,7 @@ fn scores_with_darkness(branch: Span, keys: u64, gaps: &[(i32, i32)], blind: &[(
         } else {
             out.lit();
             for key in 0..keys {
-                out.set(100 + key, Reading::Value(score(key, hour)));
+                out.set((100 + key) << 32, Reading::Value(score(key, hour)));
             }
         }
         let mut bytes = Vec::new();
