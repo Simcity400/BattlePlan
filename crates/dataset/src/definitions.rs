@@ -133,6 +133,14 @@ pub struct NamingLook {
     pub autonomy: Option<Vec<u8>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub title_key: Result<Option<String>, String>,
+    pub description_key: Result<Option<String>, String>,
+    pub picture: Result<Option<String>, String>,
+    pub option_keys: Vec<Result<Option<String>, String>>,
+}
+
 pub type Hasher = blake3::Hasher;
 
 pub type TokenOf<'a> = dyn FnMut(&[u8]) -> Result<Option<u32>, String> + 'a;
@@ -247,6 +255,14 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn war_goal_name_prefix(&self, _goal_type: &str) -> Result<String, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn event(&self, _token: &str) -> Result<Option<Event>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn decision_icon(&self, _token: &str) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -437,6 +453,14 @@ impl Definitions {
         self.source()?.war_goal_name_prefix(goal_type)
     }
 
+    pub fn event(&self, token: &str) -> Result<Option<Event>, String> {
+        self.source()?.event(token)
+    }
+
+    pub fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.decision_icon(token)
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         match &self.backing {
             Backing::Unavailable(reason) => {
@@ -605,6 +629,56 @@ mod tests {
         assert!(unopened.leader_trait_required("zz_trait").unwrap_err().contains("not opened"));
         assert!(unopened.country_name_with(&[NamingLook { tag: "ZZA".into(), ..NamingLook::default() }], "_ADJ").unwrap_err().contains("not opened"));
         assert!(unopened.war_goal_name_prefix("zz_claim").unwrap_err().contains("not opened"));
+        assert!(unopened.event("zz.1").unwrap_err().contains("not opened"));
+        assert!(unopened.decision_icon("zz_dec").unwrap_err().contains("not opened"));
+    }
+
+    #[test]
+    fn event_and_decision_icon_definitions_delegate_through_source() {
+        struct EventStub;
+        impl DefinitionSource for EventStub {
+            fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+            fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+            fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+            fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+            fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+            fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+            fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+            fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+            fn event(&self, token: &str) -> Result<Option<Event>, String> {
+                match token {
+                    "zz_ev.1" => Ok(Some(Event {
+                        title_key: Ok(Some("zz_ev.1.t".to_owned())),
+                        description_key: Ok(Some("zz_ev.1.d".to_owned())),
+                        picture: Ok(Some("GFX_zz_ev_pic".to_owned())),
+                        option_keys: vec![Ok(Some("zz_ev.1.a".to_owned())), Ok(None)],
+                    })),
+                    "zz_ev.bad" => Err("event refused".to_owned()),
+                    _ => Ok(None),
+                }
+            }
+            fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
+                match token {
+                    "zz_dec" => Ok(Some("GFX_decision_zz_dec".to_owned())),
+                    "zz_bad" => Err("icon refused".to_owned()),
+                    _ => Ok(None),
+                }
+            }
+            fn digest(&self, hash: &mut Hasher) {
+                hash.update(b"event-stub");
+            }
+        }
+        let defs = Definitions::with_source(Arc::new(EventStub));
+        let ev = defs.event("zz_ev.1").unwrap().unwrap();
+        assert_eq!(ev.title_key, Ok(Some("zz_ev.1.t".to_owned())));
+        assert_eq!(ev.description_key, Ok(Some("zz_ev.1.d".to_owned())));
+        assert_eq!(ev.picture, Ok(Some("GFX_zz_ev_pic".to_owned())));
+        assert_eq!(ev.option_keys, vec![Ok(Some("zz_ev.1.a".to_owned())), Ok(None)]);
+        assert_eq!(defs.event("zz_ev.9").unwrap(), None);
+        assert_eq!(defs.event("zz_ev.bad").unwrap_err(), "event refused");
+        assert_eq!(defs.decision_icon("zz_dec").unwrap().as_deref(), Some("GFX_decision_zz_dec"));
+        assert_eq!(defs.decision_icon("zz_absent").unwrap(), None);
+        assert_eq!(defs.decision_icon("zz_bad").unwrap_err(), "icon refused");
     }
 
     #[test]

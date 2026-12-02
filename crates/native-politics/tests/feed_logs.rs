@@ -8,11 +8,15 @@ use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State};
 use native_politics::feed_log_views::{CHOICES_VIEW, DECISIONS_VIEW, choices_table, decisions_table};
 use native_politics::feed_logs::{self, CHOICES, CHOICES_DATASET, DECISIONS, DECISIONS_DATASET, choice, decision};
-use replay_data::rows::{FeedEventRow, Recorded, TableId, TagNameRow};
+use replay_data::event_feed_rows::{
+    EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedScriptChange, EventFeedSource,
+    decisions::{DecisionChange, Operation, TARGETED_TIMED, TIMED},
+};
+use replay_data::rows::{CountryAppearanceRow, FeedEventRow, PoliticalPartyRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Side};
 use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Text, TextValue};
+use widget_core::{Fixed, Text, TextValue, Value};
 
 const KRR: u32 = 100;
 const MNN: u32 = 101;
@@ -30,7 +34,22 @@ struct Localised;
 
 impl NameSource for Localised {
     fn lookup(&self, key: &str) -> Result<Option<String>, String> {
-        Ok((key == "synth_cat_works").then(|| "Public Works".to_owned()))
+        let found = match key {
+            "synth_cat_works" => Some("Public Works"),
+            "KRR_COS_synth_dec_bridge_zz_solar" => Some("Solar Cosmetic Bridge"),
+            "synth_dec_bridge" => Some("Plain Bridge"),
+            "MNN_synth_dec_border" => Some("Menn Border Decree"),
+            "synth_dec_mission" => Some("Hold the Crossing"),
+            "synth_dec_abort" => Some("Emergency Evacuation"),
+            "synth_event_flood.t" => Some("Spring Floods"),
+            "synth_event_flood.d" => Some("Waters rise across the basin."),
+            "synth_event_flood.a" => Some("Send relief"),
+            "synth_event_flood.b" => Some("Build levees"),
+            "synth_news_comet.t" => Some("Comet Sighted"),
+            "synth_news_comet.a" => Some("An omen"),
+            _ => None,
+        };
+        Ok(found.map(str::to_owned))
     }
 
     fn format(&self, key: &str, _: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
@@ -52,7 +71,8 @@ impl DefinitionSource for Content {
     }
 
     fn decision(&self, token: &str) -> Result<Option<definitions::Decision>, String> {
-        Ok((token == "synth_dec_bridge").then(|| definitions::Decision { category: "synth_cat_works".to_owned() }))
+        let defined = matches!(token, "synth_dec_bridge" | "synth_dec_border" | "synth_dec_mission" | "synth_dec_abort");
+        Ok(defined.then(|| definitions::Decision { category: "synth_cat_works".to_owned() }))
     }
 
     fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
@@ -75,6 +95,44 @@ impl DefinitionSource for Content {
         Ok(None)
     }
 
+    fn decision_name_key(&self, token: &str, tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
+        match token {
+            "synth_dec_bridge" => {
+                if cosmetic == "KRR_COS" && ruling_group == "zz_solar" {
+                    Ok(Some("KRR_COS_synth_dec_bridge_zz_solar".to_owned()))
+                } else {
+                    Ok(Some("synth_dec_bridge".to_owned()))
+                }
+            }
+            "synth_dec_border" if tag == "MNN" => Ok(Some("MNN_synth_dec_border".to_owned())),
+            "synth_dec_mission" => Ok(Some("synth_dec_mission".to_owned())),
+            "synth_dec_abort" => Ok(Some("synth_dec_abort".to_owned())),
+            _ => Ok(None),
+        }
+    }
+
+    fn event(&self, token: &str) -> Result<Option<definitions::Event>, String> {
+        match token {
+            "synth_event_flood" => Ok(Some(definitions::Event {
+                title_key: Ok(Some("synth_event_flood.t".to_owned())),
+                description_key: Ok(Some("synth_event_flood.d".to_owned())),
+                picture: Ok(Some("GFX_synth_flood".to_owned())),
+                option_keys: vec![Ok(Some("synth_event_flood.a".to_owned())), Ok(Some("synth_event_flood.b".to_owned()))],
+            })),
+            "synth_news_comet" => Ok(Some(definitions::Event {
+                title_key: Ok(Some("synth_news_comet.t".to_owned())),
+                description_key: Ok(None),
+                picture: Ok(None),
+                option_keys: vec![Ok(Some("synth_news_comet.a".to_owned()))],
+            })),
+            _ => Ok(None),
+        }
+    }
+
+    fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
+        Ok((token == "synth_dec_bridge").then(|| "GFX_decision_synth_dec_bridge".to_owned()))
+    }
+
     fn digest(&self, _: &mut definitions::Hasher) {}
 }
 
@@ -86,17 +144,71 @@ fn edge(sequence: u64, hour: i32, kind: u8, actor: u32, target: u32, token: &str
         read_hour: hour,
         kind,
         actor_id: Recorded::Value(actor),
+        actor_slot: Recorded::NotRecorded,
         target_id: Recorded::Value(target),
+        target_slot: Recorded::NotRecorded,
         token: Recorded::Value(token.as_bytes().to_vec()),
         ..FeedEventRow::default()
+    }
+}
+
+fn history_ev(sequence: u64, hour: i32, source: EventFeedSource, actor_id: u32, container: u8, instance: u32, lifecycle: i32) -> EventFeedEvent {
+    EventFeedEvent {
+        sequence,
+        generation: 1,
+        hour,
+        source,
+        actor: EventFeedCountry { reference: actor_id, id: actor_id, instance: 1 },
+        target: EventFeedCountry::default(),
+        cause: Recorded::NotRecorded,
+        script: Some(EventFeedScript {
+            instance: Some(instance),
+            lifecycle: Some(lifecycle),
+            change: Some(EventFeedScriptChange::Decision(DecisionChange::new(Operation::Update, container))),
+            ..EventFeedScript::default()
+        }),
+    }
+}
+
+fn history_pack(hour: i32, events: Vec<EventFeedEvent>) -> EventFeedHistoryRow {
+    let count = events.len() as u64;
+    EventFeedHistoryRow {
+        generation: 1,
+        read_hour: hour,
+        coverage: EventFeedCoverage::Complete,
+        counts: Some(EventFeedCounts { acquired: count, settled: count, failed: 0, rejected: 0 }),
+        outstanding: 0,
+        failure: None,
+        script_refusals: 0,
+        events,
+        script_tokens: Vec::new(),
+        script_scopes: Vec::new(),
+        windows: Default::default(),
     }
 }
 
 fn feed(hour: u32) -> Vec<FeedEventRow> {
     let h = i32::try_from(hour).unwrap();
     match hour {
-        1 => vec![FeedEventRow { days: Some(30), ..edge(1, h, feed_logs::SELECTED, KRR, 0, "synth_dec_bridge") }, edge(2, h, feed_logs::SCRIPT_EVENT, 0, MNN, "synth_event_flood")],
-        2 => vec![edge(3, h, feed_logs::SELECTED, MNN, KRR, "synth_dec_border")],
+        1 => vec![
+            FeedEventRow {
+                days: Some(30),
+                political_power: Recorded::Value(Some(-5_000_000)),
+                command_power: Recorded::Value(Some(-2_500_000)),
+                ..edge(1, h, feed_logs::SELECTED, KRR, 0, "synth_dec_bridge")
+            },
+            edge(2, h, feed_logs::SCRIPT_EVENT, KRR, MNN, "synth_event_flood"),
+            FeedEventRow { days: Some(15), instance: Some(50), lifecycle: Some(0), ..edge(8, h, feed_logs::ACTIVATED, KRR, 0, "synth_dec_mission") },
+        ],
+        2 => vec![
+            FeedEventRow {
+                political_power: Recorded::Value(Some(-2_500_000)),
+                command_power: Recorded::Value(Some(0)),
+                ..edge(3, h, feed_logs::SELECTED, MNN, KRR, "synth_dec_border")
+            },
+            FeedEventRow { opener: Some(8), instance: Some(50), lifecycle: Some(2), ..edge(9, h, feed_logs::TIMED_OUT, KRR, 0, "synth_dec_mission") },
+            FeedEventRow { days: Some(10), instance: Some(60), lifecycle: Some(4), ..edge(10, h, feed_logs::ACTIVATED, MNN, 0, "synth_dec_abort") },
+        ],
         3 => vec![FeedEventRow { opener: Some(2), option: Some(1), ..edge(4, h, feed_logs::EVENT_OPTION, MNN, 0, "synth_event_flood") }],
         5 => vec![FeedEventRow { opener: Some(1), ..edge(5, h, feed_logs::COMPLETED, KRR, 0, "synth_dec_bridge") }, edge(6, h, feed_logs::NEWS_EVENT, 0, KRR, "synth_news_comet")],
         11 => vec![FeedEventRow { opener: Some(3), ..edge(7, h, feed_logs::CANCELLED, MNN, KRR, "synth_dec_border") }],
@@ -104,10 +216,42 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
     }
 }
 
+fn history(hour: u32) -> Vec<EventFeedHistoryRow> {
+    let h = i32::try_from(hour).unwrap();
+    match hour {
+        1 => vec![history_pack(h, vec![history_ev(8, h, EventFeedSource::DecisionActivated, KRR, TIMED, 50, 0)])],
+        2 => vec![history_pack(
+            h,
+            vec![
+                history_ev(9, h, EventFeedSource::DecisionTimedOut, KRR, TIMED, 50, 2),
+                history_ev(10, h, EventFeedSource::DecisionActivated, MNN, TARGETED_TIMED, 60, 4),
+            ],
+        )],
+        _ => vec![history_pack(h, Vec::new())],
+    }
+}
+
 fn campaign() -> Campaign {
     let rec = recording(1, |s, ord| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(
+            s,
+            TableId::CountryAppearance,
+            &[
+                CountryAppearanceRow { country: KRR, cosmetic_tag: b"KRR_COS".to_vec(), ..CountryAppearanceRow::default() },
+                CountryAppearanceRow { country: MNN, ..CountryAppearanceRow::default() },
+            ],
+        );
+        snapshot(
+            s,
+            TableId::PoliticalParties,
+            &[
+                PoliticalPartyRow { country: KRR, id: 0, is_ruling: 1, token: b"zz_solar".to_vec(), ..PoliticalPartyRow::default() },
+                PoliticalPartyRow { country: MNN, id: 0, is_ruling: 1, token: b"zz_lunar".to_vec(), ..PoliticalPartyRow::default() },
+            ],
+        );
+        snapshot(s, TableId::EventFeedHistory, &history(ord));
         if ord != 4 {
             snapshot(s, TableId::FeedEvents, &feed(ord));
         }
@@ -122,7 +266,7 @@ fn campaign() -> Campaign {
 }
 
 fn all() -> Ask {
-    Ask { offset: 0, limit: 10, filter: None }
+    Ask { offset: 0, limit: 20, filter: None }
 }
 
 fn words(cell: &Cell) -> Option<String> {
@@ -132,6 +276,7 @@ fn words(cell: &Cell) -> Option<String> {
 fn why(cell: &Cell) -> Option<String> {
     match cell {
         Cell::Text(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Partial { reason: why, .. }) => Some(why.as_str().to_owned()),
+        Cell::Value(Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Partial { reason: why, .. }) => Some(why.as_str().to_owned()),
         _ => None,
     }
 }
@@ -141,26 +286,43 @@ fn politics_decisions_log_each_decision_once_amended_by_its_linked_events() {
     let campaign = campaign();
     let mut baked = bake::testing::log(&campaign, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
     let early = baked.page(3, all());
-    assert_eq!(early.total, 2, "two decisions taken");
-    let bridge = &early.rows[1].occurrence;
+    assert_eq!(early.total, 4, "bridge, mission, border and abort");
+    fn find<'p>(page: &'p Page, name: &str) -> &'p dataset::log::Occurrence {
+        &page.rows.iter().find(|row| words(&row.occurrence.cells[decision::NAME]).as_deref() == Some(name)).unwrap().occurrence
+    }
+
+    let bridge = find(&early, "Solar Cosmetic Bridge");
     assert_eq!(bridge.cells[decision::ACTOR], Cell::Int(0), "the deciding country by holder slot");
-    assert_eq!(words(&bridge.cells[decision::NAME]).as_deref(), Some("synth_dec_bridge"));
-    assert_eq!(why(&bridge.cells[decision::NAME]).as_deref(), Some(feed_logs::DECISION_NAME), "the name rule not ported keeps the key, partial");
+    assert_eq!(why(&bridge.cells[decision::NAME]), None, "exact decision name via cosmetic tag and ruling group override");
     assert_eq!(words(&bridge.cells[decision::CATEGORY]).as_deref(), Some("Public Works"), "the category from the recording's decision definitions");
     assert_eq!(words(&bridge.cells[decision::STATUS]).as_deref(), Some(feed_logs::ACTIVE), "a decision with a timer is active");
-    let border = &early.rows[0].occurrence;
+    assert_eq!(bridge.cells[decision::PP_COST], Cell::Value(Value::known(Fixed::new(5_000_000, 5).unwrap())), "50 PP spent");
+    assert_eq!(bridge.cells[decision::CP_COST], Cell::Value(Value::known(Fixed::new(2_500_000, 5).unwrap())), "25 CP spent");
+    assert!(matches!(&bridge.cells[decision::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_decision_synth_dec_bridge"));
+
+    let border = find(&early, "Menn Border Decree");
     assert_eq!(border.cells[decision::TARGET], Cell::Int(0), "the target by holder slot");
     assert_eq!(words(&border.cells[decision::STATUS]).as_deref(), Some(feed_logs::TAKEN));
+    assert_eq!(border.cells[decision::PP_COST], Cell::Value(Value::known(Fixed::new(2_500_000, 5).unwrap())));
+    assert_eq!(why(&border.cells[decision::CP_COST]).as_deref(), Some(game_model::decisions::NO_CP_COST));
+
+    let mission = find(&early, "Hold the Crossing");
+    assert_eq!(words(&mission.cells[decision::STATUS]).as_deref(), Some(feed_logs::FAILED_WORD), "timed-out mission resolved to Failed through EventFeedHistory");
+
+    let aborted = find(&early, "Emergency Evacuation");
+    assert_eq!(words(&aborted.cells[decision::STATUS]).as_deref(), Some(feed_logs::ABORTED_WORD), "targeted timed mission resolved to Aborted through EventFeedHistory");
+
     assert!(baked.page(4, all()).bounded, "an unread hour makes the count a lower bound");
     let done = baked.page(5, all());
-    let bridge = done.rows.iter().find(|row| row.occurrence.born == 1).unwrap();
-    assert_eq!(words(&bridge.occurrence.cells[decision::STATUS]).as_deref(), Some(feed_logs::DONE), "the linked completion amends the decision");
-    assert_eq!(bridge.occurrence.children.len(), 2, "every linked event is a child");
+    let bridge = find(&done, "Solar Cosmetic Bridge");
+    assert_eq!(words(&bridge.cells[decision::STATUS]).as_deref(), Some(feed_logs::DONE), "the linked completion amends the decision");
+    assert_eq!(bridge.children.len(), 2, "every linked event is a child");
+
     let later = baked.page(11, all());
-    assert_eq!(later.total, 3, "an event linked to a decision opened before the stretch begins its own occurrence");
+    assert_eq!(later.total, 5, "an event linked to a decision opened before the stretch begins its own occurrence");
     assert!(why(&later.rows[0].occurrence.cells[decision::STATUS]).is_some_and(|why| why == feed_logs::OPENED_BEFORE), "and says so");
     let mut filtered = |slot| baked.page(5, Ask { filter: Some(Filter::one(decision::COUNTRY as u8, slot)), ..all() }).total;
-    assert_eq!((filtered(0), filtered(1)), (1, 1), "the filter is the deciding country");
+    assert_eq!((filtered(0), filtered(1)), (2, 2), "the filter is the deciding country");
 }
 
 #[test]
@@ -170,14 +332,68 @@ fn politics_event_choices_log_each_fired_event_with_its_chosen_option() {
     let awaiting = baked.page(2, all());
     let flood = &awaiting.rows[0].occurrence;
     assert_eq!(flood.cells[choice::RECEIVER], Cell::Int(1), "the receiving country by holder slot");
+    assert_eq!(flood.cells[choice::SENDER], Cell::Int(0), "the sending country by holder slot");
+    assert_eq!(words(&flood.cells[choice::NAME]).as_deref(), Some("Spring Floods"), "title from event definitions");
+    assert_eq!(why(&flood.cells[choice::NAME]), None);
+    assert_eq!(words(&flood.cells[choice::DESCRIPTION]).as_deref(), Some("Waters rise across the basin."));
+    assert!(matches!(&flood.cells[choice::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_synth_flood"));
     assert_eq!(why(&flood.cells[choice::OPTION]).as_deref(), Some(feed_logs::AWAITING));
-    assert_eq!(why(&flood.cells[choice::NAME]).as_deref(), Some(feed_logs::EVENT_NAME));
+
     let chosen = baked.page(3, all());
-    assert_eq!(words(&chosen.rows[0].occurrence.cells[choice::OPTION]).as_deref(), Some("Option 2"), "the option by its recorded ordinal");
+    assert_eq!(words(&chosen.rows[0].occurrence.cells[choice::OPTION]).as_deref(), Some("Build levees"), "the chosen option's localised text from event definitions");
+    assert_eq!(why(&chosen.rows[0].occurrence.cells[choice::OPTION]), None);
     assert_eq!(chosen.rows[0].occurrence.cells[choice::RESOLVED], Cell::Int(3));
+
     let news = baked.page(5, all());
     assert_eq!(news.total, 2);
-    assert_eq!(words(&news.rows[0].occurrence.cells[choice::KIND]).as_deref(), Some("News event"));
+    let comet = &news.rows[0].occurrence;
+    assert_eq!(words(&comet.cells[choice::NAME]).as_deref(), Some("Comet Sighted"));
+    assert_eq!(words(&comet.cells[choice::KIND]).as_deref(), Some("News event"));
+    assert_eq!(why(&comet.cells[choice::DESCRIPTION]).as_deref(), Some(feed_logs::NO_DESCRIPTION));
+}
+
+#[test]
+fn decisions_withhold_overrides_when_appearance_unread_and_costs_on_partial_read() {
+    let rec = recording(1, |s, ord| {
+        let h = i32::try_from(ord).unwrap();
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        let events = if ord == 1 {
+            vec![
+                FeedEventRow {
+                    generation: 1,
+                    sequence: 1,
+                    hour: h,
+                    read_hour: h,
+                    kind: FeedEventRow::READ_INCOMPLETE,
+                    coverage: Some(EventFeedCoverage::Partial as u32),
+                    ..FeedEventRow::default()
+                },
+                FeedEventRow {
+                    political_power: Recorded::Value(Some(-5_000_000)),
+                    command_power: Recorded::Value(Some(-1_000_000)),
+                    ..edge(2, h, feed_logs::SELECTED, KRR, 0, "synth_dec_bridge")
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        snapshot(s, TableId::FeedEvents, &events);
+    });
+    let camp = Campaign {
+        recording: rec,
+        stretches: vec![(0, 0, 2)],
+        span: Span::new(0, 2).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(Names::with_source(Arc::new(Localised))), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut baked = bake::testing::log(&camp, Registration::Stream(&DECISIONS_DATASET), &DECISIONS.instance(DECISIONS.defaults()));
+    let page = baked.page(1, all());
+    let bridge = &page.rows[0].occurrence;
+    assert_eq!(words(&bridge.cells[decision::NAME]).as_deref(), Some("Plain Bridge"));
+    assert!(why(&bridge.cells[decision::NAME]).is_some_and(|w| w.contains("Country appearance")), "missing appearance marks decision name partial: {:?}", bridge.cells[decision::NAME]);
+    assert_eq!(why(&bridge.cells[decision::PP_COST]).as_deref(), Some(game_model::decisions::PP_COST_NOT_RECORDED), "partial read withholds PP cost");
+    assert_eq!(why(&bridge.cells[decision::CP_COST]).as_deref(), Some(game_model::decisions::CP_COST_NOT_RECORDED), "partial read withholds CP cost");
 }
 
 fn labels(campaign: &Campaign, hour: i32) -> State {
@@ -202,22 +418,33 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     let bridge = model.rows().position(&RowKey::from("1-0")).expect("the decision's row, keyed by its birth hour and id");
     assert!(model.rows().position(&RowKey::from("1-0/0")).is_some(), "its events are child rows");
+    assert_eq!(widget_table::exact_text(&model, bridge, model.column("decision").unwrap()), "Solar Cosmetic Bridge");
     let countries = widget_table::exact_text(&model, bridge, model.column("countries").unwrap());
     assert!(countries.contains("Korr Republic"), "the deciding country named through world.countries: {countries}");
     let left = widget_table::exact_text(&model, bridge, model.column("left").unwrap());
     assert!(left.contains("30"), "days left on the timer at the hour: {left}");
+    assert!(widget_table::exact_text(&model, bridge, model.column("pp-cost").unwrap()).contains("50"));
+    assert!(widget_table::exact_text(&model, bridge, model.column("cp-cost").unwrap()).contains("25"));
+    let mission = model.rows().position(&RowKey::from("1-1")).expect("the failed mission's row");
+    assert_eq!(widget_table::exact_text(&model, mission, model.column("status").unwrap()), "Failed");
+    let aborted = model.rows().position(&RowKey::from("2-3")).expect("the aborted mission's row");
+    assert_eq!(widget_table::exact_text(&model, aborted, model.column("status").unwrap()), "Aborted");
+
     let page = decisions.page(4, all());
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     assert_eq!(model.spec().gaps.len(), 1, "the unread hour is placed");
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 2 decisions")));
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 4 decisions")));
     assert_eq!(views::log::country(&DECISIONS, "country", &DECISIONS_VIEW.options([("country".to_owned(), OptionValue::Country(Some("MNN#1".into())))]).unwrap(), "country"), Some(Filter::one(decision::COUNTRY as u8, 1)));
 
     let mut choices = bake::testing::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
     let page = choices.page(3, all());
     let model = table(&CHOICES_VIEW, choices_table, &page, labels(&campaign, 3), None);
     let flood = model.rows().position(&RowKey::from("1-0")).expect("the event's row");
-    assert_eq!(widget_table::exact_text(&model, flood, model.column("choice").unwrap()), "Option 2");
-    assert!(widget_table::exact_text(&model, flood, model.column("country").unwrap()).contains("Menn Directorate"));
+    assert_eq!(widget_table::exact_text(&model, flood, model.column("event").unwrap()), "Spring Floods");
+    assert_eq!(widget_table::exact_text(&model, flood, model.column("choice").unwrap()), "Build levees");
+    assert_eq!(widget_table::exact_text(&model, flood, model.column("description").unwrap()), "Waters rise across the basin.");
+    let choice_countries = widget_table::exact_text(&model, flood, model.column("country").unwrap());
+    assert!(choice_countries.contains("Menn Directorate") && choice_countries.contains("Korr Republic"), "both receiver and sender flags shown: {choice_countries}");
 }
 
 #[test]
@@ -226,7 +453,7 @@ fn politics_decisions_holds_the_bakes_property_and_its_pin() {
     let instance = DECISIONS.instance(DECISIONS.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 1, "3058 bytes 992af941235134b2adb82f4be79d2c96bf744cc8b4e0971d6bf19bb7c445c7c9");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 1, "4091 bytes 1b12edaae07c20c10b8678a7635d712648f40f694b1402cb8189c77d35fc951b");
 }
 
 #[test]
@@ -235,5 +462,5 @@ fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
     let instance = CHOICES.instance(CHOICES.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 1, "1957 bytes 4c2ddf69703c2657da0a256e58f3b0de21053c3b0d557436d96209f244eee232");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 1, "2130 bytes 6b3076df9e7625ce4e6d49fa21ce3011fd564056602a241fd4bb6b6000466753");
 }
