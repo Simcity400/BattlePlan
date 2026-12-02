@@ -15,7 +15,24 @@ use crate::pool::off_frame;
 
 pub use app_state::bake::{BUSY_TRIES, STILL_HELD};
 
-pub const NO_BAKER: &str = "The background bake (battleplan-bake) isn’t installed beside BattlePlan, so missing data can’t be prepared.";
+pub const WORKER: &str = "--bake-worker";
+pub const NOT_STARTED: &str = "Couldn’t start the background bake";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Baker {
+    pub program: PathBuf,
+    pub prefix: Vec<OsString>,
+}
+
+impl Baker {
+    pub fn worker(program: PathBuf) -> Self {
+        Self { program, prefix: vec![WORKER.into()] }
+    }
+
+    pub fn program(program: PathBuf) -> Self {
+        Self { program, prefix: Vec::new() }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Order {
@@ -53,8 +70,9 @@ pub fn planned(instance: &dataset::Instance) -> impl Fn(&Wants) -> bool + '_ {
     move |wants: &Wants| default(instance) || wants.also.contains(&label)
 }
 
-pub fn order(program: &Path, recording: &Path, branch: u64, from: Option<i32>, cache: &Path, content_cache: &Path, joins: &BTreeMap<u64, u64>, wants: &Wants) -> Order {
-    let mut args: Vec<OsString> = vec![recording.into(), "--cache".into(), cache.into(), "--branch".into(), branch.to_string().into(), "--content-cache".into(), content_cache.into()];
+pub fn order(baker: &Baker, recording: &Path, branch: u64, from: Option<i32>, cache: &Path, content_cache: &Path, joins: &BTreeMap<u64, u64>, wants: &Wants) -> Order {
+    let mut args = baker.prefix.clone();
+    args.extend([recording.into(), "--cache".into(), cache.into(), "--branch".into(), branch.to_string().into(), "--content-cache".into(), content_cache.into()]);
     if let Some(hour) = from {
         args.extend(["--from".into(), hour.to_string().into()]);
     }
@@ -67,7 +85,7 @@ pub fn order(program: &Path, recording: &Path, branch: u64, from: Option<i32>, c
     for also in &wants.also {
         args.extend(["--also".into(), also.into()]);
     }
-    Order { program: program.to_owned(), args }
+    Order { program: baker.program.clone(), args }
 }
 
 pub fn joins(chosen: &app_state::session::Joins) -> Result<BTreeMap<u64, u64>, String> {
@@ -100,12 +118,9 @@ pub struct Exits {
 
 pub fn start(token: Token, order: &Order, exits: Exits) -> Result<Tied, String> {
     off_frame();
-    if !order.program.is_file() {
-        return Err(NO_BAKER.into());
-    }
     let mut command = Command::new(&order.program);
     command.args(&order.args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let (tied, waiting) = platform::child::spawn(&mut command, true).map_err(|error| format!("Couldn’t start the background bake: {error}"))?;
+    let (tied, waiting) = platform::child::spawn(&mut command, true).map_err(|error| format!("{NOT_STARTED}: {error}"))?;
     std::thread::Builder::new()
         .name(format!("battleplan bake {}", tied.pid()))
         .spawn(move || {
@@ -216,11 +231,6 @@ impl Drop for Children {
     }
 }
 
-pub fn beside(exe: &Path) -> PathBuf {
-    let name = if cfg!(windows) { "battleplan-bake.exe" } else { "battleplan-bake" };
-    exe.with_file_name(name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,12 +299,21 @@ mod tests {
     #[test]
     fn the_bake_is_asked_for_the_shown_branch_into_the_app_s_own_cache() {
         let root = std::env::temp_dir();
-        let (exe, recording, cache, content) = (root.join("bake.exe"), root.join("r.battleplan"), root.join("data"), root.join("viewer"));
-        let order = order(&exe, &recording, 7, Some(40), &cache, &content, &[(3, 2)].into(), &Wants::default());
-        let args: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--content-cache".as_ref(), content.as_os_str(), "--from".as_ref(), "40".as_ref(), "--join".as_ref(), "3:2".as_ref()].into_iter().map(OsString::from).collect();
-        assert_eq!(order, Order { program: exe, args });
+        let (exe, recording, cache, content) = (root.join("battleplan-absent.exe"), root.join("r.battleplan"), root.join("data"), root.join("viewer"));
+        let rest: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--content-cache".as_ref(), content.as_os_str(), "--from".as_ref(), "40".as_ref(), "--join".as_ref(), "3:2".as_ref()].into_iter().map(OsString::from).collect();
+        let worker = order(&Baker::worker(exe.clone()), &recording, 7, Some(40), &cache, &content, &[(3, 2)].into(), &Wants::default());
+        let mut expected = vec![OsString::from(WORKER)];
+        expected.extend(rest.iter().cloned());
+        assert_eq!(worker, Order { program: exe.clone(), args: expected });
+        let stand_in = order(&Baker::program(exe.clone()), &recording, 7, Some(40), &cache, &content, &[(3, 2)].into(), &Wants::default());
+        assert_eq!(stand_in, Order { program: exe, args: rest });
         let children = Children::new(Arc::new(|| {}));
-        assert_eq!(start(token(1), &order, children.exits()).err().as_deref(), Some(NO_BAKER), "a missing baker is named, never silent");
+        let Err(why) = start(token(1), &worker, children.exits()) else {
+            panic!("an absent program cannot start");
+        };
+        let prefix = format!("{NOT_STARTED}: ");
+        let detail = why.strip_prefix(&prefix).unwrap_or_else(|| panic!("an unstartable bake names the OS refusal, got: {why}"));
+        assert!(!detail.trim().is_empty(), "the OS reason is named: {why}");
     }
 
     fn placed(kind: &str, view: &str, id: u32, count_for: Option<&str>) -> Placement {
@@ -318,7 +337,7 @@ mod tests {
         assert_eq!(wants.first, ["world.factories", "land.army?count=host"], "the shown page's instances, in placement order, each once");
         assert_eq!(wants.also, BTreeSet::from(["land.army?count=host".to_owned()]), "only placed instances that no default run bakes are added");
         let root = std::env::temp_dir();
-        let asked = order(&root.join("bake.exe"), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
+        let asked = order(&Baker::worker(root.join("battleplan.exe")), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
         assert_eq!(after(&asked.args, "--first"), wants.first, "the bake folds the shown page's instances over every chunk before the rest");
         assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"], "a placed instance no default run bakes is named beside the defaults, shown first or not");
         assert!(after(&asked.args, "--dataset").is_empty(), "no instance is named alone, so the bake plans every default beside these and its run is full");
@@ -326,7 +345,7 @@ mod tests {
         let elsewhere = [placed("army-size", "race", 6, Some("host"))];
         let wants = self::wants(&shown[..1], &elsewhere);
         assert_eq!((wants.first.clone(), wants.also.clone()), (vec!["world.factories".to_owned()], BTreeSet::from(["land.army?count=host".to_owned()])), "an instance placed on another page is baked too, after the shown page");
-        let asked = order(&root.join("bake.exe"), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
+        let asked = order(&Baker::worker(root.join("battleplan.exe")), &root.join("r.battleplan"), 7, None, &root.join("data"), &root.join("viewer"), &BTreeMap::new(), &wants);
         assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"]);
 
         let admirals = self::wants(&[], &[placed("admirals", "default", 7, None), placed("generals", "default", 8, None)]);

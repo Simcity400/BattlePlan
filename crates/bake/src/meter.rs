@@ -13,6 +13,7 @@ pub(crate) fn timed<T>(work: impl FnOnce() -> T) -> (T, u64) {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
     pub hours: u64,
+    pub table_hours: u64,
     pub read_ns: u64,
     pub fold_ns: u64,
     pub store_ns: u64,
@@ -38,6 +39,7 @@ impl Cost {
 
     fn merge(&mut self, other: &Cost) {
         self.hours += other.hours;
+        self.table_hours += other.table_hours;
         self.read_ns += other.read_ns;
         self.fold_ns += other.fold_ns;
         self.store_ns += other.store_ns;

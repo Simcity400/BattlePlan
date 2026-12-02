@@ -334,15 +334,123 @@ fn a_map_that_cannot_open_is_a_named_failure_with_a_retry_and_the_dashboard_carr
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
 
+fn relative_files(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_owned()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(windows)]
+fn quick_baker(run: &Run) -> (PathBuf, PathBuf) {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_default();
+    let ready = run.dir.join("ready-baker.exe");
+    std::fs::copy(root.join("System32").join("cmd.exe"), &ready).unwrap();
+    (ready, run.dir.join("retry-baker.exe"))
+}
+
+#[cfg(unix)]
+fn quick_baker(run: &Run) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let ready = run.dir.join("ready-baker.sh");
+    std::fs::write(&ready, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&ready, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (ready, run.dir.join("retry-baker.sh"))
+}
+
 #[test]
-fn missing_data_asks_for_the_bake_and_a_missing_baker_is_named() {
+fn an_unstartable_bake_names_the_os_reason_and_starts_when_retried() {
     let run = Run::new("bake");
     let recording = run.recording("campaign");
-    let end = run.play(script([opened(&recording), vec![json!("settle"), frames(1)]]), &["--baker", &run.path("absent-baker.exe")]);
-    let bakes = end["bakes"].as_array().unwrap();
-    assert_eq!(bakes.len(), 1, "{:#}", end["bakes"]);
-    assert_eq!(bakes[0]["bake"], json!({ "state": "refused", "why": app_shell::bake::NO_BAKER }));
-    assert!(notices(&end).iter().any(|text| text == app_shell::bake::NO_BAKER), "the refusal is a notice of its own: {:#}", end["app"]["notices"]);
+    let (ready, target) = quick_baker(&run);
+    let steps = script([
+        opened(&recording),
+        vec![json!("settle"), frames(2), json!({ "snapshot": run.path("refused.json") })],
+        vec![json!({ "rename": [ready, target] }), json!({ "press": app_shell::chrome::TRY_AGAIN }), json!("settle"), json!("wait-bakes"), json!("settle"), frames(2)],
+    ]);
+    let end = run.play(steps, &["--baker", target.to_str().unwrap()]);
+    let refused = run.snapshot("refused.json");
+    let bakes = refused["bakes"].as_array().unwrap();
+    assert_eq!(bakes.len(), 1, "{:#}", refused["bakes"]);
+    assert_eq!(bakes[0]["bake"]["state"], "refused", "{:#}", refused["bakes"]);
+    let why = bakes[0]["bake"]["why"].as_str().unwrap();
+    let prefix = format!("{}: ", app_shell::bake::NOT_STARTED);
+    let detail = why.strip_prefix(&prefix).unwrap_or_else(|| panic!("expected OS start failure prefix, got: {why}"));
+    assert!(!detail.trim().is_empty(), "the OS reason is named: {why}");
+    assert!(notices(&refused).iter().any(|text| text == why), "the refusal is a notice of its own: {:#}", refused["app"]["notices"]);
+    assert!(find(&refused, app_shell::chrome::TRY_AGAIN).is_some(), "the refusal notice offers Try again: {:#}", refused["accessibility"]);
+
+    let retried = end["bakes"].as_array().unwrap();
+    assert_eq!(retried.len(), 1, "{:#}", end["bakes"]);
+    assert_eq!(retried[0]["bake"]["state"], "ended", "retrying starts the bake once the process can run: {:#}", end["bakes"]);
+    assert_eq!(retried[0]["bake"]["code"], 0, "the retried stand-in exited cleanly: {:#}", end["bakes"]);
+    assert!(retried[0]["bake"]["pid"].as_u64().is_some(), "the retried bake has a process id: {:#}", end["bakes"]);
+    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the retried bake's exit arrived: {:#}", end["rebakes"]);
+    assert!(!notices(&end).iter().any(|text| text == why), "the refusal notice clears once the retry starts: {:?}", notices(&end));
+}
+
+#[test]
+fn worker_mode_bakes_a_synthetic_recording_without_app_startup() {
+    let run = Run::new("worker-mode");
+    let recording = run.recording("campaign");
+    let profile = run.dir.join("profile");
+    let app_dir = profile.join(platform::Layout::CURRENT.app_folder());
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let lock_path = app_dir.join("instance.lock");
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).unwrap();
+    lock.try_lock().unwrap();
+    let broken = b"{not valid json";
+    std::fs::write(app_dir.join("settings.json"), broken).unwrap();
+    std::fs::write(app_dir.join("pages.json"), broken).unwrap();
+    let before = relative_files(&profile);
+
+    let cache_dir = run.dir.join("worker-cache");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    command.arg(app_shell::bake::WORKER).arg(&recording).arg("--cache").arg(&cache_dir).arg("--dataset").arg("world.factories");
+    for (name, _) in platform::redirect(&profile, &profile) {
+        command.env(name, &profile);
+    }
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "worker mode bakes even with instance.lock held and broken profile files: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(relative_files(&profile), before, "worker mode creates no app files, logs, or caches in the user profile");
+    assert_eq!(std::fs::read(app_dir.join("settings.json")).unwrap(), broken, "worker mode does not touch settings");
+    assert_eq!(std::fs::read(app_dir.join("pages.json")).unwrap(), broken, "worker mode does not touch layouts");
+
+    let cache = timeline::Cache::new(&cache_dir, u64::MAX).unwrap();
+    let identity = dataset::recording_identity(Path::new(&recording)).unwrap();
+    let source = bake::open_with(Path::new(&recording), &bake::Inputs { branch: None, joins: Default::default(), content_cache: cache_dir.join("content") }).unwrap();
+    let variants = dataset::chain_variants(&cache, &identity, source.branch, &source.recording.segments).unwrap();
+    assert!(!variants.is_empty(), "worker mode wrote discovery for the baked recording");
+    let registration = catalogue::dataset("world.factories").unwrap();
+    let instance = registration.descriptor().instance(registration.descriptor().defaults());
+    let chunk = *dataset::chunks(source.span).first().unwrap();
+    assert_eq!(bake::frontier(&cache, &variants[0].manifest.recording, registration, &instance, chunk), Some(chunk.last()), "worker mode baked the requested unit into its cache folder");
+
+    let mut overwrite = Command::new(env!("CARGO_BIN_EXE_battleplan"));
+    overwrite.arg(app_shell::bake::WORKER).arg(&recording).arg("--cache").arg(&recording);
+    let refused = overwrite.output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "worker mode refuses to overwrite the input recording");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("overwritten"), "the refusal names overwriting: {}", String::from_utf8_lossy(&refused.stderr));
+    drop(lock);
+
+    let app_run = Run::new("self-bake");
+    let app_recording = app_run.recording("campaign");
+    fixture::install(&app_run);
+    let end = app_run.play(script([opened(&app_recording), vec![json!("wait-bakes"), json!("settle"), frames(1), json!("settle"), frames(2)]]), &[]);
+    assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the app started itself in worker mode and finished baking: {:#} {:?}", end["rebakes"], notices(&end));
+    let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
+    assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every fixture widget fills from the app's own worker process: {bodies:?} {:?}", notices(&end));
 }
 
 #[test]

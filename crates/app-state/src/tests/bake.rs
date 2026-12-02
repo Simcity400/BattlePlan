@@ -18,7 +18,7 @@ fn decode(child: &Child, choice: u8, pick: u32) -> ChildEvent {
     let token = token(&child.awaiting(), pick);
     match choice % 6 {
         0 => ChildEvent::Started { token, pid: PID + pick % 3 },
-        1 => ChildEvent::NotStarted { token, why: "Not installed.".into() },
+        1 => ChildEvent::NotStarted { token, why: "Couldn’t start the background bake: Access is denied.".into() },
         2 | 3 => ChildEvent::Exited { token, exit: Exit { code: [Some(0), Some(3), None][pick as usize % 3] } },
         4 => ChildEvent::Unwanted,
         _ => ChildEvent::Tick([0.5, STOP_SECONDS][pick as usize % 2]),
@@ -102,7 +102,7 @@ fn every_order_of_a_childs_replies_ends_it_with_exactly_one_answer_and_at_most_o
                 for step in &order {
                     let event = match (step, world) {
                         (Step::Spawned, World::Runs) => ChildEvent::Started { token, pid: PID },
-                        (Step::Spawned, World::Refuses) => ChildEvent::NotStarted { token, why: "Not installed.".into() },
+                        (Step::Spawned, World::Refuses) => ChildEvent::NotStarted { token, why: "Couldn’t start the background bake: Access is denied.".into() },
                         (Step::Exited, _) => ChildEvent::Exited { token, exit: Exit { code: Some(0) } },
                         (Step::Unwanted, _) => ChildEvent::Unwanted,
                         (Step::Tick, _) => ChildEvent::Tick(STOP_SECONDS),
@@ -233,14 +233,15 @@ fn bake_event(answers: &Answers, choice: u8, pick: u32) -> BakeEvent {
     let child = token(&answers.running(), pick);
     let real = answers.children.get(&child).map(|(_, real)| *real).unwrap_or_default();
     let discards: Vec<Token> = answers.discards.keys().copied().collect();
-    match choice % 9 {
+    match choice % 10 {
         0 => BakeEvent::Held { held: (0..2).filter(|n| pick >> n & 1 == 1).map(holding).collect(), leaving: pick % 11 == 0 },
         1 | 2 => BakeEvent::Missing(order(pick, u64::from(pick / 2 % 2))),
-        3 | 4 if !real.replied && (choice % 9 == 3 || real.exited) => BakeEvent::Started { token: child, pid: PID + pick % 5 },
-        4 if !real.replied => BakeEvent::NotStarted { token: child, why: "Not installed.".into() },
+        3 | 4 if !real.replied && (choice % 10 == 3 || real.exited) => BakeEvent::Started { token: child, pid: PID + pick % 5 },
+        4 if !real.replied => BakeEvent::NotStarted { token: child, why: "Couldn’t start the background bake: Access is denied.".into() },
         3..=5 => BakeEvent::Exited { token: child, exit: Exit { code: Some(0) } },
         6 => BakeEvent::Damaged { chain: chain(pick, 0), part: part(pick / 2) },
         7 => BakeEvent::Rebaked { token: token(&discards, pick), outcome: [Rebaked::Done, Rebaked::Held("readers present".into()), Rebaked::Failed("Access is denied.".into())][pick as usize / 3 % 3].clone() },
+        8 => BakeEvent::Retry(order(pick, u64::from(pick / 2 % 2))),
         _ => BakeEvent::Tick([0.5, 2.0, STOP_SECONDS][pick as usize % 3]),
     }
 }
@@ -360,7 +361,7 @@ fn bakes_answer_every_spawn_once_stop_only_what_started_and_close_to_nothing() {
         Ok(())
     });
     let kinds = kinds.into_inner();
-    assert_eq!(kinds.len(), 8, "every kind of event was tried: {kinds:?}");
+    assert_eq!(kinds.len(), 9, "every kind of event was tried: {kinds:?}");
 }
 
 fn spawned(effects: &[AppEffect]) -> Vec<(Token, Order)> {
@@ -832,9 +833,10 @@ fn an_instance_no_bake_will_produce_is_named() {
     let mut app = app();
     let role = opened(&mut app, "/r/a.battleplan", "a1");
     let [(token, _)] = spawned(&missing_wanting(&mut app, role, Wants::default()))[..] else { panic!() };
-    app.step(AppEvent::Bake(BakeEvent::NotStarted { token, why: "Not installed.".into() }));
+    let blocked = "Couldn’t start the background bake: Access is denied.";
+    app.step(AppEvent::Bake(BakeEvent::NotStarted { token, why: blocked.into() }));
     let chain = chain_of(&app);
-    assert_eq!(app.bakes().waits(&chain, |_| true).as_deref(), Some("Not installed."), "a refused bake names why nothing will be baked, even for what it planned");
+    assert_eq!(app.bakes().waits(&chain, |_| true).as_deref(), Some(blocked), "a refused bake names why nothing will be baked, even for what it planned");
     assert!(spawned(&missing_wanting(&mut app, role, host())).is_empty(), "a refused bake is not tried again by placing a view");
 
     let mut app = self::app();
@@ -845,4 +847,30 @@ fn an_instance_no_bake_will_produce_is_named() {
     app.step(AppEvent::Bake(BakeEvent::Rebaked { token: discard, outcome: Rebaked::Failed("Access is denied.".into()) }));
     let named = app.bakes().waits(&chain, |_| false).unwrap_or_default();
     assert!(named.starts_with("Not baked while a damaged part") && named.contains("Access is denied."), "an unclean chain is never baked, and says so: {named}");
+}
+
+#[test]
+fn retrying_a_refused_bake_starts_it_again_when_the_chain_is_free() {
+    let mut app = app();
+    let role = opened(&mut app, "/r/a.battleplan", "a1");
+    let [(first, _)] = spawned(&missing_wanting(&mut app, role, Wants::default()))[..] else { panic!() };
+    let blocked = "Couldn’t start the background bake: Access is denied.";
+    app.step(AppEvent::Bake(BakeEvent::NotStarted { token: first, why: blocked.into() }));
+    let chain = chain_of(&app);
+    assert_eq!(app.bakes().waits(&chain, |_| true).as_deref(), Some(blocked));
+    assert!(spawned(&missing_wanting(&mut app, role, Wants::default())).is_empty(), "progress polling does not retry a refused bake on its own");
+
+    let retried = app.step(AppEvent::RetryBake { role, revision: "a1".into(), branch: 1, from: Some(120), wants: host() }).effects();
+    let [(second, ref order)] = spawned(&retried)[..] else { panic!("retrying a refused bake starts a fresh attempt: {retried:?}") };
+    assert_ne!(second, first);
+    assert_eq!(order.wants, host(), "the retry asks for the current wanted instances");
+    assert_eq!(app.bakes().launches().map(|(token, _)| token).collect::<Vec<_>>(), vec![second], "the refused launch is replaced, keeping one actor per chain");
+    assert_eq!(app.bakes().waits(&chain, |wants| wants.also.contains(HOST)), None, "while the retry is starting, the refusal reason is gone");
+    assert_eq!(app.step(AppEvent::RetryBake { role, revision: "a1".into(), branch: 1, from: Some(120), wants: host() }), Outcome::Ignored(Ignored::Unchanged), "retrying a bake that is not refused does nothing");
+
+    app.step(AppEvent::Bake(BakeEvent::NotStarted { token: second, why: blocked.into() }));
+    let discard = rebake_of(&damaged(&mut app, role, "a1")).expect("a damaged part is discarded");
+    assert_eq!(app.step(AppEvent::RetryBake { role, revision: "a1".into(), branch: 1, from: Some(120), wants: host() }), Outcome::Ignored(Ignored::NotNow), "no retry runs while a rebuild holds the chain");
+    app.step(AppEvent::Bake(BakeEvent::Rebaked { token: discard, outcome: Rebaked::Failed("Access is denied.".into()) }));
+    assert_eq!(app.step(AppEvent::RetryBake { role, revision: "a1".into(), branch: 1, from: Some(120), wants: host() }), Outcome::Ignored(Ignored::NotNow), "no retry runs on an unclean chain");
 }

@@ -1,0 +1,90 @@
+use dataset::State;
+use views::common::COUNTRY;
+use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
+use widget_core::model::{Cell, Valid};
+use widget_core::{Direction, Format, Value};
+use widget_table::{Figure, Kind, TableBuilder, TableModel, Who};
+
+use crate::chosen;
+use crate::equipment_view::fraction;
+use crate::training::TRAINING_QUEUE;
+
+const CHOOSE: &str = "Choose a country to see its training queue.";
+const MISSING: &str = "The dataset holds no training queue";
+
+pub fn queue(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+    let tag = chosen::tag(options, CHOOSE)?;
+    let t = &state.table;
+    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "manpower", "needed", "ordinal"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
+    let chosen_rows = chosen::rows(t, c[0], tag)?;
+    let parent_of = |row: usize| chosen::text(t, row, c[1]).text().map(|p| p.as_str().to_owned());
+    let place = |row: usize| (chosen::number(t, row, c[8]).is_none(), chosen::number(t, row, c[8]), t.rows()[row].key.as_str().to_owned());
+    let mut orders: Vec<usize> = chosen_rows.iter().copied().filter(|&row| parent_of(row).is_none()).collect();
+    orders.sort_by_key(|&row| place(row));
+    let mut rows = Vec::with_capacity(chosen_rows.len());
+    for order in orders {
+        rows.push(order);
+        let key = t.rows()[order].key.as_str();
+        let mut lines: Vec<usize> = chosen_rows.iter().copied().filter(|&row| parent_of(row).as_deref() == Some(key)).collect();
+        lines.sort_by_key(|&row| place(row));
+        rows.extend(lines);
+    }
+    let mut b = TableBuilder::new(hour);
+    let who = b.who("division", "Division").pinned().id();
+    let training = b.figure("training", "Training", Format::Progress).absent(chosen::absent()).bars().id();
+    let manpower = b.figure_as("manpower", "Manpower", Format::Integer, Kind::OutOf).absent(chosen::absent()).id();
+    b.sort(training, Direction::Descending);
+    if let Some(why) = chosen::withheld(population, "training order") {
+        b.warn(&why);
+    }
+    if rows.is_empty() {
+        b.empty("No divisions in training", None);
+    }
+    let mut first = true;
+    for row in rows {
+        let parent = chosen::text(t, row, c[1]).text().map(|p| p.as_str().to_owned());
+        let mut name = Who::new(chosen::text(t, row, c[2]));
+        if let Cell::Art(art) = t.cell(row, c[3]) {
+            name = name.art(art.clone());
+        }
+        if parent.is_none()
+            && let Some(n) = chosen::number(t, row, c[4])
+        {
+            name = name.note(&format!("{n} {}", if n == 1 { "division" } else { "divisions" }));
+        }
+        let progress = chosen::value(t, row, c[5]);
+        let bar = match &progress {
+            Value::NotApplicable(_) => Figure::of(progress.clone()),
+            _ => Figure::of(progress.clone()).bar(fraction(&progress)),
+        };
+        let men = Figure::of(chosen::value(t, row, c[6])).out_of(chosen::value(t, row, c[7]));
+        let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).figure(training, bar).figure(manpower, men);
+        match parent {
+            Some(parent) => r = r.parent(&parent),
+            None if first => {
+                r = r.open();
+                first = false;
+            }
+            None => r = r.branch(),
+        }
+        r.country(tag);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn program(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    queue(options, state, population, hour)
+}
+
+pub static TABLE: View = View {
+    kind: "training-queue",
+    view: "default",
+    title: "Training queue",
+    group: "Army",
+    label: "Table",
+    family: Family::Table,
+    reads: &[Read { dataset: &TRAINING_QUEUE, params: &[] }],
+    options: &[COUNTRY],
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
+    program: Program::Table(program),
+};
