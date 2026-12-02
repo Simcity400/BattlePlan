@@ -158,7 +158,7 @@ fn land_experience_stored_bytes_and_version_pin() {
     let instance = EXPERIENCE.instance(EXPERIENCE.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "PENDING");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "4314 bytes dfad752c45ecfc3c37988fd86ff547d3fe044ebd70cab87df567cf299eac4d4f");
 }
 
 #[test]

@@ -12,7 +12,7 @@ use native_land::division_log::{self, CREATED_LABEL, DIVISION_LOG, event_status}
 use native_land::division_log_view;
 use replay_data::rows::{
     CountryLinkRow, DivisionEventRow, EquipmentDestructionCause as Cause, LandBattleEndRow, LandBattleRow, LandCombatProgressRow, LandCombatRow, LandCombatSideRow, LandEquipmentLoss,
-    ProvinceNameRow, ProvinceRow, Recorded, StateRow, TableId, TagHolderRow, TagNameRow, VariantStatsRow,
+    ProvinceNameRow, ProvinceRow, Recorded, StateRow, TableId, TagNameRow, VariantStatsRow,
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, View};
@@ -244,7 +244,7 @@ fn land_division_log_stored_bytes_and_version_pin() {
     let instance = DIVISION_LOG.instance(DIVISION_LOG.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 1, "PENDING");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 1, "1201 bytes ccf734216cb8719d97ce62dbdce70e42349fd186ea60ec3b9a649dabc51e567b");
 }
 
 #[test]
@@ -489,7 +489,7 @@ fn land_battles_log_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
     bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 1, "PENDING");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 1, "3498 bytes 7331c2c45248b166505ce7d31740af97361502d524e345f5694dcc41e4769264");
 }
 
 #[test]
