@@ -393,7 +393,7 @@ fn raid_log_view_projects_dates_flags_type_place_preparation_status_and_filter()
     let view = &raid_log_view::DEFAULT;
     assert_eq!(view.hosted(), Ok(()));
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-log", "default", "Raid log", "Table", "Intelligence"));
-    let Program::Log(program) = view.program else { panic!("raid-log is Program::Log") };
+    let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("raid-log is a stamped log") };
     let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("PQQ#2"))))]).unwrap();
     assert_eq!((program.filter)(&opts), Some(Filter::one(raid_log::COUNTRY as u8, 2)));
 

@@ -5,7 +5,7 @@ use widget_core::model::Cell;
 
 use crate::chart_read::Source;
 use crate::log::{self, Amendment, Birth, Child, Entry, Filter, IndexAdd, LogOut, LogReplay, Run};
-use crate::log_read::{Ask, page};
+use crate::log_read::{Ask, Page, page};
 use crate::stream::Dark;
 use crate::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 
@@ -307,6 +307,24 @@ fn a_log_page_stepped_through_the_hours_after_it_equals_a_page_read_at_the_later
             assert_eq!(stepped.bounded, read.bounded);
         }
     }
+    let mut seen = (false, false);
+    for (from, to) in [(32, 33), (12, 13), (44, 46), (10, 30)] {
+        for filter in [None, Some(Filter::one(1, 3))] {
+            let ask = Ask { offset: 0, limit: 4, filter };
+            let base = page(&mut memory, from, ask).unwrap();
+            let gains: Vec<(i32, Vec<Entry>)> = memory.hours.iter().flatten().filter(|(h, _)| *h > from && *h <= to).map(|(h, b)| (*h, log::decode(*h, b).unwrap())).collect();
+            let still = base.still(gains.iter().map(|(h, e)| (*h, e.as_slice())), to);
+            let stepped = base.stepped(gains.iter().map(|(h, e)| (*h, e.as_slice())), to);
+            let moved = Page { hour: to, ..base.clone() };
+            if still {
+                assert_eq!(stepped.as_ref(), Some(&moved), "{from}..{to}: a page still across these hours is itself with only its hour moved");
+            } else {
+                assert_ne!(stepped.as_ref(), Some(&moved), "{from}..{to}: a page that is not still changes when stepped");
+            }
+            seen = (seen.0 || still, seen.1 || !still);
+        }
+    }
+    assert_eq!(seen, (true, true), "the stretches hold both still and changing pages");
 }
 
 #[test]

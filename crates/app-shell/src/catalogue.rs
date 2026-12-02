@@ -393,7 +393,7 @@ pub fn build() -> Catalogue {
 
 fn time_kinds(program: views::Program) -> Vec<TimeKind> {
     match program {
-        views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) => {
+        views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)) => {
             vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range]
         }
         views::Program::Bars(_)

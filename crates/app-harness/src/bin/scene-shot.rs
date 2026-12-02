@@ -122,6 +122,7 @@ fn run() -> Result<(), String> {
     let ids: Vec<_> = page.placements().into_iter().map(|p| off.renderer.add_widget(p).expect("a widget handle")).collect();
     let frames = (seconds * 60.0).round().max(1.0) as usize;
     for f in 0..frames {
+        off.renderer.set_clock((f + 1) as f64 / 60.0);
         page.step(1.0 / 60.0, &text, &mut |i, _, p| off.renderer.apply(ids[i], &p).expect("a widget patch applies"));
         if let Some(n) = every.filter(|n| *n > 0 && (f + 1) % n == 0) {
             let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");

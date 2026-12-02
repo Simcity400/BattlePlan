@@ -73,7 +73,8 @@ pub struct SlotRecord {
     pub translate: [f32; 2],
     pub scale: [f32; 2],
     pub opacity: f32,
-    pub pad: [f32; 3],
+    pub wave: [f32; 2],
+    pub pad: f32,
 }
 
 const _: () = assert!(std::mem::size_of::<SlotRecord>() == 32);
@@ -86,5 +87,13 @@ impl PartialEq for SlotRecord {
 
 impl SlotRecord {
     pub const IDENTITY: SlotRecord =
-        SlotRecord { translate: [0.0, 0.0], scale: [1.0, 1.0], opacity: 1.0, pad: [0.0; 3] };
+        SlotRecord { translate: [0.0, 0.0], scale: [1.0, 1.0], opacity: 1.0, wave: [0.0, 0.0], pad: 0.0 };
+
+    pub fn wave(&self) -> Option<crate::Wave> {
+        (self.wave[1] > 0.0).then_some(crate::Wave { low: self.wave[0], period: self.wave[1] })
+    }
+
+    pub fn opacity_at(&self, clock: f32) -> f32 {
+        self.wave().map_or(self.opacity, |w| w.at(self.opacity, clock))
+    }
 }

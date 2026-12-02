@@ -273,7 +273,7 @@ fn land_division_log_stored_bytes_and_version_pin() {
 fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     let view: &View = &division_log_view::DEFAULT;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("division-log", "default", "Division log", "Army", "Log"));
-    let Program::Log(program) = view.program else { panic!("division log is a log view") };
+    let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("division log is a log view") };
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1"))))]).unwrap();
     assert_eq!((program.filter)(&chosen), Some(Filter::one(division_log::COUNTRY as u8, 1)));
@@ -518,7 +518,7 @@ fn land_battles_log_stored_bytes_and_version_pin() {
 fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     let view: &View = &battles_log_view::DEFAULT;
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("land-battles", "default", "Land battles", "Army", "Log"));
-    let Program::Log(program) = view.program else { panic!("land battles is a log view") };
+    let Program::Stamped(views::Stamped::Log(program)) = view.program else { panic!("land battles is a log view") };
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("QRR#2"))))]).unwrap();
     assert_eq!((program.filter)(&chosen), Some(Filter::one(battles_log::COUNTRY as u8, 2)));

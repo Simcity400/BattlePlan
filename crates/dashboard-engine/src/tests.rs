@@ -1336,6 +1336,35 @@ fn a_quiet_hour_moves_only_the_stamp_and_its_tooltip_and_tree_read_as_a_full_reb
     assert_eq!((changed.0, changed.1), (1, 1), "a table that changed rebuilds what shows it");
 }
 
+fn played_at(page: &mut Page, kit: &Kit, hour: i32, army: &Arc<State>, side: &Arc<State>) -> (usize, usize, usize, u64) {
+    let playing = clock(f64::from(hour), 24.0, true, 0);
+    for request in page.requests(&playing) {
+        let content = if page.engine().instance(request.source).descriptor.name == catalogue::ARMY.name { army } else { side };
+        let shows = request.hour;
+        page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(Arc::clone(content)) } });
+    }
+    let mut patch = 0;
+    let stats = page.update(&kit.cx(), &playing, 1.0 / 60.0, Fades::NONE, |_, p| patch += p.bytes());
+    (stats.rebuilt, stats.placements_touched, patch, stats.rows_visited())
+}
+
+#[test]
+fn a_live_header_while_playing_rebuilds_touches_and_patches_nothing_on_a_quiet_hour() {
+    let kit = Kit::new();
+    let mut page = stamped_page();
+    let (first, second, alpha) = (army_parts(100), army_parts(196), labels("Alpha"));
+    let (rebuilt, touched, _, _) = played_at(&mut page, &kit, 100, &first, &alpha);
+    assert_eq!((rebuilt, touched), (1, 1));
+    assert_eq!(page.hosted(0).frame().time, Some(TimeChip::Live { playing: true }), "the header is live, and its dot pulses");
+    assert!(page.hosted(0).scene().draw_list().iter().any(|(_, slot)| slot.wave().is_some()), "the pulse is declared to the renderer once, as a wave");
+    for hour in [124, 148, 172] {
+        assert_eq!(played_at(&mut page, &kit, hour, &first, &alpha), (0, 0, 0, 0), "playing hour {hour}: a quiet hour rebuilds nothing, touches nothing and patches nothing, its pulsing Live dot included");
+    }
+    assert!(page.hosted(0).scene().draw_list().iter().any(|(_, slot)| slot.wave().is_some()), "and the dot still pulses");
+    let (rebuilt, touched, _, _) = played_at(&mut page, &kit, 196, &second, &alpha);
+    assert_eq!((rebuilt, touched), (1, 1), "a table that changed rebuilds what shows it");
+}
+
 #[test]
 fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_not_recorded() {
     let kit = Kit::new();
