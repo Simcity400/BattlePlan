@@ -113,7 +113,8 @@ fn country_labels() -> Arc<State> {
 }
 
 fn line(slot: u64, part: u32) -> String {
-    views::series::line_key(views::series::part_key(slot, part))
+    let _ = slot;
+    format!("part{part}")
 }
 
 #[test]
@@ -214,7 +215,7 @@ fn balance_of_power_view_shows_signed_balance_named_from_content_empty_for_count
     labels_table.push(RowKey::new(format!("#{council}")), vec![Cell::Text(known("Korr Council Balance")), Cell::Empty, Cell::Empty, Cell::Text(known("krr_council_bop"))]).unwrap();
     let balance_labels = Arc::new(State::new(labels_table));
 
-    let sides = [Side::Read(country_labels()), Side::Read(balance_labels)];
+    let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Read(balance_labels)];
     let beside = Beside::new(view.beside(), &sides);
 
     let mut read_full = dataset::chart_read::read(&mut source, None, 0, 10, 0).unwrap();

@@ -9,7 +9,7 @@ use crate::{ParamError, State, StateCodec, catalogue, chunk_of, chunks};
 
 #[test]
 fn every_core_dataset_reads_declared_columns_and_carries_the_identity_columns() {
-    for dataset in [&crate::army::DATASET, &crate::factories::DATASET, &crate::countries::DATASET] {
+    for dataset in [&crate::army::DATASET, &crate::factories::DATASET, &crate::countries::DATASET, &crate::holders::DATASET] {
         let descriptor = dataset.descriptor;
         assert!(descriptor.column("name").is_some() && descriptor.column("paint").is_some() && descriptor.column("tag").is_some());
         for input in dataset.inputs {

@@ -90,7 +90,8 @@ fn country_labels() -> Arc<State> {
 }
 
 fn line(slot: u64, part: u32) -> String {
-    views::series::line_key(views::series::part_key(slot, part))
+    let _ = slot;
+    format!("part{part}")
 }
 
 #[test]
@@ -166,7 +167,7 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
     let chunk = Span::new(0, 10).unwrap();
     let levels = dataset::level::build(chunk, &hours).unwrap();
     let mut source = Hours { chunks: vec![chunk], hours, levels };
-    let sides = [Side::Read(country_labels())];
+    let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0)))];
     let beside = Beside::new(view.beside(), &sides);
 
     let mut read_full = dataset::chart_read::read(&mut source, None, 0, 10, 0).unwrap();

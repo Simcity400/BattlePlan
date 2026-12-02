@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use dataset::{Descriptor, State};
@@ -13,7 +13,7 @@ use widget_time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, 
 
 use crate::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 use crate::window::{Base, Gain, Slice};
-use crate::{Beside, Options, Side};
+use crate::{Beside, Options};
 
 #[derive(Clone, Debug)]
 pub struct Look {
@@ -25,6 +25,7 @@ pub struct Look {
 }
 
 pub const LABELS: crate::Read = crate::Read { dataset: &dataset::countries::COUNTRIES, params: &[] };
+pub const HOLDERS: crate::Read = crate::Read { dataset: &dataset::holders::HOLDERS, params: &[] };
 pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 pub const PART_OPTIONS: &[crate::OptionSpec] = &[COUNTRY];
 
@@ -63,87 +64,8 @@ impl Parts {
     }
 }
 
-const UNNAMED: &str = "This chart reads no country names (world.countries), so its lines are not named.";
-const NOT_HELD: &str = "world.countries holds no country in this line's slot at this hour.";
-
-#[derive(Clone, Debug, Default)]
-pub struct Labels {
-    state: Option<Arc<State>>,
-    why: Option<Arc<str>>,
-    slots: HashMap<u64, usize>,
-    source: Option<&'static str>,
-}
-
-fn slot_of(key: &RowKey) -> Option<u64> {
-    key.as_str().rsplit_once('#').and_then(|(_, slot)| slot.parse().ok())
-}
-
-impl Labels {
-    pub fn of(beside: &Beside<'_>) -> Labels {
-        match beside.of(&dataset::countries::COUNTRIES) {
-            None => Labels { why: Some(Arc::from(UNNAMED)), ..Labels::default() },
-            Some(Side::Without(why)) => Labels { why: Some(Arc::clone(why)), ..Labels::default() },
-            Some(Side::Read(state)) => Labels::read(state),
-        }
-    }
-
-    pub fn from(beside: &Beside<'_>, labels: &'static Descriptor) -> Labels {
-        if labels.name == dataset::countries::COUNTRIES.name {
-            return Labels::of(beside);
-        }
-        let source = Some(labels.name);
-        match beside.of(labels) {
-            None => Labels { why: Some(Arc::from(format!("This chart reads no names from {}, so its lines are not named.", labels.name))), source, ..Labels::default() },
-            Some(Side::Without(why)) => Labels { why: Some(Arc::clone(why)), source, ..Labels::default() },
-            Some(Side::Read(state)) => Labels { source, ..Labels::read(state) },
-        }
-    }
-
-    pub fn read(state: &Arc<State>) -> Labels {
-        if let Some(why) = &state.missing {
-            return Labels { why: Some(Arc::clone(why)), ..Labels::default() };
-        }
-        let slots = state.table.rows().iter().enumerate().filter_map(|(at, row)| Some((slot_of(&row.key)?, at))).collect();
-        Labels { state: Some(Arc::clone(state)), why: None, slots, source: None }
-    }
-
-    pub fn who(&self, key: u64) -> (TextValue, Option<Paint>, Option<Art>) {
-        let found = self.state.as_ref().and_then(|state| Some((state, *self.slots.get(&key)?)));
-        let Some((state, row)) = found else {
-            let why = match (&self.why, self.source) {
-                (Some(why), _) => reason(why),
-                (None, Some(source)) => reason(&format!("{source} holds no name for this line at this hour.")),
-                (None, None) => reason(if self.state.is_some() { NOT_HELD } else { UNNAMED }),
-            };
-            return (TextValue::NotRecorded(why), None, None);
-        };
-        let t = &state.table;
-        let cell = |key: &str| t.column(key).map(|c| t.cell(row, c));
-        let name = match cell(dataset::NAME.key) {
-            Some(Cell::Text(text)) => text.clone(),
-            _ => TextValue::NotRecorded(reason(NO_NAME)),
-        };
-        let paint = match cell(dataset::PAINT.key) {
-            Some(Cell::Paint(paint)) => Some(*paint),
-            _ => None,
-        };
-        let art = match cell(dataset::ART.key) {
-            Some(Cell::Art(art)) => Some(art.clone()),
-            _ => None,
-        };
-        (name, paint, art)
-    }
-
-    pub fn slots(&self, tag: &str) -> Vec<u64> {
-        self.state.as_ref().map(|state| dataset::rows::holders(&state.table, tag).filter_map(slot_of).collect()).unwrap_or_default()
-    }
-
-    pub fn row_key(&self, key: u64) -> Option<&RowKey> {
-        let state = self.state.as_ref()?;
-        let row = *self.slots.get(&key)?;
-        state.table.rows().get(row).map(|r| &r.key)
-    }
-}
+pub use crate::labels::{Holding, Labels, Tenancy};
+use crate::labels::{NO_HISTORY, NO_NAME, UNNAMED};
 
 pub const VALUE: &str = "value";
 pub const SLOT: &str = "slot";
@@ -242,7 +164,7 @@ pub fn label_state(state: &Arc<State>, beside: &Beside<'_>) -> Arc<State> {
     for row in t.rows() {
         let Some(slot) = row.cells[slot_col].int().and_then(|s| u64::try_from(s).ok()) else { continue };
         let (name, paint, art) = labels.who(slot);
-        let base = labels.row_key(slot).map_or_else(|| format!("#{slot}"), |k| k.as_str().to_owned());
+        let base = labels.row_key(slot).unwrap_or_else(|| format!("#{slot}"));
         let key = match part_col.and_then(|c| row.cells[c].int()) {
             Some(part) => RowKey::new(format!("{base}:{part}")),
             None => RowKey::new(base),
@@ -366,14 +288,14 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         let resolved = match present.as_slice() {
             [one] => {
                 kept_slots.insert(*one);
-                labels.row_key(*one).map_or_else(|| format!("#{one}"), |k| k.as_str().to_owned())
+                labels.row_key(*one).unwrap_or_else(|| format!("#{one}"))
             }
             [] => {
                 missing_rows.push((tag.to_owned(), Value::NotRecorded(reason(NO_COUNTRY_READING))));
                 tag.to_owned()
             }
             many => {
-                let names: Vec<String> = many.iter().map(|s| labels.row_key(*s).map_or_else(|| format!("#{s}"), |k| k.as_str().to_owned())).collect();
+                let names: Vec<String> = many.iter().map(|s| labels.row_key(*s).unwrap_or_else(|| format!("#{s}"))).collect();
                 let why = format!("{tag} is held by {} countries at this hour ({}); choose one of them.", many.len(), names.join(", "));
                 missing_rows.push((tag.to_owned(), Value::NotApplicable(reason(&why))));
                 tag.to_owned()
@@ -398,7 +320,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         b.follow(key);
     }
     for slot in slots {
-        let row_key = labels.row_key(slot).map_or_else(|| format!("#{slot}"), |k| k.as_str().to_owned());
+        let row_key = labels.row_key(slot).unwrap_or_else(|| format!("#{slot}"));
         let who = bar_who(&labels, slot);
         let entry = &by_country[&slot];
         let mut raw_values: Vec<(Arc<str>, Value)> = Vec::with_capacity(parts.len());
@@ -462,7 +384,7 @@ enum Keys {
     #[default]
     Countries,
     Part(u32),
-    Parts { parts: &'static Parts, names: Labels, slot: Result<u64, Arc<str>> },
+    Parts { parts: &'static Parts, names: Labels, tag: Result<Arc<str>, Arc<str>> },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -475,6 +397,30 @@ pub struct Lines {
 }
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
+const NOBODY: &str = "No single country held this line's slot at these hours, so these values are not given to a country.";
+
+type Rank = (u64, u8, u64, Arc<str>);
+
+#[derive(Clone, Debug)]
+struct Planned {
+    id: Arc<str>,
+    rank: Rank,
+    segs: Vec<(u64, i32, i32)>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Plan {
+    lines: Vec<Planned>,
+    follow: Option<Arc<str>>,
+}
+
+fn part_of(id: &str) -> Option<(u32, Option<&str>)> {
+    let rest = id.strip_prefix("part")?;
+    match rest.split_once('@') {
+        Some((part, country)) => Some((part.parse().ok()?, Some(country))),
+        None => Some((rest.parse().ok()?, None)),
+    }
+}
 
 impl Lines {
     pub fn of(options: &Options, beside: &Beside<'_>) -> Lines {
@@ -487,25 +433,23 @@ impl Lines {
 
     pub fn parts(options: &Options, beside: &Beside<'_>, parts: &'static Parts) -> Lines {
         let labels = Labels::of(beside);
-        let slot = match (options.country(COUNTRY.name), &labels.why) {
-            (None, _) => Err(Arc::from(UNCHOSEN)),
-            (Some(_), Some(why)) => Err(Arc::clone(why)),
-            (Some(tag), None) => match labels.slots(tag).as_slice() {
-                [] => Err(Arc::from(format!("world.countries holds no country {tag} at this hour, so its parts cannot be found."))),
-                [one] => Ok(*one),
-                many => Err(Arc::from(format!("{tag} is held by {} slots at this hour, so its parts cannot be told apart.", many.len()))),
-            },
+        let tag = match (options.country(COUNTRY.name), labels.why(), labels.tenancy()) {
+            (None, _, _) => Err(Arc::from(UNCHOSEN)),
+            (Some(_), Some(why), _) => Err(Arc::clone(why)),
+            (Some(_), None, None) => Err(Arc::from(NO_HISTORY)),
+            (Some(tag), None, Some(tenancy)) if tenancy.countries(tag).is_empty() => Err(Arc::from(format!("world.holders holds no country {tag} up to this hour, so its parts cannot be found."))),
+            (Some(tag), None, Some(_)) => Ok(Arc::from(tag)),
         };
         let names = match parts.names {
             Names::Labels(source) => Labels::from(beside, source),
             Names::Columns(_) => Labels::default(),
         };
-        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, slot } }
+        Lines { labels, top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, tag } }
     }
 
     fn check(&self) -> Result<(), String> {
         match &self.keys {
-            Keys::Parts { slot: Err(why), .. } => Err(why.to_string()),
+            Keys::Parts { tag: Err(why), .. } => Err(why.to_string()),
             _ => Ok(()),
         }
     }
@@ -514,10 +458,7 @@ impl Lines {
         match &self.keys {
             Keys::Countries => true,
             Keys::Part(part) => split(key).1 == *part,
-            Keys::Parts { parts, slot, .. } => {
-                let (of, part) = split(key);
-                slot.as_ref().is_ok_and(|slot| *slot == of) && parts.role(part).is_some()
-            }
+            Keys::Parts { parts, .. } => parts.role(split(key).1).is_some(),
         }
     }
 
@@ -528,19 +469,11 @@ impl Lines {
         }
     }
 
-    fn country(&self, key: u64) -> u64 {
+    fn owner(&self, key: u64) -> u64 {
         match &self.keys {
             Keys::Countries => key,
             Keys::Part(_) | Keys::Parts { .. } => split(key).0,
         }
-    }
-
-    fn colours(&self, keys: &[u64]) -> Vec<Paint> {
-        let colour = |key: u64| match &self.keys {
-            Keys::Countries | Keys::Part(_) => self.country(key),
-            Keys::Parts { .. } => u64::from(split(key).1),
-        };
-        paints(&keys.iter().map(|&key| colour(key)).collect::<Vec<u64>>())
     }
 
     fn form(&self) -> (Form, bool) {
@@ -554,60 +487,193 @@ impl Lines {
         self.top.is_some() || !self.chosen.is_empty()
     }
 
-    fn followed(&self) -> Vec<u64> {
-        self.follow.as_deref().map(|tag| self.labels.slots(tag).into_iter().map(|slot| self.key_of(slot)).collect()).unwrap_or_default()
+    fn ranks(&self) -> bool {
+        self.chosen.is_empty() && self.top.is_some() && !matches!(self.keys, Keys::Parts { .. })
     }
 
-    fn ranks(&self) -> bool {
-        self.chosen.is_empty() && self.top.is_some()
+    fn by_tag(&self, tag: &str) -> Vec<u64> {
+        if self.labels.countries_only() {
+            return Vec::new();
+        }
+        self.labels.slots(tag).into_iter().map(|slot| self.key_of(slot)).collect()
+    }
+
+    fn top_keys(&self, values: Option<&BTreeMap<u64, i64>>) -> BTreeSet<u64> {
+        let top = usize::try_from(self.top.unwrap_or(0)).unwrap_or(usize::MAX);
+        let mut ranked: Vec<(i64, u64)> = values.into_iter().flatten().filter(|(key, _)| **key != RECORDED && self.admits(**key)).map(|(&key, &value)| (value, key)).collect();
+        ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        ranked.into_iter().take(top).map(|(_, key)| key).collect()
     }
 
     pub fn shown(&self, values: Option<&BTreeMap<u64, i64>>) -> Option<Shown> {
         if !self.selects() {
             return None;
         }
-        let mut requested: BTreeSet<u64> = self.followed().into_iter().collect();
+        let mut requested: BTreeSet<u64> = self.follow.as_deref().map(|tag| self.by_tag(tag)).unwrap_or_default().into_iter().collect();
         if !self.chosen.is_empty() {
-            requested.extend(self.chosen.iter().flat_map(|tag| self.labels.slots(tag)).map(|slot| self.key_of(slot)));
+            requested.extend(self.chosen.iter().flat_map(|tag| self.by_tag(tag)));
             return Some(Shown { requested, ranked: BTreeSet::new() });
         }
-        let top = usize::try_from(self.top.unwrap_or(0)).unwrap_or(usize::MAX);
-        let mut ranked: Vec<(i64, u64)> = values.into_iter().flatten().filter(|(key, _)| **key != RECORDED && self.admits(**key)).map(|(&key, &value)| (value, key)).collect();
-        ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        Some(Shown { requested, ranked: ranked.into_iter().take(top).map(|(_, key)| key).collect() })
+        Some(Shown { requested, ranked: self.top_keys(values) })
     }
 
-    fn follows(&self, keys: &[u64]) -> Option<u64> {
-        match self.followed().as_slice() {
-            [one] if keys.binary_search(one).is_ok() => Some(*one),
-            _ => None,
-        }
+    fn country_ids(&self, tenancy: &Tenancy, tag: &str) -> Vec<Arc<str>> {
+        tenancy.countries(tag).iter().map(|&c| Arc::clone(tenancy.id(c))).collect()
     }
 
-    fn look(&self, key: u64) -> (TextValue, Option<Paint>, Option<Art>, Role) {
-        let Keys::Parts { parts, names, .. } = &self.keys else {
-            let (name, paint, art) = self.labels.who(self.country(key));
-            return (name, paint, art, Role::Primary);
+    fn attribute(&self, key: u64, from: i32, to: i32, out: &mut dyn FnMut(Arc<str>, i32, i32)) {
+        let Some(tenancy) = self.labels.tenancy() else {
+            out(Arc::from(line_key(key)), from, to);
+            return;
         };
-        let part = split(key).1;
-        let role = parts.role(part).unwrap_or(Role::Primary);
-        match parts.names {
-            Names::Labels(_) => {
-                let (name, paint, art) = names.who(u64::from(part));
-                (name, paint, art, role)
+        let owner = self.owner(key);
+        match &self.keys {
+            Keys::Countries | Keys::Part(_) => {
+                for (a, z, held) in tenancy.timeline(owner, from, to) {
+                    let id = match held {
+                        Holding::One(country) => Arc::clone(tenancy.id(country)),
+                        Holding::Nobody | Holding::Many => Arc::from(line_key(key)),
+                    };
+                    out(id, a, z);
+                }
             }
-            Names::Columns(descriptor) => {
-                let name = match descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)) {
-                    Some(column) => TextValue::from_option(Some(column.label), reason(NO_NAME)),
-                    None => TextValue::NotRecorded(reason(&format!("{} names no part {part}.", descriptor.name))),
-                };
-                (name, None, None, role)
+            Keys::Parts { names, tag, .. } => {
+                let Ok(tag) = tag else { return };
+                let chosen = tenancy.countries(tag);
+                let part = split(key).1;
+                for (a, z, held) in tenancy.timeline(owner, from, to) {
+                    let Holding::One(country) = held else { continue };
+                    if !chosen.contains(&country) {
+                        continue;
+                    }
+                    match names.tenancy() {
+                        Some(named) => {
+                            for (pa, pz, by) in named.timeline(u64::from(part), a, z) {
+                                let id = match by {
+                                    Holding::One(country) => Arc::from(format!("part{part}@{}", named.id(country))),
+                                    Holding::Nobody | Holding::Many => Arc::from(format!("part{part}")),
+                                };
+                                out(id, pa, pz);
+                            }
+                        }
+                        None => out(Arc::from(format!("part{part}")), a, z),
+                    }
+                }
             }
         }
     }
 
-    fn who(&self, key: u64, fallback: Paint) -> Who {
-        let (name, paint, art, role) = self.look(key);
+    fn rank(&self, id: &Arc<str>) -> Rank {
+        if let Ok(key) = id.parse::<u64>() {
+            return (self.owner(key), 0, key, Arc::clone(id));
+        }
+        if let Some((part, country)) = part_of(id) {
+            return (u64::from(part), u8::from(country.is_some()), 0, Arc::clone(id));
+        }
+        let seed = self.labels.tenancy().and_then(|t| t.country(id).map(|c| t.seed(c))).unwrap_or(u64::MAX);
+        (seed, 1, 0, Arc::clone(id))
+    }
+
+    fn plan(&self, keys: &[u64], first: i32, hour: i32, values: Option<&BTreeMap<u64, i64>>) -> Plan {
+        let mut segs: BTreeMap<Arc<str>, Vec<(u64, i32, i32)>> = BTreeMap::new();
+        let Some(tenancy) = self.labels.tenancy() else {
+            let shown = self.shown(values);
+            for &key in keys.iter().filter(|&&key| shown.as_ref().is_none_or(|shown| shown.contains(key))) {
+                segs.entry(Arc::from(line_key(key))).or_default().push((key, first, hour));
+            }
+            let mut lines: Vec<Planned> = segs.into_iter().map(|(id, segs)| Planned { rank: self.rank(&id), id, segs }).collect();
+            lines.sort_by(|a, b| a.rank.cmp(&b.rank));
+            let follow = match self.follow.as_deref().map(|tag| self.by_tag(tag)).as_deref() {
+                Some([one]) if lines.iter().any(|l| l.segs.iter().any(|(key, ..)| key == one)) => Some(Arc::from(line_key(*one))),
+                _ => None,
+            };
+            return Plan { lines, follow };
+        };
+        let mut from_key: BTreeMap<u64, BTreeSet<Arc<str>>> = BTreeMap::new();
+        for &key in keys {
+            self.attribute(key, first, hour, &mut |id, a, z| {
+                from_key.entry(key).or_default().insert(Arc::clone(&id));
+                segs.entry(id).or_default().push((key, a, z));
+            });
+        }
+        let followed: Vec<Arc<str>> = self.follow.as_deref().map(|tag| self.country_ids(tenancy, tag)).unwrap_or_default();
+        let allowed: Option<BTreeSet<Arc<str>>> = if matches!(self.keys, Keys::Parts { .. }) {
+            None
+        } else if !self.chosen.is_empty() {
+            Some(self.chosen.iter().flat_map(|tag| self.country_ids(tenancy, tag)).chain(followed.iter().cloned()).collect())
+        } else if self.top.is_some() {
+            Some(self.top_keys(values).iter().flat_map(|key| from_key.get(key).into_iter().flatten().cloned()).chain(followed.iter().cloned()).collect())
+        } else {
+            None
+        };
+        if let Some(allowed) = &allowed {
+            segs.retain(|id, _| allowed.contains(id));
+        }
+        let mut lines: Vec<Planned> = segs
+            .into_iter()
+            .map(|(id, mut segs)| {
+                segs.sort_by_key(|&(key, a, _)| (a, key));
+                Planned { rank: self.rank(&id), id, segs }
+            })
+            .collect();
+        lines.sort_by(|a, b| a.rank.cmp(&b.rank));
+        let follow = match followed.as_slice() {
+            [one] if lines.iter().any(|l| &l.id == one) => Some(Arc::clone(one)),
+            _ => None,
+        };
+        Plan { lines, follow }
+    }
+
+    fn line_at(&self, key: u64, hour: i32) -> Option<Arc<str>> {
+        let mut found = None;
+        self.attribute(key, hour, hour, &mut |id, _, _| found = Some(id));
+        found
+    }
+
+    fn look(&self, id: &str) -> (TextValue, Option<Paint>, Option<Art>, Role) {
+        if let Ok(key) = id.parse::<u64>() {
+            let name = match (self.labels.tenancy(), self.labels.countries_only(), self.labels.why()) {
+                (Some(_), _, _) => TextValue::NotRecorded(reason(NOBODY)),
+                (None, true, None) => TextValue::NotRecorded(reason(NO_HISTORY)),
+                (None, _, _) => {
+                    let (name, paint, art) = self.labels.who(self.owner(key));
+                    return (name, paint, art, Role::Primary);
+                }
+            };
+            return (name, None, None, Role::Primary);
+        }
+        if let (Some((part, country)), Keys::Parts { parts, names, .. }) = (part_of(id), &self.keys) {
+            let role = parts.role(part).unwrap_or(Role::Primary);
+            if let Some(country) = country.and_then(|c| names.tenancy().and_then(|t| t.country(c))) {
+                let (name, paint, art) = names.country_who(country);
+                return (name, paint, art, role);
+            }
+            return match parts.names {
+                Names::Labels(_) if names.tenancy().is_some() => (TextValue::NotRecorded(reason(NOBODY)), None, None, role),
+                Names::Labels(_) => {
+                    let (name, paint, art) = names.who(u64::from(part));
+                    (name, paint, art, role)
+                }
+                Names::Columns(descriptor) => {
+                    let name = match descriptor.columns.get(usize::try_from(part).unwrap_or(usize::MAX)) {
+                        Some(column) => TextValue::from_option(Some(column.label), reason(NO_NAME)),
+                        None => TextValue::NotRecorded(reason(&format!("{} names no part {part}.", descriptor.name))),
+                    };
+                    (name, None, None, role)
+                }
+            };
+        }
+        match self.labels.tenancy().and_then(|t| t.country(id)) {
+            Some(country) => {
+                let (name, paint, art) = self.labels.country_who(country);
+                (name, paint, art, Role::Primary)
+            }
+            None => (TextValue::NotRecorded(reason(NOBODY)), None, None, Role::Primary),
+        }
+    }
+
+    fn who(&self, id: &str, fallback: Paint) -> Who {
+        let (name, paint, art, role) = self.look(id);
         let who = Who::new(name, paint.unwrap_or(fallback)).role(role);
         match art {
             Some(art) => who.art(art),
@@ -618,7 +684,6 @@ impl Lines {
 
 const NOT_SERIES: &str = "This chart reads a series window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
-const NO_NAME: &str = "The recording holds no name for this series.";
 pub const VARIES: &str = "The recording gives more than one reason in these hours; a finer read shows each.";
 
 pub fn line_key(key: u64) -> String {
@@ -772,6 +837,106 @@ pub fn gaps(read: &Read, first: i32, gains: &[(i32, Gain)]) -> Vec<Band> {
     out
 }
 
+fn held_at(all: &[(i32, Value)], hour: i32) -> Option<Value> {
+    all.iter().take_while(|(at, _)| *at <= hour).last().map(|(_, v)| v.clone())
+}
+
+fn stint(readings: &mut Vec<(i32, Value)>, all: &[(i32, Value)], from: i32, to: i32, carried: bool) {
+    if !carried && let Some(value) = held_at(all, from) {
+        readings.push((from, value));
+    }
+    readings.extend(all.iter().filter(|(at, _)| *at > from && *at <= to).cloned());
+}
+
+fn settled(mut readings: Vec<(i32, Value)>) -> Vec<(i32, Value)> {
+    readings.sort_by_key(|(at, _)| *at);
+    let mut out: Vec<(i32, Value)> = Vec::with_capacity(readings.len());
+    for (at, value) in readings {
+        match out.last_mut() {
+            Some(last) if last.0 == at => last.1 = value,
+            _ => out.push((at, value)),
+        }
+    }
+    out
+}
+
+struct Window<'a> {
+    look: &'a Look,
+    read: &'a Read,
+    changed: &'a BTreeMap<u64, Vec<(i32, Value)>>,
+    hourly: Option<&'a BTreeMap<u64, Vec<(i32, Held)>>>,
+    stored: &'a BTreeSet<u64>,
+    first: i32,
+    hour: i32,
+}
+
+impl Window<'_> {
+    fn ends(&self, segs: &[(u64, i32, i32)], z: i32) -> bool {
+        z < self.hour && !segs.iter().any(|(_, a, _)| *a == z + 1)
+    }
+
+    fn line(&self, b: &mut TimeChartBuilder, line_key: &str, who: Who, segs: &[(u64, i32, i32)]) {
+        let (look, read) = (self.look, self.read);
+        let absent = value(look, &Held::Absent);
+        let changed = |key: u64| self.changed.get(&key).map_or(&[][..], Vec::as_slice);
+        let mut readings: Vec<(i32, Value)> = Vec::new();
+        if let Some(hourly) = self.hourly.filter(|_| !read.closed.is_empty()) {
+            for &(key, a, z) in segs {
+                let mut all: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value(look, held))).collect()).unwrap_or_default();
+                all.extend(changed(key).iter().cloned());
+                stint(&mut readings, &all, a, z, false);
+                if self.ends(segs, z) {
+                    readings.push((z + 1, absent.clone()));
+                }
+            }
+            b.line(line_key, who).readings(settled(readings));
+            return;
+        }
+        let (shift, origin, edge) = (read.shift, origin(read), edge(read));
+        let windowed = !read.closed.is_empty() && segs.iter().any(|(key, ..)| self.stored.contains(key));
+        for &(key, a, z) in segs {
+            let from = a.max(edge);
+            if from <= z.min(self.hour) {
+                let mut all: Vec<(i32, Value)> = read.entered.get(&key).map(|held| (edge - 1, value(look, held))).into_iter().collect();
+                all.extend(changed(key).iter().cloned());
+                stint(&mut readings, &all, from, z, windowed && a < edge);
+            }
+            if self.ends(segs, z) && z + 1 >= edge {
+                readings.push((z + 1, absent.clone()));
+            }
+        }
+        if !windowed {
+            b.line(line_key, who).readings(settled(readings));
+            return;
+        }
+        let span = |i: usize| {
+            let at = read.first + i as i64;
+            (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(self.first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX))
+        };
+        let mut sums: Vec<Summary> = Vec::with_capacity(read.closed.len());
+        let mut extremes: Vec<(i64, i64)> = Vec::with_capacity(read.closed.len());
+        for (i, bucket) in read.closed.iter().enumerate() {
+            let (s, e) = span(i);
+            match segs.iter().find(|(_, a, z)| *a <= s && *z >= e) {
+                Some(&(key, ..)) => {
+                    sums.push(held(bucket.get(&key), look.decimals));
+                    extremes.push(bucket.get(&key).map_or((0, 0), |b| (b.sum.min, b.sum.max)));
+                }
+                None if segs.iter().any(|(_, a, z)| *a <= e && *z >= s) => {
+                    sums.push(Summary { flags: flag::MISSING | BREAKS, ..Summary::EMPTY });
+                    extremes.push((0, 0));
+                }
+                None => {
+                    sums.push(held(None, look.decimals));
+                    extremes.push((0, 0));
+                }
+            }
+        }
+        let enter = segs.iter().find(|(_, a, z)| *a <= edge - 1 && *z >= edge - 1).and_then(|&(key, ..)| read.entered.get(&key)).map(|held| (edge - 1, value(look, held)));
+        b.line(line_key, who).window(shift, origin, sums, Some(Exact::new(look.decimals, extremes)), enter).readings(settled(readings));
+    }
+}
+
 pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     lines.check()?;
     let read = read_of(slice)?;
@@ -794,13 +959,10 @@ pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Val
             }
         }
     }
-    let mut keys: Vec<u64> = stored.iter().chain(changed.keys()).copied().filter(|&key| lines.admits(key)).collect::<BTreeSet<u64>>().into_iter().collect();
+    let keys: Vec<u64> = stored.iter().chain(changed.keys()).copied().filter(|&key| lines.admits(key)).collect::<BTreeSet<u64>>().into_iter().collect();
     let values = if lines.ranks() { slice.window.values_at(hour) } else { None };
-    if let Some(shown) = lines.shown(values.as_deref()) {
-        keys.retain(|&key| shown.contains(key));
-    }
-    let colours = lines.colours(&keys);
-    let followed = lines.follows(&keys);
+    let plan = lines.plan(&keys, first, hour.max(first), values.as_deref());
+    let colours = paints(&plan.lines.iter().map(|line| line.rank.0).collect::<Vec<u64>>());
     let hourly = if shift == 0 { read.hourly() } else { None };
     let (form, area) = lines.form();
     let mut b = match form {
@@ -817,8 +979,8 @@ pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Val
     if first > origin {
         b.first(first);
     }
-    if let Some(key) = followed {
-        b.follow(&line_key(key));
+    if let Some(id) = &plan.follow {
+        b.follow(id);
     }
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);
@@ -828,27 +990,35 @@ pub fn chart(look: &Look, lines: &Lines, slice: &Slice, hour: i32) -> Result<Val
         let (a, z) = (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX));
         b.partly(a, z);
     }
-    for (key, colour) in keys.into_iter().zip(colours) {
-        let mut readings = changed.remove(&key).unwrap_or_default();
-        let who = lines.who(key, colour);
-        let line_key = line_key(key);
+    let window = Window { look, read, changed: &changed, hourly: hourly.as_ref(), stored: &stored, first, hour: hour.max(first) };
+    for (line, colour) in plan.lines.iter().zip(colours) {
+        let who = lines.who(&line.id, colour);
+        let whole = match line.segs.as_slice() {
+            [(key, a, z)] if *a <= first && *z >= hour.max(first) => Some(*key),
+            _ => None,
+        };
+        let Some(key) = whole else {
+            window.line(&mut b, &line.id, who, &line.segs);
+            continue;
+        };
+        let mut readings = changed.get(&key).cloned().unwrap_or_default();
         if let Some(hourly) = hourly.as_ref().filter(|_| !read.closed.is_empty()) {
             let mut before: Vec<(i32, Value)> = hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value(look, held))).collect()).unwrap_or_default();
             before.append(&mut readings);
-            b.line(&line_key, who).readings(before);
+            b.line(&line.id, who).readings(before);
             continue;
         }
         if read.closed.is_empty() || !stored.contains(&key) {
             if let Some(held) = read.entered.get(&key).filter(|_| readings.first().is_none_or(|(at, _)| *at > origin)) {
                 readings.insert(0, (origin, value(look, held)));
             }
-            b.line(&line_key, who).readings(readings);
+            b.line(&line.id, who).readings(readings);
             continue;
         }
         let sums: Vec<Summary> = read.closed.iter().map(|m| held(m.get(&key), look.decimals)).collect();
         let exact = Exact::new(look.decimals, read.closed.iter().map(|m| m.get(&key).map_or((0, 0), |b| (b.sum.min, b.sum.max))).collect());
         let enter = read.entered.get(&key).map(|held| (edge - 1, value(look, held)));
-        b.line(&line_key, who).window(shift, origin, sums, Some(exact), enter).readings(readings);
+        b.line(&line.id, who).window(shift, origin, sums, Some(exact), enter).readings(readings);
     }
     b.build().map_err(|e| e.to_string())
 }
@@ -868,24 +1038,38 @@ fn probe<T>(cost: u64, found: T) -> T {
 
 const RESELECTED: &str = "The lines shown change at this hour, so the chart is projected again";
 const ROLED: &str = "A part with its own role enters at this hour, so the chart is projected again";
+const REHELD: &str = "A slot changes holder at this hour, so the chart is projected again";
 
 pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     lines.check()?;
     let base = model.hour();
+    let tenancy = lines.labels.tenancy();
+    if tenancy.is_some_and(|t| t.changes_in(base, hour)) {
+        return Err(REHELD.to_owned());
+    }
     let values = match lines.ranks() {
         true => Some(slice.window.values_after(base, gains, hour.min(slice.through)).ok_or(RESELECTED)?),
         false => None,
     };
     let shown = lines.shown(values.as_deref());
-    if let Some(shown) = &shown {
+    let ranked_now: Option<BTreeSet<u64>> = shown.as_ref().filter(|_| lines.ranks()).map(|s| s.ranked.clone());
+    if tenancy.is_some() {
+        if lines.ranks() {
+            let before = slice.window.values_at(base).ok_or(RESELECTED)?;
+            if Some(lines.top_keys(Some(&before))) != ranked_now {
+                return Err(RESELECTED.to_owned());
+            }
+        }
+    } else if let Some(shown) = &shown {
         let dropped = model.keys().filter_map(|k| k.as_str().parse::<u64>().ok()).any(|key| !shown.contains(key));
         let entered = shown.ranked.iter().any(|&key| !model.has_line(&RowKey::new(line_key(key))));
         if dropped || entered {
             return Err(RESELECTED.to_owned());
         }
     }
-    let mut fresh: Vec<u64> = Vec::new();
-    let mut met: HashSet<u64> = HashSet::new();
+    let chosen: Option<BTreeSet<Arc<str>>> = tenancy.filter(|_| !lines.chosen.is_empty()).map(|t| lines.chosen.iter().chain(lines.follow.iter()).flat_map(|tag| lines.country_ids(t, tag)).collect());
+    let mut fresh: Vec<Arc<str>> = Vec::new();
+    let mut met: HashSet<Arc<str>> = HashSet::new();
     let delta = {
         let mut s = model.step(hour).map_err(|e| e.to_string())?;
         let mut bands: Vec<Band> = model.open_gap().map(|g| (g.first, None, g.kind, Arc::from(g.reason.as_str()))).into_iter().collect();
@@ -909,49 +1093,64 @@ pub fn step(look: &Look, lines: &Lines, slice: &Slice, model: &mut Valid<TimeCha
                     }
                     continue;
                 }
-                if !lines.admits(*key) || shown.as_ref().is_some_and(|shown| !shown.contains(*key)) {
+                if !lines.admits(*key) {
                     continue;
                 }
-                let line = line_key(*key);
-                if !model.has_line(&RowKey::new(line.clone())) && probe(1, met.insert(*key)) {
-                    fresh.push(*key);
+                if tenancy.is_none() && shown.as_ref().is_some_and(|shown| !shown.contains(*key)) {
+                    continue;
                 }
-                s.reading_at(&line, *at, &value(look, held));
+                let Some(id) = lines.line_at(*key, *at) else { continue };
+                if !model.has_line(&RowKey::new(&*id)) {
+                    if tenancy.is_some() {
+                        if ranked_now.as_ref().is_some_and(|ranked| ranked.contains(key)) {
+                            return Err(RESELECTED.to_owned());
+                        }
+                        if ranked_now.is_some() || chosen.as_ref().is_some_and(|chosen| !chosen.contains(&id)) {
+                            continue;
+                        }
+                    }
+                    if probe(1, met.insert(Arc::clone(&id))) {
+                        fresh.push(Arc::clone(&id));
+                    }
+                }
+                s.reading_at(&id, *at, &value(look, held));
             }
         }
-        fresh.sort_unstable();
         let mut looks = TableDelta::default();
         if !fresh.is_empty() {
-            let held: Vec<u64> = model.looks.rows().iter().filter_map(|r| r.key.as_str().parse().ok()).collect();
-            let behind = fresh.first().is_some_and(|f| held.last().is_some_and(|h| f < h));
-            let mut all: Vec<u64> = Vec::with_capacity(held.len() + fresh.len());
+            let mut fresh: Vec<(Rank, Arc<str>)> = fresh.into_iter().map(|id| (lines.rank(&id), id)).collect();
+            fresh.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            let held: Vec<(Rank, Arc<str>)> = model.looks.rows().iter().map(|r| Arc::from(r.key.as_str())).map(|id: Arc<str>| (lines.rank(&id), id)).collect();
+            let behind = fresh.first().is_some_and(|f| held.last().is_some_and(|h| f.0 < h.0));
+            let mut all: Vec<(Rank, Arc<str>, bool)> = Vec::with_capacity(held.len() + fresh.len());
             let (mut i, mut j) = (0, 0);
             while i < held.len() || j < fresh.len() {
-                if j < fresh.len() && (i == held.len() || fresh[j] < held[i]) {
+                if j < fresh.len() && (i == held.len() || fresh[j].0 < held[i].0) {
                     if behind {
-                        looks.moves.push((RowKey::new(line_key(fresh[j])), u32::try_from(all.len()).unwrap_or(u32::MAX)));
+                        looks.moves.push((RowKey::new(&*fresh[j].1), u32::try_from(all.len()).unwrap_or(u32::MAX)));
                     }
-                    all.push(fresh[j]);
+                    all.push((fresh[j].0.clone(), Arc::clone(&fresh[j].1), true));
                     j += 1;
                 } else {
-                    all.push(held[i]);
+                    all.push((held[i].0.clone(), Arc::clone(&held[i].1), false));
                     i += 1;
                 }
             }
             let paint_column = u32::try_from(widget_time_chart::LOOK_COLS.paint).unwrap_or(u32::MAX);
-            for (&key, colour) in all.iter().zip(lines.colours(&all)) {
-                let row = RowKey::new(line_key(key));
-                if fresh.binary_search(&key).is_ok() {
-                    let (name, paint, art, role) = lines.look(key);
+            let colours = paints(&all.iter().map(|(rank, ..)| rank.0).collect::<Vec<u64>>());
+            for ((_, id, new), colour) in all.iter().zip(colours) {
+                let row = RowKey::new(&**id);
+                if *new {
+                    let (name, paint, art, role) = lines.look(id);
                     if role != Role::Primary {
                         return Err(ROLED.to_owned());
                     }
                     looks.inserted.push(Row { key: row, cells: vec![Cell::Text(name), Cell::Paint(paint.unwrap_or(colour)), art.map_or(Cell::Empty, Cell::Art), Cell::Int(0)] });
-                } else if lines.look(key).1.is_none() && model.paint(&row) != colour {
+                } else if lines.look(id).1.is_none() && model.paint(&row) != colour {
                     looks.cells.push((row, paint_column, Cell::Paint(colour)));
                 }
             }
-            s.order(all.iter().map(|&k| RowKey::new(line_key(k))).collect());
+            s.order(all.iter().map(|(_, id, _)| RowKey::new(&**id)).collect());
         }
         let mut delta = s.finish().map_err(|e| e.to_string())?;
         delta.looks = looks;

@@ -4,6 +4,7 @@ pub mod common;
 pub mod flow;
 mod factories;
 pub mod history;
+mod labels;
 pub mod lanes;
 mod lines;
 pub mod log;

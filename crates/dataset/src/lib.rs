@@ -11,6 +11,7 @@ pub mod designs;
 pub mod factories;
 pub mod fold;
 pub mod history;
+pub mod holders;
 mod identity;
 pub mod level;
 pub mod log;
@@ -23,6 +24,7 @@ mod store;
 pub mod stream;
 pub mod stream_out;
 pub mod stream_replay;
+pub mod tenures;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 

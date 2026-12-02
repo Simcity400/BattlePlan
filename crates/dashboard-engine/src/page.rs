@@ -18,7 +18,7 @@ use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
 use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId, Wanted};
-use crate::hosted::{At, BuiltProgram, Hosted, Steps, Widget};
+use crate::hosted::{At, BuiltProgram, Hosted, Sided, Steps, Widget};
 use crate::store::Read;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,7 +69,7 @@ pub struct Page {
     due: Vec<(SourceId, Reading)>,
     hidden: Vec<u64>,
     reduced: bool,
-    sides: Vec<(SourceId, Side)>,
+    sides: Vec<(SourceId, Sided)>,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -126,10 +126,14 @@ fn source_of(placement: &Placement) -> Result<Sourced, ViewError> {
 const OUTSIDE: &str = "The hour is outside the recording";
 const UNREASONED: &str = "The recording gives no reason";
 
-fn side(decision: &Decision) -> Option<Side> {
-    let without = |why: &str| Some(Side::Without(Arc::from(why)));
+fn side(decision: &Decision) -> Option<Sided> {
+    let at = Some(decision.hour);
+    let without = |why: &str| Some(Sided { side: Side::Without(Arc::from(why)), hour: at, next: None });
     match &decision.body {
-        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::table).map(|state| Side::Read(Arc::clone(state))),
+        Body::Picture | Body::Held { .. } => decision.now.as_ref().and_then(Content::table).map(|state| {
+            let next = decision.next.as_ref().and_then(Content::table).zip(decision.next_hour).map(|(state, hour)| (Side::Read(Arc::clone(state)), hour));
+            Sided { side: Side::Read(Arc::clone(state)), hour: at, next }
+        }),
         Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
         Body::OutsideRecording { .. } => without(OUTSIDE),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
@@ -408,7 +412,10 @@ impl Page {
         for source in wanted {
             let Some(side) = side(&self.engine.decide(source, playing)) else { continue };
             match self.sides.iter_mut().find(|(s, _)| *s == source) {
-                Some((_, held)) if held.same(&side) => {}
+                Some((_, held)) if held.side.same(&side.side) => {
+                    held.hour = side.hour;
+                    held.next = side.next;
+                }
                 Some((_, held)) => *held = side,
                 None => self.sides.push((source, side)),
             }

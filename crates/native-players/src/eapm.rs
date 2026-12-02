@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::series::{self, LABELS, Lines, Look};
+use views::series::{self, HOLDERS, LABELS, Lines, Look};
 use views::table::{Shown, TableLook, table};
 use views::{Beside, Family, Gain, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_core::model::Valid;
@@ -13,6 +13,7 @@ use widget_time_chart::TimeChartModel;
 use crate::apm::{ABSENT, APM, EAPM, ORDERS, PAUSED, PLAYED, SERIES_DECIMALS};
 
 const READS: &[Read] = &[Read { dataset: &APM, params: &[] }, LABELS];
+const GRAPH_READS: &[Read] = &[Read { dataset: &APM, params: &[] }, HOLDERS];
 
 static LOOK: Look = Look { measure: "eAPM", format: Format::Integer, decimals: SERIES_DECIMALS, step: false, absent: ABSENT };
 
@@ -31,7 +32,7 @@ pub static GRAPH: View = View {
     group: "Overview",
     label: "Graph",
     family: Family::TimeChart,
-    reads: READS,
+    reads: GRAPH_READS,
     options: series::OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
