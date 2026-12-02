@@ -3,7 +3,6 @@ use recorder::controller::{self, Waiting, WaitingCampaign, WaitingName, WaitingN
 use replay::campaign::Replay;
 use replay_settings::recorder_settings::{self, RecorderSettings};
 use replay_files::recording_files;
-use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
@@ -12,16 +11,14 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Recording,
     Waiting,
     Saving,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Unsaved {
     pub session: String,
     pub campaign: String,
@@ -34,8 +31,7 @@ pub struct Unsaved {
     pub flag: Option<FlagImage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Saved {
     pub path: String,
     pub first_hour: Option<i32>,
@@ -46,15 +42,13 @@ pub struct Saved {
     pub job: Option<crate::compress::Job>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unreadable {
     pub whole: bool,
     pub detail: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recordings {
     pub unsaved: Vec<Unsaved>,
     pub saved: Vec<Saved>,

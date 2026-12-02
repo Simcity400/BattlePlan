@@ -1,5 +1,4 @@
 mod channel;
-pub mod commands;
 pub mod control;
 mod feed;
 mod install;
@@ -8,14 +7,15 @@ pub mod session;
 mod label;
 
 pub use channel::Channel;
+pub use feed::{Highlight, Pull, ReleaseNotes};
 
 use serde::Serialize;
 use std::{
+    future::Future,
     panic::AssertUnwindSafe,
     sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, atomic::AtomicU64},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Emitter, Manager};
 
 type Publish = Box<dyn Fn(UpdateState) + Send + Sync>;
 type LoadChannel = fn() -> Result<Option<Channel>, String>;
@@ -25,7 +25,6 @@ const VERSION: &str = match option_env!("BATTLEPLAN_VERSION") {
     Some(version) if !version.is_empty() => version,
     _ => env!("CARGO_PKG_VERSION"),
 };
-pub const STATE_EVENT: &str = "app-update-state";
 const FIRST_CHECK: Duration = Duration::from_secs(15);
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60);
 const BLOCKED_EVERY: Duration = Duration::from_secs(5);
@@ -319,14 +318,14 @@ pub fn refused_during_setup(app: &str) -> bool {
     true
 }
 
-struct Startup {
+pub struct Service {
     role: Role,
     host: Arc<dyn Host>,
     control_error: Option<String>,
     updates: OnceLock<Result<Arc<Updates>, String>>,
 }
 
-pub fn prepare(app: &AppHandle, role: Role, host: Arc<dyn Host>) {
+pub fn prepare(role: Role, host: Arc<dyn Host>) -> Service {
     let control_error = control::serve(role, Arc::clone(&host))
         .err()
         .map(|error| {
@@ -335,76 +334,85 @@ pub fn prepare(app: &AppHandle, role: Role, host: Arc<dyn Host>) {
                 role.app()
             )
         });
-    app.manage(Startup { role, host, control_error, updates: OnceLock::new() });
+    Service { role, host, control_error, updates: OnceLock::new() }
 }
 
-pub fn start(app: &AppHandle) {
-    let _ = updates(app);
+fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RUNTIME: LazyLock<Result<tokio::runtime::Runtime, String>> = LazyLock::new(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("The update client didn’t start: {error}"))
+    });
+    RUNTIME.as_ref().map_err(Clone::clone)
 }
 
-fn updates(app: &AppHandle) -> Result<Arc<Updates>, String> {
-    let startup = app.state::<Startup>();
-    startup.updates.get_or_init(|| {
-        start_updates(app, &startup).map_err(|error| {
-            let reason = format!("{} couldn’t start its update checks: {error}", startup.role.app());
-            eprintln!("{reason}");
-            reason
-        })
-    }).clone()
+fn block_on<F: Future>(future: F) -> Result<F::Output, String> {
+    Ok(runtime()?.block_on(future))
 }
 
-fn start_updates(app: &AppHandle, startup: &Startup) -> std::io::Result<Arc<Updates>> {
-    let build = Build::current();
-    let saved = channel::load();
-    let client = feed::client(VERSION);
-    let disabled = build
-        .disabled()
-        .map(str::to_owned)
-        .or_else(|| client.as_ref().err().cloned());
-    let state = UpdateState {
-        enabled: disabled.is_none(),
-        status: if disabled.is_some() {
-            Status::Disabled
-        } else {
-            Status::Idle
-        },
-        channel: saved
-            .as_ref()
-            .ok()
-            .copied()
-            .flatten()
-            .unwrap_or(build.channel()),
-        build,
-        current_version: VERSION,
-        available_version: None,
-        downloaded_version: None,
-        releases: Vec::new(),
-        unlisted: false,
-        download_percent: None,
-        checked_at: None,
-        message: disabled.clone().or(saved.err()),
-        error_context: None,
-        install_blocked: None,
-        channel_warning: None,
-        downgrade: false,
-        revision: 0,
-    };
-    let publish = {
-        let app = app.clone();
-        Box::new(move |state: UpdateState| {
-            if let Err(error) = app.emit(STATE_EVENT, state) {
-                eprintln!("The update state could not reach the window: {error}");
-            }
-        })
-    };
-    let updates = Arc::new(Updates::new(startup.role, Arc::clone(&startup.host), startup.control_error.clone(), client.ok(), state, channel::load, publish));
-    if disabled.is_none() {
-        let polling = Arc::clone(&updates);
-        std::thread::Builder::new()
-            .name("update checks".into())
-            .spawn(move || polling.poll())?;
+impl Service {
+    pub fn start(&self, publish: impl Fn(UpdateState) + Send + Sync + 'static) -> Result<Arc<Updates>, String> {
+        self.updates
+            .get_or_init(|| {
+                self.start_updates(Box::new(publish)).map_err(|error| {
+                    let reason = format!("{} couldn’t start its update checks: {error}", self.role.app());
+                    eprintln!("{reason}");
+                    reason
+                })
+            })
+            .clone()
     }
-    Ok(updates)
+
+    pub fn updates(&self) -> Option<Result<Arc<Updates>, String>> {
+        self.updates.get().cloned()
+    }
+
+    fn start_updates(&self, publish: Publish) -> std::io::Result<Arc<Updates>> {
+        let build = Build::current();
+        let saved = channel::load();
+        let client = feed::client(VERSION);
+        let disabled = build
+            .disabled()
+            .map(str::to_owned)
+            .or_else(|| client.as_ref().err().cloned());
+        let state = UpdateState {
+            enabled: disabled.is_none(),
+            status: if disabled.is_some() {
+                Status::Disabled
+            } else {
+                Status::Idle
+            },
+            channel: saved
+                .as_ref()
+                .ok()
+                .copied()
+                .flatten()
+                .unwrap_or(build.channel()),
+            build,
+            current_version: VERSION,
+            available_version: None,
+            downloaded_version: None,
+            releases: Vec::new(),
+            unlisted: false,
+            download_percent: None,
+            checked_at: None,
+            message: disabled.clone().or(saved.err()),
+            error_context: None,
+            install_blocked: None,
+            channel_warning: None,
+            downgrade: false,
+            revision: 0,
+        };
+        let updates = Arc::new(Updates::new(self.role, Arc::clone(&self.host), self.control_error.clone(), client.ok(), state, channel::load, publish));
+        if disabled.is_none() {
+            let polling = Arc::clone(&updates);
+            std::thread::Builder::new()
+                .name("update checks".into())
+                .spawn(move || polling.poll())?;
+        }
+        Ok(updates)
+    }
 }
 
 impl Updates {
@@ -543,7 +551,9 @@ impl Updates {
         };
         if due {
             contained("update check", &|| {
-                let _ = tauri::async_runtime::block_on(self.check());
+                if let Err(error) = block_on(self.check()) {
+                    eprintln!("{error}");
+                }
             });
         }
         if self.lock().package.is_some() {
@@ -770,6 +780,20 @@ impl Updates {
         result
     }
 
+    pub fn check_now(&self) -> Result<UpdateState, String> {
+        block_on(self.check())?
+    }
+
+    pub fn download_now(self: &Arc<Self>) -> Result<UpdateState, String> {
+        block_on(self.download())?
+    }
+
+    pub fn choose_channel(&self, channel: Channel) -> Result<UpdateState, String> {
+        self.set_channel(channel)?;
+        let _ = self.check_now();
+        Ok(self.state())
+    }
+
     pub fn set_channel(&self, channel: Channel) -> Result<UpdateState, String> {
         self.change(|inner| {
             if !inner.state.enabled {
@@ -791,9 +815,18 @@ impl Updates {
     }
 }
 
+pub fn open_release(version: &str) -> Result<(), String> {
+    let releases = RELEASES.ok_or("This build has no release page.")?;
+    let version_like = |byte: u8| byte.is_ascii_alphanumeric() || b".-".contains(&byte);
+    if version.is_empty() || !version.bytes().all(version_like) {
+        return Err("That isn’t a release version.".into());
+    }
+    install::browse(&format!("{releases}/tag/v{version}"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Action, Arc, Build, Channel, Host, Launch, Mutex, Role, Status, UpdateState, Updates, VERSION};
+    use super::{Action, Arc, Build, Channel, Host, Launch, Mutex, Role, Status, UpdateState, Updates, VERSION, block_on};
     use std::{
         panic::AssertUnwindSafe,
         sync::{
@@ -877,7 +910,7 @@ mod tests {
             }),
         );
         std::thread::scope(|scope| {
-            let check = scope.spawn(|| tauri::async_runtime::block_on(updates.check()));
+            let check = scope.spawn(|| block_on(updates.check()).unwrap());
             checking.recv().unwrap();
             let chosen = updates.set_channel(Channel::Nightly);
             go.send(()).unwrap();
@@ -969,7 +1002,7 @@ mod tests {
             }
         }));
         taken.set(Arc::downgrade(&updates)).unwrap();
-        let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| tauri::async_runtime::block_on(updates.check())));
+        let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| block_on(updates.check())));
         assert!(panicked.is_err());
         assert!(updates.lock().busy, "the action that took the freed slot keeps it");
     }
