@@ -124,7 +124,7 @@ pub fn toolbar(ui: &mut Ui, kit: &Kit, app: &App, medium: bool, narrow: bool, ac
 
 pub fn edit_buttons(ui: &mut Ui, kit: &Kit, app: &App, narrow: bool, acts: &mut Vec<Act>) {
     let c = &kit.c;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = c.toolbar_gap;
         let Some((draft, _)) = editing(app) else {
             if !narrow && labelled_tool(ui, kit, Icon::Edit, EDIT_SHORT, EDIT, false).clicked() {
@@ -134,20 +134,20 @@ pub fn edit_buttons(ui: &mut Ui, kit: &Kit, app: &App, narrow: bool, acts: &mut 
         };
         let page = app.pages().shown();
         let dirty = app.pages().dirty(page);
-        if labelled_tool(ui, kit, Icon::Check, DONE, DONE, true).clicked() {
-            acts.push(pages(PagesEvent::Done));
-        }
-        if tool(ui, kit, Icon::Save, SAVE_LAYOUT, dirty, dirty).clicked() {
-            acts.push(pages(PagesEvent::Done));
-        }
-        if tool(ui, kit, Icon::Close, DISCARD, true, false).clicked() {
-            acts.push(pages(PagesEvent::Discard));
+        if tool(ui, kit, Icon::Plus, ADD_WIDGET, true, false).clicked() {
+            acts.push(pages(PagesEvent::Picker));
         }
         if draft != app.pages().catalogue().defaults(page).as_slice() && tool(ui, kit, Icon::Refresh, RESET, true, false).clicked() {
             acts.push(pages(PagesEvent::Reset));
         }
-        if tool(ui, kit, Icon::Plus, ADD_WIDGET, true, false).clicked() {
-            acts.push(pages(PagesEvent::Picker));
+        if tool(ui, kit, Icon::Close, DISCARD, true, false).clicked() {
+            acts.push(pages(PagesEvent::Discard));
+        }
+        if tool(ui, kit, Icon::Save, SAVE_LAYOUT, dirty, dirty).clicked() {
+            acts.push(pages(PagesEvent::Done));
+        }
+        if labelled_tool(ui, kit, Icon::Check, DONE, DONE, true).clicked() {
+            acts.push(pages(PagesEvent::Done));
         }
     });
 }
