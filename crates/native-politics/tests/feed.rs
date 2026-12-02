@@ -8,13 +8,16 @@ use dataset::tenures::Tenures;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_politics::feed::{self, DATASET, FEED_LOG, column};
-use native_politics::feed_logs;
 use native_politics::feed_view::{DEFAULT, feed_table};
-use replay_data::event_feed_rows::{EventFeedCountry, EventFeedRoute};
+use replay_data::event_feed_rows::{
+    EventFeedCountry, EventFeedCounts, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedRoute, EventFeedScript, EventFeedScriptChange, EventFeedSource, EventPresentation,
+    OfferedOption, WindowKind,
+    decisions::{DecisionChange, Operation, TARGETED_TIMED, TIMED},
+};
 use replay_data::rows::{
-    CapitulationRow, CountryLinkRow, CountryRow, FactionMemberRow, FactionRow, FeedEventRow, LexicalTokenRow, NuclearBuildingDamage, NuclearEquipmentLoss, NuclearStrikePart, NuclearStrikeRefusal,
-    NuclearStrikeRow, NuclearUnitDamage, NuclearWarSupport, NuclearWingLoss, ProjectHistoryRow, ProjectRow, ProjectState, Recorded, SliceReadRow, SubjectRow, TableId, TagHolderRow,
-    TagNameRow, WarRelationRow,
+    CapitulationRow, CountryAppearanceRow, CountryLinkRow, CountryRow, FactionMemberRow, FactionRow, FeedEventRow, LexicalTokenRow, NuclearBuildingDamage, NuclearEquipmentLoss,
+    NuclearStrikePart, NuclearStrikeRefusal, NuclearStrikeRow, NuclearUnitDamage, NuclearWarSupport, NuclearWingLoss, PoliticalPartyRow, ProjectHistoryRow, ProjectRow, ProjectState, Recorded,
+    SliceReadRow, SubjectRow, TableId, TagHolderRow, TagNameRow, WarRelationRow,
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Side};
@@ -75,6 +78,39 @@ impl DefinitionSource for Content {
         Ok((id == 7).then(|| definitions::State { name_key: Ok("synth_state_glass".to_owned()) }))
     }
 
+    fn sprite(&self, name: &str) -> Result<Option<definitions::Sprite>, String> {
+        Ok((name == "GFX_synth_win_pic").then(|| definitions::Sprite { texture: Some("gfx/zz/win.dds".to_owned()), frames: 1 }))
+    }
+
+    fn decision_name_key(&self, token: &str, _tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
+        match token {
+            "synth_dec_dam" => {
+                if cosmetic == "VOS_COS" && ruling_group == "zz_tidal" {
+                    Ok(Some("VOS_COS_synth_dec_dam_zz_tidal".to_owned()))
+                } else {
+                    Ok(Some("synth_dec_dam".to_owned()))
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn event(&self, token: &str) -> Result<Option<definitions::Event>, String> {
+        match token {
+            "synth_news_tide" => Ok(Some(definitions::Event {
+                title_key: Ok(Some("synth_news_tide.t".to_owned())),
+                description_key: Ok(Some("synth_news_tide.d".to_owned())),
+                picture: Ok(Some("GFX_synth_news_tide".to_owned())),
+                option_keys: vec![Ok(Some("synth_news_tide.a".to_owned())), Ok(Some("synth_news_tide.b".to_owned()))],
+            })),
+            _ => Ok(None),
+        }
+    }
+
+    fn decision_icon(&self, token: &str) -> Result<Option<String>, String> {
+        Ok((token == "synth_dec_dam").then(|| "GFX_decision_synth_dec_dam".to_owned()))
+    }
+
     fn digest(&self, _: &mut definitions::Hasher) {}
 }
 
@@ -84,6 +120,12 @@ fn names() -> Names {
     names.insert("synth_cat_civic", "Civic Works");
     names.insert("synth_state_glass", "Glass Coast");
     names.insert("ZAR_synth_proj_prism", "Zarovian Prism");
+    names.insert("VOS_COS_synth_dec_dam_zz_tidal", "Vossic Tidal Dam");
+    names.insert("synth_dec_dam", "Plain Dam");
+    names.insert("synth_news_tide.t", "The Great Tide");
+    names.insert("synth_news_tide.d", "The sea rises along Glass Coast.");
+    names.insert("synth_news_tide.a", "Brace the dikes");
+    names.insert("synth_news_tide.b", "Evacuate the shore");
     names
 }
 
@@ -135,7 +177,13 @@ fn feed(hour: u32) -> Vec<FeedEventRow> {
     match hour {
         1 => vec![
             FeedEventRow { route: Recorded::Value(1), ..native(1, h, feed::code::WAR_DECLARED, 0, 1) },
-            FeedEventRow { days: Some(20), ..token(native(2, h, feed::code::DECISION_SELECTED, 2, NONE), "synth_dec_dam") },
+            FeedEventRow {
+                actor_id: Recorded::Value(VOS),
+                days: Some(20),
+                political_power: Recorded::Value(Some(-5_000_000)),
+                command_power: Recorded::Value(Some(-1_000_000)),
+                ..token(native(2, h, feed::code::DECISION_SELECTED, 2, NONE), "synth_dec_dam")
+            },
             token(native(3, h, 19, 2, NONE), "synth_dec_dam"),
         ],
         2 => vec![FeedEventRow { route: Recorded::Value(25), ally_slot: Recorded::Value(Some(0)), reason: Recorded::Value(Some(2)), flags: Recorded::Value(1), ..native(4, h, feed::code::WAR_JOINED, 2, 1) }],
@@ -200,6 +248,17 @@ fn campaign() -> Campaign {
         snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: game_model::nukes::NUCLEAR_BOMB_TOKEN, literal: b"synth_bomb".to_vec() }]);
         snapshot(s, TableId::NuclearStrikes, &strikes(ord));
         empty_derived!(s);
+        snapshot(
+            s,
+            TableId::CountryAppearance,
+            &[CountryAppearanceRow { country: VOS, cosmetic_tag: b"VOS_COS".to_vec(), ..CountryAppearanceRow::default() }],
+        );
+        snapshot(
+            s,
+            TableId::PoliticalParties,
+            &[PoliticalPartyRow { country: VOS, id: 0, is_ruling: 1, token: b"zz_tidal".to_vec(), ..PoliticalPartyRow::default() }],
+        );
+        snapshot::<EventFeedHistoryRow>(s, TableId::EventFeedHistory, &[]);
         if ord != 4 {
             snapshot(s, TableId::FeedEvents, &feed(ord));
         }
@@ -274,17 +333,24 @@ fn politics_feed_logs_each_native_and_scripted_event_once_with_its_details() {
     assert_eq!(words(&detail(joined, "How")[column::EVENT]).as_deref(), Some("a call to arms"));
 
     let decision = row(&page, "Decision selected");
-    assert_eq!(words(&decision.cells[column::EVENT]).as_deref(), Some("synth_dec_dam"));
-    assert_eq!(why(&decision.cells[column::EVENT]).as_deref(), Some(feed_logs::DECISION_NAME), "a decision is shown by its key, partial");
+    assert_eq!(words(&decision.cells[column::EVENT]).as_deref(), Some("Vossic Tidal Dam"));
+    assert_eq!(why(&decision.cells[column::EVENT]), None, "decision name resolved through cosmetic tag and ruling group");
+    assert!(matches!(&decision.cells[column::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_decision_synth_dec_dam"));
     assert_eq!(why(&decision.cells[column::TARGET]).as_deref(), Some(feed::NO_ROLE), "no target is not applicable, never a guess");
     assert_eq!(words(&detail(decision, "Decision category")[column::EVENT]).as_deref(), Some("Civic Works"), "the category from the recording's definitions");
     assert_eq!(detail(decision, "Timer, days")[column::AMOUNT], Cell::Value(Value::known(Fixed::from(20))));
+    assert_eq!(detail(decision, "Political power cost")[column::AMOUNT], Cell::Value(Value::known(Fixed::new(5_000_000, 5).unwrap())));
+    assert_eq!(detail(decision, "Command power cost")[column::AMOUNT], Cell::Value(Value::known(Fixed::new(1_000_000, 5).unwrap())));
 
     let news = row(&page, "News event");
     assert_eq!(news.cells[column::ACTOR], Cell::Int(0), "the receiving country");
-    assert_eq!(why(&news.cells[column::EVENT]).as_deref(), Some(feed_logs::EVENT_NAME));
+    assert_eq!(words(&news.cells[column::EVENT]).as_deref(), Some("The Great Tide"));
+    assert_eq!(why(&news.cells[column::EVENT]), None);
+    assert!(matches!(&news.cells[column::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_synth_news_tide"));
+    assert_eq!(words(&detail(news, "Description")[column::EVENT]).as_deref(), Some("The sea rises along Glass Coast."));
     let option = row(&page, "Option chosen");
-    assert_eq!(words(&detail(option, "Chosen option")[column::EVENT]).as_deref(), Some("Option 2"));
+    assert_eq!(words(&option.cells[column::EVENT]).as_deref(), Some("The Great Tide"));
+    assert_eq!(words(&detail(option, "Chosen option")[column::EVENT]).as_deref(), Some("Evacuate the shore"));
 
     assert!(!page.bounded);
     assert!(baked.page(4, all()).bounded, "an hour without feed events makes the count a lower bound");
@@ -634,6 +700,10 @@ fn event_feed_view_lists_events_newest_first_with_details_countries_and_counts()
     assert!(model.rows().position(&RowKey::from("1-0/0")).is_some(), "its details are child rows");
     let countries = widget_table::exact_text(&model, war, model.column("countries").unwrap());
     assert!(countries.contains("Zarovian Union") && countries.contains("Qeland March"), "both parties named through world.countries: {countries}");
+    let decision = model.rows().position(&RowKey::from("1-1")).expect("the decision's row");
+    assert!(widget_table::exact_text(&model, decision, model.column("event").unwrap()).contains("Vossic Tidal Dam"));
+    let option = model.rows().position(&RowKey::from("3-4")).expect("the event option's row");
+    assert!(widget_table::exact_text(&model, option, model.column("event").unwrap()).contains("The Great Tide"));
     let strike = model.rows().position(&RowKey::from("6-7")).expect("the named strike's row");
     assert!(widget_table::exact_text(&model, strike, model.column("event").unwrap()).contains("Sun Lance"));
     let equipment = model.rows().position(&RowKey::from("6-7/4")).expect("the strike's equipment detail");
@@ -648,10 +718,127 @@ fn event_feed_view_lists_events_newest_first_with_details_countries_and_counts()
 }
 
 #[test]
+fn politics_feed_records_decision_failed_aborted_lifecycle_and_window_art() {
+    let rec = recording(1, |s, ord| {
+        let h = i32::try_from(ord).unwrap();
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"ZAR".to_vec() }, TagNameRow { number: 2, tag: b"VOS".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("ZAR", 0, 0, ZAR), holder("VOS", 2, 2, VOS)]);
+        snapshot::<LexicalTokenRow>(s, TableId::LexicalTokens, &[]);
+        snapshot::<NuclearStrikeRow>(s, TableId::NuclearStrikes, &[]);
+        empty_derived!(s);
+        snapshot::<CountryAppearanceRow>(s, TableId::CountryAppearance, &[]);
+        snapshot::<PoliticalPartyRow>(s, TableId::PoliticalParties, &[]);
+        let events = if ord == 1 {
+            vec![
+                FeedEventRow {
+                    actor_id: Recorded::Value(VOS),
+                    instance: Some(10),
+                    lifecycle: Some(2),
+                    ..token(native(1, h, feed::code::DECISION_TIMED_OUT, 2, NONE), "synth_dec_dam")
+                },
+                FeedEventRow {
+                    actor_id: Recorded::Value(VOS),
+                    instance: Some(20),
+                    lifecycle: Some(4),
+                    ..token(native(2, h, feed::code::MISSION_ACTIVATED, 2, NONE), "synth_dec_dam")
+                },
+                FeedEventRow {
+                    presentation: Recorded::Value(Some(EventPresentation {
+                        instance: 7,
+                        event_kind: 0,
+                        event_id: 1,
+                        actor: 0,
+                        kind: WindowKind::News,
+                        shown: Some(true),
+                        rebuild: false,
+                        native_hour: Some(h),
+                        token: Recorded::Value(b"synth_news_tide".to_vec()),
+                        title: Recorded::Value(b"The Great Tide".to_vec()),
+                        description: Recorded::Value(b"Waters rise.".to_vec()),
+                        picture: Recorded::Value(Some(b"GFX_synth_win_pic".to_vec())),
+                        option_count: 2,
+                        options: Recorded::Value(vec![OfferedOption { ordinal: Some(0), label: Some(b"Brace the dikes".to_vec()) }]),
+                    })),
+                    ..native(3, h, FeedEventRow::WINDOW_PRESENTED, 0, NONE)
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        let history = if ord == 1 {
+            vec![EventFeedHistoryRow {
+                generation: 1,
+                read_hour: h,
+                coverage: EventFeedCoverage::Complete,
+                counts: Some(EventFeedCounts { acquired: 2, settled: 2, failed: 0, rejected: 0 }),
+                outstanding: 0,
+                failure: None,
+                script_refusals: 0,
+                events: vec![
+                    EventFeedEvent {
+                        sequence: 1,
+                        generation: 1,
+                        hour: h,
+                        source: EventFeedSource::DecisionTimedOut,
+                        actor: country(VOS),
+                        target: EventFeedCountry::default(),
+                        cause: Recorded::NotRecorded,
+                        script: Some(EventFeedScript {
+                            instance: Some(10),
+                            lifecycle: Some(2),
+                            change: Some(EventFeedScriptChange::Decision(DecisionChange::new(Operation::Update, TIMED))),
+                            ..EventFeedScript::default()
+                        }),
+                    },
+                    EventFeedEvent {
+                        sequence: 2,
+                        generation: 1,
+                        hour: h,
+                        source: EventFeedSource::DecisionActivated,
+                        actor: country(VOS),
+                        target: EventFeedCountry::default(),
+                        cause: Recorded::NotRecorded,
+                        script: Some(EventFeedScript {
+                            instance: Some(20),
+                            lifecycle: Some(4),
+                            change: Some(EventFeedScriptChange::Decision(DecisionChange::new(Operation::Update, TARGETED_TIMED))),
+                            ..EventFeedScript::default()
+                        }),
+                    },
+                ],
+                script_tokens: Vec::new(),
+                script_scopes: Vec::new(),
+                windows: Default::default(),
+            }]
+        } else {
+            Vec::new()
+        };
+        snapshot(s, TableId::EventFeedHistory, &history);
+        snapshot(s, TableId::FeedEvents, &events);
+    });
+    let camp = Campaign {
+        recording: rec,
+        stretches: vec![(0, 0, 2)],
+        span: Span::new(0, 2).unwrap(),
+        facts: Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(Content))), ..Facts::default() },
+        witnessed: BTreeMap::new(),
+    };
+    let mut baked = bake::testing::log(&camp, Registration::Stream(&DATASET), &FEED_LOG.instance(FEED_LOG.defaults()));
+    let page = baked.page(1, all());
+    let timed = row(&page, "Decision timed out");
+    assert_eq!(words(&detail(timed, "Lifecycle")[column::EVENT]).as_deref(), Some("Failed"));
+    let activated = row(&page, "Mission activated");
+    assert_eq!(words(&detail(activated, "Lifecycle")[column::EVENT]).as_deref(), Some("Aborted"));
+    let win = row(&page, "Event window");
+    assert!(matches!(&win.cells[column::ART], Cell::Art(art) if art.handle.as_ref() == "sprite/1/0/GFX_synth_win_pic"));
+    assert_eq!(words(&detail(win, "Option not offered")[column::EVENT]).as_deref(), Some("Evacuate the shore"));
+}
+
+#[test]
 fn politics_feed_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "7643 bytes b08a3d5f04c8e16be2a8aa13f76a7fa557e26768ce3a994296a5bf73ff14cb8c");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "8055 bytes 5acc512418838fb44a7303fe4362b1a24342b405b38a26a683d1a3234cc9d5d1");
 }

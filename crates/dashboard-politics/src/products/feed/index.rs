@@ -563,6 +563,7 @@ fn timer_end(edges: &[&Brief]) -> Option<i32> {
 
 fn decision_status(card: &Card<'_>, states: &HashMap<u128, DecisionLifecycleState>, breaks: &[(i32, i32)], superseded: Option<i32>, hour: i32) -> ScriptStatus {
     use EventFeedKind::*;
+    use game_model::decisions::{CardStatus, EndKind, Lifecycle, resolve_card_status};
     let edges: Vec<&Brief> = card.edges.iter().copied().filter(|edge| edge.at.hour <= hour).collect();
     let ends = [DecisionCompleted, DecisionCancelled, DecisionTimedOut, DecisionRemoved];
     let end = edges.iter().rev().find(|edge| ends.contains(&edge.kind) || edge.kind == DecisionActivated).filter(|edge| ends.contains(&edge.kind));
@@ -570,24 +571,41 @@ fn decision_status(card: &Card<'_>, states: &HashMap<u128, DecisionLifecycleStat
     let timer = ends_at.is_some();
     let lifecycle = |edge: &Brief| states.get(&((u128::from(edge.generation) << 64) | u128::from(edge.sequence))).filter(|state| !matches!(state, DecisionLifecycleState::NotApplicable { .. }));
     let state = end.and_then(|edge| lifecycle(edge)).or_else(|| edges.iter().rev().find_map(|edge| lifecycle(edge)));
-    let mut status = match end.map(|edge| edge.kind) {
-        Some(DecisionCompleted) => ScriptStatus::Completed,
-        Some(DecisionCancelled) => ScriptStatus::Cancelled,
-        Some(DecisionTimedOut) => ScriptStatus::TimedOut,
-        Some(_) => ScriptStatus::Removed,
-        None if timer || edges.iter().any(|edge| matches!(edge.kind, DecisionActivated | DecisionDurationChanged)) => ScriptStatus::Active,
-        None => ScriptStatus::Taken,
+    let end_kind = end.map(|edge| match edge.kind {
+        DecisionCompleted => EndKind::Completed,
+        DecisionCancelled => EndKind::Cancelled,
+        DecisionTimedOut => EndKind::TimedOut,
+        _ => EndKind::Removed,
+    });
+    let model_state = state.map(|s| match s {
+        DecisionLifecycleState::Active => Lifecycle::Active,
+        DecisionLifecycleState::Available => Lifecycle::Available,
+        DecisionLifecycleState::Completed => Lifecycle::Completed,
+        DecisionLifecycleState::Failed { observed_hour } => Lifecycle::Failed { observed_hour: *observed_hour },
+        DecisionLifecycleState::Aborted => Lifecycle::Aborted,
+        DecisionLifecycleState::ReEnableCooldown => Lifecycle::ReEnableCooldown,
+        DecisionLifecycleState::Unsupported { raw } => Lifecycle::Unsupported { raw: *raw },
+        DecisionLifecycleState::NotApplicable { .. } => Lifecycle::NotApplicable { reason: "" },
+        DecisionLifecycleState::NotRecorded { .. } => Lifecycle::NotRecorded { reason: "" },
+    });
+    let resolved = resolve_card_status(
+        end_kind,
+        timer,
+        edges.iter().any(|edge| matches!(edge.kind, DecisionActivated | DecisionDurationChanged)),
+        edges.iter().any(|edge| edge.kind == DecisionSelected),
+        model_state,
+    );
+    let mut status = match resolved {
+        CardStatus::Active => ScriptStatus::Active,
+        CardStatus::Available => return ScriptStatus::Available,
+        CardStatus::Taken => ScriptStatus::Taken,
+        CardStatus::Completed => ScriptStatus::Completed,
+        CardStatus::Failed => ScriptStatus::Failed,
+        CardStatus::Aborted | CardStatus::Cancelled => ScriptStatus::Cancelled,
+        CardStatus::TimedOut => ScriptStatus::TimedOut,
+        CardStatus::Removed => ScriptStatus::Removed,
+        CardStatus::Unsupported(_) => ScriptStatus::Unsupported,
     };
-    if end.is_none() && !timer && !edges.iter().any(|edge| edge.kind == DecisionSelected) && matches!(state, Some(DecisionLifecycleState::Available)) {
-        return ScriptStatus::Available;
-    }
-    match state {
-        Some(DecisionLifecycleState::Failed { .. }) => status = ScriptStatus::Failed,
-        Some(DecisionLifecycleState::Unsupported { .. }) => status = ScriptStatus::Unsupported,
-        Some(DecisionLifecycleState::Completed) if end.is_none() && status == ScriptStatus::Active => status = ScriptStatus::Completed,
-        Some(DecisionLifecycleState::Aborted) if end.is_none() && status == ScriptStatus::Active => status = ScriptStatus::Cancelled,
-        _ => {}
-    }
     let unwitnessed = edges.last().is_some_and(|last| break_after(breaks, last.at.hour).is_some_and(|at| at <= hour))
         || superseded.is_some_and(|at| at <= hour)
         || ends_at.is_some_and(|at| at <= hour);
