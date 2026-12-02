@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Names};
-use replay_data::rows::{AutonomyRow, CountryLinkRow, CountryRow, CountryWargoalRow, LexicalTokenRow, MilitaryAidRow, Recorded, RelationOpinionRow, SliceReadRow, StateRow, SubjectRow, TableId, TagHolderRow, TagNameRow, WarOwnedRelationRow, WargoalJustificationRow, WargoalTargetRow};
+use replay_data::rows::{AutonomyRow, CountryLinkRow, CountryRow, CountryWargoalRow, LexicalTokenRow, MilitaryAidRow, Recorded, RelationOpinionRow, RelationTupleRow, SliceReadRow, StateRow, SubjectRow, TableId, TagHolderRow, TagNameRow, WarOwnedRelationRow, WargoalJustificationRow, WargoalTargetRow};
 use timeline::Span;
 
 #[test]
@@ -205,4 +205,61 @@ fn diplomacy_volunteers_stored_bytes_and_version_pin() {
     let instance = native_diplomacy::volunteers::VOLUNTEERS.instance(native_diplomacy::volunteers::VOLUNTEERS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1676 bytes 8ba10a136055f33fe2eef4d89dbb686fba11397b682d2c209699f129653d929c");
+}
+
+fn synthetic_pacts_campaign(countries: u32, hours: u32) -> Campaign {
+    use game_model::diplomacy::{EMBARGO, GUARANTEE, MILITARY_ACCESS, NON_AGGRESSION_PACT};
+    let tags: Vec<String> = (0..countries).map(|i| format!("P{i:02}")).collect();
+    let mut names = Names::default();
+    names.insert("DIPLOMACY_NONAGGRESSIONPACT", "Non-Aggression Pact");
+    names.insert("DIPLOMACY_GUARANTEE_TITLE", "Guarantee");
+    names.insert("DIPLOMACY_MILACC", "Military Access");
+    names.insert("DIPLOMACY_EMBARGO_TITLE", "Trade Embargo");
+    let rec = recording(hours, |s, h| {
+        snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
+        snapshot(s, TableId::TagHolders, &tags.iter().zip(0..).map(|(t, i)| holder(t, i + 1, i, 4000 + i)).collect::<Vec<_>>());
+        snapshot(s, TableId::CountryLinks, &(0..countries).map(|i| CountryLinkRow { id: 4000 + i, canonical_slot: i }).collect::<Vec<_>>());
+        let mut rows = Vec::new();
+        for a in 0..countries {
+            let b = (a + 1) % countries;
+            if a % 2 == 0 {
+                rows.push(RelationTupleRow { owner_country: 4000 + a, target_country: 4000 + b, type_id: NON_AGGRESSION_PACT, ordinal: 0, first_country: 4000 + a, second_country: 4000 + b, start_hour: 0, end_hour: 0, cancel: 0, retired: 0 });
+            }
+            if a % 3 == 0 && h >= 12 {
+                rows.push(RelationTupleRow { owner_country: 4000 + a, target_country: 4000 + b, type_id: GUARANTEE, ordinal: 0, first_country: 4000 + a, second_country: 4000 + b, start_hour: 12, end_hour: 0, cancel: 0, retired: 0 });
+            }
+            if a % 4 == 0 && (h / 24) % 2 == 1 {
+                rows.push(RelationTupleRow { owner_country: 4000 + a, target_country: 4000 + b, type_id: MILITARY_ACCESS, ordinal: 0, first_country: 4000 + a, second_country: 4000 + b, start_hour: ((h / 24) * 24) as i32, end_hour: 0, cancel: 0, retired: 0 });
+            }
+            if a % 5 == 0 && h >= 36 {
+                rows.push(RelationTupleRow { owner_country: 4000 + a, target_country: 4000 + b, type_id: EMBARGO, ordinal: 0, first_country: 4000 + a, second_country: 4000 + b, start_hour: 36, end_hour: 0, cancel: 0, retired: 0 });
+            }
+        }
+        snapshot(s, TableId::RelationTuples, &rows);
+    });
+    Campaign {
+        facts: Facts { names: Arc::new(names), ..Facts::default() },
+        recording: rec,
+        stretches: vec![(0, 0, hours as i32 - 1)],
+        span: Span::new(0, hours as i32 - 1).unwrap(),
+        witnessed: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn diplomacy_pacts_stored_bytes_and_version_pin() {
+    let campaign = synthetic_pacts_campaign(12, 72);
+    let registration = dataset::Registration::Stream(&native_diplomacy::pacts::DATASET);
+    let instance = native_diplomacy::pacts::PACTS.instance(native_diplomacy::pacts::PACTS.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1035 bytes 6b9e0eeeaa3fb73280cbba6c7ebb44ae7660270866c4a5db99a83a92ece86f69");
+}
+
+#[test]
+fn diplomacy_pact_kinds_stored_bytes_and_version_pin() {
+    let campaign = synthetic_pacts_campaign(12, 72);
+    let registration = dataset::Registration::Chain(&native_diplomacy::pacts::KINDS_DATASET);
+    let instance = native_diplomacy::pacts::PACT_KINDS.instance(native_diplomacy::pacts::PACT_KINDS.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4032 bytes 2db80cbaf146087c3dc40cf0a32e2b352be67d03996e4cdf3917d84bd6d9277b");
 }
