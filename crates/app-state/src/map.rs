@@ -267,6 +267,23 @@ impl Map {
         matches!(self.state, MapView::Closed { .. })
     }
 
+    pub(crate) fn same_history(&self, next: &Showing) -> bool {
+        self.showing().is_some_and(|held| held.same_history(next))
+    }
+
+    pub(crate) fn set_aircraft(&mut self, aircraft: Option<String>) {
+        let camera = match &mut self.state {
+            MapView::Closed { camera, .. } | MapView::Creating { camera, .. } | MapView::Ready { camera, .. } | MapView::Failed { camera, .. } => camera,
+        };
+        if camera.aircraft != aircraft {
+            let before = camera.active_aircraft().map(str::to_owned);
+            camera.aircraft = aircraft;
+            if before.as_deref() != camera.active_aircraft() {
+                self.feedback.aircraft = None;
+            }
+        }
+    }
+
     fn create(&mut self, showing: Showing, mut effects: Vec<MapEffect>) -> Outcome<MapEffect> {
         let (token, camera) = (self.mint.next(), self.camera().clone());
         self.generation += 1;
@@ -409,8 +426,12 @@ impl Machine for Map {
                         if camera.mode == mode && camera.overlays == overlays {
                             return Outcome::Ignored(Ignored::Unchanged);
                         }
+                        let before = camera.active_aircraft().map(str::to_owned);
                         camera.mode = mode;
                         camera.overlays = overlays;
+                        if before.as_deref() != camera.active_aircraft() {
+                            self.feedback.aircraft = None;
+                        }
                         Outcome::none()
                     }
                 }
@@ -434,6 +455,9 @@ impl Machine for Map {
                 };
                 if *held == next {
                     return Outcome::Ignored(Ignored::Unchanged);
+                }
+                if held.active_aircraft() != next.active_aircraft() {
+                    self.feedback.aircraft = None;
                 }
                 *held = next.clone();
                 self.generation += 1;

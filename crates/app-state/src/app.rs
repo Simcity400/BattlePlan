@@ -1315,10 +1315,15 @@ impl App {
             effects.extend(map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
         }
         let Some(showing) = self.showing() else { return };
+        let aircraft = self.notes.value().of(&showing.recording).and_then(|notes| notes.aircraft.clone());
+        if let Some(page) = self.maps.get_mut(&MapSurface::Page)
+            && !page.same_history(&showing)
+        {
+            page.set_aircraft(aircraft.clone());
+        }
         for (surface, map) in &mut self.maps {
             effects.extend(map.step(MapEvent::Shows(Some(showing.clone()))).effects().into_iter().map(|effect| AppEffect::Map(*surface, effect)));
         }
-        let aircraft = self.notes.value().of(&showing.recording).and_then(|notes| notes.aircraft.clone());
         for surface in wanted {
             let map = self.maps.entry(surface).or_default();
             if surface == MapSurface::Page {

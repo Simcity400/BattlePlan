@@ -314,6 +314,7 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
  "mio",
+ "native-air",
  "notify",
  "platform",
  "playback-clock",

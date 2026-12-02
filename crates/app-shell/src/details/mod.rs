@@ -1,3 +1,4 @@
+pub mod aircraft;
 pub mod flow;
 pub mod host;
 pub mod layout;
