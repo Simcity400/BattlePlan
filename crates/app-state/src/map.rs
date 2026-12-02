@@ -76,10 +76,78 @@ pub enum MapView {
     Failed { camera: Camera, showing: Showing, why: String },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MapSetting {
+    DayNight,
+    AlliedPlans,
+    Fog,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapModeChoice {
+    pub token: String,
+    pub label: String,
+    pub unavailable: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedCountry {
+    pub slot: u32,
+    pub tag: String,
+    pub sequence: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewerOptions {
+    pub country: Option<String>,
+    pub country_slot: Option<u32>,
+    pub country_pinned: bool,
+    pub fog: bool,
+    pub map_mode: Option<String>,
+    pub map_mode_slots: Vec<String>,
+    pub picker_hidden: bool,
+    pub observed: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AircraftState {
+    Loading,
+    Ready,
+    Refused(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AircraftStatus {
+    pub aircraft: Option<String>,
+    pub state: AircraftState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewerChange {
+    Options(ViewerOptions),
+    Toggle(MapSetting),
+    Modes(Vec<MapModeChoice>),
+    Observe(ObservedCountry),
+    Camera { mode: CameraMode, overlays: bool },
+    Aircraft(AircraftStatus),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewerFeedback {
+    pub options: Option<ViewerOptions>,
+    pub modes: Vec<MapModeChoice>,
+    pub observed: Option<ObservedCountry>,
+    pub last_toggle: Option<(u64, MapSetting)>,
+    pub toggles: u64,
+    pub aircraft: Option<AircraftStatus>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Map {
     state: MapView,
     mint: Mint,
+    generation: u64,
+    feedback: ViewerFeedback,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +162,7 @@ pub enum MapEvent {
     Created { token: Token },
     NotCreated { token: Token, why: String },
     Stopped { token: Token, why: String },
+    Changed { token: Token, generation: u64, change: ViewerChange },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +185,7 @@ impl Kind for MapEvent {
             MapEvent::Created { .. } => "created",
             MapEvent::NotCreated { .. } => "not-created",
             MapEvent::Stopped { .. } => "stopped",
+            MapEvent::Changed { .. } => "changed",
         }
     }
 }
@@ -123,7 +193,7 @@ impl Kind for MapEvent {
 impl Event for MapEvent {
     fn reply(&self) -> Option<Token> {
         match self {
-            MapEvent::Created { token } | MapEvent::NotCreated { token, .. } | MapEvent::Stopped { token, .. } => Some(*token),
+            MapEvent::Created { token } | MapEvent::NotCreated { token, .. } | MapEvent::Stopped { token, .. } | MapEvent::Changed { token, .. } => Some(*token),
             _ => None,
         }
     }
@@ -142,13 +212,21 @@ impl Kind for MapEffect {
 
 impl Default for Map {
     fn default() -> Self {
-        Map { state: MapView::Closed { camera: Camera::default(), showing: None }, mint: Mint::default() }
+        Map { state: MapView::Closed { camera: Camera::default(), showing: None }, mint: Mint::default(), generation: 0, feedback: ViewerFeedback::default() }
     }
 }
 
 impl Map {
     pub fn state(&self) -> &MapView {
         &self.state
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn feedback(&self) -> &ViewerFeedback {
+        &self.feedback
     }
 
     pub fn camera(&self) -> &Camera {
@@ -170,6 +248,8 @@ impl Map {
 
     fn create(&mut self, showing: Showing, mut effects: Vec<MapEffect>) -> Outcome<MapEffect> {
         let (token, camera) = (self.mint.next(), self.camera().clone());
+        self.generation += 1;
+        self.feedback = ViewerFeedback::default();
         self.state = MapView::Creating { token, camera: camera.clone(), showing: showing.clone() };
         effects.push(MapEffect::Create { token, camera, showing });
         Outcome::Applied(effects)
@@ -193,6 +273,7 @@ impl Map {
             }
             (_, Some(next)) => self.create(next, live),
             (_, None) => {
+                self.feedback = ViewerFeedback::default();
                 self.state = MapView::Closed { camera, showing: None };
                 Outcome::Applied(live)
             }
@@ -211,6 +292,7 @@ impl Machine for Map {
         "creating", "created" => "ready" ["configure"];
         "creating", "not-created" => "failed";
         "ready", "stopped" => "failed";
+        "ready", "changed" => "ready";
         "creating", "close" => "closed" ["destroy"];
         "ready", "close" => "closed" ["destroy"];
         "failed", "close" => "closed";
@@ -255,16 +337,72 @@ impl Machine for Map {
             }
             (MapView::Creating { camera, showing, .. }, MapEvent::NotCreated { why, .. }) | (MapView::Ready { camera, showing, .. }, MapEvent::Stopped { why, .. }) => {
                 let (camera, showing) = (camera.clone(), showing.clone());
+                self.feedback = ViewerFeedback::default();
                 self.state = MapView::Failed { camera, showing, why };
                 Outcome::none()
             }
+            (MapView::Ready { camera, .. }, MapEvent::Changed { generation, change, .. }) => {
+                if generation != self.generation {
+                    return Outcome::Ignored(Ignored::Stale);
+                }
+                match change {
+                    ViewerChange::Options(options) => {
+                        if self.feedback.options.as_ref() == Some(&options) {
+                            return Outcome::Ignored(Ignored::Unchanged);
+                        }
+                        self.feedback.options = Some(options);
+                        Outcome::none()
+                    }
+                    ViewerChange::Modes(modes) => {
+                        if self.feedback.modes == modes {
+                            return Outcome::Ignored(Ignored::Unchanged);
+                        }
+                        self.feedback.modes = modes;
+                        Outcome::none()
+                    }
+                    ViewerChange::Observe(observed) => {
+                        if let Some(previous) = &self.feedback.observed {
+                            if *previous == observed {
+                                return Outcome::Ignored(Ignored::Unchanged);
+                            }
+                            if observed.sequence < previous.sequence {
+                                return Outcome::Ignored(Ignored::Stale);
+                            }
+                        }
+                        self.feedback.observed = Some(observed);
+                        Outcome::none()
+                    }
+                    ViewerChange::Toggle(setting) => {
+                        self.feedback.toggles += 1;
+                        self.feedback.last_toggle = Some((generation, setting));
+                        Outcome::none()
+                    }
+                    ViewerChange::Camera { mode, overlays } => {
+                        if camera.mode == mode && camera.overlays == overlays {
+                            return Outcome::Ignored(Ignored::Unchanged);
+                        }
+                        camera.mode = mode;
+                        camera.overlays = overlays;
+                        Outcome::none()
+                    }
+                    ViewerChange::Aircraft(status) => {
+                        if self.feedback.aircraft.as_ref() == Some(&status) {
+                            return Outcome::Ignored(Ignored::Unchanged);
+                        }
+                        self.feedback.aircraft = Some(status);
+                        Outcome::none()
+                    }
+                }
+            }
             (MapView::Creating { token, camera, showing } | MapView::Ready { token, camera, showing }, MapEvent::Close) => {
                 let (token, camera, showing) = (*token, camera.clone(), Some(showing.clone()));
+                self.feedback = ViewerFeedback::default();
                 self.state = MapView::Closed { camera, showing };
                 Outcome::one(MapEffect::Destroy { token })
             }
             (MapView::Failed { camera, showing, .. }, MapEvent::Close) => {
                 let (camera, showing) = (camera.clone(), Some(showing.clone()));
+                self.feedback = ViewerFeedback::default();
                 self.state = MapView::Closed { camera, showing };
                 Outcome::none()
             }
@@ -277,6 +415,7 @@ impl Machine for Map {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 *held = next.clone();
+                self.generation += 1;
                 match ready {
                     Some(token) => Outcome::one(MapEffect::Configure { token, camera: next }),
                     None => Outcome::none(),
