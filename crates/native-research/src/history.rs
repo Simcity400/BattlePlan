@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
@@ -10,6 +10,8 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Na
 use replay_data::rows::{ResearchAssignmentRow, TableId};
 use widget_core::model::{Cell, Column, Paint, RowKey};
 use widget_core::{Text, TextValue};
+
+use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, folder_ordinals, resolve_technology};
 
 pub const COL_TOKEN: &str = "token";
 
@@ -37,6 +39,8 @@ pub static TECHNOLOGIES: Descriptor = Descriptor {
         PAINT,
         ART,
         ColumnSpec::new(COL_TOKEN, CellKind::Text, "The raw recorded technology token").label("Token"),
+        ColumnSpec::new(COL_FOLDER_KEY, CellKind::Text, "The authored research folder key from the recording's content definitions").label("Folder key"),
+        ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The localised research folder name from the recording's content definitions").label("Folder"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -250,31 +254,23 @@ fn known_text(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
 
-fn tech_art(definitions: &Definitions, token: &str, name: &TextValue) -> Cell {
-    let sprite = format!("GFX_{token}_medium");
-    match definitions.sprite(&sprite) {
-        Ok(Some(_)) => {
-            let short: String = name.text().map_or(token, |t| t.as_str()).chars().take(12).collect();
-            Cell::Art(dataset::art::sprite(&sprite, short))
-        }
-        Ok(None) | Err(_) => Cell::Empty,
-    }
-}
-
 pub struct Technologies {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
+    folder_order: HashMap<String, usize>,
     shown: Shown<u32>,
     cols: [usize; 3],
-    seen: BTreeMap<u32, String>,
+    seen: BTreeMap<u32, (Option<u32>, String)>,
     refused: bool,
 }
 
 impl Technologies {
     pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        let folder_order = folder_ordinals(&definitions);
         Self {
             names,
             definitions,
+            folder_order,
             shown: Shown::new(technologies_columns()),
             cols: TECH_ASSIGNMENT_FIELDS.map(|f| fold::column(TableId::ResearchAssignments, f)),
             seen: BTreeMap::new(),
@@ -282,20 +278,22 @@ impl Technologies {
         }
     }
 
-    fn record(&mut self, id: u32, token: &str) {
-        if self.seen.get(&id).is_some_and(|held| held == token) {
+    fn record(&mut self, id: u32, db_idx: Option<u32>, token: &str) {
+        if self.seen.get(&id).is_some_and(|(held_db, held_tok)| *held_db == db_idx && held_tok == token) {
             return;
         }
-        self.seen.insert(id, token.to_owned());
-        let name = if token.is_empty() {
-            TextValue::NotRecorded(reason("The technology's token was not recorded"))
-        } else {
-            self.names.text(token)
+        self.seen.insert(id, (db_idx, token.to_owned()));
+        let tech = resolve_technology(&self.names, &self.definitions, &self.folder_order, token, db_idx);
+        let paint = match tech.folder_ordinal {
+            Some(ord) => Paint::Series((ord % 10) as u8),
+            None => Paint::Series((id % 10) as u8),
         };
-        let paint = Paint::Series((id % 10) as u8);
-        let art = if token.is_empty() { Cell::Empty } else { tech_art(&self.definitions, token, &name) };
         let token_cell = if token.is_empty() { Cell::Empty } else { Cell::Text(known_text(token)) };
-        self.shown.set(id, RowKey::new(format!("#{id}")), vec![Cell::Text(name), Cell::Paint(paint), art, token_cell]);
+        self.shown.set(
+            id,
+            RowKey::new(format!("#{id}")),
+            vec![Cell::Text(tech.name), Cell::Paint(paint), tech.art, token_cell, tech.folder_key, tech.folder_name],
+        );
     }
 }
 
@@ -324,7 +322,7 @@ impl Fold for Technologies {
             let Some(db_idx) = assignments.number(self.cols[1], slot).and_then(|v| i32::try_from(v).ok()) else { continue };
             let token = assignments.text(self.cols[2], slot).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("");
             let id = tech_id(db_idx, handle);
-            self.record(id, token);
+            self.record(id, (db_idx > 0).then_some(db_idx as u32), token);
         }
     }
 

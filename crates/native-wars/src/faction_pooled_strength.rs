@@ -1,29 +1,46 @@
 use dataset::State;
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, Options, Population, Program, Read, Side, View};
-use widget_bars::{BarsBuilder, BarsModel, Who};
-use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{Direction, Format, NumberFormat, Reason, TextValue, Value};
+use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
+use widget_bars::{BarsBuilder, BarsModel, Readout, Who};
+use widget_core::format::{FormatOptions, format_value};
+use widget_core::model::{Cell, Paint, RowKey, Valid};
+use widget_core::{Direction, Fixed, Format, NumberFormat, Reason, Text, TextValue, Value};
 
-use crate::faction_pools::{AMOUNT, FACTION_POOLS, MANPOWER, MANPOWER_POOL, POOL, RESOURCE_POOL, total_key};
-use crate::factions::{FACTION, FACTIONS, Membership, of_country};
+use crate::faction_goals_table::{FACTION_CHOICES, FACTION_OPTION};
+use crate::faction_pools::{
+    AMOUNT, FACTION_POOLS, MANPOWER, MANPOWER_POOL, MANPOWER_STATUS_KEY, POOL, RESOURCE_POOL, RESOURCES_STATUS_KEY, UNLOCKS_STATUS_KEY, total_key,
+};
+use crate::factions::{FACTION, FACTIONS};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its faction's pools";
-const NO_MEMBERS: &str = "This view reads who is in which faction (wars.factions), and it was not read";
 const NO_NAME: &str = "The recording holds no name for this entry.";
 pub const NO_MANPOWER: &str = "No member contributes manpower yet";
 pub const NO_RESOURCES: &str = "This faction pools no resources yet";
 pub const NO_POOL: &str = "The recording holds no manpower pool for this faction at this hour: no contribution, and no record of whether the pool was unlocked";
 const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
-pub fn membership<'s>(options: &Options, beside: &Beside<'s>) -> Result<Membership<'s>, String> {
-    let tag = options.country(COUNTRY.name).ok_or(NO_COUNTRY)?;
-    let members = match beside.of(&FACTIONS) {
-        Some(Side::Read(state)) => state.as_ref(),
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(NO_MEMBERS.to_owned()),
-    };
-    of_country(members, tag)?.ok_or_else(|| format!("{tag} is in no faction at this hour"))
+pub struct ChosenFaction {
+    pub key: String,
+    pub name: TextValue,
+}
+
+pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<ChosenFaction, String> {
+    let picked = views::choices::one(options, beside, &FACTION_OPTION)?;
+    let name = picked.label(&FACTION_CHOICES);
+    Ok(ChosenFaction { key: picked.key, name })
+}
+
+pub(crate) fn status_refusal(state: &State, status_key: &str, col: Option<usize>) -> Option<String> {
+    let pos = state.table.position(&RowKey::from(status_key))?;
+    match col.map(|c| state.table.cell(pos, c)) {
+        Some(Cell::Value(Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why))) => Some(why.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+fn known_text(s: &str) -> TextValue {
+    Text::new(s).map_or_else(|_| TextValue::NotRecorded(Reason::new(NO_NAME).expect("fixed reason")), TextValue::Known)
 }
 
 fn known(state: &State, row: usize, column: Option<usize>) -> Option<&str> {
@@ -57,18 +74,62 @@ fn value(state: &State, row: usize, column: Option<usize>) -> Value {
     }
 }
 
-fn pool(state: &State, faction: &Membership<'_>, wanted: &str, figure: &str, label: &str, format: Format, empty: &str, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn share_note(part: &Value, whole: Option<Fixed>) -> Option<Readout> {
+    let whole = whole.filter(|w| !w.is_zero() && !w.is_negative())?;
+    let part_num = part.measured()?;
+    let pct = (part_num.approx_f64() / whole.approx_f64()) * 100.0;
+    let primary = format_value(part, &Format::Integer, &FormatOptions::default()).ok()?.drawn;
+    Some(Readout { primary: known_text(&primary), note: Some(known_text(&format!("{pct:.1}%"))), shortfall: None })
+}
+
+pub(crate) fn exact_resource_readout(val: &Value) -> Option<Readout> {
+    let fixed = val.measured()?;
+    let exact = format_value(val, &Format::Number(NumberFormat::new(5)), &FormatOptions::default()).ok()?.drawn;
+    let short = format_value(val, &Format::Number(NumberFormat::new(2)), &FormatOptions::default()).ok()?.drawn;
+    if exact == short || fixed.fract_is_zero_beyond(2) {
+        return None;
+    }
+    Some(Readout { primary: known_text(&short), note: Some(known_text(&exact)), shortfall: None })
+}
+
+trait FixedPrecision {
+    fn fract_is_zero_beyond(self, decimals: u8) -> bool;
+}
+
+impl FixedPrecision for Fixed {
+    fn fract_is_zero_beyond(self, decimals: u8) -> bool {
+        if self.scale() <= decimals {
+            return true;
+        }
+        let step = 10i128.pow(u32::from(self.scale() - decimals));
+        self.units() % step == 0
+    }
+}
+
+struct PoolSpec {
+    wanted: &'static str,
+    status_key: &'static str,
+    figure: &'static str,
+    label: &'static str,
+    format: Format,
+    empty: &'static str,
+}
+
+fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
     let t = &state.table;
-    let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(figure));
-    let total = total_key(&faction.faction);
-    let mut b = BarsBuilder::race(hour, label, format);
-    let mut entries = 0usize;
+    let (owner, kind, at) = (t.column(FACTION.key), t.column(POOL.key), t.column(spec.figure));
+    if let Some(why) = status_refusal(state, spec.status_key, at) {
+        return Err(why);
+    }
+    let total = total_key(&faction.key);
+    let mut b = BarsBuilder::race(hour, spec.label, spec.format.clone());
+    let mut rows: Vec<(&str, Who, Value)> = Vec::new();
     let mut header = None;
     for row in 0..t.len() {
-        if known(state, row, owner) != Some(faction.faction.as_str()) || known(state, row, kind) != Some(wanted) {
+        if known(state, row, owner) != Some(faction.key.as_str()) || known(state, row, kind) != Some(spec.wanted) {
             continue;
         }
         let key = t.rows()[row].key.as_str();
@@ -76,30 +137,69 @@ fn pool(state: &State, faction: &Membership<'_>, wanted: &str, figure: &str, lab
             header = Some(value(state, row, at));
             continue;
         }
-        b.row(key, who(state, row), value(state, row, at));
-        entries += 1;
+        rows.push((key, who(state, row), value(state, row, at)));
     }
-    match (wanted, header) {
+    match (spec.wanted, &header) {
         (MANPOWER_POOL, Some(Value::NotApplicable(why) | Value::NotRecorded(why))) => return Err(why.as_str().to_owned()),
-        (MANPOWER_POOL, None) => return Err(NO_POOL.to_owned()),
+        (MANPOWER_POOL, None) => {
+            if let Some(why) = status_refusal(state, UNLOCKS_STATUS_KEY, at) {
+                return Err(why);
+            }
+            return Err(NO_POOL.to_owned());
+        }
         _ => {}
     }
-    if entries == 0 {
-        return Err(empty.to_owned());
+    if rows.is_empty() {
+        return Err(spec.empty.to_owned());
     }
-    b.caption(faction.name.clone(), None);
+    let whole = header.as_ref().and_then(Value::measured);
+    let summary = match spec.wanted {
+        MANPOWER_POOL => header
+            .as_ref()
+            .and_then(|v| format_value(v, &Format::Integer, &FormatOptions::default()).ok())
+            .map(|f| format!("{} manpower", f.drawn)),
+        RESOURCE_POOL => Some(format!("{} {}", rows.len(), if rows.len() == 1 { "resource" } else { "resources" })),
+        _ => None,
+    };
+    for (key, row_who, row_val) in rows {
+        let mut r = b.row(key, row_who, row_val.clone());
+        match spec.wanted {
+            MANPOWER_POOL => {
+                if let Some(ro) = share_note(&row_val, whole) {
+                    r = r.readout(ro);
+                }
+            }
+            RESOURCE_POOL => {
+                if let Some(ro) = exact_resource_readout(&row_val) {
+                    r = r.readout(ro);
+                }
+            }
+            _ => {}
+        }
+        let _ = r;
+    }
+    b.caption(faction.name.clone(), summary.as_deref());
     b.sorted(Direction::Descending);
     b.build().map_err(|e| e.to_string())
 }
 
 fn manpower(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let faction = membership(options, beside)?;
-    pool(state, &faction, MANPOWER_POOL, MANPOWER.key, MANPOWER.label, Format::Integer, NO_MANPOWER, hour)
+    let faction = pick_faction(options, beside)?;
+    let spec = PoolSpec { wanted: MANPOWER_POOL, status_key: MANPOWER_STATUS_KEY, figure: MANPOWER.key, label: MANPOWER.label, format: Format::Integer, empty: NO_MANPOWER };
+    pool(state, &faction, &spec, hour)
 }
 
 fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let faction = membership(options, beside)?;
-    pool(state, &faction, RESOURCE_POOL, AMOUNT.key, AMOUNT.label, Format::Number(NumberFormat::new(2)), NO_RESOURCES, hour)
+    let faction = pick_faction(options, beside)?;
+    let spec = PoolSpec {
+        wanted: RESOURCE_POOL,
+        status_key: RESOURCES_STATUS_KEY,
+        figure: AMOUNT.key,
+        label: AMOUNT.label,
+        format: Format::Number(NumberFormat::new(2)),
+        empty: NO_RESOURCES,
+    };
+    pool(state, &faction, &spec, hour)
 }
 
 pub static MANPOWER_VIEW: View = View {
@@ -110,7 +210,7 @@ pub static MANPOWER_VIEW: View = View {
     label: "Manpower",
     family: Family::Bars,
     reads: READS,
-    options: &[COUNTRY],
+    options: OPTIONS,
     program: Program::Stamped(views::Stamped::Bars(manpower)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
@@ -123,7 +223,7 @@ pub static RESOURCES_VIEW: View = View {
     label: "Resources",
     family: Family::Bars,
     reads: READS,
-    options: &[COUNTRY],
+    options: OPTIONS,
     program: Program::Stamped(views::Stamped::Bars(resources)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };

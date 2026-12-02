@@ -1,15 +1,18 @@
-use dataset::State;
+use dataset::rows::reason;
+use dataset::{ART, NAME, State};
 use views::common::COUNTRY;
-use views::table::{Shown, TableLook, table};
 use views::{Beside, Choices, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Unset, View};
-use widget_core::Direction;
-use widget_core::model::{Table, Valid};
-use widget_table::TableModel;
+use widget_core::model::{Cell, Valid};
+use widget_core::{Direction, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
 
-use crate::faction_goals::{FACTION_GOALS, PROGRESS, STATE};
+use crate::faction_goals::{DESCRIPTION, FACTION_GOALS, PROGRESS, STATE, TERM};
 use crate::factions::{FACTION, FACTION_NAME, FACTIONS, of_country};
 
 pub const NO_COUNTRY: &str = "Choose a country to see its faction's goals";
+const ABSENT: &str = "The recording holds no figure for this goal at this hour.";
+const MISSING: &str = "The dataset holds no faction goals";
+const NO_NAME: &str = "The recording holds no name for this goal.";
 
 fn faction_of(country: &str, members: &State) -> Result<String, String> {
     of_country(members, country)?.map(|member| member.faction).ok_or_else(|| format!("{country} is in no faction at this hour"))
@@ -28,33 +31,149 @@ pub static FACTION_CHOICES: Choices = Choices {
 
 pub const FACTION_OPTION: OptionSpec = OptionSpec { name: "faction", label: "Faction", kind: OptionKind::Row(&FACTION_CHOICES) };
 
-const LOOK: TableLook = TableLook {
-    who: "Goal",
-    countries: false,
-    shown: &[Shown::Figure(PROGRESS.key), Shown::Text(STATE.key)],
-    sort: Some((PROGRESS.key, Direction::Descending)),
-    ranked: false,
-    absent: "The recording holds no figure for this goal at this hour.",
-    missing: "The dataset holds no faction goals",
+pub const GOALS_FILTER: OptionSpec = OptionSpec {
+    name: "status",
+    label: "Status",
+    kind: OptionKind::Choice {
+        choices: &[("all", "All"), ("in-progress", "In progress"), ("completed", "Completed")],
+        default: "all",
+    },
 };
 
-fn goals(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn known_text(words: &str) -> TextValue {
+    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason(NO_NAME)), TextValue::Known)
+}
+
+fn state_tone(state: Option<&str>) -> Tone {
+    match state {
+        Some("In progress" | "Completing") => Tone::Accent,
+        Some("Completed") => Tone::Positive,
+        Some("Cancelling") => Tone::Warning,
+        Some("Cancelled") => Tone::Grey,
+        _ => Tone::Plain,
+    }
+}
+
+fn matches_filter(filter: &str, state: Option<&str>, key: &str) -> bool {
+    match filter {
+        "in-progress" => matches!(state, Some("In progress" | "Completing" | "Cancelling")) || (state.is_none() && key.contains("/held#")),
+        "completed" => state == Some("Completed") || (state.is_none() && key.contains("/completed#")),
+        _ => true,
+    }
+}
+
+fn list_label(key: &str) -> Option<&'static str> {
+    if key.contains("/held#") {
+        Some("Held")
+    } else if key.contains("/completed#") {
+        Some("Completed")
+    } else if key.contains("/cancelled#") {
+        Some("Cancelled")
+    } else {
+        None
+    }
+}
+
+fn goals(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let faction = views::choices::one(options, beside, &FACTION_OPTION)?;
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
     let t = &state.table;
-    let owner = t.column(FACTION.key).ok_or(LOOK.missing)?;
-    let mut held = Table::new(t.columns().to_vec());
-    for (at, row) in t.rows().iter().enumerate() {
-        if matches!(t.cell(at, owner), widget_core::model::Cell::Text(widget_core::TextValue::Known(k)) if k.as_str() == faction.key) {
-            held.push(row.key.clone(), row.cells.clone()).map_err(|e| format!("{e:?}"))?;
+    let owner = t.column(FACTION.key).ok_or(MISSING)?;
+    let name_col = t.column(NAME.key).ok_or(MISSING)?;
+    let progress_col = t.column(PROGRESS.key).ok_or(MISSING)?;
+    let state_col = t.column(STATE.key).ok_or(MISSING)?;
+    let art_col = t.column(ART.key);
+    let term_col = t.column(TERM.key);
+    let desc_col = t.column(DESCRIPTION.key);
+
+    let filter = options.choice(GOALS_FILTER.name);
+    let mut faction_rows: Vec<usize> = Vec::new();
+    for (at, _) in t.rows().iter().enumerate() {
+        if matches!(t.cell(at, owner), Cell::Text(TextValue::Known(k)) if k.as_str() == faction.key) {
+            faction_rows.push(at);
         }
     }
-    if held.is_empty() {
+    if faction_rows.is_empty() {
         return Err("This faction holds no goals at this hour".to_owned());
     }
-    table(&LOOK, options, &State::new(held), population, hour)
+
+    let mut b = TableBuilder::new(hour);
+    let who_col = b.who("item", "Goal").pinned().id();
+    let prog_col = b
+        .figure(PROGRESS.key, PROGRESS.label, Format::Number(NumberFormat::new(1).percent(Percent::Points)))
+        .bars()
+        .absent(reason(ABSENT))
+        .id();
+    let status_col = b.status(STATE.key, STATE.label).id();
+    b.sort(prog_col, Direction::Descending);
+
+    let mut shown = 0usize;
+    for at in faction_rows {
+        let row = &t.rows()[at];
+        let state_tv = match t.cell(at, state_col) {
+            Cell::Text(tv) => tv.clone(),
+            _ => TextValue::NotRecorded(reason("The goal's state was not recorded at this hour")),
+        };
+        let state_str = state_tv.text().map(Text::as_str);
+        if !matches_filter(filter, state_str, row.key.as_str()) {
+            continue;
+        }
+        shown += 1;
+        let name_tv = match t.cell(at, name_col) {
+            Cell::Text(tv) => tv.clone(),
+            _ => TextValue::NotRecorded(reason(NO_NAME)),
+        };
+        let mut who = Who::new(name_tv);
+        if let Some(col) = art_col
+            && let Cell::Art(art) = t.cell(at, col)
+        {
+            who = who.art(art.clone());
+        }
+        let progress = match t.cell(at, progress_col) {
+            Cell::Value(v) => v.clone(),
+            _ => Value::NotRecorded(reason(ABSENT)),
+        };
+        let tone = state_tone(state_str);
+        let muted = matches!(state_str, Some("Completed" | "Cancelled"));
+        let mut tips = Vec::new();
+        if let Some(col) = term_col
+            && let Cell::Text(term_tv) = t.cell(at, col)
+        {
+            tips.push(TipLine::text("Term", term_tv.clone()));
+        }
+        if let Some(where_held) = list_label(row.key.as_str()) {
+            tips.push(TipLine::text("List", known_text(where_held)));
+        }
+        let mut out = b
+            .row(row.key.as_str())
+            .who(who_col, who)
+            .value(prog_col, progress)
+            .status(status_col, Status { word: state_tv, mark: StatusMark::Dot, tone });
+        if muted {
+            out = out.muted();
+        }
+        if !tips.is_empty() {
+            out = out.tips(tips);
+        }
+        if let Some(col) = desc_col {
+            match t.cell(at, col) {
+                Cell::Text(TextValue::Known(desc)) => {
+                    out = out.tip_note(desc.as_str());
+                }
+                Cell::Text(TextValue::NotRecorded(why)) => {
+                    out = out.tip_note(why.as_str());
+                }
+                _ => {}
+            }
+        }
+        let _ = out;
+    }
+    if shown == 0 {
+        b.empty("No faction goals match this status filter at this hour", None);
+    }
+    b.build().map_err(|e| e.to_string())
 }
 
 pub static TABLE: View = View {
@@ -65,7 +184,7 @@ pub static TABLE: View = View {
     label: "Table",
     family: Family::Table,
     reads: &[Read { dataset: &FACTION_GOALS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }],
-    options: &[COUNTRY, FACTION_OPTION],
+    options: &[COUNTRY, FACTION_OPTION, GOALS_FILTER],
     program: Program::Stamped(views::Stamped::Table(goals)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
@@ -99,5 +218,21 @@ mod tests {
         assert_eq!(drawn(vec![faction(&key(EMBER))]), Ok(5));
         assert_eq!(drawn(vec![faction("faction#999")]), Err("Faction faction#999 is not in this recording at this hour, so this view draws nothing".to_owned()), "a faction not among the hour's rows is named with its key, never swapped for another");
         assert!(view.unbound(&view.options(Vec::new()).unwrap()).is_some(), "with neither a country nor a faction the view asks for a country");
+
+        let full = program(&view.options(country(&tag(2))).unwrap(), &state, &population, &beside, 10).unwrap();
+        let held0 = full.rows().position(&widget_core::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "held#0").as_str())).unwrap();
+        let done0 = full.rows().position(&widget_core::model::RowKey::from(crate::faction_tests::pool_row(EMBER, "completed#0").as_str())).unwrap();
+        assert!(!full.rows().info(held0).muted, "active goal is not muted");
+        assert!(full.rows().info(done0).muted, "completed goal is muted");
+        assert_eq!(full.rows().info(held0).tip_note.as_deref(), Some("Unite every member under one banner."));
+        assert!(full.rows().info(held0).tips.iter().any(|l| &*l.label == "Term"));
+        assert!(full.rows().info(held0).tips.iter().any(|l| &*l.label == "List"));
+
+        let mut in_prog = country(&tag(2));
+        in_prog.push(("status".to_owned(), OptionValue::Choice(Arc::from("in-progress"))));
+        assert_eq!(drawn(in_prog), Ok(3), "in-progress filter shows only held goals");
+        let mut completed = country(&tag(2));
+        completed.push(("status".to_owned(), OptionValue::Choice(Arc::from("completed"))));
+        assert_eq!(drawn(completed), Ok(1), "completed filter shows only completed goals");
     }
 }

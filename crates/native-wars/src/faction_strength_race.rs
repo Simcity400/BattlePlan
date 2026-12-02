@@ -9,15 +9,15 @@ use widget_core::model::{Cell, Column, Paint, Table, Valid};
 use widget_core::{Direction, Format, Value};
 
 use crate::faction_strength::{FACTORIES, FACTION_STRENGTH};
-use crate::factions::{FACTIONS, labels};
+use crate::factions::FACTION_NAMES;
 
-const NO_FACTIONS: &str = "This view reads faction names (wars.factions), and it was not read";
+const NO_FACTIONS: &str = "This view reads faction names (wars.faction-names), and it was not read";
 const NO_VALUE: &str = "The dataset holds no factory count for this faction at this hour";
-const READS: &[Read] = &[Read { dataset: &FACTION_STRENGTH, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &FACTION_STRENGTH, params: &[] }, Read { dataset: &FACTION_NAMES, params: &[] }];
 
 fn faction_labels(beside: &Beside<'_>) -> Labels {
-    match beside.of(&FACTIONS) {
-        Some(Side::Read(members)) => Labels::read(&labels(members)),
+    match beside.of(&FACTION_NAMES) {
+        Some(Side::Read(names)) => Labels::read(names),
         Some(Side::Without(why)) => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::clone(why)))),
         None => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::from(NO_FACTIONS)))),
     }
@@ -75,7 +75,7 @@ mod tests {
     use widget_core::{Fixed, TextValue, Value};
 
     use super::*;
-    use crate::faction_tests::{BOUND_TOKEN, EMBER, GREY, ORDINARY, built, campaign, defaults, members_side, tag};
+    use crate::faction_tests::{BOUND_TOKEN, EMBER, GREY, ORDINARY, built, campaign, defaults, faction_names_side, tag};
 
     #[test]
     fn faction_strength_race_ranks_factions_by_available_factories_and_names_them() {
@@ -98,7 +98,7 @@ mod tests {
                     }
                 }
             }
-            let sides = [members_side(h)];
+            let sides = [faction_names_side(h)];
             let beside = Beside::new(RACE.beside(), &sides);
             let raw = series_state(&FACTION_STRENGTH, &held);
             let labeled = label_state(&raw, &beside);
