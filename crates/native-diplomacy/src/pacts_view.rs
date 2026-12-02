@@ -272,7 +272,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
                 Record::Dark(_) | Record::Sight { .. } | Record::Seed { .. } => false,
                 Record::Set { .. } | Record::Gone { .. } => true,
             }),
-            Gain::Series(_) => false,
+            Gain::Series(_) | Gain::Log { .. } => false,
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };

@@ -272,7 +272,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
         && !has_open_gap
         && gains.iter().filter(|(h, _)| *h > base && *h <= target).all(|(_, gain)| match gain {
             Gain::History { records, .. } => records.is_empty(),
-            Gain::Series(_) => false,
+            Gain::Series(_) | Gain::Log { .. } => false,
         });
     if quiet {
         let delta = TimelineDelta { hour: (target != base).then_some(target), ..TimelineDelta::default() };
