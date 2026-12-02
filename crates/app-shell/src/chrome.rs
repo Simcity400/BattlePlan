@@ -1583,7 +1583,7 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
     let position = state.sample.map_or(f64::from(first), |sample| sample.position).clamp(f64::from(first), f64::from(last));
     let width = ui.available_width().max(state.min_width);
     let height = ui.available_height().max(c.timeline_knob_size);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), if enabled { egui::Sense::drag() } else { egui::Sense::hover() });
     let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
     let knob_size = c.timeline_knob_size;
     let knob_inset = f32::midpoint(knob_size, 0.0).min(f32::midpoint(rect.width(), 0.0));
@@ -1639,11 +1639,6 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
             if (target - position).abs() > 0.0 {
                 acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(target))));
             }
-        } else if response.clicked()
-            && let Some(at) = interact_pos
-        {
-            response.request_focus();
-            acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(hour_at(at.x).round() as i32))));
         }
         if let Some(by) = crate::access::stepped(ui, response.id) {
             let step = if by > 0 { Step::HourOn } else { Step::HourBack };
@@ -2256,6 +2251,18 @@ mod tests {
         );
 
         let hover_pt = egui::pos2(450.0, 20.0);
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerMoved(hover_pt)],
+                ..Default::default()
+            },
+            |ui| {
+                timeline(ui, &kit, &active, &mut acts);
+            },
+        )
+        .textures_delta
+        .clear();
         let mut out_hover = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
