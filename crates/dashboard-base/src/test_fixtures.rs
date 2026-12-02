@@ -300,6 +300,106 @@ pub fn recording_with_facts_sessions(
     path
 }
 
+pub const SYNTHETIC_FIRST_HOUR: i32 = 1936 * 365 * 24;
+
+pub fn synthetic_tag(at: u32) -> String {
+    let letter = char::from(b'A' + u8::try_from(at / 100 % 26).unwrap_or(0));
+    format!("{letter}{:02}", at % 100)
+}
+
+pub fn countries_recording(root: &std::path::Path, countries: u32, hours: i32) -> std::path::PathBuf {
+    use replay_data::rows::{
+        CampaignRow, CountryAppearanceRow, CountryFactoriesRow, CountryLinkRow, CountryRow, PoliticalPartyRow, PoliticsRow,
+        Recorded, TableId, TableRows,
+    };
+    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    use replay_frame::frame::{FrameEncoder, FrameInput, TableInput};
+    use std::sync::Arc;
+
+    game::enter();
+    let names: String = (0..countries).map(|at| format!(" {}:0 \"Synthetic {at}\"\n", synthetic_tag(at))).collect();
+    let localisation = format!("\u{feff}l_english:\n{names}");
+    let (options, mut identity) = game_folder(root, &[("localisation/english/zz_synthetic_l_english.yml", &localisation)]);
+    identity.verification = replay_data::identity::Verification::Verified { launcher: Default::default(), memory: Default::default() };
+    let mut session = session(1);
+    session.identity = identity.clone();
+    let mode = session.capture_mode;
+    let first = SYNTHETIC_FIRST_HOUR;
+    let mut records = vec![
+        Record::SessionStart(session),
+        Record::BranchStart(BranchStart { id: 1, session: 1, loaded_hour: None, first_hour: first, parent: Parentage::Unknown, reason: BranchReason::SessionStart }),
+    ];
+    let id = |at: u32| 10_000 + at;
+    let tags: Vec<Vec<u8>> = (0..countries).map(|at| synthetic_tag(at).into_bytes()).collect();
+    let shared = |rows: TableRows| Arc::new(rows);
+    let fixed = [
+        (TableId::Campaign, shared(TableRows::Campaign(vec![CampaignRow { id: CAMPAIGN.into() }]))),
+        (TableId::CountryLinks, shared(TableRows::CountryLinks((0..countries).map(|at| CountryLinkRow { id: id(at), canonical_slot: at }).collect()))),
+        (
+            TableId::CountryAppearance,
+            shared(TableRows::CountryAppearance(
+                (0..countries)
+                    .map(|at| {
+                        let shade = |k: u32| ((at * k) % 97) as f32 / 97.0;
+                        CountryAppearanceRow {
+                            country: id(at),
+                            red: shade(13).to_bits(),
+                            green: shade(29).to_bits(),
+                            blue: shade(53).to_bits(),
+                            name_tag: Vec::new(),
+                            original_tag: Recorded::Value(None),
+                            original_tag_reference: Recorded::Value(Some(0)),
+                            ..Default::default()
+                        }
+                    })
+                    .collect(),
+            )),
+        ),
+        (TableId::Politics, shared(TableRows::Politics((0..countries).map(|at| PoliticsRow { country: id(at), ruling_party: Some(1), ..Default::default() }).collect()))),
+        (
+            TableId::PoliticalParties,
+            shared(TableRows::PoliticalParties((0..countries).map(|at| PoliticalPartyRow { country: id(at), id: 1, is_ruling: 1, token: if at % 2 == 0 { b"zeal".to_vec() } else { b"calm".to_vec() }, ..Default::default() }).collect())),
+        ),
+    ];
+    let daily = |day: i32| {
+        let day = i64::from(day);
+        let countries_rows = (0..countries)
+            .map(|at| CountryRow {
+                border_land_doctrine_level: Recorded::Value(None),
+                id: id(at),
+                canonical_slot: at,
+                tag: tags[at as usize].clone(),
+                political_power_raw: Some((day * 7 + i64::from(at)) % 50_000 * 1_000),
+                ..Default::default()
+            })
+            .collect();
+        let factories = (0..countries)
+            .map(|at| {
+                let week = (day + i64::from(at % 7)) / 7;
+                CountryFactoriesRow { country: id(at), military_total_raw: (5 + (week + i64::from(at)) % 120) * 100_000, civilian_total_raw: (10 + (week / 2 + i64::from(at)) % 90) * 100_000, ..Default::default() }
+            })
+            .collect();
+        (shared(TableRows::Countries(countries_rows)), shared(TableRows::CountryFactories(factories)))
+    };
+    let mut encoder = FrameEncoder::new();
+    let mut today = daily(0);
+    for hour in first..first + hours {
+        let day = (hour - first) / 24;
+        if (hour - first) % 24 == 0 && day > 0 {
+            today = daily(day);
+        }
+        let mut frame = FrameInput::from(source(1, hour, None));
+        frame.scope_to(mode);
+        for (table, rows) in fixed.iter().chain([(TableId::Countries, today.0.clone()), (TableId::CountryFactories, today.1.clone())].iter()) {
+            frame.tables[table.index()] = TableInput::SharedComplete(Arc::clone(rows));
+        }
+        records.push(Record::Frame(encoder.encode_input(frame, false).unwrap()));
+    }
+    let path = root.join(format!("synthetic-{countries}-countries-{hours}-hours.battleplan"));
+    write_with_facts(&path, &options, &identity, records);
+    path
+}
+
 pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
     bakeable_sessions(path, campaign, &[(0..hours, 0)], &|_, _| {});
 }
