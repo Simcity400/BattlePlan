@@ -621,7 +621,7 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     let manpower = model.column("manpower").unwrap();
     assert!(matches!(model.rows().cell(3, manpower), widget_table::TableCell::Figure(f) if f.value == whole(500) && f.of == Some(whole(500))), "manpower shows what a division holds out of what it needs");
     let priority = model.column("priority").unwrap();
-    assert!(matches!(model.rows().cell(2, priority), widget_table::TableCell::Text(TextValue::Known(t)) if t.as_str() == "High queue"));
+    assert!(matches!(model.rows().cell(2, priority), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "High queue"));
 }
 
 #[test]

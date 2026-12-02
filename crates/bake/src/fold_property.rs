@@ -96,10 +96,12 @@ pub(crate) fn instances() -> Vec<(&'static Dataset, Instance)> {
         .collect()
 }
 
+const DERIVED: &[(TableId, u32)] = &[(TableId::SupplyHealth, 2)];
+
 pub(crate) fn check(plan: &Plan, cuts: &[u8], kill: (bool, u8, u8)) -> Result<(), TestCaseError> {
     let cuts: Vec<i32> = cuts.iter().map(|&c| i32::from(c)).collect();
     let kill = kill.0.then_some((kill.1, kill.2));
-    check_units(&plan.write(), &all_units(), &Chunking { cuts: &cuts, order: &[], kill, commit: 5 }).map_err(TestCaseError::fail)
+    check_units(&plan.write_with_derived(DERIVED), &all_units(), &Chunking { cuts: &cuts, order: &[], kill, commit: 5 }).map_err(TestCaseError::fail)
 }
 
 fn at_stretch_starts(mut plan: Plan, mut cuts: Vec<u8>, boundary: bool, renew: bool) -> (Plan, Vec<u8>) {
@@ -152,7 +154,7 @@ macro_rules! stored_state {
                     let (plan, cuts) = at_stretch_starts(plan, cuts, boundary, renew);
                     let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
                     let kill = kill.0.then_some((kill.1, kill.2));
-                    check_units(&plan.write(), &shard($of), &Chunking { cuts: &cuts, order: &order, kill, commit }).map_err(TestCaseError::fail)?;
+                    check_units(&plan.write_with_derived(DERIVED), &shard($of), &Chunking { cuts: &cuts, order: &order, kill, commit }).map_err(TestCaseError::fail)?;
                 }
             )*
         }
@@ -414,7 +416,7 @@ fn a_fold_alone_shows_what_it_shows_in_a_job() {
 #[test]
 fn a_killed_job_resumes_over_a_committed_prefix() {
     let hours = (0..30u8).map(|n| HourPlan::recorded(vec![Op::Factories { slot: 0, military: Some(n % 7) }])).collect();
-    let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
+    let campaign = Plan::new(vec![RunPlan::new(hours)]).write_with_derived(DERIVED);
     let root = dir();
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
     let chunk = campaign.span;
@@ -620,7 +622,7 @@ proptest! {
 #[test]
 fn a_running_total_carried_past_a_present_chunk_folds_each_hour_once() {
     let hours = (0..60u8).map(|n| HourPlan::recorded(vec![Op::Factories { slot: 0, military: Some(n % 7) }])).collect();
-    let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
+    let campaign = Plan::new(vec![RunPlan::new(hours)]).write_with_derived(DERIVED);
     let units = running_units().len() as u64;
     let folded = crate::carried::check(&campaign, &running_units(), &Carrying { cuts: &[20, 40], present: &[0, u8::MAX], kill: None, commit: 5 }).unwrap();
     let hours = u64::try_from(campaign.span.last() - campaign.span.first() + 1).unwrap();
