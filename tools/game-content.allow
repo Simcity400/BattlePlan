@@ -19,6 +19,8 @@ crates/desktop/icons/icon.svg the desktop app's icons, drawn for BattlePlan (#9)
 crates/recorder-app/icons/icon.ico the recorder tray app's icons, drawn for BattlePlan
 crates/recorder-app/icons/icon.png the recorder tray app's icons, drawn for BattlePlan
 crates/recorder-app/icons/icon.svg the recorder tray app's icons, drawn for BattlePlan
+packaging/windows/assets/icon.ico the Windows desktop app and installer icon, drawn for BattlePlan (#9)
+packaging/windows/assets/nightly.ico the Windows Nightly desktop app and installer icon, drawn for BattlePlan (#9)
 ui/public/favicon.svg the UI's icon, drawn for BattlePlan (#9)
 vendor/eframe/data/icon.png the eframe crate's own icon, vendored with its MIT licence
 LICENSE copied-text our MIT licence; mods ship the same standard text
