@@ -93,7 +93,7 @@
    "on": ["chipBand"]
   },
   "liveHoverMark": {
-   "role": "accent-ink",
+   "role": "accent",
    "on": ["chipHoverBand"]
   },
   "spinnerMark": {

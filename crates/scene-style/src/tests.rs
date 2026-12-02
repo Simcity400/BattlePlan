@@ -1208,7 +1208,7 @@ fn chart_motion_sets_the_chart_durations_and_followers_and_smooth_is_today_s() {
 
 #[test]
 fn chrome_group_ink_report_follows_sidebar_glass() {
-    let at = |chrome_glass: f32| Theme::dark().with_appearance(&Appearance { glass: 100.0, chrome_glass, ..Appearance::REFERENCE });
+    let at = |chrome_glass: f32| Theme::light().with_appearance(&Appearance { glass: 100.0, chrome_glass, ..Appearance::REFERENCE });
     let on_chrome = |theme: &Theme| {
         let panel = Panel::on(&GATE, Ground::Glass(GlassSurface::Chrome), |role| theme.colour().get(role));
         PanelSurfaces::over(&panel).unwrap().all().worst(theme.colour().get(ColourRole::TextSecondary))
@@ -1239,16 +1239,18 @@ fn positive_rank_settling_time_survives_chart_motion_scaling() {
 fn a_passing_joint_glass_request_is_preserved() {
     use crate::appearance::glaze;
     let base = Theme::dark();
-    let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.3)];
+    let mut colour = *base.colour();
+    colour.surface_canvas = Colour::opaque(hex("#202020"));
+    let bands: &'static [(ColourRole, f32)] = &[(ColourRole::FillControlHover, 1.0), (ColourRole::Warning, 0.31)];
     let on: &'static [(Ground, &'static [(ColourRole, f32)])] = Box::leak(Box::new([(Ground::Glass(GlassSurface::Chrome), bands)]));
     let pairings: &'static [Pairing] = Box::leak(Box::new([Pairing { name: "fixture.mark", ink: PairingInk::Role(ColourRole::TextTertiary), text: false, on, opacity: 1.0 }]));
     let design = GateDesign { pairings, pending: &[], ..GATE };
     let view = ModeDesign { gate: &design, ..ModeDesign::live(Mode::Dark) };
     let at = |glass: f32, chrome_glass: f32| Appearance { glass, chrome_glass, ..Appearance::REFERENCE };
-    let passes = |appearance: Appearance| glaze(&view, base.colour(), &base.tints(), base.series(), &appearance).is_some_and(|g| g.appearance == appearance);
+    let passes = |appearance: Appearance| glaze(&view, &colour, &base.tints(), base.series(), &appearance).is_some_and(|g| g.appearance == appearance);
     assert!(!passes(at(95.0, Appearance::REFERENCE.chrome_glass)), "the fixture fails with chrome glass at its reference");
     let wanted = at(95.0, 100.0);
-    let fitted = glaze(&view, base.colour(), &base.tints(), base.series(), &wanted).expect("the request passes");
+    let fitted = glaze(&view, &colour, &base.tints(), base.series(), &wanted).expect("the request passes");
     assert_eq!((fitted.appearance.glass, fitted.appearance.chrome_glass), (95.0, 100.0), "a request that passes jointly comes back as asked");
 }
 
