@@ -205,6 +205,73 @@ struct Observed {
     chunks: Vec<ChunkObserved>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadMeters {
+    pub chain_payloads: u64,
+    pub chain_bytes: u64,
+    pub series_hour_entries: u64,
+    pub series_hour_bytes: u64,
+    pub chart_level_entries: u64,
+    pub chart_level_bytes: u64,
+    pub chart_hour_entries: u64,
+    pub chart_hour_bytes: u64,
+    pub history_hour_entries: u64,
+    pub history_hour_bytes: u64,
+    pub log_level_entries: u64,
+    pub log_level_bytes: u64,
+    pub log_hour_entries: u64,
+    pub log_hour_bytes: u64,
+    pub log_occurrences: u64,
+    pub series_rows_built: u64,
+    pub series_seeks: u64,
+    pub refreshes: u64,
+}
+
+impl ReadMeters {
+    pub fn payload_bytes(self) -> u64 {
+        self.chain_bytes
+            + self.series_hour_bytes
+            + self.chart_level_bytes
+            + self.chart_hour_bytes
+            + self.history_hour_bytes
+            + self.log_level_bytes
+            + self.log_hour_bytes
+    }
+
+    pub fn decoded_entries(self) -> u64 {
+        self.chain_payloads
+            + self.series_hour_entries
+            + self.chart_level_entries
+            + self.chart_hour_entries
+            + self.history_hour_entries
+            + self.log_level_entries
+            + self.log_hour_entries
+    }
+
+    pub fn delta(self, before: Self) -> Self {
+        Self {
+            chain_payloads: self.chain_payloads - before.chain_payloads,
+            chain_bytes: self.chain_bytes - before.chain_bytes,
+            series_hour_entries: self.series_hour_entries - before.series_hour_entries,
+            series_hour_bytes: self.series_hour_bytes - before.series_hour_bytes,
+            chart_level_entries: self.chart_level_entries - before.chart_level_entries,
+            chart_level_bytes: self.chart_level_bytes - before.chart_level_bytes,
+            chart_hour_entries: self.chart_hour_entries - before.chart_hour_entries,
+            chart_hour_bytes: self.chart_hour_bytes - before.chart_hour_bytes,
+            history_hour_entries: self.history_hour_entries - before.history_hour_entries,
+            history_hour_bytes: self.history_hour_bytes - before.history_hour_bytes,
+            log_level_entries: self.log_level_entries - before.log_level_entries,
+            log_level_bytes: self.log_level_bytes - before.log_level_bytes,
+            log_hour_entries: self.log_hour_entries - before.log_hour_entries,
+            log_hour_bytes: self.log_hour_bytes - before.log_hour_bytes,
+            log_occurrences: self.log_occurrences - before.log_occurrences,
+            series_rows_built: self.series_rows_built - before.series_rows_built,
+            series_seeks: self.series_seeks - before.series_seeks,
+            refreshes: self.refreshes - before.refreshes,
+        }
+    }
+}
+
 pub struct Store {
     cache: Cache,
     recording: Recording,
@@ -225,6 +292,7 @@ pub struct Store {
     observed: HashMap<String, (Observed, u64)>,
     cost: chart_read::Cost,
     log_cost: dataset::log_read::Cost,
+    meters: ReadMeters,
     series_rows_built: u64,
     series_seeks: u64,
 }
@@ -244,6 +312,7 @@ fn tagged(gains: Vec<chart_read::Gain>, shift: u32) -> Vec<(i32, Gain)> {
 
 fn add(total: &mut chart_read::Cost, cost: chart_read::Cost) {
     total.level_entries += cost.level_entries;
+    total.level_bytes += cost.level_bytes;
     total.window_records += cost.window_records;
     total.warm_records += cost.warm_records;
     total.hour_entries += cost.hour_entries;
@@ -272,6 +341,7 @@ impl Store {
             observed: HashMap::new(),
             cost: chart_read::Cost::default(),
             log_cost: dataset::log_read::Cost::default(),
+            meters: ReadMeters::default(),
             series_rows_built: 0,
             series_seeks: 0,
         };
@@ -381,6 +451,28 @@ impl Store {
         self.series_seeks
     }
 
+    pub fn read_meters(&self) -> ReadMeters {
+        ReadMeters {
+            refreshes: self.refreshes,
+            series_rows_built: self.series_rows_built,
+            series_seeks: self.series_seeks,
+            ..self.meters
+        }
+    }
+
+    fn record_window_cost(&mut self, series: bool, cost: chart_read::Cost) {
+        add(&mut self.cost, cost);
+        if series {
+            self.meters.chart_level_entries += cost.level_entries;
+            self.meters.chart_level_bytes += cost.level_bytes;
+            self.meters.chart_hour_entries += cost.hour_entries;
+            self.meters.chart_hour_bytes += cost.hour_bytes;
+        } else {
+            self.meters.history_hour_entries += cost.hour_entries;
+            self.meters.history_hour_bytes += cost.hour_bytes;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn windows(&self) -> usize {
         self.windows.len()
@@ -420,11 +512,16 @@ impl Store {
     fn at(&mut self, instance: &Instance, chunk: usize, hour: i32) -> Result<Option<Found>, timeline::Error> {
         self.refreshes += 1;
         let Some(cursor) = self.cursor(instance, chunk, hour)? else { return Ok(None) };
-        let position = match cursor.position() {
-            Some(held) if held.hour <= hour => cursor.step_to(hour)?,
-            _ => cursor.seek(hour)?,
+        let outcome = match cursor.position() {
+            Some(held) if held.hour <= hour => cursor.step_to(hour),
+            _ => cursor.seek(hour),
         };
-        let state = cursor.state().map(Arc::clone).ok_or(timeline::Error::Corrupt("no state at a resolved position"))?;
+        let stats = cursor.take_read_stats();
+        let state = outcome.as_ref().ok().and_then(|_| cursor.state().map(Arc::clone));
+        self.meters.chain_payloads += stats.payloads;
+        self.meters.chain_bytes += stats.payload_bytes;
+        let position = outcome?;
+        let state = state.ok_or(timeline::Error::Corrupt("no state at a resolved position"))?;
         Ok(Some(Found::Reading { shows: position.shows, quality: position.quality, content: Content::Table(state) }))
     }
 
@@ -574,6 +671,8 @@ impl Store {
                 let read = cursor.each_hour(from, target, |hour, bytes| {
                     self.cost.hour_entries += 1;
                     self.cost.hour_bytes += bytes.len() as u64;
+                    self.meters.series_hour_entries += 1;
+                    self.meters.series_hour_bytes += bytes.len() as u64;
                     if failed.is_err() {
                         return;
                     }
@@ -776,12 +875,13 @@ impl Store {
             return Found::Nothing;
         };
         let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
+        let mut cost = chart_read::Cost::default();
         let result = match reuse {
             Some(window) => {
                 let held = self.windows.get_mut(&key).expect("a held window");
-                Self::extend(&mut files, held, window, shows, series, &mut self.cost)
+                Self::extend(&mut files, held, window, shows, series, &mut cost)
             }
-            None => Self::open(&mut files, first, shows, shift, series, &mut self.cost).map(|opened| {
+            None => Self::open(&mut files, first, shows, shift, series, &mut cost).map(|opened| {
                 opened.map(|(mut held, window)| {
                     held.generation = request.generation;
                     self.windows.insert(key.clone(), held);
@@ -792,6 +892,7 @@ impl Store {
         let failed = files.damage();
         let lacking = std::mem::take(&mut files.lacking);
         let delivered = files.delivered.filter(|&cap| result.is_err() && failed.is_none() && cap >= first);
+        self.record_window_cost(series, cost);
         if let Some(cap) = delivered {
             let mut files = Self::files(&self.cache, &self.recording, instance, &self.chunks, &mut self.streams);
             let mut cost = chart_read::Cost::default();
@@ -799,11 +900,11 @@ impl Store {
                 && files.lacking.is_empty()
                 && let Some(damage) = files.damage()
             {
-                add(&mut self.cost, cost);
+                self.record_window_cost(series, cost);
                 self.windows.remove(&key);
                 return self.failure(instance, Some(damage), why);
             }
-            add(&mut self.cost, cost);
+            self.record_window_cost(series, cost);
         }
         let stale = lacking.into_iter().fold(false, |stale, chunk| self.forget(instance, chunk) | stale);
         if stale && again && failed.is_none() {
@@ -873,6 +974,11 @@ impl Store {
             None => fresh(&mut files, &mut cost, &mut self.windows),
         };
         self.log_cost.add(cost);
+        self.meters.log_level_entries += cost.level_entries;
+        self.meters.log_level_bytes += cost.level_bytes;
+        self.meters.log_hour_entries += cost.hour_entries;
+        self.meters.log_hour_bytes += cost.hour_bytes;
+        self.meters.log_occurrences += cost.occurrences;
         let failed = files.damage();
         let lacking = std::mem::take(&mut files.lacking);
         let stale = lacking.into_iter().fold(false, |stale, chunk| self.forget(instance, chunk) | stale);
