@@ -185,7 +185,7 @@ impl ConstructionLog {
         let railway = self.number(rows, 0, row) == Some(i64::from(P::RAILWAY));
         match (from, to) {
             (Some(from), Some(to)) if railway && from != to => match (from.text(), to.text()) {
-                (Some(a), Some(b)) => Text::new(&format!("{} \u{2013} {}", a.as_str(), b.as_str())).map_or(Cell::Text(from), |t| Cell::Text(TextValue::Known(t))),
+                (Some(a), Some(b)) => Text::new(format!("{} \u{2013} {}", a.as_str(), b.as_str())).map_or(Cell::Text(from), |t| Cell::Text(TextValue::Known(t))),
                 (None, _) => Cell::Text(from),
                 (_, None) => Cell::Text(to),
             },
