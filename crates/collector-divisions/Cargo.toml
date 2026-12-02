@@ -16,6 +16,7 @@ province_unit_changes = []
 test-support = ["dep:engine-native-air", "engine-native-air/layout-fixtures", "dep:collector-test-support", "engine-native/layout-fixtures", "engine-native-parts/layout-fixtures"]
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-air = { workspace = true, optional = true }
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true

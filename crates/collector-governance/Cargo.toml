@@ -19,6 +19,7 @@ party_changes = []
 party_leader_changes = ["character_changes"]
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-native-politics.workspace = true

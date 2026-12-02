@@ -209,6 +209,7 @@ mod tests {
         ccountry_supply_system::world as csupply_system,
     };
     use engine_native_memory::walk::Outcome;
+    use engine_native_memory::test_memory::TestMemory;
 
     struct LargeMap {
         slots: u32,
@@ -278,26 +279,26 @@ mod tests {
             slots: 5001,
             provinces: 20001,
         };
-        assert_eq!(super::super::observe(&memory, 0), Some(5001));
+        assert_eq!(super::super::observe(&TestMemory::new(&memory), 0), Some(5001));
         let mut sizing = super::super::Sizing::for_slots(5001);
         assert!(sizing.extended.economy.rows[2] < 20000);
         assert!(
             // SAFETY: The serialized sizing pass or isolated fixture owns the observer storage
             // throughout.
-            unsafe { presize(&memory, 0, &mut sizing.map, &mut sizing.extended) }.is_err()
+            unsafe { presize(&TestMemory::new(&memory), 0, &mut sizing.map, &mut sizing.extended) }.is_err()
         );
         assert!(sizing.extended.economy.rows[2] >= 20000);
         let mut order =
             collector_divisions::extended::province_unit_order::Captured::with_capacities(
                 &sizing.extended.province_unit_order,
             );
-        order.capture(&memory, 0, 0x1000);
+        order.capture(&TestMemory::new(&memory), 0, 0x1000);
         assert_eq!(order.outcomes(), [Outcome::Rows { len: 20000 }]);
         memory.provinces = 70001;
         assert!(
             // SAFETY: The serialized sizing pass or isolated fixture owns the observer storage
             // throughout.
-            unsafe { presize(&memory, 0, &mut sizing.map, &mut sizing.extended) }.is_err()
+            unsafe { presize(&TestMemory::new(&memory), 0, &mut sizing.map, &mut sizing.extended) }.is_err()
         );
         assert!(sizing.extended.economy.rows[2] >= 70000);
         let retained = sizing.extended.economy.rows[2];
@@ -305,7 +306,7 @@ mod tests {
         assert!(
             // SAFETY: The serialized sizing pass or isolated fixture owns the observer storage
             // throughout.
-            unsafe { presize(&memory, 0, &mut sizing.map, &mut sizing.extended) }.is_err()
+            unsafe { presize(&TestMemory::new(&memory), 0, &mut sizing.map, &mut sizing.extended) }.is_err()
         );
         assert_eq!(sizing.extended.economy.rows[2], retained);
     }
