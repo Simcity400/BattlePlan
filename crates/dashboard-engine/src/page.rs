@@ -102,7 +102,7 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
         Shape::Series | Shape::Table => 1u32 << rect.width().max(1.0).log2().round().clamp(0.0, 30.0) as u32,
     };
     let log = match view.program {
-        Program::Log(program) => Some(views::LogAsk { offset: 0, limit: views::log::ROWS, filter: (program.filter)(options) }),
+        Program::Log(program) => Some(views::LogAsk { offset: 0, limit: views::log::ROWS, filter: views::log::asked(&program, options, &views::Beside::NONE) }),
         _ => None,
     };
     Some(Scope { trailing, px, zoom: None, log })
@@ -110,8 +110,9 @@ pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) ->
 
 type Sourced = (Instance, Option<Scope>, Vec<Instance>);
 
-fn kept_scope(scope: Scope, zoom: Option<(i32, i32)>, rows: Option<u32>) -> Scope {
-    let log = scope.log.map(|ask| views::LogAsk { offset: rows.unwrap_or(ask.offset), ..ask });
+fn kept_scope(scope: Scope, zoom: Option<(i32, i32)>, rows: Option<u32>, held: Option<Scope>) -> Scope {
+    let filter = held.and_then(|held| held.log).map(|ask| ask.filter);
+    let log = scope.log.map(|ask| views::LogAsk { offset: rows.unwrap_or(ask.offset), filter: filter.unwrap_or(ask.filter), ..ask });
     Scope { zoom, log, ..scope }
 }
 
@@ -165,7 +166,8 @@ impl Page {
                 Some(mut widget) => {
                     let zoom = widget.zoom();
                     let rows = widget.rows();
-                    let source = self.engine.source(instance, scope.map(|s| kept_scope(s, zoom, rows)));
+                    let held = self.engine.scope(widget.source());
+                    let source = self.engine.source(instance, scope.map(|s| kept_scope(s, zoom, rows, held)));
                     let moved = source != widget.source();
                     widget.place(placement.rect, source);
                     if let Some(reading) = self.engine.held(source).filter(|_| moved && !self.hidden.contains(&placement.key)) {
@@ -208,7 +210,7 @@ impl Page {
         let placement = self.widgets[widget].placement();
         let zoom = self.widgets[widget].zoom();
         let rows = self.widgets[widget].rows();
-        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect).map(|s| kept_scope(s, zoom, rows));
+        let scope = scope(placement.view, &placement.options, self.engine.instance(source), rect).map(|s| kept_scope(s, zoom, rows, self.engine.scope(source)));
         self.resource(widget, rect, scope);
     }
 
@@ -291,7 +293,7 @@ impl Page {
 
     pub fn beside_of(&self, widget: usize, dataset: &dataset::Descriptor) -> Option<(&Side, Option<i32>)> {
         let hosted = &self.widgets[widget];
-        let at = hosted.placement().view.beside().iter().position(|read| read.dataset.name == dataset.name)?;
+        let at = hosted.placement().view.sides().iter().position(|read| read.dataset.name == dataset.name)?;
         let source = *hosted.sides().get(at)?;
         self.sides.iter().find(|(held, _)| *held == source).map(|(_, sided)| (&sided.side, sided.hour))
     }
@@ -365,7 +367,7 @@ impl Page {
         if let Some(scope) = self.engine.scope(source).filter(|s| rows.is_some() && s.log.as_ref().is_some_and(|ask| Some(ask.offset) != rows)) {
             let rect = self.widgets[widget].placement().rect;
             let zoom = scope.zoom;
-            self.resource(widget, rect, Some(kept_scope(scope, zoom, rows)));
+            self.resource(widget, rect, Some(kept_scope(scope, zoom, rows, None)));
         }
         handled
     }
@@ -430,6 +432,24 @@ impl Page {
         }
     }
 
+    fn refilter(&mut self) {
+        let mut moved = Vec::new();
+        for (i, widget) in self.widgets.iter().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
+            let placement = widget.placement();
+            let Program::Log(program) = placement.view.program else { continue };
+            let Some(scope) = self.engine.scope(widget.source()) else { continue };
+            let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.sides.iter().find(|(held, _)| held == source).map(|(_, sided)| (read, sided.side.clone()))).unzip();
+            let wanted = views::log::asked(&program, &placement.options, &views::Beside::new(&reads, &sides));
+            if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
+                moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
+            }
+        }
+        for (widget, scope) in moved {
+            let rect = self.widgets[widget].placement().rect;
+            self.resource(widget, rect, Some(scope));
+        }
+    }
+
     pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, mut out: impl FnMut(usize, Patch)) -> FrameStats {
         let mut stats = FrameStats::default();
         let cadence = self.engine.cadence();
@@ -440,6 +460,7 @@ impl Page {
         let mut due = std::mem::take(&mut self.due);
         due.sort_by(|(_, a), (_, b)| (b.generation, b.rank()).cmp(&(a.generation, a.rank())));
         self.decide_sides(clock.playing);
+        self.refilter();
         for (i, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
             for at in 0..widget.sides().len() {

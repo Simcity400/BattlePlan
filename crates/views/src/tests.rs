@@ -1590,7 +1590,7 @@ fn a_lanes_bucket_holding_a_value_and_hours_not_recorded_is_drawn_as_mixed_and_i
     assert_eq!(runs[1], ("11".to_owned(), 16, None, level(40)));
 }
 
-fn holders_state(rows: &[(&str, u32, i32, Option<i32>, &str, u8)]) -> Arc<State> {
+pub(crate) fn holders_state(rows: &[(&str, u32, i32, Option<i32>, &str, u8)]) -> Arc<State> {
     let mut t = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     let n = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
     for &(tag, slot, first, last, name, paint) in rows {

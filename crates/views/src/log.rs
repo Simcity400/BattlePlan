@@ -1,15 +1,21 @@
+use std::sync::Arc;
+
 use dataset::Descriptor;
 use dataset::log::Filter;
 use dataset::log_read::Page;
 use widget_core::model::Valid;
+use widget_core::{TextValue, Value};
 use widget_table::TableModel;
 
+use crate::options::Held;
 use crate::window::{Base, Gain, Slice};
-use crate::{Beside, Options};
+use crate::{Beside, Options, Side};
 
 pub const ROWS: u32 = 256;
 
 const NOT_LOG: &str = "This table reads a log window, and its source answered another kind";
+const WAITING: &str = "This log waits for the recording's holder history to find the chosen country's slots";
+const NO_HOLDERS: &str = "The holder history read beside this log holds no tag or slot column, so the chosen country's slots are not known";
 const PROMOTED_STEP: &str = "This log window gained a newly matching row on step and must be read again from the store";
 
 pub type Project = fn(&Options, &Page, &Beside<'_>, i32) -> Result<Valid<TableModel>, String>;
@@ -33,22 +39,85 @@ pub fn page(slice: &Slice, hour: i32) -> Result<Page, String> {
     slice.window.gains(None, through, entries).ok_or_else(|| PROMOTED_STEP.to_owned())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Ready(Options, Option<Filter>),
+    Waiting,
+    Refused(Arc<str>),
+}
+
+pub fn chosen(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> Chosen {
+    let mut tags = options.plain_tags().peekable();
+    if tags.peek().is_none() {
+        return Chosen::Ready(options.clone(), (program.filter)(options));
+    }
+    let state = match beside.of(&dataset::holders::HOLDERS) {
+        None => return Chosen::Waiting,
+        Some(Side::Without(why)) => return Chosen::Refused(Arc::clone(why)),
+        Some(Side::Read(state)) => state,
+    };
+    if let Some(why) = &state.missing {
+        return Chosen::Refused(Arc::clone(why));
+    }
+    let table = &state.table;
+    let (Some(tag_col), Some(slot_col)) = (table.column(dataset::TAG.key), table.column(dataset::holders::SLOT.key)) else {
+        return Chosen::Refused(Arc::from(NO_HOLDERS));
+    };
+    let mut held: Held = tags.map(|tag| (Arc::clone(tag), Vec::new())).collect();
+    for row in 0..table.rows().len() {
+        let Some(tag) = table.cell(row, tag_col).text().and_then(TextValue::text) else { continue };
+        let Some(slots) = held.get_mut(tag.as_str()) else { continue };
+        if let Some(slot) = table.cell(row, slot_col).value().and_then(Value::measured).and_then(|v| i64::try_from(v.trunc()).ok()).and_then(|v| u64::try_from(v).ok()) {
+            slots.push(slot);
+        }
+    }
+    for slots in held.values_mut() {
+        slots.sort_unstable();
+        slots.dedup();
+    }
+    let options = options.holding(Arc::new(held));
+    let filter = (program.filter)(&options);
+    Chosen::Ready(options, filter)
+}
+
+pub fn ready(program: &LogProgram, options: &Options, slice: &Slice, answered: &Beside<'_>) -> bool {
+    let Base::Log(base) = &slice.window.base else { return true };
+    match chosen(program, options, answered) {
+        Chosen::Ready(_, filter) => base.ask.filter == filter,
+        Chosen::Waiting => false,
+        Chosen::Refused(_) => true,
+    }
+}
+
+pub fn asked(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> Option<Filter> {
+    match chosen(program, options, beside) {
+        Chosen::Ready(_, filter) => filter,
+        Chosen::Waiting | Chosen::Refused(_) => (program.filter)(&options.holding(Arc::default())),
+    }
+}
+
 pub fn project(program: &LogProgram, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    (program.project)(options, &page(slice, hour)?, beside, hour)
+    match chosen(program, options, beside) {
+        Chosen::Ready(options, _) => (program.project)(&options, &page(slice, hour)?, beside, hour),
+        Chosen::Waiting => Err(WAITING.to_owned()),
+        Chosen::Refused(why) => Err(why.to_string()),
+    }
 }
 
 pub fn column(descriptor: &Descriptor, key: &str) -> Option<u8> {
     descriptor.columns.iter().position(|c| c.key == key && c.indexed).and_then(|at| u8::try_from(at).ok())
 }
 
-fn slot_of(tag: &str) -> Option<u64> {
-    tag.rsplit_once('#')?.1.parse().ok()
+fn slots(options: &Options, chosen: &str) -> Vec<u64> {
+    match chosen.rsplit_once('#') {
+        Some((_, slot)) => slot.parse().ok().into_iter().collect(),
+        None => options.held(chosen).to_vec(),
+    }
 }
 
 pub fn country(descriptor: &Descriptor, key: &str, options: &Options, option: &str) -> Option<Filter> {
     let column = column(descriptor, key)?;
-    let slot = slot_of(options.country(option)?)?;
-    Some(Filter::one(column, slot))
+    Some(Filter::new(column, slots(options, options.country(option)?)))
 }
 
 pub fn countries(descriptor: &Descriptor, key: &str, options: &Options, option: &str) -> Option<Filter> {
@@ -57,11 +126,7 @@ pub fn countries(descriptor: &Descriptor, key: &str, options: &Options, option: 
     if chosen.is_empty() {
         return None;
     }
-    let slots: Vec<u64> = chosen.iter().filter_map(|tag| slot_of(tag)).collect();
-    if slots.is_empty() {
-        return None;
-    }
-    Some(Filter::new(column, slots))
+    Some(Filter::new(column, chosen.iter().flat_map(|tag| slots(options, tag))))
 }
 
 #[cfg(test)]
@@ -71,9 +136,9 @@ mod tests {
     use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
     use dataset::log::Filter;
 
-    use super::{countries, country};
+    use super::{Chosen, LogProgram, asked, chosen, countries, country};
     use crate::common::{COUNTRIES, COUNTRY};
-    use crate::{OptionValue, Options};
+    use crate::{Beside, OptionValue, Options, Side};
 
     static LOG: Descriptor = Descriptor {
         name: "test.log",
@@ -100,5 +165,37 @@ mod tests {
 
         let single = Options::of(&[COUNTRY], [(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KRR#2"))))]).unwrap();
         assert_eq!(country(&LOG, "country", &single, COUNTRY.name), Some(Filter::one(1, 2)));
+    }
+
+    fn unprojected(_: &Options, _: &dataset::log_read::Page, _: &Beside<'_>, _: i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String> {
+        Err("these tests ask only for the filter".to_owned())
+    }
+
+    const ONE: LogProgram = LogProgram { project: unprojected, filter: |o| country(&LOG, "country", o, COUNTRY.name) };
+    const SEVERAL: LogProgram = LogProgram { project: unprojected, filter: |o| countries(&LOG, "country", o, COUNTRIES.name) };
+    const READS: &[crate::Read] = &[crate::series::HOLDERS];
+
+    fn chooser(tag: &str) -> Options {
+        Options::of(&[COUNTRY], [(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap()
+    }
+
+    #[test]
+    fn a_log_asked_for_a_plain_tag_from_the_chooser_finds_the_country_under_every_slot_it_held() {
+        let holders = [Side::Read(crate::tests::holders_state(&[("KQA", 7, 0, Some(23), "Kaqa", 1), ("KQA", 3, 24, None, "Kaqa", 1), ("KQD", 5, 0, None, "Kade", 2)]))];
+        let beside = Beside::new(READS, &holders);
+
+        assert_eq!(asked(&ONE, &chooser("KQA"), &beside), Some(Filter::new(1, [3, 7])), "the tag the chooser writes is the country across both of its slots");
+        assert_eq!(asked(&ONE, &chooser("KQD"), &beside), Some(Filter::one(1, 5)));
+        assert_eq!(asked(&ONE, &chooser("KQZ"), &beside), Some(Filter::new(1, [])), "a country that held no slot by the hour matches no row, never every row");
+        assert_eq!(asked(&ONE, &chooser("KQD#5"), &Beside::NONE), Some(Filter::one(1, 5)), "a slot named outright needs no holders");
+        assert_eq!(asked(&ONE, &Options::defaults(&[COUNTRY]), &beside), None, "no country chosen reads every row");
+
+        let both = Options::of(&[COUNTRIES], [(COUNTRIES.name.to_owned(), OptionValue::Countries(vec![Arc::from("KQD"), Arc::from("KQA")]))]).unwrap();
+        assert_eq!(asked(&SEVERAL, &both, &beside), Some(Filter::new(1, [3, 5, 7])));
+
+        assert_eq!(chosen(&ONE, &chooser("KQA"), &Beside::NONE), Chosen::Waiting, "before the holders answer, the log waits");
+        assert_eq!(asked(&ONE, &chooser("KQA"), &Beside::NONE), Some(Filter::new(1, [])), "and reads no row while it waits");
+        let refused = [Side::Without(Arc::from("The holder history was not read"))];
+        assert_eq!(chosen(&ONE, &chooser("KQA"), &Beside::new(READS, &refused)), Chosen::Refused(Arc::from("The holder history was not read")));
     }
 }
