@@ -35,12 +35,12 @@ fn once(instances: impl IntoIterator<Item = Instance>) -> Vec<Instance> {
     out
 }
 
-fn planned(named: &[Instance], also: &[Instance]) -> Vec<Instance> {
+pub(crate) fn planned(named: &[Instance], also: &[Instance]) -> Vec<Instance> {
     let defaults = named.is_empty().then(|| catalogue::datasets().map(|d| d.descriptor().instance(d.descriptor().defaults()))).into_iter().flatten();
     once(named.iter().chain(also).cloned().chain(defaults))
 }
 
-fn runs(plan: &Plan, first: &[Instance]) -> Vec<Plan> {
+pub(crate) fn runs(plan: &Plan, first: &[Instance]) -> Vec<Plan> {
     let ahead = once(first.iter().filter(|instance| plan.instances.contains(instance)).cloned());
     if ahead.is_empty() || ahead.len() == plan.instances.len() {
         return vec![plan.clone()];

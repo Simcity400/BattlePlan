@@ -40,6 +40,7 @@ blake3.workspace = true
 dataset.workspace = true
 engine-executable.workspace = true
 engine-heap.workspace = true
+game-model.workspace = true
 platform.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true

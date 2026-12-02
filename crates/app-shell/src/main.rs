@@ -87,6 +87,9 @@ fn main() -> ExitCode {
         raw.next();
         return ExitCode::from(u8::try_from(bake::cli::run(raw)).unwrap_or(1));
     }
+    if raw.next_if(|arg| arg == bake::data::COMMAND).is_some() {
+        return ExitCode::from(u8::try_from(bake::data::run(raw)).unwrap_or(1));
+    }
     engine_heap::return_freed_memory_promptly();
     let parsed = match args::parse(raw) {
         Ok(parsed) => parsed,
