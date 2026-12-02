@@ -147,6 +147,66 @@ pub struct Medal {
     pub frame: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IconAsset {
+    Sprite(String),
+    Texture(String),
+}
+
+impl IconAsset {
+    pub fn art(&self, short: impl Into<Arc<str>>) -> widget_core::Art {
+        match self {
+            IconAsset::Sprite(name) => crate::art::sprite(name, short),
+            IconAsset::Texture(path) => crate::art::portrait(1, path, short),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FocusDetails {
+    pub name_key: String,
+    pub duration_fixed5: Result<Option<i64>, String>,
+    pub icon: Result<Option<String>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdeaSlot {
+    pub token: String,
+    pub character: bool,
+    pub seats: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdeaCategory {
+    pub token: String,
+    pub kind: Option<String>,
+    pub hidden: bool,
+    pub politics_tab: bool,
+    pub slots: Vec<IdeaSlot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdeaCategories {
+    pub categories: Vec<IdeaCategory>,
+    pub gap: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CharacterInfo {
+    pub name_key: Result<Option<String>, String>,
+    pub small_portrait: Result<Option<IconAsset>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvisorRole {
+    pub character: String,
+    pub slot: String,
+}
+
+pub fn focus_duration_fixed5(cost: f64, point_days: f64) -> Option<i64> {
+    game_model::focus::duration_fixed5(cost, point_days)
+}
+
 pub type Hasher = blake3::Hasher;
 
 pub type TokenOf<'a> = dyn FnMut(&[u8]) -> Result<Option<u32>, String> + 'a;
@@ -281,6 +341,34 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn define_fixed5_array(&self, _section: &str, _name: &str) -> Result<Vec<i64>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn focus_details(&self, _token: &str, _continuous: bool, _tag: Option<&str>) -> Result<Option<FocusDetails>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn idea_categories(&self) -> Result<IdeaCategories, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn idea_category_info(&self, _name: &str) -> Result<Option<IdeaCategory>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn idea_icon(&self, _token: &str, _character: Option<&str>, _tag: Option<&str>) -> Result<Option<IconAsset>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn idea_description_key(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn character_info(&self, _script_token: &str) -> Result<Option<CharacterInfo>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn advisor_character(&self, _idea_token: &str) -> Result<Option<AdvisorRole>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -491,6 +579,34 @@ impl Definitions {
         self.source()?.define_fixed5_array(section, name)
     }
 
+    pub fn focus_details(&self, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<FocusDetails>, String> {
+        self.source()?.focus_details(token, continuous, tag)
+    }
+
+    pub fn idea_categories(&self) -> Result<IdeaCategories, String> {
+        self.source()?.idea_categories()
+    }
+
+    pub fn idea_category_info(&self, name: &str) -> Result<Option<IdeaCategory>, String> {
+        self.source()?.idea_category_info(name)
+    }
+
+    pub fn idea_icon(&self, token: &str, character: Option<&str>, tag: Option<&str>) -> Result<Option<IconAsset>, String> {
+        self.source()?.idea_icon(token, character, tag)
+    }
+
+    pub fn idea_description_key(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.idea_description_key(token)
+    }
+
+    pub fn character_info(&self, script_token: &str) -> Result<Option<CharacterInfo>, String> {
+        self.source()?.character_info(script_token)
+    }
+
+    pub fn advisor_character(&self, idea_token: &str) -> Result<Option<AdvisorRole>, String> {
+        self.source()?.advisor_character(idea_token)
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         match &self.backing {
             Backing::Unavailable(reason) => {
@@ -664,6 +780,13 @@ mod tests {
         assert!(unopened.division_name_group(b"ZZ_GROUP", 1, true).unwrap_err().contains("not opened"));
         assert!(unopened.medal(1, "zz_medal").unwrap_err().contains("not opened"));
         assert!(unopened.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS").unwrap_err().contains("not opened"));
+        assert!(unopened.focus_details("zz_focus", false, None).unwrap_err().contains("not opened"));
+        assert!(unopened.idea_categories().unwrap_err().contains("not opened"));
+        assert!(unopened.idea_category_info("zz_cat").unwrap_err().contains("not opened"));
+        assert!(unopened.idea_icon("zz_idea", None, None).unwrap_err().contains("not opened"));
+        assert!(unopened.idea_description_key("zz_idea").unwrap_err().contains("not opened"));
+        assert!(unopened.character_info("zz_char").unwrap_err().contains("not opened"));
+        assert!(unopened.advisor_character("zz_adv").unwrap_err().contains("not opened"));
     }
 
     #[test]

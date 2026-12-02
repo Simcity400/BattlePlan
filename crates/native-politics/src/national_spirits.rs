@@ -3,12 +3,12 @@ use dataset::rows::{holders, reason};
 use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_card::{CardBuilder, CardModel};
+use widget_card::{ArtShape, CardBuilder, CardModel};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, Valid};
 use widget_core::{Format, NumberFormat, TextValue};
 
-use crate::ideas::{ACTIVE, HELD_BEFORE_AT, KIND_AT, NAME_AT, SINCE_AT, is_spirit};
+use crate::ideas::{ACTIVE, ACTIVE_ART_AT, ACTIVE_DESCRIPTION_AT, HELD_BEFORE_AT, KIND_AT, NAME_AT, SINCE_AT, is_spirit};
 
 pub const CHOOSE: &str = "Choose a country to see its national spirits.";
 pub const NONE: &str = "No national spirits at this date.";
@@ -44,6 +44,16 @@ fn sort_name(value: &TextValue) -> String {
     value.text().map(|text| text.as_str().to_owned()).unwrap_or_default()
 }
 
+fn sub(row: &[Cell]) -> TextValue {
+    let kind = text(&row[KIND_AT], NO_NAME);
+    if matches!(kind, TextValue::Known(_))
+        && let Some(Cell::Text(desc)) = row.get(ACTIVE_DESCRIPTION_AT)
+    {
+        return desc.clone();
+    }
+    kind
+}
+
 fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
     if let Some(why) = &state.missing {
@@ -64,8 +74,13 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         .collect();
     spirits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(b.2)));
     let mut builder = CardBuilder::new(hour, "Held", Format::Number(NumberFormat::new(0)));
+    builder.art_shape(ArtShape::Icon);
     for (_, _, key, row) in &spirits {
-        builder.item(key, text(&row[NAME_AT], NO_NAME)).sub(text(&row[KIND_AT], NO_NAME)).figure("Since", since(row));
+        let mut item = builder.item(key, text(&row[NAME_AT], NO_NAME)).sub(sub(row)).figure("Since", since(row));
+        if let Some(Cell::Art(art)) = row.get(ACTIVE_ART_AT) {
+            item = item.art(art.clone());
+        }
+        let _ = item;
     }
     if spirits.is_empty() {
         builder.list("none", None, Vec::new(), widget_card::named(NONE));
