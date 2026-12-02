@@ -22,6 +22,9 @@ windows = { version = "0.62.2", default-features = false, features = [
 ] }
 windows-core = "0.62.2"
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [lints]
 workspace = true
 
