@@ -1,5 +1,5 @@
 
-use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Gpu, Inputs, Layer, Upstream, View}, vision::Vision};
+use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Gpu, Inputs, Layer, Upstream, UploadReceipt, View}, vision::Vision};
 use viewer_layer_core::playhead_host::mirror::Mirrors;
 use playhead::Step;
 use std::{io, sync::Arc};
@@ -198,6 +198,37 @@ impl Layer for Intel {
         self.shown_drawn = self.drawn;
         self.upload_cells.clear();
         Ok(())
+    }
+
+    fn upload_counted(&mut self) -> io::Result<UploadReceipt> {
+        if self.uploaded() || self.texels.is_empty() {
+            return Ok(UploadReceipt { carried: !self.uploaded(), ..UploadReceipt::default() });
+        }
+        let (texels, bytes, instances) = match &self.shown {
+            Some(shown) if shown.len() == self.texels.len() => {
+                let texels = &self.texels;
+                let count = self.upload_cells.len() as u64;
+                (
+                    shown.try_edited(self.upload_cells.iter().map(|&cell| (cell as usize, texels[cell as usize])))?,
+                    count,
+                    count,
+                )
+            }
+            _ => {
+                let count = self.texels.len() as u64;
+                (map_display_data::Paged::try_from_vec(self.texels.clone())?, count, count)
+            }
+        };
+        self.shown = Some(texels);
+        self.shown_drawn = self.drawn;
+        self.upload_cells.clear();
+        Ok(UploadReceipt {
+            uploads: 1,
+            bytes,
+            draws: 1,
+            instances,
+            carried: !self.uploaded(),
+        })
     }
 
     fn uploaded(&self) -> bool {
