@@ -354,7 +354,7 @@ impl<'f> Yard<'f> {
             counter.name.require("name of task force counter inputs").ok()?.clone()
         });
         let task_force = task_force.and_then(|bytes| self.stored(&bytes, "Task force name", handle.to_string()));
-        let maximum = model.and_then(|model| model.counter.as_ref()).map(|counter| counter.maximum_strength.max(100));
+        let maximum = model.and_then(|model| model.counter.as_ref()).map(|counter| game_model::naval_yards::ship_maximum(counter.maximum_strength));
         if row.is_some() && maximum.is_none() {
             self.notes.note("Maximum ship hull not recorded", handle.to_string());
         }
@@ -587,10 +587,6 @@ impl AtHour for NavalRepairs {
 
 pub struct NavalRefits;
 
-fn finite(raw: i64) -> bool {
-    raw != i64::MAX && raw != i64::MIN && raw != i64::MIN + 1
-}
-
 fn owned_handles(held: &DecodedFrame, raws: &BTreeSet<u32>) -> BTreeSet<u64> {
     held.complete::<tables::ProductionLines>().map(|rows| rows.iter().filter(|row| raws.contains(&row.country)).map(|row| row.handle).collect()).unwrap_or_default()
 }
@@ -712,7 +708,7 @@ impl AtHour for NavalRefits {
                 yard.notes.note("Refit daily target, cost and allocation not recorded", handle.to_string());
             }
             let remaining = line.and_then(|line| {
-                let known = line.cost_raw > 0 && finite(line.cost_raw) && finite(amount.progress_raw);
+                let known = line.cost_raw > 0 && game_model::naval_yards::finite(line.cost_raw) && game_model::naval_yards::finite(amount.progress_raw);
                 if !known {
                     yard.notes.note("Refit remaining cost unavailable: nonpositive or nonfinite cost or progress", handle.to_string());
                 }
