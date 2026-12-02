@@ -535,7 +535,7 @@ fn a_dated_row_acts_at_its_own_date_and_a_row_with_a_detail_opens_it() {
     p.rebuild(&cx, Fades::NONE);
     let _ = p.key(&cx, Nav::Home, Mods::default(), 1);
     let intents = p.key(&cx, Nav::Activate, Mods::default(), 2);
-    assert!(intents.iter().any(|i| matches!(i, Intent::OpenDetail { detail, .. } if &**detail == "project:p")), "{intents:?}");
+    assert!(intents.iter().any(|i| matches!(i, Intent::OpenDetail(open) if &*open.endpoint.0 == "project:p")), "{intents:?}");
 }
 
 fn dossier(experience: Value, battles_unread: bool) -> CardModel {

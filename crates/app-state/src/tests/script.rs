@@ -37,6 +37,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
     let theme = Theme { id: "dusk".into(), name: "Dusk".into(), dark: BTreeMap::from([("accent".into(), "#336699".into())]), light: BTreeMap::new() };
     let camera = Camera { mode: CameraMode::Fly, overlays: true, aircraft: Some("bomber".into()) };
     let recording = recording(&path, 2);
+    let shown = crate::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: 1 };
     let mut events = vec![
         AppEvent::Go(Location::Map),
         AppEvent::Go(Location::Analytics),
@@ -100,6 +101,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
             .map(|event| AppEvent::Map(surface, event)),
         );
     }
+    events.extend(crate::tests::details::sendable(&shown).into_iter().map(AppEvent::Details));
     for about in [About::Document("settings".into()), About::Refusal("playback".into()), About::NotBuilt("export".into()), About::Fact("bake".into())] {
         events.push(AppEvent::Notice(NoticeEvent::Dismiss(about.clone())));
         events.push(AppEvent::Notice(NoticeEvent::End(about.clone())));
@@ -318,6 +320,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
 fn internal_events() -> Vec<AppEvent> {
     let extent = Extent { first: 0, last: 10 };
     vec![
+        AppEvent::Details(crate::details::DetailsEvent::Shown(None)),
+        AppEvent::Details(crate::details::DetailsEvent::Transport),
         AppEvent::Campaign(Role(0), CampaignEvent::ChooseJoin { segment: "s1".into(), parent: None }),
         AppEvent::Campaign(Role(0), CampaignEvent::Rejoin(BTreeMap::new())),
         AppEvent::Header(Role(0), crate::country::HeaderEvent::At { branch: 0, hour: 1 }),
@@ -350,7 +354,7 @@ fn internal_events() -> Vec<AppEvent> {
     ]
 }
 
-const INTERNAL: [(&str, &[&str]); 17] = [
+const INTERNAL: [(&str, &[&str]); 18] = [
     ("campaign", &["choose-join", "rejoin"]),
     ("bake child", &["unwanted", "tick"]),
     ("header country", &["at", "reset", "choose"]),
@@ -368,6 +372,7 @@ const INTERNAL: [(&str, &[&str]); 17] = [
     ("map view", &["shows"]),
     ("notices", &["raise", "applied"]),
     ("campaign notes", &["change"]),
+    ("detail windows", &["shown", "transport"]),
 ];
 
 fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
@@ -390,6 +395,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Leaving(event) => ("leaving", event.kind()),
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
+        AppEvent::Details(event) => ("detail windows", event.kind()),
         AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
     })
 }
@@ -406,7 +412,7 @@ fn every_event_a_user_or_a_script_can_send_round_trips_as_data_and_internal_ones
         assert!(serde_json::to_string(&event).is_err(), "the internal {event:?} serialised");
     }
     let areas: BTreeSet<&str> = events.iter().map(AppEvent::area).collect();
-    let all = ["navigation", "campaign", "bake", "header country", "map", "notices", "appearance files", "library", "campaign notes", "playback", "pages", "widget", "export", "update", "leaving", "settings", "input", "visibility", "width", "tick"];
+    let all = ["navigation", "campaign", "bake", "header country", "map", "notices", "appearance files", "library", "campaign notes", "playback", "pages", "widget", "export", "update", "leaving", "settings", "input", "visibility", "width", "tick", "details"];
     assert_eq!(areas, all.into_iter().collect(), "an example of every kind of app event");
     let sent: BTreeSet<(&str, &str)> = events.iter().filter_map(machine_of).collect();
     for (name, table, _) in crate::tables() {

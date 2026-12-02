@@ -190,7 +190,7 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
                 return;
             }
             if let Some(d) = &info.detail {
-                intents.push(Intent::OpenDetail { detail: d.detail.clone(), subject: d.subject.clone() });
+                intents.push(Intent::OpenDetail(widget_core::family::Open::new(d.detail.clone(), d.subject.clone())));
             } else if let Some(h) = info.seek {
                 intents.push(Intent::Seek { hour: h });
             } else if let Some(tag) = &info.country {
@@ -296,7 +296,7 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
             }
             ListEvent::Menu { target, at } => {
                 let subject = target.as_ref().and_then(TableTarget::row).map(|k| k.0.clone());
-                intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject });
+                intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject, hour: None });
             }
         }
     }

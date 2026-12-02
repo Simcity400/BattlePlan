@@ -7,7 +7,7 @@ const MOUSE: PointerId = PointerId(1);
 const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false, logo: false };
 
 fn surface(n: u32) -> Surface {
-    [Surface::Chrome, Surface::Dashboard, Surface::Map(0), Surface::Widget(PlacementId(4)), Surface::Text(Field::Search), Surface::Text(Field::Other(2))][n as usize % 6]
+    [Surface::Chrome, Surface::Dashboard, Surface::Map(0), Surface::Widget(PlacementId(4)), Surface::Text(Field::Search), Surface::Text(Field::Other(2)), Surface::Detail(crate::details::DetailId(1))][n as usize % 7]
 }
 
 fn delivered(outcome: Outcome<InputEffect>) -> Surface {

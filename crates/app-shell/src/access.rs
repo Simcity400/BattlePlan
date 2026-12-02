@@ -165,6 +165,57 @@ pub fn join(ui: &mut egui::Ui, frames: &[Frame], ppp: f32, editing: bool, acts: 
     ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(PUBLISHED), published));
 }
 
+pub const DETAILS: &str = "Details";
+const DETAILS_PUBLISHED: &str = "detail access published";
+
+pub struct Window {
+    pub id: app_state::details::DetailId,
+    pub stamp: u64,
+    pub title: String,
+    pub rect: egui::Rect,
+    pub nodes: Vec<Node>,
+}
+
+pub fn windows(ui: &mut egui::Ui, windows: &[Window], ppp: f32, acts: &mut Vec<crate::chrome::Act>) {
+    if windows.is_empty() {
+        return;
+    }
+    let area = ui.max_rect();
+    let seen: HashMap<egui::Id, u64> = ui.ctx().data(|data| data.get_temp(egui::Id::new(DETAILS_PUBLISHED))).unwrap_or_default();
+    let mut published = HashMap::with_capacity(seen.len());
+    let mut region = ui.new_child(egui::UiBuilder::new().id(egui::Id::new(DETAILS)).max_rect(area));
+    labelled(&region, Role::Region, DETAILS, None, area, false);
+    for window in windows {
+        let id = window.id;
+        let rect = window.rect.intersect(area);
+        let mut held = region.new_child(egui::UiBuilder::new().id(egui::Id::new((DETAILS, id.0))).max_rect(rect).accessibility_parent(region.unique_id()));
+        labelled(&held, Role::Dialog, &window.title, None, rect, false);
+        if requested(ui, held.unique_id(), Action::Focus) {
+            acts.push(crate::chrome::Act::FocusDetail { id });
+        }
+        let mut repeats: HashMap<scene_marks::Key, u32> = HashMap::new();
+        for node in &window.nodes {
+            let Some(child_rect) = node_rect(window.rect, rect, node.bounds, ppp) else { continue };
+            let repeat = repeats.entry(node.key).or_default();
+            let node_id = egui::Id::new((DETAILS, id.0, node.key, *repeat));
+            *repeat += 1;
+            let child = held.new_child(egui::UiBuilder::new().id(node_id).max_rect(child_rect).accessibility_parent(held.unique_id()));
+            labelled(&child, node.role, &node.name, node.value.as_deref(), child_rect, node.actionable);
+            published.insert(node_id, window.stamp);
+            if node.actionable && requested(ui, node_id, Action::Click) {
+                acts.push(match seen.get(&node_id) {
+                    Some(stamp) if *stamp == window.stamp => crate::chrome::Act::ActivateDetail { id, key: node.key },
+                    _ => crate::chrome::Act::StaleActivation,
+                });
+            }
+            if requested(ui, node_id, Action::Focus) {
+                acts.push(crate::chrome::Act::FocusDetail { id });
+            }
+        }
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(DETAILS_PUBLISHED), published));
+}
+
 fn grafted(foreign: NodeId) -> egui::Id {
     egui::Id::new((MAP, foreign.0))
 }

@@ -144,15 +144,58 @@ pub enum Input<T> {
     Focus { on: bool },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Endpoint(pub Arc<str>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DetailSubject(pub Arc<str>);
+
+#[derive(Clone, Debug)]
+pub struct Open {
+    pub endpoint: Endpoint,
+    pub subject: DetailSubject,
+    pub source: Option<Rect>,
+    pub facts: Option<Arc<Tooltip>>,
+}
+
+impl Open {
+    pub fn new(endpoint: impl Into<Arc<str>>, subject: impl Into<Arc<str>>) -> Self {
+        Open { endpoint: Endpoint(endpoint.into()), subject: DetailSubject(subject.into()), source: None, facts: None }
+    }
+
+    pub fn with_facts(self, facts: Tooltip) -> Self {
+        Open { facts: Some(Arc::new(facts)), ..self }
+    }
+
+    pub fn from(self, source: Rect) -> Self {
+        Open { source: Some(source), ..self }
+    }
+}
+
+impl PartialEq for Open {
+    fn eq(&self, other: &Self) -> bool {
+        self.endpoint == other.endpoint && self.subject == other.subject
+    }
+}
+
+impl Eq for Open {}
+
+impl Hash for Open {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.endpoint.hash(state);
+        self.subject.hash(state);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Intent {
     Control(FrameControl),
     SetView(u16),
     State(Action),
-    OpenDetail { detail: Arc<str>, subject: Arc<str> },
+    OpenDetail(Open),
     Seek { hour: i32 },
     ShowCountry { tag: Arc<str> },
     Copy { text: String },
-    Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>> },
+    Menu { at: Option<(i32, i32)>, subject: Option<Arc<str>>, hour: Option<i32> },
     Announce(String),
 }

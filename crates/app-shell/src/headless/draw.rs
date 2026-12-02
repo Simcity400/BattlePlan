@@ -172,9 +172,9 @@ impl PreparedPass for crate::map::MapView {
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         _target_size: [u32; 2],
-        _clip: Option<PixelClip>,
+        clip: Option<PixelClip>,
     ) {
-        crate::map::MapView::render(self, encoder, target);
+        crate::map::MapView::render(self, encoder, target, clip.map(|clip| viewer::embed::Area { x: clip.x, y: clip.y, width: clip.width, height: clip.height }));
     }
 }
 
@@ -203,24 +203,30 @@ impl PreparedPass for crate::chrome::Chrome {
     }
 }
 
-pub struct ScenePass<'a> {
-    pub renderer: &'a mut scene_render::Renderer,
-    pub backdrop: bool,
+pub enum Layer<'a> {
+    Scene { renderer: usize, backdrop: bool, only: Option<Vec<scene_render::WidgetId>>, clip: Option<PixelClip> },
+    Map { pass: &'a mut dyn PreparedPass, clip: Option<PixelClip> },
+    Sprite { pass: &'a mut dyn PreparedPass, clip: Option<PixelClip> },
+    Chrome(&'a mut dyn PreparedPass),
 }
 
-pub struct MapTilePass<'a> {
-    pub clip: Option<PixelClip>,
-    pub pass: &'a mut dyn PreparedPass,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Drawn {
+    Scene { renderer: usize, widgets: Option<Vec<scene_render::WidgetId>>, clip: PixelClip },
+    Map(PixelClip),
+    Sprite(PixelClip),
+    Chrome,
 }
 
 #[derive(Default)]
 pub struct DrawPasses<'a> {
     pub canvas_clear: Option<scene_style::Colour>,
-    pub base_scene: Option<ScenePass<'a>>,
-    pub map_passes: Vec<MapTilePass<'a>>,
-    pub covering_scene: Option<&'a mut scene_render::Renderer>,
-    pub screen_pass: Option<&'a mut dyn PreparedPass>,
+    pub renderers: Vec<&'a mut scene_render::Renderer>,
+    pub layers: Vec<Layer<'a>>,
 }
+
+pub const CHROME_LAST: &str = "the chrome layer must be the last layer of a frame";
+pub const BACKDROP_FIRST: &str = "only the first layer of a frame may paint a backdrop";
 
 pub struct DrawTarget<'a> {
     pub texture: &'a wgpu::Texture,
@@ -233,6 +239,7 @@ pub struct EncodedDraw {
     pub size: [u32; 2],
     pub layout: DrawLayout,
     pub extra_buffers: Vec<wgpu::CommandBuffer>,
+    pub drawn: Vec<Drawn>,
     pub map_passes_drawn: usize,
     pub map_passes_clipped_out: usize,
 }
@@ -243,8 +250,31 @@ pub struct DrawReceipt {
     pub size: [u32; 2],
     pub layout: DrawLayout,
     pub submission: wgpu::SubmissionIndex,
+    pub drawn: Vec<Drawn>,
     pub map_passes_drawn: usize,
     pub map_passes_clipped_out: usize,
+}
+
+fn resolved(clip: Option<PixelClip>, size: [u32; 2]) -> Option<PixelClip> {
+    match clip {
+        Some(clip) => clip.intersect_target(size),
+        None => PixelClip::full(size),
+    }
+}
+
+fn checked(layers: &[Layer<'_>], renderers: usize) -> Result<(), CaptureError> {
+    let last = layers.len().saturating_sub(1);
+    for (at, layer) in layers.iter().enumerate() {
+        match layer {
+            Layer::Chrome(_) if at != last => return Err(CaptureError::InvalidLayout(CHROME_LAST.into())),
+            Layer::Scene { backdrop: true, .. } if at != 0 => return Err(CaptureError::InvalidLayout(BACKDROP_FIRST.into())),
+            Layer::Scene { renderer, .. } if *renderer >= renderers => {
+                return Err(CaptureError::InvalidLayout(format!("scene layer {at} names renderer {renderer}, but the frame has {renderers}")));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 pub fn encode_frame(
@@ -252,89 +282,85 @@ pub fn encode_frame(
     queue: &wgpu::Queue,
     encoder: &mut wgpu::CommandEncoder,
     target: &DrawTarget<'_>,
-    mut passes: DrawPasses<'_>,
+    passes: DrawPasses<'_>,
 ) -> Result<EncodedDraw, CaptureError> {
     let size = [target.texture.width(), target.texture.height()];
     target.layout.validate(size)?;
+    let DrawPasses { canvas_clear, mut renderers, mut layers } = passes;
+    checked(&layers, renderers.len())?;
 
     let mut extra_buffers = Vec::new();
-    let mut resolved_maps: Vec<Option<PixelClip>> = Vec::with_capacity(passes.map_passes.len());
+    let mut clips: Vec<Option<PixelClip>> = Vec::with_capacity(layers.len());
     let mut map_passes_drawn = 0usize;
     let mut map_passes_clipped_out = 0usize;
-
-    for tile in &mut passes.map_passes {
-        let clip = match tile.clip {
-            Some(clip) => clip.intersect_target(size),
-            None => PixelClip::full(size),
+    let mut used = vec![false; renderers.len()];
+    for layer in &mut layers {
+        let clip = match layer {
+            Layer::Scene { renderer, clip, .. } => {
+                let clip = resolved(*clip, size);
+                used[*renderer] |= clip.is_some();
+                clip
+            }
+            Layer::Map { pass, clip } | Layer::Sprite { pass, clip } => {
+                let clip = resolved(*clip, size);
+                if clip.is_some() {
+                    extra_buffers.extend(pass.prepare(device, queue, encoder, size, &target.layout));
+                    map_passes_drawn += 1;
+                } else {
+                    map_passes_clipped_out += 1;
+                }
+                clip
+            }
+            Layer::Chrome(pass) => {
+                extra_buffers.extend(pass.prepare(device, queue, encoder, size, &target.layout));
+                PixelClip::full(size)
+            }
         };
-        if clip.is_some() {
-            extra_buffers.extend(tile.pass.prepare(device, queue, encoder, size, &target.layout));
-            map_passes_drawn += 1;
-        } else {
-            map_passes_clipped_out += 1;
+        clips.push(clip);
+    }
+    for (renderer, used) in renderers.iter_mut().zip(&used) {
+        if *used {
+            renderer.prepare(device, queue);
         }
-        resolved_maps.push(clip);
-    }
-    if let Some(base) = passes.base_scene.as_mut() {
-        base.renderer.prepare(device, queue);
-    }
-    if let Some(covering) = passes.covering_scene.as_mut() {
-        covering.prepare(device, queue);
-    }
-    if let Some(screen) = passes.screen_pass.as_mut() {
-        extra_buffers.extend(screen.prepare(device, queue, encoder, size, &target.layout));
     }
 
     let view = target.texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let base_clears = passes.base_scene.as_ref().is_some_and(|scene| scene.backdrop);
+    let base_clears = matches!(layers.first(), Some(Layer::Scene { backdrop: true, only: None, .. }));
     if !base_clears
-        && let Some(colour) = passes.canvas_clear
+        && let Some(colour) = canvas_clear
     {
         clear(encoder, &view, colour);
     }
-    if let Some(base) = passes.base_scene {
-        base.renderer.render(
-            device,
-            queue,
-            encoder,
-            &scene_render::Target {
-                view: &view,
-                texture: Some(target.texture),
-                size: (size[0], size[1]),
-                backdrop: base.backdrop,
-            },
-        );
-    }
-    for (tile, clip) in passes.map_passes.into_iter().zip(resolved_maps) {
-        if let Some(clip) = clip {
-            tile.pass.render(device, queue, encoder, &view, size, Some(clip));
+    let scene_target = |backdrop: bool| scene_render::Target { view: &view, texture: Some(target.texture), size: (size[0], size[1]), backdrop };
+    let mut drawn = Vec::with_capacity(layers.len());
+    for (layer, clip) in layers.into_iter().zip(clips) {
+        let Some(clip) = clip else { continue };
+        match layer {
+            Layer::Scene { renderer, backdrop, only: None, .. } => {
+                renderers[renderer].render(device, queue, encoder, &scene_target(backdrop));
+                drawn.push(Drawn::Scene { renderer, widgets: None, clip });
+            }
+            Layer::Scene { renderer, only: Some(widgets), .. } => {
+                let scissor = [clip.x, clip.y, clip.x + clip.width, clip.y + clip.height];
+                renderers[renderer].render_widgets(device, queue, encoder, &scene_target(false), &widgets, Some(scissor));
+                drawn.push(Drawn::Scene { renderer, widgets: Some(widgets), clip });
+            }
+            Layer::Map { pass, .. } => {
+                pass.render(device, queue, encoder, &view, size, Some(clip));
+                drawn.push(Drawn::Map(clip));
+            }
+            Layer::Sprite { pass, .. } => {
+                pass.render(device, queue, encoder, &view, size, Some(clip));
+                drawn.push(Drawn::Sprite(clip));
+            }
+            Layer::Chrome(pass) => {
+                pass.render(device, queue, encoder, &view, size, Some(clip));
+                drawn.push(Drawn::Chrome);
+            }
         }
     }
-    if let Some(covering) = passes.covering_scene {
-        covering.render(
-            device,
-            queue,
-            encoder,
-            &scene_render::Target {
-                view: &view,
-                texture: Some(target.texture),
-                size: (size[0], size[1]),
-                backdrop: false,
-            },
-        );
-    }
-    if let Some(screen) = passes.screen_pass {
-        screen.render(device, queue, encoder, &view, size, PixelClip::full(size));
-    }
 
-    Ok(EncodedDraw {
-        frame: target.frame,
-        size,
-        layout: target.layout,
-        extra_buffers,
-        map_passes_drawn,
-        map_passes_clipped_out,
-    })
+    Ok(EncodedDraw { frame: target.frame, size, layout: target.layout, extra_buffers, drawn, map_passes_drawn, map_passes_clipped_out })
 }
 
 pub fn draw_frame(
@@ -351,6 +377,7 @@ pub fn draw_frame(
         size: encoded.size,
         layout: encoded.layout,
         submission,
+        drawn: encoded.drawn,
         map_passes_drawn: encoded.map_passes_drawn,
         map_passes_clipped_out: encoded.map_passes_clipped_out,
     })
@@ -373,6 +400,7 @@ pub fn draw_and_submit_readback(
         size: encoded.size,
         layout: encoded.layout,
         submission,
+        drawn: encoded.drawn,
         map_passes_drawn: encoded.map_passes_drawn,
         map_passes_clipped_out: encoded.map_passes_clipped_out,
     };

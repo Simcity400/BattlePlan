@@ -13,6 +13,8 @@ use crate::plan::End;
 
 pub struct Flow;
 
+pub const OTHERS: &str = "flow:others";
+
 impl Family for Flow {
     type Model = FlowModel;
     type State = FlowState;
@@ -46,9 +48,15 @@ impl Family for Flow {
                         intents.push(Intent::ShowCountry { tag: Arc::from(tag.as_str()) });
                     }
                 }
+                ListEvent::Activate(target @ FlowTarget::Node(End::Others(_))) => {
+                    if let Some(facts) = tooltip(model, layout, &target) {
+                        let anchor = facts.anchor;
+                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(OTHERS, target.id()).with_facts(facts).from(anchor)));
+                    }
+                }
                 ListEvent::Activate(_) => {}
                 ListEvent::Menu { target, at } => {
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.id()) });
+                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.id()), hour: None });
                 }
             }
         }

@@ -11,8 +11,8 @@ use app_harness::capture::{
 use app_shell::chrome::{Chrome, Shown};
 use app_shell::headless::Offscreen;
 use app_shell::headless::draw::{
-    CaptureError, DrawLayout, DrawPasses, DrawTarget, MapTilePass, PixelClip, PreparedPass, ScenePass,
-    draw_and_submit_readback,
+    CaptureError, DrawLayout, DrawPasses, DrawTarget, Drawn, Layer as Draw, PixelClip, PreparedPass,
+    draw_and_submit_readback, BACKDROP_FIRST, CHROME_LAST,
 };
 use app_state::app::{App, Start};
 use app_state::layout::GridMetrics;
@@ -223,6 +223,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         pointer: None,
         announcement: None,
         map_access: None,
+        details: &[],
     };
     let _ = chrome.run(&shown, Vec::new(), size, pixels_per_point, 1.0, 0.0, true);
     chrome
@@ -280,10 +281,8 @@ fn composed_4k_target_matches_screen_graph_with_zero_differing_pixels_and_record
         &DrawTarget { texture: export_target.texture(), layout, frame },
         DrawPasses {
             canvas_clear: Some(tokens.colour(ColourRole::SurfaceCanvas)),
-            base_scene: Some(ScenePass { renderer: &mut export_renderer, backdrop: true }),
-            map_passes: Vec::new(),
-            covering_scene: None,
-            screen_pass: Some(&mut export_chrome),
+            renderers: vec![&mut export_renderer],
+            layers: vec![Draw::Scene { renderer: 0, backdrop: true, only: None, clip: None }, Draw::Chrome(&mut export_chrome)],
         },
         &mut slot,
     )
@@ -603,14 +602,13 @@ fn clipped_map_tile_passes_draw_in_z_order_inside_their_clips_before_covering_ma
         &DrawTarget { texture: target.texture(), layout, frame },
         DrawPasses {
             canvas_clear: Some(canvas),
-            base_scene: None,
-            map_passes: vec![
-                MapTilePass { clip: Some(PixelClip { x: 16, y: 16, width: 96, height: 96 }), pass: &mut tile_red },
-                MapTilePass { clip: Some(PixelClip { x: 64, y: 64, width: 96, height: 96 }), pass: &mut tile_green },
-                MapTilePass { clip: Some(PixelClip { x: 500, y: 500, width: 64, height: 64 }), pass: &mut tile_offscreen },
+            renderers: vec![&mut covering],
+            layers: vec![
+                Draw::Map { clip: Some(PixelClip { x: 16, y: 16, width: 96, height: 96 }), pass: &mut tile_red },
+                Draw::Map { clip: Some(PixelClip { x: 64, y: 64, width: 96, height: 96 }), pass: &mut tile_green },
+                Draw::Map { clip: Some(PixelClip { x: 500, y: 500, width: 64, height: 64 }), pass: &mut tile_offscreen },
+                Draw::Scene { renderer: 0, backdrop: false, only: None, clip: None },
             ],
-            covering_scene: Some(&mut covering),
-            screen_pass: None,
         },
         &mut slot,
     )
@@ -651,4 +649,162 @@ fn draw_layout_validates_letterbox_viewport_and_pixel_clip_projection() {
     assert_eq!(DrawLayout::screen([0, 1080], 1.0), Err(CaptureError::EmptyDimensions { width: 0, height: 1080 }));
     assert!(matches!(DrawLayout::screen([1920, 1080], 0.0), Err(CaptureError::InvalidLayout(_))));
     assert!(matches!(lb.validate([1920, 1080]), Err(CaptureError::InvalidLayout(_))));
+}
+
+fn solid_window(renderer: &mut Renderer, rect: Rect, colour: u32) -> scene_render::WidgetId {
+    let widget = renderer.add_widget(Placement { rect, layer: Layer::Detached }).expect("window widget");
+    let mut build = SceneBuilder::new();
+    build.rect(Key::of("window"), Rect::new(0.0, 0.0, rect.width(), rect.height()), &RectStyle::fill(Color::hex(colour)));
+    let mut scene = Scene::new();
+    scene.reconcile(build.finish(), Fades::NONE);
+    renderer.apply(widget, &scene.patch()).expect("window patch");
+    widget
+}
+
+#[test]
+fn windows_and_map_passes_draw_in_list_order_inside_their_clips_and_detached_windows_stay_out_of_the_page_pass() {
+    let gpu = offscreen_gpu();
+    let size = [256, 256];
+    let target = RenderTarget::new(gpu.device(), size, gpu.format, wgpu::TextureUsages::empty()).expect("target");
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let mut slot = ReadbackSlot::for_rgba8(gpu.device(), size, wake).expect("slot");
+    let text = Arc::new(TextSystem::bundled_only());
+    let mut renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), text).expect("renderer");
+    let lower = solid_window(&mut renderer, Rect::new(40.0, 40.0, 140.0, 140.0), 0x0000ff);
+    let upper = solid_window(&mut renderer, Rect::new(100.0, 100.0, 200.0, 200.0), 0xffffff);
+    let mut map = SolidTilePass::new(gpu.device(), gpu.format, [1.0, 0.0, 0.0, 1.0]);
+    let mut inner = SolidTilePass::new(gpu.device(), gpu.format, [0.0, 1.0, 0.0, 1.0]);
+    let canvas = scene_style::Colour { srgb: scene_style::Srgb8 { r: 20, g: 30, b: 40 }, alpha: 1.0 };
+    let layout = DrawLayout::screen(size, 1.0).expect("layout");
+    let central = PixelClip { x: 0, y: 0, width: 256, height: 220 };
+    let (receipt, _) = draw_and_submit_readback(
+        gpu.device(),
+        gpu.queue(),
+        &DrawTarget { texture: target.texture(), layout, frame: FrameKey::new(3, 0, 0, 0.0, 1) },
+        DrawPasses {
+            canvas_clear: Some(canvas),
+            renderers: vec![&mut renderer],
+            layers: vec![
+                Draw::Scene { renderer: 0, backdrop: false, only: None, clip: None },
+                Draw::Map { pass: &mut map, clip: Some(central) },
+                Draw::Scene { renderer: 0, backdrop: false, only: Some(vec![lower]), clip: Some(PixelClip { x: 40, y: 40, width: 100, height: 100 }) },
+                Draw::Map { pass: &mut inner, clip: Some(PixelClip { x: 60, y: 60, width: 20, height: 20 }) },
+                Draw::Scene { renderer: 0, backdrop: false, only: Some(vec![upper]), clip: Some(PixelClip { x: 100, y: 100, width: 100, height: 100 }) },
+            ],
+        },
+        &mut slot,
+    )
+    .expect("draw windows over a map");
+    assert_eq!(receipt.drawn.len(), 5);
+    assert!(matches!(&receipt.drawn[2], Drawn::Scene { widgets: Some(w), .. } if w == &vec![lower]));
+    assert_eq!(receipt.drawn[3], Drawn::Map(PixelClip { x: 60, y: 60, width: 20, height: 20 }));
+    let shot = poll_shot_until_ready(&mut slot, gpu.device()).shot;
+    assert_eq!(pixel_rgb(&shot, 10, 10), [255, 0, 0], "the map fills its clip and the detached windows are not in the page pass");
+    assert_eq!(pixel_rgb(&shot, 10, 240), [20, 30, 40], "nothing outside the map clip");
+    assert_eq!(pixel_rgb(&shot, 50, 50), [0, 0, 255], "the lower window covers the map");
+    assert_eq!(pixel_rgb(&shot, 70, 70), [0, 255, 0], "the lower window's own map pass draws inside the window only");
+    assert_eq!(pixel_rgb(&shot, 120, 120), [255, 255, 255], "the upper window covers the lower window");
+    assert_eq!(pixel_rgb(&shot, 190, 190), [255, 255, 255]);
+    assert_eq!(pixel_rgb(&shot, 210, 210), [255, 0, 0]);
+}
+
+#[test]
+fn a_chrome_layer_anywhere_but_last_or_a_late_backdrop_is_refused_by_name() {
+    let gpu = offscreen_gpu();
+    let target = RenderTarget::new(gpu.device(), [64, 64], gpu.format, wgpu::TextureUsages::empty()).expect("target");
+    let text = Arc::new(TextSystem::bundled_only());
+    let mut renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), text).expect("renderer");
+    let mut chrome = build_chrome(&gpu, [64, 64], 1.0);
+    let layout = DrawLayout::screen([64, 64], 1.0).expect("layout");
+    let early = app_shell::headless::draw::draw_frame(
+        gpu.device(),
+        gpu.queue(),
+        &DrawTarget { texture: target.texture(), layout, frame: FrameKey::screen(0) },
+        DrawPasses { canvas_clear: None, renderers: vec![&mut renderer], layers: vec![Draw::Chrome(&mut chrome), Draw::Scene { renderer: 0, backdrop: false, only: None, clip: None }] },
+    );
+    assert!(matches!(early, Err(CaptureError::InvalidLayout(why)) if why == CHROME_LAST), "chrome popovers are drawn last");
+    let late = app_shell::headless::draw::draw_frame(
+        gpu.device(),
+        gpu.queue(),
+        &DrawTarget { texture: target.texture(), layout, frame: FrameKey::screen(1) },
+        DrawPasses {
+            canvas_clear: None,
+            renderers: vec![&mut renderer],
+            layers: vec![Draw::Scene { renderer: 0, backdrop: false, only: None, clip: None }, Draw::Scene { renderer: 0, backdrop: true, only: None, clip: None }],
+        },
+    );
+    assert!(matches!(late, Err(CaptureError::InvalidLayout(why)) if why == BACKDROP_FIRST));
+}
+
+#[test]
+fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_and_through_the_headless_capture() {
+    use app_state::details::{Area, Details, DetailsEvent, Fit, Opening, Origin, Shown};
+    use app_state::Machine;
+    let gpu = offscreen_gpu();
+    let size = [640, 400];
+    let text = Arc::new(TextSystem::bundled_only());
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let mut renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).expect("renderer");
+    let shown = Shown { recording: app_state::session::RecordingId("one campaign".into()), revision: "r1".into(), branch: 1 };
+    let mut details = Details::default();
+    details.step(DetailsEvent::Shown(Some(shown.clone())));
+    details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 640.0, 360.0)));
+    let mut host = app_shell::details::Host::default();
+    for (subject, x) in [("A", 60.0), ("B", 180.0)] {
+        details.step(DetailsEvent::Open(Opening {
+            endpoint: widget_flow::OTHERS.into(),
+            subject: subject.into(),
+            title: format!("{subject} partners"),
+            from: Origin::Map,
+            source: Some(Area::new(x, x, 20.0, 20.0)),
+            size: (260.0, 200.0),
+            fit: Fit::Anchored,
+            shown: shown.clone(),
+            hour: 12,
+            stamp: 1,
+            parent: None,
+            pauses: false,
+            playing: false,
+        }));
+        let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded("not named".into()))];
+        host.adopt(details.top().unwrap().id, Arc::new(widget_core::Tooltip::new(format!("{subject} partners"), Some(12), rows, Rect::new(0.0, 0.0, 1.0, 1.0))));
+    }
+    host.sync(&details, Rect::new(0.0, 40.0, 640.0, 400.0), &mut renderer, &tokens, &*text, 1.0, 1).expect("windows draw");
+    let order = host.order(&details, size);
+    assert_eq!(order.len(), 2);
+    let central = Some(PixelClip { x: 0, y: 40, width: 640, height: 360 });
+    let mut map = SolidTilePass::new(gpu.device(), gpu.format, [1.0, 0.0, 0.0, 1.0]);
+    let mut screen_chrome = build_chrome(&gpu, size, 1.0);
+    let mut export_chrome = build_chrome(&gpu, size, 1.0);
+    let canvas = tokens.colour(ColourRole::SurfaceCanvas);
+    let layout = DrawLayout::screen(size, 1.0).expect("layout");
+
+    let screen = Offscreen::new(&gpu, size);
+    let receipt = app_shell::headless::draw::draw_frame(
+        gpu.device(),
+        gpu.queue(),
+        &DrawTarget { texture: &screen.texture, layout, frame: FrameKey::screen(1) },
+        DrawPasses { canvas_clear: Some(canvas), renderers: vec![&mut renderer], layers: app_shell::details::layers(false, Some((&mut map, central)), order.clone(), Some(&mut screen_chrome)) },
+    )
+    .expect("screen frame");
+    assert_eq!(receipt.drawn.last(), Some(&Drawn::Chrome), "chrome stays the last layer");
+    assert!(matches!(receipt.drawn[0], Drawn::Map(_)));
+    let on_screen = screen.shot(&gpu).expect("screen shot");
+
+    let target = RenderTarget::new(gpu.device(), size, gpu.format, wgpu::TextureUsages::empty()).expect("target");
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let mut slot = ReadbackSlot::for_rgba8(gpu.device(), size, wake).expect("slot");
+    draw_and_submit_readback(
+        gpu.device(),
+        gpu.queue(),
+        &DrawTarget { texture: target.texture(), layout, frame: FrameKey::new(9, 0, 12, 0.0, 1) },
+        DrawPasses { canvas_clear: Some(canvas), renderers: vec![&mut renderer], layers: app_shell::details::layers(false, Some((&mut map, central)), order, Some(&mut export_chrome)) },
+        &mut slot,
+    )
+    .expect("headless frame");
+    let headless = poll_shot_until_ready(&mut slot, gpu.device()).shot;
+    assert!(headless == on_screen, "the headless frame differs from the screen frame: {:?}", headless.compare(&on_screen, 0));
+    assert_eq!(pixel_rgb(&headless, 630, 390), [255, 0, 0], "the map shows where no window covers it");
+    let b = details.windows()[1].rect;
+    assert_ne!(pixel_rgb(&headless, (b.x + 20.0) as u32, (b.y + 60.0) as u32), [255, 0, 0], "the upper window covers the map");
 }
