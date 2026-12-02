@@ -3808,7 +3808,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
     let choose = vec![json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2)];
     let bakes = if baked { vec![json!("wait-bakes"), json!("settle"), frames(2), json!("wait-bakes"), json!("settle"), frames(2)] } else { Vec::new() };
-    let steps = script([opened(&recording), hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("main.json") })], choose, hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("chosen.json") }), app(json!({ "Leave": "Close" })), frames(2), json!("settle"), frames(2)]]);
+    let steps = script([opened(&recording), hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("main.json") })], choose, hour_30, bakes.clone(), vec![json!({ "snapshot": run.path("chosen.json") }), app(json!({ "Leave": "Close" })), frames(2), json!("settle"), frames(2)]]);
     let baker = real_baker();
     let extra: Vec<&str> = baker.as_deref().map(|baker| vec!["--baker", baker]).unwrap_or_default();
     run.play(steps, &extra);
@@ -3867,7 +3867,7 @@ fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
     let twin = format!("north · {}", Path::new("older").display());
     let steps = script([
         vec![frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("listed.json") })],
-        vec![json!({ "press": twin.clone() }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("opened.json") })],
+        vec![json!({ "press": twin }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("opened.json") })],
         vec![json!({ "press": app_shell::chrome::SEARCH }), frames(1), json!({ "text": "zz-none" }), frames(2), json!({ "snapshot": run.path("nomatch.json") })],
     ]);
     run.play(steps, &["--library", &lib]);
