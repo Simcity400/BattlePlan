@@ -3,11 +3,14 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::definitions::Definitions;
+use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::wargoals::justification_paused;
 use replay_data::rows::{CountryWargoalRow, TableId, WargoalJustificationRow};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, Reason, Text, TextValue, Value};
+
+use crate::places::{STATE_COLUMNS, partial, state_name};
 
 pub const HELD: &str = "held";
 pub const NAME: &str = "name";
@@ -26,16 +29,16 @@ const POINTS: u8 = 5;
 
 pub static WAR_GOALS: Descriptor = Descriptor {
     name: "diplomacy.war-goals",
-    version: 1,
+    version: 2,
     title: "War goals",
     shape: Shape::Table,
     key: "The owning country's TAG#slot, then justify/ordinal for a war goal it is justifying or goal/ordinal for one it holds, the ordinal as the recording lists it",
     columns: &[
         ColumnSpec::new(HELD, CellKind::Value, "1 for a war goal the country holds, 0 for one it is justifying").label("Held"),
-        ColumnSpec::new(NAME, CellKind::Text, "The war goal's kind, localised through the recording's names; partial with the kind's key where the localised name formats the actor's and target's names, which the recording's names cannot do yet, or where the names hold none; not recorded naming why").label("Kind"),
+        ColumnSpec::new(NAME, CellKind::Text, "The war goal's kind, localised through the recording's names, with the actor's and target's names filled in where the name takes them; partial with the kind's key where the names hold none or a country the name takes is not held at the hour; not recorded naming why").label("Kind"),
         ColumnSpec::new(TARGET, CellKind::Text, "The target country's name from who holds each tag; not recorded where no slot holds the target at the hour").label("Target"),
         ColumnSpec::new(TARGET_ART, CellKind::Art, "The target country's recorded flag chain; empty where no slot holds the target"),
-        ColumnSpec::new(PLACE, CellKind::Text, "The states the goal claims, then the countries it would liberate or puppet, joined with a dot; a state the recording names only through its content template is shown by its id, partial; empty where the goal lists none").label("Targets"),
+        ColumnSpec::new(PLACE, CellKind::Text, "The states the goal claims, then the countries it would liberate or puppet, joined with a dot; a state by its recorded custom or owner name, else by its name in the recording's own content, else by its id, partial; empty where the goal lists none").label("Targets"),
         ColumnSpec::new(EXPIRES, CellKind::Value, "A held goal's expiry as a game hour; not recorded where the recording saves no expiry date; empty for a justification").label("Expires"),
         ColumnSpec::new(AVAILABLE, CellKind::Value, "1 where the held goal is listed among the country's unused war goals, else 0; empty for a justification").label("Unused"),
         ColumnSpec::new(AT_WAR, CellKind::Value, "1 where the goal's actor owns a live war relation with its target, else 0; not recorded naming why while WarOwnedRelations is not complete; empty for a justification").label("At war"),
@@ -47,7 +50,7 @@ pub static WAR_GOALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag, CountryWargoals, WargoalJustifications or WargoalTargets is not complete; a goal whose owning country no slot holds is counted as not placed; at war is not recorded while WarOwnedRelations is not complete, paused while Countries is not, kinds while LexicalTokens is not, and state names while States is not",
+    missing: "The hour is refused, naming why, while who holds each tag, CountryWargoals, WargoalJustifications or WargoalTargets is not complete; a goal whose owning country no slot holds is counted as not placed; at war is not recorded while WarOwnedRelations is not complete, paused while Countries is not, kinds while LexicalTokens is not, and a state's custom name while States is not",
 };
 
 const GOALS: usize = 2;
@@ -77,17 +80,15 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(WarGoals::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(WarGoals::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 pub const UNPLACED: &str = "Some war goals are not shown because no slot holds their owning country at this hour";
 pub const TARGET_UNHELD: &str = "No slot holds the target country at this hour";
 pub const KIND_NOT_RECORDED: &str = "The war goal's kind was not recorded at this hour";
 pub const KIND_UNSPELLED: &str = "The recording holds no spelling for this war goal's kind";
-pub const KIND_FORMATTED: &str = "The war goal's localised name formats the actor's and target's names, which the recording's names cannot format yet, so its kind is shown by its key";
-pub const STATE_UNNAMED: &str = "The recording names this state only through its content template, which the recording's facts do not hold, so it is shown by its id";
-pub const STATE_UNREAD: &str = "States holds no row for this state at this hour";
-pub const STATE_NOT_TEXT: &str = "The state's recorded name is not text";
+pub const ACTOR_UNHELD: &str = "The war goal's localised name takes its actor's name, and no slot holds the actor at this hour, so its kind is shown by its key";
+pub const TARGET_UNNAMED: &str = "The war goal's localised name takes its target's name, and no slot holds the target at this hour, so its kind is shown by its key";
 pub const TARGETS_INCOMPLETE: &str = "The war goal's target list is incomplete at this hour";
 pub const NO_EXPIRY: &str = "The war goal's expiry was not recorded";
 pub const POWER_NOT_RECORDED: &str = "The country's political power is not recorded at this hour";
@@ -124,7 +125,7 @@ impl Fields {
         let goal = of(TableId::CountryWargoals, &GOAL_FIELDS);
         let justification = of(TableId::WargoalJustifications, &JUSTIFICATION_FIELDS);
         let war = of(TableId::WarOwnedRelations, &["first_country", "second_country", "retired"]);
-        let state = of(TableId::States, &["custom_name", "owner_name"]);
+        let state = of(TableId::States, &STATE_COLUMNS);
         Self {
             goal: [goal[0], goal[1], goal[2], goal[3], goal[4]],
             justification: std::array::from_fn(|i| justification[i]),
@@ -158,6 +159,7 @@ pub struct WarGoals {
     shown: Shown<Key>,
     fields: Fields,
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     keys: BTreeSet<Key>,
     refused: Option<String>,
     seen: u64,
@@ -174,13 +176,6 @@ fn points(raw: i64) -> Cell {
 
 fn flag(answer: bool) -> Cell {
     count(Some(i64::from(answer)), None, None)
-}
-
-fn partial(text: &str, why: &str) -> TextValue {
-    match Text::new(text) {
-        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason(why)),
-    }
 }
 
 fn joined(parts: Vec<TextValue>) -> Cell {
@@ -215,6 +210,8 @@ fn joined(parts: Vec<TextValue>) -> Cell {
 
 struct Hourly<'a> {
     holders: &'a Holders,
+    names: &'a Names,
+    definitions: &'a Definitions,
     targets: BTreeMap<(u32, u8, u32), Vec<(u32, i64)>>,
     wars: Result<HashSet<(u32, u32, u32)>, String>,
     countries: In<'a>,
@@ -253,21 +250,9 @@ impl Hourly<'_> {
         listed.iter().enumerate().all(|(at, &(ordinal, _))| u32::try_from(at).is_ok_and(|at| at == ordinal)).then(|| listed.iter().map(|&(_, value)| value).collect())
     }
 
-    fn state_name(&self, fields: &Fields, state: u32) -> TextValue {
-        let shown = format!("State {state}");
-        if !self.states.complete() {
-            return partial(&shown, &self.states.refusal(TableId::States));
-        }
-        let Some(at) = self.states.find(u128::from(state)) else { return partial(&shown, STATE_UNREAD) };
-        match fields.state.iter().filter_map(|&column| self.states.text(column, at)).find(|name| !name.is_empty()) {
-            Some(name) => std::str::from_utf8(name).ok().and_then(|name| Text::new(name).ok()).map_or_else(|| partial(&shown, STATE_NOT_TEXT), TextValue::Known),
-            None => partial(&shown, STATE_UNNAMED),
-        }
-    }
-
     fn place(&self, fields: &Fields, country: u32, states: u8, goal: u32, countries: &[(u8, &str)]) -> Cell {
         let Some(claimed) = self.values(country, states, goal) else { return Cell::Text(TextValue::NotRecorded(reason(TARGETS_INCOMPLETE))) };
-        let mut parts: Vec<TextValue> = claimed.into_iter().map(|state| self.state_name(fields, u32::try_from(state).unwrap_or(u32::MAX))).collect();
+        let mut parts: Vec<TextValue> = claimed.into_iter().map(|state| state_name(&self.states, fields.state, self.definitions, self.names, u32::try_from(state).unwrap_or(u32::MAX))).collect();
         for &(kind, verb) in countries {
             let Some(listed) = self.values(country, kind, goal) else { return Cell::Text(TextValue::NotRecorded(reason(TARGETS_INCOMPLETE))) };
             for raw in listed {
@@ -282,7 +267,7 @@ impl Hourly<'_> {
         joined(parts)
     }
 
-    fn kind(&self, fields: &Fields, names: &Names, token: Option<i64>) -> TextValue {
+    fn kind(&self, fields: &Fields, token: Option<i64>, actor: u32, target: u32) -> TextValue {
         if !self.tokens.complete() {
             return TextValue::NotRecorded(reason(&format!("The war goal's kind is not known at this hour: {}", self.tokens.refusal(TableId::LexicalTokens))));
         }
@@ -290,9 +275,23 @@ impl Hourly<'_> {
         let Some(literal) = self.tokens.find(u128::from(token)).and_then(|at| self.tokens.text(fields.literal, at)).and_then(|literal| std::str::from_utf8(literal).ok()).filter(|literal| !literal.is_empty()) else {
             return TextValue::NotRecorded(reason(KIND_UNSPELLED));
         };
-        match names.get(literal) {
-            Ok(Some(text)) if text.contains('$') => partial(literal, KIND_FORMATTED),
-            _ => names.text(literal),
+        match self.names.get(literal) {
+            Ok(Some(text)) if text.contains('$') => {
+                let (actor, target) = (self.country_name(actor), self.country_name(target));
+                let (Some(actor_name), Some(target_name)) = (actor.text(), target.text()) else {
+                    return partial(literal, if actor.text().is_some() { TARGET_UNNAMED } else { ACTOR_UNHELD });
+                };
+                let filled = self.names.text_with(literal, &[("ACTOR", Arg::Text(actor_name.as_str())), ("TARGET", Arg::Text(target_name.as_str()))]);
+                let unsure = |name: &TextValue| match name {
+                    TextValue::Partial { reason, .. } => Some(reason.clone()),
+                    _ => None,
+                };
+                match (filled, unsure(&actor).or_else(|| unsure(&target))) {
+                    (TextValue::Known(text), Some(why)) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
+                    (filled, _) => filled,
+                }
+            }
+            _ => self.names.text(literal),
         }
     }
 
@@ -315,8 +314,8 @@ impl Hourly<'_> {
 }
 
 impl WarGoals {
-    pub fn new(names: Arc<Names>) -> Self {
-        Self { shown: Shown::new(table_columns()), fields: Fields::new(), names, keys: BTreeSet::new(), refused: None, seen: u64::MAX, unended: false }
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        Self { shown: Shown::new(table_columns()), fields: Fields::new(), names, definitions, keys: BTreeSet::new(), refused: None, seen: u64::MAX, unended: false }
     }
 
     fn refuse(&mut self, why: String) {
@@ -439,6 +438,8 @@ impl Fold for WarGoals {
         }
         let hourly = Hourly {
             holders,
+            names: &self.names,
+            definitions: &self.definitions,
             targets: self.targets(&inputs[TARGETS - GOALS]),
             wars: self.wars(&inputs[WARS - GOALS], holders),
             countries: inputs[COUNTRIES - GOALS],
@@ -459,7 +460,7 @@ impl Fold for WarGoals {
             let expires = CountryWargoalRow { expires: goal.expires, ..CountryWargoalRow::default() }.serialized_expiry();
             let cells = vec![
                 count(Some(1), None, None),
-                Cell::Text(hourly.kind(&fields, &self.names, goal.goal_type)),
+                Cell::Text(hourly.kind(&fields, goal.goal_type, goal.actor, goal.recipient)),
                 target,
                 art,
                 hourly.place(&fields, goal.country, 0, goal.ordinal, &[(1, "Liberate"), (2, "Puppet")]),
@@ -495,7 +496,7 @@ impl Fold for WarGoals {
             };
             let cells = vec![
                 count(Some(0), None, None),
-                Cell::Text(hourly.kind(&fields, &self.names, justification.goal_type)),
+                Cell::Text(hourly.kind(&fields, justification.goal_type, row.actor, row.recipient)),
                 target,
                 art,
                 hourly.place(&fields, justification.country, 4, justification.ordinal, &[]),
@@ -582,15 +583,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn campaign() -> dataset::testing::Campaign {
-        let mut names = Names::default();
-        names.insert("syn_claim", "Claim Land");
-        names.insert("syn_bind", "$ACTOR$ binds $TARGET$");
+        let names = crate::test_content::names(&[("syn_claim", "Claim Land"), ("syn_bind", "$ACTOR$ binds $TARGET$"), ("SYN_STATE_12", "Lowfen")]);
+        let definitions = crate::test_content::states(&[(12, "SYN_STATE_12")]);
         let mut identities = Identities::default();
         identities.known(0, 1_000);
         for (tag, name, index) in [("KQA", "Qarn Union", 0), ("KQB", "Bexmark", 1), ("KQC", "Zedland", 2), ("KQD", "Dovrin Isles", 3)] {
             identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: widget_core::model::Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
         }
-        make_campaign!(Facts { names: Arc::new(names), identities: Arc::new(identities), ..Facts::default() }, 7, vec![(0, 0, 4), (0, 6, 6)], |s, h| {
+        make_campaign!(Facts { names, definitions, identities: Arc::new(identities), ..Facts::default() }, 7, vec![(0, 0, 4), (0, 6, 6)], |s, h| {
             let tags = ["KQA", "KQB", "KQC", "KQD"];
             snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
             let held: Vec<_> = tags.iter().zip(0u32..).filter(|&(_, slot)| h != 6 || slot != 2).map(|(t, slot)| holder(t, slot + 1, slot, 100 + slot)).collect();
@@ -606,7 +606,7 @@ pub(crate) mod tests {
                 snapshot(s, TableId::CountryWargoals, &goals);
             }
             let target = |kind, goal, ordinal, value| WargoalTargetRow { country: 100, kind, goal, ordinal, value };
-            snapshot(s, TableId::WargoalTargets, &[target(0, 0, 0, 11), target(0, 0, 1, 12), target(1, 1, 0, 103), target(3, 0, 0, 900)]);
+            snapshot(s, TableId::WargoalTargets, &[target(0, 0, 0, 11), target(0, 0, 1, 12), target(0, 0, 2, 13), target(1, 1, 0, 103), target(3, 0, 0, 900)]);
             let justification = WargoalJustificationRow {
                 country: 101,
                 ordinal: 0,
@@ -641,13 +641,12 @@ pub(crate) mod tests {
         assert_eq!(number(first, "KQA#0/goal/0", HELD), Some(1));
         assert_eq!(shown(first, "KQA#0/goal/0", NAME).as_deref(), Some("Claim Land"));
         assert!(matches!(cell(first, "KQA#0/goal/0", TARGET_ART), Cell::Art(_)), "a held target has its flag");
-        assert_eq!(shown(first, "KQA#0/goal/0", PLACE).as_deref(), Some("Upper Varn · State 12"));
-        assert_eq!(why(first, "KQA#0/goal/0", PLACE), STATE_UNNAMED, "a state named only by its template is partial");
+        assert_eq!(shown(first, "KQA#0/goal/0", PLACE).as_deref(), Some("Upper Varn · Lowfen · State 13"), "a state by its custom name, else by its name in the recording's content, else by its id");
+        assert_eq!(why(first, "KQA#0/goal/0", PLACE), crate::places::STATE_UNNAMED, "a state the content does not name is partial");
         assert_eq!(number(first, "KQA#0/goal/0", EXPIRES), Some(i128::from(EXPIRY)));
         assert_eq!(number(first, "KQA#0/goal/0", AVAILABLE), Some(1), "a goal listed as unused is available");
         assert_eq!(number(first, "KQA#0/goal/0", AT_WAR), Some(0));
-        assert_eq!(shown(first, "KQA#0/goal/1", NAME).as_deref(), Some("syn_bind"));
-        assert_eq!(why(first, "KQA#0/goal/1", NAME), KIND_FORMATTED, "a localised name that formats countries is shown by its key");
+        assert_eq!(shown(first, "KQA#0/goal/1", NAME).as_deref(), Some("Qarn Union binds Zedland"), "a kind whose name takes the actor and target is filled with both");
         assert_eq!(shown(first, "KQA#0/goal/0", TARGET).as_deref(), Some("Bexmark"));
         assert_eq!(shown(first, "KQA#0/goal/1", PLACE).as_deref(), Some("Liberate Dovrin Isles"), "liberated countries are named");
         assert_eq!(number(first, "KQA#0/goal/1", AT_WAR), Some(1), "a live war relation owned by the actor against the target");
@@ -671,6 +670,7 @@ pub(crate) mod tests {
         assert!(states[5].missing.is_some(), "a gap hour is refused");
         assert_eq!(states[6].missing, None);
         assert_eq!(why(&states[6], "KQA#0/goal/1", TARGET), TARGET_UNHELD);
+        assert_eq!((shown(&states[6], "KQA#0/goal/1", NAME).as_deref(), why(&states[6], "KQA#0/goal/1", NAME)), (Some("syn_bind"), TARGET_UNNAMED.to_owned()), "a kind that takes a target no slot holds is shown by its key, naming why");
         assert_eq!(cell(&states[6], "KQA#0/goal/1", TARGET_ART), &Cell::Empty);
 
         bake::testing::check_dataset(&campaign, dataset::Registration::Chain(&DATASET), &instance, &[2, 4]).unwrap();
