@@ -284,7 +284,7 @@ impl Hourly<'_> {
                 let filled = self.names.text_with(literal, &[("ACTOR", Arg::Text(actor_name.as_str())), ("TARGET", Arg::Text(target_name.as_str()))]);
                 let unsure = |name: &TextValue| match name {
                     TextValue::Partial { reason, .. } => Some(reason.clone()),
-                    _ => None,
+                    TextValue::Known(_) | TextValue::NotRecorded(_) | TextValue::NotApplicable(_) | TextValue::Pending(_) => None,
                 };
                 match (filled, unsure(&actor).or_else(|| unsure(&target))) {
                     (TextValue::Known(text), Some(why)) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
