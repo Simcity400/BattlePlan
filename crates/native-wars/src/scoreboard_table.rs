@@ -2,40 +2,151 @@ use std::collections::{HashMap, HashSet};
 
 use dataset::rows::reason;
 use dataset::{ART, Descriptor, NAME, PAINT, State, TAG};
-use views::series::OPTIONS;
-use views::table::{Shown, TableLook, table};
-use views::{Beside, Family, Options, Population, Program, Read, Side, View};
+use views::common::{COUNTRIES, FOLLOW, TOP, contenders};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_core::model::{Cell, Column, RowKey, Table, Valid};
-use widget_core::{Direction, Format, Value};
-use widget_table::TableModel;
+use widget_core::{Direction, Format, TextValue, Value};
+use widget_table::{Col, TableBuilder, TableModel, Who, kind};
 
 use crate::casualty_totals::{self, CASUALTY_TOTALS};
 use crate::scoreboard::{MANPOWER, PLANES, SCOREBOARD, SHIPS, STATES};
 
 pub const FACTORIES: &str = "factories";
+pub const FACTORIES_BUILT: &str = "factoriesBuilt";
+pub const FACTORIES_TOPBAR: &str = "factoriesTopbar";
+
 const AVAILABLE: &str = "all.available";
+const BUILT: &str = "all.built";
+const TOP_BAR: &str = "all.top-bar";
 const ABSENT: &str = "The recording holds no figure for this country at this hour.";
 const MISSING: &str = "The scoreboard's tables hold no such column";
+const NO_NAME: &str = "The recording holds no name for this country.";
+const NO_COLUMNS: &str = "Choose at least one column to show on the scoreboard.";
 
-const READS: &[Read] = &[Read { dataset: &SCOREBOARD, params: &[] }, Read { dataset: &dataset::factories::FACTORIES, params: &[] }, Read { dataset: &CASUALTY_TOTALS, params: &[] }];
+const READS: &[Read] = &[
+    Read { dataset: &SCOREBOARD, params: &[] },
+    Read { dataset: &dataset::factories::FACTORIES, params: &[] },
+    Read { dataset: &CASUALTY_TOTALS, params: &[] },
+];
 
-const LOOK: TableLook = TableLook {
-    who: "Country",
-    countries: true,
-    shown: &[
-        Shown::Figure(FACTORIES),
-        Shown::Figure(MANPOWER.key),
-        Shown::Figure(STATES.key),
-        Shown::Figure(casualty_totals::DEALT.key),
-        Shown::Figure(casualty_totals::TAKEN.key),
-        Shown::Figure(PLANES.key),
-        Shown::Figure(SHIPS.key),
-    ],
-    sort: Some((FACTORIES, Direction::Descending)),
-    ranked: false,
-    absent: ABSENT,
-    missing: MISSING,
+pub const RANK_BY: OptionSpec = OptionSpec {
+    name: "rankBy",
+    label: "Rank by",
+    kind: OptionKind::Choice {
+        choices: &[
+            (FACTORIES, "Factories"),
+            (MANPOWER.key, "Fielded manpower"),
+            (STATES.key, "States"),
+            (casualty_totals::DEALT.key, "Casualties dealt"),
+            (casualty_totals::TAKEN.key, "Casualties taken"),
+            (PLANES.key, "Aircraft"),
+            (SHIPS.key, "Ships"),
+            (FACTORIES_BUILT, "Factories built"),
+            (FACTORIES_TOPBAR, "Factories in top bar"),
+        ],
+        default: FACTORIES,
+    },
 };
+
+const SHOW_FACTORIES: OptionSpec = OptionSpec { name: "showFactories", label: "Factories", kind: OptionKind::Toggle { default: true } };
+const SHOW_MANPOWER: OptionSpec = OptionSpec { name: "showManpower", label: "Fielded manpower", kind: OptionKind::Toggle { default: true } };
+const SHOW_STATES: OptionSpec = OptionSpec { name: "showStates", label: "States", kind: OptionKind::Toggle { default: true } };
+const SHOW_DEALT: OptionSpec = OptionSpec { name: "showDealt", label: "Casualties dealt", kind: OptionKind::Toggle { default: true } };
+const SHOW_TAKEN: OptionSpec = OptionSpec { name: "showTaken", label: "Casualties taken", kind: OptionKind::Toggle { default: true } };
+const SHOW_PLANES: OptionSpec = OptionSpec { name: "showPlanes", label: "Aircraft", kind: OptionKind::Toggle { default: true } };
+const SHOW_SHIPS: OptionSpec = OptionSpec { name: "showShips", label: "Ships", kind: OptionKind::Toggle { default: true } };
+const SHOW_FACTORIES_BUILT: OptionSpec = OptionSpec { name: "showFactoriesBuilt", label: "Factories built", kind: OptionKind::Toggle { default: false } };
+const SHOW_FACTORIES_TOPBAR: OptionSpec = OptionSpec { name: "showFactoriesTopbar", label: "Factories in top bar", kind: OptionKind::Toggle { default: false } };
+
+const SCOREBOARD_OPTIONS: &[OptionSpec] = &[
+    RANK_BY,
+    SHOW_FACTORIES,
+    SHOW_MANPOWER,
+    SHOW_STATES,
+    SHOW_DEALT,
+    SHOW_TAKEN,
+    SHOW_PLANES,
+    SHOW_SHIPS,
+    SHOW_FACTORIES_BUILT,
+    SHOW_FACTORIES_TOPBAR,
+    TOP,
+    FOLLOW,
+    COUNTRIES,
+];
+
+struct ColumnDef {
+    key: &'static str,
+    toggle: &'static str,
+    label: &'static str,
+    unit: &'static str,
+    hint: &'static str,
+}
+
+const COLUMNS: [ColumnDef; 9] = [
+    ColumnDef {
+        key: FACTORIES,
+        toggle: SHOW_FACTORIES.name,
+        label: "Factories",
+        unit: "factories",
+        hint: "Factories available after damage and other commitments.",
+    },
+    ColumnDef {
+        key: MANPOWER.key,
+        toggle: SHOW_MANPOWER.name,
+        label: "Fielded manpower",
+        unit: "people",
+        hint: "Manpower in the field, attributed to each division's owner, as in the Army size widget's default.",
+    },
+    ColumnDef {
+        key: STATES.key,
+        toggle: SHOW_STATES.name,
+        label: "States",
+        unit: "states",
+        hint: "States owned by the country.",
+    },
+    ColumnDef {
+        key: casualty_totals::DEALT.key,
+        toggle: SHOW_DEALT.name,
+        label: "Casualties dealt",
+        unit: "people",
+        hint: "Recorded casualties dealt across land, naval and air. † marks a partial recorded subtotal; missing history may omit positive losses or negative corrections.",
+    },
+    ColumnDef {
+        key: casualty_totals::TAKEN.key,
+        toggle: SHOW_TAKEN.name,
+        label: "Casualties taken",
+        unit: "people",
+        hint: "Recorded casualties taken across land, naval and air with a known attacker, as in the Casualties widget's default. Losses without a recorded attacker are excluded; † marks a partial recorded subtotal.",
+    },
+    ColumnDef {
+        key: PLANES.key,
+        toggle: SHOW_PLANES.name,
+        label: "Aircraft",
+        unit: "planes",
+        hint: "Aircraft on the country's roster.",
+    },
+    ColumnDef {
+        key: SHIPS.key,
+        toggle: SHOW_SHIPS.name,
+        label: "Ships",
+        unit: "ships",
+        hint: "Ships on the country's roster.",
+    },
+    ColumnDef {
+        key: FACTORIES_BUILT,
+        toggle: SHOW_FACTORIES_BUILT.name,
+        label: "Factories built",
+        unit: "factories",
+        hint: "Factories built across military, naval and civilian groups, damaged ones included.",
+    },
+    ColumnDef {
+        key: FACTORIES_TOPBAR,
+        toggle: SHOW_FACTORIES_TOPBAR.name,
+        label: "Factories in top bar",
+        unit: "factories",
+        hint: "Factories counted in the game's top bar: built less damaged and given away.",
+    },
+];
 
 struct Joined<'s> {
     state: Option<&'s State>,
@@ -80,13 +191,15 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
-    let factories = Joined::of(beside, &dataset::factories::FACTORIES, &[AVAILABLE]);
+    let factories = Joined::of(beside, &dataset::factories::FACTORIES, &[AVAILABLE, BUILT, TOP_BAR]);
     let casualties = Joined::of(beside, &CASUALTY_TOTALS, &[casualty_totals::DEALT.key, casualty_totals::TAKEN.key]);
     let own = |keys: [&str; 4]| keys.iter().map(|key| state.table.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<Vec<usize>, String>>();
     let identity = own([NAME.key, PAINT.key, ART.key, TAG.key])?;
     let measures = own([MANPOWER.key, STATES.key, PLANES.key, SHIPS.key])?;
     let mut columns: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
     columns.push(Column::new(FACTORIES, "Factories").format(Format::Integer));
+    columns.push(Column::new(FACTORIES_BUILT, "Factories built").format(Format::Integer));
+    columns.push(Column::new(FACTORIES_TOPBAR, "Factories in top bar").format(Format::Integer));
     columns.extend([MANPOWER, STATES, PLANES, SHIPS].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
     columns.extend([casualty_totals::DEALT, casualty_totals::TAKEN].iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
     let mut out = Table::new(columns);
@@ -114,8 +227,98 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
     Ok(State::new(out))
 }
 
+fn withheld(population: &Population) -> Option<String> {
+    match (&population.refused, population.unplaced) {
+        (Some(why), _) => Some(why.as_str().to_owned()),
+        (None, 0) => None,
+        (None, 1) => Some("The ranking is incomplete: 1 contender is not placed.".to_owned()),
+        (None, n) => Some(format!("The ranking is incomplete: {n} contenders are not placed.")),
+    }
+}
+
+fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Option<usize>) -> Who {
+    let text = match name.map(|c| t.cell(row, c)) {
+        Some(Cell::Text(text)) => text.clone(),
+        _ => TextValue::NotRecorded(reason(NO_NAME)),
+    };
+    let mut who = Who::new(text);
+    if let Some(Cell::Paint(p)) = paint.map(|c| t.cell(row, c)) {
+        who = who.paint(*p);
+    }
+    if let Some(Cell::Art(a)) = art.map(|c| t.cell(row, c)) {
+        who = who.art(a.clone());
+    }
+    who
+}
+
 pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    table(&LOOK, options, &join(state, beside)?, population, hour)
+    let joined = join(state, beside)?;
+    let t = &joined.table;
+    let shown: Vec<&ColumnDef> = COLUMNS.iter().filter(|def| options.toggle(def.toggle)).collect();
+    if shown.is_empty() {
+        return Err(NO_COLUMNS.to_owned());
+    }
+    let rank_key = match options.choice(RANK_BY.name) {
+        "" => FACTORIES,
+        chosen => chosen,
+    };
+    let absent = reason(ABSENT);
+    let mut b = TableBuilder::new(hour);
+    let first = b.who("country", "Country").pinned().id();
+    let mut built: Vec<(usize, &'static str, Col<kind::Figure>)> = Vec::with_capacity(shown.len() + 1);
+    for def in &shown {
+        let at = t.column(def.key).ok_or_else(|| MISSING.to_owned())?;
+        let spec = &t.columns()[at];
+        let id = b.figure(def.key, def.label, spec.format.clone()).unit(def.unit).hint(def.hint).bars().absent(absent.clone()).id();
+        built.push((at, def.key, id));
+    }
+    let sort_col = match built.iter().find(|(_, k, _)| *k == rank_key).map(|(_, _, id)| *id) {
+        Some(id) => id,
+        None => {
+            let def = COLUMNS.iter().find(|def| def.key == rank_key).ok_or_else(|| MISSING.to_owned())?;
+            let at = t.column(def.key).ok_or_else(|| MISSING.to_owned())?;
+            let spec = &t.columns()[at];
+            let id = b.figure(&format!("sort:{}", def.key), def.label, spec.format.clone()).hidden().keep().unsortable().absent(absent.clone()).id();
+            built.push((at, def.key, id));
+            id
+        }
+    };
+    b.sort(sort_col, Direction::Descending);
+    match withheld(population) {
+        Some(why) => {
+            b.warn(&why);
+        }
+        None => {
+            b.ranked();
+        }
+    }
+    if options.countries(COUNTRIES.name).is_empty()
+        && let Some(top) = options.count(TOP.name)
+    {
+        b.top(top);
+    }
+    if let Some(follow) = options.country(FOLLOW.name) {
+        b.follow(follow);
+    }
+    let found = contenders(options, t);
+    let (name, paint, art) = (t.column(NAME.key), t.column(PAINT.key), t.column(ART.key));
+    for &i in &found.rows {
+        let key = t.rows()[i].key.as_str();
+        let mut r = b.row(key).who(first, row_who(t, i, name, paint, art));
+        for &(at, _, id) in &built {
+            r = r.value(id, t.cell(i, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone())));
+        }
+        r.country(key.split_once('#').map_or(key, |(tag, _)| tag));
+    }
+    for tag in &found.missing {
+        let none = reason(&format!("The recording holds no single row for {tag} at this hour."));
+        let mut r = b.row(tag).who(first, Who::new(TextValue::from_option(Some(&**tag), none.clone())));
+        for &(_, _, id) in &built {
+            r = r.value(id, Value::NotRecorded(none.clone()));
+        }
+        r.country(tag);
+    }
+    b.build().map_err(|e| e.to_string())
 }
 
 pub static TABLE: View = View {
@@ -126,7 +329,111 @@ pub static TABLE: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: OPTIONS,
+    options: SCOREBOARD_OPTIONS,
     choose: None,
     program: Program::Table(board),
 };
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use dataset::{ART, NAME, PAINT, State, TAG};
+    use views::{Beside, OptionValue, Population, Program, Side};
+    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+    use widget_core::{Direction, Fixed, Format, TextValue, Value};
+    use widget_table::TableCell;
+
+    use super::{FACTORIES_BUILT, FACTORIES_TOPBAR, TABLE};
+
+    fn text(value: &str) -> Cell {
+        Cell::Text(TextValue::from_option(Some(value), dataset::rows::reason("no name")))
+    }
+
+    fn num(value: i64) -> Cell {
+        Cell::Value(Value::known(Fixed::integer(i128::from(value))))
+    }
+
+    fn sample_states() -> (State, State, State) {
+        let mut board_t = Table::new(crate::scoreboard::table_columns());
+        for (key, name, tag, mp, st, pl, sh) in [
+            ("KAA#0", "Kandor", "KAA", 100_000, 12, 300, 10),
+            ("KBB#1", "Brelen", "KBB", 250_000, 8, 120, 40),
+        ] {
+            board_t.push(RowKey::from(key), vec![text(name), Cell::Paint(Paint::Series(1)), Cell::Empty, text(tag), num(mp), num(st), num(pl), num(sh)]).unwrap();
+        }
+        let mut fac_cols: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
+        fac_cols.extend(["all.available", "all.built", "all.top-bar"].iter().map(|k| Column::new(*k, *k).format(Format::Integer)));
+        let mut fac_t = Table::new(fac_cols);
+        fac_t.push(RowKey::from("KAA#0"), vec![text("Kandor"), Cell::Paint(Paint::Series(1)), Cell::Empty, text("KAA"), num(40), num(60), num(52)]).unwrap();
+        fac_t.push(RowKey::from("KBB#1"), vec![text("Brelen"), Cell::Paint(Paint::Series(2)), Cell::Empty, text("KBB"), num(30), num(80), num(70)]).unwrap();
+
+        let mut cas_cols: Vec<Column> = [NAME, PAINT, ART, TAG].iter().map(|c| Column::new(c.key, c.label)).collect();
+        cas_cols.extend(["dealt", "taken"].iter().map(|k| Column::new(*k, *k).format(Format::Integer)));
+        let mut cas_t = Table::new(cas_cols);
+        cas_t.push(RowKey::from("KAA#0"), vec![text("Kandor"), Cell::Paint(Paint::Series(1)), Cell::Empty, text("KAA"), num(9_000), num(4_000)]).unwrap();
+        cas_t.push(RowKey::from("KBB#1"), vec![text("Brelen"), Cell::Paint(Paint::Series(2)), Cell::Empty, text("KBB"), num(15_000), num(11_000)]).unwrap();
+        (State::new(board_t), State::new(fac_t), State::new(cas_t))
+    }
+
+    fn figure(model: &widget_table::TableModel, row: &str, column: &str) -> Option<Value> {
+        let at = model.rows().position(&RowKey::from(row))?;
+        match model.rows().cell(at, model.column(column)?) {
+            TableCell::Figure(figure) => Some(figure.value.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn scoreboard_configures_columns_ranks_by_selected_measure_and_carries_column_notes() {
+        let Program::Table(program) = TABLE.program else { panic!("scoreboard is a table") };
+        let (board, factories, casualties) = sample_states();
+        let sides = [Side::Read(Arc::new(factories)), Side::Read(Arc::new(casualties))];
+        let beside = Beside::new(TABLE.beside(), &sides);
+
+        let custom = TABLE
+            .options([
+                ("showManpower".to_owned(), OptionValue::Toggle(false)),
+                ("showShips".to_owned(), OptionValue::Toggle(false)),
+                ("showFactoriesBuilt".to_owned(), OptionValue::Toggle(true)),
+                ("showFactoriesTopbar".to_owned(), OptionValue::Toggle(true)),
+                ("rankBy".to_owned(), OptionValue::Choice(Arc::from(FACTORIES_BUILT))),
+            ])
+            .unwrap();
+        let model = program(&custom, &board, &Population::default(), &beside, 10).unwrap();
+        let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+        assert_eq!(&keys[1..], ["country", "factories", "states", "dealt", "taken", "planes", FACTORIES_BUILT, FACTORIES_TOPBAR]);
+        let built_col = model.column(FACTORIES_BUILT).unwrap();
+        assert_eq!(model.spec().sort, Some((u16::try_from(built_col).unwrap(), Direction::Descending)));
+        assert_eq!(figure(&model, "KBB#1", FACTORIES_BUILT), Some(Value::known(Fixed::integer(80))));
+        assert_eq!(figure(&model, "KAA#0", FACTORIES_TOPBAR), Some(Value::known(Fixed::integer(52))));
+        let dealt_col = model.column("dealt").unwrap();
+        assert!(model.spec().looks[dealt_col].hint.as_deref().is_some_and(|h| h.contains("Recorded casualties dealt")));
+        assert_eq!(model.spec().looks[built_col].unit.as_deref(), Some("factories"));
+
+        let rank_hidden = TABLE
+            .options([
+                ("showShips".to_owned(), OptionValue::Toggle(false)),
+                ("rankBy".to_owned(), OptionValue::Choice(Arc::from("ships"))),
+                ("top".to_owned(), OptionValue::Count(Some(1))),
+            ])
+            .unwrap();
+        let hidden_model = program(&rank_hidden, &board, &Population::default(), &beside, 10).unwrap();
+        let sort_col = hidden_model.column("sort:ships").expect("ranking by a hidden column adds a hidden sort key");
+        assert!(hidden_model.spec().looks[sort_col].hidden);
+        assert_eq!(hidden_model.spec().sort, Some((u16::try_from(sort_col).unwrap(), Direction::Descending)));
+
+        let none = TABLE
+            .options([
+                ("showFactories".to_owned(), OptionValue::Toggle(false)),
+                ("showManpower".to_owned(), OptionValue::Toggle(false)),
+                ("showStates".to_owned(), OptionValue::Toggle(false)),
+                ("showDealt".to_owned(), OptionValue::Toggle(false)),
+                ("showTaken".to_owned(), OptionValue::Toggle(false)),
+                ("showPlanes".to_owned(), OptionValue::Toggle(false)),
+                ("showShips".to_owned(), OptionValue::Toggle(false)),
+            ])
+            .unwrap();
+        assert!(program(&none, &board, &Population::default(), &beside, 10).is_err_and(|e| e.contains("at least one column")));
+    }
+}
