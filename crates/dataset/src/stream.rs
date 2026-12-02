@@ -288,6 +288,7 @@ pub trait Stream: Send {
 pub enum Kind {
     Series,
     History,
+    Log,
 }
 
 pub struct StreamDataset {

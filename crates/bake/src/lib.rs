@@ -361,7 +361,7 @@ pub(crate) fn unit_lanes(recording: &Recording, registration: dataset::Registrat
         lane.fold = Some(fold);
         lane
     });
-    let stream = (!keys.streams.is_empty()).then(|| streams::StreamLane::new(fold, keys.streams, chunk));
+    let stream = (!keys.streams.is_empty()).then(|| streams::StreamLane::of(registration, fold, keys.streams, chunk));
     UnitLanes { chain, stream }
 }
 

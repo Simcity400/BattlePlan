@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use dataset::level::{LEVELS, Population, RECORDED};
 use dataset::stream::Decoder;
+use dataset::log::{Entry as LogEntry, LogReplay};
 use dataset::stream_replay::{HistoryReplay, Run};
 use dataset::testing::{Begin, Campaign, Coverage, HourPlan, Op, Plan, RunPlan, holder, recording, snapshot};
 use dataset::{Dataset, Fold, Instance, Kind, Level, Registration, State, StateCodec};
@@ -39,24 +40,33 @@ pub struct Chunking<'a> {
 pub(crate) enum Seen {
     Series(BTreeMap<u64, Held>),
     History(Option<Dark>, BTreeSet<(u64, u64, bool)>),
+    Log(Option<Dark>, Vec<LogEntry>),
 }
 
 pub(crate) enum Viewer {
     Series(Population),
     History(HistoryReplay),
+    Log(LogReplay),
 }
 
 impl Viewer {
     pub(crate) fn new(registration: Registration) -> Self {
         match registration.streams() {
             Some(Kind::History) => Viewer::History(HistoryReplay::default()),
+            Some(Kind::Log) => Viewer::Log(LogReplay::default()),
             _ => Viewer::Series(Population::default()),
         }
     }
 
     pub(crate) fn hour(&mut self, decoder: &mut Decoder, hour: i32, bytes: &[u8]) -> Seen {
+        if let Viewer::Log(replay) = self {
+            let entries = dataset::log::decode(hour, bytes).unwrap();
+            replay.hour(hour, &entries);
+            return Seen::Log(replay.light.clone(), entries.into_iter().filter(|e| matches!(e, LogEntry::Born(_) | LogEntry::Amend(_))).collect());
+        }
         let records = decoder.hour(hour, bytes).unwrap();
         match self {
+            Viewer::Log(_) => unreachable!("a log was viewed above"),
             Viewer::Series(population) => {
                 population.hour(hour, &records);
                 Seen::Series(population.state.iter().filter(|(_, held)| **held != Held::Absent).map(|(&key, held)| (key, held.clone())).collect())
@@ -71,7 +81,14 @@ impl Viewer {
     pub(crate) fn runs(&self) -> Vec<Run> {
         match self {
             Viewer::History(replay) => replay.shown(i32::MIN).runs,
-            Viewer::Series(_) => Vec::new(),
+            Viewer::Series(_) | Viewer::Log(_) => Vec::new(),
+        }
+    }
+
+    pub(crate) fn log(&self) -> Option<&LogReplay> {
+        match self {
+            Viewer::Log(replay) => Some(replay),
+            Viewer::Series(_) | Viewer::History(_) => None,
         }
     }
 }
@@ -258,7 +275,7 @@ pub(crate) fn job_units(cache: &Cache, campaign: &Campaign, units: &[(Registrati
             lane_instances.push(instance);
         }
         if registration.streams().is_some() {
-            let mut lane = StreamLane::new(fold, stream_keys(instance, chunk), chunk);
+            let mut lane = StreamLane::of(*registration, fold, stream_keys(instance, chunk), chunk);
             lane.commit = commit;
             streams.push(lane);
             stream_instances.push(instance);
@@ -321,6 +338,25 @@ impl dataset::chart_read::Source for Stored {
     fn level(&mut self, level: usize, chunk: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
         self.files[chunk][level + 1].each_hour(from, through, |at, bytes| each(at, bytes)).map(|p| p.shows).map_err(|e| e.to_string())
     }
+}
+
+fn pages_against_the_hours(cache: &Cache, instance: &Instance, chunks: &[Span], hours: &[(i32, Vec<u8>)]) -> Result<(), String> {
+    let mut source = Stored::open(cache, instance, chunks)?;
+    let mut replay = LogReplay::default();
+    for (hour, bytes) in hours {
+        replay.hour(*hour, &dataset::log::decode(*hour, bytes).map_err(|e| e.to_string())?);
+        let ask = dataset::log_read::Ask { offset: 0, limit: 8, filter: None };
+        let page = dataset::log_read::page(&mut source, *hour, ask)?;
+        let want: Vec<_> = replay.occurrences.iter().rev().take(8).cloned().collect();
+        let got: Vec<_> = page.rows.iter().map(|row| row.occurrence.clone()).collect();
+        if page.total != replay.occurrences.len() as u64 || got != want {
+            return Err(format!("(i) the log of {instance} read from the store at hour {hour}: {} occurrences, newest {got:?}; continuous holds {}, newest {want:?}", page.total, replay.occurrences.len()));
+        }
+        if page.light != replay.light || page.bounded != !replay.dark.is_empty() {
+            return Err(format!("(i) the log of {instance} read from the store at hour {hour}: light {:?} bounded {}, continuous light {:?} with {} dark runs", page.light, page.bounded, replay.light, replay.dark.len()));
+        }
+    }
+    Ok(())
 }
 
 fn levels_against_the_hours(instance: &Instance, chunk: Span, hours: &[(i32, Vec<u8>)], stored: &[Vec<(i32, Vec<u8>)>]) -> Result<(), String> {
@@ -453,6 +489,9 @@ pub fn check_units(campaign: &Campaign, units: &[(Registration, Instance)], chun
         if through_seeds.runs() != continuous.runs() {
             return Err(format!("(g) the stream of {instance} read through a seed at every hour keeps every run, its end and whether it was seen to end"));
         }
+        if through_seeds.log() != continuous.log() {
+            return Err(format!("(g) the log of {instance} read through a seed at every hour holds every occurrence as amended, and every dark hour"));
+        }
         seen.push(hours);
     }
     let span = campaign.span;
@@ -495,7 +534,10 @@ pub fn check_units(campaign: &Campaign, units: &[(Registration, Instance)], chun
             if stored[0] != straight {
                 return Err(format!("(d) the hour stream of {instance} {}..{} is what a straight bake writes", chunk.first(), chunk.last()));
             }
-            let levels = dataset::level::build(chunk, &straight).unwrap();
+            let levels = match registration.streams() {
+                Some(Kind::Log) => dataset::log::build(chunk, &straight).map_err(|e| format!("(d) the log index of {instance} {}..{} does not build: {e}", chunk.first(), chunk.last()))?,
+                _ => dataset::level::build(chunk, &straight).unwrap(),
+            };
             for (l, &shift) in LEVELS.iter().enumerate() {
                 if stored[l + 1] != levels[l] {
                     return Err(format!("(d) the level of 2^{shift} hours of {instance} {}..{} is what a straight bake writes", chunk.first(), chunk.last()));
@@ -508,7 +550,9 @@ pub fn check_units(campaign: &Campaign, units: &[(Registration, Instance)], chun
                     return Err(format!("(c) the stream of {instance} read back at hour {hour} against continuous: got {view:?}, want {:?}", seen[index]));
                 }
             }
-            levels_against_the_hours(instance, chunk, &stored[0], &stored)?;
+            if registration.streams() != Some(Kind::Log) {
+                levels_against_the_hours(instance, chunk, &stored[0], &stored)?;
+            }
             through.extend(stored[0].iter().cloned());
         }
         let (read, viewer) = viewed(*registration, &through);
@@ -521,6 +565,12 @@ pub fn check_units(campaign: &Campaign, units: &[(Registration, Instance)], chun
         let (_, continuous) = viewed(*registration, &stream_hours(campaign, *registration, instance, campaign.span));
         if viewer.runs() != continuous.runs() {
             return Err(format!("(h) the stored chunks of {instance} read straight through keep every run, its end and whether it was seen to end"));
+        }
+        if let Some(log) = continuous.log() {
+            if viewer.log() != Some(log) {
+                return Err(format!("(h) the stored chunks of {instance} read straight through hold every occurrence as amended, and every dark hour"));
+            }
+            pages_against_the_hours(&cache, instance, &chunks, &stream_hours(campaign, *registration, instance, campaign.span))?;
         }
         if registration.streams() == Some(Kind::Series) {
             edges_against_the_hours(&cache, campaign, instance, &chunks, &stream_hours(campaign, *registration, instance, campaign.span))?;
@@ -700,6 +750,74 @@ pub fn series(campaign: &Campaign, registration: Registration, instance: &Instan
         .collect();
     hours.insert(last, SeriesHour { dark, keys });
     SeriesHours { hours }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryHour {
+    pub dark: Option<Dark>,
+    pub open: Vec<Run>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryHours {
+    hours: BTreeMap<i32, HistoryHour>,
+    runs: Vec<Run>,
+}
+
+impl HistoryHours {
+    pub fn at(&self, hour: i32) -> &HistoryHour {
+        self.hours.get(&hour).unwrap_or_else(|| panic!("hour {hour} is outside the baked span"))
+    }
+
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
+    }
+}
+
+fn baked(campaign: &Campaign, registration: Registration, instance: &Instance) -> (Dir, Cache, Vec<Span>) {
+    let chunks = dataset::chunks(campaign.span);
+    let root = dir();
+    let cache = Cache::new(&root.0, u64::MAX).unwrap();
+    let unit = [(registration, instance.clone())];
+    for &chunk in &chunks {
+        job_units(&cache, campaign, &unit, chunk, None, 5).unwrap();
+    }
+    (root, cache, chunks)
+}
+
+pub fn history(campaign: &Campaign, registration: Registration, instance: &Instance) -> HistoryHours {
+    assert_eq!(registration.streams(), Some(Kind::History), "{instance}: history reads a stored history stream, but this dataset has {:?}", registration.streams());
+    let (_root, cache, chunks) = baked(campaign, registration, instance);
+    let mut replay = HistoryReplay::default();
+    let mut decoder = Decoder::default();
+    let mut hours = BTreeMap::new();
+    for &chunk in &chunks {
+        let stored = read_back(&cache, &stream_keys(instance, chunk)[..1], chunk);
+        for (hour, bytes) in &stored[0] {
+            replay.hour(*hour, &decoder.hour(*hour, bytes).unwrap());
+            hours.insert(*hour, HistoryHour { dark: replay.dark().cloned(), open: replay.shown(i32::MIN).open });
+        }
+    }
+    HistoryHours { hours, runs: replay.shown(i32::MIN).runs }
+}
+
+pub struct LogBaked {
+    source: Stored,
+    _cache: Cache,
+    _root: Dir,
+}
+
+impl LogBaked {
+    pub fn page(&mut self, hour: i32, ask: dataset::log_read::Ask) -> dataset::log_read::Page {
+        dataset::log_read::page(&mut self.source, hour, ask).unwrap_or_else(|why| panic!("the stored log does not read at hour {hour}: {why}"))
+    }
+}
+
+pub fn log(campaign: &Campaign, registration: Registration, instance: &Instance) -> LogBaked {
+    assert_eq!(registration.streams(), Some(Kind::Log), "{instance}: log reads a stored log, but this dataset has {:?}", registration.streams());
+    let (root, cache, chunks) = baked(campaign, registration, instance);
+    let source = Stored::open(&cache, instance, &chunks).unwrap();
+    LogBaked { source, _cache: cache, _root: root }
 }
 
 struct Lcg(u64);

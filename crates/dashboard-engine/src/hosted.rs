@@ -41,6 +41,11 @@ pub trait Projection: 'static {
         let _ = state;
         None
     }
+
+    fn rows(&self, state: &<Self::Family as Family>::State) -> Option<u32> {
+        let _ = state;
+        None
+    }
 }
 
 const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
@@ -98,6 +103,36 @@ impl<F: Family<Model: Clone> + 'static> Projection for Steps<F> {
     fn zoom(&self, state: &F::State) -> Option<(i32, i32)> {
         (self.zoom)(state)
     }
+}
+
+pub struct Logs(pub views::log::LogProgram);
+
+impl Projection for Logs {
+    type Family = widget_table::TableFamily;
+
+    fn project(&self, options: &Options, content: &Content, beside: &Beside<'_>, hour: i32) -> Result<Model<Self>, String> {
+        let slice = content.slice().ok_or_else(|| NOT_A_WINDOW.to_owned())?;
+        views::log::project(&self.0, options, slice, beside, hour)
+    }
+
+    fn steps(&self) -> bool {
+        true
+    }
+
+    fn step(&self, options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Model<Self>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+        let _ = gains;
+        *model = views::log::project(&self.0, options, slice, beside, hour)?;
+        Ok(())
+    }
+
+    fn rows(&self, state: &widget_table::TableState) -> Option<u32> {
+        state.seen.map(offset_for)
+    }
+}
+
+pub(crate) fn offset_for(seen: u64) -> u32 {
+    let step = u64::from(views::log::ROWS / 4).max(1);
+    u32::try_from((seen / step).saturating_sub(1) * step).unwrap_or(u32::MAX)
 }
 
 pub enum BuiltProgram {
@@ -196,6 +231,8 @@ pub trait Hosted {
     fn work(&self) -> Work;
 
     fn zoom(&self) -> Option<(i32, i32)>;
+
+    fn rows(&self) -> Option<u32>;
 
     fn panel(&self) -> &dyn Any;
 
@@ -626,6 +663,10 @@ impl<P: Projection> Hosted for Widget<P> {
 
     fn zoom(&self) -> Option<(i32, i32)> {
         self.projection.zoom(self.panel.state())
+    }
+
+    fn rows(&self) -> Option<u32> {
+        self.projection.rows(self.panel.state())
     }
 
     #[cfg(test)]

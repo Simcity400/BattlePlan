@@ -13,6 +13,8 @@ pub mod fold;
 pub mod history;
 mod identity;
 pub mod level;
+pub mod log;
+pub mod log_read;
 mod names;
 pub mod parts;
 pub mod rows;
@@ -61,6 +63,8 @@ mod chart_read_tests;
 mod history_tests;
 #[cfg(test)]
 mod level_tests;
+#[cfg(test)]
+mod log_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
