@@ -759,31 +759,31 @@ mod tests {
                     snapshot(s, TableId::ConvoyClients, &[
                         ConvoyClientRow { handle: 1, category: IMPORT, owner: 100, other: 200, route_class: 1, route_country: 100, route_other: 200, convoys_assigned: 12, ..Default::default() },
                     ]);
-                    snapshot(s, TableId::ResourceOrigins, &[]);
-                    snapshot(s, TableId::TradeRoutes, &[]);
+                    snapshot::<ResourceOriginRow>(s, TableId::ResourceOrigins, &[]);
+                    snapshot::<TradeRouteRow>(s, TableId::TradeRoutes, &[]);
                 }
                 2 => {
                     snapshot(s, TableId::CountryLinks, &links);
                     snapshot(s, TableId::RegionalConvoyEfficiency, &[
                         RegionalConvoyEfficiencyRow { country: 100, region: 10, efficiency: 85_000 },
                     ]);
-                    snapshot(s, TableId::ConvoyClients, &[]);
-                    snapshot(s, TableId::ResourceOrigins, &[]);
+                    snapshot::<ConvoyClientRow>(s, TableId::ConvoyClients, &[]);
+                    snapshot::<ResourceOriginRow>(s, TableId::ResourceOrigins, &[]);
                 }
                 3 => {
                     snapshot(s, TableId::CountryLinks, &links);
-                    snapshot(s, TableId::ConvoyClients, &[]);
-                    snapshot(s, TableId::ResourceOrigins, &[]);
-                    snapshot(s, TableId::TradeRoutes, &[]);
+                    snapshot::<ConvoyClientRow>(s, TableId::ConvoyClients, &[]);
+                    snapshot::<ResourceOriginRow>(s, TableId::ResourceOrigins, &[]);
+                    snapshot::<TradeRouteRow>(s, TableId::TradeRoutes, &[]);
                 }
                 4 => {
                     snapshot(s, TableId::CountryLinks, &links);
                     snapshot(s, TableId::RegionalConvoyEfficiency, &[
                         RegionalConvoyEfficiencyRow { country: 100, region: 10, efficiency: 95_000 },
                     ]);
-                    snapshot(s, TableId::ConvoyClients, &[]);
-                    snapshot(s, TableId::ResourceOrigins, &[]);
-                    snapshot(s, TableId::TradeRoutes, &[]);
+                    snapshot::<ConvoyClientRow>(s, TableId::ConvoyClients, &[]);
+                    snapshot::<ResourceOriginRow>(s, TableId::ResourceOrigins, &[]);
+                    snapshot::<TradeRouteRow>(s, TableId::TradeRoutes, &[]);
                 }
                 5 => {}
                 6 => {
@@ -791,9 +791,9 @@ mod tests {
                     snapshot(s, TableId::RegionalConvoyEfficiency, &[
                         RegionalConvoyEfficiencyRow { country: 100, region: 10, efficiency: 50_000 },
                     ]);
-                    snapshot(s, TableId::ConvoyClients, &[]);
-                    snapshot(s, TableId::ResourceOrigins, &[]);
-                    snapshot(s, TableId::TradeRoutes, &[]);
+                    snapshot::<ConvoyClientRow>(s, TableId::ConvoyClients, &[]);
+                    snapshot::<ResourceOriginRow>(s, TableId::ResourceOrigins, &[]);
+                    snapshot::<TradeRouteRow>(s, TableId::TradeRoutes, &[]);
                 }
                 _ => {}
             }
@@ -875,7 +875,7 @@ mod tests {
             snapshot(s, TableId::CountryLinks, &links);
             snapshot(s, TableId::RegionalConvoyEfficiency, &effs);
             snapshot(s, TableId::ConvoyClients, &clients);
-            snapshot(s, TableId::ResourceOrigins, &[]);
+            snapshot::<ResourceOriginRow>(s, TableId::ResourceOrigins, &[]);
             snapshot(s, TableId::TradeRoutes, &routes);
         });
         let campaign = Campaign {
@@ -888,6 +888,6 @@ mod tests {
         let reg = Registration::Chain(&DATASET);
         let instance = CONVOYS.instance(CONVOYS.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[24, 48]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "PENDING");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[24, 48], 1, "3615 bytes 367e508fe853bebd6e49ac804431e5955acb1554642dd95a07ec8cdd8650e3d1");
     }
 }
