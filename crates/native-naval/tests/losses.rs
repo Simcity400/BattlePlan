@@ -1,20 +1,23 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use bake::carried::check_dataset as check_carried;
 use bake::testing::{Dark, Held, assert_pin, check_dataset, series, states};
 use dataset::chart_read::read;
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, SubUnit, TokenOf};
 use dataset::level::build;
 use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Facts, Identities, Identity, Registration, State};
+use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use game_model::naval_losses::{CONVOYS, SHIPS, retention_note, uncounted_note};
-use native_naval::losses::{self, BOTH, CONVOYS_NOT_COUNTING, LOSSES, LOST, NOT_COUNTING, SUNK_BY, part};
+use native_naval::losses::{self, BOTH, CONVOYS_NOT_COUNTING, LOSSES, LOST, MONTH_OPENING_MISSING, NOT_COUNTING, PERIOD_PARAM, SUNK_BY, part};
 use native_naval::losses_view;
-use replay_data::rows::{NavalLossTotalRow, Recorded, TableId, TagNameRow};
+use native_naval::sunk_classes::{self, ATTRIBUTION_PARAM, CONVOY_PART, NOT_RECONCILED, SUNK_CLASSES, UNAVAILABLE};
+use replay_data::rows::{CountryLinkRow, LexicalTokenRow, NavalLossTotalRow, Recorded, SunkShipEntry, SunkShipsRow, TableId, TagNameRow};
 use timeline::Span;
 use views::series::{HOLDERS, part_key};
 use views::{Beside, OptionValue, Program, Side, Window};
-use widget_bars::{Bind, project as project_bars};
+use widget_bars::{Bind, Population as BarsPopulation, project as project_bars, project_population};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
@@ -250,5 +253,449 @@ fn naval_losses_are_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&losses::DATASET);
     let instance = LOSSES.instance(LOSSES.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 9]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 9], 1, "13093 bytes 0a7b44a008574cb3131864b1edd219a33fbefe3995a6467fd0895c50aff938f5");
+    check_carried(&campaign, reg, &instance, &[3, 9]).unwrap();
+    assert_pin(&campaign, reg, &instance, &[3, 9], 1, "12933 bytes 853e2a209d10a18fa9c2f0fc2dceabff73137fbd139ed00168c91e2423b4766c");
+}
+
+const FEB: i32 = 744;
+
+struct SubUnitDefs;
+
+impl DefinitionSource for SubUnitDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+
+    fn sub_unit(&self, token: &str) -> Result<Option<SubUnit>, String> {
+        let found = match token.to_ascii_lowercase().as_str() {
+            "zz_skiff" => Some((0, 0)),
+            "zz_corvette" => Some((2, 1)),
+            "zz_ironclad" => Some((1, 2)),
+            _ => None,
+        };
+        Ok(found.map(|(order, naval_order)| SubUnit {
+            group: None,
+            order,
+            naval: Ok(true),
+            naval_order: Some(naval_order),
+            requirements: Vec::new(),
+        }))
+    }
+
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"naval-losses-test-sub-units/v1");
+    }
+}
+
+fn class_facts() -> Facts {
+    let mut names = Names::default();
+    names.insert("zz_skiff", "Korr Skiff");
+    names.insert("zz_corvette", "Fast Corvette");
+    names.insert("zz_ironclad", "Ironclad Hull");
+    names.insert("zz_barge", "River Barge");
+    Facts {
+        names: Arc::new(names),
+        definitions: Arc::new(Definitions::with_source(Arc::new(SubUnitDefs))),
+        ..facts()
+    }
+}
+
+fn sunk_entry(name: &[u8], victim: u32, attacker: u32, sink_hour: i32, class_token: u32, cause_record: u8) -> SunkShipEntry {
+    SunkShipEntry {
+        ship_name: name.to_vec(),
+        victim_country: victim,
+        attacker_country: attacker,
+        sink_hour,
+        class_token,
+        cause_record,
+        ..Default::default()
+    }
+}
+
+fn month_campaign() -> Campaign {
+    let first = FEB - 4;
+    let last = FEB + 6;
+    let recorded = recording(2, |s, ordinal| {
+        let h = ordinal as i32;
+        if !(first..=last).contains(&h) {
+            return;
+        }
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
+        let tokens = [
+            LexicalTokenRow { token: 10, literal: b"ZZ_SKIFF".to_vec() },
+            LexicalTokenRow { token: 11, literal: b"zz_skiff".to_vec() },
+            LexicalTokenRow { token: 12, literal: b"zz_ironclad".to_vec() },
+            LexicalTokenRow { token: 13, literal: b"zz_corvette".to_vec() },
+            LexicalTokenRow { token: 14, literal: b"zz_barge".to_vec() },
+        ];
+        if h != FEB + 4 {
+            snapshot(s, TableId::LexicalTokens, &tokens);
+        }
+
+        if h == FEB + 2 {
+            return;
+        }
+
+        let ships_lost_krr = if h < FEB - 2 {
+            0
+        } else if h < FEB - 1 {
+            2
+        } else if h < FEB + 1 {
+            3
+        } else {
+            5
+        };
+        let ships_unknown_krr = if h < FEB - 2 {
+            0
+        } else if h < FEB + 1 {
+            1
+        } else {
+            2
+        };
+        let convoys_lost_krr = if h < FEB - 2 {
+            0
+        } else if h < FEB + 1 {
+            3
+        } else {
+            7
+        };
+        let ships_sunk_mnn = if h < FEB - 2 {
+            0
+        } else if h < FEB - 1 {
+            1
+        } else if h < FEB + 1 {
+            2
+        } else {
+            4
+        };
+        let totals = vec![
+            run(SHIPS, h >= FEB - 3, FEB - 3, (h >= FEB - 2).then_some(FEB - 2)),
+            run(CONVOYS, h >= FEB - 3, FEB - 3, None),
+            total(0, KRR, LOST, SHIPS, ships_lost_krr, ships_unknown_krr),
+            total(0, KRR, LOST, CONVOYS, convoys_lost_krr, 0),
+            total(1, MNN, SUNK_BY, SHIPS, ships_sunk_mnn, 0),
+            total(1, MNN, SUNK_BY, CONVOYS, convoys_lost_krr, 0),
+        ];
+        snapshot(s, TableId::NavalLossTotals, &totals);
+
+        let mut entries = vec![sunk_entry(b"PreBase", KRR, MNN, FEB - 10, 10, 0)];
+        if h >= FEB - 2 {
+            entries.push(sunk_entry(b"S1", KRR, MNN, FEB - 2, 10, 0));
+            entries.push(sunk_entry(b"S2", KRR, MNN, FEB - 2, 12, 1));
+        }
+        if h >= FEB - 1 {
+            entries.push(sunk_entry(b"S3", KRR, MNN, FEB - 1, 11, 0));
+        }
+        if h >= FEB + 1 {
+            entries.push(sunk_entry(b"S4", KRR, MNN, FEB + 1, 13, 0));
+            entries.push(sunk_entry(b"S5", KRR, MNN, FEB + 1, 99, 0));
+        }
+        if h != FEB + 5 {
+            snapshot(s, TableId::SunkShips, &[SunkShipsRow { entries }]);
+        }
+    });
+    let stretches = vec![(0, first, last)];
+    let tenures = Arc::new(dataset::tenures::Tenures::read(&recorded, &stretches));
+    Campaign { facts: Facts { tenures, ..class_facts() }, recording: recorded, stretches, span: Span::new(first, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+fn bar_pop(state: &State) -> BarsPopulation {
+    BarsPopulation {
+        refused: state.population.refused.clone(),
+        unplaced: state.population.unplaced,
+        breakdown: state.population.breakdown.clone(),
+    }
+}
+
+#[test]
+fn naval_losses_month_mode_resets_at_calendar_month_and_clears_prior_retention_until_unread_hour() {
+    let campaign = month_campaign();
+    let reg = Registration::Chain(&losses::DATASET);
+    let month_instance = LOSSES.instance(LOSSES.params([(PERIOD_PARAM.name, "month")]).unwrap());
+    let by_hour = states(&campaign, reg, &month_instance);
+    let stream = series(&campaign, reg, &month_instance);
+
+    assert_eq!(by_hour[&(FEB - 4)].missing.as_deref(), Some(NOT_COUNTING));
+    assert_eq!(cell(&by_hour[&(FEB - 3)], "KRR#0", "lost:ships"), &Cell::Value(Value::Zero));
+    assert_eq!(cell(&by_hour[&(FEB - 3)], "KRR#0", "lost:convoys"), &Cell::Value(Value::Zero));
+
+    let jan_31 = &by_hour[&(FEB - 1)];
+    let jan_note = format!("{} {}", retention_note(SHIPS, i64::from(FEB - 2)), uncounted_note(SHIPS, 1));
+    assert_eq!(cell(jan_31, "KRR#0", "lost:ships"), &at_least(3, &jan_note));
+    assert_eq!(cell(jan_31, "KRR#0", "lost:convoys"), &count(3));
+    assert_eq!(cell(jan_31, "KRR#0", "lost"), &at_least(6, &jan_note));
+
+    let feb_0 = &by_hour[&FEB];
+    assert_eq!(cell(feb_0, "KRR#0", "lost:ships"), &Cell::Value(Value::Zero), "month resets cleanly at Feb 1 and clears Jan retention and refusals");
+    assert_eq!(cell(feb_0, "KRR#0", "lost:convoys"), &Cell::Value(Value::Zero));
+    assert_eq!(cell(feb_0, "KRR#0", "lost"), &Cell::Value(Value::Zero));
+    assert_eq!(stream.at(FEB, key(0, LOST, SHIPS)), Held::Value(0));
+
+    let feb_1 = &by_hour[&(FEB + 1)];
+    let feb_uncounted = uncounted_note(SHIPS, 1);
+    assert_eq!(cell(feb_1, "KRR#0", "lost:ships"), &at_least(2, &feb_uncounted), "only Feb's new refusal applies while reads are continuous");
+    assert_eq!(cell(feb_1, "KRR#0", "lost:convoys"), &count(4));
+    assert_eq!(cell(feb_1, "KRR#0", "lost"), &at_least(6, &feb_uncounted));
+    assert!(matches!(stream.at(FEB + 1, key(0, LOST, SHIPS)), Held::AtLeast(2, why) if *why == *feb_uncounted));
+
+    assert!(by_hour[&(FEB + 2)].missing.is_some());
+    assert!(matches!(stream.dark(FEB + 2), Some(Dark::Blind(_))));
+
+    let feb_3 = &by_hour[&(FEB + 3)];
+    let resumed_note = format!("{} {}", retention_note(SHIPS, i64::from(FEB - 2)), feb_uncounted);
+    assert_eq!(cell(feb_3, "KRR#0", "lost:ships"), &at_least(2, &resumed_note), "an unread hour in Feb restores the retention warning");
+    assert!(matches!(stream.at(FEB + 3, key(0, LOST, SHIPS)), Held::AtLeast(2, why) if *why == *resumed_note));
+
+    let cuts = [2, 6];
+    check_dataset(&campaign, reg, &month_instance, &cuts).unwrap();
+    check_carried(&campaign, reg, &month_instance, &cuts).unwrap();
+    assert_pin(&campaign, reg, &month_instance, &cuts, 1, "16793 bytes f81a6b507754e89077ba2493f1a887597fb265399141d944f474caae6b529c1e");
+}
+
+#[test]
+fn naval_losses_month_mode_withholds_when_month_opening_precedes_stretch() {
+    let first = FEB + 2;
+    let last = FEB + 4;
+    let recorded = recording(2, |s, ordinal| {
+        let h = ordinal as i32;
+        if !(first..=last).contains(&h) {
+            return;
+        }
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(
+            s,
+            TableId::NavalLossTotals,
+            &[run(SHIPS, true, FEB - 10, None), run(CONVOYS, true, FEB - 10, None), total(0, KRR, LOST, SHIPS, 4, 0)],
+        );
+    });
+    let stretches = vec![(0, first, last)];
+    let tenures = Arc::new(dataset::tenures::Tenures::read(&recorded, &stretches));
+    let camp = Campaign { facts: Facts { tenures, ..facts() }, recording: recorded, stretches, span: Span::new(first, last).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Chain(&losses::DATASET);
+    let month_instance = LOSSES.instance(LOSSES.params([(PERIOD_PARAM.name, "month")]).unwrap());
+    let by_hour = states(&camp, reg, &month_instance);
+    assert_eq!(not_recorded(cell(&by_hour[&first], "KRR#0", "lost:ships")), Some(MONTH_OPENING_MISSING));
+    assert_eq!(not_recorded(cell(&by_hour[&first], "KRR#0", "lost")), Some(MONTH_OPENING_MISSING));
+}
+
+#[test]
+fn naval_losses_race_and_lines_wire_period_kind_attribution_and_split() {
+    let campaign = month_campaign();
+    let reg = Registration::Chain(&losses::DATASET);
+
+    let race = &losses_view::RACE;
+    race.hosted().unwrap();
+    assert_eq!((race.kind, race.view, race.title, race.label, race.group), ("naval-losses", "race", "Naval losses", "Race", "Navy"));
+    let lines = &losses_view::LINES;
+    lines.hosted().unwrap();
+
+    let month_opts = race
+        .options([
+            ("period".to_owned(), OptionValue::Choice(Arc::from("month"))),
+            ("kind".to_owned(), OptionValue::Choice(Arc::from("both"))),
+            ("attribution".to_owned(), OptionValue::Choice(Arc::from("lost"))),
+            ("split".to_owned(), OptionValue::Toggle(true)),
+        ])
+        .unwrap();
+    let race_sources = race.sources(&month_opts).unwrap();
+    assert_eq!(race_sources[0].params.get("period"), Some("month"));
+    let lines_month = lines.options([("period".to_owned(), OptionValue::Choice(Arc::from("month")))]).unwrap();
+    assert_eq!(lines.sources(&lines_month).unwrap()[0].params.get("period"), Some("month"));
+
+    let by_hour = states(&campaign, reg, &race_sources[0]);
+    let Program::Bars(bind_fn) = race.program else { panic!("expected bars program") };
+    let split_model = project_population(&bind_fn(&month_opts), &by_hour[&(FEB + 1)].table, &bar_pop(&by_hour[&(FEB + 1)]), FEB + 1).unwrap();
+    let value_col = split_model.rows.column(widget_bars::col::VALUE).unwrap();
+    assert_eq!(split_model.rows.columns()[value_col].label.as_ref(), "Ships and convoys lost");
+    assert_eq!(split_model.spec.0.unit.as_deref(), Some("ships and convoys"));
+    let split_labels: Vec<&str> = split_model
+        .rows
+        .columns()
+        .iter()
+        .filter(|c| c.key.starts_with(widget_bars::col::PART))
+        .map(|c| c.label.as_ref())
+        .collect();
+    assert_eq!(split_labels, vec!["Ships", "Convoys"]);
+
+    let ships_sunk_opts = race
+        .options([
+            ("period".to_owned(), OptionValue::Choice(Arc::from("month"))),
+            ("kind".to_owned(), OptionValue::Choice(Arc::from("ships"))),
+            ("attribution".to_owned(), OptionValue::Choice(Arc::from("sunkBy"))),
+        ])
+        .unwrap();
+    let sunk_model = project_population(&bind_fn(&ships_sunk_opts), &by_hour[&(FEB + 1)].table, &bar_pop(&by_hour[&(FEB + 1)]), FEB + 1).unwrap();
+    let sunk_col = sunk_model.rows.column(widget_bars::col::VALUE).unwrap();
+    assert_eq!(sunk_model.rows.columns()[sunk_col].label.as_ref(), "Ships sunk by");
+    assert_eq!(sunk_model.spec.0.unit.as_deref(), Some("ships"));
+}
+
+#[test]
+fn naval_sunk_classes_canonicalises_orders_reconciles_and_projects_mix_in_running_and_month_modes() {
+    let campaign = month_campaign();
+    let reg = Registration::Chain(&sunk_classes::DATASET);
+
+    let running_lost = SUNK_CLASSES.instance(SUNK_CLASSES.defaults());
+    let by_running = states(&campaign, reg, &running_lost);
+
+    let h_feb1 = &by_running[&(FEB + 1)];
+    let part_cols: Vec<(&str, &str)> = h_feb1
+        .table
+        .columns()
+        .iter()
+        .filter(|c| c.key.starts_with(dataset::catalogue::PART))
+        .map(|c| (c.key.as_ref(), c.label.as_ref()))
+        .collect();
+    assert_eq!(
+        part_cols,
+        vec![
+            ("part:ship:zz_skiff", "Korr Skiff"),
+            ("part:ship:zz_corvette", "Fast Corvette"),
+            ("part:ship:zz_ironclad", "Ironclad Hull"),
+            ("part:ship::token/99", UNAVAILABLE),
+            (CONVOY_PART, "Convoys"),
+        ],
+        "case-variant tokens canonicalise into one class, authored naval sub-units follow naval_order, unresolved tokens stay separate, and convoys follow"
+    );
+    let ship_note = format!("{} {}", retention_note(SHIPS, i64::from(FEB - 2)), uncounted_note(SHIPS, 2));
+    assert_eq!(cell(h_feb1, "KRR#0", "ships"), &at_least(5, &ship_note));
+    assert_eq!(cell(h_feb1, "KRR#0", "convoys"), &count(7));
+    assert_eq!(cell(h_feb1, "KRR#0", "both"), &at_least(12, &ship_note));
+    assert_eq!(cell(h_feb1, "KRR#0", "composition"), &Cell::Empty);
+    assert_eq!(cell(h_feb1, "KRR#0", "part:ship:zz_skiff"), &at_least(2, &ship_note));
+    assert_eq!(cell(h_feb1, "KRR#0", "part:ship:zz_corvette"), &at_least(1, &ship_note));
+    assert_eq!(cell(h_feb1, "KRR#0", "part:ship:zz_ironclad"), &at_least(1, &ship_note));
+    assert_eq!(cell(h_feb1, "KRR#0", "part:ship::token/99"), &at_least(1, &ship_note));
+    assert_eq!(cell(h_feb1, "KRR#0", CONVOY_PART), &count(7));
+
+    let h_no_tokens = &by_running[&(FEB + 4)];
+    assert!(h_no_tokens.population.breakdown.is_some(), "missing LexicalTokens refuses breakdown while keeping totals");
+    assert_eq!(cell(h_no_tokens, "KRR#0", "ships"), &at_least(5, &ship_note));
+    assert!(matches!(cell(h_no_tokens, "KRR#0", "composition"), Cell::Text(TextValue::NotRecorded(_))));
+
+    let h_no_sunk = &by_running[&(FEB + 5)];
+    assert!(h_no_sunk.population.breakdown.is_some(), "missing SunkShips refuses breakdown while keeping totals");
+    assert_eq!(cell(h_no_sunk, "KRR#0", "ships"), &at_least(5, &ship_note));
+
+    let month_lost = SUNK_CLASSES.instance(SUNK_CLASSES.params([(PERIOD_PARAM.name, "month")]).unwrap());
+    let by_month = states(&campaign, reg, &month_lost);
+    let m_feb1 = &by_month[&(FEB + 1)];
+    let month_part_cols: Vec<&str> = m_feb1
+        .table
+        .columns()
+        .iter()
+        .filter(|c| c.key.starts_with(dataset::catalogue::PART))
+        .map(|c| c.key.as_ref())
+        .collect();
+    assert_eq!(month_part_cols, vec!["part:ship:zz_corvette", "part:ship::token/99", CONVOY_PART], "month mode shows only classes sunk in Feb plus convoys");
+    let feb_note = uncounted_note(SHIPS, 1);
+    assert_eq!(cell(m_feb1, "KRR#0", "ships"), &at_least(2, &feb_note));
+    assert_eq!(cell(m_feb1, "KRR#0", "part:ship:zz_corvette"), &at_least(1, &feb_note));
+    assert_eq!(cell(m_feb1, "KRR#0", "part:ship::token/99"), &at_least(1, &feb_note));
+    assert_eq!(cell(m_feb1, "KRR#0", CONVOY_PART), &count(4));
+
+    let running_sunk = SUNK_CLASSES.instance(SUNK_CLASSES.params([(ATTRIBUTION_PARAM.name, "sunkBy")]).unwrap());
+    let by_sunk = states(&campaign, reg, &running_sunk);
+    let s_feb1 = &by_sunk[&(FEB + 1)];
+    assert_eq!(cell(s_feb1, "MNN#1", "composition"), &Cell::Empty, "cause_record=1 ship excluded from sunkBy reconciles cleanly");
+    assert_eq!(cell(s_feb1, "MNN#1", "part:ship:zz_skiff"), &at_least(2, &retention_note(SHIPS, i64::from(FEB - 2))));
+    assert_eq!(cell(s_feb1, "MNN#1", "part:ship:zz_corvette"), &at_least(1, &retention_note(SHIPS, i64::from(FEB - 2))));
+    assert_eq!(cell(s_feb1, "MNN#1", "part:ship::token/99"), &at_least(1, &retention_note(SHIPS, i64::from(FEB - 2))));
+
+    let mix = &losses_view::MIX;
+    mix.hosted().unwrap();
+    assert_eq!((mix.kind, mix.view, mix.title, mix.label, mix.group), ("naval-losses", "mix", "Naval losses", "Mix", "Navy"));
+    let Program::Bars(bind_fn) = mix.program else { panic!("expected bars program for mix") };
+
+    let mix_both = mix.options([]).unwrap();
+    let mix_sources = mix.sources(&mix_both).unwrap();
+    assert_eq!((mix_sources[0].params.get("attribution"), mix_sources[0].params.get("period")), (Some("lost"), Some("running")));
+    let both_model = project_population(&bind_fn(&mix_both), &h_feb1.table, &bar_pop(h_feb1), FEB + 1).unwrap();
+    let both_whole = both_model.rows.column(widget_bars::col::WHOLE).unwrap();
+    assert_eq!(both_model.rows.columns()[both_whole].label.as_ref(), "Ships and convoys lost");
+    let both_parts: Vec<&str> = both_model
+        .rows
+        .columns()
+        .iter()
+        .filter(|c| c.key.starts_with(widget_bars::col::PART))
+        .map(|c| c.label.as_ref())
+        .collect();
+    assert_eq!(both_parts.len(), 5);
+
+    let mix_ships = mix.options([("kind".to_owned(), OptionValue::Choice(Arc::from("ships")))]).unwrap();
+    let ships_model = project_population(&bind_fn(&mix_ships), &h_feb1.table, &bar_pop(h_feb1), FEB + 1).unwrap();
+    let ships_whole = ships_model.rows.column(widget_bars::col::WHOLE).unwrap();
+    assert_eq!(ships_model.rows.columns()[ships_whole].label.as_ref(), "Ships lost");
+    let ships_parts: Vec<&str> = ships_model
+        .rows
+        .columns()
+        .iter()
+        .filter(|c| c.key.starts_with(widget_bars::col::PART))
+        .map(|c| c.label.as_ref())
+        .collect();
+    assert_eq!(ships_parts.len(), 4);
+    assert!(!ships_parts.contains(&"Convoys"));
+
+    let mix_convoys = mix.options([("kind".to_owned(), OptionValue::Choice(Arc::from("convoys")))]).unwrap();
+    let convoys_model = project_population(&bind_fn(&mix_convoys), &h_feb1.table, &bar_pop(h_feb1), FEB + 1).unwrap();
+    let convoys_whole = convoys_model.rows.column(widget_bars::col::WHOLE).unwrap();
+    assert_eq!(convoys_model.rows.columns()[convoys_whole].label.as_ref(), "Convoys lost");
+    let convoys_parts: Vec<&str> = convoys_model
+        .rows
+        .columns()
+        .iter()
+        .filter(|c| c.key.starts_with(widget_bars::col::PART))
+        .map(|c| c.label.as_ref())
+        .collect();
+    assert_eq!(convoys_parts, vec!["Convoys"]);
+
+    let cuts = [2, 6];
+    check_dataset(&campaign, reg, &running_lost, &cuts).unwrap();
+    check_carried(&campaign, reg, &running_lost, &cuts).unwrap();
+    assert_pin(&campaign, reg, &running_lost, &cuts, 1, "19625 bytes 7bcb8123873c05005d4f3000f199d94dbd96089c6c1dcb74b8929d6eadee023d");
+}
+
+#[test]
+fn naval_sunk_classes_month_is_carried_and_pinned() {
+    let campaign = month_campaign();
+    let reg = Registration::Chain(&sunk_classes::DATASET);
+    let month_lost = SUNK_CLASSES.instance(SUNK_CLASSES.params([(PERIOD_PARAM.name, "month")]).unwrap());
+    let cuts = [2, 6];
+    check_dataset(&campaign, reg, &month_lost, &cuts).unwrap();
+    check_carried(&campaign, reg, &month_lost, &cuts).unwrap();
+    assert_pin(&campaign, reg, &month_lost, &cuts, 1, "14649 bytes ae2560747f53d3955384d5090b3711b6478b974ac846a706655529694e0dcaa1");
+}
+
+#[test]
+fn naval_sunk_classes_withholds_unreconciled_ship_breakdown_while_keeping_totals() {
+    let recorded = recording(1, |s, h| {
+        if h > 2 {
+            return;
+        }
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR)]);
+        snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }]);
+        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 10, literal: b"zz_skiff".to_vec() }]);
+        let totals = vec![run(SHIPS, true, 0, None), run(CONVOYS, true, 0, None), total(0, KRR, LOST, SHIPS, if h == 0 { 0 } else { 4 }, 0)];
+        snapshot(s, TableId::NavalLossTotals, &totals);
+        let entries = if h == 0 { Vec::new() } else { vec![sunk_entry(b"OnlyOne", KRR, MNN, 1, 10, 0)] };
+        snapshot(s, TableId::SunkShips, &[SunkShipsRow { entries }]);
+    });
+    let stretches = vec![(0, 0, 2)];
+    let tenures = Arc::new(dataset::tenures::Tenures::read(&recorded, &stretches));
+    let camp = Campaign { facts: Facts { tenures, ..class_facts() }, recording: recorded, stretches, span: Span::new(0, 2).unwrap(), witnessed: BTreeMap::new() };
+    let reg = Registration::Chain(&sunk_classes::DATASET);
+    let by_hour = states(&camp, reg, &SUNK_CLASSES.instance(SUNK_CLASSES.defaults()));
+    let h1 = &by_hour[&1];
+    assert_eq!(cell(h1, "KRR#0", "ships"), &count(4));
+    assert!(matches!(cell(h1, "KRR#0", "composition"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == NOT_RECONCILED));
+    assert_eq!(not_recorded(cell(h1, "KRR#0", "part:ship:zz_skiff")), Some(NOT_RECONCILED));
 }
