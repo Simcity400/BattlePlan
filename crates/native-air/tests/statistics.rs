@@ -252,5 +252,5 @@ fn air_statistics_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&statistics::DATASET);
     let instance = STATISTICS.instance(STATISTICS.defaults());
     check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    assert_pin(&campaign, registration, &instance, &[24, 48], 1, "PENDING");
+    assert_pin(&campaign, registration, &instance, &[24, 48], 1, "11546 bytes fb73cefa597fb478d9db50a712d27b407fa5d5091fd8e2a7d657e41ff15c844e");
 }

@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark as ReadDark, Held as ReadHeld, assert_pin, check_dataset, series_at, states};
+use bake::testing::{Dark as ReadDark, Held as ReadHeld, assert_pin, check_dataset, series, states};
 use dataset::chart_read::{self, Edge, Source};
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::level::{self, LEVELS, bucket_start, level_span};
 use dataset::rows::count;
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use dataset::testing::{Campaign, recording, snapshot};
+use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_air::superiority::{self, COL_ENEMY, COL_FRIENDLY, COL_NAME, COL_SHARE, NEGATIVE_SCORE, SHARED_SLOT, SUPERIORITY, row_id};
 use native_air::superiority_region::{self, REGION};
@@ -55,13 +55,18 @@ fn facts() -> Facts {
         names.insert(format!("ZZ_SKY_{id}"), format!("Sky Reach {id}"));
     }
     let mut identities = Identities::default();
-    identities.add("KQA", 0, Identity { name: Some(Arc::from("Zedland")), paint: Some(Paint::Series(3)), flag: None });
-    identities.add("KQB", 0, Identity { name: Some(Arc::from("Bexmark")), paint: Some(Paint::Series(1)), flag: None });
-    identities.add("KQC", 0, Identity { name: Some(Arc::from("Crestvale")), paint: Some(Paint::Series(2)), flag: None });
-    identities.add("KQD", 0, Identity { name: Some(Arc::from("Vornia")), paint: Some(Paint::Series(4)), flag: None });
+    identities.known(0, 1_000);
+    for (tag, name, paint) in [
+        ("KQA", "Zedland", Paint::Series(3)),
+        ("KQB", "Bexmark", Paint::Series(1)),
+        ("KQC", "Crestvale", Paint::Series(2)),
+        ("KQD", "Vornia", Paint::Series(4)),
+    ] {
+        identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint, art: None });
+    }
     for i in 0..8 {
         let tag = format!("ZZ{i}");
-        identities.add(tag.as_str(), 0, Identity { name: Some(Arc::from(format!("Realm {i}"))), paint: Some(Paint::Series(i as u8)), flag: None });
+        identities.push(tag.as_str(), 0, Identity { name: TextValue::Known(Text::new(format!("Realm {i}")).unwrap()), paint: Paint::Series(i as u8), art: None });
     }
     Facts {
         identities: Arc::new(identities),
@@ -170,7 +175,7 @@ fn superiority_dataset_v2_records_scores_share_series_refusals_and_gaps() {
     assert!(by_hour[&4].missing.is_some());
     assert_eq!(by_hour[&5].missing, None);
 
-    let s = series_at(&campaign, reg, &instance, 5);
+    let s = series(&campaign, reg, &instance);
     assert_eq!(s.at(0, row_id(4, 7)), ReadHeld::Value(7_500));
     assert_eq!(s.at(0, row_id(4, 8)), ReadHeld::Value(5_250));
     assert!(matches!(s.at(0, row_id(4, 12)), ReadHeld::Missing(why) if why.contains(NEGATIVE_SCORE)));
@@ -184,7 +189,7 @@ fn superiority_dataset_v2_records_scores_share_series_refusals_and_gaps() {
 }
 
 fn holder_row(number: u32, slot: u32, id: u32, tag: &str) -> TagHolderRow {
-    TagHolderRow { number, slot, id, tag: tag.as_bytes().to_vec() }
+    holder(tag, number, slot, id)
 }
 
 fn tag_name(number: u32, tag: &str) -> TagNameRow {
@@ -609,7 +614,7 @@ fn air_superiority_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&superiority::DATASET);
     let instance = SUPERIORITY.instance(SUPERIORITY.defaults());
     check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    assert_pin(&campaign, registration, &instance, &[24, 48], 2, "PENDING");
+    assert_pin(&campaign, registration, &instance, &[24, 48], 2, "18553 bytes b748e668c06c824926ccfd5884f4c6578daac66bcdc6892207f9948ba730e724");
 }
 
 #[test]
@@ -618,5 +623,5 @@ fn air_superiority_sides_stored_bytes_and_version_pin() {
     let sides_reg = Registration::Chain(&superiority_sides::DATASET);
     let sides_inst = SUPERIORITY_SIDES.instance(SUPERIORITY_SIDES.defaults());
     check_dataset(&sides_camp, sides_reg, &sides_inst, &[24, 48]).unwrap();
-    assert_pin(&sides_camp, sides_reg, &sides_inst, &[24, 48], 1, "PENDING");
+    assert_pin(&sides_camp, sides_reg, &sides_inst, &[24, 48], 1, "2412 bytes d8acb0639b8715487b3f8b2b9299efbfec798791d335b6212e68d0fa2f442976");
 }
