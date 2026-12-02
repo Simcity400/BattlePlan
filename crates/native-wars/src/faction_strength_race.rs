@@ -89,7 +89,7 @@ mod tests {
         let at_hour = |h: i32| {
             let mut held = BTreeMap::new();
             if let Some(dark) = read.dark(h) {
-                held.insert(RECORDED, Held::Dark(dark));
+                held.insert(RECORDED, Held::Dark(dark.clone()));
             } else {
                 for id in [EMBER, GREY] {
                     let v = read.at(h, id);

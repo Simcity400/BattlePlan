@@ -202,7 +202,7 @@ impl FactionRules {
         };
         match self.names.text(spelling) {
             TextValue::Known(text) | TextValue::Partial { text, .. } => TextValue::Partial { text, reason: reason(fallback_reason), bound: Bound::Partial },
-            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => match Text::new(spelling) {
+            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) | TextValue::Pending(_) => match Text::new(spelling) {
                 Ok(text) => TextValue::Partial { text, reason: reason(fallback_reason), bound: Bound::Partial },
                 Err(_) => TextValue::NotRecorded(reason(fallback_reason)),
             },
@@ -213,7 +213,7 @@ impl FactionRules {
         match self.fallback_name(tokens, group, "Faction upgrade group", GROUP_DEF_FALLBACK) {
             TextValue::Known(t) => (t.as_str().to_owned(), None),
             TextValue::Partial { text, reason, .. } => (text.as_str().to_owned(), Some(reason.as_str().to_owned())),
-            TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => ("Upgrade group not recorded".to_owned(), Some(why.as_str().to_owned())),
+            TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why) => ("Upgrade group not recorded".to_owned(), Some(why.as_str().to_owned())),
         }
     }
 
@@ -271,7 +271,7 @@ impl FactionRules {
             .unwrap_or_else(|| self.names.text(spelling));
         let named = match resolved {
             TextValue::Known(text) | TextValue::Partial { text, .. } => TextValue::Partial { text, reason: reason(PROJECT_DEF_FALLBACK), bound: Bound::Partial },
-            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => match Text::new(spelling) {
+            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) | TextValue::Pending(_) => match Text::new(spelling) {
                 Ok(text) => TextValue::Partial { text, reason: reason(PROJECT_DEF_FALLBACK), bound: Bound::Partial },
                 Err(_) => TextValue::NotRecorded(reason(PROJECT_DEF_FALLBACK)),
             },
@@ -300,7 +300,7 @@ impl FactionRules {
             Some(c) => match c.cells[0].text() {
                 Some(TextValue::Known(t)) => (t.as_str().to_owned(), None),
                 Some(TextValue::Partial { text, reason, .. }) => (text.as_str().to_owned(), Some(reason.as_str().to_owned())),
-                Some(TextValue::NotRecorded(why) | TextValue::NotApplicable(why)) => ("Member name not recorded".to_owned(), Some(why.as_str().to_owned())),
+                Some(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why)) => ("Member name not recorded".to_owned(), Some(why.as_str().to_owned())),
                 None => ("Member name not recorded".to_owned(), Some("No country name recorded".to_owned())),
             },
             None => ("Member name not recorded".to_owned(), Some(format!("No country holds slot {slot} at this hour"))),
