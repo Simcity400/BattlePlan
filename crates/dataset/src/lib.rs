@@ -29,6 +29,7 @@ pub mod tenures;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
+pub use widget_core::Scale;
 pub use commands::Commands;
 pub use descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamError, ParamSpec, Params, Shape, TAG};
 pub use fold::{Dataset, Facts, Fold, Hour, Seed, Stored};

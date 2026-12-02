@@ -1720,7 +1720,7 @@ pub(crate) fn refused_models() -> Vec<(&'static str, Option<&'static str>, TimeC
 }
 
 fn reading_of(units: i64) -> widget_core::model::Reading {
-    widget_core::model::Reading::Value { units, scale: 0, bound: None, reason: 0 }
+    widget_core::model::Reading::Value { units: i128::from(units), scale: 0, bound: None, reason: 0 }
 }
 
 pub(crate) fn refused_deltas() -> Vec<(&'static str, &'static str, &'static str, TimeChartModel, TimeChartDelta)> {
@@ -2226,7 +2226,7 @@ fn extents_of(h: &widget_core::model::series::History, shift: u32, count: usize)
             let mut e: Option<(i64, i64)> = None;
             h.runs(b << shift, (b + 1) << shift, |_, _, r| {
                 if let Some(Reading::Value { units, scale: s, .. }) = r {
-                    let u = units * 10i64.pow(u32::from(scale - s));
+                    let u = i64::try_from(units * 10i128.pow(u32::from(scale - s))).unwrap();
                     e = Some(e.map_or((u, u), |(lo, hi)| (lo.min(u), hi.max(u))));
                 }
             });

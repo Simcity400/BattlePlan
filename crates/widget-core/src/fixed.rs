@@ -53,6 +53,77 @@ const fn pow10(exp: u8) -> i128 {
     value
 }
 
+const fn pow5(exp: u8) -> i128 {
+    let mut value = 1_i128;
+    let mut at = 0;
+    while at < exp {
+        value *= 5;
+        at += 1;
+    }
+    value
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scale {
+    Decimal(u8),
+    Binary(u8),
+}
+
+impl Default for Scale {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
+impl Scale {
+    pub const ONE: Scale = Scale::Decimal(0);
+
+    pub const fn decimal(decimals: u8) -> Scale {
+        Scale::Decimal(decimals)
+    }
+
+    pub const fn binary(bits: u8) -> Scale {
+        Scale::Binary(bits)
+    }
+
+    pub const fn decimals(self) -> u8 {
+        match self {
+            Scale::Decimal(d) | Scale::Binary(d) => d,
+        }
+    }
+
+    pub const fn denominator(self) -> Option<i128> {
+        match self {
+            Scale::Decimal(d) if d <= MAX_SCALE => Some(pow10(d)),
+            Scale::Binary(b) if b <= MAX_SCALE => Some(1_i128 << b),
+            _ => None,
+        }
+    }
+
+    pub fn fixed(self, raw: i64) -> Result<Fixed, NumberError> {
+        match self {
+            Scale::Decimal(d) => Fixed::from_i64(raw, d),
+            Scale::Binary(b) => {
+                if b > MAX_SCALE {
+                    return Err(NumberError::ScaleTooLarge);
+                }
+                if raw == 0 {
+                    return Ok(Fixed::ZERO);
+                }
+                let k = raw.trailing_zeros().min(u32::from(b));
+                let shift = b - k as u8;
+                let reduced = raw >> k;
+                let units = i128::from(reduced).checked_mul(pow5(shift)).ok_or(NumberError::OutOfRange)?;
+                Fixed::new(units, shift)
+            }
+        }
+    }
+
+    pub fn plotted(self, raw: i64) -> f32 {
+        self.fixed(raw).map_or(f32::NAN, Fixed::plotted)
+    }
+}
+
 impl Fixed {
     pub const ZERO: Fixed = Fixed { units: 0, scale: 0 };
 

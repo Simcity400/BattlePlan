@@ -549,7 +549,7 @@ impl TimeChartModel {
         let point = line.history.at(at);
         if let Some((a, z)) = partly {
             let exact = match point.map(|p| p.reading) {
-                Some(widget_core::model::Reading::Value { units, scale, .. }) => Fixed::new(i128::from(units), scale).ok().map(|f| (f, f)),
+                Some(widget_core::model::Reading::Value { units, scale, .. }) => Fixed::new(units, scale).ok().map(|f| (f, f)),
                 _ => None,
             };
             let sum = Summary::held(point.as_ref().map(|p| &p.reading));
@@ -760,7 +760,7 @@ fn counted(bands: u64, clones: u64) {
 
 fn added(r: &widget_core::model::Reading) -> Option<Value> {
     match *r {
-        widget_core::model::Reading::Value { units, scale, .. } => Fixed::new(i128::from(units), scale).ok().map(Value::known),
+        widget_core::model::Reading::Value { units, scale, .. } => Fixed::new(units, scale).ok().map(Value::known),
         widget_core::model::Reading::Gap { .. } => Some(Value::NotRecorded(Reason::new(GAP_READING).ok()?)),
     }
 }
