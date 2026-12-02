@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
@@ -30,6 +29,7 @@ const REHELD: &str = "The chosen country changes slot at this hour, so the lanes
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 const SHARE_OUT_OF_RANGE: &str = "The stored air superiority share lies outside 0..=100%.";
+const PARTIAL_BUCKET: &str = "Some readings in these hours are partial; a finer zoom shows each hour.";
 const REGION_NAME_ABSENT: &str = "This air region is not in air.superiority at the playhead hour, so its localised name is not shown here";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected again";
@@ -54,13 +54,21 @@ fn share_scale() -> Scale {
         .unit("%")
 }
 
+fn share_fixed(bps: i64) -> Option<Fixed> {
+    (0..=10_000).contains(&bps).then(|| Fixed::from_i64(bps, 2).ok()).flatten()
+}
+
 fn known_tile(bps: i64) -> Tile {
-    if !(0..=10_000).contains(&bps) {
-        return Tile::Level(Value::NotRecorded(reason(SHARE_OUT_OF_RANGE)));
+    match share_fixed(bps) {
+        Some(fixed) => Tile::Level(Value::known(fixed)),
+        None => Tile::Level(Value::NotRecorded(reason(SHARE_OUT_OF_RANGE))),
     }
-    match Fixed::from_i64(bps, 2) {
-        Ok(fixed) => Tile::Level(Value::known(fixed)),
-        Err(_) => Tile::Level(Value::NotRecorded(reason(SHARE_OUT_OF_RANGE))),
+}
+
+fn at_least_tile(bps: i64, why: &str) -> Tile {
+    match share_fixed(bps) {
+        Some(fixed) => Tile::Level(Value::partial(fixed, reason(why), Bound::AtLeast)),
+        None => Tile::Level(Value::NotRecorded(reason(SHARE_OUT_OF_RANGE))),
     }
 }
 
@@ -98,6 +106,7 @@ fn region_names(beside: &Beside<'_>) -> (HashMap<u32, TextValue>, String) {
 fn held_tile(held: &Held) -> Option<Tile> {
     match held {
         Held::Value(v) => Some(known_tile(*v)),
+        Held::AtLeast(v, why) => Some(at_least_tile(*v, why)),
         Held::Missing(why) => Some(Tile::Level(Value::NotRecorded(reason(why)))),
         Held::Dark(_) | Held::Absent => None,
     }
@@ -106,14 +115,20 @@ fn held_tile(held: &Held) -> Option<Tile> {
 fn summarised_tile(bucket: &Bucket) -> Option<Tile> {
     let sum = &bucket.sum;
     if let Some(why) = views::lanes::mixed(bucket) {
-        return Some(match known_tile(sum.last) {
-            Tile::Level(Value::Known(n)) => Tile::Level(Value::partial(n.get(), reason(&why), Bound::Partial)),
-            Tile::Level(Value::Zero) => Tile::Level(Value::partial(Fixed::ZERO, reason(&why), Bound::Partial)),
-            other => other,
+        return Some(match share_fixed(sum.last) {
+            Some(fixed) => Tile::Level(Value::partial(fixed, reason(&why), Bound::Partial)),
+            None => Tile::Level(Value::NotRecorded(reason(SHARE_OUT_OF_RANGE))),
         });
     }
     if sum.has_value() {
-        return Some(known_tile(sum.last));
+        return Some(if sum.is_partial() {
+            match share_fixed(sum.last) {
+                Some(fixed) => Tile::Level(Value::partial(fixed, reason(PARTIAL_BUCKET), Bound::Partial)),
+                None => Tile::Level(Value::NotRecorded(reason(SHARE_OUT_OF_RANGE))),
+            }
+        } else {
+            known_tile(sum.last)
+        });
     }
     if sum.flags & flag::MISSING == 0 {
         return None;
