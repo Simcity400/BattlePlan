@@ -217,7 +217,21 @@ class AppImage(Fixture):
 
     def test_an_unpinned_or_foreign_runtime_is_refused_by_name(self):
         pin = rl.load_manifest(pack_appimage.MANIFEST)["runtime"]
-        self.assertRegex(pack_appimage.runtime_problems(self.root / "runtime", pin)[0], "not pinned yet")
+        self.assertEqual(pin["release"], "20251108")
+        self.assertEqual(pin["size"], 944632)
+        self.assertEqual(pin["sha256"], "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d")
+        self.assertTrue(pin["notices"])
+        extra = [{"name": pin["name"], "use": "Starts the AppImage.", "files": notice["files"]} for notice in pin["notices"]]
+        notices_text = rl.notices(rl.notice_sections(extra)).decode()
+        self.assertIn(pin["name"], notices_text)
+        self.assertIn("squashfuse", notices_text)
+
+        unpinned = {**pin, "release": None, "size": None, "sha256": None}
+        self.assertRegex(pack_appimage.runtime_problems(self.root / "runtime", unpinned)[0], "not pinned yet")
+        no_notices = {**pin, "notices": []}
+        self.assertRegex(pack_appimage.runtime_problems(self.root / "runtime", no_notices)[0], "no redistribution notices")
+        self.assertRegex(pack_appimage.runtime_problems(self.root / "absent", pin)[0], "does not exist")
+
         runtime = stand_in_elf(self.root / "runtime")
         pinned = {**pin, "release": "invented-1", "size": runtime.stat().st_size, "sha256": rl.sha256_file(runtime)}
         self.assertEqual(pack_appimage.runtime_problems(runtime, pinned), ["AppImage runtime " + str(runtime) + " does not carry the Type 2 magic"])
@@ -228,6 +242,13 @@ class AppImage(Fixture):
         pinned.update(size=runtime.stat().st_size, sha256=rl.sha256_file(runtime))
         self.assertEqual(pack_appimage.runtime_problems(runtime, pinned), [])
 
+        arm_runtime = stand_in_elf(self.root / "arm-runtime", machine=0xB7)
+        arm_bytes = bytearray(arm_runtime.read_bytes())
+        arm_bytes[8:11] = b"AI\x02"
+        arm_runtime.write_bytes(bytes(arm_bytes))
+        arm_pin = {**pinned, "size": arm_runtime.stat().st_size, "sha256": rl.sha256_file(arm_runtime)}
+        self.assertRegex(pack_appimage.runtime_problems(arm_runtime, arm_pin)[0], "not built for x86-64")
+
     def test_a_listing_names_a_non_root_owner_and_a_loose_directory(self):
         listing = ("drwxr-xr-x 0/0                41 2025-12-02 00:00 squashfs-root\n"
                    "lrwxrwxrwx 0/0                29 2025-12-02 00:00 squashfs-root/AppRun -> usr/lib/battleplan/battleplan\n"
@@ -237,6 +258,43 @@ class AppImage(Fixture):
             "squashfs-root/battleplan.png is owned by 1000/1000, not root",
             "directory squashfs-root/usr has mode drwxrwxrwx, not drwxr-xr-x",
         ])
+
+    def test_smoke_detects_desktop_registrations_and_runtime_shared_libs(self):
+        home = self.root / "home"
+        xdg = self.root / "xdg"
+        home.mkdir()
+        xdg.mkdir()
+        self.assertEqual(smoke_appimage.desktop_registration_problems(home, xdg), [])
+        desktop = home / ".local" / "share" / "applications" / "battleplan.desktop"
+        desktop.parent.mkdir(parents=True)
+        desktop.write_text("[Desktop Entry]\n")
+        found = smoke_appimage.desktop_registration_problems(home, xdg)
+        self.assertEqual(len(found), 1)
+        self.assertIn("applications/battleplan.desktop", found[0])
+
+        self.assertEqual(smoke_appimage.runtime_needed_problems(" 0x000000000000000c (INIT) 0x5000\n"), [])
+        self.assertIn("libfuse.so.2", smoke_appimage.runtime_needed_problems(" 0x0000000000000001 (NEEDED) Shared library: [libfuse.so.2]\n")[0])
+
+    def test_appimage_manifest_approval_names_missing_extra_and_moved_entries(self):
+        manifest = rl.load_manifest(pack_appimage.MANIFEST)
+        entries = [
+            rl.Entry(
+                path=spec["path"],
+                type=spec["type"],
+                mode=spec.get("mode", "0777"),
+                target=spec.get("target"),
+                size=spec.get("size"),
+                sha256=spec.get("sha256"),
+            )
+            for spec in manifest["entries"]
+            if spec["id"] != "A3"
+        ]
+        entries[0] = rl.Entry(**{**entries[0].__dict__, "target": "/usr/lib/battleplan/battleplan"})
+        entries.append(rl.Entry(path="usr/lib/battleplan/libdxil.so", type="file", mode="0644", size=1, sha256="0" * 64))
+        problems = "\n".join(rl.approval_problems(manifest, entries))
+        self.assertIn(".DirIcon is approved but not in the package", problems)
+        self.assertIn("usr/lib/battleplan/libdxil.so is in the package but not in the approved manifest", problems)
+        self.assertIn("AppRun points to /usr/lib/battleplan/battleplan, approved as usr/lib/battleplan/battleplan", problems)
 
 
 if __name__ == "__main__":

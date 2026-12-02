@@ -13,6 +13,7 @@ pub mod headless;
 pub mod input;
 pub mod io;
 pub mod lane;
+pub mod linux_update;
 pub mod map;
 pub mod pool;
 pub mod progress;

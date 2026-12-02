@@ -18,6 +18,7 @@ notify.workspace = true
 same-file.workspace = true
 app-harness.workspace = true
 app-state.workspace = true
+app-update-linux.workspace = true
 bake.workspace = true
 content-reader-layers.workspace = true
 dashboard-base.workspace = true
