@@ -159,7 +159,7 @@ pub fn layout_menu(ui: &mut Ui, kit: &Kit, app: &App, compact: bool, acts: &mut 
     let chevron = c.nav_chevron_size;
     let pad = c.button_small_pad_x;
     let galley = ui.painter().layout_no_wrap(current.clone(), kit.font(c.button_font), kit.ink(c.button_ink));
-    let width = if compact { c.button_height } else { (pad * 2.0 + icon + chevron + c.button_gap * 2.0 + galley.size().x).clamp(c.layout_trigger_min_width, c.layout_trigger_max_width) };
+    let width = if compact { c.button_height } else { (pad + pad + icon + chevron + c.button_gap + c.button_gap + galley.size().x).clamp(c.layout_trigger_min_width, c.layout_trigger_max_width) };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.button_height), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name.as_str()));
     let open = kit_ui::popover_is_open(ui.ctx(), id);
@@ -181,12 +181,12 @@ pub fn layout_menu(ui: &mut Ui, kit: &Kit, app: &App, compact: bool, acts: &mut 
         icons::paint(painter, egui::Rect::from_center_size(rect.center(), Vec2::splat(icon)), Icon::Layers, kit.ink(c.button_ink));
     } else {
         let left = rect.left() + pad;
-        icons::paint(painter, egui::Rect::from_min_size(egui::pos2(left, rect.center().y - icon * 0.5), Vec2::splat(icon)), Icon::Layers, kit.ink(c.quiet_ink));
+        icons::paint(painter, egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(left, rect.center().y), Vec2::splat(icon)), Icon::Layers, kit.ink(c.quiet_ink));
         let text_left = left + icon + c.button_gap;
         let chevron_left = rect.right() - pad - chevron;
         let text = egui::WidgetText::from(kit.text(current.as_str(), c.button_font, c.button_ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), chevron_left - c.button_gap - text_left, egui::TextStyle::Button);
-        ui.painter().galley(egui::pos2(text_left, rect.center().y - text.size().y * 0.5), text, kit.ink(c.button_ink));
-        icons::paint(ui.painter(), egui::Rect::from_min_size(egui::pos2(chevron_left, rect.center().y - chevron * 0.5), Vec2::splat(chevron)), Icon::ChevronDown, kit.ink(c.quiet_ink));
+        ui.painter().galley(egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(text_left, rect.center().y), text.size()).min, text, kit.ink(c.button_ink));
+        icons::paint(ui.painter(), egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(chevron_left, rect.center().y), Vec2::splat(chevron)), Icon::ChevronDown, kit.ink(c.quiet_ink));
     }
     let response = kit_ui::on_hover_tooltip(response, kit, &name, true);
     if response.clicked() {
@@ -1769,7 +1769,7 @@ fn countries(ui: &mut Ui, kit: &Kit, placement: &Placement, entry: &ViewEntry, c
     }
 }
 
-const TIME_MODES: [(TimeKind, &str, &str); 4] = [
+const TIME_MODES: &[(TimeKind, &str, &str)] = &[
     (TimeKind::Follow, "Live", "Follow the playback clock"),
     (TimeKind::Campaign, "Whole campaign", "Show the whole campaign as it stood at the end"),
     (TimeKind::Pin, "Pinned", "Hold one moment while playback moves on"),
@@ -1809,7 +1809,7 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
         ui.ctx().data(|data| data.get_temp::<String>(refused_key))
     };
 
-    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.spacing_mut().item_spacing.y = kit.space(scene_style::SpaceRole::Md);
 
     let mut chosen_kind = None;
     let current_kind = placement.time.kind();
@@ -1887,8 +1887,8 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
                 }
                 _ => dashboard_engine::PINNED_OUTSIDE.to_owned(),
             };
-            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), c.button_small_height.max(32.0)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), c.button_small_height.max(c.button_height)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = kit.space(scene_style::SpaceRole::Md);
                 let pin_btn = ui
                     .add_enabled_ui(bounds.is_some() && sample_hour.is_some(), |ui| kit_ui::button(ui, kit, Kind::Secondary, Size::Small, "Pin to now"))
                     .inner;
@@ -1913,8 +1913,8 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
         }
         TimeMode::Range { from, to } => {
             if let Some(b) = &bounds {
-                let gap = 8.0;
-                let field_w = ((ui.available_width() - gap) * 0.5).floor().max(100.0);
+                let gap = kit.space(scene_style::SpaceRole::Md);
+                let field_w = f32::midpoint(ui.available_width() - gap, 0.0).floor().max(c.popover_min_inner_width);
                 let mut next_range = None;
                 let mut child_escape = false;
                 let mut child_hit = false;
@@ -2008,10 +2008,10 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
 
 fn time_segmented(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKind], has_campaign: bool, scope: &mut PopoverScope, chosen: &mut Option<TimeKind>) {
     let c = &kit.c;
-    let avail_w = ui.available_width().max(200.0);
+    let avail_w = ui.available_width().max(c.popover_min_size);
     let pad = c.tab_track_pad;
     let gap = c.tab_gap;
-    let inner_w = (avail_w - pad * 2.0 - gap * (TIME_MODES.len() as f32 - 1.0)).max(120.0);
+    let inner_w = (avail_w - pad - pad - gap * (TIME_MODES.len() as f32 - 1.0)).max(c.popover_min_inner_width);
     let label_widths: Vec<f32> = TIME_MODES
         .iter()
         .map(|(_, label, _)| ui.painter().layout_no_wrap((*label).to_owned(), kit.font(TypeRole::Label), kit.ink(c.tab_ink)).size().x)
@@ -2028,11 +2028,11 @@ fn time_segmented(ui: &mut Ui, kit: &Kit, current: TimeKind, supported: &[TimeKi
     track_frame.show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for ((kind, label, tooltip), text_w) in TIME_MODES.into_iter().zip(label_widths) {
+            for (&(kind, label, tooltip), text_w) in TIME_MODES.iter().zip(label_widths) {
                 let reason = time_mode_disabled_reason(kind, supported.contains(&kind), has_campaign);
                 let enabled = reason.is_none();
                 let selected = kind == current;
-                let width = (text_w + extra_per).max(text_w + 8.0);
+                let width = (text_w + extra_per).max(text_w + kit.space(scene_style::SpaceRole::Md));
                 let (rect, response) = ui.allocate_exact_size(Vec2::new(width, c.tab_height), if enabled { Sense::click() } else { Sense::hover() });
                 response.widget_info(|| {
                     let mut info = WidgetInfo::labeled(WidgetType::Button, enabled, label);
