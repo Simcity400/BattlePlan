@@ -39,7 +39,7 @@ fn asks(requests: &[Request]) -> Vec<(SourceId, i32, u64)> {
 }
 
 fn exact(request: &Request) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
+    Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
 }
 
 #[test]
@@ -70,11 +70,12 @@ fn an_engine_driven_without_a_page_keeps_no_state_the_clock_has_passed() {
     for hour in 0..3_000 {
         let c = clock(f64::from(hour) + 0.5, 15.0, true, u64::try_from(hour / 500).unwrap());
         for request in engine.frame(&c).requests {
-            let state = state(request.hour);
-            if request.hour < 2_900 {
+            let shows = request.hour;
+            let state = state(shows);
+            if shows < 2_900 {
                 passed.push(Arc::clone(&state));
             }
-            engine.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state) } });
+            engine.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(state) } });
         }
     }
     let held = passed.iter().filter(|s| Arc::strong_count(s) > 1).count();
@@ -117,13 +118,13 @@ fn past_the_frontier_the_newest_baked_reading_is_held_and_labelled() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
     engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1, revision: 0 });
-    let request = engine.frame(&clock(2_000.0, 0.0, false, 0)).requests[0];
+    let request = engine.frame(&clock(2_000.0, 0.0, false, 0)).requests.remove(0);
     assert!(engine.deliver(Delivery { request, found: Found::Reading { shows: 1_200, quality: Quality::Beyond, content: Content::Table(state(1_200)) } }).accepted());
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Held { since: 1_200 });
     assert_eq!(decision.chip, TimeChip::Held { hour: 1_200 });
     assert_eq!(decision.progress, Some(Progress { hours_baked: 1, hours: 4, days_baked: 1, days: 1, revision: 0 }));
-    let coarse = engine.frame(&clock(2_010.0, 0.0, false, 0)).requests[0];
+    let coarse = engine.frame(&clock(2_010.0, 0.0, false, 0)).requests.remove(0);
     assert!(engine.deliver(Delivery { request: coarse, found: Found::Reading { shows: 1_991, quality: Quality::Coarse, content: Content::Table(state(1_991)) } }).accepted());
     assert_eq!(engine.decide(source, false).body, Body::Held { since: 1_991 });
 }
@@ -132,7 +133,7 @@ fn past_the_frontier_the_newest_baked_reading_is_held_and_labelled() {
 fn with_nothing_baked_the_widget_waits_with_progress() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
-    let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests[0];
+    let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests.remove(0);
     assert!(engine.deliver(Delivery { request, found: Found::Nothing }).accepted());
     let decision = engine.decide(source, false);
     assert_eq!(decision.body, Body::Waiting);
@@ -144,7 +145,7 @@ fn with_nothing_baked_the_widget_waits_with_progress() {
 fn a_reading_the_recording_does_not_hold_shows_as_not_recorded() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
-    let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests[0];
+    let request = engine.frame(&clock(10.0, 0.0, false, 0)).requests.remove(0);
     let refused = Arc::new(State::with_missing(Table::default(), "Army totals are not recorded"));
     engine.deliver(Delivery { request, found: Found::Reading { shows: 10, quality: Quality::Exact, content: Content::Table(refused) } });
     assert!(matches!(engine.decide(source, false).body, Body::NotRecorded { reason: Some(r), .. } if r.contains("not recorded")));
@@ -231,13 +232,13 @@ proptest! {
         for (generation, hour) in hours.iter().enumerate() {
             stale.extend(engine.frame(&clock(f64::from(*hour), 0.0, false, generation as u64)).requests);
         }
-        let last = *stale.last().unwrap();
+        let last = stale.last().unwrap();
         for request in &stale[..stale.len() - 1] {
             prop_assert!(!engine.deliver(exact(request)).accepted());
         }
         let loading = matches!(engine.decide(source, false).body, Body::Loading { .. });
         prop_assert!(loading);
-        prop_assert!(engine.deliver(exact(&last)).accepted());
+        prop_assert!(engine.deliver(exact(last)).accepted());
         prop_assert_eq!(engine.decide(source, false).hour, *hours.last().unwrap());
     }
 }
@@ -255,7 +256,7 @@ impl Read for Fake {
         } else {
             Found::Reading { shows: self.frontier, quality: Quality::Beyond, content: Content::Table(state(self.frontier)) }
         };
-        Delivery { request: *request, found }
+        Delivery { request: request.clone(), found }
     }
 
     fn progress(&mut self, _: &Instance) -> Progress {
@@ -570,7 +571,8 @@ fn readings_the_fold_could_not_place_withhold_the_ranks_by_name_through_the_engi
         let at = clock(hour as f64, 0.0, false, 0);
         let state = Arc::new(state);
         for request in page.requests(&at) {
-            page.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(Arc::clone(&state)) } });
+            let shows = request.hour;
+            page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(Arc::clone(&state)) } });
         }
         page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
         let model = page.panel(0).model().expect("a picture of the placed country");
@@ -755,7 +757,7 @@ fn a_source_shown_again_does_not_take_the_reply_to_a_request_made_before_it_was_
     page.set_progress(&page.engine().instance(source).clone(), Progress { hours_baked: 5_001, hours: 5_001, days_baked: 208, days: 208, revision: 0 });
     let after = page.frame(&paused).requests;
     assert_eq!(after.len(), 1);
-    assert!(!page.deliver(Delivery { request: before[0], found: Found::Nothing }), "the reply to a request made before the release is obsolete");
+    assert!(!page.deliver(Delivery { request: before[0].clone(), found: Found::Nothing }), "the reply to a request made before the release is obsolete");
     assert!(page.deliver(exact(&after[0])));
     page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
     assert_eq!(page.panel(0).body(), &Body::Picture);
@@ -914,7 +916,7 @@ fn resume_rejects_the_abandoned_reply() {
     let resumed = clock(100.75, 30.0, true, 0);
     let again = page.requests(&resumed);
     assert_eq!(again.iter().map(|r| r.hour).collect::<Vec<_>>(), [100, 101], "the dropped lookahead is asked again, and the answered hour too because the bake moved");
-    assert!(!page.deliver(Delivery { request: late[0], found: Found::Nothing }), "the reply to the abandoned asking is not taken for the new one");
+    assert!(!page.deliver(Delivery { request: late[0].clone(), found: Found::Nothing }), "the reply to the abandoned asking is not taken for the new one");
     assert!(again.iter().all(|request| page.deliver(exact(request))));
     let at = clock(101.0, 0.0, false, 0);
     page.requests(&at);
@@ -930,7 +932,7 @@ fn repair_covers_reads_already_in_flight() {
     let playing = clock(100.25, 15.0, true, 0);
     let asked = page.requests(&playing);
     assert_eq!(asked.iter().map(|r| r.hour).collect::<Vec<_>>(), [100, 101]);
-    page.deliver(Delivery { request: asked[0], found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
+    page.deliver(Delivery { request: asked[0].clone(), found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } });
     page.update(&kit.cx(), &playing, 1.0 / 60.0, Fades::NONE, |_, _| {});
     let later = clock(100.5, 15.0, true, 0);
     let frame = page.frame(&later);
@@ -939,7 +941,7 @@ fn repair_covers_reads_already_in_flight() {
     for request in page.requests(&later) {
         page.deliver(exact(&request));
     }
-    assert!(!page.deliver(Delivery { request: asked[1], found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } }), "a read made before the repair does not land after it");
+    assert!(!page.deliver(Delivery { request: asked[1].clone(), found: Found::Damaged { chunk: unit, why: CHECKSUM.to_owned(), bake: 0 } }), "a read made before the repair does not land after it");
     let at = clock(101.0, 0.0, false, 0);
     for request in page.requests(&at) {
         page.deliver(exact(&request));
@@ -1161,7 +1163,8 @@ fn reduced_motion_snaps_a_rank_swap_during_playback() {
         for hour in 98..=101 {
             let at = clock(f64::from(hour), 60.0, true, 0);
             for request in page.requests(&at) {
-                page.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(swapping(request.hour)) } });
+                let shows = request.hour;
+                page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(swapping(shows)) } });
             }
             page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
         }
@@ -1185,7 +1188,8 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
     let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 640.0, 320.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
     let at = clock(100.0, 0.0, false, 0);
     for request in page.requests(&at) {
-        page.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(swapping(request.hour)) } });
+        let shows = request.hour;
+        page.deliver(Delivery { request, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(swapping(shows)) } });
     }
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
     let base_zoom = page.panel_of::<Bars>(0).unwrap().zoom();

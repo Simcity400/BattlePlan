@@ -33,7 +33,7 @@ fn state(hour: i32) -> Arc<State> {
 }
 
 fn exact(request: &Request) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
+    Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
 }
 
 struct Kit {
@@ -65,7 +65,7 @@ struct Scripted<F: FnMut(&Request) -> Found> {
 impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
     fn read(&mut self, _: &Instance, request: &Request) -> Delivery {
         self.reads += 1;
-        Delivery { request: *request, found: (self.answer)(request) }
+        Delivery { request: request.clone(), found: (self.answer)(request) }
     }
 
     fn progress(&mut self, _: &Instance) -> Progress {
@@ -109,12 +109,12 @@ fn item_3_a_paused_widget_reads_again_when_the_store_reports_new_coverage() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
     let paused = clock(500.0, 0.0, false, 0);
-    let first = engine.frame(&paused).requests[0];
+    let first = engine.frame(&paused).requests.remove(0);
     engine.deliver(Delivery { request: first, found: Found::Nothing });
     engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 0, hours: 10, days_baked: 5, days: 10, revision: 0 });
     let again = engine.frame(&paused).requests;
     assert_eq!(again.len(), 1, "a waiting widget asks again once coverage grows");
-    engine.deliver(Delivery { request: again[0], found: Found::Reading { shows: 479, quality: Quality::Coarse, content: Content::Table(state(479)) } });
+    engine.deliver(Delivery { request: again[0].clone(), found: Found::Reading { shows: 479, quality: Quality::Coarse, content: Content::Table(state(479)) } });
     engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
     let exact_now = engine.frame(&paused).requests;
     assert_eq!(exact_now.len(), 1, "a coarse reading is not final either");
@@ -149,7 +149,7 @@ fn item_4_after_a_seek_the_old_picture_is_held_with_its_hour_never_drawn_as_curr
 fn item_5_not_recorded_is_said_only_of_an_exact_reading_for_the_asked_hour() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
-    let request = engine.frame(&clock(48.0, 0.0, false, 0)).requests[0];
+    let request = engine.frame(&clock(48.0, 0.0, false, 0)).requests.remove(0);
     let refused = Arc::new(State::with_missing(Table::default(), "not recorded at hour 47"));
     engine.deliver(Delivery { request, found: Found::Reading { shows: 47, quality: Quality::Coarse, content: Content::Table(refused) } });
     let decision = engine.decide(source, false);
@@ -164,7 +164,7 @@ fn item_6_an_hour_outside_the_branch_is_outside_the_recording() {
     let mut store = Store::new(cache, recording, Span::new(1_000, 4_999).unwrap(), crate::stream_tests::registered);
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
-    let request = engine.frame(&clock(5_000.0, 0.0, false, 0)).requests[0];
+    let request = engine.frame(&clock(5_000.0, 0.0, false, 0)).requests.remove(0);
     let delivery = store.read(engine.instance(source), &request);
     assert!(!matches!(delivery.found, Found::Nothing), "outside is not 'nothing baked yet'");
     engine.deliver(delivery);

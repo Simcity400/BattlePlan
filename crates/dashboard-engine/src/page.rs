@@ -355,9 +355,10 @@ impl Page {
             self.resource(widget, rect, Some(Scope { zoom, ..scope }));
         }
         let (source, rows) = (self.widgets[widget].source(), self.widgets[widget].rows());
-        if let Some(scope) = self.engine.scope(source).filter(|s| rows.is_some() && s.log.is_some_and(|ask| Some(ask.offset) != rows)) {
+        if let Some(scope) = self.engine.scope(source).filter(|s| rows.is_some() && s.log.as_ref().is_some_and(|ask| Some(ask.offset) != rows)) {
             let rect = self.widgets[widget].placement().rect;
-            self.resource(widget, rect, Some(kept_scope(scope, scope.zoom, rows)));
+            let zoom = scope.zoom;
+            self.resource(widget, rect, Some(kept_scope(scope, zoom, rows)));
         }
         handled
     }
