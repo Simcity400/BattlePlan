@@ -29,6 +29,10 @@ pub mod contributions;
 pub mod contribution_measure;
 pub mod war_history;
 pub mod war_histories;
+pub mod territory_transfers;
+pub mod territory_transfers_view;
+#[cfg(test)]
+mod territory_transfers_tests;
 #[cfg(test)]
 mod contributions_tests;
 
@@ -48,6 +52,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&contributions::DATASET),
     dataset::Registration::Stream(&war_history::HISTORY),
     dataset::Registration::Chain(&war_history::LABELS),
+    dataset::Registration::Chain(&territory_transfers::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -74,6 +79,7 @@ pub static VIEWS: &[&views::View] = &[
     &contribution_measure::MEASURE_VIEW,
     &war_histories::GANTT,
     &war_histories::COUNTRIES,
+    &territory_transfers_view::TABLE,
 ];
 
 #[cfg(test)]
