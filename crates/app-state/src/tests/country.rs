@@ -101,7 +101,7 @@ fn a_single_country_view_follows_the_header_when_unset_keeps_a_pin_and_leaves_mu
         Some(&OptionValue::Country(None)),
     );
 
-    let mut pinned = card.clone();
+    let mut pinned = card;
     pinned.options.insert(COUNTRY_OPTION.into(), OptionValue::Country(Some("BRV".into())));
     assert_eq!(
         catalogue.resolve_country(&pinned, Followed::Country { tag: "ALP", slot: 2 }, Some("ZED")),
