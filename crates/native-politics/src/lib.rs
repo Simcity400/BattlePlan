@@ -20,6 +20,8 @@ pub mod focus;
 pub mod national_focus;
 pub mod feed_logs;
 pub mod feed_log_views;
+pub mod feed;
+pub mod feed_view;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&command_power::DATASET),
@@ -35,6 +37,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&ideas::ACTIVE_DATASET),
     dataset::Registration::Stream(&feed_logs::DECISIONS_DATASET),
     dataset::Registration::Stream(&feed_logs::CHOICES_DATASET),
+    dataset::Registration::Stream(&feed::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -53,4 +56,5 @@ pub static VIEWS: &[&views::View] = &[
     &idea_timelines::IDEA_TIMELINE,
     &feed_log_views::DECISIONS_VIEW,
     &feed_log_views::CHOICES_VIEW,
+    &feed_view::DEFAULT,
 ];
