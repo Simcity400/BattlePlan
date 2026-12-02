@@ -101,6 +101,7 @@ fn output_shot(shell: &Shell, shot: &app_harness::Shot, path: &Path) -> Result<(
 }
 
 pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result<(), String> {
+    shell.enable_trace();
     let text = std::fs::read_to_string(run.script).map_err(|error| format!("{}: {error}", run.script.display()))?;
     let steps = script::parse(&text)?;
     let mut target = Offscreen::new(shell.gpu(), run.size);
@@ -159,6 +160,23 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 }
                 let at = shell.pressable(&label, at)?;
                 events.extend(script::click(at, egui::PointerButton::Primary));
+            }
+            Action::A11yClick(label) => {
+                let mut id = shell.find_node_id(&label);
+                for _ in 0..PRESS_FRAMES {
+                    if id.is_some() {
+                        break;
+                    }
+                    turn(&mut shell, &mut target, &window, 0.0, &mut app, &mut events)?;
+                    id = shell.find_node_id(&label);
+                }
+                let target_node = id.ok_or_else(|| format!("Nothing in the accessibility tree is labelled “{label}”."))?;
+                events.push(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node,
+                    data: None,
+                }));
             }
             Action::HoldFiles(held) => shell.hold_files(held),
             Action::HoldPool(held) => shell.hold_pool(held),

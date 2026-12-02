@@ -18,6 +18,28 @@ struct Env {
     art: u64,
 }
 
+struct Zoomed {
+    revision: u64,
+    zoom: f32,
+    tokens: scene_style::Tokens,
+    styles: scene_style::FamilyStyles,
+}
+
+fn zoomed_pair(cx: &Ctx<'_>, zoom: f32) -> Option<(scene_style::Tokens, scene_style::FamilyStyles)> {
+    if zoom == 1.0 || !zoom.is_finite() || zoom <= 0.0 {
+        return None;
+    }
+    let scale = scene_style::Scale::new(cx.tokens.scale.factor() * zoom).ok()?;
+    let theme = scene_style::Theme::built_in(cx.tokens.mode).with_appearance(&cx.tokens.appearance);
+    let mut tokens = scene_style::Tokens::resolve(&theme, scale);
+    tokens.colour = cx.tokens.colour;
+    tokens.series = cx.tokens.series.clone();
+    tokens.sequential = cx.tokens.sequential.clone();
+    tokens.diverging = cx.tokens.diverging.clone();
+    let styles = scene_style::FamilyStyles::at(scale);
+    Some((tokens, styles))
+}
+
 struct Laid<F: Family> {
     layout: F::Layout,
     state: F::State,
@@ -61,6 +83,8 @@ pub struct Panel<F: Family> {
     fault: Option<Body>,
     subject: Subject,
     size: (f32, f32),
+    zoom: f32,
+    zoomed: Option<Zoomed>,
     model: Option<Valid<F::Model>>,
     next: Option<Valid<F::Model>>,
     state: F::State,
@@ -90,6 +114,8 @@ impl<F: Family> Panel<F> {
             fault: None,
             subject,
             size,
+            zoom: 1.0,
+            zoomed: None,
             model: None,
             next: None,
             state: F::State::default(),
@@ -145,6 +171,33 @@ impl<F: Family> Panel<F> {
 
     pub fn size(&self) -> (f32, f32) {
         self.size
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            self.zoomed = None;
+            if let Some(laid) = self.laid.take() {
+                self.retire(laid.inputs);
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn ensure_zoom(&mut self, cx: &Ctx<'_>) {
+        if self.zoom == 1.0 {
+            self.zoomed = None;
+            return;
+        }
+        let valid = self.zoomed.as_ref().is_some_and(|z| z.revision == cx.revision && z.zoom == self.zoom);
+        if !valid {
+            self.zoomed = zoomed_pair(cx, self.zoom).map(|(tokens, styles)| Zoomed { revision: cx.revision, zoom: self.zoom, tokens, styles });
+        }
     }
 
     pub fn set_subject(&mut self, subject: Subject) {
@@ -238,6 +291,11 @@ impl<F: Family> Panel<F> {
             }
             self.frame_inputs = None;
         }
+        self.ensure_zoom(cx);
+        let body_cx = match &self.zoomed {
+            Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
+            None => *cx,
+        };
         self.out.begin();
         let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
         let state_body = if self.model.is_none() && self.body.shows_picture() { &loading } else { &self.body };
@@ -254,7 +312,7 @@ impl<F: Family> Panel<F> {
         let (content, hover, lit) = (&self.frame, self.hover, self.lit());
         self.out.group(Key::of("frame"), self.frame_stamp, |out| frame::marks(content, fl, hover, lit, cx, out));
         let body = fl.body;
-        self.out.begin_body(states::opacity(state_body, cx));
+        self.out.begin_body(states::opacity(state_body, &body_cx));
         match (&self.model, shows) {
             (Some(model), true) => {
                 let model: &F::Model = model;
@@ -265,13 +323,13 @@ impl<F: Family> Panel<F> {
                             None => (model, self.next.as_deref()),
                         };
                         let previous = Previous { model: m, next: n, state: &state, body: laid_body, layout };
-                        let layout = F::relayout(model, self.next.as_deref(), &self.state, body, cx, previous);
+                        let layout = F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous);
                         if let Some((m, _)) = inputs {
                             self.retired.push_back(m);
                         }
                         layout
                     }
-                    None => F::layout(model, self.next.as_deref(), &self.state, body, cx),
+                    None => F::layout(model, self.next.as_deref(), &self.state, body, &body_cx),
                 };
                 let settled = F::settle(model, &layout, &self.state);
                 let layout = if settled == self.state {
@@ -279,14 +337,14 @@ impl<F: Family> Panel<F> {
                 } else {
                     let before = std::mem::replace(&mut self.state, settled);
                     let previous = Previous { model, next: self.next.as_deref(), state: &before, body, layout };
-                    F::relayout(model, self.next.as_deref(), &self.state, body, cx, previous)
+                    F::relayout(model, self.next.as_deref(), &self.state, body, &body_cx, previous)
                 };
-                F::marks(model, &layout, &self.state, cx, &mut self.out);
+                F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
                 self.laid = Some(Laid { layout, state: self.state.clone(), body, inputs: None });
             }
             _ => {
                 let text = state_body.text(&self.subject);
-                states::marks(state_body, &text, F::SKELETON, body, cx, &mut self.out);
+                states::marks(state_body, &text, F::SKELETON, body, &body_cx, &mut self.out);
                 if let Some(laid) = self.laid.take() {
                     self.retire(laid.inputs);
                 }
@@ -424,8 +482,13 @@ impl<F: Family> Panel<F> {
     }
 
     fn body_input(&mut self, cx: &Ctx<'_>, input: Input<F::Target>) -> Vec<Intent> {
+        self.ensure_zoom(cx);
+        let body_cx = match &self.zoomed {
+            Some(z) => Ctx { tokens: &z.tokens, styles: &z.styles, ..*cx },
+            None => *cx,
+        };
         let Some((model, layout)) = self.shown() else { return Vec::new() };
-        let (state, intents) = F::reduce(model, layout, &self.state, &input, cx);
+        let (state, intents) = F::reduce(model, layout, &self.state, &input, &body_cx);
         if state != self.state {
             self.state = state;
             self.dirty = true;
@@ -499,7 +562,35 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn key(&mut self, cx: &Ctx<'_>, nav: Nav, mods: Mods, time_ms: u64) -> Vec<Intent> {
+        if self.shown().is_none() {
+            if nav == Nav::Activate && !mods.ctrl && !mods.alt {
+                let state_body = self.body();
+                if !state_body.shows_picture() {
+                    let text = state_body.text(&self.subject);
+                    if let Some(action) = text.actions.iter().find(|a| a.primary()).or_else(|| text.actions.first()) {
+                        return vec![Intent::State(action.clone())];
+                    }
+                }
+            }
+            return Vec::new();
+        }
         self.body_input(cx, Input::Key { nav, mods, time_ms })
+    }
+
+    pub fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
+        let Some(target) = self.out.picture().target(key) else { return Vec::new() };
+        match target {
+            Target::Frame(FrameControl::View(i)) => vec![Intent::SetView(i)],
+            Target::Frame(other) => vec![Intent::Control(other)],
+            Target::Action(action) => vec![Intent::State(action)],
+            Target::Body(_) => {
+                let Some(rect) = self.scene.extent(key) else { return Vec::new() };
+                let at = rect.centre();
+                let mut intents = self.press(cx, at, Button::Primary);
+                intents.extend(self.release(cx, at, Button::Primary));
+                intents
+            }
+        }
     }
 
     pub fn focus(&mut self, cx: &Ctx<'_>, on: bool) -> Vec<Intent> {

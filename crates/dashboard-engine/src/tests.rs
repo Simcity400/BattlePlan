@@ -1176,3 +1176,40 @@ fn reduced_motion_snaps_a_rank_swap_during_playback() {
         assert!(records(panel) == records(&settled), "{motion:?}: under reduced motion the swapped rows are at their new places on the next frame");
     }
 }
+
+#[test]
+fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_switch_labels() {
+    use widget_bars::Bars;
+    use widget_core::{CountryChip, ViewSwitch};
+    let kit = Kit::new();
+    let mut page = Page::new(vec![placement("army-size", "race", Rect::new(0.0, 0.0, 640.0, 320.0))], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let at = clock(100.0, 0.0, false, 0);
+    for request in page.requests(&at) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(swapping(request.hour)) } });
+    }
+    page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    let base_zoom = page.panel_of::<Bars>(0).unwrap().zoom();
+    assert_eq!(base_zoom, 1.0);
+
+    page.set_presentation(
+        0,
+        crate::Presentation {
+            title: Some("Frontline Force".into()),
+            subtitle: Some("Zedland".into()),
+            country: Some(CountryChip { label: "Following".into(), art: None }),
+            views: Some(ViewSwitch { label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),
+            zoom: 150,
+        },
+    );
+    page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    let frame = page.hosted(0).frame();
+    assert_eq!(frame.title, "Frontline Force");
+    assert_eq!(frame.subtitle.as_deref(), Some("Zedland"));
+    assert_eq!(frame.country.as_ref().map(|c| c.label.as_str()), Some("Following"));
+    assert_eq!(frame.views.as_ref().map(|v| v.choices.clone()), Some(vec!["Race".to_owned(), "Lines".to_owned()]));
+    assert_eq!(page.panel_of::<Bars>(0).unwrap().zoom(), 1.5);
+
+    let semantics = page.hosted(0).semantics();
+    let lines = semantics.iter().find(|n| n.role == scene_marks::Role::Button && n.name == "Lines").expect("view switch button");
+    assert_eq!(page.activate(0, &kit.cx(), lines.key), vec![widget_core::Intent::SetView(1)]);
+}

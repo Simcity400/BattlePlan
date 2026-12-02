@@ -150,6 +150,7 @@ impl<T: Clone + PartialEq> ListState<T> {
                     s.press = None;
                 }
             }
+            Input::Key { nav: Nav::Char(_), mods, .. } if mods.ctrl || mods.alt => {}
             Input::Key { nav, time_ms, .. } => s.key(*nav, *time_ms, rows, rules, &mut events),
         }
         (s, events)
