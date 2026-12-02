@@ -10,7 +10,7 @@ impl Drop for Dir {
 }
 
 fn battleplan(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_battleplan")).args(args).output().expect("the program starts")
+    Command::new(program()).args(args).output().expect("the program starts")
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -50,4 +50,13 @@ fn the_program_in_data_mode_bakes_a_table_once_then_reads_it_as_json_and_csv() {
     assert!(listed.status.success());
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert!(listed.as_array().unwrap().iter().any(|d| d["name"] == "world.factories"));
+}
+
+fn program() -> String {
+    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan") {
+        return path.to_string_lossy().into_owned();
+    }
+    let test = std::env::current_exe().expect("the test knows its own path");
+    let profile = test.parent().and_then(std::path::Path::parent).expect("a test runs from target/<profile>/deps");
+    profile.join(format!("battleplan{}", std::env::consts::EXE_SUFFIX)).to_string_lossy().into_owned()
 }
