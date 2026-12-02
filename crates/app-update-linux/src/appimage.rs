@@ -4,8 +4,10 @@ use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 const DEBIAN_EXECUTABLE: &str = "/usr/lib/battleplan/battleplan";
+const APPIMAGE_RUNTIME_VARS: [&str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
 
 #[derive(Debug)]
 pub enum Install {
@@ -196,18 +198,39 @@ pub struct Replaced {
     pub unsettled: Option<String>,
 }
 
+impl Replaced {
+    pub fn relaunch(&self, args: &[OsString]) -> Result<(), String> {
+        let mut command = Command::new(&self.path);
+        command.args(args).stdin(Stdio::null());
+        for variable in APPIMAGE_RUNTIME_VARS {
+            command.env_remove(variable);
+        }
+        command.spawn().map(|_| ()).map_err(|error| {
+            format!(
+                "the new AppImage is in place at {}, but it couldn’t be started: {error}",
+                self.path.display()
+            )
+        })
+    }
+}
+
 impl Ready {
     pub fn replace(mut self) -> Result<Replaced, String> {
         let image = self.stage.image.clone();
         let shown = image.path.display();
+        let before = fs::symlink_metadata(&image.path).map_err(|error| format!("the AppImage {shown} can’t be read: {error}; nothing was replaced"))?;
+        if Identity::of(&before) != image.identity {
+            return Err(format!("the AppImage {shown} changed since BattlePlan started; nothing was replaced"));
+        }
         let held = File::open(&image.path).map_err(|error| format!("the AppImage {shown} can’t be opened: {error}; nothing was replaced"))?;
         match held.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(format!("another BattlePlan is replacing {shown}; nothing was replaced")),
             Err(TryLockError::Error(error)) => return Err(format!("the AppImage {shown} can’t be locked: {error}; nothing was replaced")),
         }
+        let locked = held.metadata().map_err(|error| format!("the AppImage {shown} can’t be read: {error}; nothing was replaced"))?;
         let now = fs::symlink_metadata(&image.path).map_err(|error| format!("the AppImage {shown} can’t be read: {error}; nothing was replaced"))?;
-        if Identity::of(&now) != image.identity {
+        if Identity::of(&locked) != image.identity || Identity::of(&now) != image.identity {
             return Err(format!("the AppImage {shown} changed since BattlePlan started; nothing was replaced"));
         }
         fs::rename(&self.stage.path, &image.path).map_err(|error| format!("the AppImage {shown} couldn’t be replaced: {error}; it is unchanged"))?;
@@ -225,9 +248,11 @@ impl Ready {
 #[cfg(test)]
 mod tests {
     use super::{Image, Install, Stage, install_from};
-    use crate::{Key, Offer, Package};
+    use crate::{Key, Offer, Package, test_vectors};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
 
     struct Folder(PathBuf);
@@ -281,6 +306,21 @@ mod tests {
         stage
     }
 
+    fn offer_for(signature: &str, payload: &[u8]) -> Offer {
+        let digest = Sha256::digest(payload);
+        Offer {
+            package: Package::AppImage,
+            version: semver::Version::parse(test_vectors::VERSION).unwrap(),
+            url: "https://example.invalid/battleplan.AppImage".into(),
+            bytes: payload.len() as u64,
+            older: false,
+            releases: Vec::new(),
+            unlisted: false,
+            sha256: digest.into(),
+            signature: STANDARD.encode(signature),
+        }
+    }
+
     #[test]
     fn an_appimage_is_updated_only_when_started_by_its_runtime_from_an_owned_regular_file() {
         let folder = Folder::new("mode");
@@ -301,13 +341,15 @@ mod tests {
     }
 
     #[test]
-    fn a_ready_update_replaces_the_same_pathname_and_leaves_no_scratch() {
+    fn a_verified_update_replaces_the_same_pathname_and_leaves_no_scratch() {
         let folder = Folder::new("replace");
         let path = image(&folder, 0o750, b"old");
         let Install::AppImage(found) = running(&folder, &path) else { panic!("not an AppImage") };
-        let replaced = staged(&found, &appimage(b"new")).ready().unwrap().replace().unwrap();
+        let key = Key::decode(&STANDARD.encode(test_vectors::KEY)).unwrap();
+        let offer = offer_for(test_vectors::SIG_VALID, test_vectors::PAYLOAD);
+        let replaced = staged(&found, test_vectors::PAYLOAD).verify(&key, &offer).unwrap().replace().unwrap();
         assert_eq!((replaced.path.as_path(), replaced.unsettled), (path.as_path(), None));
-        assert_eq!(fs::read(&path).unwrap(), appimage(b"new"));
+        assert_eq!(fs::read(&path).unwrap(), test_vectors::PAYLOAD);
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o750);
         assert_eq!(folder.names(), ["BattlePlan.AppImage", "mount"]);
     }
@@ -324,11 +366,28 @@ mod tests {
         assert_eq!(folder.names(), ["BattlePlan.AppImage", "mount"]);
 
         let Install::AppImage(found) = running(&folder, &path) else { panic!("not an AppImage") };
+        let key = Key::decode(&STANDARD.encode(test_vectors::KEY)).unwrap();
+        let wrong_version = offer_for(test_vectors::SIG_OTHER_VERSION, test_vectors::PAYLOAD);
+        assert!(staged(&found, test_vectors::PAYLOAD).verify(&key, &wrong_version).err().unwrap().contains("is for version 0.2.1"));
         assert_eq!(staged(&found, b"#!/bin/sh\n").ready().err(), Some("the downloaded file isn’t an x86-64 Type 2 AppImage".to_owned()));
-        let offer = Offer { package: Package::AppImage, version: semver::Version::new(0, 2, 0), url: "https://example.invalid".into(), bytes: 3, sha256: [0; 32], signature: String::new() };
-        let key = Key::release().unwrap();
-        assert!(staged(&found, b"new").verify(&key, &offer).err().unwrap().contains("signature"));
+        let bad_sig = Offer { package: Package::AppImage, version: semver::Version::new(0, 2, 0), url: "https://example.invalid".into(), bytes: 3, older: false, releases: Vec::new(), unlisted: false, sha256: [0; 32], signature: String::new() };
+        let release = Key::release().unwrap();
+        assert!(staged(&found, b"new").verify(&release, &bad_sig).err().unwrap().contains("signature"));
         assert_eq!(folder.names(), ["BattlePlan.AppImage", "mount"]);
         assert_eq!(fs::read(&path).unwrap(), appimage(b"moved on"));
+
+        let missing_dir = Folder::new("readonly");
+        let locked_dir = missing_dir.0.join("dir");
+        fs::create_dir(&locked_dir).unwrap();
+        let locked_path = locked_dir.join("BattlePlan.AppImage");
+        fs::write(&locked_path, appimage(b"old")).unwrap();
+        fs::set_permissions(&locked_path, fs::Permissions::from_mode(0o755)).unwrap();
+        let Install::AppImage(locked_found) = running(&missing_dir, &locked_path) else { panic!("not an AppImage") };
+        if fs::metadata(&locked_path).unwrap().uid() != 0 {
+            fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o555)).unwrap();
+            let denied = locked_found.stage().err().unwrap();
+            fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(denied.contains("can’t write beside the AppImage"));
+        }
     }
 }
