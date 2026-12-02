@@ -205,7 +205,7 @@ fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     assert_eq!(stored(registration, Variant { ids: 9000 }), stored(registration, ORDINARY), "totals are named through their slots and deterministic ordinals, so other ids on the same slots store the same bytes");
     let ordinary = campaign(ORDINARY);
     bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
-    pinned(registration, 1, "PENDING");
+    pinned(registration, 1, "32921 bytes 7ae73489681b761fb9dc18a873fe34a4a36cc387b1e77ce06edae97a7d79b112");
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn casualty_pairs_are_a_running_total_a_function_of_the_recording_and_pinned() {
     assert_eq!(stored(registration, Variant { ids: 9000 }), stored(registration, ORDINARY), "pairs are keyed by slot and deterministic ordinal, so other ids store the same bytes");
     let ordinary = campaign(ORDINARY);
     bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
-    pinned(registration, 1, "PENDING");
+    pinned(registration, 1, "23923 bytes c12e12b3ed31de6af9c2550a8229d821aa8488a1ef4c00e764dec104eb786a1e");
 }
 
 fn keys<C>(rows: &widget_core::model::Table<C>) -> Vec<&str> {
