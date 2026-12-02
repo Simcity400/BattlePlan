@@ -28,7 +28,7 @@ impl Gpu {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() }.with_env());
         let surface = instance.create_surface(Arc::clone(window)).map_err(|error| format!("The panel couldn’t draw in its window: {error}"))?;
         let ask = |fallback: bool| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, force_fallback_adapter: fallback, compatible_surface: Some(&surface) }))
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, force_fallback_adapter: fallback, compatible_surface: Some(&surface), apply_limit_buckets: false }))
         };
         let adapter = ask(false).or_else(|_| ask(true)).map_err(|error| format!("No graphics adapter can draw the panel: {error}"))?;
         let descriptor = wgpu::DeviceDescriptor { label: Some("recorder panel"), required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()), ..Default::default() };
@@ -51,9 +51,11 @@ impl Gpu {
         self.surface.configure(&self.device, &self.config);
     }
 
-    fn paint(&mut self, ctx: &egui::Context, output: egui::FullOutput, background: egui::Color32) {
-        for (id, delta) in &output.textures_delta.set {
-            self.renderer.update_texture(&self.device, &self.queue, *id, delta);
+    fn paint(&mut self, window: &Window, ctx: &egui::Context, output: egui::FullOutput, background: egui::Color32) {
+        for (id, deltas) in &output.textures_delta.set {
+            for delta in deltas {
+                self.renderer.update_texture(&self.device, &self.queue, *id, delta);
+            }
         }
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -90,7 +92,8 @@ impl Gpu {
             self.renderer.render(&mut pass.forget_lifetime(), &primitives, &screen);
         }
         self.queue.submit(extra.into_iter().chain([encoder.finish()]));
-        frame.present();
+        window.pre_present_notify();
+        self.queue.present(frame);
         for id in &output.textures_delta.free {
             self.renderer.free_texture(id);
         }
@@ -156,7 +159,7 @@ impl PanelWindow {
         let settings = kit::read_settings();
         let dark = window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark);
         let kit = Kit::new(&kit::theme(&settings, kit::mode(&settings, dark)), kit::reduced(&settings));
-        ctx.set_style(kit.style());
+        ctx.set_global_style(kit.style());
         let mut state = egui_winit::State::new(ctx.clone(), egui::ViewportId::ROOT, event_loop, Some(window.scale_factor() as f32), window.theme(), None);
         state.init_accesskit(event_loop, &window, proxy.clone());
         Ok(Self { window, instance, gpu, ctx, state, kit, pictures: Pictures::default(), height: panel::OPENING_HEIGHT as f32 })
@@ -199,9 +202,9 @@ impl PanelWindow {
         let pictures = &mut self.pictures;
         let mut out = Out::default();
         let mut used = self.height;
-        let output = self.ctx.run(raw, |ctx| {
+        let output = self.ctx.run_ui(raw, |ui| {
             let frame = kit.panel();
-            let response = egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            let response = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 out = view::draw(ui, kit, model, now, pictures);
                 ui.min_rect().height()
@@ -212,7 +215,7 @@ impl PanelWindow {
         let delay = output.viewport_output.get(&egui::ViewportId::ROOT).map(|viewport| viewport.repaint_delay);
         self.state.handle_platform_output(&self.window, output.platform_output.clone());
         let background = self.kit.ink(self.kit.c.overlay_plate);
-        self.gpu.paint(&self.ctx, output, background);
+        self.gpu.paint(&self.window, &self.ctx, output, background);
         let resized = ((used - self.height).abs() >= 1.0).then(|| {
             self.height = used;
             used
