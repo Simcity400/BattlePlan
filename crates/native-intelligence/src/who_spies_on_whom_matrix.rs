@@ -160,7 +160,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let has_unknown = ends.iter().any(|end| matches!(end.axis, Axis::Held(slot) if unknown.contains_key(&slot)));
 
     let mut b = MatrixBuilder::new(hour, Scale::sequential(Format::Integer));
-    b.corner("Spy ↓ · target →").own("Own country").wide();
+    b.corner("Spy ↓ · target →").own("Own country").wide().empty("No active espionage networks at this date.");
     for end in &ends {
         b.column(&end.key, end.head.clone());
     }

@@ -941,3 +941,17 @@ fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share
         assert!(tx + t.width <= hc.rect.x0 - clear || tx >= hc.rect.x1 + clear, "axis tick overlaps hover chip");
     }
 }
+
+#[test]
+fn empty_lanes_draws_sentence_instead_of_blank_canvas() {
+    let kit = Kit::new();
+    let s = jan_1936();
+    let mut b = LanesBuilder::new(s + 24, (s, s + 24), Scale::sequential(Format::Integer));
+    b.empty("No air regions active yet at this date.");
+    let m = b.build().unwrap();
+    assert_eq!(LanesModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("No air regions active yet at this date."));
+    let d = draw::<HeatLanes>(&kit, &m, None, &LanesState::default(), body(640.0, 200.0));
+    let nodes = d.scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No air regions active yet at this date."), "empty lanes states why: {nodes:?}");
+    assert!(!nodes.iter().any(|n| n.role == scene_marks::Role::List), "empty lanes omits empty list: {nodes:?}");
+}

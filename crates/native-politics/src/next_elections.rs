@@ -24,6 +24,7 @@ const TABLE_LOOK: TableLook = TableLook {
     ranked: false,
     absent: ABSENT,
     missing: MISSING,
+    empty: "No upcoming elections scheduled at this date.",
 };
 
 fn value_at(table: &Table, row: usize, column: usize) -> Value {

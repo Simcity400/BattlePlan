@@ -1131,6 +1131,9 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
     if let Some(id) = &plan.follow {
         b.follow(id);
     }
+    if lines.top.is_some() {
+        b.empty("No country is above zero at this date.");
+    }
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);
     }

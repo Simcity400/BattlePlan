@@ -323,8 +323,8 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
         rows.extend(parts.iter().filter_map(|p| p.missing.as_ref().map(|r| TipRow::new(p.label.to_string(), TipValue::NotRecorded(r.to_string())))));
     }
     let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
-    let title = match &look.unit {
-        Some(u) => format!("{label} {u}"),
+    let title = match crate::layout::head_unit(&label, look.unit.as_deref()) {
+        Some(u) => format!("{label} ({u})"),
         None => label,
     };
     Some(Tooltip::new(title, None, rows, anchor).note(look.hint.as_ref().map(ToString::to_string)))

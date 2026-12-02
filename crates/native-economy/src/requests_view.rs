@@ -17,6 +17,7 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no open request for this row at this hour.",
     missing: "The dataset holds no market requests",
+    empty: "No open market requests at this date.",
 };
 
 fn requests_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

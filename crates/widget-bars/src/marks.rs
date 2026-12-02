@@ -1,7 +1,9 @@
 use scene_marks::{ClipId, Key, Node, Point, Reach, Rect, RectStyle, Role, Tween};
 use scene_style::TypeRole;
 use widget_core::art::art;
+use widget_core::body::{Body, EmptyReason, StateText};
 use widget_core::ctx::{Ctx, baseline, shifted};
+use widget_core::family::Skeleton;
 use widget_core::out::{Axis, AxisKey, Moving, Out};
 use widget_core::paint::{band, focus_ring, hatch, legend};
 
@@ -9,6 +11,8 @@ use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
 use crate::model::{BarsModel, Form};
 
 const UNRANKED: &str = "Ranking incomplete";
+const TOP_EMPTY: &str = "No country is above zero at this date.";
+const BARS_EMPTY: &str = "Nothing to show at this date.";
 
 fn list_key() -> Key {
     Key::of(("bars", "list"))
@@ -20,6 +24,21 @@ pub fn axis_key(i: usize) -> AxisKey {
 
 pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let spec = &model.spec.0;
+    if l.visible.is_empty() {
+        out.clock(model.hour);
+        widget_core::states::warning_marks("bars", &l.warnings, &spec.warnings, None, cx, out);
+        let top = l.warnings.last().map_or(l.body.y0, |(r, _)| r.y1);
+        let rect = Rect::new(l.body.x0, top, l.body.x1, l.body.y1);
+        let message = match &spec.empty {
+            Some(m) => m.to_string(),
+            None if spec.top.is_some() => TOP_EMPTY.to_owned(),
+            None => BARS_EMPTY.to_owned(),
+        };
+        let body = Body::Empty { reason: EmptyReason::Nothing { message: Some(message.clone()), partial: !spec.warnings.is_empty() } };
+        let text = StateText { title: Some(message), ..StateText::default() };
+        widget_core::states::marks(&body, &text, Skeleton::Rows, rect, cx, out);
+        return;
+    }
     for (i, a) in l.axes.iter().enumerate() {
         out.axis(Axis { key: axis_key(i), span: a.span, target: a.target, data: a.data });
     }
