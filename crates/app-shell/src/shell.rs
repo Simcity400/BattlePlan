@@ -303,6 +303,7 @@ pub struct Shell {
     pub(crate) held_frames: Vec<u32>,
     trace: bool,
     detail_modal: Option<crate::chrome::FailureDetail>,
+    icon_menu: Option<crate::popovers::IconMenu>,
     announcement: Option<String>,
     updates: crate::update_host::UpdateHost,
     cursor_grab: Option<bool>,
@@ -503,6 +504,7 @@ impl Shell {
             held_frames: Vec::new(),
             trace: false,
             detail_modal: None,
+            icon_menu: None,
             announcement: None,
             updates,
             cursor_grab: None,
@@ -1018,6 +1020,8 @@ impl Shell {
             diagnostics: diagnostics.as_deref(),
             draft_refused: &self.draft_refused,
             detail: self.detail_modal.as_ref(),
+            icon_menu: self.icon_menu.as_ref(),
+            pointer: self.routing.pointer,
             announcement: self.announcement.as_deref(),
             map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
         };
@@ -1058,6 +1062,10 @@ impl Shell {
                 }
                 Act::CloseDetail => {
                     self.detail_modal = None;
+                    self.redraw = true;
+                }
+                Act::CloseIconMenu => {
+                    self.icon_menu = None;
                     self.redraw = true;
                 }
                 Act::StaleActivation => {
@@ -1304,7 +1312,52 @@ impl Shell {
     }
 
     fn spots(&self) -> Vec<crate::arrange::Spot> {
-        self.dashboard.widgets().iter().map(|widget| crate::arrange::Spot { placement: widget.placement, title: widget.name.clone(), rect: self.points(self.dashboard.shown_rect(widget)) }).collect()
+        let ppp = self.pixels_per_point;
+        let header_h = self.styles.frame.header_height;
+        self.dashboard
+            .widgets()
+            .iter()
+            .enumerate()
+            .map(|(at, widget)| {
+                let shown = self.dashboard.shown_rect(widget);
+                let rect = self.points(shown);
+                let mut controls = crate::arrange::SpotControls::default();
+                let menu_name = format!("Configure {}", widget.title);
+                let country_name = format!("{}: choose countries", widget.title);
+                let time_prefix = format!("{}: time, ", widget.title);
+                let view_prefix = format!("{} view: ", widget.title);
+                for node in self.dashboard.semantics(at) {
+                    if node.bounds.is_empty() {
+                        continue;
+                    }
+                    let mapped = egui::Rect::from_min_max(
+                        egui::pos2(rect.min.x + node.bounds.x0 / ppp, rect.min.y + node.bounds.y0 / ppp),
+                        egui::pos2(rect.min.x + node.bounds.x1 / ppp, rect.min.y + node.bounds.y1 / ppp),
+                    );
+                    match node.role {
+                        scene_marks::Role::Button => {
+                            if node.name == menu_name {
+                                controls.menu = Some(mapped);
+                            } else if node.name == country_name {
+                                controls.country = Some(mapped);
+                                controls.country_label = node.value.as_ref().map(|v| v.spoken.clone());
+                            } else if let Some(rest) = node.name.strip_prefix(&time_prefix) {
+                                controls.time = Some(mapped);
+                                controls.time_label = Some(rest.to_owned());
+                            } else if let Some(rest) = node.name.strip_prefix(&view_prefix) {
+                                controls.view_menu = Some(mapped);
+                                controls.view_label = Some(rest.to_owned());
+                            }
+                        }
+                        scene_marks::Role::Image if node.name == widget.title && node.bounds.y1 <= header_h => {
+                            controls.icon = Some(mapped);
+                        }
+                        _ => {}
+                    }
+                }
+                crate::arrange::Spot { placement: widget.placement, title: widget.name.clone(), rect, controls }
+            })
+            .collect()
     }
 
     fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect)> {
@@ -1612,6 +1665,7 @@ impl Shell {
                 let event = in_map_points(event, self.map_points());
                 self.map.input(event);
                 if gone {
+                    self.routing.pointer = None;
                     self.cancel_pointer();
                 }
             }
@@ -1672,7 +1726,11 @@ impl Shell {
     }
 
     fn popover_focus(&mut self, input: &InputEvent) {
-        let open = self.app.frames().about().is_some() || self.detail_modal.is_some() || egui::Popup::is_any_open(self.chrome.context());
+        let open = self.app.frames().about().is_some()
+            || self.detail_modal.is_some()
+            || self.icon_menu.is_some()
+            || egui::Popup::is_any_open(self.chrome.context())
+            || crate::components::any_popover_open(self.chrome.context());
         let focus = self.app.input().focus();
         if open && matches!(input, InputEvent::KeyDown { .. }) && !matches!(focus, Surface::Chrome | Surface::Text(_)) {
             self.routing.under_popover = Some(focus);
@@ -1686,7 +1744,10 @@ impl Shell {
     }
 
     fn surface_at(&self, at: egui::Pos2) -> Surface {
-        let overlay = self.chrome.context().layer_id_at(at).is_some_and(|layer| layer.order != egui::Order::Background);
+        let overlay = self.chrome.context().layer_id_at(at).is_some_and(|layer| layer.order != egui::Order::Background)
+            || matches!(self.app.frames(), app_state::frame::Frames::Open { .. })
+            || self.icon_menu.is_some()
+            || crate::components::any_popover_open(self.chrome.context());
         if overlay || !self.central.contains(at) {
             return Surface::Chrome;
         }
@@ -1936,7 +1997,27 @@ impl Shell {
                 }
                 IntentAction::OpenPopover(popover) => {
                     if let Some(placement) = placement {
+                        self.icon_menu = None;
                         self.act(AppEvent::Frames(FramesEvent::Open(placement, popover)));
+                    }
+                }
+                IntentAction::OpenIconMenu { at } => {
+                    if let (Some(index), Some(placement)) = (from, placement)
+                        && let Some(widget) = self.dashboard.widgets().get(index)
+                        && let Some(entry) = self.app.pages().placement(placement)
+                    {
+                        let rect = self.points(self.dashboard.shown_rect(widget));
+                        let anchor = match at {
+                            Some((x, y)) => egui::pos2(rect.min.x + x as f32 / self.pixels_per_point, rect.min.y + y as f32 / self.pixels_per_point),
+                            None => egui::pos2(rect.min.x + 18.0, rect.min.y + self.styles.frame.header_height / self.pixels_per_point),
+                        };
+                        self.icon_menu = Some(crate::popovers::IconMenu {
+                            placement,
+                            anchor,
+                            title: widget.title.clone(),
+                            view: entry.view.clone(),
+                        });
+                        self.redraw = true;
                     }
                 }
                 IntentAction::Retry => {
@@ -2776,6 +2857,7 @@ enum IntentAction {
     Announce(String),
     SetView(u16),
     OpenPopover(app_state::frame::Popover),
+    OpenIconMenu { at: Option<(i32, i32)> },
     Retry,
     ShowDetails(String),
     ChromeOnly,
@@ -2792,6 +2874,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
         Intent::OpenDetail { detail, subject } => IntentAction::OpenDetail { detail, subject },
         Intent::Announce(text) => IntentAction::Announce(text),
         Intent::SetView(at) => IntentAction::SetView(at),
+        Intent::Menu { at, subject } if subject.as_deref() == Some("icon") => IntentAction::OpenIconMenu { at },
         Intent::Menu { .. } => IntentAction::OpenPopover(Popover::Settings),
         Intent::Control(control) => match control {
             FrameControl::Menu => IntentAction::OpenPopover(Popover::Settings),
@@ -2955,6 +3038,7 @@ mod tests {
             (Intent::Announce("spoken".into()), IntentAction::Announce("spoken".into())),
             (Intent::SetView(2), IntentAction::SetView(2)),
             (Intent::Menu { at: None, subject: None }, IntentAction::OpenPopover(Popover::Settings)),
+            (Intent::Menu { at: Some((12, 18)), subject: Some(Arc::from("icon")) }, IntentAction::OpenIconMenu { at: Some((12, 18)) }),
             (Intent::Control(FrameControl::Menu), IntentAction::OpenPopover(Popover::Settings)),
             (Intent::Control(FrameControl::Country), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::Control(FrameControl::Time), IntentAction::OpenPopover(Popover::Time)),

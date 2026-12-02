@@ -17,6 +17,7 @@ pub mod lane;
 pub mod linux_update;
 pub mod map;
 pub mod pool;
+pub mod popovers;
 pub mod progress;
 pub mod publish;
 #[cfg(target_os = "linux")]
