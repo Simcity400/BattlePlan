@@ -47,7 +47,7 @@ fn plan() -> Plan {
     let army = &dataset::army::DATASET;
     let factories = &dataset::factories::DATASET;
     let world = native_world::DATASETS[0].descriptor();
-    let mut registered = crate::chains();
+    let mut registered = core_chains();
     registered.push(native_world::DATASETS[0]);
     let instances = vec![
         army.descriptor.instance(army.descriptor.defaults()),
@@ -214,6 +214,23 @@ fn rewrite(cache: &Cache, key: &timeline::CacheKey, span: Span) -> i32 {
     }
     writer.close().unwrap();
     changed
+}
+
+#[test]
+fn picture_verification_compares_a_bars_view_over_a_chain_and_names_one_over_a_series_as_not_covered() {
+    let campaign = campaign("pictures");
+    assert!(matches!(run(&campaign, &catalogued()).ended, Ended::Complete));
+    let never = AtomicBool::new(false);
+    let chain = catalogue::view("army-size", "race").unwrap();
+    let series = catalogue::view("nuclear-arsenal", "race").unwrap();
+    let p = crate::pictures::pictures_in(&campaign.opened, &campaign.cache, &[chain, series], 4, 7, &never).unwrap_or_else(|e| panic!("a bars view over a series stopped the run: {e}"));
+    assert!(p.compared > 0 && p.equal == p.compared && p.first_difference.is_none(), "the view over a chain is compared and equal: {p:?}");
+    assert_eq!(p.not_covered.iter().map(|(view, _)| view.as_str()).collect::<Vec<_>>(), ["nuclear-arsenal/race"], "{p:?}");
+    assert!(p.not_covered[0].1.contains("world.nuclear-arsenal") && p.not_covered[0].1.contains("stream"), "the reason names the dataset and its storage: {p:?}");
+    let every = crate::verify_pictures(&campaign.opened, &campaign.cache, 4, 7, &never).unwrap_or_else(|e| panic!("a registered view stopped the run: {e}"));
+    assert!(every.compared > 0 && every.first_difference.is_none(), "a healthy recording passes: {every:?}");
+    let covered = u32::try_from(catalogue::views().count() - every.not_covered.len()).unwrap();
+    assert!(covered > 0 && every.compared % covered == 0, "every registered view is compared at each sampled hour or named: {every:?}");
 }
 
 #[test]
@@ -636,7 +653,7 @@ fn score_only_republication_does_not_certify_held_factories_damage() {
 #[test]
 fn a_limited_bake_checks_its_requested_chunks_and_reports_its_actual_coverage() {
     let campaign = campaign_over("limited", 4_300..4_340);
-    let plan = Plan { instances: armies(), from: None, through: Some(4_319), workers: 1, registered: crate::chains() };
+    let plan = Plan { instances: armies(), from: None, through: Some(4_319), workers: 1, registered: core_chains() };
     let done = run(&campaign, &plan);
     assert!(matches!(done.ended, Ended::Complete), "{:?}", done.ended);
     assert!(!dataset::published(&campaign.cache, &manifest(&campaign)).unwrap(), "a run limited to the first chunk published a manifest that spans both");
@@ -676,7 +693,7 @@ fn duplicate_canonical_instances_produce_one_outcome() {
     let spelled = army.descriptor.instance(army.descriptor.params([("count", "owner")]).unwrap());
     let instances = vec![army.descriptor.instance(army.descriptor.defaults()), spelled, factories.descriptor.instance(factories.descriptor.defaults()), world.instance(world.defaults()), countries()];
     assert_eq!(instances[0], instances[1], "the two spellings are one instance");
-    let mut registered = crate::chains();
+    let mut registered = core_chains();
     registered.push(native_world::DATASETS[0]);
     let plan = Plan { instances, from: None, through: None, workers: 1, registered };
     let done = run(&campaign, &plan);
@@ -849,4 +866,8 @@ fn damage_never_withdraws_a_discovery_record_and_never_needs_to() {
     assert!(matches!(again.ended, Ended::Complete), "{:?}", again.ended);
     assert!(again.outcomes.contains(&(2, Done::Baked)), "the damaged unit is baked again: {:?}", again.outcomes);
     assert_eq!(variants(&campaign), discovered(&campaign, true), "the next full run certifies the variant beside its record, which nothing removed");
+}
+
+fn core_chains() -> Vec<dataset::Registration> {
+    vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(&dataset::factories::DATASET), dataset::Registration::Chain(&dataset::countries::DATASET)]
 }
