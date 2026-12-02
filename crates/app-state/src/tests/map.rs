@@ -170,3 +170,39 @@ fn viewer_camera_mode_changes_sync_with_toolbar_commands_without_echoing_or_drop
     assert_eq!(map.step(report(g2, CameraMode::Map, true)), Outcome::none(), "Escape back to Map preserves overlays preference and saved aircraft");
     assert_eq!(map.camera(), &Camera { mode: CameraMode::Map, overlays: true, aircraft: Some("spitfire".into()) });
 }
+
+#[test]
+fn changing_active_aircraft_clears_stale_status_while_overlays_keeps_it() {
+    let mut map = Map::default();
+    map.step(MapEvent::Shows(Some(showing(0, 0))));
+    let [MapEffect::Create { token, .. }] = map.step(MapEvent::Open).effects()[..] else { panic!() };
+    map.step(MapEvent::Created { token });
+
+    let [MapEffect::Configure { generation: g1, .. }] = map.step(MapEvent::Camera(Camera { mode: CameraMode::Fly, overlays: false, aircraft: Some("zz_kestrel".into()) })).effects()[..] else { panic!() };
+    let loading = AircraftStatus { aircraft: Some("zz_kestrel".into()), state: AircraftState::Loading };
+    let refused = AircraftStatus { aircraft: Some("zz_kestrel".into()), state: AircraftState::Refused("missing mesh".into()) };
+    assert_eq!(map.step(MapEvent::Changed { token, generation: g1, change: ViewerChange::Aircraft(loading.clone()) }), Outcome::none());
+    assert_eq!(map.feedback().aircraft.as_ref(), Some(&loading));
+    assert_eq!(map.step(MapEvent::Changed { token, generation: g1, change: ViewerChange::Aircraft(refused.clone()) }), Outcome::none());
+    assert_eq!(map.feedback().aircraft.as_ref(), Some(&refused));
+
+    let [MapEffect::Configure { generation: g2, .. }] = map.step(MapEvent::Camera(map.camera().with_overlays(true))).effects()[..] else { panic!() };
+    assert_eq!(map.feedback().aircraft.as_ref(), Some(&refused), "toggling overlays keeps current aircraft status");
+
+    let [MapEffect::Configure { generation: g3, .. }] = map.step(MapEvent::Camera(map.camera().with_aircraft(Some("zz_falcon".into())))).effects()[..] else { panic!() };
+    assert!(g3 > g2);
+    assert_eq!(map.feedback().aircraft, None, "switching aircraft clears previous refusal until the viewer reports at the new generation");
+    assert_eq!(
+        map.step(MapEvent::Changed { token, generation: g2, change: ViewerChange::Aircraft(refused) }),
+        Outcome::Ignored(Ignored::Stale),
+        "late aircraft status from the superseded selection is rejected as stale"
+    );
+
+    let ready = AircraftStatus { aircraft: Some("zz_falcon".into()), state: AircraftState::Ready };
+    assert_eq!(map.step(MapEvent::Changed { token, generation: g3, change: ViewerChange::Aircraft(ready.clone()) }), Outcome::none());
+    assert_eq!(map.feedback().aircraft.as_ref(), Some(&ready));
+
+    let [MapEffect::Configure { generation: g4, .. }] = map.step(MapEvent::Camera(map.camera().with_aircraft(None))).effects()[..] else { panic!() };
+    assert!(g4 > g3);
+    assert_eq!(map.feedback().aircraft, None, "ejecting to free camera clears the old aircraft status");
+}

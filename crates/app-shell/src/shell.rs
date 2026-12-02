@@ -169,6 +169,7 @@ pub enum Done {
     Moved { role: Role, event: CampaignEvent },
     FoldersChecked { token: Token, refused: Option<String> },
     ChromeArt { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
+    Aircraft(crate::details::aircraft::JobResult),
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -315,6 +316,7 @@ pub struct Shell {
     map_cursor: egui::CursorIcon,
     pub(crate) details: crate::details::Host,
     menus: BTreeMap<app_state::details::DetailId, Vec<MenuItem>>,
+    aircraft: crate::details::aircraft::AircraftPicker,
     exit: bool,
 }
 
@@ -529,6 +531,7 @@ impl Shell {
             map_cursor: egui::CursorIcon::Default,
             details: crate::details::Host::default(),
             menus: BTreeMap::new(),
+            aircraft: crate::details::aircraft::AircraftPicker::default(),
             exit: false,
             gpu,
         };
@@ -1021,6 +1024,9 @@ impl Shell {
         let tooltip_art = self.tooltip_art(&tooltips);
         let row_choices = self.row_choices();
         let country_flags = self.country_flags(header.as_ref(), row_choices.as_ref());
+        let aircraft_flags = self.aircraft_pass(header.as_ref());
+        let aircraft_status = self.app.map(MapSurface::Page).and_then(|map| map.feedback().aircraft.as_ref());
+        let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
         let columns = self.columns(&arrangement);
         let windows = if self.details_shown() { self.details.access(self.app.details(), self.pixels_per_point) } else { Vec::new() };
         let shown = crate::chrome::Shown {
@@ -1051,6 +1057,7 @@ impl Shell {
             announcement: self.announcement.as_deref(),
             map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             details: &windows,
+            aircraft: Some(aircraft_view),
         };
         let zoom = zoom(self.app.settings().value());
         self.drawn_zoom = zoom;
@@ -1105,6 +1112,11 @@ impl Shell {
                 Act::ActivateDetail { id, key } => {
                     if let Some(part) = self.details.part_of(id, key) {
                         self.press_detail(id, part);
+                    }
+                }
+                Act::Aircraft(action) => {
+                    if self.aircraft.apply(action) {
+                        self.redraw = true;
                     }
                 }
                 Act::ActivateWidget { placement, key, stamp: _ } => {
@@ -1477,6 +1489,83 @@ impl Shell {
         }
     }
 
+    fn aircraft_pass(&mut self, header: Option<&crate::chrome::HeaderShown>) -> BTreeMap<String, Result<egui::TextureId, String>> {
+        let in_fly_map = self.app.location() == Location::Map
+            && matches!(
+                self.app.map(MapSurface::Page).map(app_state::map::Map::state),
+                Some(app_state::map::MapView::Ready { camera, .. }) if camera.mode == app_state::map::CameraMode::Fly
+            );
+        if !in_fly_map {
+            self.aircraft.close();
+        }
+        let scope = self.app.campaigns().shown_role().and_then(|role| {
+            let slot = self.app.campaigns().slot(role)?;
+            let selection = slot.selection()?;
+            let folders = self.app.folders();
+            Some(crate::details::aircraft::Scope {
+                role,
+                recording: selection.recording,
+                revision: selection.revision,
+                joins: selection.joins,
+                game: folders.game,
+                user: folders.user,
+            })
+        });
+        self.aircraft.sync_scope(scope);
+        if let Some(job) = self.aircraft.next_job() {
+            match (self.readers.get(&job.scope.role).map(Arc::clone), job.scope.game.clone(), job.scope.user.clone()) {
+                (Some(reader), Some(game), Some(user)) => {
+                    let path = reader.path();
+                    let choices = reader.choices.clone();
+                    let replay = reader.replay().map(|(replay, _)| replay);
+                    let cache_dir = self.folders.content_cache.clone();
+                    let guard = self.guard();
+                    let job_id = job.job_id;
+                    let scope = job.scope.clone();
+                    let failed_scope = job.scope;
+                    let cancel = job.cancel;
+                    let cached_recording = job.cached_recording;
+                    self.pool.run(
+                        move || {
+                            let outcome = guard.check(&cache_dir).and_then(|()| {
+                                crate::details::aircraft::load_catalogue(
+                                    &path,
+                                    &scope.revision,
+                                    &choices,
+                                    replay,
+                                    &game,
+                                    &user,
+                                    &cache_dir,
+                                    cached_recording,
+                                    &cancel,
+                                )
+                            });
+                            Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope, outcome })
+                        },
+                        move |why| Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope: failed_scope, outcome: Err(why) }),
+                    );
+                }
+                _ => {
+                    self.aircraft.finish(crate::details::aircraft::JobResult {
+                        job_id: job.job_id,
+                        scope: job.scope,
+                        outcome: Err("The campaign reader isn’t ready yet.".to_owned()),
+                    });
+                }
+            }
+        }
+        let mut flags = BTreeMap::new();
+        for tag in self.aircraft.visible_country_tags() {
+            let handle = header
+                .and_then(|header| header.list.iter().find(|country| country.tag == tag).and_then(|country| country.art.clone()))
+                .unwrap_or_else(|| dataset::art::flag([tag.as_str()], tag.as_str()).handle);
+            if let Some(shown) = self.chrome_texture(&handle) {
+                flags.insert(tag, shown);
+            }
+        }
+        flags
+    }
+
     fn chrome_covered(&self) -> bool {
         self.app.frames().about().is_some()
             || self.detail_modal.is_some()
@@ -1484,6 +1573,7 @@ impl Shell {
             || self.app.prompt().is_some()
             || egui::Popup::is_any_open(self.chrome.context())
             || crate::components::any_popover_open(self.chrome.context())
+            || self.aircraft.is_open()
     }
 
     fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool) {
@@ -2929,6 +3019,11 @@ impl Shell {
                 let shown = result.map(|image| self.chrome.context().load_texture(format!("flag {source} {art}"), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR));
                 self.chrome_art.insert((source, art), shown);
                 self.redraw = true;
+            }
+            Done::Aircraft(result) => {
+                if self.aircraft.finish(result) {
+                    self.redraw = true;
+                }
             }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
