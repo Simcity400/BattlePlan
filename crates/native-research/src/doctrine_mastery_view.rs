@@ -7,6 +7,7 @@ use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_core::format::{FormatOptions, format_value};
 use widget_core::model::{Cell, Valid};
+use widget_core::value::Reason;
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_meter::{MeterBuilder, MeterModel, Who};
 
@@ -61,6 +62,16 @@ fn whole(cell: &Cell) -> Option<i64> {
     cell.value().and_then(Value::measured).and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
+fn text_reason(value: &TextValue) -> Option<&Reason> {
+    match value {
+        TextValue::Known(_) => None,
+        TextValue::Partial { reason, .. }
+        | TextValue::NotRecorded(reason)
+        | TextValue::NotApplicable(reason)
+        | TextValue::Pending(reason) => Some(reason),
+    }
+}
+
 fn combine_section_title(folder: TextValue, grand: Option<TextValue>) -> TextValue {
     let Some(grand) = grand else {
         return folder;
@@ -72,7 +83,7 @@ fn combine_section_title(folder: TextValue, grand: Option<TextValue>) -> TextVal
     let Ok(text) = Text::new(joined.as_str()) else {
         return folder;
     };
-    match (folder.reason(), grand.reason()) {
+    match (text_reason(&folder), text_reason(&grand)) {
         (None, None) => TextValue::Known(text),
         (Some(r), _) | (None, Some(r)) => TextValue::Partial { text, reason: r.clone(), bound: Bound::Partial },
     }

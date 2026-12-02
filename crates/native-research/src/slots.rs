@@ -34,7 +34,7 @@ pub const IDLE_NOT_APPLICABLE: &str = "Slot is idle";
 
 const INPUTS_TABLE: u32 = TableId::ResearchInputs.index() as u32;
 const MODIFIERS_TABLE: u32 = TableId::ResearchModifiers.index() as u32;
-const HOUR_ORIGIN: i64 = 43_800_000;
+const HOUR_ORIGIN: i128 = 43_800_000;
 
 pub static SLOTS: Descriptor = Descriptor {
     name: "research.slots",
@@ -179,7 +179,7 @@ pub fn progress_percent(progress_raw: i64, base_cost: i128) -> Option<Fixed> {
         let ratio = i128::from(progress_raw).checked_mul(100_000)? / base_cost;
         i64::try_from(ratio.clamp(0, 100_000)).ok()?
     };
-    Fixed::from_i64(scaled, 3)
+    Fixed::from_i64(scaled, 3).ok()
 }
 
 pub fn remaining_days(progress_raw: i64, base_cost: i128, rate: i128) -> Option<u32> {
@@ -811,7 +811,7 @@ impl Slots {
     }
 
     fn slot_cells(&self, holder_slot: u32, holder_id: u32, input: &SlotInput, read_hour: i32, slices: &In<'_>, hour: i32) -> Vec<Cell> {
-        let banked = Fixed::from_i64(input.banked_days_raw, 5).map_or_else(|| Value::NotRecorded(reason("Saved days overflowed fixed range")), Value::known);
+        let banked = Fixed::from_i64(input.banked_days_raw, 5).map_or_else(|_| Value::NotRecorded(reason("Saved days overflowed fixed range")), Value::known);
         let slot_cell = Cell::Value(Value::known(Fixed::integer(i128::from(input.index))));
         let read_cell = Cell::Value(Value::known(Fixed::integer(i128::from(read_hour))));
         if input.technology_present == 0 {
@@ -1170,7 +1170,7 @@ pub(crate) mod tests {
         let col = |name: &str| s0.table.column(name).unwrap();
         assert_eq!(s0.table.cell(row0, col(COL_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Optic Relay"));
         assert!(matches!(s0.table.cell(row0, col(COL_ART)), Cell::Art(a) if a.handle.contains("GFX_zz_optic_relay_medium")));
-        assert_eq!(s0.table.cell(row0, col(COL_PROGRESS)).value().and_then(Value::measured), Fixed::from_i64(40_000, 3));
+        assert_eq!(s0.table.cell(row0, col(COL_PROGRESS)).value().and_then(Value::measured), Fixed::from_i64(40_000, 3).ok());
         assert_eq!(s0.table.cell(row0, col(COL_DAYS_LEFT)).value().and_then(Value::measured), Some(Fixed::integer(2)));
 
         let s24 = &states[&(start + 24)];
@@ -1179,7 +1179,7 @@ pub(crate) mod tests {
 
         let row1 = s0.table.position(&RowKey::from("KQA#0/s/1")).expect("idle slot 1");
         assert_eq!(s0.table.cell(row1, col(COL_STATUS)).text().and_then(TextValue::text).map(|t| t.as_str()), Some(STATUS_IDLE));
-        assert_eq!(s0.table.cell(row1, col(COL_BANKED_DAYS)).value().and_then(Value::measured), Fixed::from_i64(1_250_000, 5));
+        assert_eq!(s0.table.cell(row1, col(COL_BANKED_DAYS)).value().and_then(Value::measured), Fixed::from_i64(1_250_000, 5).ok());
 
         let kqb = s0.table.position(&RowKey::from("KQB#1")).expect("uncovered KQB refusal row");
         assert!(matches!(s0.table.cell(kqb, col(COL_STATUS)), Cell::Text(TextValue::NotRecorded(r)) if r.as_str() == NO_COVERAGE));
