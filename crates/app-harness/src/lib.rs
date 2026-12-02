@@ -1,4 +1,5 @@
 pub mod breakdown_page;
+pub mod capture;
 pub mod card_page;
 pub mod dashboard;
 pub mod family_charts;
