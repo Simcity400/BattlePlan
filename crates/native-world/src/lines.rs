@@ -1,5 +1,6 @@
+use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, Lines, Look, OPTIONS};
-use views::{Beside, Family, Gain, Options, Program, Read, Slice, Stepping, View};
+use views::{Beside, Family, Gain, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::TimeChartModel;
@@ -43,7 +44,39 @@ lines!(NUCLEAR_LINES, NUCLEAR, nuclear, nuclear_step, "nuclear-arsenal", "lines"
 
 pub const TERRITORY: Look = Look { measure: "States controlled", format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT };
 
-lines!(TERRITORY_LINES, TERRITORY, territory, territory_step, "territory", "lines", "Territory", "World", "Lines", crate::territory::TERRITORY);
+const TERRITORY_OPTIONS: &[OptionSpec] = &[crate::territory::MEASURE, crate::territory::RULE, TOP, FOLLOW, COUNTRIES];
+
+fn territory_look(options: &Options) -> Look {
+    let meta = crate::territory::info(options.choice(crate::territory::MEASURE.name), options.choice(crate::territory::RULE.name));
+    Look { measure: meta.label, format: Format::Integer, decimals: 0, step: true, absent: crate::territory::ABSENT }
+}
+
+fn territory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    series::chart(&territory_look(options), &Lines::of(options, beside), slice, hour)
+}
+
+fn territory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    series::step(&territory_look(options), &Lines::of(options, beside), slice, model, gains, hour)
+}
+
+pub static TERRITORY_LINES: View = View {
+    kind: "territory",
+    view: "lines",
+    title: "Territory",
+    group: "World",
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: &[
+        Read {
+            dataset: &crate::territory::TERRITORY,
+            params: &[("measure", Param::Option("measure")), ("rule", Param::Option("rule"))],
+        },
+        HOLDERS,
+    ],
+    options: TERRITORY_OPTIONS,
+    choose: None,
+    program: Program::TimeChart(Stepping { project: territory, step: territory_step, trailing: |_| None }),
+};
 
 pub const POLITICAL_POWER: Look = Look { measure: "Political power", format: Format::Decimal1, decimals: crate::political_power::POINTS.decimals, step: true, absent: crate::political_power::ABSENT };
 

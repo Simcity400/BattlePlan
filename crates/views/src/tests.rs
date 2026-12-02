@@ -2099,3 +2099,84 @@ fn several_countries_are_each_drawn_with_their_parts_in_one_colour_and_a_role_de
     assert!(chart(&score_look(), &Lines::each(&options(&[], None), &beside, &WITH_CEILING), &played.slice(30), 30).is_err(), "nothing chosen and no header country is refused");
     assert!(chart(&score_look(), &Lines::each(&options(&["ZZA", "ZZB"], None), &beside, &WITH_CEILING), &played.slice(30), 30).is_err_and(|why| why.contains("ZZA")), "chosen countries never held are refused by name");
 }
+
+#[test]
+fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
+    use crate::series::part_key;
+    let mut army_table = Table::new(vec![
+        Column::new("name", "name"),
+        Column::new("paint", "paint"),
+        Column::new("art", "art"),
+        Column::new("battalions", "Battalions"),
+        Column::new("divisions", "Divisions"),
+        Column::new("manpower", "Fielded manpower"),
+        Column::new("strength", "Strength").format(widget_core::Format::Number(widget_core::NumberFormat::new(2))),
+        Column::new("part:infantry", "Infantry"),
+        Column::new("part:armour", "Armour"),
+    ]);
+    let n = |v: i64| Cell::Value(Value::known(Fixed::integer(i128::from(v))));
+    let s = |v: i64| Cell::Value(Value::known(Fixed::new(i128::from(v), 5).unwrap()));
+    let nm = |t: &str| Cell::Text(TextValue::from_option(Some(t), Reason::new("no name").unwrap()));
+    army_table.push(RowKey::from("KAA#3"), vec![nm("Kandor"), Cell::Paint(Paint::Series(0)), Cell::Empty, n(40), n(4), n(30_000), s(900_000), n(30), n(10)]).unwrap();
+    army_table.push(RowKey::from("KBB#5"), vec![nm("Brelen"), Cell::Paint(Paint::Series(1)), Cell::Empty, n(20), n(6), n(50_000), s(1_500_000), n(15), n(5)]).unwrap();
+    let army_state = State::new(army_table);
+
+    let race_view = find("army-size", "race").unwrap();
+    let Program::Bars(race_bind) = race_view.program else { panic!("army-size/race is Bars") };
+    for (measure, first_key, expected) in [
+        ("battalions", "KAA#3", Fixed::integer(40)),
+        ("divisions", "KBB#5", Fixed::integer(6)),
+        ("manpower", "KBB#5", Fixed::integer(50_000)),
+        ("strength", "KBB#5", Fixed::new(1_500_000, 5).unwrap()),
+    ] {
+        let opts = race_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))]).unwrap();
+        let model = widget_bars::project(&race_bind(&opts), &army_state.table, 5).unwrap();
+        assert_eq!(model.rows.rows()[0].key.as_str(), first_key, "{measure} ranks highest first");
+        assert_eq!(cell_of(&model, first_key, widget_bars::col::VALUE).measured(), Some(expected), "{measure} value");
+    }
+    let stacked_opts = race_view.options([("byType".to_owned(), OptionValue::Toggle(true))]).unwrap();
+    let stacked = widget_bars::project(&race_bind(&stacked_opts), &army_state.table, 5).unwrap();
+    assert_eq!(parts_of(&stacked).len(), 2, "byType splits battalion race bars by unit group");
+
+    let army_lines = find("army-size", "lines").unwrap();
+    let host_opts = army_lines.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("host"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("strength")))]).unwrap();
+    assert_eq!(army_lines.sources(&host_opts).unwrap()[0].to_string(), "land.army?count=host");
+    let Program::TimeChart(army_step) = army_lines.program else { panic!("army-size/lines is TimeChart") };
+    let mut army_src = series_hours(0, 10, |hour, out| {
+        out.lit();
+        out.set(part_key(3, dataset::army::PART_BATTALIONS), Stored::Value(40 + i64::from(hour)));
+        out.set(part_key(3, dataset::army::PART_DIVISIONS), Stored::Value(4));
+        out.set(part_key(3, dataset::army::PART_MANPOWER), Stored::Value(30_000));
+        out.set(part_key(3, dataset::army::PART_STRENGTH), Stored::Value(1_250_000));
+    });
+    let holders = holders_state(&[("KAA", 3, 0, None, "Kandor", 1)]);
+    let reads = [crate::series::HOLDERS];
+    let sides = [crate::Side::Read(holders)];
+    let beside = crate::Beside::new(&reads, &sides);
+    let played = Played::open(&mut army_src, 0, 10, 0);
+    let m_str = (army_step.project)(&host_opts, &played.slice(10), &beside, 10).unwrap();
+    assert_eq!(m_str.spec().measure.as_ref(), "Strength");
+    match m_str.answer(&RowKey::from("KAA"), 10) {
+        Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::new(1_250_000, 5).unwrap())),
+        other => panic!("unexpected strength answer: {other:?}"),
+    }
+
+    let fac_lines = find("factories", "lines").unwrap();
+    let Program::TimeChart(fac_step) = fac_lines.program else { panic!("factories/lines is TimeChart") };
+    let mut fac_src = series_hours(0, 10, |_, out| {
+        out.lit();
+        out.set(part_key(3, dataset::factories::PART_BUILT), Stored::Value(18));
+        out.set(part_key(3, dataset::factories::PART_AVAILABLE), Stored::Value(13));
+        out.set(part_key(3, dataset::factories::PART_TOP_BAR), Stored::Value(16));
+    });
+    let fplayed = Played::open(&mut fac_src, 0, 10, 0);
+    for (mode, label, expected) in [("available", "Factories (available)", 13), ("built", "Factories (built)", 18), ("top-bar", "Factories (top bar)", 16)] {
+        let opts = fac_lines.options([("mode".to_owned(), OptionValue::Choice(Arc::from(mode)))]).unwrap();
+        let model = (fac_step.project)(&opts, &fplayed.slice(10), &beside, 10).unwrap();
+        assert_eq!(model.spec().measure.as_ref(), label);
+        match model.answer(&RowKey::from("KAA"), 10) {
+            Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::integer(expected))),
+            other => panic!("unexpected factory {mode} answer: {other:?}"),
+        }
+    }
+}

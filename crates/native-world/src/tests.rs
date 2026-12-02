@@ -304,7 +304,6 @@ fn labels() -> Arc<State> {
 }
 
 const LINE_VIEWS: &[(&View, Option<&View>, u8)] = &[
-    (&crate::game_score::LINES, Some(&crate::game_score::RACE), 5),
     (&crate::lines::AIR_FORCE_LINES, Some(&crate::air_force::RACE), 0),
     (&crate::lines::NAVY_LINES, Some(&crate::navy::RACE), 0),
     (&crate::lines::NUCLEAR_LINES, Some(&crate::nuclear::RACE), 0),
@@ -1038,4 +1037,281 @@ fn nuclear_arsenal_mix_projects_shares_from_baked_types_and_matches_its_widget()
     let model = widget_bars::project_population(&bind_fn(&only), &at10.table, &bars_pop, 10).unwrap();
     assert_eq!(model.rows.len(), 1);
     assert_eq!(model.rows.rows()[0].key.as_str(), "K06#6");
+}
+
+fn score_part_hours(last: i32) -> Hours {
+    use crate::score::{PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL};
+    let mut out = dataset::stream_out::SeriesOut::new("no row");
+    let hours: Vec<(i32, Vec<u8>)> = (0..=last)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            for (slot, vals) in [
+                (3u64, [300_000i64, 500_000, 100_000, 200_000, 50_000, 10_000]),
+                (5u64, [500_000, 200_000, 600_000, 100_000, 150_000, 20_000]),
+                (9u64, [100_000, 50_000, 20_000, 700_000, 800_000, 900_000]),
+            ] {
+                for (part, val) in [PART_TOTAL, PART_ARMY, PART_NAVY, PART_AIR, PART_INDUSTRY, PART_LAND].into_iter().zip(vals) {
+                    out.set((slot << 32) | u64::from(part), Reading::Value(val));
+                }
+            }
+            let mut bytes = Vec::new();
+            if hour == 0 {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let chunk = Span::new(0, last).unwrap();
+    let levels = dataset::level::build(chunk, &hours).unwrap();
+    Hours { chunks: vec![chunk], hours, levels }
+}
+
+#[test]
+fn world_score_series_emits_all_six_domains_keyed_by_holder_slot_and_projects_lines() {
+    use bake::testing::Held;
+    use crate::score::{PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL};
+
+    let registration = Registration::Stream(&crate::score::DATASET);
+    let instance = defaults(registration);
+    let ordinary = campaign(12, 120, ORDINARY);
+    let read = bake::testing::series(&ordinary, registration, &instance);
+    let key = |slot: u64, part: u32| (slot << 32) | u64::from(part);
+    assert_eq!(read.at(10, key(1, PART_TOTAL)), Held::Value(1_280_000));
+    assert_eq!(read.at(10, key(1, PART_ARMY)), Held::Value(680_000));
+    assert!(matches!(read.at(10, key(1, PART_NAVY)), Held::Missing(why) if why.contains("no link resolves the country")));
+    assert_eq!(read.at(10, key(1, PART_AIR)), Held::Value(240_000));
+    assert_eq!(read.at(10, key(1, PART_INDUSTRY)), Held::Value(1_000_000));
+    assert_eq!(read.at(10, key(1, PART_LAND)), Held::Value(160_000));
+    assert!(matches!(read.at(85, key(2, PART_TOTAL)), Held::Missing(why) if why.contains("CountryGameScoreInputs was not complete")));
+    assert_eq!(read.at(10, key(u64::from(STRAY), PART_TOTAL)), Held::Absent);
+    keyed_by_holder_slot(registration);
+    bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
+
+    let view = &crate::game_score::LINES;
+    let Program::TimeChart(stepping) = view.program else { panic!("game-score/lines is a time chart") };
+    let mut source = score_part_hours(10);
+    let s = slice(&mut source, 10);
+    let sides = [views::Side::Read(Arc::new(dataset::testing::holders_of(&labels(), 0)))];
+    for (rank_by, expected_top, expected_measure, expected_val) in [
+        ("total", "KBB", "Total score", 500_000),
+        ("army", "KAA", "Army score", 500_000),
+        ("navy", "KBB", "Navy score", 600_000),
+        ("air", "KCC", "Air score", 700_000),
+        ("industry", "KCC", "Industry score", 800_000),
+        ("land", "KCC", "Land score", 900_000),
+    ] {
+        let options = view.options([("rankBy".to_owned(), OptionValue::Choice(Arc::from(rank_by))), ("top".to_owned(), OptionValue::Count(Some(1)))]).unwrap();
+        let model = (stepping.project)(&options, &s, &views::Beside::new(view.beside(), &sides), 10).unwrap();
+        assert_eq!(model.spec().measure.as_ref(), expected_measure);
+        let keys: Vec<&str> = model.keys().map(RowKey::as_str).collect();
+        assert_eq!(keys, [expected_top], "rankBy={rank_by}");
+        let at = match model.answer(&RowKey::from(expected_top), 10) {
+            Some(widget_time_chart::Answer::At { value, .. }) => value.measured(),
+            other => panic!("rankBy={rank_by}: unexpected {other:?}"),
+        };
+        assert_eq!(at, Some(Fixed::new(expected_val, 5).unwrap()));
+    }
+}
+
+#[test]
+fn game_score_race_and_table_rank_by_every_domain_split_total_and_exclude_zero_unchosen() {
+    use crate::game_scores::{PARTS, Part, cell};
+
+    let mut state = scores_state();
+    let known = |text: &str| Cell::Text(TextValue::from_option(Some(text), Reason::new("not recorded").unwrap()));
+    let zero_parts: [Part; 6] = [Ok(0), Ok(0), Ok(0), Ok(0), Ok(0), Ok(0)];
+    let mut cells = vec![known("Drelor"), Cell::Paint(Paint::Series(4)), Cell::Art(widget_core::Art::new("flag-chain/1/KDD", "KDD")), known("KDD")];
+    cells.extend(PARTS.iter().zip(zero_parts).map(|(column, part)| cell(column, part)));
+    state.table.push(RowKey::from("KDD#12"), cells).unwrap();
+
+    let race = &crate::game_score::RACE;
+    assert_eq!(race.hosted(), Ok(()));
+    let Program::BarsAt(race_fn) = race.program else { panic!("game-score/race is BarsAt") };
+
+    let default_model = race_fn(&race.options(Vec::new()).unwrap(), &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    let keys: Vec<&str> = default_model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["KBB#5", "KAA#3", "KCC#9"], "zero-score unchosen KDD#12 is excluded");
+    assert_eq!(default_model.spec.0.unit.as_deref(), Some("points"));
+    let part_cols: Vec<&str> = default_model.rows.columns().iter().filter(|c| c.key.starts_with(widget_bars::col::PART)).map(|c| &*c.label).collect();
+    assert_eq!(part_cols, ["Army", "Navy", "Air"], "total score defaults to three-part split");
+
+    let unsplit_opts = race.options([("split".to_owned(), OptionValue::Toggle(false))]).unwrap();
+    let unsplit = race_fn(&unsplit_opts, &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    assert!(unsplit.rows.columns().iter().all(|c| !c.key.starts_with(widget_bars::col::PART)), "split=false drops part columns");
+
+    let land_opts = race.options([("rankBy".to_owned(), OptionValue::Choice(Arc::from("land")))]).unwrap();
+    let land = race_fn(&land_opts, &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    assert!(land.rows.columns().iter().all(|c| !c.key.starts_with(widget_bars::col::PART)), "non-total domains never split into army/navy/air");
+    let val_col = land.rows.column(widget_bars::col::VALUE).unwrap();
+    assert_eq!(land.rows.columns()[val_col].label.as_ref(), "Land");
+    let land_keys: Vec<&str> = land.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(land_keys, ["KBB#5", "KAA#3", "KCC#9"]);
+
+    let air_opts = race.options([("rankBy".to_owned(), OptionValue::Choice(Arc::from("air")))]).unwrap();
+    let air = race_fn(&air_opts, &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    let air_keys: Vec<&str> = air.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(air_keys, ["KBB#5", "KAA#3"], "KCC has zero air score so is excluded when unchosen");
+
+    let followed_opts = race.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("KDD"))))]).unwrap();
+    let followed = race_fn(&followed_opts, &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    assert!(followed.rows.position(&RowKey::from("KDD#12")).is_some(), "followed zero-score country stays visible");
+
+    let chosen_opts = race.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KDD")]))]).unwrap();
+    let chosen = race_fn(&chosen_opts, &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    assert_eq!(chosen.rows.len(), 1);
+    assert_eq!(chosen.rows.rows()[0].key.as_str(), "KDD#12");
+
+    let table = &crate::game_score::TABLE;
+    let Program::Table(table_fn) = table.program else { panic!("game-score/table is Table") };
+    let ind_opts = table.options([("rankBy".to_owned(), OptionValue::Choice(Arc::from("industry")))]).unwrap();
+    let ind_model = table_fn(&ind_opts, &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
+    let ind_col = ind_model.column("industry").unwrap();
+    assert_eq!(ind_model.spec().sort, Some((u16::try_from(ind_col).unwrap(), widget_core::Direction::Descending)));
+    for key in ["total", "army", "navy", "air", "industry", "land"] {
+        let look = &ind_model.spec().looks[ind_model.column(key).unwrap()];
+        assert_eq!(look.unit.as_deref(), Some("points"));
+        assert!(look.hint.is_some(), "{key} column carries a hint");
+        assert!(look.bars, "{key} column shows play bars");
+    }
+}
+
+fn territory_measures_campaign() -> Campaign {
+    let recording = recording(1, |synthetic, h| {
+        let holders = [holder("K00", 0, 0, 100), holder("K01", 1, 1, 101), holder("K02", 2, 2, 102)];
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"K00".to_vec() }, TagNameRow { number: 1, tag: b"K01".to_vec() }, TagNameRow { number: 2, tag: b"K02".to_vec() }]);
+        let step = h / 10;
+        let rows = [
+            TerritoryTotalRow {
+                slot: 0,
+                controlled_states: value(10 + step),
+                owned_states: value(12),
+                occupied_states: value(2 + step),
+                controlled_provinces: value(40),
+                owned_provinces: value(55),
+                occupied_provinces: value(6),
+                controlled_victory_points: value(100),
+                owned_victory_points: value(120),
+                occupied_victory_points: value(30),
+                controlled_area: value(1000),
+                owned_area: value(1200),
+                occupied_area: value(150),
+            },
+            TerritoryTotalRow {
+                slot: 1,
+                controlled_states: value(20),
+                owned_states: value(18),
+                occupied_states: value(5),
+                controlled_provinces: value(80),
+                owned_provinces: value(70),
+                occupied_provinces: value(14),
+                controlled_victory_points: value(250),
+                owned_victory_points: value(200),
+                occupied_victory_points: value(70),
+                controlled_area: value(3000),
+                owned_area: value(2400),
+                occupied_area: value(450),
+            },
+            TerritoryTotalRow {
+                slot: 2,
+                controlled_states: value(5),
+                owned_states: value(5),
+                occupied_states: value(0),
+                controlled_provinces: value(15),
+                owned_provinces: value(15),
+                occupied_provinces: value(0),
+                controlled_victory_points: value(50),
+                owned_victory_points: value(50),
+                occupied_victory_points: value(0),
+                controlled_area: value(500),
+                owned_area: value(500),
+                occupied_area: value(0),
+            },
+            TerritoryTotalRow {
+                slot: TerritoryTotalRow::WORLD,
+                controlled_states: value(50),
+                owned_states: value(50),
+                occupied_states: value(7 + step),
+                controlled_provinces: value(200),
+                owned_provinces: value(200),
+                occupied_provinces: value(20),
+                controlled_victory_points: value(500),
+                owned_victory_points: value(500),
+                occupied_victory_points: value(100),
+                controlled_area: value(6000),
+                owned_area: value(6000),
+                occupied_area: value(600),
+            },
+        ];
+        snapshot(synthetic, TableId::TerritoryTotals, &rows);
+    });
+    Campaign { facts: dataset::Facts::default(), recording, stretches: vec![(0, 0, 29)], span: Span::new(0, 29).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_rest_of_world() {
+    use bake::testing::Held;
+
+    let camp = territory_measures_campaign();
+    let terr_reg = Registration::Stream(&crate::territory::DATASET);
+    for (measure, rule, slot0, slot1) in [
+        ("provinces", "owned", 55, 70),
+        ("victoryPoints", "occupied", 30, 70),
+        ("area", "controlled", 1000, 3000),
+    ] {
+        let params = crate::territory::TERRITORY.params([("measure", measure), ("rule", rule)]).unwrap();
+        let inst = crate::territory::TERRITORY.instance(params);
+        bake::testing::check_dataset(&camp, terr_reg, &inst, &[10]).unwrap();
+        let read = bake::testing::series(&camp, terr_reg, &inst);
+        assert_eq!(read.at(5, 0), Held::Value(slot0), "{measure}/{rule} slot 0");
+        assert_eq!(read.at(5, 1), Held::Value(slot1), "{measure}/{rule} slot 1");
+        assert_eq!(read.at(5, u64::from(TerritoryTotalRow::WORLD)), Held::Absent, "{measure}/{rule} excludes world row");
+    }
+
+    let race = &crate::territory::RACE;
+    let Program::Bars(bind_fn) = race.program else { panic!("territory/race is Bars") };
+    let race_opts = race.options([("measure".to_owned(), OptionValue::Choice(Arc::from("victoryPoints"))), ("rule".to_owned(), OptionValue::Choice(Arc::from("occupied")))]).unwrap();
+    let bind = bind_fn(&race_opts);
+    assert_eq!(bind.label.as_deref(), Some("Victory points occupied"));
+    assert_eq!(bind.unit.as_deref(), Some("VP"));
+
+    let lines = &crate::lines::TERRITORY_LINES;
+    let Program::TimeChart(stepping) = lines.program else { panic!("territory/lines is TimeChart") };
+    let mut source = three_countries(10);
+    let s = slice(&mut source, 10);
+    let sides = [views::Side::Read(Arc::new(dataset::testing::holders_of(&labels(), 0)))];
+    let lines_opts = lines.options([("measure".to_owned(), OptionValue::Choice(Arc::from("area"))), ("rule".to_owned(), OptionValue::Choice(Arc::from("owned")))]).unwrap();
+    let lines_model = (stepping.project)(&lines_opts, &s, &views::Beside::new(lines.beside(), &sides), 10).unwrap();
+    assert_eq!(lines_model.spec().measure.as_ref(), "Map area owned");
+
+    let share_reg = Registration::Chain(&crate::territory_share::DATASET);
+    let occ_vp_params = crate::territory_share::TERRITORY_SHARE.params([("measure", "victoryPoints"), ("rule", "occupied")]).unwrap();
+    let occ_vp_inst = crate::territory_share::TERRITORY_SHARE.instance(occ_vp_params);
+    bake::testing::check_dataset(&camp, share_reg, &occ_vp_inst, &[10]).unwrap();
+    let states = bake::testing::states(&camp, share_reg, &occ_vp_inst);
+    let at5 = &states[&5];
+    let share_view = &crate::territory_share::SHARE;
+    let Program::Breakdown(share_fn) = share_view.program else { panic!("territory/share is Breakdown") };
+    let occ_opts = share_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("victoryPoints"))), ("rule".to_owned(), OptionValue::Choice(Arc::from("occupied")))]).unwrap();
+    let all_occ = share_fn(&occ_opts, at5, &views::Population::default(), &views::Beside::NONE, 5).unwrap();
+    assert_eq!(all_occ.spec.0.label.as_ref(), "Occupied");
+    assert_eq!(all_occ.spec.0.unit.as_deref(), Some("VP"));
+    assert_eq!(all_occ.spec.0.whole, widget_core::Value::known(Fixed::integer(100)));
+    let val_col = all_occ.rows.column(widget_breakdown::col::VALUE).unwrap();
+    let pairs = |m: &widget_core::model::Valid<widget_breakdown::BreakdownModel>| -> Vec<(String, Option<i128>)> {
+        m.rows.rows().iter().map(|r| (r.key.as_str().to_owned(), r.cells[val_col].value().and_then(widget_core::Value::exact).map(Fixed::units))).collect()
+    };
+    assert_eq!(pairs(&all_occ), vec![("K01#1".to_owned(), Some(70)), ("K00#0".to_owned(), Some(30))], "occupied VP totals 100 with no unheld slice");
+
+    let top1_opts = share_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("victoryPoints"))), ("rule".to_owned(), OptionValue::Choice(Arc::from("occupied"))), ("top".to_owned(), OptionValue::Count(Some(1)))]).unwrap();
+    let top1 = share_fn(&top1_opts, at5, &views::Population::default(), &views::Beside::NONE, 5).unwrap();
+    assert_eq!(pairs(&top1), vec![("K01#1".to_owned(), Some(70)), ("~rest".to_owned(), Some(30))], "top=1 groups remaining share into Rest of the world");
+
+    let chosen_opts = share_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("victoryPoints"))), ("rule".to_owned(), OptionValue::Choice(Arc::from("occupied"))), ("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K00")]))]).unwrap();
+    let chosen = share_fn(&chosen_opts, at5, &views::Population::default(), &views::Beside::NONE, 5).unwrap();
+    assert_eq!(pairs(&chosen), vec![("K00#0".to_owned(), Some(30)), ("~rest".to_owned(), Some(70))], "countries filter shows Rest of the world");
 }
