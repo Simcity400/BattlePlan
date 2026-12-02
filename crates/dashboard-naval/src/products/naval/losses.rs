@@ -205,7 +205,7 @@ impl Counts {
                 next = i64::from(last) + 1;
             }
         }
-        Some(game_model::naval_losses::retention_note(kind, i32::try_from(from).unwrap_or(i32::MIN)))
+        Some(game_model::naval_losses::retention_note(kind, from))
     }
 
     fn refused_count(&self, kind: u8, key: u128, hour: i32, period: NavalPeriod) -> i64 {
