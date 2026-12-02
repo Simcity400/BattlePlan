@@ -1,6 +1,7 @@
 pub mod combat;
 pub(crate) mod shown_vision;
 pub mod details;
+pub mod fixed_turn;
 pub mod mirror;
 pub mod piece;
 pub mod standing;
@@ -713,6 +714,9 @@ pub trait Overlaying<P: PlaybackProducts>: Send {
     fn needs_reask(&self) -> bool;
     fn offered_stale(&self, layers: LayerParts<'_>, branch: Option<replay_data::BranchId>) -> bool;
     fn exact_products_match(&self, _layers: LayerParts<'_>, _branch: Option<replay_data::BranchId>) -> bool { true }
+    fn fixed_turn_step(&mut self, _step: OverlayStep<'_>, _build_allowance: u32, _install_allowance: u32) -> fixed_turn::OverlayTurnOutcome {
+        fixed_turn::OverlayTurnOutcome::not_supported()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -863,6 +867,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     waited: Waited,
     doing: Arc<Doing>,
     composed: Arc<AtomicU64>,
+    fixed_turn: fixed_turn::FixedTurnState,
 }
 
 fn offer(applied: &[Arc<Step>], later: &[Arc<Step>], epoch: u64, reads: &BTreeSet<usize>, offered: &mut Option<Hour>, out: &mut Vec<Arc<Step>>) {
@@ -1068,6 +1073,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             waited: Waited::default(),
             doing: Arc::default(),
             composed: Arc::default(),
+            fixed_turn: fixed_turn::FixedTurnState::default(),
         };
         Ok((side, readers))
     }

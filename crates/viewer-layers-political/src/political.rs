@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Installs, Layer, Num, Scope, Scoped, Shown, Sight, Text, View, Wrote};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Installs, Layer, Num, Scope, Scoped, Shown, Sight, Text, UploadReceipt, View, Wrote};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use content_reader_map::map::{MapData, ProvinceKind};
 use playhead::{Step, changes::Changes};
@@ -1745,9 +1745,70 @@ impl Installer {
     }
 }
 
+#[derive(Default)]
+struct CountedSink {
+    receipt: UploadReceipt,
+}
+
+impl Sink for CountedSink {
+    fn set_political(&mut self, regions: &Arc<Regions>) -> io::Result<()> {
+        self.receipt.uploads += 1;
+        self.receipt.bytes += (regions.country_of.len() * 4 + regions.country_colors.len() * 16) as u64;
+        self.receipt.draws += 1;
+        self.receipt.instances += regions.country_of.len() as u64;
+        Ok(())
+    }
+
+    fn update_naval(&mut self, _attributes: &dyn Fn(u32) -> Attributes, regions: &[u32]) -> io::Result<bool> {
+        self.receipt.uploads += 1;
+        self.receipt.bytes += (regions.len() * 16) as u64;
+        self.receipt.draws += 1;
+        self.receipt.instances += regions.len() as u64;
+        Ok(true)
+    }
+
+    fn update_political(&mut self, _keys_of: &[u32], _colour: &dyn Fn(u32) -> [u8; 3], provinces: &[usize], keys: &[u32]) -> io::Result<bool> {
+        self.receipt.uploads += 1;
+        self.receipt.bytes += (provinces.len() * 4 + keys.len() * 16) as u64;
+        self.receipt.draws += 1;
+        self.receipt.instances += (provinces.len() + keys.len()) as u64;
+        Ok(true)
+    }
+
+    fn set_border_plans(&mut self, _classes: &ClassPlan, _zone: &ZonePlan) -> io::Result<()> {
+        self.receipt.uploads += 1;
+        self.receipt.draws += 1;
+        self.receipt.instances += 1;
+        Ok(())
+    }
+}
+
 impl Installs for Installer {
     fn name(&self) -> &'static str {
         "political"
+    }
+
+    fn install_counted(&mut self, through: Option<Hour>, _composed: u64) -> io::Result<UploadReceipt> {
+        if !self.live.load(Ordering::Acquire) {
+            self.sets.clear();
+            (self.at, self.dated, self.owed, self.refused) = (None, None, false, false);
+            return Ok(UploadReceipt::default());
+        }
+        let picked = self.pick(through);
+        let mut phases = [0, 0, picked.built_ns, 0];
+        let mut sink = CountedSink::default();
+        let digest_of = self.write(&mut sink, picked, through, &mut phases)?;
+        sink.receipt.carried = self.owed;
+        self.wrote = Wrote {
+            ns: 0,
+            bytes: sink.receipt.bytes,
+            writes: self.uploads,
+            phases,
+        };
+        if viewer_runtime::hour_check::on() {
+            self.judge_hour(digest_of, through);
+        }
+        Ok(sink.receipt)
     }
 
     fn install(&mut self, gpu: &mut Gpu<'_>, through: Option<Hour>, _composed: u64) -> io::Result<()> {
