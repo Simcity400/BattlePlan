@@ -171,6 +171,7 @@ struct RecordedDefinitions {
     catalogue: Loaded<Arc<crate::catalogue::Catalogue>>,
     division_names: Loaded<dashboard_text::unit_names::DivisionNameGroups>,
     medals: Loaded<content_reader_military::unit_medals::Medals>,
+    continuous_focuses: Loaded<content_reader_focus::focus::Focuses>,
 }
 
 fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
@@ -217,6 +218,7 @@ impl RecordedDefinitions {
             catalogue: Default::default(),
             division_names: Default::default(),
             medals: Default::default(),
+            continuous_focuses: Default::default(),
         }
     }
 
@@ -459,6 +461,47 @@ impl RecordedDefinitions {
                 .in_scope(|| content_reader_military::unit_medals::Medals::load(layers, &|_| Some(true)))
                 .map_err(|error| format!("The recording's medal definitions are unreadable: {error}"))
         })
+    }
+
+    fn focuses_in(&self, continuous: bool) -> Result<&content_reader_focus::focus::Focuses, String> {
+        if continuous {
+            loaded(&self.continuous_focuses, || {
+                let layers = self.layers()?;
+                self.source
+                    .in_scope(|| content_reader_focus::focus::read_database(layers, content_reader_focus::focus::Database::Continuous))
+                    .map(|(focuses, _)| focuses)
+                    .map_err(|error| format!("The recording's continuous focuses are unreadable: {error}"))
+            })
+        } else {
+            loaded(&self.focuses, || {
+                let layers = self.layers()?;
+                self.source
+                    .in_scope(|| content_reader_focus::focus::read_national(layers))
+                    .map(|(focuses, _)| focuses)
+                    .map_err(|error| format!("The recording's national focuses are unreadable: {error}"))
+            })
+        }
+    }
+}
+
+fn idea_category_of(category: &content_reader_politics::ideas::IdeaCategory) -> dataset::definitions::IdeaCategory {
+    let mut slots: Vec<dataset::definitions::IdeaSlot> = category
+        .slots
+        .iter()
+        .map(|slot| dataset::definitions::IdeaSlot { token: slot.clone(), character: false, seats: 1 })
+        .collect();
+    for seat in &category.character_slots {
+        match slots.iter_mut().find(|slot| slot.character && slot.token == *seat) {
+            Some(slot) => slot.seats = slot.seats.saturating_add(1),
+            None => slots.push(dataset::definitions::IdeaSlot { token: seat.clone(), character: true, seats: 1 }),
+        }
+    }
+    dataset::definitions::IdeaCategory {
+        token: category.name.clone(),
+        kind: category.kind.clone(),
+        hidden: category.hidden,
+        politics_tab: category.politics_tab,
+        slots,
     }
 }
 
@@ -1011,6 +1054,196 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
 
     fn define_fixed5_array(&self, section: &str, name: &str) -> Result<Vec<i64>, String> {
         self.defines()?.fixed5_array(section, name).map_err(|error| error.to_string())
+    }
+
+    fn focus_details(&self, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<dataset::definitions::FocusDetails>, String> {
+        let db = if continuous {
+            content_reader_focus::focus::Database::Continuous
+        } else {
+            content_reader_focus::focus::Database::National
+        };
+        let focuses = self.focuses_in(continuous)?;
+        let Some(def) = focuses.get_in(db, token).map_err(|gap| format!("focus {token}: {gap}"))? else {
+            return Ok(None);
+        };
+        let duration_fixed5 = if continuous {
+            Ok(None)
+        } else if let Some(cost) = def.cost {
+            self.defines()
+                .and_then(|defines| defines.number("NFocus", "FOCUS_POINT_DAYS").map_err(|error| error.to_string()))
+                .map(|point_days| dataset::definitions::focus_duration_fixed5(cost, point_days))
+        } else {
+            Ok(None)
+        };
+        let icon = match self.sprites() {
+            Err(why) => Err(why),
+            Ok(sprites) => {
+                let mut found = None;
+                let mut sprite_err = None;
+                for name in def.button_sprite_overrides(token, tag) {
+                    match sprites.find(&name) {
+                        Ok(Some(_)) => {
+                            found = Some(name);
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(why) => {
+                            sprite_err = Some(why);
+                            break;
+                        }
+                    }
+                }
+                if let Some(why) = sprite_err {
+                    Err(why)
+                } else if let Some(name) = found {
+                    Ok(Some(name))
+                } else {
+                    match def.icon(None, |trigger| {
+                        if trigger.is_empty() {
+                            Ok(true)
+                        } else {
+                            Err(format!("focus {token}: icon depends on triggers whose historical operands are not read"))
+                        }
+                    }) {
+                        Ok(chosen) => {
+                            let candidate = chosen.unwrap_or(content_reader_focus::focus::UNKNOWN_ICON);
+                            match sprites.find(candidate) {
+                                Ok(Some(_)) => Ok(Some(candidate.to_owned())),
+                                Ok(None) => Err(format!("focus {token}: sprite {candidate} is not declared in the recording's content")),
+                                Err(why) => Err(why),
+                            }
+                        }
+                        Err(why) => Err(why),
+                    }
+                }
+            }
+        };
+        Ok(Some(dataset::definitions::FocusDetails {
+            name_key: def.localisation.clone(),
+            duration_fixed5,
+            icon,
+        }))
+    }
+
+    fn idea_categories(&self) -> Result<dataset::definitions::IdeaCategories, String> {
+        let (categories, gap) = self.politics()?.ideas.tags.categories();
+        Ok(dataset::definitions::IdeaCategories {
+            categories: categories.iter().map(idea_category_of).collect(),
+            gap: gap.map(ToString::to_string),
+        })
+    }
+
+    fn idea_category_info(&self, name: &str) -> Result<Option<dataset::definitions::IdeaCategory>, String> {
+        self.politics()?
+            .ideas
+            .tags
+            .resolve(name)
+            .map(|found| found.map(idea_category_of))
+            .map_err(|gap| gap.to_string())
+    }
+
+    fn idea_icon(&self, token: &str, character: Option<&str>, tag: Option<&str>) -> Result<Option<dataset::definitions::IconAsset>, String> {
+        let politics = self.politics()?;
+        let idea = politics.idea(token)?;
+        let sprites = self.sprites()?;
+        if let Some(idea) = idea {
+            for name in idea.sprite_candidates(tag) {
+                if sprites.find(&name)?.is_some() {
+                    return Ok(Some(dataset::definitions::IconAsset::Sprite(name)));
+                }
+            }
+            return Ok(None);
+        }
+        let role = politics.advisor(token).ok().flatten();
+        let advisor = character.filter(|text| !text.is_empty()).or_else(|| role.map(|role| role.character.as_str()));
+        if let Some(script_token) = advisor
+            && let Some(info) = self.character_info(script_token)?
+        {
+            match info.small_portrait {
+                Ok(Some(asset)) => return Ok(Some(asset)),
+                Err(why) => return Err(why),
+                Ok(None) => {}
+            }
+        }
+        let fallback = format!("GFX_idea_{token}");
+        Ok(sprites.find(&fallback)?.map(|_| dataset::definitions::IconAsset::Sprite(fallback)))
+    }
+
+    fn idea_description_key(&self, token: &str) -> Result<Option<String>, String> {
+        let politics = self.politics()?;
+        let idea = politics.idea(token)?;
+        let localisation = self.localisation()?;
+        let base = idea.map_or(token, |idea| idea.token.as_str());
+        let own = format!("{base}_desc");
+        if localisation.get(&own).is_some() {
+            return Ok(Some(own));
+        }
+        if let Some(name) = idea.and_then(|idea| idea.name.as_deref()) {
+            let named = format!("{name}_desc");
+            if localisation.get(&named).is_some() {
+                return Ok(Some(named));
+            }
+        }
+        Ok(None)
+    }
+
+    fn character_info(&self, script_token: &str) -> Result<Option<dataset::definitions::CharacterInfo>, String> {
+        use content_reader_key_names::characters::{Authored, PORTRAIT_ROLES, PORTRAIT_SIZES};
+        let characters = &self.politics()?.characters;
+        let name_lookup = characters.name(script_token);
+        let portrait_lookup = characters.portraits(script_token);
+        if matches!((&name_lookup, &portrait_lookup), (Ok(None), Ok(None))) {
+            return Ok(None);
+        }
+        let name_key = match name_lookup {
+            Err(gap) => Err(gap.to_string()),
+            Ok(None | Some(Authored::Missing)) => Ok(None),
+            Ok(Some(Authored::Asset(key))) => Ok(Some(key.clone())),
+            Ok(Some(Authored::Unknown(cause))) => Err(cause.clone()),
+            Ok(Some(Authored::Ambiguous(keys))) => Err(format!(
+                "character {script_token}: alternatives name different keys ({})",
+                keys.iter().cloned().collect::<Vec<_>>().join(", ")
+            )),
+        };
+        let small_portrait = match portrait_lookup {
+            Err(gap) => Err(gap.to_string()),
+            Ok(None) => Ok(None),
+            Ok(Some(portraits)) => {
+                let mut resolved = Ok(None);
+                for role in PORTRAIT_ROLES {
+                    match portraits.get(&(role.to_owned(), PORTRAIT_SIZES[0].to_owned())) {
+                        Some(Authored::Asset(name)) => {
+                            resolved = match self.sprites().and_then(|sprites| sprites.find(name)) {
+                                Ok(Some(_)) => Ok(Some(dataset::definitions::IconAsset::Sprite(name.clone()))),
+                                Ok(None) if name.starts_with("GFX_") => {
+                                    Err(format!("character {script_token}: portrait sprite {name} is not declared in the recording's content"))
+                                }
+                                Ok(None) => Ok(Some(dataset::definitions::IconAsset::Texture(name.clone()))),
+                                Err(why) => Err(why),
+                            };
+                            break;
+                        }
+                        Some(Authored::Ambiguous(names)) => {
+                            resolved = Err(format!("character {script_token}: small portrait ({role}) is ambiguous: {names:?}"));
+                            break;
+                        }
+                        Some(Authored::Unknown(cause)) => {
+                            resolved = Err(format!("character {script_token}: small portrait ({role}) is unknown: {cause}"));
+                            break;
+                        }
+                        Some(Authored::Missing) | None => {}
+                    }
+                }
+                resolved
+            }
+        };
+        Ok(Some(dataset::definitions::CharacterInfo { name_key, small_portrait }))
+    }
+
+    fn advisor_character(&self, idea_token: &str) -> Result<Option<dataset::definitions::AdvisorRole>, String> {
+        self.politics()?
+            .advisor(idea_token)
+            .map(|found| found.map(|role| dataset::definitions::AdvisorRole { character: role.character.clone(), slot: role.slot.clone() }))
     }
 
     fn digest(&self, hash: &mut blake3::Hasher) {
@@ -1579,6 +1812,140 @@ mod tests {
 
         assert_eq!(defs.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS"), Ok(vec![10_000, 30_000, 75_000, 90_000]));
         assert!(defs.define_fixed5_array("NMilitary", "ZZ_ABSENT_ARRAY").is_err());
+
+        drop(source);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recorded_focus_idea_category_icon_and_character_definitions_are_read_from_the_recordings_own_content() {
+        crate::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-defs-k10-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (path, options) = crate::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                (
+                    "common/defines/zz.lua",
+                    "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23},NFocus={FOCUS_POINT_DAYS=5},NCharacter={OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU={}}}",
+                ),
+                (
+                    "common/national_focus/zz.txt",
+                    "focus_tree = {\n\
+                        id = zz_tree\n\
+                        focus = { id = zz_charter text = zz_charter_title cost = 5 icon = GFX_zz_charter }\n\
+                        focus = { id = zz_override cost = 10 icon = GFX_zz_charter }\n\
+                        focus = { id = zz_triggered cost = 2 icon = { GFX_zz_a = { always = yes } GFX_zz_b = yes } }\n\
+                        focus = { id = zz_nocost icon = GFX_zz_charter }\n\
+                    }\n",
+                ),
+                (
+                    "common/continuous_focus/zz.txt",
+                    "continuous_focus_palette = { id = zz_pal focus = { id = zz_cont text = zz_cont_title icon = GFX_zz_cont } }\n",
+                ),
+                (
+                    "common/idea_tags/zz.txt",
+                    "idea_categories = {\n\
+                        zz_country = { type = national_spirit }\n\
+                        zz_hidden = { hidden = yes slot = zz_secret }\n\
+                        zz_laws = { slot = zz_economy }\n\
+                        zz_staff = { character_slot = zz_advisor character_slot = zz_advisor }\n\
+                    }\n",
+                ),
+                (
+                    "common/ideas/zz.txt",
+                    "ideas = {\n\
+                        zz_country = { zz_rain_spirit = { name = zz_rain_title picture = zz_rain_pic } }\n\
+                        zz_economy = { law = yes zz_open_ledger = { } }\n\
+                    }\n",
+                ),
+                (
+                    "common/characters/zz.txt",
+                    "characters = {\n\
+                        zz_char_kestrel = {\n\
+                            name = ZZ_KESTREL_NAME\n\
+                            portraits = { civilian = { small = \"GFX_zz_kestrel_small\" } }\n\
+                            advisor = { slot = zz_advisor idea_token = zz_adv_kestrel }\n\
+                        }\n\
+                        zz_char_tex = {\n\
+                            name = ZZ_TEX_NAME\n\
+                            portraits = { army = { small = \"gfx/zz/tex_small.dds\" } }\n\
+                            advisor = { slot = zz_advisor idea_token = zz_adv_tex }\n\
+                        }\n\
+                    }\n",
+                ),
+                (
+                    "interface/zz_k10.gfx",
+                    "spriteTypes = {\n\
+                        spriteType = { name = \"GFX_zz_charter\" texturefile = \"gfx/zz/charter.dds\" }\n\
+                        spriteType = { name = \"GFX_KRR_zz_override\" texturefile = \"gfx/zz/krr_override.dds\" }\n\
+                        spriteType = { name = \"GFX_zz_cont\" texturefile = \"gfx/zz/cont.dds\" }\n\
+                        spriteType = { name = \"GFX_idea_zz_rain_pic_KRR\" texturefile = \"gfx/zz/rain_krr.dds\" }\n\
+                        spriteType = { name = \"GFX_idea_zz_rain_pic\" texturefile = \"gfx/zz/rain.dds\" }\n\
+                        spriteType = { name = \"GFX_zz_kestrel_small\" texturefile = \"gfx/zz/kestrel.dds\" }\n\
+                    }\n",
+                ),
+                (
+                    "localisation/english/zz_l_english.yml",
+                    "\u{feff}l_english:\n\
+                     zz_rain_title_desc:0 \"Steady rain feeds the canal.\"\n",
+                ),
+            ],
+        );
+        let key = crate::SourceKey { source_id: "definitions-k10-test".into(), revision: path.display().to_string() };
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let defs = super::definitions(&source, Some(&options));
+
+        let charter = defs.focus_details("zz_charter", false, Some("KRR")).unwrap().unwrap();
+        assert_eq!(charter.name_key, "zz_charter_title");
+        assert_eq!(charter.duration_fixed5, Ok(Some(2_500_000)));
+        assert_eq!(charter.icon, Ok(Some("GFX_zz_charter".to_owned())));
+
+        let overridden = defs.focus_details("zz_override", false, Some("KRR")).unwrap().unwrap();
+        assert_eq!(overridden.duration_fixed5, Ok(Some(5_000_000)));
+        assert_eq!(overridden.icon, Ok(Some("GFX_KRR_zz_override".to_owned())));
+        assert_eq!(defs.focus_details("zz_override", false, Some("MNN")).unwrap().unwrap().icon, Ok(Some("GFX_zz_charter".to_owned())));
+
+        let triggered = defs.focus_details("zz_triggered", false, Some("KRR")).unwrap().unwrap();
+        assert!(triggered.icon.unwrap_err().contains("triggers"));
+        assert_eq!(defs.focus_details("zz_nocost", false, None).unwrap().unwrap().duration_fixed5, Ok(None));
+
+        let cont = defs.focus_details("zz_cont", true, Some("KRR")).unwrap().unwrap();
+        assert_eq!(cont.name_key, "zz_cont_title");
+        assert_eq!(cont.duration_fixed5, Ok(None));
+        assert_eq!(cont.icon, Ok(Some("GFX_zz_cont".to_owned())));
+        assert_eq!(defs.focus_details("zz_cont", false, None).unwrap(), None);
+
+        let cats = defs.idea_categories().unwrap();
+        assert_eq!(cats.gap, None);
+        assert_eq!(cats.categories.len(), 4);
+        let spirit_cat = defs.idea_category_info("zz_country").unwrap().unwrap();
+        assert_eq!(spirit_cat.kind.as_deref(), Some("national_spirit"));
+        let staff_cat = defs.idea_category_info("zz_advisor").unwrap().unwrap();
+        assert_eq!(staff_cat.token, "zz_staff");
+        assert_eq!(staff_cat.slots, vec![dataset::definitions::IdeaSlot { token: "zz_advisor".to_owned(), character: true, seats: 2 }]);
+
+        assert_eq!(
+            defs.idea_icon("zz_rain_spirit", None, Some("KRR")).unwrap(),
+            Some(dataset::definitions::IconAsset::Sprite("GFX_idea_zz_rain_pic".to_owned()))
+        );
+        assert_eq!(defs.idea_description_key("zz_rain_spirit").unwrap().as_deref(), Some("zz_rain_title_desc"));
+        assert_eq!(defs.idea_description_key("zz_open_ledger").unwrap(), None);
+
+        let kestrel = defs.character_info("zz_char_kestrel").unwrap().unwrap();
+        assert_eq!(kestrel.name_key, Ok(Some("ZZ_KESTREL_NAME".to_owned())));
+        assert_eq!(kestrel.small_portrait, Ok(Some(dataset::definitions::IconAsset::Sprite("GFX_zz_kestrel_small".to_owned()))));
+        assert_eq!(
+            defs.idea_icon("zz_adv_kestrel", Some("zz_char_kestrel"), Some("KRR")).unwrap(),
+            Some(dataset::definitions::IconAsset::Sprite("GFX_zz_kestrel_small".to_owned()))
+        );
+        let tex = defs.character_info("zz_char_tex").unwrap().unwrap();
+        assert_eq!(tex.small_portrait, Ok(Some(dataset::definitions::IconAsset::Texture("gfx/zz/tex_small.dds".to_owned()))));
+        assert_eq!(
+            defs.advisor_character("zz_adv_kestrel").unwrap(),
+            Some(dataset::definitions::AdvisorRole { character: "zz_char_kestrel".to_owned(), slot: "zz_advisor".to_owned() })
+        );
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);

@@ -62,6 +62,32 @@ impl DefinitionSource for Content {
         })
     }
 
+    fn focus_details(&self, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<definitions::FocusDetails>, String> {
+        if continuous {
+            return Ok(match token {
+                "synth_focus_cont" => Some(definitions::FocusDetails {
+                    name_key: "synth_focus_cont_title".to_owned(),
+                    duration_fixed5: Ok(None),
+                    icon: Ok(Some("GFX_goal_synth_cont".to_owned())),
+                }),
+                _ => None,
+            });
+        }
+        Ok(match token {
+            "synth_focus_charter" => Some(definitions::FocusDetails {
+                name_key: "synth_focus_charter_title".to_owned(),
+                duration_fixed5: Ok(Some(7_000_000)),
+                icon: Ok(Some("GFX_goal_synth_charter".to_owned())),
+            }),
+            "synth_focus_bridge" => Some(definitions::FocusDetails {
+                name_key: "synth_focus_bridge_title".to_owned(),
+                duration_fixed5: Ok(Some(1_000_000)),
+                icon: Ok(Some(if tag == Some("KRR") { "GFX_KRR_synth_bridge" } else { "GFX_goal_synth_bridge" }.to_owned())),
+            }),
+            _ => None,
+        })
+    }
+
     fn faction_template(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<String>, String> {
         Ok(None)
     }
@@ -118,7 +144,11 @@ fn campaign() -> Campaign {
         span: Span::new(0, 13).unwrap(),
         facts: Facts {
             identities: Arc::new(identities()),
-            names: Arc::new(Names::with_source(Arc::new(Localised(BTreeMap::from([("synth_focus_charter_title", "Grand Charter"), ("synth_focus_bridge_title", "Bridge Plan")]))))),
+            names: Arc::new(Names::with_source(Arc::new(Localised(BTreeMap::from([
+                ("synth_focus_charter_title", "Grand Charter"),
+                ("synth_focus_bridge_title", "Bridge Plan"),
+                ("synth_focus_cont_title", "Continuous Industry"),
+            ]))))),
             definitions: Arc::new(Definitions::with_source(Arc::new(Content))),
             ..Facts::default()
         },
@@ -158,12 +188,19 @@ fn number(cell: &Cell) -> Option<i64> {
 fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     let campaign = campaign();
     let states = states(&campaign);
+    let at3 = &states[&3];
+    assert_eq!(number(cell(at3, "KRR#0/current", focus::DURATION_AT)), Some(10));
+    assert_eq!(why(cell(at3, "KRR#0/current", focus::GAIN_AT)).as_deref(), Some(focus::NO_GAIN), "no daily gain before the first progress step on the new focus");
     let at4 = &states[&4];
     assert_eq!(words(cell(at4, "KRR#0/current", focus::NAME_AT)).as_deref(), Some("Bridge Plan"), "named through the recording's focus definitions");
     assert_eq!(number(cell(at4, "KRR#0/current", focus::ROLE_AT)), Some(focus::CURRENT));
     assert_eq!(number(cell(at4, "KRR#0/current", focus::PROGRESS_AT)), Some(2), "days of progress as recorded");
+    assert_eq!(number(cell(at4, "KRR#0/current", focus::DURATION_AT)), Some(10), "duration from focus cost and defines");
+    assert_eq!(number(cell(at4, "KRR#0/current", focus::GAIN_AT)), Some(1), "daily gain observed from contiguous progress step");
+    assert_eq!(cell(at4, "KRR#0/current", focus::ART_AT), &Cell::Art(dataset::art::sprite("GFX_KRR_synth_bridge", "Bridge Plan")));
     assert_eq!(number(cell(at4, "KRR#0/current", focus::LISTED_AT)), Some(2));
     assert_eq!(number(cell(at4, "KRR#0/done/1", focus::COMPLETED_AT)), Some(3), "a focus first listed after a list read the hour before was completed by that hour");
+    assert_eq!(cell(at4, "KRR#0/done/1", focus::ART_AT), &Cell::Art(dataset::art::sprite("GFX_goal_synth_charter", "Grand Charter")));
     assert_eq!(why(cell(at4, "KRR#0/done/0", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "a focus complete when the list was first read has no date");
     assert_eq!(words(cell(at4, "KRR#0/done/0", focus::NAME_AT)).as_deref(), Some("synth_focus_start"), "a focus not in the definitions is shown by its key");
     assert!(states[&5].missing.as_deref().is_some_and(|why| why.starts_with("National focuses are not known at this hour")), "an unread hour is refused, naming why");
@@ -172,6 +209,8 @@ fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     assert_eq!(number(cell(at6, "KRR#0/done/1", focus::COMPLETED_AT)), Some(3), "a date read before an unread hour is kept");
     assert_eq!(why(cell(at6, "KRR#0/current", focus::NAME_AT)).as_deref(), Some(focus::NONE_IN_PROGRESS));
     assert_eq!(number(cell(at4, "MNN#1/current", focus::ROLE_AT)), Some(focus::CONTINUOUS));
+    assert_eq!(words(cell(at4, "MNN#1/current", focus::NAME_AT)).as_deref(), Some("Continuous Industry"));
+    assert_eq!(cell(at4, "MNN#1/current", focus::ART_AT), &Cell::Art(dataset::art::sprite("GFX_goal_synth_cont", "Continuous Industry")));
     assert_eq!(why(cell(at4, "MNN#1/current", focus::LISTED_AT)).as_deref(), Some(focus::INCOMPLETE), "a list shorter than its count is not given");
     assert!(at4.table.position(&RowKey::from("MNN#1/done/0")).is_none());
     assert_eq!(states[&10].missing, None, "the first recorded hour after a session gap is not refused");
@@ -184,7 +223,7 @@ fn card(campaign: &Campaign, tag: Option<&str>, hour: i32) -> Result<widget_core
     let countries = bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let sides = [Side::Read(Arc::new(countries[&hour].clone()))];
     let beside = Beside::new(view.beside(), &sides);
-    let Program::Stamped(views::Stamped::Card(card)) = view.program else { panic!("a card program") };
+    let Program::Card(card) = view.program else { panic!("an hourly card program") };
     card(&options, &states(campaign)[&hour], &Population::default(), &beside, hour)
 }
 
@@ -193,13 +232,26 @@ fn national_focus_card_shows_the_focus_in_progress_then_completed_focuses_newest
     assert_eq!(national_focus::DEFAULT.hosted(), Ok(()));
     let campaign = campaign();
     assert_eq!(card(&campaign, None, 4).err().as_deref(), Some(national_focus::CHOOSE));
+    let before_step = card(&campaign, Some("KRR"), 3).unwrap();
+    let at3 = |key: &str, column: &str| before_step.rows.cell(before_step.rows.position(&RowKey::from(key)).unwrap(), before_step.rows.column(column).unwrap()).clone();
+    assert_eq!(words(&at3("KRR#0/current", col::SUB)).as_deref(), Some("Day 2 of 10"));
+    assert_eq!(why(&at3("KRR#0/current", col::FIGURE)).as_deref(), Some(national_focus::NO_GAIN), "days left wait for the first progress step");
+
     let model = card(&campaign, Some("KRR"), 4).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     let at = |key: &str, column: &str| model.rows.cell(model.rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no row {key}: {keys:?}")), model.rows.column(column).unwrap()).clone();
     assert_eq!(words(&at("KRR#0/current", col::TITLE)).as_deref(), Some("Bridge Plan"));
     assert_eq!(words(&at("KRR#0/current", col::STATE)).as_deref(), Some("In progress"));
-    assert_eq!(words(&at("KRR#0/current", col::DETAIL)).as_deref(), Some("Day 3"));
-    assert_eq!(why(&at("KRR#0/current", col::FIGURE)).as_deref(), Some(national_focus::NO_DURATION), "days left need the focus's duration");
+    assert_eq!(words(&at("KRR#0/current", col::SUB)).as_deref(), Some(&format!("Day 3 of 10 · due {}", widget_core::date::format_day(4 + 8 * 24))[..]));
+    assert_eq!(words(&at("KRR#0/current", col::FIGURE_LABEL)).as_deref(), Some("Days left"));
+    assert_eq!(words(&at("KRR#0/current", col::FIGURE)).as_deref(), Some("8"));
+    assert_eq!(at("KRR#0/current", col::ART), Cell::Art(dataset::art::sprite("GFX_KRR_synth_bridge", "Bridge Plan")));
+    assert_eq!(at("KRR#0/done/1", col::ART), Cell::Art(dataset::art::sprite("GFX_goal_synth_charter", "Grand Charter")));
+    let meter = model.meters.rows.position(&RowKey::from("KRR#0/current")).expect("meter row");
+    assert_eq!(
+        model.meters.rows.cell(meter, model.meters.rows.column(widget_meter::col::VALUE).unwrap()),
+        &Cell::Value(widget_core::Value::known(widget_core::Fixed::new(2000, 4).unwrap()))
+    );
     let charter = keys.iter().position(|k| *k == "KRR#0/done/1").unwrap();
     let start = keys.iter().position(|k| *k == "KRR#0/done/0").unwrap();
     let undated = keys.iter().position(|k| *k == "undated").expect("a section for undated focuses");
@@ -208,9 +260,54 @@ fn national_focus_card_shows_the_focus_in_progress_then_completed_focuses_newest
 
     let continuous = card(&campaign, Some("MNN"), 4).unwrap();
     let at = |key: &str, column: &str| continuous.rows.cell(continuous.rows.position(&RowKey::from(key)).unwrap(), continuous.rows.column(column).unwrap()).clone();
+    assert_eq!(words(&at("MNN#1/current", col::TITLE)).as_deref(), Some("Continuous Industry"));
+    assert_eq!(at("MNN#1/current", col::ART), Cell::Art(dataset::art::sprite("GFX_goal_synth_cont", "Continuous Industry")));
     assert_eq!(words(&at("MNN#1/current", col::STATE)).as_deref(), Some("Continuous focus"));
     assert_eq!(why(&at("completed", col::NONE)).as_deref(), Some(focus::INCOMPLETE), "a list not recorded whole is said, not shown empty");
     assert!(card(&campaign, Some("KRR"), 5).err().is_some_and(|why| why.starts_with("National focuses are not known")));
+}
+
+#[test]
+fn national_focus_card_handles_paused_one_day_left_and_missing_duration() {
+    let rec = recording(1, |s, ord| {
+        snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
+        let krr = match ord {
+            0 => FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress: 800_000, paused: 0, completed_count: 0 },
+            1 => FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress: 900_000, paused: 0, completed_count: 0 },
+            _ => FocusRow { country: KRR, tree: token("synth_tree"), current: token("synth_focus_bridge"), continuous: None, progress: 900_000, paused: 1, completed_count: 0 },
+        };
+        let mnn = FocusRow { country: MNN, tree: token("synth_tree"), current: token("synth_focus_nodur"), continuous: None, progress: 200_000, paused: 0, completed_count: 0 };
+        snapshot(s, TableId::Focus, &[krr, mnn]);
+        snapshot::<CompletedFocusRow>(s, TableId::CompletedFocuses, &[]);
+    });
+    let camp = Campaign {
+        recording: rec,
+        stretches: vec![(0, 0, 2)],
+        span: Span::new(0, 2).unwrap(),
+        facts: Facts {
+            identities: Arc::new(identities()),
+            names: Arc::new(Names::with_source(Arc::new(Localised(BTreeMap::from([("synth_focus_bridge_title", "Bridge Plan")]))))),
+            definitions: Arc::new(Definitions::with_source(Arc::new(Content))),
+            ..Facts::default()
+        },
+        witnessed: BTreeMap::new(),
+    };
+    let one_left = card(&camp, Some("KRR"), 1).unwrap();
+    let at1 = |col_name: &str| one_left.rows.cell(one_left.rows.position(&RowKey::from("KRR#0/current")).unwrap(), one_left.rows.column(col_name).unwrap()).clone();
+    assert_eq!(words(&at1(col::FIGURE_LABEL)).as_deref(), Some("Day left"));
+    assert_eq!(words(&at1(col::FIGURE)).as_deref(), Some("1"));
+
+    let paused = card(&camp, Some("KRR"), 2).unwrap();
+    let at2 = |col_name: &str| paused.rows.cell(paused.rows.position(&RowKey::from("KRR#0/current")).unwrap(), paused.rows.column(col_name).unwrap()).clone();
+    assert_eq!(words(&at2(col::STATE)).as_deref(), Some("Paused"));
+    assert_eq!(words(&at2(col::SUB)).as_deref(), Some("Day 10 of 10"));
+    assert_eq!(why(&at2(col::FIGURE)).as_deref(), Some("The focus is paused"));
+
+    let no_dur = card(&camp, Some("MNN"), 1).unwrap();
+    let atm = |col_name: &str| no_dur.rows.cell(no_dur.rows.position(&RowKey::from("MNN#1/current")).unwrap(), no_dur.rows.column(col_name).unwrap()).clone();
+    assert_eq!(words(&atm(col::SUB)).as_deref(), Some("Day 3"));
+    assert_eq!(why(&atm(col::FIGURE)).as_deref(), Some(national_focus::NO_DURATION));
 }
 
 #[test]
@@ -219,5 +316,5 @@ fn politics_focus_holds_the_bakes_property_and_its_pin() {
     let instance = FOCUS.instance(FOCUS.defaults());
     bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11], 1, "5418 bytes 8e38d29a9dc15553ec6b028b53fa5e149cbb1f588b8254d029b7ee7d4b0a324d");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11], 1, "6973 bytes 14f858cfa6619fdd9462af282323617156dc9c1211c7e464532046806b61e85d");
 }

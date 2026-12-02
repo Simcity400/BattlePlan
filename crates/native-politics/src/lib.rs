@@ -38,6 +38,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&feed_logs::DECISIONS_DATASET),
     dataset::Registration::Stream(&feed_logs::CHOICES_DATASET),
     dataset::Registration::Stream(&feed::DATASET),
+    dataset::Registration::Chain(&ideas::CATEGORIES_DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
