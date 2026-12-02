@@ -13,7 +13,6 @@ use app_state::library::{Entry, LibraryEffect, LibraryEvent};
 use app_state::map::{MapEffect, MapEvent, MapSurface};
 use app_state::notice::{About, Dismissal, NoticeEvent, Restored, Version};
 use app_state::session::{Campaign, CampaignEffect, CampaignEvent, Recording, RecordingId, Role};
-use app_state::update::{UpdateEffect, UpdateEvent};
 use app_state::{Ignored, Outcome, Token};
 use dashboard_engine::{Delivery, Progress};
 use scene_render::{Renderer, RendererOptions};
@@ -305,6 +304,7 @@ pub struct Shell {
     trace: bool,
     detail_modal: Option<crate::chrome::FailureDetail>,
     announcement: Option<String>,
+    updates: crate::update_host::UpdateHost,
     exit: bool,
 }
 
@@ -380,6 +380,8 @@ fn pixels(rect: egui::Rect, pixels_per_point: f32) -> scene_marks::Rect {
 impl Shell {
     pub fn new(gpu: Gpu, folders: Folders, overrides: &Overrides, size: [u32; 2], pixels_per_point: f32, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
         let documents = &folders.documents;
+        let update_data = platform::data_dir().unwrap_or_else(|_| folders.data.clone());
+        let updates = crate::update_host::UpdateHost::headless(update_data, Arc::clone(&wake));
         let start = Start {
             catalogue: crate::catalogue::build(),
             pages: restored(&documents.layouts),
@@ -387,7 +389,7 @@ impl Shell {
             session: app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() },
             set_aside: overrides.set_aside.clone(),
             notes: restored(&documents.notes),
-            updates_off: Some(UPDATES_NOT_BUILT.into()),
+            updates_off: crate::update_host::initial_disabled(),
             content_ready: true,
             launch: overrides.launch.clone(),
             built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
@@ -500,6 +502,7 @@ impl Shell {
             trace: false,
             detail_modal: None,
             announcement: None,
+            updates,
             exit: false,
             gpu,
         };
@@ -642,9 +645,13 @@ impl Shell {
         self.finish_budget = budget;
     }
 
+    pub fn bind_close_coordinator(&mut self, coordinator: Arc<crate::update_host::CloseCoordinator>) {
+        self.updates.bind_interactive(coordinator);
+    }
+
     pub fn shutdown(&mut self) {
         self.children.close();
-        replay_settings::exit::EXIT.seal();
+        self.updates.shutdown();
     }
 
     pub fn turn(&mut self, input: FrameInput, window: &Window, target: impl FnOnce(&Gpu) -> Option<wgpu::SurfaceTexture>) -> (Turn, FrameOutput, Option<wgpu::SurfaceTexture>) {
@@ -710,6 +717,7 @@ impl Shell {
             (!input.app.is_empty(), "app event"),
             (self.redraw, "picture changing"),
             (!self.held.is_empty(), "pool reply"),
+            (self.updates.has_pending(), "update or close"),
             (self.dashboard.waiting(), "readings waiting"),
             (playing, "clock playing"),
             (self.time + input.dt >= self.deadline, "deadline"),
@@ -2302,7 +2310,10 @@ impl Shell {
             }
             AppEffect::Library(LibraryEffect::List { token, folder }) => self.lists_run(token, folder),
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, *document),
-            AppEffect::Settings(SaveEffect::Write { token, document }) => self.write(Doc::Settings, token, *document),
+            AppEffect::Settings(SaveEffect::Write { token, document }) => {
+                self.updates.sync_channel(document.0.channel);
+                self.write(Doc::Settings, token, *document);
+            }
             AppEffect::CheckFolders { token, folders } => {
                 let (roots, protection) = (self.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, self.app.session()));
                 self.pool.run(move || Done::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) }, move |why| Done::FoldersChecked { token, refused: Some(why) });
@@ -2311,9 +2322,7 @@ impl Shell {
             AppEffect::Export(ExportEffect::RenderPreview { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: EXPORT_NOT_BUILT.into() })),
             AppEffect::Export(ExportEffect::Start { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: EXPORT_NOT_BUILT.into(), partial: None })),
             AppEffect::Export(ExportEffect::Cancel { .. }) => {}
-            AppEffect::Update(UpdateEffect::Check { token }) => queue.push_back(AppEvent::Update(UpdateEvent::NotChecked { token, why: UPDATES_NOT_BUILT.into() })),
-            AppEffect::Update(UpdateEffect::Download { token }) => queue.push_back(AppEvent::Update(UpdateEvent::NotDownloaded { token, why: UPDATES_NOT_BUILT.into() })),
-            AppEffect::Update(UpdateEffect::Install { token }) => queue.push_back(AppEvent::Update(UpdateEvent::NotInstalled { token, why: UPDATES_NOT_BUILT.into() })),
+            AppEffect::Update(effect) => self.updates.handle(effect, self.app.settings().value().channel),
             AppEffect::Input(InputEffect::Deliver { to, .. }) => {
                 if let Some(event) = self.routing.event.clone() {
                     self.deliver(to, event);
@@ -2346,6 +2355,11 @@ impl Shell {
         for one in done {
             self.reply(one);
         }
+        let update_events: VecDeque<AppEvent> = self.updates.take_events().into_iter().map(AppEvent::Update).collect();
+        if !update_events.is_empty() {
+            self.drain(update_events);
+        }
+        self.updates.poll_close_requests(&mut self.app, &mut self.exit);
     }
 
     fn reply(&mut self, done: Done) {

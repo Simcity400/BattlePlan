@@ -3,10 +3,19 @@ use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 
-const PUBLIC_KEY: &str = include_str!("../updater.pub");
+pub(crate) const PUBLIC_KEY: &str = include_str!("../updater.pub");
+pub const DEFAULT_MIN_NATIVE_WINDOWS_VERSION: &str = "0.1.1-nightly.20261202.0";
 const PLATFORM: &str = "windows-x86_64";
 const FEED_TIMEOUT: Duration = Duration::from_secs(30);
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub fn min_native_windows_version() -> semver::Version {
+    let raw = match option_env!("BATTLEPLAN_MIN_NATIVE_WINDOWS_VERSION") {
+        Some(version) if !version.is_empty() => version,
+        _ => DEFAULT_MIN_NATIVE_WINDOWS_VERSION,
+    };
+    semver::Version::parse(raw).expect("minimum native Windows version is valid semver")
+}
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -52,11 +61,23 @@ pub struct Release {
     pub unlisted: bool,
     pub older: bool,
     url: String,
-    signature: String,
+    pub(crate) signature: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OfferError {
+    Feed(String),
+    Incompatible { version: String, min_native: String },
 }
 
 fn offered(version: &semver::Version, current: &semver::Version, switching: bool) -> bool {
     version > current || (switching && version != current)
+}
+
+fn allowed_url(url: &str, allow_loopback_http: bool) -> bool {
+    url.starts_with("https://")
+        || (allow_loopback_http
+            && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")))
 }
 
 fn listed(
@@ -98,43 +119,36 @@ pub fn client(current: &str) -> Result<reqwest::Client, String> {
         .map_err(|error| format!("The update client couldn’t start: {error}"))
 }
 
-pub async fn offer(
-    client: &reqwest::Client,
-    feed: &str,
+pub(crate) fn parse_offer(
+    body: &[u8],
     current: &semver::Version,
     switching: bool,
-) -> Result<Option<Release>, String> {
-    let mut response = client
-        .get(feed)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .timeout(FEED_TIMEOUT)
-        .send()
-        .await
-        .map_err(|error| format!("it couldn’t be reached: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("it answered HTTP {status}"));
-    }
-    let mut body = Body::new("its answer", response.content_length())?;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("its answer was cut off: {error}"))?
-    {
-        body.take(&chunk)?;
-    }
-    let body = body.finish()?;
+    min_native: &semver::Version,
+    allow_loopback_http: bool,
+) -> Result<Option<Release>, OfferError> {
     let manifest: Manifest =
-        serde_json::from_slice(&body).map_err(|error| format!("it isn’t a release: {error}"))?;
+        serde_json::from_slice(body).map_err(|error| OfferError::Feed(format!("it isn’t a release: {error}")))?;
     let version = semver::Version::parse(&manifest.version)
-        .map_err(|error| format!("its version {} isn’t valid: {error}", manifest.version))?;
+        .map_err(|error| OfferError::Feed(format!("its version {} isn’t valid: {error}", manifest.version)))?;
     if !offered(&version, current, switching) {
         return Ok(None);
+    }
+    if version < *min_native {
+        return Err(OfferError::Incompatible {
+            version: manifest.version,
+            min_native: min_native.to_string(),
+        });
     }
     let platform = manifest
         .platforms
         .get(PLATFORM)
-        .ok_or_else(|| format!("its release {version} has no Windows build"))?;
+        .ok_or_else(|| OfferError::Feed(format!("its release {version} has no Windows build")))?;
+    if !allowed_url(&platform.url, allow_loopback_http) {
+        return Err(OfferError::Feed(format!(
+            "its release {version} is not offered over HTTPS: {}",
+            platform.url
+        )));
+    }
     let (releases, unlisted) = listed(manifest.releases, &version, current);
     Ok(Some(Release {
         older: version < *current,
@@ -146,9 +160,41 @@ pub async fn offer(
     }))
 }
 
+pub async fn offer(
+    client: &reqwest::Client,
+    feed: &str,
+    current: &semver::Version,
+    switching: bool,
+    min_native: &semver::Version,
+    allow_loopback_http: bool,
+) -> Result<Option<Release>, OfferError> {
+    let mut response = client
+        .get(feed)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(FEED_TIMEOUT)
+        .send()
+        .await
+        .map_err(|error| OfferError::Feed(format!("it couldn’t be reached: {error}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(OfferError::Feed(format!("it answered HTTP {status}")));
+    }
+    let mut body = Body::new("its answer", response.content_length()).map_err(OfferError::Feed)?;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| OfferError::Feed(format!("its answer was cut off: {error}")))?
+    {
+        body.take(&chunk).map_err(OfferError::Feed)?;
+    }
+    let body = body.finish().map_err(OfferError::Feed)?;
+    parse_offer(&body, current, switching, min_native, allow_loopback_http)
+}
+
 pub async fn download(
     client: &reqwest::Client,
     release: &Release,
+    public_key: &str,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, String> {
     let mut response = client
@@ -172,7 +218,7 @@ pub async fn download(
         progress(body.bytes.len() as u64, total);
     }
     let package = body.finish()?;
-    verify(&package, &release.signature, &release.version)?;
+    verify_with_key(public_key, &package, &release.signature, &release.version)?;
     Ok(package)
 }
 
@@ -242,11 +288,20 @@ fn minisign_text(encoded: &str, what: &str) -> Result<String, String> {
         .decode(encoded.trim())
         .ok()
         .and_then(|text| String::from_utf8(text).ok())
-        .ok_or_else(|| format!("its {what} isn’t a Tauri {what}"))
+        .ok_or_else(|| format!("its {what} isn’t base64-wrapped minisign text"))
 }
 
-fn verify(package: &[u8], signature: &str, version: &str) -> Result<(), String> {
-    let key = PublicKey::decode(&minisign_text(PUBLIC_KEY, "public key")?)
+pub fn verify(package: &[u8], signature: &str, version: &str) -> Result<(), String> {
+    verify_with_key(PUBLIC_KEY, package, signature, version)
+}
+
+pub fn verify_with_key(
+    public_key_b64: &str,
+    package: &[u8],
+    signature: &str,
+    version: &str,
+) -> Result<(), String> {
+    let key = PublicKey::decode(&minisign_text(public_key_b64, "public key")?)
         .map_err(|error| format!("this build’s updater key isn’t valid: {error}"))?;
     let signature = Signature::decode(&minisign_text(signature, "signature")?)
         .map_err(|error| format!("its signature isn’t valid: {error}"))?;
@@ -269,7 +324,11 @@ fn verify(package: &[u8], signature: &str, version: &str) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, ReleaseNotes, listed, offered};
+    use super::{
+        Body, OfferError, ReleaseNotes, listed, min_native_windows_version, offered, parse_offer,
+        verify_with_key,
+    };
+    use crate::test_signer::EphemeralKey;
 
     #[test]
     fn a_body_is_held_to_the_length_its_response_declares() {
@@ -298,6 +357,71 @@ mod tests {
         assert!(offered(&nightly, &stable, false));
         assert!(offered(&version("0.1.2"), &nightly, false));
         assert!(!offered(&nightly, &nightly, true));
+    }
+
+    #[test]
+    fn native_nightly_refuses_legacy_stable_and_accepts_native_stable_downgrade() {
+        let version = |text: &str| semver::Version::parse(text).unwrap();
+        let min_native = min_native_windows_version();
+        let native_nightly = version("0.2.0-nightly.20261210.4");
+        let feed_json = |ver: &str| {
+            format!(
+                r#"{{"version":"{ver}","platforms":{{"windows-x86_64":{{"url":"https://example.invalid/battleplan-{ver}-x64-setup.exe","signature":"c2ln"}}}}}}"#
+            )
+            .into_bytes()
+        };
+        let legacy_stable = parse_offer(&feed_json("0.1.0"), &native_nightly, true, &min_native, false);
+        assert_eq!(
+            legacy_stable.unwrap_err(),
+            OfferError::Incompatible {
+                version: "0.1.0".to_owned(),
+                min_native: min_native.to_string(),
+            }
+        );
+        let legacy_nightly = parse_offer(
+            &feed_json("0.1.1-nightly.20261128.5145"),
+            &native_nightly,
+            true,
+            &min_native,
+            false,
+        );
+        assert!(matches!(legacy_nightly, Err(OfferError::Incompatible { .. })));
+
+        let native_stable = parse_offer(&feed_json("0.1.1"), &native_nightly, true, &min_native, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(native_stable.version, "0.1.1");
+        assert!(native_stable.older);
+
+        let insecure = parse_offer(
+            br#"{"version":"0.2.0","platforms":{"windows-x86_64":{"url":"http://example.invalid/setup.exe","signature":"c2ln"}}}"#,
+            &native_nightly,
+            false,
+            &min_native,
+            false,
+        );
+        assert!(matches!(insecure, Err(OfferError::Feed(msg)) if msg.contains("HTTPS")));
+    }
+
+    #[test]
+    fn ephemeral_minisign_signatures_verify_bound_versions_and_refuse_tampering() {
+        let signer = EphemeralKey::from_seed([0x42; 32], [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+        let other = EphemeralKey::from_seed([0x99; 32], [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+        let payload = b"synthetic-battleplan-windows-setup-payload";
+        let prehashed = signer.sign_prehashed(payload, "timestamp:1733120000\tversion:0.2.0");
+        let legacy = signer.sign_legacy(payload, "timestamp:1733120000\tversion:0.2.0");
+
+        for sig in [&prehashed, &legacy] {
+            assert_eq!(verify_with_key(&signer.public_key_b64(), payload, sig, "0.2.0"), Ok(()));
+            assert!(verify_with_key(&signer.public_key_b64(), b"tampered", sig, "0.2.0").is_err());
+            assert!(verify_with_key(&other.public_key_b64(), payload, sig, "0.2.0").is_err());
+            let wrong_version = verify_with_key(&signer.public_key_b64(), payload, sig, "0.2.1").unwrap_err();
+            assert!(wrong_version.contains("0.2.0") && wrong_version.contains("0.2.1"), "{wrong_version}");
+        }
+
+        let missing_version = signer.sign_prehashed(payload, "timestamp:1733120000\tfile:setup.exe");
+        let err = verify_with_key(&signer.public_key_b64(), payload, &missing_version, "0.2.0").unwrap_err();
+        assert!(err.contains("names no version"), "{err}");
     }
 
     #[test]

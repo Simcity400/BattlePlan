@@ -134,6 +134,7 @@ Var BpMissingVcDlls
 !define MUI_CUSTOMFUNCTION_GUIINIT BpGuiInit
 !define MUI_CUSTOMFUNCTION_ABORT BpAbort
 !define MUI_WELCOMEPAGE_TEXT "This installs ${BP_APP_NAME} and ${BP_RECORDER_NAME} for your Windows account. No administrator rights are needed.$\r$\n$\r$\n${BP_RECORDER_NAME} records your campaigns while the game runs.$\r$\n$\r$\n$_CLICK"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE BpWelcomePre
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW BpWelcomeShow
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE BpWelcomeLeave
 
@@ -252,6 +253,12 @@ FunctionEnd
 
 Function BpAbort
   !insertmacro BP_HOOK_ABORT
+FunctionEnd
+
+Function BpWelcomePre
+  ${If} $BpPassiveMode == 1
+    Abort
+  ${EndIf}
 FunctionEnd
 
 Function BpWelcomeShow
