@@ -576,7 +576,10 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
     let mut document = fixture::document();
     document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: 0, y: at * 10, w: 12, h: 10 })).collect();
     pages_file(&run, &document);
-    let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("top.json") }), json!({ "wheel": { "x": 700.0, "y": 300.0, "dy": -400.0 } }), frames(3)]]);
+    let probe = prepared(&run, &recording);
+    let r: Vec<f64> = probe["dashboard"]["widgets"][0]["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let header = json!({ "wheel": { "x": (r[0] + r[2]) / 2.0, "y": r[1] + 4.0, "dy": -400.0 } });
+    let steps = script([opened(&recording), vec![json!("wait-bakes"), json!("settle"), frames(2), json!({ "snapshot": run.path("top.json") }), header, frames(3)]]);
     let end = run.play(steps, &[]);
     let top = run.snapshot("top.json");
     assert_eq!(top["dashboard"]["widgets"].as_array().unwrap().len(), 12);
@@ -811,7 +814,8 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     second.layouts[0].placements = vec![shared.clone(), other];
     document.pages = vec![first, second];
     pages_file(&run, &document);
-    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!("settle"), frames(2)]]);
+    prepared(&run, &recording);
+    let steps = script([opened(&recording), vec![frames(2), json!("wait-bakes"), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     let before = run.snapshot("before.json");
     assert_eq!(end["app"]["page"]["id"], "second");
