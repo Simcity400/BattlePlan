@@ -67,6 +67,11 @@ impl Panel {
         &self.composition.textures
     }
 
+    pub fn art(&self) -> (usize, u64) {
+        let textures = &self.composition.textures;
+        (textures.identity(), textures.resident_bytes())
+    }
+
     pub fn pixels(&self, scale: f32) -> Result<[u32; 2], GameWindowError> {
         surface_pixels(self.composition.logical_size, scale)
     }

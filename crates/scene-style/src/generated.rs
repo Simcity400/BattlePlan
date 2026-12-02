@@ -3787,6 +3787,8 @@ pub struct ChromeStyle {
     pub timeline_hover_offset: f32,
     pub timeline_hover_flip: f32,
     pub timeline_hover_font: TypeRole,
+    pub game_follow_width: f32,
+    pub game_notes_height: f32,
 }
 
 impl ChromeStyle {
@@ -4085,6 +4087,8 @@ impl ChromeStyle {
             timeline_hover_offset: scale.px(12.0),
             timeline_hover_flip: scale.px(140.0),
             timeline_hover_font: TypeRole::Data,
+            game_follow_width: scale.px(72.0),
+            game_notes_height: scale.px(24.0),
         }
     }
 }

@@ -3,6 +3,7 @@ pub mod battle;
 pub mod flow;
 pub mod host;
 pub mod layout;
+pub mod game;
 
 pub use host::{Census, Host};
 pub use layout::Part;
@@ -22,7 +23,7 @@ pub struct Spec {
 pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
-    SPECS.iter().find(|spec| spec.endpoint == endpoint)
+    SPECS.iter().find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
 pub fn not_built(endpoint: &str, subject: &str) -> String {
@@ -53,6 +54,7 @@ pub fn layers<'a>(
 pub enum Pane<'a> {
     Rows(scene_render::WidgetId, crate::headless::draw::PixelClip),
     Body { widget: scene_render::WidgetId, clip: crate::headless::draw::PixelClip, body: Option<(&'a mut dyn crate::headless::draw::PreparedPass, crate::headless::draw::PixelClip, bool)> },
+    Layered { widget: scene_render::WidgetId, clip: crate::headless::draw::PixelClip, body: Option<(&'a mut dyn crate::headless::draw::PreparedPass, crate::headless::draw::PixelClip)>, front: Option<(scene_render::WidgetId, crate::headless::draw::PixelClip)> },
 }
 
 pub fn stacked<'a>(
@@ -72,6 +74,15 @@ pub fn stacked<'a>(
                     Some((pass, clip, true)) => layers.push(Layer::Map { pass, clip: Some(clip) }),
                     Some((pass, clip, false)) => layers.push(Layer::Sprite { pass, clip: Some(clip) }),
                     None => {}
+                }
+            }
+            Pane::Layered { widget, clip, body, front } => {
+                layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) });
+                if let Some((pass, clip)) = body {
+                    layers.push(Layer::Sprite { pass, clip: Some(clip) });
+                }
+                if let Some((front, clip)) = front {
+                    layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![front]), clip: Some(clip) });
                 }
             }
         }

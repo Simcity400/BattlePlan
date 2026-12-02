@@ -2101,6 +2101,7 @@ impl<T> DecodedFrames<T> {
 struct CacheState {
     interfaces: HashMap<InterfaceCacheKey, Arc<SharedInterface>>,
     windows: WindowCache<Arc<Mutex<CachedWindow>>>,
+    art: HashMap<WindowCacheKey, usize>,
     renders: RenderFrameCache,
     frames: DecodedFrames<DecodedFrame>,
     source_generations: HashMap<String, u64>,
@@ -2114,6 +2115,7 @@ impl Default for CacheState {
         Self {
             interfaces: HashMap::new(),
             windows: WindowCache::new(WINDOW_BYTES),
+            art: HashMap::new(),
             renders: RenderFrameCache::new(RENDER_BYTES),
             frames: DecodedFrames::new(MAX_DECODED_FRAMES),
             source_generations: HashMap::new(),
@@ -2196,11 +2198,12 @@ impl Composition {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServiceCensus {
     pub windows: usize,
     pub window_bytes: u64,
     pub render_bytes: u64,
+    pub art: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2299,6 +2302,7 @@ impl Service {
                 .filter_map(|key| cache.interfaces.remove(&key))
                 .collect();
             let windows = cache.windows.evict_source(source_id);
+            cache.art.retain(|key, _| key.source_id != source_id);
             cache.renders.evict_source(source_id);
             cache.frames.evict_source(source_id);
             (interfaces, windows)
@@ -2314,6 +2318,7 @@ impl Service {
             let interfaces: Vec<Arc<SharedInterface>> =
                 cache.interfaces.drain().map(|(_, value)| value).collect();
             let windows = cache.windows.clear();
+            cache.art.clear();
             cache.renders.clear();
             cache.frames.clear();
             (interfaces, windows)
@@ -2508,6 +2513,7 @@ impl Service {
             return Err(GameWindowError::Cancelled);
         }
         let bytes = loaded.bytes();
+        let art = loaded.textures.identity();
         let budget = self.window_budget();
         if bytes > budget {
             return Err(GameWindowError::refused(over_budget(req.window_name, bytes, budget)));
@@ -2525,7 +2531,9 @@ impl Service {
             );
             if current_gen == req.expected_gen {
                 let windows = cache.windows.insert(req.key.clone(), Arc::clone(&wrapped), bytes);
+                cache.art.insert(req.key.clone(), art);
                 let state = &mut *cache;
+                state.art.retain(|key, _| state.windows.entries.contains_key(key));
                 let interfaces = state
                     .windows
                     .drop_unused_interfaces(&mut state.interfaces, &req.key.interface_key());
@@ -2542,7 +2550,7 @@ impl Service {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).windows.budget()
     }
 
-    fn reweigh_window(&self, key: &WindowCacheKey, held: &Arc<Mutex<CachedWindow>>, bytes: u64) {
+    fn reweigh_window(&self, key: &WindowCacheKey, held: &Arc<Mutex<CachedWindow>>, (bytes, art): (u64, usize)) {
         let evicted = {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             let same = cache
@@ -2550,7 +2558,15 @@ impl Service {
                 .entries
                 .get(key)
                 .is_some_and(|(existing, _)| Arc::ptr_eq(existing, held));
-            if same { cache.windows.reweigh(key, bytes) } else { Vec::new() }
+            if same {
+                let evicted = cache.windows.reweigh(key, bytes);
+                cache.art.insert(key.clone(), art);
+                let state = &mut *cache;
+                state.art.retain(|key, _| state.windows.entries.contains_key(key));
+                evicted
+            } else {
+                Vec::new()
+            }
         };
         drop(evicted);
     }
@@ -2812,9 +2828,9 @@ impl Service {
             || !extra_assets.fonts.is_empty()
             || !extra_assets.textures.is_empty()
         {
-            let before = cached.bytes();
+            let before = (cached.bytes(), cached.textures.identity());
             self.with_gpu(|gpu| cached.ensure_assets(gpu, layers, &extra_assets))?;
-            let after = cached.bytes();
+            let after = (cached.bytes(), cached.textures.identity());
             if after != before {
                 self.reweigh_window(&key, &window_entry, after);
             }
@@ -3019,12 +3035,26 @@ impl Service {
         }
     }
 
+    pub fn budgeted(self, window_bytes: u64) -> Self {
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.windows = WindowCache::new(window_bytes);
+        }
+        self
+    }
+
     pub fn census(&self) -> ServiceCensus {
         let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         ServiceCensus {
             windows: cache.windows.len(),
             window_bytes: cache.windows.bytes(),
             render_bytes: cache.renders.bytes(),
+            art: cache
+                .windows
+                .entries
+                .keys()
+                .filter_map(|key| cache.art.get(key).copied())
+                .collect(),
         }
     }
 }
