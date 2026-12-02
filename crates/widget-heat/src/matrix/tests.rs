@@ -803,3 +803,17 @@ fn wide_matrix_draws_readable_in_cell_figures_and_transparent_diagonal() {
         }
     }
 }
+
+#[test]
+fn empty_matrix_draws_sentence_instead_of_legend_only() {
+    use widget_core::model::Codec;
+    let kit = Kit::new();
+    let mut b = MatrixBuilder::new(1, Scale::sequential(Format::Integer));
+    b.empty("No active espionage networks at this date.");
+    let m = b.build().unwrap();
+    assert_eq!(MatrixModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("No active espionage networks at this date."));
+    let d = draw::<HeatMatrix>(&kit, &m, None, &MatrixState::default(), body(640.0, 240.0));
+    let nodes = d.scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == scene_marks::Role::Status && n.name == "No active espionage networks at this date."), "empty matrix states why: {nodes:?}");
+    assert!(!nodes.iter().any(|n| n.role == scene_marks::Role::Table), "empty matrix omits empty table: {nodes:?}");
+}

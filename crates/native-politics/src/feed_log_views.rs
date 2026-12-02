@@ -125,8 +125,8 @@ pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32)
     let countries = t.flags("countries", "Countries").id();
     let state = t.status("status", "Status").id();
     let left = t.figure("left", "Days left", Format::Integer).id();
-    let pp = t.figure("pp-cost", "PP cost", Format::Amount).unit("PP").id();
-    let cp = t.figure("cp-cost", "CP cost", Format::Amount).unit("CP").id();
+    let pp = t.figure("pp-cost", "PP cost", Format::Amount).id();
+    let cp = t.figure("cp-cost", "CP cost", Format::Amount).id();
     t.title(DECISIONS.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));

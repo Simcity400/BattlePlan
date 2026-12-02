@@ -25,6 +25,7 @@ const TABLE_LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no reading for this operative at this hour.",
     missing: "The dataset holds no operative readings",
+    empty: "No operatives at this date.",
 };
 
 pub fn roster_of(state: &State, tag: &str) -> Result<State, String> {

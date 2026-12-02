@@ -59,6 +59,7 @@ pub struct ChartSpec {
     pub followed: Option<RowKey>,
     pub first: Option<i32>,
     pub partly: Vec<(i32, i32)>,
+    pub empty: Option<Arc<str>>,
 }
 
 pub mod col {
@@ -1102,6 +1103,7 @@ impl TimeChartBuilder {
                 followed: None,
                 first: None,
                 partly: Vec::new(),
+                empty: None,
             },
             origin,
             hour,
@@ -1148,6 +1150,11 @@ impl TimeChartBuilder {
 
     pub fn unit(&mut self, unit: &str) -> &mut Self {
         self.spec.unit = Some(unit.into());
+        self
+    }
+
+    pub fn empty(&mut self, message: &str) -> &mut Self {
+        self.spec.empty = Some(message.into());
         self
     }
 
@@ -1404,6 +1411,7 @@ impl Codec for ChartSpec {
             w.i64(i64::from(*a));
             w.i64(i64::from(*z));
         });
+        w.opt(&self.empty, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -1424,7 +1432,8 @@ impl Codec for ChartSpec {
         let first = r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?;
         let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
         let partly = r.list(|r| Ok((hour(r)?, hour(r)?)))?;
-        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly })
+        let empty = r.opt(Reader::str)?;
+        Ok(ChartSpec { form, interpolation, measure, format, unit, span, axis, end_labels, legend, area, followed, first, partly, empty })
     }
 }
 

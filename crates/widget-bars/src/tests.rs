@@ -2403,3 +2403,22 @@ fn a_bar_part_takes_the_pointer_over_the_full_height_of_its_row() {
     assert!((anchor.x0 - drawn_a.x0).abs() < 0.01 && (anchor.x1 - drawn_a.x1).abs() < 0.01, "horizontal extent stays part A's: {anchor:?} against {drawn_a:?}");
     assert!((anchor.y0 - top0).abs() < 0.01 && (anchor.y1 - bot0).abs() < 0.01, "vertical extent reaches full row height: {anchor:?} against {top0}..{bot0}");
 }
+
+#[test]
+fn empty_bars_draws_sentence_instead_of_blank_axes() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Total score", Format::Integer);
+    b.top(10);
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 240.0));
+    let nodes = d.scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No country is above zero at this date."), "empty top race states why: {nodes:?}");
+    assert!(!nodes.iter().any(|n| n.role == Role::List), "empty bars omits empty list chrome: {nodes:?}");
+
+    let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);
+    custom.empty("No threat contributions yet at this date.");
+    let cm = custom.build().unwrap();
+    assert_eq!(BarsModel::from_bytes(&cm.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("No threat contributions yet at this date."));
+    let cd = draw(&kit, &cm, None, &BarsState::default(), canvas(&kit, 600.0, 240.0));
+    assert!(cd.scene.semantics().iter().any(|n| n.role == Role::Status && n.name == "No threat contributions yet at this date."));
+}

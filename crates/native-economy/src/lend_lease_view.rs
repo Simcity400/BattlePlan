@@ -25,6 +25,7 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no lend-lease agreement for this row at this hour.",
     missing: "The dataset holds no lend-lease agreements",
+    empty: "No active lend-lease agreements at this date.",
 };
 
 fn lend_lease_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

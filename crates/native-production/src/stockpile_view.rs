@@ -29,6 +29,7 @@ const TABLE_LOOK: TableLook = TableLook {
     ranked: false,
     absent: ABSENT,
     missing: "The dataset holds no equipment stockpile readings",
+    empty: "No equipment in stockpile at this date.",
 };
 
 fn stockpile_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

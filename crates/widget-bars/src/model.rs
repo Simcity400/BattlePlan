@@ -45,6 +45,7 @@ pub struct BarsSpec {
     pub followed: Option<RowKey>,
     pub unranked: Option<Arc<str>>,
     pub unsplit: Option<Arc<str>>,
+    pub empty: Option<Arc<str>>,
     pub warnings: Arc<[Arc<str>]>,
 }
 
@@ -419,6 +420,7 @@ impl BarsBuilder {
                 followed: None,
                 unranked: None,
                 unsplit: None,
+                empty: None,
                 warnings: Arc::from([]),
             },
             table: Table::new(columns),
@@ -641,6 +643,11 @@ impl BarsBuilder {
         self
     }
 
+    pub fn empty(&mut self, message: &str) -> &mut Self {
+        self.spec.empty = Some(message.into());
+        self
+    }
+
     pub fn warn(&mut self, warning: &str) -> &mut Self {
         if !self.spec.warnings.iter().any(|w| &**w == warning) {
             let mut warnings = self.spec.warnings.to_vec();
@@ -749,6 +756,7 @@ impl Codec for BarsSpec {
         w.opt(&self.followed, |w, k| k.encode(w));
         w.opt(&self.unranked, |w, s| w.str(s));
         w.opt(&self.unsplit, |w, s| w.str(s));
+        w.opt(&self.empty, |w, s| w.str(s));
         w.list(&self.warnings, |w, s| w.str(s));
     }
 
@@ -770,8 +778,9 @@ impl Codec for BarsSpec {
         let followed = r.opt(RowKey::decode)?;
         let unranked = r.opt(Reader::str)?;
         let unsplit = r.opt(Reader::str)?;
+        let empty = r.opt(Reader::str)?;
         let warnings = r.list(Reader::str)?.into();
-        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, warnings })
+        Ok(BarsSpec { form, axis, scale_max, axis_format, unit, caption, caption_right, left_header, right_header, readout_header, ranks, top, followed, unranked, unsplit, empty, warnings })
     }
 }
 

@@ -1,12 +1,16 @@
 use scene_marks::{Color, Corners, Key, Node, Paint, Point, Reach, Rect, RectStyle, Role};
 use widget_core::art::art;
+use widget_core::body::{Body, EmptyReason, StateText};
 use widget_core::ctx::{Ctx, baseline};
+use widget_core::family::Skeleton;
 use widget_core::out::{Moving, Out};
 use widget_core::paint::{focus_ring, hatch, partial_tab, ramp_id};
 
 use crate::legend;
 use crate::matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget, PlacedRow, ramp_kind};
 use crate::matrix::model::MatrixModel;
+
+const MATRIX_EMPTY: &str = "Nothing to show at this date.";
 
 pub fn table_key() -> Key {
     Key::of(("heat-matrix", "table"))
@@ -57,6 +61,14 @@ fn cell_radius(l: &MatrixLayout, cx: &Ctx<'_>) -> f32 {
 
 pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let g = &l.geo;
+    if l.visible.is_empty() || model.columns.is_empty() {
+        out.clock(model.hour);
+        let message = model.spec.0.empty.as_deref().unwrap_or(MATRIX_EMPTY).to_owned();
+        let body = Body::Empty { reason: EmptyReason::Nothing { message: Some(message.clone()), partial: false } };
+        let text = StateText { title: Some(message), ..StateText::default() };
+        widget_core::states::marks(&body, &text, Skeleton::Rows, g.body, cx, out);
+        return;
+    }
     let place = |out: &mut Out<MatrixTarget>, name: &'static str, x: f32, y: f32| {
         out.moving(Moving { key: slot(name), x, y, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
     };
