@@ -15,6 +15,7 @@ const READS: &[Read] = &[Read { dataset: &LOG, params: &[] }, LABELS];
 
 pub const EMPTY: &str = "No recorded construction projects match these settings.";
 const NOT_A_FIGURE: &str = "The log holds no figure here";
+const TOO_LARGE: &str = "The recorded count is too large to show";
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::country(&LOG, "country", options, CHOSEN.name)
@@ -29,7 +30,7 @@ fn text(cell: &Cell) -> TextValue {
 
 fn value(cell: &Cell) -> Value {
     match cell {
-        Cell::Int(n) => Value::known(widget_core::Fixed::from_i64(*n, 0).unwrap_or(widget_core::Fixed::ZERO)),
+        Cell::Int(n) => widget_core::Fixed::from_i64(*n, 0).map_or_else(|_| Value::NotRecorded(reason(TOO_LARGE)), Value::known),
         Cell::Value(value) => value.clone(),
         Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
         _ => Value::NotApplicable(reason(NOT_A_FIGURE)),
