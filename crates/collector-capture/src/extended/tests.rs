@@ -1,10 +1,11 @@
 use super::*;
 use collector_extended_support::outcomes::failed_capture;
 use engine_native::carmy;
+use engine_native_memory::test_memory::TestMemory;
 
 pub(super) fn stage_fixture_acquisitions(
     captured: &mut Captured,
-    memory: &impl Memory,
+    memory: &TestMemory<'_>,
     base: usize,
     game_state: usize,
     hour: i32,
@@ -134,7 +135,7 @@ pub(super) fn stage_fixture_acquisitions(
 
 pub(super) fn stage_fixture_late(
     captured: &mut Captured,
-    memory: &impl Memory,
+    memory: &TestMemory<'_>,
     base: usize,
     game_state: usize,
     hour: i32,
@@ -736,7 +737,7 @@ fn presentation_terminal_reports_scatter_once_without_live_retry() {
         assert!(captured.presentation_report.is_none());
         captured.presentation_report = Some(completed);
         memory.forbid_presentation.set(false);
-        let ticks = captured.capture_tables_all(&memory, 11, 0x1000, 0, false);
+        let ticks = captured.capture_tables_all(&TestMemory::new(&memory), 11, 0x1000, 0, false);
         assert!(memory.independent.get() > 0);
         assert!(
             captured.presentation_report.is_none(),
@@ -812,10 +813,11 @@ fn failed_pack_jobs_are_terminal_without_live_retry_or_partial_publication() {
         engine_native_intelligence::country_memory::Cache::try_with_capacity(0).unwrap(),
     )
     .unwrap();
-    let memory = CountedMemory::new(SliceMemory {
+    let source = SliceMemory {
         base: 0,
         bytes: &[],
-    });
+    };
+    let memory = TestMemory::counted(&source);
     for force_full in [false, true] {
         let hour = 1;
         let mut captured = Captured::with_capacities(&Capacities::default());
@@ -1202,7 +1204,7 @@ fn terminal_capture_keeps_missing_acquisition_reports_unavailable() {
     let memory = TerminalReadTrace::default();
     let mut captured = Captured::with_capacities(&Capacities::default());
     captured.weather.raw_mode = true;
-    captured.capture_tables(&memory, 11, 0x1000, 1, true);
+    captured.capture_tables(&TestMemory::new(&memory), 11, 0x1000, 1, true);
     memory.assert_only_inline_reads(11, 0x1000, 1, false);
     let outcomes = captured.outcomes();
     for (table, reason) in [
@@ -1233,9 +1235,9 @@ fn terminal_capture_keeps_missing_worker_results_unavailable() {
     captured.character_portraits_report = Some(character_portraits::CaptureReport::default());
     captured.province_unit_order_report = Some(province_unit_order::CaptureReport::default());
     captured.intel_residual_report = Some(intel::CaptureReport::default());
-    let mut ticks = captured.capture_tables(&memory, 11, 0x1000, 1, true);
+    let mut ticks = captured.capture_tables(&TestMemory::new(&memory), 11, 0x1000, 1, true);
     captured.capture_tables_late(
-        &memory,
+        &TestMemory::new(&memory),
         11,
         0x1000,
         1,
@@ -1298,14 +1300,14 @@ fn ordinary_terminal_missing_marker_forgets_the_counter_censuses() {
     captured.restore_ordinary_request(request, None, parts.map(|part| (part, None)));
     assert_eq!(captured.ordinary_failure, None);
     assert_eq!(captured.naval_counters.held_censuses(), 1);
-    captured.capture_tables(&NoRead, 11, 0x1000, 1, false);
+    captured.capture_tables(&TestMemory::new(&NoRead), 11, 0x1000, 1, false);
     assert_eq!(captured.ordinary_failure, None);
     assert_eq!(
         captured.naval_counters.held_censuses(),
         1,
         "reused next hour"
     );
-    captured.capture_tables(&NoRead, 11, 0x1000, 1, false);
+    captured.capture_tables(&TestMemory::new(&NoRead), 11, 0x1000, 1, false);
     assert_eq!(
         captured.ordinary_failure,
         Some("ordinary acquisition not supplied")
@@ -1316,7 +1318,7 @@ fn ordinary_terminal_missing_marker_forgets_the_counter_censuses() {
     captured
         .naval_counters
         .hold_census(engine_native::ctask_force::HeldCensus::default());
-    captured.capture_tables(&NoRead, 11, 0x1000, 2, false);
+    captured.capture_tables(&TestMemory::new(&NoRead), 11, 0x1000, 2, false);
     assert_eq!(
         captured.ordinary_failure,
         Some("ordinary acquisition not supplied")
@@ -1394,7 +1396,7 @@ fn ordinary_terminal_results_cannot_retry_or_publish_partial_tables() {
         );
         assert_eq!(captured.allocated_bytes(), before);
         let memory = Reads::default();
-        let ticks = captured.capture_tables(&memory, 11, 0x1000, 1, false);
+        let ticks = captured.capture_tables(&TestMemory::new(&memory), 11, 0x1000, 1, false);
         assert_eq!(memory.combat.get(), 0, "terminal work must not retry");
         for &id in super::ORDINARY_TABLES
             .iter()
@@ -1406,7 +1408,7 @@ fn ordinary_terminal_results_cannot_retry_or_publish_partial_tables() {
             );
             assert_eq!(ticks[id.index()], 0);
         }
-        captured.capture_tables(&memory, 11, 0x1000, 1, false);
+        captured.capture_tables(&TestMemory::new(&memory), 11, 0x1000, 1, false);
         assert_eq!(memory.combat.get(), 0);
         assert_eq!(
             captured.ordinary_failure,
@@ -1436,7 +1438,7 @@ fn ordinary_terminal_results_cannot_retry_or_publish_partial_tables() {
             part.part
                 .capture(&memory, 11, 0x1000, part.hour, part.fresh_modifier_guard);
         }
-        request.packs.capture_at(&memory, 11, 0x1000, request.hour);
+        request.packs.capture_at(&TestMemory::new(&memory), 11, 0x1000, request.hour);
         assert!(
             memory.combat.get() > 0,
             "control must exercise the native reader"
@@ -1623,7 +1625,8 @@ fn variant_handoff_skips_off_slot_without_reads_and_never_retries_a_failed_worke
     let mut capacity = Capacities::default();
     capacity.production.rows[3..7].fill(1);
     let mut captured = Captured::with_capacities(&capacity);
-    let memory = engine_native_memory::memory::CountedMemory::new(Reads(std::cell::Cell::new(0)));
+    let reads = Reads(std::cell::Cell::new(0));
+    let memory = TestMemory::counted(&reads);
     let bytes = captured.allocated_bytes();
     let mut request = collector_test_support::with_allocations_denied(|| {
         captured.take_variants_request(11, 0x1000, slot + 1, false)
@@ -1836,7 +1839,7 @@ fn governance_handoff_restores_owned_storage_and_never_retries_terminal_results(
             total: std::cell::Cell::new(0),
             governance: std::cell::Cell::new(0),
         };
-        let ticks = captured.capture_tables_all(&memory, 11, 0x1000, 1, context.force_full);
+        let ticks = captured.capture_tables_all(&TestMemory::new(&memory), 11, 0x1000, 1, context.force_full);
         assert!(memory.total.get() > 0);
         assert_eq!(
             memory.governance.get(),
@@ -1888,7 +1891,7 @@ fn governance_handoff_restores_owned_storage_and_never_retries_terminal_results(
             }
         );
         assert!(captured.variants_ticks.is_none());
-        captured.capture_tables_all(&memory, 11, 0x1000, 1, true);
+        captured.capture_tables_all(&TestMemory::new(&memory), 11, 0x1000, 1, true);
         assert_eq!(memory.governance.get(), 0);
         assert_eq!(
             captured.governance.outcomes()[2],
@@ -2376,7 +2379,7 @@ fn hourly_family_handoffs_restore_independently_and_consume_terminal_reports_onc
         captured.character_portraits_report = Some(portraits);
         captured.province_unit_order_report = Some(province_order);
         let memory = Reads::default();
-        let ticks = captured.capture_tables_all(&memory, 11, 0x1000, 1, false);
+        let ticks = captured.capture_tables_all(&TestMemory::new(&memory), 11, 0x1000, 1, false);
         let routed_bytes = captured.allocated_bytes();
         assert_eq!(captured.supply_trains.allocated_bytes(), supply_bytes);
         assert_eq!(
@@ -2699,7 +2702,7 @@ fn production_handoffs_preserve_detail_failures_without_live_retry() {
         }
         captured.production.division_equipment.rows[0].division = 17;
         let memory = SourceReads::default();
-        captured.capture_tables_all(&memory, 11, 0x1000, 2, false);
+        captured.capture_tables_all(&TestMemory::new(&memory), 11, 0x1000, 2, false);
         assert!(!memory.reads.borrow().is_empty());
         let before = captured.outcomes();
         assert!(
@@ -2849,7 +2852,7 @@ fn country_naming_terminal_loan_restores_original_buffers_and_never_retries_nati
             assert_eq!(
                 captured
                     .country_appearance
-                    .capture_at(&memory, base, state, hour),
+                    .capture_at(&TestMemory::new(&memory), base, state, hour),
                 [0; country_appearance::N]
             );
             assert_eq!(
@@ -2883,7 +2886,7 @@ fn country_naming_terminal_loan_restores_original_buffers_and_never_retries_nati
         );
         captured
             .country_appearance
-            .capture_at(&memory, base, state, hour + 1);
+            .capture_at(&TestMemory::new(&memory), base, state, hour + 1);
         // SAFETY: Isolated test exercises preacquired context mismatch on a local frame.
         unsafe {
             captured
@@ -2894,7 +2897,7 @@ fn country_naming_terminal_loan_restores_original_buffers_and_never_retries_nati
         captured.reset();
         captured
             .country_appearance
-            .capture_at(&memory, base, state, hour + 1);
+            .capture_at(&TestMemory::new(&memory), base, state, hour + 1);
         assert!(
             memory.0.get() > 0,
             "reset must admit the next independent source pass"
@@ -3113,13 +3116,13 @@ fn the_daily_production_tables_keep_slows_refusals_and_skip_off_their_slot() {
     let request = captured.take_production_daily_request(&countries, 11, 0x1000, SLOT, false);
     captured.restore_production_daily_request(request, false);
     captured.slow_ticks = Some([0; TABLE_COUNT]);
-    captured.capture_tables(&NoRead, 11, 0x1000, SLOT, false);
+    captured.capture_tables(&TestMemory::new(&NoRead), 11, 0x1000, SLOT, false);
     refused(&captured, "slow acquisition failed");
-    captured.capture_tables(&NoRead, 11, 0x1000, SLOT, false);
+    captured.capture_tables(&TestMemory::new(&NoRead), 11, 0x1000, SLOT, false);
     refused(&captured, "slow acquisition failed");
     let mut captured = Captured::with_capacities(&Capacities::default());
     captured.slow_ticks = Some([0; TABLE_COUNT]);
-    let memory = CountedMemory::new(NoRead);
+    let memory = TestMemory::counted(&NoRead);
     for refusal in [None, Some("slow acquisition failed")] {
         captured.slow_refusal = refusal;
         let before = (
@@ -3228,9 +3231,9 @@ fn the_daily_production_tables_follow_slow_and_their_own_job_through_assembly() 
                 captured.production_daily_spare = Some(packs);
             }
             let mut ticks = [0; TABLE_COUNT];
-            captured.assemble_production_daily(&NoRead, 11, 0x1000, hour, full, &mut ticks, false);
+            captured.assemble_production_daily(&TestMemory::new(&NoRead), 11, 0x1000, hour, full, &mut ticks, false);
             let first = outcomes(captured);
-            captured.assemble_production_daily(&NoRead, 11, 0x1000, hour, full, &mut ticks, false);
+            captured.assemble_production_daily(&TestMemory::new(&NoRead), 11, 0x1000, hour, full, &mut ticks, false);
             assert_eq!(outcomes(captured), first, "a second assembly changed them");
             first
         };
@@ -3249,7 +3252,7 @@ fn the_daily_production_tables_follow_slow_and_their_own_job_through_assembly() 
         );
         let mut serial = Captured::with_capacities(&Capacities::default());
         serial.assemble_production_daily(
-            &NoRead,
+            &TestMemory::new(&NoRead),
             11,
             0x1000,
             hour,
@@ -3401,9 +3404,9 @@ fn a_split_production_modifier_capture_follows_its_loans_through_assembly() {
             }
         }
         let mut ticks = [0; TABLE_COUNT];
-        captured.assemble_production_daily(&NoRead, 11, 0x1000, 8, false, &mut ticks, false);
+        captured.assemble_production_daily(&TestMemory::new(&NoRead), 11, 0x1000, 8, false, &mut ticks, false);
         let first = tables(&captured.production_modifiers);
-        captured.assemble_production_daily(&NoRead, 11, 0x1000, 8, false, &mut ticks, false);
+        captured.assemble_production_daily(&TestMemory::new(&NoRead), 11, 0x1000, 8, false, &mut ticks, false);
         assert_eq!(tables(&captured.production_modifiers), first);
         first
     };
@@ -3466,7 +3469,7 @@ fn a_split_production_modifier_capture_follows_its_loans_through_assembly() {
     );
     captured.reset();
     let mut ticks = [0; TABLE_COUNT];
-    captured.assemble_production_daily(&NoRead, 11, 0x1000, 9, false, &mut ticks, false);
+    captured.assemble_production_daily(&TestMemory::new(&NoRead), 11, 0x1000, 9, false, &mut ticks, false);
     assert_eq!(
         captured.production_modifiers.outcomes(),
         [Outcome::Unavailable {
@@ -3496,7 +3499,7 @@ fn a_split_production_modifier_capture_follows_its_loans_through_assembly() {
     );
     captured.restore_production_daily_request(request, true);
     let mut ticks = [0; TABLE_COUNT];
-    captured.assemble_production_daily(&NoRead, 11, 0x1000, 8, false, &mut ticks, false);
+    captured.assemble_production_daily(&TestMemory::new(&NoRead), 11, 0x1000, 8, false, &mut ticks, false);
     assert_eq!(tables(&captured.production_modifiers), whole);
     let hour_at = |captured: &mut Captured, starts: &[u32], captured_first: bool, daily: bool| {
         captured
@@ -3539,7 +3542,7 @@ fn a_split_production_modifier_capture_follows_its_loans_through_assembly() {
             captured.restore_production_modifier_part(loan, true, 0);
         }
         let mut ticks = [0; TABLE_COUNT];
-        captured.assemble_production_daily(&NoRead, 11, 0x1000, 8, false, &mut ticks, false);
+        captured.assemble_production_daily(&TestMemory::new(&NoRead), 11, 0x1000, 8, false, &mut ticks, false);
         tables(&captured.production_modifiers)
     };
     let mut captured = Captured::with_capacities(&Capacities::default());
@@ -3565,10 +3568,10 @@ fn a_split_production_modifier_capture_follows_its_loans_through_assembly() {
     );
     captured.restore_production_daily_request(request, true);
     let mut ticks = [0; TABLE_COUNT];
-    captured.assemble_production_daily(&NoRead, 11, 0x1000, 8, false, &mut ticks, false);
+    captured.assemble_production_daily(&TestMemory::new(&NoRead), 11, 0x1000, 8, false, &mut ticks, false);
     assert_eq!(tables(&captured.production_modifiers), whole);
     captured.reset();
-    captured.assemble_production_daily(&NoRead, 11, 0x1000, 9, false, &mut ticks, false);
+    captured.assemble_production_daily(&TestMemory::new(&NoRead), 11, 0x1000, 9, false, &mut ticks, false);
     assert_eq!(
         captured.production_modifiers.outcomes(),
         [Outcome::Unavailable {
@@ -3614,7 +3617,7 @@ fn map_assembly_refuses_the_packs_it_leaves_out_and_keeps_the_rest() {
         captured.set_capture_mode(mode);
         assert_eq!(captured.capture_mode(), mode);
         captured.slow_ticks = Some([0; TABLE_COUNT]);
-        captured.capture_tables(&NoRead, 11, 0x1000, hour, true);
+        captured.capture_tables(&TestMemory::new(&NoRead), 11, 0x1000, hour, true);
         captured.outcomes()
     });
     let [full, map] = outcomes;

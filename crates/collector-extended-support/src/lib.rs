@@ -5,6 +5,9 @@ use collector_primitives::clock;
 #[cfg(test)]
 use collector_test_support as _;
 
+#[cfg(all(debug_assertions, windows, target_env = "msvc", target_arch = "x86_64"))]
+#[doc(hidden)]
+pub mod instances;
 #[cfg(any(test, feature = "test-support"))]
 pub mod bench_world;
 pub mod demand;

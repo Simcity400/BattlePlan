@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::{Condvar, Mutex, atomic::AtomicUsize, mpsc};
+use engine_native_memory::test_memory::TestMemory;
 
 #[derive(Default)]
 struct Gate {
@@ -102,7 +103,7 @@ fn presentation_readiness_never_joins_preparation_before_unrelated_dispatches() 
                     }
                 }
                 acquisition::Job::Presentation(_) => {
-                    let report = acquisition::run_for_test(job, &Unreadable);
+                    let report = acquisition::run_for_test(job, &TestMemory::new(&Unreadable));
                     later_join.open();
                     return report;
                 }
@@ -114,7 +115,7 @@ fn presentation_readiness_never_joins_preparation_before_unrelated_dispatches() 
                 }
                 _ => unreachable!("presentation fixture job"),
             }
-            acquisition::run_for_test(job, &Unreadable)
+            acquisition::run_for_test(job, &TestMemory::new(&Unreadable))
         }
     });
     let mut batch = acquisition::Batch::new(&pool);
@@ -213,7 +214,7 @@ fn presentation_readiness_failed_preparation_or_range_returns_its_loan_without_r
                     }
                     _ => {}
                 }
-                acquisition::run_for_test(job, &Unreadable)
+                acquisition::run_for_test(job, &TestMemory::new(&Unreadable))
             }
         });
         let mut batch = acquisition::Batch::new(&pool);
@@ -293,7 +294,7 @@ fn presentation_readiness_batch_drain_owns_parked_preparation_and_all_range_leas
     // SAFETY: The caller owns the session or isolated fixture state required by this constructor.
     unsafe { Shared::new(0, 0, 1) };
     let pool =
-        acquisition::Pool::with_test_runner(3, |job| acquisition::run_for_test(job, &Unreadable));
+        acquisition::Pool::with_test_runner(3, |job| acquisition::run_for_test(job, &TestMemory::new(&Unreadable)));
     let mut request = request();
     let inputs = engine_allocation::SharedBox::clone(request.inputs.as_ref().unwrap());
     {
@@ -340,7 +341,7 @@ fn presentation_second_preparation_yields_to_unrelated_dispatches() {
             if matches!(job, acquisition::Job::Provinces(_)) {
                 return acquisition::Report::ShipModels;
             }
-            acquisition::run_for_test(job, &Unreadable)
+            acquisition::run_for_test(job, &TestMemory::new(&Unreadable))
         }
     });
     let mut batch = acquisition::Batch::new(&pool);
@@ -433,7 +434,7 @@ fn final_status_publication_dispatches_stitch_before_unrelated_join() {
                 }
                 _ => {}
             }
-            acquisition::run_for_test(job, &Unreadable)
+            acquisition::run_for_test(job, &TestMemory::new(&Unreadable))
         }
     });
     let mut batch = acquisition::Batch::new(&pool);
@@ -519,7 +520,7 @@ fn settle_worker_releases_status_without_callback_collection_and_drains_its_chil
             {
                 started.send(()).unwrap();
             }
-            acquisition::run_for_test(job, &Unreadable)
+            acquisition::run_for_test(job, &TestMemory::new(&Unreadable))
         });
         let inputs;
         {
@@ -597,7 +598,7 @@ fn armed_setup_children_drain_without_collection_even_if_the_parent_fails_after_
                     read_accounting::with_table(TableId::DivisionStatus, || fixtures::read(5));
                     assert!(!fail_child || index != 0, "range fixture failure");
                 }
-                let report = acquisition::run_for_test(job, &Unreadable);
+                let report = acquisition::run_for_test(job, &TestMemory::new(&Unreadable));
                 if matches!(job, acquisition::Job::PresentationPrepare(_)) {
                     parent.wait();
                     assert!(!fail_parent, "setup fixture failure after range release");
@@ -704,7 +705,7 @@ fn presentation_continuations_reuse_pool_storage_without_callback_allocations() 
     // SAFETY: The caller owns the session or isolated fixture state required by this constructor.
     unsafe { Shared::new(0, 0, 1) };
     let pool =
-        acquisition::Pool::with_test_runner(3, |job| acquisition::run_for_test(job, &Unreadable));
+        acquisition::Pool::with_test_runner(3, |job| acquisition::run_for_test(job, &TestMemory::new(&Unreadable)));
     for _ in 0..2 {
         let request = request();
         let inputs = engine_allocation::SharedBox::clone(request.inputs.as_ref().unwrap());
@@ -812,7 +813,7 @@ fn input_publishers_release_presentation_before_callback_collection_and_drain_on
                     }
                     _ => {}
                 }
-                acquisition::run_for_test(job, &kit::memory(&bytes))
+                acquisition::run_for_test(job, &TestMemory::new(&kit::memory(&bytes)))
             }
         });
         {
@@ -987,7 +988,7 @@ fn input_publishers_without_the_status_side_join_the_census_and_submit_nothing()
     let (ran, roles) = mpsc::channel();
     let pool = acquisition::Pool::with_test_runner(2, move |job| {
         ran.send(job.role()).unwrap();
-        acquisition::run_for_test(job, &kit::memory(&bytes))
+        acquisition::run_for_test(job, &TestMemory::new(&kit::memory(&bytes)))
     });
     {
         let mut batch = acquisition::Batch::new(&pool);
@@ -1106,7 +1107,7 @@ fn final_status_worker_failure_returns_the_original_loan_without_stitch_or_retry
             if matches!(job, acquisition::Job::Presentation(_)) {
                 stitches.fetch_add(1, Ordering::Relaxed);
             }
-            acquisition::run_for_test(job, &Unreadable)
+            acquisition::run_for_test(job, &TestMemory::new(&Unreadable))
         }
     });
     let mut batch = acquisition::Batch::new(&pool);

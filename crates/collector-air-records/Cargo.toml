@@ -15,6 +15,7 @@ default = ["air_record_changes"]
 air_record_changes = []
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-memory.workspace = true
 engine-air-history.workspace = true
 engine-allocation.workspace = true

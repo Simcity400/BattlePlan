@@ -15,6 +15,7 @@ tap-foreign-probe = []
 test-support = ["collector-hooks/test-support", "dep:collector-test-support"]
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 collector-test-support = { workspace = true, optional = true }

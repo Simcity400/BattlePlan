@@ -15,6 +15,7 @@ default = ["ship_model_changes"]
 ship_model_changes = []
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 collector-model-inputs.workspace = true

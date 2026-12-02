@@ -16,6 +16,7 @@ test-support = ["collector-observers/test-support", "collector-primitives/test-s
 wing_changes = ["collector-observers/wing_changes"]
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-politics = { workspace = true, optional = true }
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true

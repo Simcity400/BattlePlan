@@ -13,6 +13,7 @@ doctest = false
 test-support = ["collector-extended-support/test-support", "collector-lifetime/test-support", "collector-observers/test-support", "collector-primitives/test-support"]
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-memory.workspace = true
 engine-air-history.workspace = true
 engine-allocation.workspace = true
