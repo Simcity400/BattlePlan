@@ -1,4 +1,3 @@
-use std::sync::Arc;
 
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
@@ -43,11 +42,11 @@ impl Family for Meters {
                     if let Some(i) = model.rows.position(row)
                         && let Some(detail) = cell(&model.rows, i, layout.cols.action).text().and_then(TextValue::text)
                     {
-                        intents.push(Intent::OpenDetail { detail: Arc::from(detail.as_str()), subject: row.0.clone() });
+                        intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.as_str(), row.0.clone())));
                     }
                 }
                 ListEvent::Menu { target, at } => {
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()) });
+                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()), hour: None });
                 }
             }
         }

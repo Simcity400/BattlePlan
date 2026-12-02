@@ -18,6 +18,7 @@ pub enum Surface {
     Map(u32),
     Widget(PlacementId),
     Text(Field),
+    Detail(crate::details::DetailId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

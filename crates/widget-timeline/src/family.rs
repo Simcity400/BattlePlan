@@ -70,7 +70,7 @@ impl Family for Timeline {
                     }
                 }
                 ListEvent::Menu { target, at } => {
-                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.lane().0.clone()) });
+                    intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.lane().0.clone()), hour: None });
                 }
             }
         }

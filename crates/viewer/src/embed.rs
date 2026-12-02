@@ -385,9 +385,18 @@ impl Map {
     }
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        self.render_within(encoder, target, None);
+    }
+
+    pub fn render_within(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, scissor: Option<Area>) {
         let held = self.held();
         let mut renderer = held.state.renderer.write();
-        if let Some(Painting { primitives, screen: Some(screen), .. }) = held.painting.take() {
+        if let Some(Painting { mut primitives, screen: Some(screen), .. }) = held.painting.take() {
+            if let Some(cut) = scissor {
+                let ppp = screen.pixels_per_point;
+                let points = egui::Rect::from_min_max(egui::pos2(cut.x as f32 / ppp, cut.y as f32 / ppp), egui::pos2((cut.x + cut.width) as f32 / ppp, (cut.y + cut.height) as f32 / ppp));
+                within(&mut primitives, points);
+            }
             let pass = encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("map view"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
