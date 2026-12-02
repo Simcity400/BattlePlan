@@ -263,36 +263,76 @@ fn layout_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: Id, anchor: Anc
     }
 }
 
-pub fn speed_menu(ui: &mut Ui, kit: &Kit, current: Speed, acts: &mut Vec<Act>) {
+fn speed_tooltip(speed: Speed) -> String {
+    let hours = speed.hours_per_second();
+    if hours == 1.0 {
+        "1 game hour per second".to_owned()
+    } else {
+        format!("{hours} game hours per second")
+    }
+}
+
+pub fn speed_menu(ui: &mut Ui, kit: &Kit, current: Speed, enabled: bool, narrow: bool, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let id = Id::new("transport speed popover");
     let label = current.label();
-    let enabled = ui.is_enabled();
-    let size = Vec2::new(c.combo_width, c.icon_button_size);
+    let enabled = enabled && ui.is_enabled();
+    let (value, unit) = match label.find(' ') {
+        Some(at) => (&label[..at], &label[at..]),
+        None => (label.as_str(), ""),
+    };
+    let text_ink = if enabled { kit.ink(c.button_ink) } else { kit.faded(c.button_ink, c.disabled_opacity) };
+    let unit_ink = if enabled { kit.ink(c.quiet_ink) } else { kit.faded(c.quiet_ink, c.disabled_opacity) };
+    let value_galley = ui.painter().layout_job(egui::text::LayoutJob::single_section(
+        value.to_owned(),
+        crate::style::text_format(&kit.tokens, c.speed_value_font, text_ink),
+    ));
+    let unit_galley = (!unit.is_empty()).then(|| {
+        ui.painter().layout_job(egui::text::LayoutJob::single_section(
+            unit.to_owned(),
+            crate::style::text_format(&kit.tokens, c.speed_unit_font, unit_ink),
+        ))
+    });
+    let text_width = value_galley.size().x + unit_galley.as_ref().map_or(0.0, |g| g.size().x);
+    let natural = c.speed_trigger_pad_left + text_width + c.popover_gap + c.nav_chevron_size + c.speed_trigger_pad_right;
+    let min_width = if narrow { 0.0 } else { c.speed_trigger_min_width };
+    let size = Vec2::new(natural.max(min_width), c.button_height);
     let (rect, response) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label.as_str()));
+    let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
     let open = kit_ui::popover_is_open(ui.ctx(), id);
+    let accessible = format!("Playback speed: {label}");
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(WidgetType::Button, enabled, accessible.as_str());
+        info.selected = open.then_some(true);
+        info
+    });
     let fill = if !enabled {
         Color32::TRANSPARENT
-    } else if response.is_pointer_button_down_on() || open {
+    } else if response.is_pointer_button_down_on() {
         kit.ink(c.button_press_band)
-    } else if response.hovered() || response.has_focus() {
+    } else if response.hovered() || response.has_focus() || open {
         kit.ink(c.button_hover_band)
     } else {
         kit.ink(c.button_band)
     };
     let radius = kit.radius(c.chip_radius);
+    let border = if enabled { kit.ink(c.control_line) } else { kit.faded(c.control_line, c.disabled_opacity) };
     ui.painter().rect_filled(rect, radius, fill);
-    ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.control_line)), StrokeKind::Inside);
-    if response.has_focus() {
+    ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, border), StrokeKind::Inside);
+    if enabled && response.has_focus() {
         ui.painter().rect_stroke(rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
     }
-    let text_ink = if enabled { kit.ink(c.button_ink) } else { kit.faded(c.button_ink, c.disabled_opacity) };
-    let chevron_ink = if enabled { kit.ink(c.quiet_ink) } else { kit.faded(c.quiet_ink, c.disabled_opacity) };
-    let galley = ui.painter().layout_no_wrap(label, kit.font(c.button_font), text_ink);
-    ui.painter().galley(egui::pos2(rect.left() + c.button_small_pad_x, rect.center().y - f32::midpoint(galley.size().y, 0.0)), galley, text_ink);
-    let chevron_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - c.button_small_pad_x - f32::midpoint(c.chevron_icon_size, 0.0), rect.center().y), Vec2::splat(c.chevron_icon_size));
-    icons::paint(ui.painter(), chevron_rect, Icon::ChevronDown, chevron_ink);
+    let text_x = rect.left() + c.speed_trigger_pad_left;
+    let value_w = value_galley.size().x;
+    ui.painter().galley(egui::pos2(text_x, rect.center().y - f32::midpoint(value_galley.size().y, 0.0)), value_galley, text_ink);
+    if let Some(unit_galley) = unit_galley {
+        ui.painter().galley(egui::pos2(text_x + value_w, rect.center().y - f32::midpoint(unit_galley.size().y, 0.0)), unit_galley, unit_ink);
+    }
+    let chevron_center = egui::pos2(rect.right() - c.speed_trigger_pad_right - f32::midpoint(c.nav_chevron_size, 0.0), rect.center().y);
+    let chevron_rect = egui::Rect::from_center_size(chevron_center, Vec2::splat(c.nav_chevron_size));
+    icons::paint(ui.painter(), chevron_rect, Icon::ChevronDown, unit_ink);
+    let tip = speed_tooltip(current);
+    let response = if enabled && !open { kit_ui::on_hover_tooltip(response, kit, &tip, false) } else { response };
     if enabled && response.clicked() {
         kit_ui::popover_toggle(ui.ctx(), id, Some(response.id));
     }

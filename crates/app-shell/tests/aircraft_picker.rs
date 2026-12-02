@@ -133,6 +133,7 @@ fn run_chrome(
         icon_menu: None,
         pointer: None,
         details: &[],
+        prepared: None,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }

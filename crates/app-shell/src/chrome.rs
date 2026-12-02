@@ -11,7 +11,7 @@ use egui::{Align, Layout};
 use scene_style::{FamilyStyles, SpaceRole, Tokens, TypeRole};
 
 use crate::arrange::Spot;
-use crate::components::{self as kit_ui, Kind, Kit, Mark, Severity, Size};
+use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
 
 pub const SEARCH: &str = "Find a campaign";
 pub const TIMELINE: &str = "Campaign timeline";
@@ -159,6 +159,7 @@ pub struct Shown<'a> {
     pub map_access: Option<crate::access::MapTree<'a>>,
     pub details: &'a [crate::access::Window],
     pub aircraft: Option<crate::details::aircraft::View<'a>>,
+    pub prepared: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -1284,12 +1285,25 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
     });
     remember(ui, "tools", tools, tools_was);
     let tools_left = bar.right() - tools;
+    let has_flag = shown.header.is_some_and(|header| header.flag.is_some() || header.chosen.is_some() || header.player.is_some());
+    let flag_clear = if !has_flag {
+        0.0
+    } else if narrow {
+        c.header_flag_compact_width + c.header_gap + c.header_gap
+    } else {
+        c.header_flag_width + c.header_gap
+    };
     let play_was = remembered(ui, "playback");
-    let play_x = egui::Align2::CENTER_CENTER.anchor_size(full.center(), egui::vec2(play_was, c.header_bar_height)).left().min(tools_left - c.header_gap - play_was).max(bar.left() + c.header_flag_width + c.header_gap);
-    let play_rect = egui::Rect::from_min_max(egui::pos2(play_x, bar.top()), egui::pos2(tools_left - c.header_gap, bar.bottom()));
+    let play_x = egui::Align2::CENTER_CENTER
+        .anchor_size(full.center(), egui::vec2(play_was, c.header_bar_height))
+        .left()
+        .min(tools_left - c.header_gap - play_was)
+        .max(bar.left() + flag_clear);
+    let play_right = (tools_left - c.header_gap).max(play_x);
+    let play_rect = egui::Rect::from_min_max(egui::pos2(play_x, bar.top()), egui::pos2(play_right, bar.bottom()));
     let played = placed(ui, "header playback", play_rect, &mut |ui| {
         ui.set_clip_rect(play_rect.intersect(ui.clip_rect()));
-        transport(ui, kit, shown, acts);
+        transport(ui, kit, shown, medium, narrow, acts);
     });
     remember(ui, "playback", played, play_was);
     if let Some(header) = shown.header {
@@ -1299,9 +1313,17 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
             header_country(ui, kit, header, shown.country_flags, full.width(), acts);
         });
     }
-    let line = egui::Rect::from_min_max(egui::pos2(bar.left() + c.header_flag_width + c.header_gap, full.bottom() - c.header_timeline_height), egui::pos2(bar.right(), full.bottom()));
+    let line_left = (bar.left() + flag_clear).min(bar.right());
+    let line = egui::Rect::from_min_max(egui::pos2(line_left, full.bottom() - c.header_timeline_height), egui::pos2(bar.right(), full.bottom()));
     let marks = app.campaigns().shown().map(|(_, branch)| marks(branch)).unwrap_or_default();
-    placed(ui, "header timeline", line, &mut |ui| timeline(ui, kit, app.sample(), app.playback().extent(), &marks, slider_min_width, acts));
+    let timeline_state = TimelineState {
+        sample: app.sample(),
+        extent: app.playback().extent(),
+        marks: &marks,
+        prepared: shown.prepared,
+        min_width: slider_min_width,
+    };
+    placed(ui, "header timeline", line, &mut |ui| timeline(ui, kit, &timeline_state, acts));
 }
 
 fn breadcrumb(ui: &mut egui::Ui, kit: &Kit, bar: egui::Rect, section: app_state::app::Section) {
@@ -1321,11 +1343,36 @@ fn breadcrumb(ui: &mut egui::Ui, kit: &Kit, bar: egui::Rect, section: app_state:
     ui.interact(rect, egui::Id::new("breadcrumb"), egui::Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{SETTINGS} › {current}")));
 }
 
-fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
+struct PlaybackState<'a> {
+    sample: Option<playback_clock::Sample>,
+    extent: Option<playback_clock::Extent>,
+    speed: Speed,
+    gaps: &'a [(i32, i32)],
+    medium: bool,
+    narrow: bool,
+}
+
+struct TimelineState<'a> {
+    sample: Option<playback_clock::Sample>,
+    extent: Option<playback_clock::Extent>,
+    marks: &'a [(i32, i32, String)],
+    prepared: Option<f32>,
+    min_width: f32,
+}
+
+fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, medium: bool, narrow: bool, acts: &mut Vec<Act>) {
     let app = shown.app;
     let gaps: Vec<(i32, i32)> = app.campaigns().shown().map(|(_, branch)| branch.gaps.iter().map(|g| (g.first, g.last)).collect()).unwrap_or_default();
+    let state = PlaybackState {
+        sample: app.sample(),
+        extent: app.playback().extent(),
+        speed: app.playback().speed(),
+        gaps: &gaps,
+        medium,
+        narrow,
+    };
     let mut chosen = Vec::new();
-    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &gaps, &mut |ui| history(ui, kit, app, &mut chosen), acts);
+    playback(ui, kit, &state, &mut |ui| history(ui, kit, app, &mut chosen), acts);
     acts.extend(chosen);
 }
 
@@ -1371,61 +1418,371 @@ fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     response.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.as_str()));
 }
 
-fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, gaps: &[(i32, i32)], history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
+fn step_button(ui: &mut egui::Ui, kit: &Kit, icon: crate::icons::Icon, name: &str, enabled: bool) -> egui::Response {
+    let c = &kit.c;
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(c.button_height), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    let radius = kit.radius(c.chip_radius);
+    let fill = if !enabled {
+        egui::Color32::TRANSPARENT
+    } else if response.is_pointer_button_down_on() {
+        kit.ink(c.button_press_band)
+    } else if response.hovered() || response.has_focus() {
+        kit.ink(c.button_hover_band)
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let painter = ui.painter();
+    if fill != egui::Color32::TRANSPARENT {
+        painter.rect_filled(rect, radius, fill);
+    }
+    if enabled && response.has_focus() {
+        painter.rect_stroke(rect, radius, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Outside);
+    }
+    let ink = if !enabled {
+        kit.faded(c.quiet_ink, c.disabled_opacity)
+    } else if response.hovered() || response.has_focus() {
+        kit.ink(c.button_ink)
+    } else {
+        kit.ink(c.quiet_ink)
+    };
+    let glyph = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(c.toolbar_icon_size));
+    crate::icons::paint(painter, glyph, icon, ink);
+    kit_ui::on_hover_tooltip(response, kit, name, false)
+}
+
+fn play_button(ui: &mut egui::Ui, kit: &Kit, playing: bool, enabled: bool) -> egui::Response {
+    let c = &kit.c;
+    let name = if playing { PAUSE } else { PLAY };
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(c.button_height), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    let scale = if enabled && response.is_pointer_button_down_on() { c.play_press_scale_ratio } else { 1.0 };
+    let diameter = c.button_height * scale;
+    let circle = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(diameter));
+    let radius = f32::midpoint(diameter, 0.0);
+    let round = kit.radius(c.round_radius);
+    let painter = ui.painter();
+    if enabled {
+        if playing {
+            painter.circle_filled(rect.center(), radius + c.play_ring_width, kit.ink(c.placeholder_band));
+        } else {
+            let glow = egui::Shadow {
+                offset: [0, c.play_glow_offset_y.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8],
+                blur: c.play_glow_blur.round().clamp(0.0, f32::from(u8::MAX)) as u8,
+                spread: 0,
+                color: kit.faded(c.primary_band, c.play_glow_opacity),
+            };
+            painter.add(glow.as_shape(circle, round));
+        }
+    }
+    let fill = if enabled { kit.ink(c.primary_band) } else { kit.faded(c.primary_band, c.disabled_opacity) };
+    painter.circle_filled(rect.center(), radius, fill);
+    if enabled && (response.hovered() || response.has_focus()) {
+        painter.circle_filled(rect.center(), radius, kit.ink(c.button_hover_band));
+    }
+    if enabled && response.has_focus() {
+        painter.circle_stroke(rect.center(), radius + c.focus_stroke, egui::Stroke::new(c.focus_stroke, kit.ink(c.focus_line)));
+    }
+    let glyph_ink = if enabled { kit.ink(c.primary_ink) } else { kit.faded(c.primary_ink, c.disabled_opacity) };
+    let nudge = if playing { 0.0 } else { c.control_stroke };
+    let glyph_center = egui::pos2(rect.center().x + nudge, rect.center().y);
+    let glyph = egui::Rect::from_center_size(glyph_center, egui::Vec2::splat(c.toolbar_icon_size * scale));
+    let icon = if playing { crate::icons::Icon::Pause } else { crate::icons::Icon::Play };
+    crate::icons::paint(painter, glyph, icon, glyph_ink);
+    kit_ui::on_hover_tooltip(response, kit, name, false)
+}
+
+fn playback(ui: &mut egui::Ui, kit: &Kit, state: &PlaybackState<'_>, history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
+    let c = &kit.c;
     ui.horizontal_centered(|ui| {
-        let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
-        let hour = sample.map_or(first, |sample| sample.hour());
-        let playing = sample.is_some_and(|sample| sample.playing);
-        crate::components::calendar::header_date_picker(ui, kit, sample, extent, gaps, acts);
-        ui.add_enabled_ui(sample.is_some(), |ui| {
-            if kit_ui::mark(ui, kit, Mark::Back, PREVIOUS_HOUR, sample.is_some() && hour > first).clicked() {
+        ui.spacing_mut().item_spacing.x = c.header_gap;
+        let (first, last) = state.extent.map_or((0, 0), |extent| (extent.first, extent.last));
+        let hour = state.sample.map_or(first, |sample| sample.hour());
+        let playing = state.sample.is_some_and(|sample| sample.playing);
+        let open = state.sample.is_some();
+        if state.medium {
+            let bounds = state.extent.map(|ext| crate::components::calendar::CalendarBounds::from_extent(ext, state.gaps));
+            let out = crate::components::calendar::date_time_picker(
+                ui,
+                kit,
+                crate::components::calendar::DatePickerConfig {
+                    id: egui::Id::new("header date picker"),
+                    label: "Date",
+                    hide_label: true,
+                    value: state.sample.map(|sample| sample.hour()),
+                    other_value: None,
+                    bounds: bounds.as_ref(),
+                    commit_label: "Go to date",
+                    require_armed: true,
+                    muted_icon: true,
+                    width: c.header_date_medium_width,
+                    align: kit_ui::PopoverAlign::Start,
+                },
+                None,
+            );
+            if let Some(target) = out.committed {
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(target))));
+            }
+        } else {
+            crate::components::calendar::header_date_picker(ui, kit, state.sample, state.extent, state.gaps, acts);
+        }
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = if state.narrow { c.menu_item_gap } else { c.toolbar_gap };
+            if step_button(ui, kit, crate::icons::Icon::ChevronsLeft, PREVIOUS_HOUR, open && hour > first).clicked() {
                 acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourBack))));
             }
-            let (mark, name) = if playing { (Mark::Pause, PAUSE) } else { (Mark::Play, PLAY) };
-            if kit_ui::mark(ui, kit, mark, name, sample.is_some() && (playing || hour < last)).clicked() {
+            if play_button(ui, kit, playing, open && (playing || hour < last)).clicked() {
                 acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Toggle)));
             }
-            if kit_ui::mark(ui, kit, Mark::On, NEXT_HOUR, sample.is_some() && hour < last).clicked() {
+            if step_button(ui, kit, crate::icons::Icon::ChevronsRight, NEXT_HOUR, open && hour < last).clicked() {
                 acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourOn))));
             }
-            crate::popovers::speed_menu(ui, kit, current, acts);
         });
+        crate::popovers::speed_menu(ui, kit, state.speed, open, state.narrow, acts);
         history(ui);
     });
 }
 
-fn timeline(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, marks: &[(i32, i32, String)], slider_min_width: f32, acts: &mut Vec<Act>) {
-    let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
-    ui.add_enabled_ui(sample.is_some(), |ui| {
-        let mut position = sample.map_or(f64::from(first), |sample| sample.position);
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let label = ui.label(kit.text(TIMELINE, kit.c.group_font, kit.c.group_ink));
-            ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x).max(slider_min_width);
-            let response = ui.add(egui::Slider::new(&mut position, f64::from(first)..=f64::from(last)).show_value(false)).labelled_by(label.id);
-            let enabled = sample.is_some();
-            response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
-            if response.drag_started() {
-                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubBegin(position))));
-            } else if response.drag_stopped() {
-                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
-                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubEnd)));
-            } else if response.dragged() && response.changed() {
-                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
-            } else if response.changed() {
-                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(position.floor() as i32))));
-            }
-            let rect = response.rect;
-            let span = f64::from(last - first).max(1.0);
-            let at = |hour: i32| rect.left() + (f64::from(hour - first) / span) as f32 * rect.width();
-            for (from, to, text) in marks {
-                let (left, right) = (at(*from), at(*to).max(at(*from) + kit.c.timeline_mark_min_width));
-                let area = egui::Rect::from_x_y_ranges(left..=right, rect.y_range());
-                ui.painter().rect_filled(area, 0.0, kit.ink(kit.c.quiet_ink));
-                let mark = ui.interact(area, ui.id().with(("timeline mark", from, to)), egui::Sense::hover()).on_hover_text(text.as_str());
-                mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
-            }
+fn is_gap_mark(text: &str) -> bool {
+    text.starts_with("Not recorded")
+}
+
+fn timeline_hover_readout(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, at: egui::Pos2, flipped: bool) {
+    let c = &kit.c;
+    let viewport = ctx.content_rect();
+    let plate = kit_ui::overlay_plate(kit, kit_ui::SurfaceLevel::Overlay)
+        .corner_radius(kit.radius(c.chip_radius))
+        .inner_margin(Kit::margin(c.text_tooltip_pad_x, c.text_tooltip_compact_pad_y));
+    let (pivot, x) = if flipped {
+        (egui::Align2::RIGHT_CENTER, (at.x - c.timeline_hover_offset).max(viewport.left() + c.text_tooltip_edge))
+    } else {
+        (egui::Align2::LEFT_CENTER, (at.x + c.timeline_hover_offset).min(viewport.right() - c.text_tooltip_edge))
+    };
+    let y = at.y.clamp(viewport.top() + c.text_tooltip_edge, viewport.bottom() - c.text_tooltip_edge);
+    egui::Area::new(id)
+        .order(egui::Order::Tooltip)
+        .pivot(pivot)
+        .fixed_pos(egui::pos2(x, y))
+        .constrain(true)
+        .interactable(false)
+        .show(ctx, |ui| {
+            kit_ui::overlay(ui, kit, plate, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.label(kit.text(text, c.timeline_hover_font, c.overlay_ink));
+            });
         });
+}
+
+fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let (first, last) = state.extent.map_or((0, 0), |extent| (extent.first, extent.last));
+    let span = f64::from(last - first);
+    let enabled = state.sample.is_some() && span > 0.0;
+    let position = state.sample.map_or(f64::from(first), |sample| sample.position).clamp(f64::from(first), f64::from(last));
+    let width = ui.available_width().max(state.min_width);
+    let height = ui.available_height().max(c.timeline_knob_size);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), if enabled { egui::Sense::click_and_drag() } else { egui::Sense::hover() });
+    let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
+    let knob_size = c.timeline_knob_size;
+    let knob_inset = f32::midpoint(knob_size, 0.0).min(f32::midpoint(rect.width(), 0.0));
+    let travel_left = rect.left() + knob_inset;
+    let travel_right = (rect.right() - knob_inset).max(travel_left);
+    let travel = (travel_right - travel_left).max(1.0);
+    let x_of = |hour: f64| -> f32 {
+        if span <= 0.0 {
+            travel_left
+        } else {
+            travel_left + ((hour - f64::from(first)) / span).clamp(0.0, 1.0) as f32 * travel
+        }
+    };
+    let hour_at = |x: f32| -> f64 {
+        let frac = f64::from(((x - travel_left) / travel).clamp(0.0, 1.0));
+        (f64::from(first) + frac * span).clamp(f64::from(first), f64::from(last))
+    };
+    let valuetext = match state.sample {
+        None => crate::components::calendar::NO_CAMPAIGN.to_owned(),
+        Some(sample) => {
+            let hour = sample.hour();
+            let in_gap = state.marks.iter().any(|(from, to, text)| is_gap_mark(text) && (*from..=*to).contains(&hour));
+            let date = widget_core::date::format_date_time(hour);
+            if in_gap { format!("{date}; not recorded") } else { date }
+        }
+    };
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Slider);
+        node.set_label(TIMELINE);
+        node.set_value(valuetext.as_str());
+        if enabled {
+            node.add_action(egui::accesskit::Action::Focus);
+            node.add_action(egui::accesskit::Action::Increment);
+            node.add_action(egui::accesskit::Action::Decrement);
+        }
     });
+    let interact_pos = ui.input(|input| input.pointer.interact_pos());
+    if enabled {
+        if response.drag_started() {
+            response.request_focus();
+            let target = interact_pos.map_or(position, |at| hour_at(at.x));
+            acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubBegin(target))));
+        }
+        if response.drag_stopped() {
+            let target = interact_pos.map_or(position, |at| hour_at(at.x));
+            acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(target))));
+            acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubEnd)));
+        } else if response.dragged()
+            && let Some(at) = interact_pos
+        {
+            let target = hour_at(at.x);
+            if (target - position).abs() > 0.0 {
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(target))));
+            }
+        } else if response.clicked()
+            && let Some(at) = interact_pos
+        {
+            response.request_focus();
+            acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(hour_at(at.x).round() as i32))));
+        }
+        if let Some(by) = crate::access::stepped(ui, response.id) {
+            let step = if by > 0 { Step::HourOn } else { Step::HourBack };
+            acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(step))));
+        }
+        if response.has_focus() {
+            ui.memory_mut(|memory| {
+                memory.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() });
+            });
+            let keys: Vec<egui::Key> = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Key { key, pressed: true, .. } => Some(*key),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for key in keys {
+                match key {
+                    egui::Key::ArrowLeft | egui::Key::ArrowDown => acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourBack)))),
+                    egui::Key::ArrowRight | egui::Key::ArrowUp => acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourOn)))),
+                    egui::Key::PageDown => acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::DayBack)))),
+                    egui::Key::PageUp => acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::DayOn)))),
+                    egui::Key::Home => acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(first)))),
+                    egui::Key::End => acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(last)))),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let center_y = rect.center().y;
+    let track_half = f32::midpoint(c.timeline_track_height, 0.0);
+    let track = egui::Rect::from_min_max(egui::pos2(rect.left(), center_y - track_half), egui::pos2(rect.right(), center_y + track_half));
+    let round = kit.radius(c.round_radius);
+    ui.painter().rect_filled(track, round, kit.faded(c.timeline_track_band, c.timeline_track_opacity));
+    let knob_x = x_of(position);
+    if enabled && knob_x > track.left() {
+        let fill = egui::Rect::from_min_max(track.min, egui::pos2(knob_x, track.bottom()));
+        ui.painter().rect_filled(fill, round, kit.ink(c.primary_band));
+    }
+    if enabled
+        && let Some(frac) = state.prepared.filter(|&frac| frac > 0.0 && frac < 1.0)
+    {
+        let top = center_y + c.timeline_prepared_offset;
+        let strip = egui::Rect::from_min_max(egui::pos2(travel_left, top), egui::pos2(travel_left + travel * frac, top + c.timeline_prepared_height));
+        ui.painter().rect_filled(strip, round, kit.faded(c.primary_band, c.timeline_prepared_opacity));
+    }
+    let mark_half_h = f32::midpoint(c.timeline_gap_height, 0.0);
+    let mark_radius = egui::CornerRadius::same(c.timeline_gap_radius.round().clamp(0.0, f32::from(u8::MAX)) as u8);
+    let halo_color = chrome_fill(kit).gamma_multiply(c.timeline_gap_halo_opacity);
+    let halo_radius = egui::CornerRadius::same((c.timeline_gap_radius + c.timeline_gap_halo).round().clamp(0.0, f32::from(u8::MAX)) as u8);
+    let half_hour = f64::from(f32::midpoint(1.0, 0.0));
+    let mut hovering_mark = false;
+    for (at_index, (from, to, text)) in state.marks.iter().enumerate() {
+        let gap = is_gap_mark(text);
+        let (start, end) = if gap {
+            ((f64::from(*from) - half_hour).max(f64::from(first)), (f64::from(*to) + half_hour).min(f64::from(last)))
+        } else {
+            (f64::from(*from), f64::from(*to))
+        };
+        let mut left = x_of(start);
+        let mut right = x_of(end).max(left + c.timeline_mark_min_width);
+        if right > travel_right {
+            right = travel_right;
+            left = (right - c.timeline_mark_min_width).max(travel_left);
+        }
+        let area = egui::Rect::from_x_y_ranges(left..=right, (center_y - mark_half_h)..=(center_y + mark_half_h));
+        if gap {
+            ui.painter().rect_filled(area.expand(c.timeline_gap_halo), halo_radius, halo_color);
+            ui.painter().rect_filled(area, mark_radius, kit.ink(c.warning_mark));
+        } else {
+            ui.painter().rect_filled(area, mark_radius, kit.ink(c.quiet_ink));
+        }
+        let mark = ui.interact(area, ui.id().with(("timeline mark", at_index, from, to)), egui::Sense::hover());
+        mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
+        if mark.hovered() && !response.dragged() {
+            hovering_mark = true;
+        }
+        if !response.dragged() {
+            kit_ui::on_hover_tooltip(mark, kit, text.as_str(), false);
+        }
+    }
+    if enabled {
+        let active = response.hovered() || response.dragged() || response.has_focus();
+        let duration = if kit.reduced { 0.0 } else { kit.tokens.motion.hover.seconds() };
+        let t = ui.ctx().animate_bool_with_time(response.id.with("knob scale"), active, duration);
+        let scale = c.timeline_knob_rest_scale_ratio + (c.timeline_knob_active_scale_ratio - c.timeline_knob_rest_scale_ratio) * t;
+        let diameter = c.timeline_knob_size * scale;
+        let knob_r = f32::midpoint(diameter, 0.0);
+        let center = egui::pos2(knob_x, center_y);
+        let knob_rect = egui::Rect::from_center_size(center, egui::Vec2::splat(diameter));
+        let painter = ui.painter();
+        if response.has_focus() {
+            painter.circle_filled(center, knob_r + c.timeline_focus_ring, kit.faded(c.focus_line, c.edit_line_opacity));
+        }
+        let shadow_rgb = kit.tokens.elevation.overlay[0].colour.srgb;
+        let shadow_color = egui::Color32::from_rgba_unmultiplied(
+            shadow_rgb.r,
+            shadow_rgb.g,
+            shadow_rgb.b,
+            scene_style::pack_alpha(c.timeline_knob_shadow_opacity),
+        );
+        let (shadow_y, shadow_blur) = if response.has_focus() {
+            (c.timeline_knob_focus_shadow_offset_y, c.timeline_knob_focus_shadow_blur)
+        } else {
+            (c.timeline_knob_shadow_offset_y, c.timeline_knob_shadow_blur)
+        };
+        let shadow = egui::Shadow {
+            offset: [0, shadow_y.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8],
+            blur: shadow_blur.round().clamp(0.0, f32::from(u8::MAX)) as u8,
+            spread: 0,
+            color: shadow_color,
+        };
+        painter.add(shadow.as_shape(knob_rect, round));
+        painter.circle_filled(center, knob_r, kit.ink(c.primary_ink));
+    }
+    let hover_pos = if response.dragged() {
+        interact_pos
+    } else if response.hovered() && !hovering_mark {
+        ui.input(|input| input.pointer.hover_pos())
+    } else {
+        None
+    };
+    if enabled
+        && let Some(pointer) = hover_pos
+    {
+        let hover_hour = hour_at(pointer.x).round() as i32;
+        let in_gap = state.marks.iter().any(|(from, to, text)| is_gap_mark(text) && (*from..=*to).contains(&hover_hour));
+        let text = if in_gap {
+            format!("{} · Not recorded", widget_core::date::format_date_time(hover_hour))
+        } else {
+            widget_core::date::format_date_time(hover_hour)
+        };
+        let flipped = pointer.x > rect.right() - c.timeline_hover_flip;
+        let anchor_x = pointer.x.clamp(travel_left, travel_right);
+        timeline_hover_readout(ui.ctx(), kit, response.id.with("hover readout"), &text, egui::pos2(anchor_x, center_y), flipped);
+    }
 }
 
 fn notice_text(notice: &Notice) -> String {
@@ -1604,10 +1961,11 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, false));
         let mut acts = Vec::new();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &mut |_| {}, &mut acts));
+        let empty = PlaybackState { sample: None, extent: None, speed: Speed::DEFAULT, gaps: &[], medium: false, narrow: false };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, &empty, &mut |_| {}, &mut acts));
         for _ in 0..2 {
             out.textures_delta.clear();
-            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], &mut |_| {}, &mut acts));
+            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, &empty, &mut |_| {}, &mut acts));
         }
         out.textures_delta.clear();
         let status: Vec<egui::Color32> = out
@@ -1691,8 +2049,15 @@ mod tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 60.0))),
             ..Default::default()
         };
+        let timeline_state = TimelineState {
+            sample: Some(sample),
+            extent: Some(extent),
+            marks: &marks,
+            prepared: None,
+            min_width: kit.c.transport_slider_min_width,
+        };
         let mut output = ctx.run_ui(raw, |ui| {
-            timeline(ui, &kit, Some(sample), Some(extent), &marks, kit.c.transport_slider_min_width, &mut acts);
+            timeline(ui, &kit, &timeline_state, &mut acts);
         });
         output.textures_delta.clear();
         let quiet = kit.ink(kit.c.quiet_ink);
@@ -1733,5 +2098,263 @@ mod tests {
         let hidden = chrome_layout(&kit.c, 800.0, false, 232.0);
         assert_eq!(hidden.sidebar_width, 0.0);
         assert_eq!(hidden.content_width, 800.0);
+    }
+
+    fn walk_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(list) => {
+                for item in list {
+                    walk_shapes(item, out);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+
+    fn flat_shapes(clipped: &[egui::epaint::ClippedShape]) -> Vec<&egui::Shape> {
+        let mut out = Vec::new();
+        for item in clipped {
+            walk_shapes(&item.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn transport_buttons_draw_round_accent_play_and_chevron_steps_and_speed_parts() {
+        let settings = app_state::settings::Settings::default();
+        let styled = crate::style::styled(&crate::style::theme(&settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, true));
+
+        let extent = playback_clock::Extent { first: 100, last: 200 };
+        let paused = playback_clock::Sample { branch: 0, position: 150.0, playing: false, hours_per_second: 1.0, generation: 0 };
+        let playing = playback_clock::Sample { playing: true, ..paused };
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 80.0));
+        let mut acts = Vec::new();
+        let state = PlaybackState { sample: Some(paused), extent: Some(extent), speed: Speed::DEFAULT, gaps: &[], medium: false, narrow: false };
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            playback(ui, &kit, &state, &mut |_| {}, &mut acts);
+        });
+        out.textures_delta.clear();
+
+        let shapes = flat_shapes(&out.shapes);
+        let accent = kit.ink(kit.c.primary_band);
+        let ring = kit.ink(kit.c.placeholder_band);
+        let play_circle = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Circle(circle) if circle.fill == accent => Some(circle),
+                _ => None,
+            })
+            .expect("round accent play button drawn");
+        assert!((play_circle.radius * 2.0 - kit.c.button_height).abs() < 0.05, "play button diameter is button_height (32px)");
+        assert!(
+            !shapes.iter().any(|shape| matches!(shape, egui::Shape::Circle(circle) if circle.fill == ring)),
+            "paused play button draws no playing ring"
+        );
+
+        let first_update = out.platform_output.accesskit_update.expect("accesskit update present");
+        let first_labels: Vec<&str> = first_update.nodes.iter().filter_map(|(_, node)| node.label()).collect();
+        assert!(first_labels.contains(&PREVIOUS_HOUR), "Previous hour button exposed: {first_labels:?}");
+        assert!(first_labels.contains(&PLAY), "Play button exposed while paused: {first_labels:?}");
+        assert!(first_labels.contains(&NEXT_HOUR), "Next hour button exposed: {first_labels:?}");
+        assert!(first_labels.iter().any(|label| label.starts_with("Playback speed:")), "speed trigger has Playback speed accessible name: {first_labels:?}");
+
+        let playing_state = PlaybackState { sample: Some(playing), ..state };
+        let mut out_playing = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            playback(ui, &kit, &playing_state, &mut |_| {}, &mut acts);
+        });
+        out_playing.textures_delta.clear();
+        let playing_shapes = flat_shapes(&out_playing.shapes);
+        let ring_circle = playing_shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Circle(circle) if circle.fill == ring => Some(circle),
+                _ => None,
+            })
+            .expect("playing state draws the accent-soft ring around the play button");
+        assert!(
+            (ring_circle.radius - (kit.c.button_height * 0.5 + kit.c.play_ring_width)).abs() < 0.05,
+            "playing ring extends play_ring_width beyond the play circle"
+        );
+
+        let update = out_playing.platform_output.accesskit_update.expect("accesskit update present");
+        let labels: Vec<&str> = update.nodes.iter().filter_map(|(_, node)| node.label()).collect();
+        assert!(labels.contains(&PAUSE), "Pause button exposed while playing: {labels:?}");
+    }
+
+    #[test]
+    fn timeline_draws_track_fill_knob_gaps_prepared_hover_and_handles_keyboard() {
+        let settings = app_state::settings::Settings::default();
+        let styled = crate::style::styled(&crate::style::theme(&settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.set_fonts(crate::style::fonts());
+        ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, true));
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 40.0));
+        let mut acts = Vec::new();
+        let disabled = TimelineState { sample: None, extent: None, marks: &[], prepared: None, min_width: kit.c.transport_slider_min_width };
+        let mut out_disabled = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            timeline(ui, &kit, &disabled, &mut acts);
+        });
+        out_disabled.textures_delta.clear();
+        let knob_ink = kit.ink(kit.c.primary_ink);
+        assert!(
+            !flat_shapes(&out_disabled.shapes).iter().any(|shape| matches!(shape, egui::Shape::Circle(circle) if circle.fill == knob_ink)),
+            "disabled timeline hides the knob"
+        );
+
+        let extent = playback_clock::Extent { first: 100, last: 200 };
+        let gap_marks = vec![(120, 130, "Not recorded · Hour 120 – Hour 130".to_owned())];
+        let in_gap = playback_clock::Sample { branch: 0, position: 125.0, playing: false, hours_per_second: 1.0, generation: 0 };
+        let active = TimelineState {
+            sample: Some(in_gap),
+            extent: Some(extent),
+            marks: &gap_marks,
+            prepared: Some(0.5),
+            min_width: kit.c.transport_slider_min_width,
+        };
+        let mut out_active = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            timeline(ui, &kit, &active, &mut acts);
+        });
+        out_active.textures_delta.clear();
+        let shapes = flat_shapes(&out_active.shapes);
+        let track_color = kit.faded(kit.c.timeline_track_band, kit.c.timeline_track_opacity);
+        let accent = kit.ink(kit.c.primary_band);
+        let prepared_color = kit.faded(kit.c.primary_band, kit.c.timeline_prepared_opacity);
+        let warning = kit.ink(kit.c.warning_mark);
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == track_color && (r.rect.height() - kit.c.timeline_track_height).abs() < 0.05)), "4px track drawn");
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == accent && (r.rect.height() - kit.c.timeline_track_height).abs() < 0.05)), "4px accent fill drawn");
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == prepared_color && (r.rect.height() - kit.c.timeline_prepared_height).abs() < 0.05)), "2px prepared strip drawn");
+        assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == warning && (r.rect.height() - kit.c.timeline_gap_height).abs() < 0.05)), "8px warning gap bar drawn");
+        let rest_knob = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Circle(c) if c.fill == knob_ink => Some(c),
+                _ => None,
+            })
+            .expect("white knob drawn");
+        let expected_rest_r = kit.c.timeline_knob_size * kit.c.timeline_knob_rest_scale_ratio * 0.5;
+        assert!((rest_knob.radius - expected_rest_r).abs() < 0.05, "resting knob radius scales by 0.85");
+
+        let update = out_active.platform_output.accesskit_update.expect("accesskit update");
+        let slider_node = update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| (node.role() == egui::accesskit::Role::Slider && node.label() == Some(TIMELINE)).then_some(node))
+            .expect("timeline slider accessibility node");
+        assert!(
+            slider_node.value().is_some_and(|v| v.ends_with("; not recorded")),
+            "aria-valuetext marks a gap as not recorded: {:?}",
+            slider_node.value()
+        );
+
+        let hover_pt = egui::pos2(450.0, 20.0);
+        let mut out_hover = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerMoved(hover_pt)],
+                ..Default::default()
+            },
+            |ui| {
+                timeline(ui, &kit, &active, &mut acts);
+            },
+        );
+        out_hover.textures_delta.clear();
+        let hover_shapes = flat_shapes(&out_hover.shapes);
+        let hover_knob = hover_shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Circle(c) if c.fill == knob_ink => Some(c),
+                _ => None,
+            })
+            .expect("hovered knob drawn");
+        let expected_active_r = kit.c.timeline_knob_size * kit.c.timeline_knob_active_scale_ratio * 0.5;
+        assert!((hover_knob.radius - expected_active_r).abs() < 0.05, "hovered knob scales up to 1.05");
+        let overlay_plate = kit.ink(kit.c.overlay_plate);
+        assert!(
+            hover_shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == overlay_plate)),
+            "hover readout draws on the overlay surface plate"
+        );
+
+        acts.clear();
+        let press_pt = egui::pos2(300.0, 20.0);
+        let drag_pt = egui::pos2(500.0, 20.0);
+        let mut out_down = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(press_pt),
+                    egui::Event::PointerButton { pos: press_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                ],
+                ..Default::default()
+            },
+            |ui| timeline(ui, &kit, &active, &mut acts),
+        );
+        out_down.textures_delta.clear();
+        assert!(acts.iter().any(|a| matches!(a, Act::App(e) if matches!(e.as_ref(), AppEvent::Playback(PlaybackEvent::ScrubBegin(_))))), "pointer down starts scrub: {acts:?}");
+
+        acts.clear();
+        let mut out_move = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerMoved(drag_pt)],
+                ..Default::default()
+            },
+            |ui| timeline(ui, &kit, &active, &mut acts),
+        );
+        out_move.textures_delta.clear();
+        assert!(acts.iter().any(|a| matches!(a, Act::App(e) if matches!(e.as_ref(), AppEvent::Playback(PlaybackEvent::ScrubMove(_))))), "drag move updates scrub: {acts:?}");
+
+        acts.clear();
+        let mut out_up = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerButton { pos: drag_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }],
+                ..Default::default()
+            },
+            |ui| timeline(ui, &kit, &active, &mut acts),
+        );
+        out_up.textures_delta.clear();
+        assert!(acts.iter().any(|a| matches!(a, Act::App(e) if matches!(e.as_ref(), AppEvent::Playback(PlaybackEvent::ScrubEnd)))), "pointer release ends scrub: {acts:?}");
+
+        acts.clear();
+        let mut out_keys = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: [
+                    egui::Key::ArrowLeft,
+                    egui::Key::ArrowRight,
+                    egui::Key::PageDown,
+                    egui::Key::PageUp,
+                    egui::Key::Home,
+                    egui::Key::End,
+                ]
+                .into_iter()
+                .map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE })
+                .collect(),
+                ..Default::default()
+            },
+            |ui| timeline(ui, &kit, &active, &mut acts),
+        );
+        out_keys.textures_delta.clear();
+        assert_eq!(
+            acts,
+            vec![
+                Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourBack))),
+                Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::HourOn))),
+                Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::DayBack))),
+                Act::app(AppEvent::Playback(PlaybackEvent::Step(Step::DayOn))),
+                Act::app(AppEvent::Playback(PlaybackEvent::Seek(100))),
+                Act::app(AppEvent::Playback(PlaybackEvent::Seek(200))),
+            ],
+            "keyboard navigation handles arrows, PageUp/PageDown, Home, and End"
+        );
     }
 }

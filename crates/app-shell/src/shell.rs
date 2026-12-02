@@ -1083,6 +1083,11 @@ impl Shell {
             map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             details: &windows,
             aircraft: Some(aircraft_view),
+            prepared: self.progress.as_ref().and_then(|(rec, branch, progress)| {
+                let (shown_rec, shown_branch) = self.app.campaigns().shown()?;
+                (*rec == shown_rec.id && *branch == shown_branch.id && progress.hours > 0 && progress.hours_baked < progress.hours)
+                    .then(|| progress.hourly().clamp(0.0, 1.0) as f32)
+            }),
         };
         let zoom = zoom(self.app.settings().value());
         self.drawn_zoom = zoom;
