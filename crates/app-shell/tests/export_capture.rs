@@ -219,6 +219,8 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         diagnostics: None,
         draft_refused: &draft_refused,
         detail: None,
+        icon_menu: None,
+        pointer: None,
         announcement: None,
         map_access: None,
     };
