@@ -161,6 +161,12 @@ pub struct Shown {
     pub stale: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Camera {
+    pub mode: dashboard_core::protocol::CameraMode,
+    pub overlays: bool,
+}
+
 #[derive(Default)]
 pub struct Output {
     pub head: Option<Head>,
@@ -168,6 +174,8 @@ pub struct Output {
     pub shown: Option<Shown>,
     pub clock_refused: Option<String>,
     pub changes: Vec<Change>,
+    pub camera: Camera,
+    pub captured: bool,
     pub aircraft: Option<dashboard_core::protocol::FlyAircraftStatus>,
     pub focus_missed: Option<String>,
     pub repaint: Option<Duration>,
@@ -301,6 +309,17 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn camera_mode(&mut self, mode: dashboard_core::protocol::CameraMode, overlays: bool) {
+        let held = self.held();
+        held.viewer.set_camera_mode(mode, overlays, &held.ctx);
+        held.ctx.request_repaint();
+    }
+
+    pub fn release_input(&mut self) {
+        let held = self.held();
+        held.viewer.release_input(&held.ctx);
+    }
+
     pub fn gamepad(&mut self, message: dashboard_core::protocol::GamepadMessage) {
         let held = self.held();
         held.viewer.gamepad(message);
@@ -334,12 +353,16 @@ impl Map {
         });
         let playing = held.viewer.playing();
         let head = held.viewer.head().map(|head| Head { branch: head.branch, hour: head.hour, fraction: head.fraction, playing });
+        let (camera_mode, overlays) = held.viewer.camera_mode();
+        let captured = held.viewer.pointer_grabbed();
         let mut answer = Output {
             head,
             extent: held.viewer.extent(),
             shown: held.viewer.shown().map(|(branch, hour, stale)| Shown { branch, hour, stale }),
             clock_refused: held.viewer.clock_refused().map(str::to_owned),
             changes: held.viewer.take_changes(),
+            camera: Camera { mode: camera_mode, overlays },
+            captured,
             aircraft,
             focus_missed: held.viewer.focus_missed(),
             platform: output.platform_output,

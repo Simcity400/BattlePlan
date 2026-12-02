@@ -923,7 +923,9 @@ impl Shell {
         let sample = self.app.sample();
         let location = self.app.location();
         if location == Location::Map {
-            self.map_pass(sample);
+            self.map_pass(sample, input.focused);
+        } else {
+            self.map.release_input();
         }
         let analytics = location == Location::Analytics && sample.is_some();
         if analytics && let Some(sample) = sample {
@@ -1389,10 +1391,15 @@ impl Shell {
         }
     }
 
-    fn map_pass(&mut self, sample: Option<playback_clock::Sample>) {
+    fn chrome_covered(&self) -> bool {
+        self.app.frames().about().is_some() || self.detail_modal.is_some() || self.app.prompt().is_some() || egui::Popup::is_any_open(self.chrome.context())
+    }
+
+    fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool) {
         let area = pixels(self.central, self.pixels_per_point);
         let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
-        let focused = matches!(self.app.input().focus(), Surface::Map(_));
+        let covered = self.chrome_covered();
+        let focused = window_focused && !covered && matches!(self.app.input().focus(), Surface::Map(_));
         self.map.fog(self.app.map_toggles(MapSurface::Page).fog);
         let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
         let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample });
@@ -1408,10 +1415,9 @@ impl Shell {
         if let Some(token) = frame.token {
             queue.extend(frame.changes.into_iter().map(|change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: frame.generation, change })));
         }
-        let covered = self.app.frames().about().is_some() || self.detail_modal.is_some() || egui::Popup::is_any_open(self.chrome.context());
         match frame.grab {
-            Some(on) => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: on && !covered })),
-            None if covered && self.app.input().grab().is_some() => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: false })),
+            Some(on) => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: on && !covered && window_focused })),
+            None if (covered || !window_focused) && self.app.input().grab().is_some() => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: false })),
             None => {}
         }
         if frame.close && focused {
@@ -1421,6 +1427,9 @@ impl Shell {
             queue.push_back(AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why }));
         }
         self.drain(queue);
+        if frame.captured && self.app.input().grab().is_none() {
+            self.map.release_input();
+        }
     }
 
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
@@ -1672,7 +1681,7 @@ impl Shell {
     }
 
     fn popover_focus(&mut self, input: &InputEvent) {
-        let open = self.app.frames().about().is_some() || self.detail_modal.is_some() || egui::Popup::is_any_open(self.chrome.context());
+        let open = self.chrome_covered();
         let focus = self.app.input().focus();
         if open && matches!(input, InputEvent::KeyDown { .. }) && !matches!(focus, Surface::Chrome | Surface::Text(_)) {
             self.routing.under_popover = Some(focus);
@@ -1724,8 +1733,10 @@ impl Shell {
         match to {
             Surface::Chrome | Surface::Text(_) => self.routing.chrome.push(event),
             Surface::Map(_) => {
-                let event = in_map_points(event, self.map_points());
-                self.map.input(event);
+                if self.app.location() == Location::Map {
+                    let event = in_map_points(event, self.map_points());
+                    self.map.input(event);
+                }
             }
             Surface::Dashboard | Surface::Widget(_) => {
                 self.widget_input(to, &event);
@@ -2382,7 +2393,12 @@ impl Shell {
                     }
                 }
             }
-            AppEffect::Input(InputEffect::Grab(on)) => self.cursor_grab = Some(on),
+            AppEffect::Input(InputEffect::Grab(on)) => {
+                self.cursor_grab = Some(on);
+                if !on {
+                    self.map.release_input();
+                }
+            }
             AppEffect::Input(InputEffect::Shortcut(Shortcut::FindCampaign)) => self.chrome.focus_search(),
             AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics)) => {}
             AppEffect::Exit => self.exit = true,

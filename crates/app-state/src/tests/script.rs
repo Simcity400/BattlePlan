@@ -95,6 +95,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
                 MapEvent::NotCreated { token: token(3), why: "No adapter.".into() },
                 MapEvent::Stopped { token: token(3), why: "The device was lost.".into() },
                 MapEvent::Changed { token: token(3), generation: 1, change: crate::map::ViewerChange::Toggle(crate::map::MapSetting::Fog) },
+                MapEvent::Changed { token: token(3), generation: 1, change: crate::map::ViewerChange::Camera { mode: CameraMode::Fly, overlays: true } },
             ]
             .map(|event| AppEvent::Map(surface, event)),
         );

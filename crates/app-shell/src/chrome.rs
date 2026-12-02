@@ -510,6 +510,12 @@ fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, height: f32, acts: &mu
                 ui.separator();
                 header_country(ui, kit, header, acts);
             }
+            if shown.app.location() == Location::Map
+                && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
+            {
+                ui.separator();
+                crate::map_controls::camera(ui, kit, camera, acts);
+            }
         });
     });
 }

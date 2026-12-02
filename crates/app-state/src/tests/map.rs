@@ -34,10 +34,11 @@ fn a_map_view_is_asked_for_ready_failed_or_closed_follows_its_recording_and_neve
                 9 => MapEvent::Changed {
                     token: t,
                     generation: map.generation().saturating_sub(u64::from(pick % 2)),
-                    change: match pick % 4 {
+                    change: match pick % 5 {
                         0 => ViewerChange::Options(ViewerOptions { fog: pick % 8 == 0, ..ViewerOptions::default() }),
                         1 => ViewerChange::Toggle(MapSetting::Fog),
                         2 => ViewerChange::Aircraft(AircraftStatus { aircraft: Some("fighter".into()), state: [AircraftState::Loading, AircraftState::Ready][pick as usize / 4 % 2].clone() }),
+                        3 => ViewerChange::Camera { mode: [CameraMode::Map, CameraMode::Fly, CameraMode::Walk][pick as usize / 5 % 3], overlays: pick % 2 == 0 },
                         _ => ViewerChange::Observe(ObservedCountry { slot: 1, tag: "ZZA".into(), sequence: u64::from(pick % 3) }),
                     },
                 },
@@ -138,4 +139,34 @@ fn a_viewer_change_reaches_the_map_once_and_one_made_before_the_newest_instructi
     assert_eq!(map.feedback(), &Default::default(), "a new viewer starts with nothing reported");
     assert_eq!(map.step(changed(newer, ViewerChange::Toggle(MapSetting::Fog))), Outcome::Ignored(Ignored::Stale), "the old viewer's report is stale by its token");
     assert_ne!(again, token);
+}
+
+#[test]
+fn viewer_camera_mode_changes_sync_with_toolbar_commands_without_echoing_or_dropping_aircraft() {
+    let mut map = Map::default();
+    map.step(MapEvent::Shows(Some(showing(0, 0))));
+    let saved = Camera::default().with_aircraft(Some("spitfire".into()));
+    map.step(MapEvent::Camera(saved));
+    let [MapEffect::Create { token, .. }] = map.step(MapEvent::Open).effects()[..] else { panic!() };
+    let [MapEffect::Configure { generation: g1, .. }] = map.step(MapEvent::Created { token }).effects()[..] else { panic!() };
+    assert_eq!(map.camera().active_aircraft(), None);
+
+    let report = |generation, mode, overlays| MapEvent::Changed { token, generation, change: ViewerChange::Camera { mode, overlays } };
+    assert_eq!(map.step(report(g1, CameraMode::Fly, false)), Outcome::none(), "F12 into Fly updates the reducer with no Configure echo");
+    assert_eq!(map.camera(), &Camera { mode: CameraMode::Fly, overlays: false, aircraft: Some("spitfire".into()) });
+    assert_eq!(map.camera().active_aircraft(), Some("spitfire"));
+    assert_eq!(map.step(report(g1, CameraMode::Fly, false)), Outcome::Ignored(Ignored::Unchanged), "a duplicate report is ignored");
+
+    let [MapEffect::Configure { generation: g2, ref camera, .. }] = map.step(MapEvent::Camera(map.camera().with_overlays(true))).effects()[..] else { panic!() };
+    assert!(g2 > g1);
+    assert_eq!(camera, &Camera { mode: CameraMode::Fly, overlays: true, aircraft: Some("spitfire".into()) });
+    assert_eq!(map.step(report(g1, CameraMode::Map, false)), Outcome::Ignored(Ignored::Stale), "a report from before the toolbar command is stale");
+    assert_eq!(map.camera().mode, CameraMode::Fly);
+
+    assert_eq!(map.step(report(g2, CameraMode::Walk, true)), Outcome::none(), "a later F12 into Walk at the current generation applies");
+    assert_eq!(map.camera(), &Camera { mode: CameraMode::Walk, overlays: true, aircraft: Some("spitfire".into()) });
+    assert_eq!(map.camera().active_aircraft(), None);
+
+    assert_eq!(map.step(report(g2, CameraMode::Map, true)), Outcome::none(), "Escape back to Map preserves overlays preference and saved aircraft");
+    assert_eq!(map.camera(), &Camera { mode: CameraMode::Map, overlays: true, aircraft: Some("spitfire".into()) });
 }

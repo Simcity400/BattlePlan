@@ -39,6 +39,7 @@ pub struct Frame {
     pub generation: u64,
     pub changes: Vec<ViewerChange>,
     pub grab: Option<bool>,
+    pub captured: bool,
     pub close: bool,
     pub missed: Option<String>,
     pub cursor: egui::CursorIcon,
@@ -151,6 +152,12 @@ impl MapView {
         }
     }
 
+    pub fn release_input(&mut self) {
+        if let Some(held) = &mut self.page {
+            held.map.release_input();
+        }
+    }
+
     pub fn frame(&mut self, view: embed::View) -> Frame {
         let Some(held) = self.page.as_mut() else { return Frame::default() };
         let mut output = held.map.frame(view);
@@ -163,8 +170,26 @@ impl MapView {
         }
         let missed = (output.focus_missed != held.missed).then(|| output.focus_missed.clone()).flatten();
         held.missed = output.focus_missed;
-        let changes = output.changes.into_iter().map(change).chain(output.aircraft.map(aircraft)).collect();
-        let mut frame = Frame { repaint: output.repaint, token: Some(held.token), generation: held.generation, changes, grab: output.grab, close: output.close, missed, cursor: output.platform.cursor_icon, ..Frame::default() };
+        let mut changes: Vec<ViewerChange> = output.changes.into_iter().map(change).chain(output.aircraft.map(aircraft)).collect();
+        let actual_mode = state_mode(output.camera.mode);
+        if actual_mode != held.camera.mode || output.camera.overlays != held.camera.overlays {
+            held.camera.mode = actual_mode;
+            held.camera.overlays = output.camera.overlays;
+            held.map.fly_aircraft(held.camera.active_aircraft().map(str::to_owned));
+            changes.push(ViewerChange::Camera { mode: actual_mode, overlays: output.camera.overlays });
+        }
+        let mut frame = Frame {
+            repaint: output.repaint,
+            token: Some(held.token),
+            generation: held.generation,
+            changes,
+            grab: output.grab,
+            captured: output.captured,
+            close: output.close,
+            missed,
+            cursor: output.platform.cursor_icon,
+            ..Frame::default()
+        };
         self.refused = output.clock_refused;
         let Some(why) = held.map.failure() else { return frame };
         let (token, ever) = (held.token, held.shown.is_some());
@@ -236,10 +261,23 @@ fn aircraft(status: dashboard_core::protocol::FlyAircraftStatus) -> ViewerChange
     })
 }
 
+fn protocol_mode(mode: CameraMode) -> dashboard_core::protocol::CameraMode {
+    match mode {
+        CameraMode::Map => dashboard_core::protocol::CameraMode::Map,
+        CameraMode::Fly => dashboard_core::protocol::CameraMode::Fly,
+        CameraMode::Walk => dashboard_core::protocol::CameraMode::Walk,
+    }
+}
+
+fn state_mode(mode: dashboard_core::protocol::CameraMode) -> CameraMode {
+    match mode {
+        dashboard_core::protocol::CameraMode::Map => CameraMode::Map,
+        dashboard_core::protocol::CameraMode::Fly => CameraMode::Fly,
+        dashboard_core::protocol::CameraMode::Walk => CameraMode::Walk,
+    }
+}
+
 fn apply(map: &mut embed::Map, camera: &Camera) {
-    let aircraft = match camera.mode {
-        CameraMode::Fly => camera.aircraft.clone(),
-        CameraMode::Map | CameraMode::Walk => None,
-    };
-    map.fly_aircraft(aircraft);
+    map.camera_mode(protocol_mode(camera.mode), camera.overlays);
+    map.fly_aircraft(camera.active_aircraft().map(str::to_owned));
 }
