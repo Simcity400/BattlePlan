@@ -52,6 +52,15 @@ pub struct Asks {
     pub wanted: Wanted,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoveredDetail {
+    pub placement: PlacementId,
+    pub detail: std::sync::Arc<str>,
+    pub subject: std::sync::Arc<str>,
+    pub row_key: u64,
+    pub hour: i32,
+}
+
 #[derive(Default)]
 pub struct Dashboard {
     content: Option<Content>,
@@ -319,6 +328,26 @@ impl Dashboard {
                 _ => None,
             })
             .collect()
+    }
+
+    pub fn hovered_detail(&self, at: usize) -> Option<HoveredDetail> {
+        let widget = self.widgets.get(at)?;
+        let Drawn::Engine(index) = widget.drawn else { return None };
+        let page = self.page.as_ref()?;
+        let panel = page.hosted(index).panel().downcast_ref::<Panel<widget_table::TableFamily>>()?;
+        let model = panel.model()?;
+        let layout = panel.layout()?;
+        let target = <widget_table::TableFamily as widget_core::Family>::pointed(model, panel.state(), layout)?;
+        let row_key = target.row()?;
+        let row = model.rows().position(row_key)?;
+        let detail = model.rows().info(row).detail.as_ref()?;
+        Some(HoveredDetail {
+            placement: widget.placement,
+            detail: std::sync::Arc::clone(&detail.detail),
+            subject: std::sync::Arc::clone(&detail.subject),
+            row_key: scene_marks::Key::of(&*row_key.0).0,
+            hour: model.hour(),
+        })
     }
 
     pub fn side(&self, placement: PlacementId, dataset: &dataset::Descriptor) -> Option<views::Side> {

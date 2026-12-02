@@ -478,6 +478,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn province_terrain(&self, _province: u32) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -765,6 +769,10 @@ impl Definitions {
         self.source()?.faction_upgrade_group_name_key(token)
     }
 
+    pub fn province_terrain(&self, province: u32) -> Result<Option<String>, String> {
+        self.source()?.province_terrain(province)
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         match &self.backing {
             Backing::Unavailable(reason) => {
@@ -1007,6 +1015,14 @@ pub fn province_name(query: ProvinceNameQuery<'_>, names: &crate::Names, definit
                 .unwrap_or(region_why);
             partial_place(format!("Province {province}"), &why)
         }
+    }
+}
+
+pub fn province_terrain_name(province: u32, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+    match definitions.province_terrain(province) {
+        Ok(Some(category)) => names.text(&category),
+        Ok(None) => widget_core::TextValue::NotRecorded(crate::rows::reason(&format!("Province {province} is not in the content map definitions"))),
+        Err(why) => widget_core::TextValue::NotRecorded(crate::rows::reason(&why)),
     }
 }
 

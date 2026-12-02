@@ -302,7 +302,8 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
             }
             ListEvent::Menu { target, at } => {
                 let subject = target.as_ref().and_then(TableTarget::row).map(|k| k.0.clone());
-                intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject, hour: None });
+                let hour = target.as_ref().and_then(|t| row_of(model, t)).and_then(|r| model.rows.info(r).hour);
+                intents.push(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject, hour });
             }
         }
     }
