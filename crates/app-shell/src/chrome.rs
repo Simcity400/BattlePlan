@@ -348,7 +348,7 @@ impl Chrome {
                 detail_modal(&ctx, &kit, detail, &mut acts);
             }
             if let Some(text) = shown.announcement {
-                let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::NOTHING));
+                let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::from_min_size(central.min, egui::Vec2::ZERO)));
                 ctx.accesskit_node_builder(status.unique_id(), |node| {
                     node.set_role(egui::accesskit::Role::Status);
                     node.set_label(text);

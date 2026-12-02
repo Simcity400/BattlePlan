@@ -483,6 +483,7 @@ pub fn run(title: String, size: [u32; 2], build: Build, script: Vec<crate::scrip
     }
 }
 
+#[cfg(windows)]
 static NATIVE: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
 
 #[cfg(windows)]
@@ -515,9 +516,41 @@ fn native_click(_: &Winit, at: egui::Pos2) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn native_click(window: &Winit, at: egui::Pos2) -> Result<(), String> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::connection::{Connection, RequestConnection};
+    use x11rb::protocol::xproto::{BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, MOTION_NOTIFY_EVENT};
+    use x11rb::protocol::xtest::{self, ConnectionExt as _};
+    use x11rb::wrapper::ConnectionExt as _;
+    let target = match window.window_handle().map_err(|error| error.to_string())?.as_raw() {
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).map_err(|_| "the X11 window id does not fit the protocol".to_owned())?,
+        RawWindowHandle::Xcb(handle) => handle.window.get(),
+        RawWindowHandle::Wayland(_) => return Err(OS_CLICK_WAYLAND.into()),
+        other => return Err(format!("os-click has no native driver for a {other:?} window")),
+    };
+    let failed = |error: &dyn std::fmt::Display| format!("os-click through the X server failed: {error}");
+    let (connection, screen) = x11rb::connect(None).map_err(|error| failed(&error))?;
+    if connection.extension_information(xtest::X11_EXTENSION_NAME).map_err(|error| failed(&error))?.is_none() {
+        return Err(OS_CLICK_NO_XTEST.into());
+    }
+    let root = connection.setup().roots.get(screen).ok_or_else(|| failed(&"the display names no such screen"))?.root;
+    let point = |value: f32| i16::try_from(value.round() as i32).map_err(|_| failed(&format!("{value} is outside the X11 coordinate range")));
+    let placed = connection.translate_coordinates(target, root, point(at.x)?, point(at.y)?).map_err(|error| failed(&error))?.reply().map_err(|error| failed(&error))?;
+    for (kind, detail) in [(MOTION_NOTIFY_EVENT, 0), (BUTTON_PRESS_EVENT, 1), (BUTTON_RELEASE_EVENT, 1)] {
+        connection.xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, root, placed.dst_x, placed.dst_y, 0).map_err(|error| failed(&error))?;
+    }
+    connection.sync().map_err(|error| failed(&error))
+}
+
+#[cfg(target_os = "linux")]
+pub const OS_CLICK_WAYLAND: &str = "os-click has no native driver on Wayland, which gives a client no way to post input to its own window; run the windowed script under X11 (DISPLAY set, WAYLAND_DISPLAY unset)";
+#[cfg(target_os = "linux")]
+pub const OS_CLICK_NO_XTEST: &str = "os-click needs the X server's XTEST extension, which this display does not offer";
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn native_click(_: &Winit, _: egui::Pos2) -> Result<(), String> {
-    Err("os-click is only built for Windows".into())
+    Err("os-click has no native driver on this platform".into())
 }
 
 fn unzoomed(event: egui::Event, zoom: f32) -> egui::Event {

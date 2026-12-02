@@ -45,6 +45,15 @@ fn folders(args: &Args) -> Result<(Folders, app_state::settings::Folders), Strin
         None => app_shell::bake::Baker::worker(std::env::current_exe().map_err(|error| error.to_string())?),
     };
     let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
+    #[cfg(target_os = "linux")]
+    if explicit_data {
+        for variable in ["MESA_SHADER_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"] {
+            if std::env::var_os(variable).is_none() {
+                // SAFETY: folders() runs on the main thread before the frame thread, the shared pool or the graphics driver exist, so no other thread reads the environment while it is written.
+                unsafe { std::env::set_var(variable, data.join("driver-shaders")) };
+            }
+        }
+    }
     Ok((Folders { data, content_cache, documents: app_shell::io::Documents::under(&config), baker, roots, explicit_data }, set_aside))
 }
 
