@@ -2,6 +2,8 @@ mod inventory;
 mod lend_lease;
 mod contracts;
 mod requests;
+mod resources;
+mod trade;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};

@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
+use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column};
 use widget_core::{Fixed, Format, Reason, Text, TextValue, Value};
 
 pub static AGENCIES: Descriptor = Descriptor {
     name: "intelligence.agencies",
-    version: 1,
+    version: 2,
     title: "Intelligence agencies",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with a created intelligence agency at the hour",
@@ -33,21 +33,20 @@ pub static AGENCIES: Descriptor = Descriptor {
         .label("Upgrades"),
         ColumnSpec::new(
             "defense",
-            CellKind::Value,
-            "Counter-intelligence level; withheld with a named reason because formatting defense_raw requires the recorded AGENCY_DEFENSE_LEVEL localisation template, which dataset::Names does not supply yet",
+            CellKind::Text,
+            "Counter-intelligence level formatted through the recording's AGENCY_DEFENSE_LEVEL template from defense_raw; not recorded naming why",
         )
-        .label("Counter-intelligence")
-        .decimals(5),
+        .label("Counter-intelligence"),
         ColumnSpec::new("active", CellKind::Value, "Active operatives in the agency").label("Active operatives"),
         ColumnSpec::new("maximum", CellKind::Value, "Maximum operatives the agency screen shows, as recorded").label("Maximum operatives"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is withheld by name until recorded template formatting is available on Facts.names; an agency name that is not valid plain text is not recorded naming why",
+    missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is formatted through AGENCY_DEFENSE_LEVEL from Facts.names or withheld naming why when the template or formatting is unavailable; an agency name that is not valid plain text is not recorded naming why",
 };
 
-const AGENCY_FIELDS: [&str; 4] = ["created", "name", "active_count", "unknown_f0"];
+const AGENCY_FIELDS: [&str; 5] = ["created", "name", "defense_raw", "active_count", "unknown_f0"];
 const LEVEL_FIELDS: [&str; 2] = ["level", "identity_status"];
 
 pub static DATASET: Dataset = Dataset {
@@ -61,7 +60,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Agencies::new(), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Agencies::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
 };
 
 const AUTHENTICATED: u8 = 0;
@@ -72,25 +71,68 @@ const NAME_CONTROL_CODE: &str = "The stored agency name holds control codes that
 const NAME_BLANK: &str = "The agency has no recorded name at this hour";
 const UNAUTHENTICATED_UPGRADES: &str = "Acquired agency levels contain unauthenticated identities";
 const BAD_ORDINALS: &str = "Acquired agency list has missing or repeated ordinals";
-const DEFENSE_WITHHELD: &str = "Counter-intelligence requires the recorded AGENCY_DEFENSE_LEVEL format template, which dataset::Names does not supply yet";
+const DEFENSE_KEY: &str = "AGENCY_DEFENSE_LEVEL";
+const DEFENSE_MARKER: &str = "\u{e000}";
+const DEFENSE_NOT_RECORDED: &str = "Counter-intelligence level was not recorded at this hour";
+const DEFENSE_BLANK: &str = "AGENCY_DEFENSE_LEVEL rendered an empty value";
 const ACTIVE_NOT_RECORDED: &str = "Active operative count was not recorded at this hour";
 const MAXIMUM_NOT_RECORDED: &str = "Maximum operative count was not recorded at this hour";
 const FIGURES: usize = 4;
+
+struct DefenseTemplate {
+    prefix: String,
+    suffix: String,
+    label: String,
+}
+
+impl DefenseTemplate {
+    fn load(names: &Names) -> Result<Self, String> {
+        match names.get(DEFENSE_KEY) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(format!("{DEFENSE_KEY}: required agency defence localisation key missing from the recorded content stack")),
+            Err(why) => return Err(why),
+        }
+        let Some(text) = names.format(DEFENSE_KEY, &[("LEVEL", Arg::Text(DEFENSE_MARKER))])? else {
+            return Err(format!("{DEFENSE_KEY}: required agency defence localisation key missing from the recorded content stack"));
+        };
+        let count = text.matches(DEFENSE_MARKER).count();
+        if count != 1 {
+            return Err(format!("{DEFENSE_KEY}: the template must render LEVEL once to separate its label and number; it rendered {count}"));
+        }
+        let (prefix, suffix) = text.split_once(DEFENSE_MARKER).expect("one marker");
+        let label = format!("{prefix}{suffix}").trim_matches(|character: char| character.is_whitespace() || matches!(character, ':' | '：')).to_owned();
+        if label.is_empty() {
+            return Err(format!("{DEFENSE_KEY}: the template has no label apart from LEVEL"));
+        }
+        Ok(Self { prefix: prefix.to_owned(), suffix: suffix.to_owned(), label })
+    }
+
+    fn format(&self, names: &Names, raw: i64) -> Result<String, String> {
+        let Some(text) = names.format(DEFENSE_KEY, &[("LEVEL", Arg::Fixed5(raw))])? else {
+            return Err(format!("{DEFENSE_KEY}: required agency defence localisation key missing from the recorded content stack"));
+        };
+        text.strip_prefix(&self.prefix)
+            .and_then(|rest| rest.strip_suffix(&self.suffix))
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{DEFENSE_KEY}: the rendered number's boundaries differ from its fixed-point output"))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AgencyReading {
     created: bool,
     name: TextValue,
+    defense_raw: Option<i64>,
     active: Option<i32>,
     maximum: Option<i32>,
 }
 
-fn columns() -> Vec<Column> {
+fn columns(defense_label: &str) -> Vec<Column> {
     AGENCIES
         .columns
         .iter()
         .map(|c| match c.key {
-            "defense" => Column::new(c.key, c.label).format(Format::Decimal1),
+            "defense" => Column::new(c.key, defense_label),
             _ if c.kind == CellKind::Value => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         })
@@ -153,10 +195,12 @@ fn int_cell(value: Option<i32>, why: &str) -> Cell {
 }
 
 pub struct Agencies {
+    names: Arc<Names>,
+    defense: Result<DefenseTemplate, String>,
     shown: Shown<u32>,
     agencies: HashMap<u32, AgencyReading>,
     levels: HashMap<u32, BTreeMap<u32, (i32, u8)>>,
-    agency_fields: [usize; 4],
+    agency_fields: [usize; 5],
     level_fields: [usize; 2],
     levels_refusal: Option<String>,
     refused: bool,
@@ -166,14 +210,18 @@ pub struct Agencies {
 
 impl Default for Agencies {
     fn default() -> Self {
-        Self::new()
+        Self::new(Arc::new(Names::default()))
     }
 }
 
 impl Agencies {
-    pub fn new() -> Self {
+    pub fn new(names: Arc<Names>) -> Self {
+        let defense = DefenseTemplate::load(&names);
+        let defense_label = defense.as_ref().map_or("Counter-intelligence", |t| t.label.as_str()).to_owned();
         Self {
-            shown: Shown::new(columns()),
+            names,
+            defense,
+            shown: Shown::new(columns(&defense_label)),
             agencies: HashMap::new(),
             levels: HashMap::new(),
             agency_fields: AGENCY_FIELDS.map(|f| fold::column(TableId::IntelligenceAgencies, f)),
@@ -189,8 +237,22 @@ impl Agencies {
         AgencyReading {
             created: at.number(self.agency_fields[0], slot).is_some_and(|v| v != 0),
             name: plain_agency_name(at.text(self.agency_fields[1], slot)),
-            active: at.number(self.agency_fields[2], slot).map(|v| v as i32),
-            maximum: at.number(self.agency_fields[3], slot).map(|v| (v as u32) as i32),
+            defense_raw: at.number(self.agency_fields[2], slot),
+            active: at.number(self.agency_fields[3], slot).map(|v| v as i32),
+            maximum: at.number(self.agency_fields[4], slot).map(|v| (v as u32) as i32),
+        }
+    }
+
+    fn defense_cell(&self, raw: Option<i64>) -> Cell {
+        let Some(raw) = raw else {
+            return Cell::Text(TextValue::NotRecorded(reason(DEFENSE_NOT_RECORDED)));
+        };
+        match self.defense.as_ref().map_err(Clone::clone).and_then(|template| template.format(&self.names, raw)) {
+            Ok(rendered) => match Text::new(rendered.as_str()) {
+                Ok(text) => Cell::Text(TextValue::Known(text)),
+                Err(_) => Cell::Text(TextValue::NotRecorded(reason(DEFENSE_BLANK))),
+            },
+            Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
         }
     }
 
@@ -253,7 +315,7 @@ impl Agencies {
         let values = [
             Cell::Text(agency.name.clone()),
             self.upgrades_cell(id),
-            Cell::Value(Value::NotRecorded(reason(DEFENSE_WITHHELD))),
+            self.defense_cell(agency.defense_raw),
             int_cell(agency.active, ACTIVE_NOT_RECORDED),
             int_cell(agency.maximum, MAXIMUM_NOT_RECORDED),
         ];
@@ -376,7 +438,7 @@ impl Fold for Agencies {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = Agencies::new();
+        *self = Agencies::new(Arc::clone(&self.names));
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));

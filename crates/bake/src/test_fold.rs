@@ -557,3 +557,56 @@ impl Fold for Flicker {
         self.chain.shown()
     }
 }
+
+pub(crate) struct Running {
+    shown: Shown<u32>,
+    sum: i64,
+    hours: i64,
+}
+
+impl Fold for Running {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            (self.sum, self.hours) = (0, 0);
+        }
+        let input = at.input(0);
+        if input.complete() {
+            let military = dataset::fold::column(replay_data::rows::TableId::CountryFactories, "military_total_raw");
+            self.sum += input.rows().into_iter().filter_map(|(slot, _)| input.number(military, slot)).sum::<i64>();
+        }
+        self.hours += 1;
+        self.shown.refuse(None);
+        self.shown.set(1, key(1), vec![number(self.sum), number(self.hours)]);
+    }
+
+    fn gap(&mut self, why: &str) {
+        (self.sum, self.hours) = (0, 0);
+        self.shown.clear();
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+pub(crate) static RUNNING: dataset::Dataset = dataset::Dataset {
+    descriptor: &dataset::factories::FACTORIES,
+    inputs: &[dataset::fold::Input { table: replay_data::rows::TableId::CountryFactories, columns: &["military_total_raw"], keyed: false }],
+    stored: dataset::Stored::Chain,
+    seed: dataset::Seed::RunStart,
+    series: false,
+    open: |_, _| Box::new(Running { shown: Shown::new(vec![Column::new("sum", "sum"), Column::new("hours", "hours")]), sum: 0, hours: 0 }),
+};

@@ -219,6 +219,11 @@ impl<'a> Readers<'a> {
     }
 
     fn fold(&mut self, held: &Held, fresh: bool, folds: &mut [Folding], costs: &mut [Cost]) {
+        let (tables, share) = (held.readers.len() as u64, costs.len().max(1) as u64);
+        costs.iter_mut().for_each(|c| c.table_hours += tables / share);
+        if let Some(first) = costs.first_mut() {
+            first.table_hours += tables % share;
+        }
         if let Some(map) = self.holder_tables {
             let at = Hour::new(held.hour, fresh, &held.readers, &map, &held.before).projecting(&self.holder_fields);
             let ((), spent) = timed(|| self.holders.update(&at.input(0), &at.input(1), held.hour, &self.identities));
@@ -275,31 +280,16 @@ impl Feed for Readers<'_> {
                 self.fold(&held, false, folds, costs);
                 held
             }
+            Some(held) if self.from_start && held.stretch == at && held.hour < hour => self.warm(held, hour, false, folds, costs)?,
             _ => {
                 let start = seed_hour(first, hour, self.from_start);
                 let ordinal = |hour: i32| u32::try_from(i64::from(hour) - i64::from(self.recording.run(run).map_or(first, |r| r.first_hour))).map_err(io::Error::other);
                 let (opened, spent) = timed(|| self.open(run, ordinal(start)?));
                 costs.iter_mut().for_each(|c| c.read_ns += spent / share);
                 let readers = opened?;
-                let mut held = Held { stretch: at, hour: start, before: vec![None; readers.len()], readers };
-                let ahead = Span::new(hour, hour).ok_or_else(|| io::Error::other("an hour is a span of one hour"))?;
-                let mut outputs = Outputs::default();
+                let held = Held { stretch: at, hour: start, before: vec![None; readers.len()], readers };
                 self.fold(&held, true, folds, costs);
-                while held.hour < hour {
-                    for (index, fold) in folds.iter_mut().enumerate() {
-                        if let Err(fault) = fold.take_hour(ahead, held.hour, &mut outputs)
-                            && !self.warmed.iter().any(|(at, _)| *at == index)
-                        {
-                            self.warmed.push((index, fault.to_string()));
-                        }
-                    }
-                    Self::settle(&mut held);
-                    let (stepped, spent) = timed(|| self.step(&mut held));
-                    costs.iter_mut().for_each(|c| c.read_ns += spent / share);
-                    stepped?;
-                    self.fold(&held, false, folds, costs);
-                }
-                held
+                self.warm(held, hour, true, folds, costs)?
             }
         };
         Self::settle(&mut held);
@@ -308,8 +298,40 @@ impl Feed for Readers<'_> {
     }
 }
 
+impl Readers<'_> {
+    fn warm(&mut self, mut held: Held, hour: i32, mut untaken: bool, folds: &mut [Folding], costs: &mut [Cost]) -> io::Result<Held> {
+        let share = u64::try_from(folds.len().max(1)).unwrap_or(1);
+        let ahead = Span::new(hour, hour).ok_or_else(|| io::Error::other("an hour is a span of one hour"))?;
+        let mut outputs = Outputs::default();
+        while held.hour < hour {
+            if untaken {
+                for (index, fold) in folds.iter_mut().enumerate() {
+                    if let Err(fault) = fold.take_hour(ahead, held.hour, &mut outputs)
+                        && !self.warmed.iter().any(|(at, _)| *at == index)
+                    {
+                        self.warmed.push((index, fault.to_string()));
+                    }
+                }
+                Self::settle(&mut held);
+            }
+            untaken = true;
+            let (stepped, spent) = timed(|| self.step(&mut held));
+            costs.iter_mut().for_each(|c| c.read_ns += spent / share);
+            stepped?;
+            self.fold(&held, false, folds, costs);
+        }
+        Ok(held)
+    }
+}
+
 pub(crate) fn seed_hour(first: i32, hour: i32, from_start: bool) -> i32 {
     if from_start { first } else { first.max(hour.saturating_sub(1)) }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Carry {
+    pub keep: bool,
+    pub owed: Cost,
 }
 
 pub(crate) struct Lane {
@@ -390,12 +412,12 @@ fn outcome(result: Result<(), Error>) -> Option<io::Result<Done>> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn produce(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &mut [crate::streams::StreamLane], folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool) {
-    run_lanes(cache, chunk, lanes, streams, folds, feed, stop, &|_, _| {});
+    run_lanes(cache, chunk, (lanes, streams), folds, feed, stop, &|_, _| {}, &mut []);
 }
 
-#[expect(clippy::too_many_arguments, reason = "the lanes of one chunk, their folds and feed, the stop flag, and who hears of a fold's fault")]
-pub(crate) fn run_lanes(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams: &mut [crate::streams::StreamLane], folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool, faulted: &dyn Fn(usize, &str)) {
-    let mut costs = vec![Cost::default(); folds.len()];
+#[expect(clippy::too_many_arguments, reason = "the lanes of one chunk, their folds and feed, the stop flag, who hears of a fold's fault, and the folds a later chunk carries on")]
+pub(crate) fn run_lanes(cache: &Cache, chunk: Span, (lanes, streams): (&mut [Lane], &mut [crate::streams::StreamLane]), folds: &mut [Folding], feed: &mut dyn Feed, stop: &AtomicBool, faulted: &dyn Fn(usize, &str), carried: &mut [Carry]) {
+    let mut costs: Vec<Cost> = (0..folds.len()).map(|index| carried.get_mut(index).map(|carry| std::mem::take(&mut carry.owed)).unwrap_or_default()).collect();
     let mut outputs: Vec<Outputs> = folds.iter().map(|_| Outputs::default()).collect();
     let mut taken: Vec<Result<Took, String>> = vec![Ok(Took::default()); folds.len()];
     for hour in chunk.first()..=chunk.last() {
@@ -463,7 +485,7 @@ pub(crate) fn run_lanes(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams:
                 lane.done = Some(done);
             }
         }
-        for (index, fold) in folds.iter_mut().enumerate() {
+        for (index, fold) in folds.iter_mut().enumerate().filter(|(index, _)| !carried.get(*index).is_some_and(|carry| carry.keep)) {
             let chain = lanes.iter().enumerate().any(|(at, lane)| lane.fold.unwrap_or(at) == index && lane.done.is_none());
             if !chain && !streams.iter().any(|lane| lane.fold == index && lane.done.is_none()) {
                 *fold = Folding::Idle;
@@ -475,6 +497,7 @@ pub(crate) fn run_lanes(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams:
     for lane in streams.iter_mut() {
         if let Some(cost) = costs.get(lane.fold) {
             lane.cost.read_ns += cost.read_ns;
+            lane.cost.table_hours += cost.table_hours;
             lane.cost.fold_ns += cost.fold_ns;
             lane.cost.hours += cost.hours;
             charged[lane.fold] = true;
@@ -485,8 +508,10 @@ pub(crate) fn run_lanes(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams:
         let index = lane.fold.unwrap_or(at);
         if let Some(cost) = costs.get(index).filter(|_| !charged[index]) {
             lane.cost.read_ns += cost.read_ns;
+            lane.cost.table_hours += cost.table_hours;
             lane.cost.fold_ns += cost.fold_ns;
             lane.cost.hours += cost.hours;
+            charged[index] = true;
         }
         if lane.done.is_none() {
             lane.done = Some(match (lane.complete(), stopped) {
@@ -494,6 +519,11 @@ pub(crate) fn run_lanes(cache: &Cache, chunk: Span, lanes: &mut [Lane], streams:
                 (false, true) => Ok(Done::Stopped),
                 (false, false) => Err(io::Error::other("the pass ended before the chunk's last hour")),
             });
+        }
+    }
+    for ((carry, cost), charged) in carried.iter_mut().zip(costs).zip(charged) {
+        if !charged {
+            carry.owed = cost;
         }
     }
 }
@@ -570,6 +600,7 @@ pub(crate) fn rebuild<'a>(cache: &Cache, key: &CacheKey, chunk: Span, stop: &Ato
 
 pub(crate) fn add(into: &mut Cost, from: &Cost) {
     into.hours += from.hours;
+    into.table_hours += from.table_hours;
     into.read_ns += from.read_ns;
     into.fold_ns += from.fold_ns;
     into.store_ns += from.store_ns;
