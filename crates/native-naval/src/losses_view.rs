@@ -1,5 +1,5 @@
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::series::{self, LABELS, Lines, Look};
+use views::series::{self, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
@@ -21,7 +21,7 @@ pub const ATTRIBUTION: OptionSpec = OptionSpec {
 };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION];
-const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }, LABELS];
+const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }, HOLDERS];
 
 const fn look(measure: &'static str) -> Look {
     Look { measure, format: Format::Integer, decimals: 0, step: true, absent: ABSENT }
