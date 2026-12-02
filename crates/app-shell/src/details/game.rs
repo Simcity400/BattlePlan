@@ -24,7 +24,6 @@ pub const WINDOW: &str = "Game window";
 pub const NO_FOLDERS: &str = "Choose the game and user folders in Settings: a game window draws with the installed game's art.";
 pub const NO_READER: &str = "The campaign reader isn’t ready yet.";
 pub const NOT_BAKED: &str = "The game window can’t be read until this campaign’s tables are built.";
-pub const NOT_ON_SCREEN: &str = "The game window lost its graphics device; it is drawn again when the window is shown.";
 pub const LIST: &str = "List";
 pub const UNAVAILABLE: &str = "unavailable";
 
@@ -217,7 +216,6 @@ struct Thumb {
 }
 
 pub struct Held {
-    kind: &'static Kind,
     subject: String,
     pub follow: bool,
     hour: i32,
@@ -247,9 +245,8 @@ pub enum Press {
 }
 
 impl Held {
-    fn new(kind: &'static Kind, subject: String, hour: i32) -> Self {
+    fn new(subject: String, hour: i32) -> Self {
         Self {
-            kind,
             subject,
             follow: false,
             hour,
@@ -286,7 +283,7 @@ impl Held {
     }
 
     pub fn regions(&self) -> &[GameWindowRegion] {
-        self.shown.as_ref().map_or(&[], |shown| shown.composition.regions.as_slice())
+        self.shown.as_ref().map_or(&[][..], |shown| shown.composition.regions.as_slice())
     }
 
     pub fn view(&self) -> &View {
@@ -487,10 +484,8 @@ impl Held {
 
     fn origin(&self) -> Option<([i32; 2], f32)> {
         let shown = self.shown.as_ref()?;
-        let body = self.body()?;
-        let [width, _] = shown.composition.logical_size.map(|side| side as f32 * shown.scale);
-        let left = ((body.width() - width) / 2.0).max(0.0);
-        Some(([(body.x0 + left).round() as i32, body.y0.round() as i32], shown.scale))
+        let [x, y] = panel_origin(self.body()?, shown.composition.logical_size, shown.scale);
+        Some(([x as i32, y as i32], shown.scale))
     }
 
     pub fn at_point(&self, px: [f32; 2]) -> Option<[f32; 2]> {
@@ -508,6 +503,11 @@ impl Held {
         let ([x, y], scale) = self.origin()?;
         Some([(px[0] - x as f32) / scale, (px[1] - y as f32) / scale])
     }
+}
+
+pub fn panel_origin(body: Rect, logical: [u32; 2], scale: f32) -> [f32; 2] {
+    let width = logical[0] as f32 * scale;
+    [(body.x0 + ((body.width() - width) / 2.0).max(0.0)).round(), body.y0.round()]
 }
 
 pub fn fit(logical: [u32; 2], body: Rect, ppp: f32) -> f32 {
@@ -616,7 +616,7 @@ impl Games {
         let Some((recording, revision, branch)) = shown else { return steps };
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
-            let held = self.held.entry(window.id).or_insert_with(|| Held::new(kind, window.subject.clone(), window.hour));
+            let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour));
             if held.follow_to(campaign) {
                 held.drawn = None;
             }
@@ -1006,9 +1006,8 @@ fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::B
     nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: WINDOW.to_owned(), value: note.filter(|_| shown.is_none()), bounds: body });
 
     if let Some(shown) = shown {
-        let [width, _] = shown.composition.logical_size.map(|side| side as f32 * shown.scale);
-        let left = ((body.width() - width) / 2.0).max(0.0).round();
-        let place = |rect: [f32; 4]| Rect::new(body.x0 + left + rect[0] * shown.scale, body.y0 + rect[1] * shown.scale, body.x0 + left + (rect[0] + rect[2]) * shown.scale, body.y0 + (rect[1] + rect[3]) * shown.scale);
+        let [ox, oy] = panel_origin(body, shown.composition.logical_size, shown.scale);
+        let place = |rect: [f32; 4]| Rect::new(ox + rect[0] * shown.scale, oy + rect[1] * shown.scale, ox + (rect[0] + rect[2]) * shown.scale, oy + (rect[1] + rect[3]) * shown.scale);
         let clip = f.clip(body);
         f.set_clip(clip);
         for (at, placeholder) in shown.composition.placeholders.iter().enumerate() {
@@ -1256,8 +1255,7 @@ mod tests {
 
     #[test]
     fn follow_moves_the_window_with_playback_and_pause_holds_its_date() {
-        let kind: &'static Kind = Box::leak(Box::new(Kind { spec: spec_of("game:test", (100.0, 100.0)), title: "Test", read: |_, _| Err(GameWindowError::refused("none")), window: &NoWindow }));
-        let mut held = Held::new(kind, "design:1".to_owned(), 10);
+        let mut held = Held::new("design:1".to_owned(), 10);
         assert!(!held.follow, "a game window opens held at the clicked date, as the old one did");
         assert!(!held.follow_to(Some(40)));
         assert_eq!(held.hour(), 10);
@@ -1274,9 +1272,8 @@ mod tests {
 
     #[test]
     fn a_reply_for_a_replaced_view_is_rejected_and_the_newest_is_asked_for() {
-        let kind: &'static Kind = Box::leak(Box::new(Kind { spec: spec_of("game:test", (100.0, 100.0)), title: "Test", read: |_, _| Err(GameWindowError::refused("none")), window: &NoWindow }));
         let id = DetailId(1);
-        let mut held = Held::new(kind, "design:1".to_owned(), 10);
+        let mut held = Held::new("design:1".to_owned(), 10);
         assert_eq!(held.wanted(1.0), Some((0, 10, 1.0)));
         held.asked = Some((0, 10, 1.0, Arc::new(AtomicBool::new(false))));
         assert_eq!(held.wanted(1.0), None, "one compose in flight per window");
@@ -1297,11 +1294,17 @@ mod tests {
         assert_eq!(games.get(id).unwrap().wanted(1.0), Some((2, 10, 1.0)), "and the newest view is asked for");
     }
 
-    struct NoWindow;
-
-    impl games::Window for NoWindow {
-        fn compose(&self, _: &Service, _: &Art, _: &Facts, _: &View, _: &AtomicBool) -> Result<Composition, GameWindowError> {
-            Err(GameWindowError::refused("no window"))
-        }
+    #[test]
+    fn a_panel_sits_on_whole_pixels_and_a_region_is_hit_where_it_is_drawn() {
+        let body = Rect::new(0.0, 40.0, 1001.0, 700.0);
+        let scale = 1.25;
+        let [ox, oy] = panel_origin(body, [400, 300], scale);
+        assert_eq!([ox, oy], [251.0, 40.0], "the panel's origin is a whole device pixel, so its art and its regions share it");
+        let button = region("root.button", [10.0, 20.0, 30.0, 12.0]);
+        let drawn = [ox + 25.0 * scale, oy + 26.0 * scale];
+        assert!(covers(&button, [(drawn[0] - ox) / scale, (drawn[1] - oy) / scale]));
+        assert!(!covers(&button, [(ox - 1.0 - ox) / scale, (drawn[1] - oy) / scale]));
+        assert!(fit([2000, 300], body, scale) < scale, "a game window wider than its body is drawn smaller, never cut");
+        assert_eq!(fit([400, 300], body, scale), scale);
     }
 }
