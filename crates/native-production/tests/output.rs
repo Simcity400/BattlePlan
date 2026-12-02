@@ -14,11 +14,11 @@ use replay_data::rows::{
 };
 use timeline::Span;
 use views::series::{self, part_key};
-use views::{Beside, OptionValue, Population, Program, Side, View};
+use views::{Beside, OptionValue, Population, Program, Side};
 use widget_breakdown::{BreakdownModel, Form, child_key};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table, Valid};
 use widget_core::{Bound, Fixed, Reason, Text, TextValue, Value};
-use widget_table::TableModel;
+use widget_table::{TableModel, TableState};
 
 const KQA: u32 = 300;
 const KQB: u32 = 301;
@@ -432,10 +432,10 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let read = bake::testing::series(&campaign, reg, &instance);
 
     let h0 = &states[&BASE_HOUR];
-    let cell = |state: &State, key: &str, col: &str| {
+    fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
         let row = state.table.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing row {key}"));
         state.table.cell(row, state.table.column(col).unwrap())
-    };
+    }
     assert_eq!(cell(h0, "KQA#0/t#41", NAME.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Carbines").unwrap())));
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::STORED.key), &Cell::Value(Value::known(Fixed::new(75_000_000, 5).unwrap())), "sums both carbine variants");
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::PRODUCED.key), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())));
@@ -463,8 +463,8 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let Program::Table(f) = bars.program else { panic!("expected table") };
     let opts = bars.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let table_model: Valid<TableModel> = f(&opts, h0, &Population::default(), &Beside::NONE, BASE_HOUR).unwrap();
-    let rows: Vec<&str> = table_model.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(rows[0], "KQA#0/t#41", "shortage (-120k) sorts first");
+    let rows = widget_table::sorted_keys(&table_model, &TableState::default());
+    assert_eq!(rows[0].as_str(), "KQA#0/t#41", "shortage (-120k) sorts first");
 
     let mut src = series_source(0, 3, |h, out| {
         out.set(part_key(0, 41), Reading::Value(75_000_000 + i64::from(h) * 1_000_000));
@@ -477,7 +477,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let time_opts = time.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let Program::TimeChart(stepping) = time.program else { panic!("expected time chart") };
     let chart = (stepping.project)(&time_opts, &sl, &beside, 3).unwrap();
-    let name_col = chart.looks.column(widget_time_chart::col::NAME).unwrap();
+    let name_col = widget_time_chart::LOOK_COLS.name;
     let line_names: Vec<&str> = (0..chart.looks.len())
         .filter_map(|row| match chart.looks.cell(row, name_col) {
             Cell::Text(tv) => tv.text().map(|t| t.as_str()),
