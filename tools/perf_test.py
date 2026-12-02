@@ -16,8 +16,11 @@ SCENARIO = {
     "schema": 1,
     "scenario": "sample-read",
     "package": "app-harness",
-    "target": "performance",
+    "target": {"kind": "test", "name": "performance"},
     "test": "perf_sample_read",
+    "definition": ["fixture", "placement", "warm", "play"],
+    "phases": {"warm": 1, "play": 3},
+    "owners": "placements",
     "fixture": {"generator": "sample", "version": 1, "countries": 3, "hours": 48},
     "placement": [{"key": 0, "view": "kind/one", "width": 10, "height": 10}, {"key": 1, "view": "kind/two", "width": 10, "height": 10}],
     "warm": {"hour": 5, "generation": 0},
@@ -40,7 +43,7 @@ def report(play, run="run-a", os_name="linux", profile="ci", scenario=SCENARIO, 
             records.append(frame("play", ordinal, patch))
         if ordinal == twice:
             records.append(frame("play", ordinal, patch))
-    records.append({"record": "coverage", "complete": True, "frames": {"warm": 1, "play": len(play)}})
+    records.append({"record": "coverage", "complete": True, "frames": scenario["phases"]})
     return "".join(json.dumps(r) + "\n" for r in records)
 
 
@@ -111,7 +114,7 @@ class Budgets(unittest.TestCase):
 
     def test_a_changed_definition_is_refused_rather_than_compared(self):
         self.accepted()
-        changed = dict(SCENARIO, play=dict(SCENARIO["play"], frames=4))
+        changed = dict(SCENARIO, play=dict(SCENARIO["play"], frames=4), phases={"warm": 1, "play": 4})
         with self.assertRaisesRegex(perf.Refused, "another definition of the scenario"):
             perf.check_report(changed, perf.parse_report(report(PLAY)))
         parsed = perf.check_report(changed, perf.parse_report(report(PLAY + [(1, 1)], scenario=changed)))
@@ -133,6 +136,91 @@ class Budgets(unittest.TestCase):
         self.compared([(1, 1), (1, 1), (1, 1)])
         self.compared(PLAY)
         self.assertEqual(self.path.read_bytes(), before)
+
+
+FLIGHT = {
+    "schema": 1,
+    "scenario": "sample-flight",
+    "package": "viewer",
+    "target": {"kind": "lib"},
+    "test": "playback_cost::fixed_turn::tests::sample",
+    "definition": ["fixture"],
+    "phases": {"turn": 2},
+    "owners": "lanes",
+    "fixture": {"generator_version": "v1"},
+    "variants": {"paused": {"stride_hours": 0}, "playing": {"stride_hours": 24}},
+    "metric": [{"name": "draws", "unit": "draws", "phase": "turn", "reduction": "max-per-frame"}],
+}
+
+
+def flight(draws, run="one"):
+    header = {"record": "header", "schema": 1, "scenario": "sample-flight", "fixture_hash": perf.fixture_hash(FLIGHT), "run": run, "revision": "abc", "profile": "ci", "os": "linux", "datasets": []}
+    records = [header]
+    for variant, turns in draws.items():
+        for ordinal, lanes in enumerate(turns):
+            records.append({"record": "frame", "variant": variant, "phase": "turn", "ordinal": ordinal, "counts": {"draws": sum(lanes.values())}, "lanes": [{"name": name, "draws": value} for name, value in lanes.items()]})
+    records.append({"record": "coverage", "complete": True, "frames": {variant: {"turn": 2} for variant in draws}})
+    return "".join(json.dumps(r) + "\n" for r in records)
+
+
+TURNS = {"paused": [{"layer:political": 4, "overlay:install": 1}, {"layer:political": 2}], "playing": [{"layer:political": 6}, {"layer:political": 9, "actors": 3}]}
+
+
+class Variants(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = Path(self.folder.name) / "budgets.toml"
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_each_variant_has_its_own_ceiling_and_its_lanes_name_the_worst_owner(self):
+        self.assertEqual(perf.accept(FLIGHT, [flight(TURNS), flight(TURNS, run="two")], "first", self.path), [
+            "sample-flight paused linux/ci turn draws max-per-frame: new ceiling 5 draws",
+            "sample-flight playing linux/ci turn draws max-per-frame: new ceiling 12 draws",
+        ])
+        raised = dict(TURNS, paused=[{"layer:political": 4, "overlay:install": 1}, {"layer:political": 7}])
+        failures, lines = perf.compare_budget(FLIGHT, perf.check_report(FLIGHT, perf.parse_report(flight(raised))), perf.load_budgets(self.path))
+        self.assertEqual(failures, ["sample-flight paused linux/ci turn draws max-per-frame: 7 draws is over the ceiling 5 at worst paused turn frame 1 of 2 (lane layer:political 7)"])
+        self.assertEqual(lines, ["sample-flight playing linux/ci turn draws max-per-frame: 12 draws at the ceiling 12, worst playing turn frame 1 of 2 (lane layer:political 9, lane actors 3)"])
+
+    def test_a_report_missing_a_variant_is_refused_by_name(self):
+        with self.assertRaisesRegex(perf.Refused, "covers frames"):
+            perf.check_report(FLIGHT, perf.parse_report(flight({"paused": TURNS["paused"]})))
+
+    def test_the_variants_are_part_of_the_workload_hash(self):
+        changed = dict(FLIGHT, variants={"paused": {"stride_hours": 0}, "playing": {"stride_hours": 12}})
+        self.assertNotEqual(perf.fixture_hash(changed), perf.fixture_hash(FLIGHT))
+        self.assertEqual(perf.case(FLIGHT, "ci", "r", "abc")["variants"], FLIGHT["variants"])
+
+
+class Loading(unittest.TestCase):
+    def test_a_key_the_runner_does_not_understand_is_refused_by_name(self):
+        for changed, said in (
+            (dict(SCENARIO, status="ready"), "the scenario has keys the runner does not understand: status"),
+            (dict(SCENARIO, target={"kind": "lib", "name": "x"}), "target has keys the runner does not understand: name"),
+            (dict(SCENARIO, target={"kind": "bench"}), "target must be"),
+            (dict(SCENARIO, owners="widgets"), "owners 'widgets' is not one of placements, lanes"),
+            (dict(SCENARIO, definition=["fixture", "flight"]), "the definition table flight is not declared"),
+            (dict(SCENARIO, metric=[dict(SCENARIO["metric"][0], phase="seek")]), "the phase 'seek' of scene_patch is not one of the declared phases warm, play"),
+            (dict(SCENARIO, metric=[dict(SCENARIO["metric"][0], primary=True)]), "metric 'scene_patch' has keys the runner does not understand: primary"),
+            (dict(FLIGHT, variants={"default": {}}), "the variant 'default'"),
+        ):
+            with self.assertRaisesRegex(perf.Refused, said):
+                perf.check_scenario(changed, changed["scenario"])
+
+    def test_the_cargo_command_selects_the_library_or_the_integration_target(self):
+        self.assertEqual(perf.cargo_command(FLIGHT, "ci")[2:], ["-p", "viewer", "--profile", "ci", "--lib", "--no-run", "--message-format=json"])
+        self.assertEqual(perf.cargo_command(SCENARIO, "ci")[2:], ["-p", "app-harness", "--profile", "ci", "--test", "performance", "--no-run", "--message-format=json"])
+
+    def test_the_test_executable_is_the_one_artifact_of_the_selected_target(self):
+        def built(name, kind, test, executable):
+            return json.dumps({"reason": "compiler-artifact", "target": {"name": name, "kind": kind}, "profile": {"test": test}, "executable": executable})
+        messages = "\n".join([built("viewer_runtime", ["lib"], False, None), built("viewer", ["lib"], True, "viewer-1a"), built("performance", ["test"], True, "performance-2b"), "Compiling ..."])
+        self.assertEqual(perf.test_executable(FLIGHT, messages), "viewer-1a")
+        self.assertEqual(perf.test_executable(SCENARIO, messages), "performance-2b")
+        with self.assertRaisesRegex(perf.Refused, "built 0 test executables"):
+            perf.test_executable(SCENARIO, built("viewer", ["lib"], True, "viewer-1a"))
 
 
 class Scenarios(unittest.TestCase):
