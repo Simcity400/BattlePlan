@@ -315,6 +315,8 @@ impl ArmyParts {
     }
 
     fn refuse_hour(&mut self, why: String) {
+        self.literals.clear();
+        self.unresolved = false;
         self.series.dark(Dark::Blind(Arc::from(why.as_str())));
         if self.refused.as_deref() != Some(why.as_str()) {
             self.emitted_slot_parts.clear();

@@ -308,6 +308,10 @@ impl Plan {
     }
 
     pub fn write(&self) -> Campaign {
+        self.write_with_derived(&[])
+    }
+
+    pub fn write_with_derived(&self, derived: &[(TableId, u32)]) -> Campaign {
         let mut world = World::start(self.begin);
         let mut worlds: Vec<Vec<(World, [Coverage; 7])>> = Vec::new();
         let mut firsts = Vec::new();
@@ -349,8 +353,7 @@ impl Plan {
         }
         let last = hour - 1;
         let runs: Vec<(u64, i32, u32)> = firsts.iter().zip(&self.runs).map(|(&first, run)| (1, first, u32::try_from(run.hours.len().div_ceil(720).max(1)).unwrap_or(u32::MAX))).collect();
-        let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-        let (bytes, _) = replay_journal::fixtures::written(writers, b"generated campaign", &runs, &[], |synthetic, run, ordinal| {
+        let bytes = write_runs_with_derived(b"generated campaign", &runs, derived, |synthetic, run, ordinal| {
             let plan = &self.runs[run as usize];
             let hours = &worlds[run as usize];
             let (world, coverage) = &hours[(ordinal as usize).min(hours.len() - 1)];
@@ -437,9 +440,36 @@ pub fn holder(tag: &str, number: u32, slot: u32, id: u32) -> TagHolderRow {
     TagHolderRow { number, epoch: 0, slot, id, tag: tag.as_bytes().to_vec() }
 }
 
-pub fn recording(hours: u32, mut write: impl FnMut(&mut Synthetic, u32)) -> Recording {
+fn write_runs_with_derived(
+    campaign: &[u8],
+    runs: &[(u64, i32, u32)],
+    derived: &[(TableId, u32)],
+    mut write: impl FnMut(&mut Synthetic, u32, u32),
+) -> Vec<u8> {
     let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
-    let (bytes, _) = replay_journal::fixtures::written(writers, b"fold tests", &[(1, 0, hours)], &[], |synthetic, _, ordinal| write(synthetic, ordinal));
+    if derived.is_empty() {
+        return replay_journal::fixtures::written(writers, campaign, runs, &[], write).0;
+    }
+    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(campaign, 0), |_| {});
+    let versions: Vec<(usize, u32)> = derived.iter().map(|&(table, version)| (table.index(), version)).collect();
+    file.file().record_derived_versions(replay_data::rows::TABLE_COUNT, &versions).unwrap();
+    for (run, &(branch, first_hour, units)) in (0u32..).zip(runs) {
+        let mut synthetic = Synthetic::new(branch, first_hour).unwrap();
+        file.start_run(branch, replay_columnar::envelope::epoch::START, first_hour).unwrap();
+        for ordinal in 0..units * replay_columnar::envelope::UNIT_ORDINALS {
+            write(&mut synthetic, run, ordinal);
+            synthetic.end_encoded(|manifest, sections| file.hour(manifest, sections)).unwrap().unwrap();
+        }
+    }
+    file.finish().unwrap().finish_runs(&[], true, |_| Ok(())).unwrap().0.into_inner()
+}
+
+pub fn recording(hours: u32, write: impl FnMut(&mut Synthetic, u32)) -> Recording {
+    recording_with_derived(hours, &[], write)
+}
+
+pub fn recording_with_derived(hours: u32, derived: &[(TableId, u32)], mut write: impl FnMut(&mut Synthetic, u32)) -> Recording {
+    let bytes = write_runs_with_derived(b"fold tests", &[(1, 0, hours)], derived, |synthetic, _, ordinal| write(synthetic, ordinal));
     Recording::open(bytes).unwrap()
 }
 
