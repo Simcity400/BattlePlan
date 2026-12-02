@@ -421,7 +421,8 @@ impl<P: PlaybackProducts> MapSide<P> {
         require_overlay: bool,
     ) -> io::Result<FixedTurnTrace> {
         self.set_branch(branch);
-        self.entry.anchor(hour, false, 1440.0, true);
+        self.entry.playhead.pause();
+        self.entry.playhead.seek(hour);
         let layer_count = self.layers.len().max(1) as u32;
         let allowance = TurnAllowance {
             replay_advances: 64,
@@ -471,8 +472,25 @@ impl<P: PlaybackProducts> MapSide<P> {
         result
     }
 
-    fn wait_playhead_for_fixed_turn(&mut self, target_hour: Hour) -> io::Result<()> {
+    fn drain_consumer_up_to(&mut self, clamped: Hour, superseded: &mut u64) -> usize {
+        let taken = self.consumer.take(clamped, &mut self.taken);
+        let epoch = self.entry.playhead.epoch();
+        let before_retain = self.pending.len();
+        self.pending.retain(|step| step.epoch() == epoch);
+        *superseded += (before_retain - self.pending.len()) as u64;
+        for step in self.taken.drain(..) {
+            if step.epoch() == epoch {
+                self.pending.push_back(step);
+            } else {
+                *superseded += 1;
+            }
+        }
+        taken
+    }
+
+    fn wait_playhead_for_fixed_turn(&mut self, target_hour: Hour, superseded: &mut u64) -> io::Result<()> {
         let clamped = self.entry.playhead.timeline().clamp(target_hour);
+        let _ = self.whole_progress().try_recv();
         self.consumer.advance(clamped);
         loop {
             let _ = self.whole_progress().try_recv();
@@ -480,20 +498,27 @@ impl<P: PlaybackProducts> MapSide<P> {
                 return Err(io::Error::other(format!("The playhead stopped: {error}")));
             }
             let epoch = self.entry.playhead.epoch();
-            let has_pending = self
-                .pending
-                .iter()
-                .any(|step| step.epoch() == epoch && step.last() >= clamped);
             let newest_reached = self
                 .entry
                 .playhead
                 .newest()
                 .is_some_and(|newest| newest >= clamped);
+            let taken = self.drain_consumer_up_to(clamped, superseded);
+            let has_pending = self
+                .pending
+                .iter()
+                .any(|step| step.epoch() == epoch && step.last() >= clamped);
             let applied_reached = self.epoch == epoch && self.applied.is_some_and(|applied| applied >= clamped);
             if has_pending || newest_reached || applied_reached {
                 return Ok(());
             }
-            let _ = self.whole_progress().recv();
+            if taken > 0 {
+                self.entry.playhead.wake_waiters();
+                continue;
+            }
+            self.whole_progress()
+                .recv()
+                .map_err(|_| io::Error::other("The playhead progress channel closed"))?;
         }
     }
 
@@ -518,19 +543,8 @@ impl<P: PlaybackProducts> MapSide<P> {
             ..LaneTrace::default()
         };
 
-        self.wait_playhead_for_fixed_turn(request.requested_hour)?;
-        self.consumer.take(request.requested_hour, &mut self.taken);
-        let current_epoch = self.entry.playhead.epoch();
-        let before_retain = self.pending.len();
-        self.pending.retain(|step| step.epoch() == current_epoch);
-        replay.superseded += (before_retain - self.pending.len()) as u64;
-        for step in self.taken.drain(..) {
-            if step.epoch() == current_epoch {
-                self.pending.push_back(step);
-            } else {
-                replay.superseded += 1;
-            }
-        }
+        let applied_before = self.applied;
+        self.wait_playhead_for_fixed_turn(request.requested_hour, &mut replay.superseded)?;
 
         let mut compose_needed = vec![false; self.layers.len()];
         let mut admitted_steps = Vec::new();
@@ -641,6 +655,9 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
         }
         let mut settled_flags = vec![false; self.layers.len()];
+        self.offered.resize(self.layers.len(), None);
+        self.resteps.resize(self.layers.len(), 0);
+        let mut handed = Vec::new();
         for at in 0..self.layers.len() {
             let name = self.names[at];
             let build_allowance = request.layer_build_allowance(name);
@@ -665,6 +682,22 @@ impl<P: PlaybackProducts> MapSide<P> {
             if !composed_this_turn[at] {
                 for step in &admitted_steps {
                     layer.apply_with(step, mirrors, &upstream);
+                }
+                if layer.wants_ahead() && applied_now.is_some() {
+                    let restep = admitted_steps.iter().map(|step| step.restep()).max().unwrap_or(0);
+                    if restep > self.resteps[at] {
+                        if self.offered[at].is_some_and(|offered| applied_now.is_none_or(|applied| offered > applied)) {
+                            layer.void_ahead(mirrors, applied_before);
+                            self.offered[at] = applied_before;
+                        }
+                        self.resteps[at] = restep;
+                    }
+                    let reads = self.reads[at].as_ref().expect("a drawn layer reads its tables");
+                    super::offer(&admitted_steps, &[], self.epoch, reads, &mut self.offered[at], &mut handed);
+                    if !handed.is_empty() {
+                        layer.ahead(&handed);
+                        handed.clear();
+                    }
                 }
             }
             let had_work = composed_this_turn[at]
