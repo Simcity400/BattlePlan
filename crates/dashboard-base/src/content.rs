@@ -2789,7 +2789,7 @@ mod tests {
         let defs = super::definitions(&source, Some(&options));
 
         use dataset::definitions::DefinitionSource as _;
-        let recorded = super::RecordedDefinitions::new(std::sync::Arc::clone(&source), options.clone());
+        let recorded = super::RecordedDefinitions::new(std::sync::Arc::clone(&source), options);
         let details = recorded.faction_goal_details("zz_goal_unity", &mut |_| Ok(None)).unwrap().unwrap();
         assert_eq!(details.name, Ok("Unity of the Pact".to_owned()));
         assert_eq!(details.description, Ok(Some("Stand together across every front.".to_owned())));

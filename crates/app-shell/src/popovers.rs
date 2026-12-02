@@ -2001,7 +2001,7 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
     }
 
     match refused {
-        Some(err) => ui.ctx().data_mut(|data| data.insert_temp(refused_key, err)),
+        Some(err) => ui.ctx().data_mut(|data| { data.insert_temp(refused_key, err); }),
         None => ui.ctx().data_mut(|data| data.remove::<String>(refused_key)),
     }
 }
