@@ -60,7 +60,7 @@ fn key_of(id: &str) -> Option<(u64, i32, i64)> {
 fn from_of(slice: &Slice) -> Result<i32, String> {
     match &slice.window.base {
         Base::History { from } => Ok(*from),
-        Base::Series(_) => Err(NOT_HISTORY.to_owned()),
+        Base::Series(_) | Base::Log(_) => Err(NOT_HISTORY.to_owned()),
     }
 }
 

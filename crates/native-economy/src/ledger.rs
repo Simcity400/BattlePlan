@@ -1,0 +1,575 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use dataset::designs::{Design, Designs};
+use dataset::fold::{self, Holders, Hour, In, Input, Seed};
+use dataset::log::{Amendment, Birth, Child, LogOut};
+use dataset::rows::reason;
+use dataset::stream::Dark;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
+use replay_data::rows::{SharedMarketPool, TableId};
+use widget_core::model::Cell;
+use widget_core::{Bound, Fixed, TextValue, Value};
+
+use crate::market::{self, BASE, FIXED5};
+
+pub static LEDGER: Descriptor = Descriptor {
+    name: "economy.market-ledger",
+    version: 1,
+    title: "Market ledger",
+    shape: Shape::Log,
+    key: "One occurrence for every market contract or request the recording saw begin, from its first event; its child rows are the contract's dated events",
+    columns: &[
+        ColumnSpec::new("date", CellKind::Value, "The game hour the request was posted or the contract accepted; the hour of its first recorded event when neither was seen. On a child row, the hour the event happened").label("Date"),
+        ColumnSpec::new("equipment", CellKind::Text, "The first design the contract's terms list, else the first design delivered, from the recording's own design definitions and localisation; on a child row the event's design or what the event was").label("Equipment"),
+        ColumnSpec::new("equipment-art", CellKind::Art, "The design's recorded icon; a named placeholder when the game chooses it from rules the recording does not hold").label("Equipment icon"),
+        ColumnSpec::new("seller", CellKind::Value, "The seller's holder slot when the contract began; not recorded with the reason when the recording names no country").label("Seller"),
+        ColumnSpec::new("buyer", CellKind::Value, "The buyer's holder slot, from the first event naming one; not applicable while a request has no buyer").label("Buyer"),
+        ColumnSpec::new("delivered", CellKind::Value, "Units delivered by the hour: each design's latest certified cumulative total plus the deliveries witnessed after it; a lower bound with the reason while a delivery was refused or events were not recorded; on a child row the delivery's own amount").label("Delivered").decimals(5),
+        ColumnSpec::new("contracted", CellKind::Value, "Units the terms contract, read at the contract's first event; not recorded when the terms were not").label("Contracted").decimals(5),
+        ColumnSpec::new("paid", CellKind::Value, "Civilian industry paid by the hour, summed from witnessed payments; a lower bound with the reason when a payment's amount or events were not recorded; on a child row the payment's own amount").label("Paid").unit("CIC").decimals(5),
+        ColumnSpec::new("status", CellKind::Text, "Request posted, contract started, contract ended or request ended, by the latest event; not recorded with the reason while events were not recorded since the last one").label("Status"),
+        ColumnSpec::new("events", CellKind::Value, "The contract's events recorded by the hour, each a child row").label("Events"),
+        ColumnSpec::new("country", CellKind::Value, "Every country party to the contract when it began, by holder slot: the column a view filters on").indexed(),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "An hour whose market events are not complete, or that no session recorded, is dark: the log places it as a gap, and inside a session every open contract's status becomes not recorded until its next event, and its delivered and paid figures become lower bounds naming the hours; events that do not record their own hour, or whether a removal ended a request or a contract, are left out; a contract open when a session ends keeps the figures and status it last had, beside the placed gap, and is not carried into the next session, which begins it again as started before its first recorded event",
+};
+
+pub const DATE: usize = 0;
+pub const EQUIPMENT: usize = 1;
+pub const ART: usize = 2;
+pub const SELLER: usize = 3;
+pub const BUYER: usize = 4;
+pub const DELIVERED: usize = 5;
+pub const CONTRACTED: usize = 6;
+pub const PAID: usize = 7;
+pub const STATUS: usize = 8;
+pub const EVENTS: usize = 9;
+pub const COUNTRY: usize = 10;
+
+const EVENT_FIELDS: [&str; 12] = ["occurrence", "hour", "agreement", "country", "receiver", "kind", "mode", "ordinal", "variant", "amount_raw", "total_raw", "flags"];
+const TERMS_FIELDS: [&str; 1] = ["equipment"];
+const OWN: usize = BASE.len();
+
+const INPUTS: [Input; 8] = [
+    BASE[0],
+    BASE[1],
+    BASE[2],
+    BASE[3],
+    BASE[4],
+    BASE[5],
+    Input { table: TableId::MarketEvents, columns: &EVENT_FIELDS, keyed: false },
+    Input { table: TableId::MarketContractTerms, columns: &TERMS_FIELDS, keyed: true },
+];
+
+pub static DATASET: StreamDataset = StreamDataset { descriptor: &LEDGER, inputs: &INPUTS, kind: Kind::Log, seed: Seed::RunStart, open };
+
+fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
+    Box::new(Ledger::new(facts))
+}
+
+pub const REQUEST_POSTED: &str = "Request posted";
+pub const CONTRACT_STARTED: &str = "Contract started";
+pub const CONTRACT_ENDED: &str = "Contract ended";
+pub const REQUEST_ENDED: &str = "Request ended";
+pub const DELIVERY: &str = "Delivered";
+pub const PAYMENT: &str = "Payment";
+pub const UNAVAILABLE: &str = "Unavailable";
+pub const START_UNSEEN: &str = "The contract began before its first recorded event";
+pub const NO_CONTRACT: &str = "The contract of this event was not recorded";
+pub const NO_DESIGN: &str = "A delivery's design was not recorded";
+pub const NO_AMOUNT: &str = "A delivery's amount was not recorded";
+pub const NO_PAYMENT_AMOUNT: &str = "A payment's amount was not recorded";
+pub const NO_EQUIPMENT: &str = "Contract equipment was not recorded";
+pub const NO_TERMS: &str = "The contract's terms were not recorded at its start";
+pub const NO_DELIVERIES: &str = "No deliveries yet";
+pub const NO_PAYMENTS: &str = "No payments yet";
+pub const NO_BUYER: &str = "The request names no buyer yet";
+pub const NOT_A_CONTRACT: &str = "Not applicable to a contract event";
+const CERTIFIED_TOTAL: i64 = 0x80;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    Requested,
+    Active,
+    Ended,
+    RequestEnded,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Delivered {
+    certified: Option<i64>,
+    witnessed: i64,
+    refused: Option<&'static str>,
+}
+
+#[derive(Clone, Debug)]
+struct Contract {
+    born: i32,
+    date: i32,
+    request: bool,
+    seller: Cell,
+    buyer: Cell,
+    buyer_known: bool,
+    named: Option<(Cell, Cell)>,
+    contracted: Option<Vec<(u64, i64)>>,
+    designs: BTreeMap<u64, (usize, Delivered)>,
+    refused: Option<&'static str>,
+    paid: i64,
+    paid_unknown: bool,
+    status: Status,
+    unread: Option<String>,
+    uncovered: Option<String>,
+    events: u64,
+    children: Vec<Child>,
+    touched: bool,
+    index: Option<Vec<(u8, u64)>>,
+}
+
+fn int(n: i64) -> Cell {
+    Cell::Int(n)
+}
+
+fn known(raw: i64) -> Value {
+    market::fixed(raw, FIXED5)
+}
+
+fn absent(text: &str) -> Cell {
+    Cell::Value(Value::NotApplicable(reason(text)))
+}
+
+fn words(text: &str) -> Cell {
+    Cell::Text(market::text(text))
+}
+
+fn lower(raw: i64, why: &str) -> Value {
+    match Fixed::from_i64(raw, FIXED5) {
+        Ok(value) if raw != 0 => Value::partial(value, reason(why), Bound::AtLeast),
+        _ => Value::NotRecorded(reason(why)),
+    }
+}
+
+impl Contract {
+    fn status_cell(&self) -> Cell {
+        if let Some(why) = &self.unread {
+            return Cell::Text(TextValue::NotRecorded(reason(why)));
+        }
+        words(match self.status {
+            Status::Requested => REQUEST_POSTED,
+            Status::Active => CONTRACT_STARTED,
+            Status::Ended => CONTRACT_ENDED,
+            Status::RequestEnded => REQUEST_ENDED,
+        })
+    }
+
+    fn delivered(&self) -> Value {
+        let mut sum = 0i64;
+        let mut why = self.refused.map(str::to_owned);
+        for (_, held) in self.designs.values() {
+            sum = sum.saturating_add(held.certified.unwrap_or(0).saturating_add(held.witnessed));
+            why = why.or_else(|| held.refused.map(str::to_owned));
+        }
+        if !self.request && self.status != Status::Ended && self.designs.is_empty() && self.refused.is_none() && self.uncovered.is_none() && self.unread.is_none() && self.contracted.is_none() && self.events <= 1 {
+            return Value::NotApplicable(reason(NO_DELIVERIES));
+        }
+        match why.or_else(|| self.uncovered.clone()).or_else(|| self.unread.clone()) {
+            Some(why) => lower(sum, &why),
+            None if sum == 0 => Value::NotApplicable(reason(NO_DELIVERIES)),
+            None => known(sum),
+        }
+    }
+
+    fn paid(&self) -> Value {
+        let why = if self.paid_unknown { Some(NO_PAYMENT_AMOUNT.to_owned()) } else { self.uncovered.clone().or_else(|| self.unread.clone()) };
+        match why {
+            Some(why) => lower(self.paid, &why),
+            None if self.paid == 0 => Value::NotApplicable(reason(NO_PAYMENTS)),
+            None => known(self.paid),
+        }
+    }
+
+    fn cells(&self) -> Vec<Cell> {
+        let (name, art) = self.named.clone().unwrap_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_EQUIPMENT))), Cell::Empty));
+        let contracted = match &self.contracted {
+            Some(items) => Cell::Value(known(items.iter().fold(0i64, |sum, &(_, amount)| sum.saturating_add(amount)))),
+            None => Cell::Value(Value::NotRecorded(reason(NO_TERMS))),
+        };
+        vec![
+            int(i64::from(self.date)),
+            name,
+            art,
+            self.seller.clone(),
+            self.buyer.clone(),
+            Cell::Value(self.delivered()),
+            contracted,
+            Cell::Value(self.paid()),
+            self.status_cell(),
+            Cell::Value(Value::known(Fixed::from(i64::try_from(self.events).unwrap_or(i64::MAX)))),
+            Cell::Empty,
+        ]
+    }
+}
+
+fn child(hour: i32, what: Cell, art: Cell, delivered: Cell, paid: Cell, status: &str) -> Child {
+    let blank = || absent(NOT_A_CONTRACT);
+    Child { hour, cells: vec![int(i64::from(hour)), what, art, blank(), blank(), delivered, blank(), paid, words(status), blank(), Cell::Empty] }
+}
+
+struct Fields {
+    event: [usize; 12],
+    equipment: usize,
+}
+
+const HOUR: usize = 1;
+const AGREEMENT: usize = 2;
+const SELLER_ID: usize = 3;
+const RECEIVER: usize = 4;
+const KIND: usize = 5;
+const MODE: usize = 6;
+const ORDINAL: usize = 7;
+const VARIANT: usize = 8;
+const AMOUNT: usize = 9;
+const TOTAL: usize = 10;
+const FLAGS: usize = 11;
+
+type Opened = (Option<i64>, u64, bool);
+
+pub struct Ledger {
+    out: LogOut,
+    fields: Fields,
+    designs: Designs,
+    seen: u64,
+    contracts: HashMap<u64, Contract>,
+    open: HashMap<Opened, u64>,
+    ended: HashMap<(Option<i64>, u64), u64>,
+    next: u64,
+    dark: Option<(i32, Arc<str>)>,
+}
+
+struct Event {
+    hour: i32,
+    agreement: Option<u64>,
+    seller: Option<i64>,
+    buyer: Option<i64>,
+    kind: u8,
+    variant: Option<u64>,
+    amount: Option<i64>,
+    total: Option<i64>,
+    flags: Option<i64>,
+    ordinal: Option<i64>,
+}
+
+fn refusal(ordinal: Option<i64>) -> &'static str {
+    match ordinal.and_then(|ordinal| u32::try_from(ordinal).ok()) {
+        Some(ordinal) => replay_data::rows::MarketEventRow { kind: 34, ordinal, ..Default::default() }.delivery_unavailable_reason().unwrap_or("Delivery amount unavailable: unsupported refusal reason"),
+        None => "Delivery amount unavailable: refusal reason not recorded",
+    }
+}
+
+impl Ledger {
+    pub fn new(facts: &Facts) -> Self {
+        Self {
+            out: LogOut::new(&LEDGER),
+            fields: Fields { event: EVENT_FIELDS.map(|name| fold::column(TableId::MarketEvents, name)), equipment: fold::column(TableId::MarketContractTerms, TERMS_FIELDS[0]) },
+            designs: Designs::new(Arc::clone(&facts.names), fold::HOLDER_TABLES.len()),
+            seen: u64::MAX,
+            contracts: HashMap::new(),
+            open: HashMap::new(),
+            ended: HashMap::new(),
+            next: 0,
+            dark: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.contracts.clear();
+        self.open.clear();
+        self.ended.clear();
+        self.next = 0;
+        self.dark = None;
+        self.designs.forget();
+        self.seen = u64::MAX;
+    }
+
+    fn darken(&mut self, hour: i32, dark: Dark) {
+        let why = Arc::clone(dark.reason());
+        self.out.dark(dark);
+        if self.dark.is_some() {
+            return;
+        }
+        self.dark = Some((hour, why));
+        let unread = format!("Market events were not recorded from {hour}");
+        for contract in self.contracts.values_mut() {
+            contract.unread = Some(unread.clone());
+            contract.touched = true;
+        }
+    }
+
+    fn light(&mut self, hour: i32) {
+        self.out.lit();
+        let Some((first, why)) = self.dark.take() else { return };
+        let span = format!("Market events were not recorded from {first} to {}: {why}", hour - 1);
+        for contract in self.contracts.values_mut() {
+            contract.unread = Some(span.clone());
+            contract.uncovered.get_or_insert_with(|| span.clone());
+            contract.touched = true;
+        }
+    }
+
+    fn party(&self, at: &Hour<'_>, raw: Option<i64>, none: &str) -> (Cell, Option<u64>) {
+        let Some(raw) = raw.and_then(|raw| u32::try_from(raw).ok()) else { return (Cell::Text(TextValue::NotRecorded(reason("The recording names no country for this party"))), None) };
+        if raw == 0 {
+            return (absent(none), None);
+        }
+        match self.designs.slot(at, raw) {
+            Ok(slot) => (int(i64::from(slot)), Some(u64::from(slot))),
+            Err(why) => (Cell::Text(TextValue::NotRecorded(reason(&why))), None),
+        }
+    }
+
+    fn design(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Cell, Cell) {
+        let design: Design = self.designs.design(at, holders, variant);
+        (design.name_cell(), design.art_cell())
+    }
+
+    fn terms(&self, terms: &In<'_>, seller: Option<i64>, agreement: u64, request: bool) -> Option<Vec<(u64, i64)>> {
+        let seller = u32::try_from(seller?).ok()?;
+        if !terms.complete() {
+            return None;
+        }
+        let key = (u128::from(seller) << 72) | (u128::from(agreement) << 8) | u128::from(u8::from(!request));
+        let slot = terms.find(key)?;
+        let pool = terms.opaque::<SharedMarketPool>(self.fields.equipment, slot)?.ok()?;
+        Some(pool.items.iter().filter(|item| item.variant != 0).map(|item| (item.variant, item.amount_raw)).collect())
+    }
+
+    fn begin(&mut self, at: &Hour<'_>, holders: &Holders, terms: &In<'_>, event: &Event, request: bool) -> u64 {
+        let (seller, seller_slot) = self.party(at, event.seller, "The recording names no seller");
+        let (buyer, buyer_slot) = self.party(at, event.buyer, NO_BUYER);
+        let contracted = event.agreement.and_then(|agreement| self.terms(terms, event.seller, agreement, request));
+        let named = contracted.as_ref().and_then(|items| items.first()).map(|&(variant, _)| variant).map(|variant| self.design(at, holders, variant));
+        let id = self.next;
+        self.next += 1;
+        let index = [seller_slot, buyer_slot].into_iter().flatten().map(|slot| (COUNTRY as u8, slot)).collect();
+        let contract = Contract {
+            born: at.hour,
+            date: event.hour,
+            request,
+            seller,
+            buyer,
+            buyer_known: buyer_slot.is_some(),
+            named,
+            contracted,
+            designs: BTreeMap::new(),
+            refused: None,
+            paid: 0,
+            paid_unknown: false,
+            status: if request { Status::Requested } else { Status::Active },
+            unread: None,
+            uncovered: (!request && event.kind != 11).then(|| START_UNSEEN.to_owned()),
+            events: 0,
+            children: Vec::new(),
+            touched: true,
+            index: Some(index),
+        };
+        self.contracts.insert(id, contract);
+        if let Some(agreement) = event.agreement {
+            self.open.insert((event.seller, agreement, request), id);
+        }
+        id
+    }
+
+    fn still_open(&self, key: Opened) -> Option<u64> {
+        self.open.get(&key).copied().filter(|id| self.contracts.contains_key(id))
+    }
+
+    fn read(&self, events: &In<'_>, slot: u32) -> Option<Event> {
+        let n = |field: usize| events.number(self.fields.event[field], slot);
+        let kind = u8::try_from(n(KIND)?).ok()?;
+        if !matches!(kind, 10 | 11 | 12 | 20 | 21 | 34) || (kind == 34 && n(MODE) != Some(20)) {
+            return None;
+        }
+        Some(Event {
+            hour: i32::try_from(n(HOUR)?).ok()?,
+            agreement: n(AGREEMENT).and_then(|a| u64::try_from(a).ok()),
+            seller: n(SELLER_ID),
+            buyer: n(RECEIVER),
+            kind,
+            variant: n(VARIANT).and_then(|v| u64::try_from(v).ok()).filter(|&v| v != 0),
+            amount: n(AMOUNT),
+            total: n(TOTAL),
+            flags: n(FLAGS),
+            ordinal: n(ORDINAL),
+        })
+    }
+
+    fn event(&mut self, at: &Hour<'_>, holders: &Holders, terms: &In<'_>, event: &Event) {
+        let Some(agreement) = event.agreement else {
+            let id = self.begin(at, holders, terms, event, false);
+            if let Some(contract) = self.contracts.get_mut(&id) {
+                contract.refused = Some(NO_CONTRACT);
+                contract.uncovered = Some(NO_CONTRACT.to_owned());
+                contract.status = Status::Ended;
+            }
+            self.delivery(at, holders, id, event);
+            return;
+        };
+        let id = match event.kind {
+            10 | 11 => self.begin(at, holders, terms, event, event.kind == 10),
+            12 => {
+                let request = match event.flags {
+                    Some(0) => true,
+                    Some(1) => false,
+                    _ => return,
+                };
+                let id = self.still_open((event.seller, agreement, request)).unwrap_or_else(|| self.begin(at, holders, terms, event, request));
+                self.open.remove(&(event.seller, agreement, request));
+                if !request {
+                    self.ended.insert((event.seller, agreement), id);
+                }
+                id
+            }
+            _ => match self.still_open((event.seller, agreement, false)).or_else(|| self.ended.get(&(event.seller, agreement)).copied()) {
+                Some(id) => id,
+                None => self.begin(at, holders, terms, event, false),
+            },
+        };
+        match event.kind {
+            10..=12 => self.lifecycle(id, event),
+            _ => self.delivery(at, holders, id, event),
+        }
+        let unknown = self.contracts.get(&id).is_some_and(|c| !c.buyer_known);
+        if unknown && event.buyer.is_some_and(|raw| raw != 0) {
+            let (cell, slot) = self.party(at, event.buyer, NO_BUYER);
+            if let Some(contract) = self.contracts.get_mut(&id) {
+                contract.buyer = cell;
+                contract.buyer_known = slot.is_some();
+                contract.touched = true;
+            }
+        }
+    }
+
+    fn lifecycle(&mut self, id: u64, event: &Event) {
+        let Some(contract) = self.contracts.get_mut(&id) else { return };
+        let (label, status) = match (event.kind, contract.request) {
+            (10, _) => (REQUEST_POSTED, Status::Requested),
+            (11, _) => (CONTRACT_STARTED, Status::Active),
+            (_, true) => (REQUEST_ENDED, Status::RequestEnded),
+            (_, false) => (CONTRACT_ENDED, Status::Ended),
+        };
+        contract.status = status;
+        contract.unread = None;
+        contract.events += 1;
+        contract.touched = true;
+        contract.children.push(child(event.hour, words(label), Cell::Empty, absent(NOT_A_CONTRACT), absent(NOT_A_CONTRACT), label));
+    }
+
+    fn delivery(&mut self, at: &Hour<'_>, holders: &Holders, id: u64, event: &Event) {
+        let named = event.variant.map(|variant| self.design(at, holders, variant));
+        let Some(contract) = self.contracts.get_mut(&id) else { return };
+        contract.unread = None;
+        contract.events += 1;
+        contract.touched = true;
+        if event.kind == 21 {
+            match event.amount {
+                Some(amount) => contract.paid = contract.paid.saturating_add(amount),
+                None => contract.paid_unknown = true,
+            }
+            let paid = event.amount.map_or_else(|| Value::NotRecorded(reason(NO_PAYMENT_AMOUNT)), known);
+            contract.children.push(child(event.hour, words(PAYMENT), Cell::Empty, absent(NOT_A_CONTRACT), Cell::Value(paid), PAYMENT));
+            return;
+        }
+        let unavailable = (event.kind == 34).then(|| refusal(event.ordinal));
+        let (name, art) = named.clone().unwrap_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_DESIGN))), Cell::Empty));
+        if contract.named.is_none() {
+            contract.named.clone_from(&named);
+        }
+        match event.variant {
+            None => contract.refused = Some(unavailable.unwrap_or(NO_DESIGN)),
+            Some(variant) => {
+                let order = contract.designs.len();
+                let (_, held) = contract.designs.entry(variant).or_insert_with(|| (order, Delivered::default()));
+                let certified = event.flags.is_some_and(|flags| flags & CERTIFIED_TOTAL != 0);
+                match (unavailable, certified, event.total, event.amount) {
+                    (None, true, Some(total), _) => {
+                        held.certified = Some(total);
+                        held.witnessed = 0;
+                    }
+                    (None, _, _, Some(amount)) => held.witnessed = held.witnessed.saturating_add(amount),
+                    (why, ..) => held.refused = Some(why.unwrap_or(NO_AMOUNT)),
+                }
+            }
+        }
+        let (amount, status) = match unavailable {
+            Some(why) => (Value::NotRecorded(reason(why)), UNAVAILABLE),
+            None => (event.amount.map_or_else(|| Value::NotRecorded(reason(NO_AMOUNT)), known), DELIVERY),
+        };
+        contract.children.push(child(event.hour, name, art, Cell::Value(amount), absent(NOT_A_CONTRACT), status));
+    }
+
+    fn settle(&mut self) {
+        let mut touched: Vec<u64> = self.contracts.iter().filter(|(_, c)| c.touched).map(|(&id, _)| id).collect();
+        touched.sort_unstable();
+        for id in touched {
+            let Some(contract) = self.contracts.get_mut(&id) else { continue };
+            contract.touched = false;
+            let cells = contract.cells();
+            let children = std::mem::take(&mut contract.children);
+            match contract.index.take() {
+                Some(index) => self.out.born(Birth { id, index, cells, children }),
+                None => self.out.amend(Amendment { born: contract.born, id, cells, children }),
+            }
+        }
+        let open: HashSet<u64> = self.open.values().copied().collect();
+        self.contracts.retain(|id, _| open.contains(id));
+    }
+}
+
+impl Stream for Ledger {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        if at.fresh {
+            self.reset();
+        }
+        self.ended.clear();
+        let holders = at.holders();
+        let version = holders.holding().version();
+        let changed = version != self.seen || holders.renamed() || holders.whole() || !holders.changed().is_empty();
+        self.seen = version;
+        self.designs.changes(at, changed);
+        let events = at.input(OWN);
+        let terms = at.input(OWN + 1);
+        if !events.complete() {
+            let why = format!("Market events are not known at this hour: {}", events.refusal(TableId::MarketEvents));
+            self.darken(at.hour, Dark::Blind(Arc::from(why)));
+            self.settle();
+            return;
+        }
+        self.light(at.hour);
+        let mut rows = if events.whole { events.rows() } else { events.touched() };
+        rows.sort_unstable_by_key(|&(_, key)| key);
+        for (slot, _) in rows {
+            if let Some(event) = self.read(&events, slot) {
+                self.event(at, holders, &terms, &event);
+            }
+        }
+        self.settle();
+    }
+
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.out.begin(hour);
+        self.reset();
+        self.out.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+}

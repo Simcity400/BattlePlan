@@ -629,6 +629,33 @@ fn the_model_round_trips_through_its_codec() {
 }
 
 #[test]
+fn a_paged_log_scrolls_over_the_rows_it_does_not_hold_and_says_which_row_is_at_the_top() {
+    let kit = Kit::new();
+    let held: Vec<(String, i32)> = (0..10).map(|i| (format!("e{i}"), 100 + i)).collect();
+    let mut t = TableBuilder::log(200, None);
+    let date = t.date("date", "Date").id();
+    let event = t.text("event", "Event").id();
+    for (key, at) in &held {
+        t.row(key).at(date, *at).label(event, key);
+    }
+    t.paged(100, 200);
+    let m = t.build().unwrap().into_model();
+    assert_eq!(TableModel::from_bytes(&m.to_bytes()).unwrap(), m, "the window's place travels with the model");
+    let top = draw(&kit, &m, None, &TableState::default(), body(800.0, 400.0));
+    let base = top.layout.panes[0].geo.base;
+    assert!(top.layout.extent >= 310.0 * base, "the scroll extent holds every row of the log, held or not: {} for rows of {base}", top.layout.extent);
+    assert!(top.layout.placed.iter().all(|p| p.top >= 100.0 * base), "the newer rows above the window are not held, so every held row sits below them: {:?}", top.layout.placed.iter().map(|p| p.top).collect::<Vec<_>>());
+    let mut state = TableState::default();
+    state.list.scroll = 100.0 * base;
+    let at = draw(&kit, &m, None, &state, body(800.0, 400.0));
+    assert!(at.layout.placed.iter().any(|p| (100.0 * base..100.0 * base + at.layout.viewport).contains(&p.top)), "scrolled past the hundred newer rows, the held rows are in view");
+    let settled = <TableFamily as widget_core::Family>::settle(&m, &at.layout, &state);
+    assert_eq!(settled.seen, Some(100), "the table says which row of the log is at the top, so its window can be asked for");
+    let unpaged = <TableFamily as widget_core::Family>::settle(&event_feed(5, &[("e1", 3, "GER", "War", true)]), &at.layout, &state);
+    assert_eq!(unpaged.seen, None, "a table that holds its whole log asks for nothing");
+}
+
+#[test]
 fn every_cell_kind_draws_and_speaks() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);

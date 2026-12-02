@@ -59,6 +59,7 @@ pub struct TableState {
     pub top: Option<u32>,
     pub cell: Option<Arc<str>>,
     pub scroll_x: f32,
+    pub seen: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,6 +177,8 @@ pub struct Geometry {
     pub base: f32,
     pub specials: Vec<(u32, f32, f32)>,
     pub count: usize,
+    pub lead: f32,
+    pub trail: f32,
 }
 
 impl Geometry {
@@ -191,7 +194,7 @@ impl Geometry {
             let (_, h, cum) = self.specials[k];
             cum + h - self.base
         });
-        i as f32 * self.base + extra
+        self.lead + i as f32 * self.base + extra
     }
 
     pub fn height(&self, i: usize) -> f32 {
@@ -199,7 +202,7 @@ impl Geometry {
     }
 
     pub fn extent(&self) -> f32 {
-        self.top(self.count)
+        self.top(self.count) + self.trail
     }
 
     pub fn first_below(&self, y: f32) -> usize {
@@ -424,7 +427,11 @@ fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick
             out
         })
         .collect();
-    Geometry { base, specials, count }
+    let (lead, trail) = match (model.spec().paged, o.panes.len() <= 1) {
+        (Some(paged), true) => (paged.newer as f32 * base, paged.older as f32 * base),
+        _ => (0.0, 0.0),
+    };
+    Geometry { base, specials, count, lead, trail }
 }
 
 fn notice(model: &TableModel, order: &Ordered) -> Option<(String, String)> {
