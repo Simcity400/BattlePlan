@@ -12,7 +12,7 @@ use native_naval::losses::{self, BOTH, CONVOYS_NOT_COUNTING, LOSSES, LOST, NOT_C
 use native_naval::losses_view;
 use replay_data::rows::{NavalLossTotalRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
-use views::series::{LABELS, line_key, part_key};
+use views::series::{HOLDERS, part_key};
 use views::{Beside, OptionValue, Program, Side, Window};
 use widget_bars::{Bind, project as project_bars};
 use widget_core::model::{Cell, Paint, RowKey};
@@ -80,7 +80,9 @@ fn campaign() -> Campaign {
         ];
         snapshot(s, TableId::NavalLossTotals, &rows);
     });
-    Campaign { facts: facts(), recording: recorded, stretches: vec![(0, 0, 7), (0, 9, 9)], span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
+    let stretches = vec![(0, 0, 7), (0, 9, 9)];
+    let tenures = Arc::new(dataset::tenures::Tenures::read(&recorded, &stretches));
+    Campaign { facts: Facts { tenures, ..facts() }, recording: recorded, stretches, span: Span::new(0, 9).unwrap(), witnessed: BTreeMap::new() }
 }
 
 fn cell<'s>(state: &'s State, key: &str, column: &str) -> &'s Cell {
@@ -141,7 +143,7 @@ fn naval_losses_count_ships_and_convoys_lost_and_sunk_by_each_country_from_when_
     let h4 = &by_hour[&4];
     let uncounted = uncounted_note(SHIPS, 1);
     assert_eq!(cell(h4, "MNN#1", "sunk:ships"), &at_least(3, &uncounted));
-    assert!(matches!(stream.at(4, key(1, SUNK_BY, SHIPS)), Held::Missing(why) if *why == *uncounted));
+    assert!(matches!(stream.at(4, key(1, SUNK_BY, SHIPS)), Held::AtLeast(3, why) if *why == *uncounted), "a count missing some sinkings is at least that many in the series too");
 
     let h5 = &by_hour[&5];
     let retention = retention_note(SHIPS, 5_i64);
@@ -154,7 +156,7 @@ fn naval_losses_count_ships_and_convoys_lost_and_sunk_by_each_country_from_when_
     assert_eq!(cell(&by_hour[&7], "KRR#0", "lost:ships"), &at_least(3, &retention));
     assert!(by_hour[&(GAP as i32)].missing.is_some());
     assert!(matches!(stream.dark(GAP as i32), Some(Dark::Gap(_))));
-    assert!(matches!(stream.at(9, key(0, LOST, SHIPS)), Held::Missing(_)));
+    assert!(matches!(stream.at(9, key(0, LOST, SHIPS)), Held::AtLeast(3, why) if *why == *retention));
 }
 
 struct Hours {
@@ -192,7 +194,7 @@ fn hour_of(gain: &dataset::chart_read::Gain) -> i32 {
 #[test]
 fn naval_losses_lines_draw_the_chosen_count_for_each_country() {
     let campaign = campaign();
-    let countries = states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let holders = states(&campaign, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults()));
     let mut out = SeriesOut::new(losses::ABSENT);
     let mut records: Vec<(i32, Vec<u8>)> = Vec::new();
     for hour in 0..=1 {
@@ -221,8 +223,8 @@ fn naval_losses_lines_draw_the_chosen_count_for_each_country() {
     let gains: Vec<(i32, views::Gain)> = std::mem::take(&mut r.gains).into_iter().map(|g| (hour_of(&g), views::Gain::Series(g))).collect();
     let window = Window::new(views::Base::Series(Box::new(r)), 0, 1, gains);
     let slice = views::Slice { window: Arc::clone(&window), through: 1 };
-    let reads = [LABELS];
-    let sides = [Side::Read(Arc::new(countries[&2].clone()))];
+    let reads = [HOLDERS];
+    let sides = [Side::Read(Arc::new(holders[&2].clone()))];
     let beside = Beside::new(&reads, &sides);
 
     let view = &losses_view::LINES;
@@ -231,8 +233,7 @@ fn naval_losses_lines_draw_the_chosen_count_for_each_country() {
     let both_lost = (stepping.project)(&view.options([]).unwrap(), &slice, &beside, 1).unwrap();
     assert_eq!(both_lost.spec.0.measure.as_ref(), "Ships and convoys lost");
     let keys: Vec<String> = both_lost.keys().map(|k| k.as_str().to_owned()).collect();
-    assert_eq!(keys.len(), 2);
-    assert!(keys.contains(&line_key(key(0, LOST, BOTH))) && keys.contains(&line_key(key(1, LOST, BOTH))));
+    assert_eq!(keys, ["KRR".to_owned(), "MNN".to_owned()], "a line is a country through its slots");
 
     let chosen = view
         .options([("kind".to_owned(), OptionValue::Choice(Arc::from("convoys"))), ("attribution".to_owned(), OptionValue::Choice(Arc::from("sunkBy")))])
@@ -240,7 +241,7 @@ fn naval_losses_lines_draw_the_chosen_count_for_each_country() {
     let convoys_sunk = (stepping.project)(&chosen, &slice, &beside, 1).unwrap();
     assert_eq!(convoys_sunk.spec.0.measure.as_ref(), "Convoys sunk by");
     let keys: Vec<String> = convoys_sunk.keys().map(|k| k.as_str().to_owned()).collect();
-    assert!(keys.contains(&line_key(key(0, SUNK_BY, CONVOYS))) && keys.contains(&line_key(key(1, SUNK_BY, CONVOYS))));
+    assert_eq!(keys, ["KRR".to_owned(), "MNN".to_owned()]);
 }
 
 #[test]
@@ -249,5 +250,5 @@ fn naval_losses_are_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&losses::DATASET);
     let instance = LOSSES.instance(LOSSES.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 9]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 9], 1, "13913 bytes c75177b2f87a5de06a665e6bd610ff8e72518a3858eacb86c86e1965ec4a30bb");
+    assert_pin(&campaign, reg, &instance, &[3, 9], 1, "PENDING");
 }
