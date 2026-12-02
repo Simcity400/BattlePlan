@@ -930,7 +930,7 @@ mod tests {
             }
             full(b"stsz", 0, &body)
         };
-        let mut visual = vec![0u8; 78];
+        let mut visual = [0u8; 78];
         visual[24..26].copy_from_slice(&320u16.to_be_bytes());
         visual[26..28].copy_from_slice(&180u16.to_be_bytes());
         let sps = sps(clip.signal);
