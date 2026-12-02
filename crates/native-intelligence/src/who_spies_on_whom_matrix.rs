@@ -7,7 +7,7 @@ use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{LABELS, Labels, OPTIONS};
 use views::{Beside, Family, Options, Population, Program, Read, Side, View};
 use widget_core::model::{Cell, Paint, Valid};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_core::{Bound, Format, Text, TextValue, Value};
 use widget_heat::{Entry, Head, MatrixBuilder, MatrixModel, Scale};
 
 use crate::operative_pairs::PAIRS;
@@ -104,7 +104,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     let ops_col = state.table.column("operatives").ok_or_else(|| "intelligence.operative-pairs is missing column operatives".to_owned())?;
 
     let mut pairs: BTreeMap<(u64, u64), Value> = BTreeMap::new();
-    let mut unknown: BTreeMap<u64, (i64, Arc<str>)> = BTreeMap::new();
+    let mut unknown: BTreeMap<u64, (Value, Arc<str>)> = BTreeMap::new();
     let mut activity: HashMap<u64, i64> = HashMap::new();
 
     for (at, row) in state.table.rows().iter().enumerate() {
@@ -114,7 +114,12 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         let n = count_of(cell).unwrap_or(0);
         if right == "?" {
             let why = reason_of(state.table.cell(at, name_col));
-            unknown.insert(spy, (n, why));
+            let value = match cell.value().cloned() {
+                Some(Value::Known(k)) => Value::partial(k.get(), reason(&why), Bound::Partial),
+                Some(other) => other,
+                None => Value::NotRecorded(reason(&why)),
+            };
+            unknown.insert(spy, (value, why));
             *activity.entry(spy).or_default() += n;
         } else if let Some(target) = slot_of(right) {
             let value = cell.value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(TARGET_MISSING)));
@@ -187,8 +192,8 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
         if has_unknown {
             match &from.axis {
                 Axis::Held(slot) => match unknown.get(slot) {
-                    Some((count, why)) => {
-                        row = row.cell(UNKNOWN_COL, Entry::value(Value::partial(Fixed::from(*count), reason(why), Bound::Partial)));
+                    Some((value, _)) => {
+                        row = row.cell(UNKNOWN_COL, Entry::value(value.clone()));
                     }
                     None => {
                         row = row.cell(UNKNOWN_COL, Entry::value(Value::NotApplicable(reason(NO_OPERATIVES))));

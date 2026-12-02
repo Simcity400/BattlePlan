@@ -28,6 +28,7 @@ fn text_of(cell: &Cell) -> TextValue {
         Cell::Text(t) => t.clone(),
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
+        Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
         _ => TextValue::NotRecorded(reason(NOT_TEXT)),
     }
 }
@@ -70,6 +71,7 @@ fn preparation_text(cells: &[Cell]) -> TextValue {
     match &cells[PREPARATION] {
         Cell::Value(Value::NotApplicable(why)) => TextValue::NotApplicable(why.clone()),
         Cell::Value(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
+        Cell::Value(Value::Pending(why)) => TextValue::Pending(why.clone()),
         Cell::Value(v) => match v.measured() {
             Some(hours) => {
                 let h = hours.trunc();
