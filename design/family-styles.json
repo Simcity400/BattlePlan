@@ -6,8 +6,8 @@
   "iconSize": 16,
   "titleGap": 8,
   "controlHeight": 24,
-  "controlGap": 4,
-  "menuWidth": 24,
+  "controlGap": 6,
+  "menuWidth": 28,
   "hitTarget": 32,
   "titleKeepRatio": 0.7,
   "bodyPadX": 10,
@@ -20,22 +20,22 @@
   "heldOpacity": 0.55,
   "heldBadgeDelayMs": 400,
   "titleFont": "type-title",
-  "summaryFont": "type-label",
+  "summaryFont": "type-body",
   "summaryInk": "text-secondary",
   "panelRadius": "radius-panel",
   "liveDotSize": 7,
   "spinnerSize": 10,
   "spinnerStroke": 1.5,
-  "chevronSize": 4,
+  "chevronSize": 12,
   "chevronStroke": 1.25,
   "menuDotSize": 3,
   "menuDotGap": 3,
-  "chipFlagW": 16,
-  "chipFlagH": 11,
+  "chipFlagW": 20,
+  "chipFlagH": 13,
   "clickSlop": 4,
   "typeaheadResetMs": 700,
   "loadingLabelDelayMs": 2000,
-  "pulseMs": 1600,
+  "pulseMs": 1800,
   "pulseLowOpacity": 0.35,
   "skeletonLowOpacity": 0.55,
   "skeletonHighOpacity": 0.8,
@@ -53,12 +53,12 @@
   "hatchPitch": 5,
   "stateDiscOpacity": 0.16,
   "titleInk": "text-primary",
-  "subtitleInk": "text-tertiary",
-  "chipBand": "fill-control",
-  "chipHoverBand": "fill-control-hover",
+  "subtitleInk": "text-secondary",
+  "chipBand": "fill-control-hover",
+  "chipHoverBand": "fill-press",
   "chipSelectedBand": "fill-control-selected",
   "chipInk": {
-   "role": "text-secondary",
+   "role": "text-primary",
    "on": ["panel", "chipBand", "chipHoverBand"]
   },
   "chipHeldInk": {
@@ -67,7 +67,7 @@
   },
   "viewInk": {
    "role": "text-secondary",
-   "on": ["chipBand", "chipBand+chipHoverBand"]
+   "on": ["chipBand"]
   },
   "viewSelectedInk": {
    "role": "text-primary",
@@ -78,19 +78,23 @@
    "on": ["chipBand", "chipHoverBand"]
   },
   "viewMenuRadius": "radius-round",
-  "gripMark": "text-tertiary",
-  "menuMark": "text-tertiary",
+  "gripMark": "text-secondary",
+  "menuMark": "text-secondary",
   "menuHoverMark": {
    "role": "text-primary",
-   "on": ["chipHoverBand"]
+   "on": ["chipBand"]
   },
   "chevronMark": {
-   "role": "text-tertiary",
+   "role": "text-secondary",
    "on": ["chipBand", "chipHoverBand"]
   },
   "liveMark": {
    "role": "accent",
-   "on": ["chipBand", "chipHoverBand"]
+   "on": ["chipBand"]
+  },
+  "liveHoverMark": {
+   "role": "accent-ink",
+   "on": ["chipHoverBand"]
   },
   "spinnerMark": {
    "role": "text-secondary",
@@ -147,7 +151,52 @@
    "role": "text-secondary",
    "on": ["artBand"]
   },
-  "artEdge": "glass-edge"
+  "artEdge": "glass-edge",
+  "tightPadLeft": 8,
+  "tightPadRight": 4,
+  "tightGap": 4,
+  "tightControlGap": 4,
+  "iconGlyphSize": 15,
+  "iconOpacity": 0.8,
+  "iconMark": {
+   "role": "text-secondary",
+   "opacity": "iconOpacity"
+  },
+  "menuHeight": 28,
+  "gripWidth": 20,
+  "gripHeight": 30,
+  "gripHoverMark": {
+   "role": "text-primary",
+   "on": ["chipBand"]
+  },
+  "subtitleFont": "type-label",
+  "timeFont": "type-data",
+  "chipRadius": "radius-round",
+  "chipFlagRadius": 2,
+  "chipIconSize": 14,
+  "countryPadLeft": 5,
+  "countryPadRight": 7,
+  "countryCompactPadRight": 5,
+  "countryGap": 6,
+  "countryChevronGap": 4,
+  "countryCompactGap": 2,
+  "viewMenuPadLeft": 8,
+  "viewMenuPadRight": 6,
+  "viewMenuGap": 4,
+  "viewSegmentPad": 2,
+  "viewSegmentPadX": 8,
+  "viewSelectedEdge": "hairline",
+  "timePadLeft": 8,
+  "timePadRight": 7,
+  "timeGap": 6,
+  "timeIconSize": 12,
+  "pinnedDotStroke": 1.5,
+  "timeMark": {
+   "role": "text-secondary",
+   "on": ["chipBand", "chipHoverBand"]
+  },
+  "livePulseInset": 5,
+  "livePulseOpacity": 0.35
  },
  "legend": {
   "rowHeight": 22,

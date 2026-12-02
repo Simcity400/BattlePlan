@@ -216,17 +216,17 @@ pub fn model(kind: TimelineKind, hour: i32) -> Valid<TimelineModel> {
 }
 
 pub fn frame(kind: TimelineKind, playing: bool) -> FrameContent {
-    let (title, summary) = match kind {
-        TimelineKind::Dense => ("Subjects", "6 overlords"),
-        TimelineKind::Compact => ("Idea timeline", "Laws and advisors"),
-        TimelineKind::Ongoing => ("Wars", "3 ongoing"),
-        TimelineKind::Gap => ("Idea timeline", "Partly recorded"),
-        TimelineKind::LongLabels => ("Wars", "3 wars"),
-        TimelineKind::Zoomed => ("Wars", "Last half year"),
+    let (title, summary, icon) = match kind {
+        TimelineKind::Dense => ("Subjects", "6 overlords", widget_core::Icon::Hierarchy),
+        TimelineKind::Compact => ("Idea timeline", "Laws and advisors", widget_core::Icon::Layers),
+        TimelineKind::Ongoing => ("Wars", "3 ongoing", widget_core::Icon::Shield),
+        TimelineKind::Gap => ("Idea timeline", "Partly recorded", widget_core::Icon::Layers),
+        TimelineKind::LongLabels => ("Wars", "3 wars", widget_core::Icon::Shield),
+        TimelineKind::Zoomed => ("Wars", "Last half year", widget_core::Icon::Shield),
     };
     FrameContent {
         title: title.into(),
-        icon: Some(Art::new(format!("icon:{title}"), title.chars().next().map(String::from).unwrap_or_default())),
+        icon: Some(icon.art()),
         subtitle: None,
         summary: Some(summary.into()),
         country: None,

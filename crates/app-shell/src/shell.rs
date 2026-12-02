@@ -1450,6 +1450,7 @@ impl Shell {
                 placement.id,
                 dashboard_engine::Presentation {
                     title: placement.title.clone(),
+                    icon: Some(crate::catalogue::icon(&placement.view).art()),
                     subtitle,
                     country,
                     views: crate::catalogue::switch(&placement.view, display_title),

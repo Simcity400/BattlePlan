@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use app_state::layout::{Catalogue, Cell, DefaultPage, OptionEntry, OptionKind, OptionValue, PageId, Size, TimeKind, Unset, ViewEntry, ViewRef};
+use widget_core::icons::Icon;
 
 const SIZE: Size = Size { w: 4, h: 10 };
 const MIN: Size = Size { w: 3, h: 6 };
@@ -175,6 +176,150 @@ const VIEW_ORDER: &[(&str, &[&str])] = &[
     ("world-tension", &["tension", "race", "lines", "events"]),
 ];
 
+const CATEGORY_ICONS: &[(&str, Icon)] = &[
+    ("Overview", Icon::Grid),
+    ("Politics", Icon::Parliament),
+    ("Diplomacy", Icon::Handshake),
+    ("Economy", Icon::Factory),
+    ("Research", Icon::Flask),
+    ("Army", Icon::Helmet),
+    ("Air", Icon::Plane),
+    ("Navy", Icon::Anchor),
+    ("Occupation", Icon::Flag),
+    ("Intelligence", Icon::Eye),
+];
+
+const KIND_ICONS: &[(&str, Icon)] = &[
+    ("map", Icon::Globe),
+    ("event-feed", Icon::Clock),
+    ("scoreboard", Icon::Table),
+    ("game-score", Icon::Grid),
+    ("eapm", Icon::ChartLine),
+    ("campaign-clock", Icon::Clock),
+    ("national-focus", Icon::Target),
+    ("ruling-party", Icon::Palette),
+    ("stability", Icon::ChartLine),
+    ("political-power", Icon::ChartLine),
+    ("political-power-spending-breakdown", Icon::Sunburst),
+    ("political-power-spending", Icon::ChartLine),
+    ("command-power", Icon::ChartLine),
+    ("command-power-spending", Icon::ChartLine),
+    ("national-spirits", Icon::Star),
+    ("spirit-history", Icon::History),
+    ("idea-timeline", Icon::Layers),
+    ("balance-of-power", Icon::ChartLine),
+    ("next-elections", Icon::Ballot),
+    ("event-choices", Icon::Ballot),
+    ("decisions", Icon::Ballot),
+    ("governments-in-exile", Icon::Flag),
+    ("civil-wars", Icon::FlagTorn),
+    ("factions", Icon::Shield),
+    ("subjects", Icon::Hierarchy),
+    ("wars", Icon::Shield),
+    ("world-tension", Icon::ChartLine),
+    ("autonomy", Icon::Link),
+    ("peace-deals", Icon::Dove),
+    ("territory-transfers", Icon::Flows),
+    ("war-goals", Icon::Handshake),
+    ("war-contribution", Icon::Swords),
+    ("faction-goals", Icon::Globe),
+    ("faction-upgrades", Icon::History),
+    ("faction-pooled-strength", Icon::Layers),
+    ("diplomatic-relations", Icon::Handshake),
+    ("volunteers", Icon::Flows),
+    ("diplomatic-pacts", Icon::Link),
+    ("territory-breakdown", Icon::Sunburst),
+    ("faction-strength", Icon::Shield),
+    ("factories", Icon::Factory),
+    ("equipment-produced", Icon::Layers),
+    ("production-lines", Icon::Grid),
+    ("production-spending", Icon::Sunburst),
+    ("equipment-stockpile", Icon::Grid),
+    ("equipment-designs", Icon::Layers),
+    ("resource-balance", Icon::Layers),
+    ("trade-flows", Icon::Flows),
+    ("fuel", Icon::ChartLine),
+    ("construction-spending", Icon::Sunburst),
+    ("construction-log", Icon::Hammer),
+    ("fuel-branches", Icon::Droplet),
+    ("lend-lease-balance", Icon::ChartBars),
+    ("lend-lease-agreements", Icon::Link),
+    ("market-ledger", Icon::History),
+    ("international-market", Icon::Globe),
+    ("production-licences", Icon::Factory),
+    ("industrial-organisations", Icon::Factory),
+    ("convoy-health", Icon::Anchor),
+    ("dockyard-spending", Icon::Sunburst),
+    ("military-factory-spending", Icon::Sunburst),
+    ("active-research", Icon::Flask),
+    ("research", Icon::Flask),
+    ("special-projects", Icon::Flask),
+    ("nuclear-arsenal", Icon::Target),
+    ("doctrine-mastery", Icon::Flask),
+    ("army-size", Icon::Shield),
+    ("casualties", Icon::Target),
+    ("land-battles", Icon::Swords),
+    ("casualties-between", Icon::Target),
+    ("supply-health", Icon::Shield),
+    ("generals", Icon::Star),
+    ("general-career", Icon::History),
+    ("casualties-breakdown", Icon::Sunburst),
+    ("equipment-losses", Icon::Sunburst),
+    ("division-log", Icon::Shield),
+    ("experience", Icon::ChartLine),
+    ("army-losses-by-month", Icon::ChartLine),
+    ("training-queue", Icon::Person),
+    ("division-equipment", Icon::Cube),
+    ("division-template", Icon::Grid),
+    ("most-decorated-divisions", Icon::Star),
+    ("division-service-record", Icon::Medal),
+    ("air-force-size", Icon::Layers),
+    ("air-kills-losses", Icon::Target),
+    ("air-superiority", Icon::Plane),
+    ("bombing-damage", Icon::Target),
+    ("bombing-damage-breakdown", Icon::Sunburst),
+    ("aces", Icon::Person),
+    ("air-missions", Icon::ChartLine),
+    ("air-statistics", Icon::Plane),
+    ("weather-by-region", Icon::Cloud),
+    ("navy-size", Icon::Flows),
+    ("naval-losses", Icon::Shield),
+    ("naval-battles", Icon::Anchor),
+    ("ships-sunk", Icon::Ship),
+    ("naval-supremacy", Icon::Anchor),
+    ("admirals", Icon::Star),
+    ("minefields", Icon::Anchor),
+    ("dockyards-and-repairs", Icon::Cube),
+    ("refits", Icon::Cube),
+    ("territory", Icon::Map),
+    ("occupied-states", Icon::Globe),
+    ("occupation-trend", Icon::Globe),
+    ("occupation-reserve-manpower", Icon::Flag),
+    ("agency-comparison", Icon::Shield),
+    ("decryption", Icon::Lock),
+    ("who-spies-on-whom", Icon::Target),
+    ("operatives-roster", Icon::Shield),
+    ("espionage-log", Icon::Eye),
+    ("raid-tally", Icon::Target),
+    ("raid-log", Icon::Target),
+    ("intel-network-coverage", Icon::Eye),
+];
+
+pub fn category_icon(category: &str) -> Icon {
+    CATEGORY_ICONS.iter().find(|(name, _)| *name == category).map_or(Icon::Layout, |(_, icon)| *icon)
+}
+
+pub fn kind_icon(kind: &str) -> Icon {
+    KIND_ICONS.iter().find(|(name, _)| *name == kind).map_or(Icon::Grid, |(_, icon)| *icon)
+}
+
+pub fn icon(view: &ViewRef) -> Icon {
+    if view.kind == "eapm" && view.view == "table" {
+        return Icon::Table;
+    }
+    kind_icon(&view.kind)
+}
+
 fn category<'a>(kind: &str, group: &'a str) -> &'a str {
     CATEGORIES.iter().find(|(_, kinds)| kinds.contains(&kind)).map_or(group, |(name, _)| *name)
 }
@@ -348,6 +493,25 @@ mod tests {
         let factories: Vec<&str> = super::kin("factories").iter().map(|view| view.view).collect();
         assert_eq!(factories, ["race", "lines", "mix", "country"], "Factories reads Race, Lines, Mix as the old app did, then the view it did not have");
         assert_eq!(listed.len(), built.views.len(), "every view is listed once");
+    }
+
+    #[test]
+    fn every_catalogue_kind_and_category_has_an_assigned_icon() {
+        for (group, kinds) in CATEGORIES {
+            assert!(super::CATEGORY_ICONS.iter().any(|(name, _)| name == group), "{group} has a category icon");
+            for kind in *kinds {
+                assert!(super::KIND_ICONS.iter().any(|(name, _)| name == kind), "{kind} has a widget icon");
+            }
+        }
+        let built = super::build();
+        for entry in &built.views {
+            assert!(
+                super::KIND_ICONS.iter().any(|(name, _)| *name == entry.view.kind),
+                "{} is listed in KIND_ICONS",
+                entry.view.kind
+            );
+            let _ = super::icon(&entry.view);
+        }
     }
 
     #[test]

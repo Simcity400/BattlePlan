@@ -199,15 +199,15 @@ pub fn model(shape: Shape, hour: i32) -> Valid<BreakdownModel> {
 }
 
 pub fn frame(shape: Shape, playing: bool) -> FrameContent {
-    let (title, summary) = match shape {
-        Shape::SpendingRing | Shape::NarrowRing => ("Political power spending", "By purpose"),
-        Shape::TerritoryRing | Shape::TerritoryMosaic | Shape::TerritoryMissing => ("Territory breakdown", "States"),
-        Shape::CasualtyParts => ("Casualties", "By war"),
-        Shape::DockyardLowerBound => ("Dockyard spending", "By purpose"),
+    let (title, summary, icon) = match shape {
+        Shape::SpendingRing | Shape::NarrowRing => ("Political power spending", "By purpose", widget_core::Icon::Sunburst),
+        Shape::TerritoryRing | Shape::TerritoryMosaic | Shape::TerritoryMissing => ("Territory breakdown", "States", widget_core::Icon::Sunburst),
+        Shape::CasualtyParts => ("Casualties", "By war", widget_core::Icon::Sunburst),
+        Shape::DockyardLowerBound => ("Dockyard spending", "By purpose", widget_core::Icon::Sunburst),
     };
     FrameContent {
         title: title.into(),
-        icon: Some(Art::new(format!("icon:{title}"), title.chars().next().map(String::from).unwrap_or_default())),
+        icon: Some(icon.art()),
         subtitle: None,
         summary: Some(summary.into()),
         country: None,

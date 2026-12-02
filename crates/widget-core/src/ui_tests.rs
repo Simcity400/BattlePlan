@@ -72,7 +72,9 @@ fn the_header_collapses_in_its_five_stages_as_it_narrows() {
     assert_eq!(stages.last(), Some(&4));
     let tight = frame::layout(&c, 120.0, 300.0, true, &cx);
     let controls: Vec<FrameControl> = tight.controls.iter().map(|p| p.control).collect();
-    assert_eq!(controls, vec![FrameControl::Time, FrameControl::Menu], "stage 4 keeps only the time dot and the menu");
+    assert_eq!(controls, vec![FrameControl::Country, FrameControl::ViewMenu, FrameControl::Time, FrameControl::Menu], "stage 4 compacts every control and tightens gaps without hiding them");
+    assert_eq!(tight.icon.unwrap().x0, k.styles.frame.tight_pad_left, "stage 4 tightens left padding to 8");
+    assert_eq!(tight.controls.last().unwrap().rect.x1, 120.0 - k.styles.frame.tight_pad_right, "stage 4 tightens right padding to 4");
 }
 
 #[test]
@@ -393,24 +395,58 @@ fn the_menu_is_drawn_while_the_panel_is_pointed_at_or_focused_and_is_always_reac
     let mut panel: Panel<Dot> = Panel::new(content(), subject(), (600.0, 400.0));
     panel.set_body(Body::Failed { failure: Failure { reason: None, detail: "socket closed".into() }, retry: Retry::Stream });
     let ink = cx.ink(k.styles.frame.menu_mark).0;
-    let dots = |panel: &mut Panel<Dot>| {
+    let hover_ink = cx.ink(k.styles.frame.menu_hover_mark).0;
+    let count = |panel: &mut Panel<Dot>, color: u32| {
         panel.rebuild(&cx, Fades::NONE);
-        panel.scene().draw_list().iter().filter(|(r, _)| r.color == ink).count()
+        panel.scene().draw_list().iter().filter(|(r, _)| r.color == color).count()
     };
-    let rest = dots(&mut panel);
-    assert!(panel.scene().semantics().iter().any(|n| n.name == "Configure Army size"), "the menu is still spoken at rest");
+    let at_rest = count(&mut panel, ink);
+    assert!(at_rest > 0, "the settings gear is drawn at rest");
+    assert!(panel.scene().semantics().iter().any(|n| n.name == "Configure Army size"), "the menu is spoken at rest");
     let menu = point_on(&panel, &Target::Frame(FrameControl::Menu));
-    panel.pointer_move(&cx, Point::new(20.0, 200.0));
-    assert_eq!(dots(&mut panel), rest + 3, "the pointer over the panel draws the menu's three dots, which a panel at rest does not");
-    panel.pointer_leave(&cx);
-    assert_eq!(dots(&mut panel), rest, "leaving hides it again");
-    panel.focus(&cx, true);
-    assert_eq!(dots(&mut panel), rest + 3, "keyboard focus in the panel draws the menu");
+    let before_hover = count(&mut panel, hover_ink);
+    panel.pointer_move(&cx, menu);
+    assert!(count(&mut panel, hover_ink) > before_hover, "hovering the gear switches it to hover ink");
     panel.press(&cx, menu, Button::Primary);
     assert_eq!(panel.release(&cx, menu, Button::Primary), vec![Intent::Control(FrameControl::Menu)], "and it answers");
     panel.pointer_leave(&cx);
-    panel.focus(&cx, false);
-    assert_eq!(dots(&mut panel), rest, "losing focus hides it");
+    assert_eq!(count(&mut panel, ink), at_rest, "leaving returns the gear to resting ink");
+}
+
+#[test]
+fn header_widget_icon_right_click_time_marks_and_pills_match_spec() {
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut c = content();
+    c.icon = Some(crate::Icon::Factory.art());
+    c.time = Some(TimeChip::Pinned { hour: Some(24 * 365 * 4) });
+    let l = frame::layout(&c, 600.0, 300.0, true, &cx);
+    let menu = l.controls.iter().find(|p| p.control == FrameControl::Menu).unwrap();
+    assert_eq!((menu.rect.width(), menu.rect.height()), (28.0, 28.0), "settings button is 28x28");
+    let country = l.controls.iter().find(|p| p.control == FrameControl::Country).unwrap();
+    if let frame::Look::Chip { flag: Some(flag), chevron, .. } = &country.look {
+        assert_eq!((flag.width(), flag.height()), (20.0, 13.0), "country flag is 20x13");
+        assert!(*chevron, "country chip carries a chevron");
+    } else {
+        panic!("expected country chip with flag");
+    }
+    let time = l.controls.iter().find(|p| p.control == FrameControl::Time).unwrap();
+    assert!(matches!(&time.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 7.0), "pinned time chip carries a 7px ring and chevron");
+
+    c.time = Some(TimeChip::Campaign);
+    let lc = frame::layout(&c, 600.0, 300.0, true, &cx);
+    let time_c = lc.controls.iter().find(|p| p.control == FrameControl::Time).unwrap();
+    assert!(matches!(&time_c.look, frame::Look::Chip { mark: Some(m), chevron: true, .. } if m.width() == 12.0), "campaign time chip carries a 12px clock and chevron");
+
+    let mut panel: Panel<Dot> = Panel::new(c, subject(), (600.0, 300.0));
+    panel.rebuild(&cx, Fades::NONE);
+    let icon_pt = point_on(&panel, &Target::Frame(FrameControl::Icon));
+    panel.press(&cx, icon_pt, Button::Secondary);
+    let intents = panel.release(&cx, icon_pt, Button::Secondary);
+    assert!(
+        matches!(intents.as_slice(), [Intent::Menu { at: Some(_), subject: Some(s) }] if s.as_ref() == "icon"),
+        "right-clicking the widget icon emits the icon menu intent: {intents:?}"
+    );
 }
 
 struct Lit;

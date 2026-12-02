@@ -241,16 +241,16 @@ pub fn model(kind: TableKind, hour: i32) -> Valid<TableModel> {
 }
 
 pub fn frame(kind: TableKind, playing: bool) -> FrameContent {
-    let (title, summary) = match kind {
-        TableKind::Ranked => ("Scoreboard", "Top 12 by factories"),
-        TableKind::Flags => ("Wars", "By casualties"),
-        TableKind::Grouped => ("Production lines", "By factories"),
-        TableKind::Log => ("Event feed", "Newest first"),
-        TableKind::Panes => ("War contribution", "Both sides"),
+    let (title, summary, icon) = match kind {
+        TableKind::Ranked => ("Scoreboard", "Top 12 by factories", widget_core::Icon::Table),
+        TableKind::Flags => ("Wars", "By casualties", widget_core::Icon::Shield),
+        TableKind::Grouped => ("Production lines", "By factories", widget_core::Icon::Grid),
+        TableKind::Log => ("Event feed", "Newest first", widget_core::Icon::Clock),
+        TableKind::Panes => ("War contribution", "Both sides", widget_core::Icon::Swords),
     };
     FrameContent {
         title: title.into(),
-        icon: Some(Art::new(format!("icon:{title}"), title.chars().next().map(String::from).unwrap_or_default())),
+        icon: Some(icon.art()),
         subtitle: None,
         summary: Some(summary.into()),
         country: None,
