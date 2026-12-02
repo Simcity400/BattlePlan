@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
@@ -10,7 +11,6 @@ use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const WINGS: ColumnSpec = ColumnSpec::new("wings", CellKind::Value, "Registered air wings of this country flying in this strategic region").label("Wings").unit("wings");
-pub const REGION_DEFS_WHY: &str = "Strategic region definitions are not in Facts yet";
 
 const MISSION_SPECS: [ColumnSpec; MISSION_COUNT] = [
     ColumnSpec::new("m0", CellKind::Value, "Aircraft flying air mission 1 in this region").label("Air mission 1").unit("aircraft"),
@@ -58,7 +58,7 @@ pub const COLUMNS: [ColumnSpec; 2 + MISSION_COUNT] = [
 
 pub static MISSIONS: Descriptor = Descriptor {
     name: "air.missions",
-    version: 1,
+    version: 2,
     title: "Air missions",
     shape: Shape::Table,
     key: "One row per (country, strategic region) with registered air wings (TAG#slot/<region>)",
@@ -66,7 +66,7 @@ pub static MISSIONS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while TagHolders or AirMissionCounts is not complete; strategic region names are partial (Region <id>) until strategic region definitions are in Facts; mission cells are empty when no wing in the region flies that mission; rows whose slot has no holder are counted as unplaced",
+    missing: "The hour is refused while TagHolders or AirMissionCounts is not complete; strategic region names come from the recording's strategic region definitions and names, falling back to Region <id> as partial with why when missing; mission cells are empty when no wing in the region flies that mission; rows whose slot has no holder are counted as unplaced",
 };
 
 const COUNT_FIELDS: [&str; 1 + MISSION_COUNT] = [
@@ -101,7 +101,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(AirMissions::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(AirMissions::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const WINGS_MISSING: &str = "Wing count was not recorded at this hour";
@@ -123,11 +123,25 @@ fn state_columns(names: &Names) -> Vec<Column> {
     cols
 }
 
-pub fn region_name(region: u32) -> TextValue {
-    let why = reason(REGION_DEFS_WHY);
+fn partial_region_name(region: u32, why: &str) -> TextValue {
+    let why = reason(why);
     match Text::new(format!("Region {region}")) {
         Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
         Err(_) => TextValue::NotRecorded(why),
+    }
+}
+
+pub fn region_name(region: u32, names: &Names, definitions: &Definitions) -> TextValue {
+    match definitions.strategic_region(region) {
+        Ok(Some(def)) => match names.text(&def.name_key) {
+            TextValue::Known(text) => TextValue::Known(text),
+            TextValue::Partial { reason, .. }
+            | TextValue::NotRecorded(reason)
+            | TextValue::NotApplicable(reason)
+            | TextValue::Pending(reason) => partial_region_name(region, reason.as_str()),
+        },
+        Ok(None) => partial_region_name(region, &format!("Strategic region {region} is absent from the recording's content definitions")),
+        Err(why) => partial_region_name(region, &why),
     }
 }
 
@@ -139,6 +153,8 @@ struct MissionEntry {
 
 pub struct AirMissions {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    region_names: HashMap<u32, TextValue>,
     shown: Shown<(u32, u32)>,
     rows: BTreeMap<(u32, u32), MissionEntry>,
     fields: [usize; 1 + MISSION_COUNT],
@@ -148,10 +164,12 @@ pub struct AirMissions {
 }
 
 impl AirMissions {
-    pub fn new(names: Arc<Names>) -> Self {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let shown = Shown::new(state_columns(&names));
         Self {
             names,
+            definitions,
+            region_names: HashMap::new(),
             shown,
             rows: BTreeMap::new(),
             fields: COUNT_FIELDS.map(|name| fold::column(TableId::AirMissionCounts, name)),
@@ -159,6 +177,15 @@ impl AirMissions {
             stale: true,
             refused: false,
         }
+    }
+
+    fn region_name_for(&mut self, region: u32) -> TextValue {
+        if let Some(cached) = self.region_names.get(&region) {
+            return cached.clone();
+        }
+        let resolved = region_name(region, &self.names, &self.definitions);
+        self.region_names.insert(region, resolved.clone());
+        resolved
     }
 
     fn read_entry(&self, input: &In<'_>, slot: u32) -> MissionEntry {
@@ -169,12 +196,12 @@ impl AirMissions {
 
     fn emit(&mut self, key: (u32, u32), holders: &Holders) {
         let (slot, region) = key;
-        let (Some(entry), Some(country)) = (self.rows.get(&key), holders.country(slot)) else {
+        let (Some(&entry), Some(country)) = (self.rows.get(&key), holders.country(slot)) else {
             self.shown.remove(key);
             return;
         };
         let mut cells = Vec::with_capacity(2 + MISSION_COUNT);
-        cells.push(Cell::Text(region_name(region)));
+        cells.push(Cell::Text(self.region_name_for(region)));
         cells.push(match entry.wings {
             Some(wings) => Cell::Value(Value::known(Fixed::from(wings))),
             None => Cell::Value(Value::NotRecorded(reason(WINGS_MISSING))),
@@ -290,8 +317,9 @@ impl Fold for AirMissions {
 
     fn gap(&mut self, why: &str) {
         let names = Arc::clone(&self.names);
+        let definitions = Arc::clone(&self.definitions);
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = AirMissions::new(names);
+        *self = AirMissions::new(names, definitions);
         shown.clear();
         shown.populate(Population::default());
         shown.refuse(Some(Arc::from(why)));

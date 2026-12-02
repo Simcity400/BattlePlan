@@ -1,24 +1,31 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use dataset::rows::reason as make_reason;
+use game_model::naval_supremacy::{CONTROL_CONTESTED, CONTROL_ENEMY, CONTROL_FRIENDLY};
 use replay_data::rows::NavalRegionControlRow;
 use views::common::COUNTRY;
 use views::series::{self, Labels, VARIES};
 use views::{Base, Beside, Choose, Family, Gain, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
 use widget_core::model::series::flag;
-use widget_core::model::{LogDelta, Row, RowKey, Valid};
-use widget_core::{Bound, Fixed, Format, Reason, Value};
-use widget_heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
+use widget_core::model::{Cell, LogDelta, Paint, Row, RowKey, Valid};
+use widget_core::{Format, Reason, TextValue, Value};
+use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
-use crate::supremacy::{SUPREMACY, region_name, series_key, split_series_key};
+use crate::supremacy::{COL_NAME, COL_REGION, SUPREMACY, partial_region_name, series_key, split_series_key};
 use crate::supremacy_shares::{CHOOSE_PROMPT, OPTIONS, TOP_REGIONS};
 
-const DECIMALS: u8 = 2;
+const TIMELINE_READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS, ViewRead { dataset: &SUPREMACY, params: &[] }];
+const CAT_FRIENDLY: &str = "friendly";
+const CAT_CONTESTED: &str = "contested";
+const CAT_ENEMY: &str = "enemy";
+const REHELD: &str = "The chosen country changes slot at this hour, so the lanes are projected again";
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
-const UNSCALED: &str = "The stored value does not fit the lane's number at this scale.";
+const UNKNOWN_CONTROL: &str = "The stored naval control state is not one of contested, friendly or enemy.";
+const REGION_NAME_ABSENT: &str = "This sea region is not in naval.supremacy at the playhead hour, so its localised name is not shown here";
 const RECOVERED: &str = "The recording's coverage changes at this hour, so the lanes are projected again";
 const NEW_LANE: &str = "A lane enters at this hour, so the lanes are projected again";
 const FALLBACK_CHANGED: &str = "A shared fallback or cleared region changed at this hour, so the lanes are projected again";
@@ -28,19 +35,48 @@ fn reason(text: &str) -> Reason {
     make_reason(if text.trim().is_empty() { UNREASONED } else { text })
 }
 
-fn share_scale() -> Scale {
-    Scale::diverging(Format::RecordedPercent)
-        .fixed(Fixed::ZERO, Fixed::integer(100))
-        .around(Fixed::integer(50))
+fn control_scale() -> Scale {
+    Scale::sequential(Format::Integer)
 }
 
 fn known_tile(v: i64) -> Tile {
-    Tile::Level(
-        Fixed::new(i128::from(v), DECIMALS)
-            .ok()
-            .filter(|f| *f >= Fixed::ZERO && *f <= Fixed::integer(100))
-            .map_or_else(|| Value::NotRecorded(reason(UNSCALED)), Value::known),
-    )
+    match u8::try_from(v).ok() {
+        Some(CONTROL_CONTESTED) => Tile::Category(Arc::from(CAT_CONTESTED)),
+        Some(CONTROL_FRIENDLY) => Tile::Category(Arc::from(CAT_FRIENDLY)),
+        Some(CONTROL_ENEMY) => Tile::Category(Arc::from(CAT_ENEMY)),
+        _ => Tile::Level(Value::NotRecorded(reason(UNKNOWN_CONTROL))),
+    }
+}
+
+fn region_names(beside: &Beside<'_>) -> (HashMap<u32, TextValue>, String) {
+    let mut map = HashMap::new();
+    match beside.of(&SUPREMACY) {
+        None => return (map, REGION_NAME_ABSENT.to_owned()),
+        Some(Side::Without(why)) => return (map, why.to_string()),
+        Some(Side::Read(state)) => {
+            if let Some(why) = &state.missing {
+                return (map, why.to_string());
+            }
+            let (Some(region_col), Some(name_col)) = (state.table.column(COL_REGION), state.table.column(COL_NAME)) else {
+                return (map, REGION_NAME_ABSENT.to_owned());
+            };
+            for row_idx in 0..state.table.len() {
+                let Some(region) = state
+                    .table
+                    .cell(row_idx, region_col)
+                    .value()
+                    .and_then(Value::measured)
+                    .and_then(|f| (f.scale() == 0).then(|| u32::try_from(f.trunc()).ok()).flatten())
+                else {
+                    continue;
+                };
+                if let Cell::Text(name) = state.table.cell(row_idx, name_col) {
+                    map.entry(region).or_insert_with(|| name.clone());
+                }
+            }
+        }
+    }
+    (map, REGION_NAME_ABSENT.to_owned())
 }
 
 fn held_tile(held: &Held) -> Option<Tile> {
@@ -48,6 +84,42 @@ fn held_tile(held: &Held) -> Option<Tile> {
         Held::Value(v) => Some(known_tile(*v)),
         Held::Missing(why) => Some(Tile::Level(Value::NotRecorded(reason(why)))),
         Held::Dark(_) | Held::Absent => None,
+    }
+}
+
+fn summarised_tile(bucket: &Bucket) -> Option<Tile> {
+    let sum = &bucket.sum;
+    if let Some(why) = views::lanes::mixed(bucket) {
+        return Some(match known_tile(sum.last) {
+            Tile::Category(code) => {
+                let label = match &*code {
+                    CAT_FRIENDLY => "Friendly",
+                    CAT_ENEMY => "Enemy",
+                    _ => "Contested",
+                };
+                Tile::Level(Value::NotRecorded(reason(&format!("{label} at its last recorded hour. {why}"))))
+            }
+            other => other,
+        });
+    }
+    if sum.has_value() {
+        return Some(known_tile(sum.last));
+    }
+    if sum.flags & flag::MISSING == 0 {
+        return None;
+    }
+    let why = match &bucket.reason {
+        _ if sum.varied() => VARIES,
+        Some(why) => why,
+        None => UNREASONED,
+    };
+    Some(Tile::Level(Value::NotRecorded(reason(why))))
+}
+
+fn read_of(slice: &Slice) -> Result<&Read, String> {
+    match &slice.window.base {
+        Base::Series(read) => Ok(read),
+        Base::History { .. } => Err(NOT_SERIES.to_owned()),
     }
 }
 
@@ -87,36 +159,6 @@ impl Lane {
     }
 }
 
-fn summarised_tile(bucket: &Bucket) -> Option<Tile> {
-    let sum = &bucket.sum;
-    if let Some(why) = views::lanes::mixed(bucket) {
-        return Some(match known_tile(sum.last) {
-            Tile::Level(Value::Known(n)) => Tile::Level(Value::partial(n.get(), reason(&why), Bound::Partial)),
-            other => other,
-        });
-    }
-    if sum.has_value() {
-        return Some(known_tile(sum.last));
-    }
-    if sum.flags & flag::MISSING == 0 {
-        return None;
-    }
-    let why = match &bucket.reason {
-        _ if sum.varied() => VARIES,
-        Some(why) => why,
-        None => UNREASONED,
-    };
-    Some(Tile::Level(Value::NotRecorded(reason(why))))
-}
-
-fn read_of(slice: &Slice) -> Result<&Read, String> {
-    match &slice.window.base {
-        Base::Series(read) => Ok(read),
-        Base::History { .. } => Err(NOT_SERIES.to_owned()),
-    }
-}
-
-pub const READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS];
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
 const MOVED: &str = "The chosen country changed slot within these hours; a finer zoom shows each hour.";
 
@@ -294,14 +336,24 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         ordered.truncate(top as usize);
     }
 
-    let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), share_scale());
+    let (names, missing_name_why) = region_names(beside);
+    let friendly_paint = match labels.country_who(country).1 {
+        Some(Paint::Role(_)) | None => Paint::Series(0),
+        Some(paint) => paint,
+    };
+    let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
+    let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), control_scale());
+    b.category(Category::new(CAT_FRIENDLY, "Friendly", Some(friendly_paint)))
+        .category(Category::new(CAT_CONTESTED, "Contested", None))
+        .category(Category::new(CAT_ENEMY, "Enemy", Some(enemy_paint)));
     for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
         b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
     }
     let mut runs: Vec<(i32, u32, Option<i32>, Tile)> = Vec::new();
     for region in ordered {
         let key = region.to_string();
-        b.lane(&key, LaneHead::new(region_name(region)));
+        let label = names.get(&region).cloned().unwrap_or_else(|| partial_region_name(region, &missing_name_why));
+        b.lane(&key, LaneHead::new(label));
         if let Some(lane) = lanes.get_mut(&region) {
             runs.extend(lane.runs.drain(..).map(|(start, end, tile)| (start, region, end, tile)));
         }
@@ -317,8 +369,6 @@ enum Open {
     Held(RowKey, Run),
     Added(usize),
 }
-
-const REHELD: &str = "The chosen country changes slot at this hour, so the lanes are projected again";
 
 pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     let base = model.hour;
@@ -412,7 +462,7 @@ pub static TIMELINE: View = View {
     group: "Navy",
     label: "Timeline",
     family: Family::HeatLanes,
-    reads: READS,
+    reads: TIMELINE_READS,
     options: OPTIONS,
     choose: Some(Choose { option: views::common::COUNTRY.name, prompt: CHOOSE_PROMPT }),
     program: Program::HeatLanes(Stepping { project, step, trailing: |_| None }),
@@ -423,10 +473,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::supremacy::{REGION_NAME_MISSING, series_key};
+    use crate::supremacy::{series_key, table_columns};
     use dataset::State;
     use dataset::chart_read::{self, Edge, Source};
     use dataset::level::{self, LEVELS, bucket_start, level_span};
+    use dataset::rows::count;
     use dataset::stream::{Dark, Reading};
     use dataset::stream_out::SeriesOut;
     use replay_data::rows::NavalRegionControlRow;
@@ -441,16 +492,37 @@ mod tests {
     }
 
     fn countries_state(entries: &[(u32, &str, &str)]) -> Arc<State> {
-        holders_state(&entries.iter().map(|&(slot, tag, name)| (slot, tag, name, 0, None)).collect::<Vec<_>>())
+        let mut table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        for &(slot, tag, name) in entries {
+            let art = Cell::Art(dataset::art::flag([tag], tag));
+            table.push(RowKey::new(format!("{tag}#{slot}")), vec![known(name), Cell::Paint(Paint::Series(slot as u8)), art, known(tag)]).unwrap();
+        }
+        Arc::new(dataset::testing::holders_of(&State::new(table), 0))
     }
 
-    fn holders_state(entries: &[(u32, &str, &str, i32, Option<i32>)]) -> Arc<State> {
-        let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
-        let n = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
-        for &(slot, tag, name, first, last) in entries {
-            let art = Cell::Art(dataset::art::flag([tag], tag));
-            let cells = vec![known(name), Cell::Paint(Paint::Series(slot as u8)), art, known(tag), n(i64::from(slot)), n(i64::from(first)), last.map_or(Cell::Empty, |l| n(i64::from(l)))];
-            table.push(RowKey::new(format!("{tag}#{slot}@{first}")), cells).unwrap();
+    fn supremacy_names(entries: &[(u32, &str)]) -> Arc<State> {
+        let mut table = Table::new(table_columns());
+        let zero = Cell::Value(Value::known(Fixed::ZERO));
+        for &(region, name) in entries {
+            table
+                .push(
+                    RowKey::new(format!("4>{region}")),
+                    vec![
+                        count(Some(4), None, None),
+                        count(Some(i64::from(region)), None, None),
+                        known(name),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                        zero.clone(),
+                    ],
+                )
+                .unwrap();
         }
         Arc::new(State::new(table))
     }
@@ -558,29 +630,30 @@ mod tests {
             }
             out.lit();
             if h < 32 {
-                out.set(k_own_7, Reading::Value(7_500));
-                out.set(k_every_7, Reading::Value(1_000));
+                out.set(k_own_7, Reading::Value(i64::from(CONTROL_FRIENDLY)));
+                out.set(k_every_7, Reading::Value(i64::from(CONTROL_ENEMY)));
             } else if h < 70 {
-                out.set(k_own_7, Reading::Value(2_500));
-                out.set(k_every_7, Reading::Value(1_000));
+                out.set(k_own_7, Reading::Value(i64::from(CONTROL_ENEMY)));
+                out.set(k_every_7, Reading::Value(i64::from(CONTROL_CONTESTED)));
             } else {
-                out.set(k_own_7, Reading::Value(8_000));
-                out.set(k_every_7, Reading::Value(1_000));
+                out.set(k_own_7, Reading::Value(i64::from(CONTROL_FRIENDLY)));
+                out.set(k_every_7, Reading::Value(i64::from(CONTROL_CONTESTED)));
             }
             if h < 48 {
-                out.set(k_every_9, Reading::Value(0));
+                out.set(k_every_9, Reading::Value(i64::from(CONTROL_CONTESTED)));
             } else {
                 out.set(k_every_9, Reading::Missing(Arc::from("Dominance owner unresolved")));
             }
-            out.set(k_other_11, Reading::Value(10_000));
+            out.set(k_other_11, Reading::Value(i64::from(CONTROL_FRIENDLY)));
             if h >= 72 {
-                out.set(k_own_12, Reading::Value(5_000));
+                out.set(k_own_12, Reading::Value(i64::from(CONTROL_CONTESTED)));
             }
         });
 
         let mut played = Played::open(&mut source, 0, 68, 4);
         let countries = countries_state(&[(4, "KQA", "Zedland"), (5, "KQB", "Bexmark")]);
-        let sides = [Side::Read(countries)];
+        let places = supremacy_names(&[(7, "Outer Reef")]);
+        let sides = [Side::Read(countries), Side::Read(places)];
         let beside = Beside::new(TIMELINE.beside(), &sides);
         let options = TIMELINE.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
 
@@ -588,14 +661,17 @@ mod tests {
         let lane_keys: Vec<&str> = model_68.lanes.rows().iter().map(|r| r.key.as_str()).collect();
         assert_eq!(lane_keys, ["7", "9"], "other viewer's region 11 is excluded, region 12 has not entered by hour 68");
         let name_col = model_68.lanes.column("name").unwrap();
-        assert!(matches!(model_68.lanes.cell(0, name_col), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 7" && reason.as_str() == REGION_NAME_MISSING));
+        assert_eq!(model_68.lanes.cell(0, name_col), &known("Outer Reef"));
+        assert!(matches!(model_68.lanes.cell(1, name_col), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 9" && reason.as_str() == REGION_NAME_ABSENT));
+        assert_eq!(model_68.spec.0.categories.len(), 3);
         assert_eq!(model_68.spec.0.gaps.len(), 1);
         assert_eq!((model_68.spec.0.gaps[0].first, model_68.spec.0.gaps[0].last), (48, 63));
 
         let runs_7: Vec<_> = model_68.runs.rows().filter_map(|r| r.cells.first()).filter(|r| r.lane == RowKey::from("7")).collect();
-        assert!(runs_7.iter().any(|r| r.tile == Tile::Level(Value::known(Fixed::from_i64(7_500, 2).unwrap()))), "viewer row overrides EVERY_VIEWER row");
-        assert!(runs_7.iter().any(|r| r.tile == Tile::Level(Value::known(Fixed::from_i64(2_500, 2).unwrap()))));
+        assert!(runs_7.iter().any(|r| r.tile == Tile::Category(Arc::from(CAT_FRIENDLY))), "viewer row overrides EVERY_VIEWER row");
+        assert!(runs_7.iter().any(|r| r.tile == Tile::Category(Arc::from(CAT_ENEMY))));
         let runs_9: Vec<_> = model_68.runs.rows().filter_map(|r| r.cells.first()).filter(|r| r.lane == RowKey::from("9")).collect();
+        assert!(runs_9.iter().any(|r| r.tile == Tile::Category(Arc::from(CAT_CONTESTED))));
         assert!(runs_9.iter().any(|r| matches!(&r.tile, Tile::Level(Value::NotRecorded(why)) if why.as_str().contains("Dominance owner unresolved"))));
 
         let mut stepped = model_68;
@@ -614,7 +690,8 @@ mod tests {
     #[test]
     fn timeline_refuses_missing_country_unheld_tag_and_non_series_slice() {
         let countries = countries_state(&[(4, "KQA", "Zedland")]);
-        let sides = [Side::Read(countries)];
+        let places = supremacy_names(&[]);
+        let sides = [Side::Read(countries), Side::Read(places)];
         let beside = Beside::new(TIMELINE.beside(), &sides);
         let history_window = Window::new(Base::History { from: 0 }, 0, 10, Vec::new());
         let slice = Slice { window: history_window, through: 10 };

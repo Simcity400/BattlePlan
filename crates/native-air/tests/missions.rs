@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bake::testing::{assert_pin, check_dataset, states};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
-use native_air::missions::{self, MISSIONS, REGION_DEFS_WHY, WINGS};
+use native_air::missions::{self, MISSIONS, WINGS};
 use native_air::missions_view;
 use replay_data::rows::{AirMissionCountRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
@@ -15,6 +16,31 @@ use widget_core::{Fixed, Text, TextValue, Value};
 const KRR_ID: u32 = 100;
 const MNN_ID: u32 = 101;
 
+struct RegionDefs;
+
+impl DefinitionSource for RegionDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+
+    fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+        Ok((id == 42).then(|| StrategicRegion {
+            name_key: "ZZ_AIR_42".to_owned(),
+            sea: Ok(false),
+            naval_terrain: None,
+        }))
+    }
+
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"air-missions-defs/v1");
+    }
+}
+
 fn facts() -> Facts {
     let mut identities = Identities::default();
     identities.known(0, 1_000);
@@ -24,7 +50,13 @@ fn facts() -> Facts {
     let mut names = Names::default();
     names.insert("AIRWING_MISSION_TYPE_AIR_SUPERIORITY", "Sky Cover");
     names.insert("AIRWING_MISSION_TYPE_CAS", "Ground Strike");
-    Facts { identities: Arc::new(identities), names: Arc::new(names), ..Facts::default() }
+    names.insert("ZZ_AIR_42", "High Ridge");
+    Facts {
+        identities: Arc::new(identities),
+        names: Arc::new(names),
+        definitions: Arc::new(Definitions::with_source(Arc::new(RegionDefs))),
+        ..Facts::default()
+    }
 }
 
 fn empty_mission_row(slot: u32, region: u32, wings: i64) -> AirMissionCountRow {
@@ -127,9 +159,10 @@ fn missions_dataset_records_regional_counts_localised_labels_unplaced_refusals_r
     assert_eq!(h0.table.columns()[h0.table.column("m1").unwrap()].label.as_ref(), "Ground Strike");
     assert_eq!(h0.table.columns()[h0.table.column("m4").unwrap()].label.as_ref(), "Air mission 5");
 
+    assert_eq!(cell(h0, "KRR#0/42", dataset::NAME.key), &Cell::Text(TextValue::Known(Text::new("High Ridge").unwrap())));
     assert!(matches!(
-        cell(h0, "KRR#0/42", dataset::NAME.key),
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 42" && reason.as_str() == REGION_DEFS_WHY
+        cell(h0, "KRR#0/77", dataset::NAME.key),
+        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Region 77" && reason.as_str().contains("absent")
     ));
     assert_eq!(cell(h0, "KRR#0/42", WINGS.key), &Cell::Value(Value::known(Fixed::from(3))));
     assert_eq!(cell(h0, "KRR#0/42", "m0"), &Cell::Value(Value::known(Fixed::from(100))));
@@ -182,5 +215,5 @@ fn missions_dataset_is_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&missions::DATASET);
     let instance = MISSIONS.instance(MISSIONS.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 6]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 6], 1, "4488 bytes 242b49d62ffb74fbaef0bbe83c215fa9764a3ddf5a8c33503bc2da51d3fa391a");
+    assert_pin(&campaign, reg, &instance, &[3, 6], 2, "4187 bytes 780fcf2dae1b027e42e772f5b999d1dc20b4b7646bf0fbea9151a47ae1d0d2f3");
 }

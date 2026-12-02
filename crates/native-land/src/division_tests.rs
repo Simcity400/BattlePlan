@@ -1,0 +1,512 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::testing::{Campaign, recording, snapshot};
+use dataset::{Facts, Instance, Names, Registration, State};
+use replay_data::rows::{
+    DivisionEquipmentCountRow, DivisionEquipmentTemplateRow, DivisionTemplateIconRow, DivisionTemplateRow, LexicalTokenRow, Recorded, TableId, TemplateGrids, TemplateSettings, TemplateSubunit,
+};
+use timeline::Span;
+use views::{OptionValue, Program, View};
+use widget_core::model::{Cell, RowKey};
+use widget_core::{Fixed, TextValue, Value};
+use widget_table::TableModel;
+
+pub(crate) const KRR: u32 = 100;
+pub(crate) const MNN: u32 = 101;
+pub(crate) const SECOND_LINK: u32 = 150;
+
+pub(crate) fn instance(descriptor: &'static dataset::Descriptor) -> Instance {
+    descriptor.instance(descriptor.defaults())
+}
+
+pub(crate) fn states(campaign: &Campaign, dataset: &'static dataset::Dataset) -> BTreeMap<i32, State> {
+    bake::testing::states(campaign, Registration::Chain(dataset), &instance(dataset.descriptor))
+}
+
+pub(crate) fn row(state: &State, key: &str) -> Option<usize> {
+    state.table.position(&RowKey::from(key))
+}
+
+pub(crate) fn cell<'a>(state: &'a State, key: &str, column: &str) -> &'a Cell {
+    let at = state.table.column(column).unwrap_or_else(|| panic!("no column {column}"));
+    state.table.cell(row(state, key).unwrap_or_else(|| panic!("no row {key}; have {:?}", state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>())), at)
+}
+
+pub(crate) fn text(cell: &Cell) -> Option<String> {
+    match cell {
+        Cell::Text(TextValue::Known(text)) => Some(text.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+pub(crate) fn why(cell: &Cell) -> String {
+    match cell {
+        Cell::Text(TextValue::NotRecorded(why) | TextValue::Partial { reason: why, .. }) => why.as_str().to_owned(),
+        Cell::Value(value) => value.reason().map(|r| r.as_str().to_owned()).unwrap_or_else(|| panic!("{value:?} gives no reason")),
+        other => panic!("{other:?} gives no reason"),
+    }
+}
+
+pub(crate) fn value(cell: &Cell) -> &Value {
+    cell.value().unwrap_or_else(|| panic!("{cell:?} holds no value"))
+}
+
+pub(crate) fn whole(n: i128) -> Value {
+    Value::known(Fixed::integer(n))
+}
+
+pub(crate) fn program(view: &View) -> views::PerHour<TableModel> {
+    match view.program {
+        Program::Table(program) => program,
+        _ => panic!("{} is a table", view.kind),
+    }
+}
+
+pub(crate) fn chosen(view: &'static View, tag: &str) -> views::Options {
+    view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from(tag))))]).unwrap()
+}
+
+macro_rules! holders {
+    ($s:expr) => {{
+        dataset::testing::snapshot($s, replay_data::rows::TableId::TagHolders, &[dataset::testing::holder("KRR", 0, 0, $crate::division_tests::KRR), dataset::testing::holder("MNN", 1, 1, $crate::division_tests::MNN)]);
+        dataset::testing::snapshot($s, replay_data::rows::TableId::TagNames, &[replay_data::rows::TagNameRow { number: 0, tag: b"KRR".to_vec() }, replay_data::rows::TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        dataset::testing::snapshot(
+            $s,
+            replay_data::rows::TableId::CountryLinks,
+            &[
+                replay_data::rows::CountryLinkRow { id: $crate::division_tests::KRR, canonical_slot: 0 },
+                replay_data::rows::CountryLinkRow { id: $crate::division_tests::MNN, canonical_slot: 1 },
+                replay_data::rows::CountryLinkRow { id: $crate::division_tests::SECOND_LINK, canonical_slot: 0 },
+            ],
+        );
+    }};
+}
+
+pub(crate) fn literal(token: u32, text: &str) -> LexicalTokenRow {
+    LexicalTokenRow { token, literal: text.as_bytes().to_vec() }
+}
+
+fn unit(token: u32, count: i32) -> TemplateSubunit {
+    TemplateSubunit { token, local: 0, count }
+}
+
+fn icon(template: u64, grids: TemplateGrids, settings: Option<TemplateSettings>) -> DivisionTemplateIconRow {
+    DivisionTemplateIconRow {
+        template,
+        priority_unit: 3,
+        priority_unit_name: b"zinfantry".to_vec(),
+        custom_icon: -1,
+        base_width: Recorded::Value(Some(1_850_000)),
+        grids: Recorded::Value(grids),
+        settings: settings.map_or(Recorded::NotRecorded, |s| Recorded::Value(Some(Arc::new(s)))),
+        ..Default::default()
+    }
+}
+
+fn settings(roster_ordinal: u32, priority: i32, obsolete: u8) -> TemplateSettings {
+    TemplateSettings { roster_ordinal, priority, obsolete, ..Default::default() }
+}
+
+pub(crate) fn names() -> Names {
+    let mut names = Names::default();
+    for (key, text) in [("ZZ_TPL_LINE", "Plain Line"), ("KRR_ZZ_TPL_LINE", "Korr Line"), ("zq_inf", "Zinf"), ("zq_eng", "Zeng"), ("zq_rec", "Zrec"), ("TEMPLATE_PRIO_1", "Zmedium")] {
+        names.insert(key, text);
+    }
+    names
+}
+
+const REFUSED: u32 = 5;
+const UNREAD: u32 = 10;
+
+fn templates_campaign() -> Campaign {
+    let recording = recording(1, |s, h| {
+        holders!(s);
+        snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_inf"), literal(8, "zq_eng"), literal(9, "zq_rec"), literal(11, "zq_odd")]);
+        if h != REFUSED {
+            let named = |template: u64, owner: u32, name: &str, key: Option<&str>| DivisionTemplateRow { template, owner, name: name.as_bytes().to_vec(), name_key: key.map_or(Recorded::NotRecorded, |k| Recorded::Value(k.as_bytes().to_vec())), ..Default::default() };
+            let roster = [
+                named(500, KRR, "Zed Rifles", None),
+                named(501, SECOND_LINK, "", Some("ZZ_TPL_LINE")),
+                named(502, MNN, "", Some("ZZ_TPL_LINE")),
+                named(503, 999, "Lost Line", None),
+                named(504, 0, "Nobody", None),
+                named(505, KRR, "Old Guard", None),
+            ];
+            snapshot(s, TableId::DivisionTemplates, &roster);
+        }
+        if h != UNREAD {
+            let full = TemplateGrids { regiments: vec![unit(7, 9)], regimental_support: vec![], support: vec![unit(8, 1), unit(9, 2), unit(0, 1)] };
+            let odd = TemplateGrids { regiments: vec![unit(11, 1), unit(7, 3)], ..Default::default() };
+            let unreadable = DivisionTemplateIconRow { model_unreadable: 1, ..icon(502, TemplateGrids::default(), None) };
+            snapshot(s, TableId::DivisionTemplateIcons, &[icon(500, full, Some(settings(1, 1, 0))), icon(501, odd, Some(settings(0, 5, 0))), unreadable, icon(505, TemplateGrids::default(), Some(settings(2, 0, 1)))]);
+        }
+        let count = |slot: u32, unresolved: i64| DivisionEquipmentCountRow { slot, side: DivisionEquipmentCountRow::OWNER, unresolved, ..Default::default() };
+        snapshot(s, TableId::DivisionEquipmentCounts, &[count(0, 0), count(1, i64::from(h >= 3))]);
+        let by = |side: u8, template: u64, divisions: i64| DivisionEquipmentTemplateRow { slot: 0, side, template, divisions: Recorded::Value(divisions), ..Default::default() };
+        snapshot(s, TableId::DivisionEquipmentByTemplate, &[by(DivisionEquipmentCountRow::OWNER, 500, if h >= 2 { 6 } else { 4 }), by(DivisionEquipmentCountRow::HOST, 501, 9)]);
+    });
+    Campaign { facts: Facts { names: Arc::new(names()), ..Facts::default() }, recording, stretches: vec![(0, 0, 6), (0, 9, 12)], span: Span::new(0, 12).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn templates_list_each_countrys_templates_with_their_fielded_divisions_composition_and_settings() {
+    let by_hour = states(&templates_campaign(), &crate::templates::DATASET);
+    let h1 = &by_hour[&1];
+    assert_eq!(text(cell(h1, "500", "name")).as_deref(), Some("Zed Rifles"));
+    assert_eq!(text(cell(h1, "501", "name")).as_deref(), Some("Korr Line"), "a key is named by its owner's own localisation first");
+    assert_eq!(text(cell(h1, "502", "name")).as_deref(), Some("Plain Line"), "and by the plain key when the owner has none");
+    assert_eq!(text(cell(h1, "501", "country")).as_deref(), Some("KRR"), "a template's owner is found through its country link");
+    assert!(matches!(cell(h1, "500", "counter"), Cell::Art(art) if &*art.handle == "unit/1/zinfantry"));
+    assert_eq!(value(cell(h1, "500", "fielded")), &whole(4));
+    assert_eq!(value(cell(&by_hour[&2], "500", "fielded")), &whole(6), "fielded divisions follow the recorded count");
+    assert_eq!(value(cell(h1, "501", "fielded")), &Value::Zero, "divisions counted for a host are not the owner's");
+    assert_eq!(value(cell(h1, "502", "fielded")), &Value::Zero);
+    assert_eq!(why(cell(&by_hour[&3], "502", "fielded")), crate::templates::UNLINKED_DIVISION, "a division without a country link makes the count unknown, never a lower number");
+    assert_eq!(text(cell(h1, "500", "battalions")).as_deref(), Some("Zinf \u{d7}9 \u{b7} Zeng, Zrec \u{d7}2"));
+    assert!(matches!(cell(h1, "501", "battalions"), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Zinf \u{d7}3" && reason.as_str().contains("zq_odd")), "an unnamed sub-unit makes the composition partial: {:?}", cell(h1, "501", "battalions"));
+    assert_eq!(why(cell(h1, "502", "battalions")), crate::templates::MODEL_UNREADABLE);
+    assert_eq!(value(cell(h1, "500", "width")), &Value::known(Fixed::from_i64(1_850_000, 5).unwrap()));
+    assert_eq!(text(cell(h1, "500", "priority")).as_deref(), Some("Zmedium"));
+    assert!(why(cell(h1, "501", "priority")).contains("priority 5 has no proved name"));
+    assert!(why(cell(h1, "502", "priority")).contains("settings were not recorded"));
+    assert!(why(cell(h1, "502", "ordinal")).contains("settings were not recorded"), "an unrecorded roster place is missing, never zero");
+    assert_eq!(value(cell(h1, "505", "obsolete")), &whole(1));
+    assert_eq!(value(cell(h1, "500", "obsolete")), &Value::Zero);
+    for absent in ["503", "504"] {
+        assert!(row(h1, absent).is_none(), "template {absent} is not listed");
+    }
+    assert_eq!(h1.population.unplaced, 1, "a template whose owner has no country link is counted as not placed");
+    assert!(by_hour[&(REFUSED as i32)].missing.as_deref().is_some_and(|why| why.contains("Division templates")), "an hour without the roster is refused, naming it");
+    assert!(by_hour[&7].missing.is_some(), "an hour without a session is refused");
+    assert_eq!(text(cell(&by_hour[&9], "500", "name")).as_deref(), Some("Zed Rifles"), "a new stretch lists the templates again");
+    assert!(why(cell(&by_hour[&(UNREAD as i32)], "500", "battalions")).contains("not read"), "composition not read is missing, with the reason");
+}
+
+#[test]
+fn the_template_table_lists_the_chosen_countrys_templates_in_roster_order_with_obsolete_ones_apart() {
+    let by_hour = states(&templates_campaign(), &crate::templates::DATASET);
+    let h1 = &by_hour[&1];
+    let view = &crate::template_view::TABLE;
+    assert!(program(view)(&view.options(Vec::new()).unwrap(), h1, &h1.population, &views::Beside::NONE, 1).is_err(), "the table asks for a country");
+    let model = program(view)(&chosen(view, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["template", "fielded", "battalions", "width", "priority"]);
+    let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
+    assert_eq!(rows, ["501", "500", "obsolete", "505"], "current templates in roster order, then the obsolete ones under their own row");
+    assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("obsolete"));
+    assert!(model.spec().warnings.iter().any(|w| w.contains("1 template")), "{:?}", model.spec().warnings);
+    let other = program(view)(&chosen(view, "MNN"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
+    let rows: Vec<&str> = (0..other.len()).map(|row| other.rows().key(row).as_str()).collect();
+    assert_eq!(rows, ["status-unknown", "502"], "a template whose settings were not read sits under a row that says so");
+}
+
+#[test]
+fn templates_are_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Chain(&crate::templates::DATASET);
+    let instance = instance(&crate::templates::TEMPLATES);
+    let campaign = templates_campaign();
+    bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
+    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 1, "8556 bytes 686cb7dfe241bfe0ec6a04668f047160ead7b5b38df38920d194de615df79ed6");
+}
+
+fn design_handle(id: u32) -> u64 {
+    (u64::from(id) << 32) | u64::from(replay_data::rows::COMBAT_LOG_VARIANT_TYPE)
+}
+
+fn fixed(units: i64) -> Value {
+    Value::known(Fixed::from_i64(units, 5).unwrap())
+}
+
+const NO_TYPES: u32 = 5;
+const NO_DESIGNS: u32 = 6;
+
+fn equipment_names() -> Names {
+    let mut names = names();
+    names.insert("zq_rifle_kit", "Zeqq rifle kit");
+    names.insert("zq_field_gun", "Zeqq field gun");
+    names
+}
+
+fn by_template(slot: u32, side: u8, template: u64, unknown: i64, needed: Option<i64>, held: i64, need_missing: &str) -> DivisionEquipmentTemplateRow {
+    DivisionEquipmentTemplateRow {
+        slot,
+        side,
+        template,
+        divisions: Recorded::Value(4),
+        unknown: Recorded::Value(unknown),
+        types_short: Recorded::Value(1),
+        manpower: Recorded::Value(9_000),
+        required: Recorded::Value(10_000),
+        hp: Recorded::Value(3_000_000),
+        hp_max: Recorded::Value(4_000_000),
+        needed: needed.map_or(Recorded::NotRecorded, Recorded::Value),
+        held: Recorded::Value(held),
+        need_missing: need_missing.as_bytes().to_vec(),
+        ..Default::default()
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "a fixture row names each recorded figure")]
+fn by_type(slot: u32, side: u8, archetype: Option<u32>, held: i64, needed: Option<i64>, filled: i64, missing: i64, short: i64) -> replay_data::rows::DivisionEquipmentTypeRow {
+    replay_data::rows::DivisionEquipmentTypeRow {
+        slot,
+        side,
+        archetype,
+        held: Recorded::Value(held),
+        needed: needed.map_or(Recorded::NotRecorded, Recorded::Value),
+        filled: Recorded::Value(filled),
+        missing: Recorded::Value(missing),
+        short: Recorded::Value(short),
+        stock: Recorded::NotRecorded,
+    }
+}
+
+fn equipment_campaign() -> Campaign {
+    use replay_data::rows::{CountryAppearanceRow, DivisionEquipmentDesignRow, VariantDefinitionRow};
+    const OWNER: u8 = DivisionEquipmentCountRow::OWNER;
+    const HOST: u8 = DivisionEquipmentCountRow::HOST;
+    let recording = recording(1, |s, h| {
+        holders!(s);
+        snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_rifle_kit"), literal(8, "zq_field_gun")]);
+        snapshot(s, TableId::CountryAppearance, &[CountryAppearanceRow { country: KRR, ..Default::default() }, CountryAppearanceRow { country: MNN, ..Default::default() }]);
+        let variant = |id: u32, name: &str| VariantDefinitionRow { id: design_handle(id), equipment_token: 7, creator_link: KRR, display_name: name.as_bytes().to_vec(), ..Default::default() };
+        snapshot(s, TableId::VariantDefinitions, &[variant(1001, "Zarvel"), variant(1002, "Quillet")]);
+        let count = |slot: u32, side: u8, unknown: i64, unresolved: i64| DivisionEquipmentCountRow { slot, side, unknown: Recorded::Value(unknown), unresolved, ..Default::default() };
+        snapshot(s, TableId::DivisionEquipmentCounts, &[count(0, OWNER, if h >= 3 { 2 } else { 0 }, 0), count(0, HOST, 0, 0), count(1, OWNER, 0, 1), count(5, OWNER, 0, 0)]);
+        if h != NO_TYPES {
+            snapshot(
+                s,
+                TableId::DivisionEquipmentByType,
+                &[
+                    by_type(0, OWNER, None, 50_000_000, None, 0, 0, 0),
+                    by_type(0, OWNER, Some(7), 1_234_500_000, Some(1_500_000_000), 1_200_000_000, 300_000_000, 4),
+                    by_type(0, OWNER, Some(8), 1_000_000, Some(0), 0, 0, 0),
+                    by_type(0, HOST, Some(7), 7_700_000, Some(7_700_000), 7_700_000, 0, 0),
+                    by_type(1, OWNER, Some(7), 100_000_000, Some(200_000_000), 100_000_000, 100_000_000, 1),
+                    by_type(5, OWNER, Some(7), 100_000, Some(100_000), 100_000, 0, 0),
+                ],
+            );
+        }
+        if h != NO_DESIGNS {
+            let design = |archetype: Option<u32>, variant: Option<u32>, held: i64| DivisionEquipmentDesignRow { slot: 0, side: OWNER, archetype, variant, held: Recorded::Value(held) };
+            snapshot(s, TableId::DivisionEquipmentByDesign, &[design(None, None, 50_000_000), design(Some(7), Some(1001), 1_000_000_000), design(Some(7), Some(1002), 234_500_000)]);
+        }
+        let named = |template: u64, owner: u32, name: &str, key: Option<&str>| DivisionTemplateRow { template, owner, name: name.as_bytes().to_vec(), name_key: key.map_or(Recorded::NotRecorded, |k| Recorded::Value(k.as_bytes().to_vec())), ..Default::default() };
+        snapshot(s, TableId::DivisionTemplates, &[named(500, KRR, "Zed Rifles", None), named(501, KRR, "", Some("ZZ_TPL_LINE")), named(502, MNN, "", Some("ZZ_TPL_LINE"))]);
+        snapshot(s, TableId::DivisionTemplateIcons, &[icon(500, TemplateGrids::default(), None)]);
+        let rows = [
+            by_template(0, OWNER, 500, 0, Some(1_000_000), 750_000, ""),
+            by_template(0, OWNER, 501, 1, Some(2_000_000), 500_000, ""),
+            by_template(0, HOST, 500, 0, Some(1), 1, ""),
+            by_template(1, OWNER, 502, 0, None, 0, "Zq need unknown"),
+            by_template(5, OWNER, 500, 0, Some(1), 1, ""),
+        ];
+        snapshot(s, TableId::DivisionEquipmentByTemplate, &rows);
+    });
+    Campaign { facts: Facts { names: Arc::new(equipment_names()), ..Facts::default() }, recording, stretches: vec![(0, 0, 6), (0, 9, 12)], span: Span::new(0, 12).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn division_equipment_lists_each_type_the_divisions_hold_or_need_with_its_designs_beneath() {
+    let by_hour = states(&equipment_campaign(), &crate::equipment::DATASET);
+    let h1 = &by_hour[&1];
+    let keys: Vec<&str> = h1.table.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["s0/unclassified", "s0/unclassified/vnone", "s0/t7", "s0/t7/v1001", "s0/t7/v1002", "s0/t8", "s1/t7"], "owner-side rows only, each design under its type");
+    assert_eq!(text(cell(h1, "s0/t7", "name")).as_deref(), Some("Zeqq rifle kit"));
+    assert_eq!(text(cell(h1, "s0/t7", "country")).as_deref(), Some("KRR"));
+    assert_eq!(value(cell(h1, "s0/t7", "held")), &whole(12_345), "whole items, the fraction cut off");
+    assert_eq!(value(cell(h1, "s0/t7", "needed")), &whole(15_000));
+    assert_eq!(value(cell(h1, "s0/t7", "missing")), &whole(3_000));
+    assert_eq!(value(cell(h1, "s0/t7", "fill")), &fixed(8_000_000), "filled over needed, in points");
+    assert_eq!(value(cell(h1, "s0/t7", "short")), &whole(4));
+    assert_eq!(text(cell(h1, "s0/t7/v1001", "name")).as_deref(), Some("Zarvel"));
+    assert_eq!(text(cell(h1, "s0/t7/v1001", "parent")).as_deref(), Some("s0/t7"));
+    assert!(matches!(cell(h1, "s0/t7/v1001", "art"), Cell::Art(_)));
+    assert_eq!(value(cell(h1, "s0/t7/v1002", "held")), &whole(2_345));
+    assert_eq!(text(cell(h1, "s0/unclassified", "name")).as_deref(), Some("Unclassified equipment"));
+    assert!(why(cell(h1, "s0/unclassified", "needed")).contains("Need not recorded"), "an unrecorded need is missing, never zero");
+    assert!(why(cell(h1, "s0/unclassified", "short")).contains("Need not recorded"));
+    assert!(why(cell(h1, "s0/unclassified/vnone", "name")).contains("names no equipment design"));
+    assert!(matches!(value(cell(h1, "s0/t8", "fill")), Value::NotApplicable(_)), "a type nothing needs has no fill");
+    assert!(matches!(value(cell(h1, "s1/t7", "needed")), Value::Partial { reason, .. } if reason.as_str() == crate::equipment::UNRESOLVED), "a division without a country link makes the need a partial figure");
+    assert_eq!(h1.population.unplaced, 1, "a country no slot holds is counted as not placed");
+    let h3 = &by_hour[&3];
+    assert!(matches!(value(cell(h3, "s0/t7", "needed")), Value::Partial { reason, .. } if reason.as_str() == "2 divisions not recorded"));
+    assert!(matches!(value(cell(h3, "s0/t7", "fill")), Value::Partial { .. }));
+    assert_eq!(value(cell(h3, "s0/t7", "held")), &whole(12_345), "holdings stay whole while some divisions are not compared");
+    assert!(by_hour[&(NO_TYPES as i32)].missing.as_deref().is_some_and(|why| why.contains("Division equipment was not recorded")));
+    let h6 = &by_hour[&(NO_DESIGNS as i32)];
+    assert!(why(cell(h6, "s0/t7", "designs")).contains("Designs held were not recorded"), "designs not recorded are named on the type's row");
+    assert!(row(h6, "s0/t7/v1001").is_none());
+    assert!(by_hour[&7].missing.is_some(), "an hour without a session is refused");
+    assert_eq!(value(cell(&by_hour[&9], "s0/t7", "held")), &whole(12_345), "a new stretch lists the equipment again");
+}
+
+#[test]
+fn template_equipment_lists_each_template_with_its_manpower_strength_and_equipment_fill() {
+    let by_hour = states(&equipment_campaign(), &crate::template_equipment::DATASET);
+    let h1 = &by_hour[&1];
+    let keys: Vec<&str> = h1.table.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["s0/500", "s0/501", "s1/502"]);
+    assert_eq!(text(cell(h1, "s0/500", "name")).as_deref(), Some("Zed Rifles"));
+    assert_eq!(text(cell(h1, "s0/501", "name")).as_deref(), Some("Korr Line"));
+    assert_eq!(text(cell(h1, "s1/502", "name")).as_deref(), Some("Plain Line"));
+    assert!(matches!(cell(h1, "s0/500", "counter"), Cell::Art(_)));
+    assert_eq!(value(cell(h1, "s0/500", "divisions")), &whole(4));
+    assert_eq!(value(cell(h1, "s0/500", "manpower")), &fixed(9_000_000));
+    assert_eq!(value(cell(h1, "s0/500", "strength")), &fixed(7_500_000));
+    assert_eq!(value(cell(h1, "s0/500", "fill")), &fixed(7_500_000));
+    assert_eq!(value(cell(h1, "s0/500", "short")), &whole(1));
+    assert!(matches!(value(cell(h1, "s0/501", "fill")), Value::Partial { value, reason, .. } if *value == Fixed::from_i64(2_500_000, 5).unwrap() && reason.as_str() == "1 division not recorded"));
+    assert_eq!(why(cell(h1, "s1/502", "fill")), "Zq need unknown", "the recorded reason a need is unknown names the missing fill");
+    assert!(matches!(value(cell(h1, "s1/502", "divisions")), Value::Partial { reason, .. } if reason.as_str() == crate::equipment::UNRESOLVED));
+    assert_eq!(h1.population.unplaced, 1);
+    assert!(by_hour[&7].missing.is_some());
+}
+
+#[test]
+fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tables() {
+    let campaign = equipment_campaign();
+    let types = states(&campaign, &crate::equipment::DATASET);
+    let templates = states(&campaign, &crate::template_equipment::DATASET);
+    let (equipment, template) = (&crate::equipment_view::EQUIPMENT, &crate::equipment_view::TEMPLATE);
+    assert_eq!((equipment.kind, equipment.view, equipment.title, equipment.label), ("division-equipment", "equipment", "Division equipment", "By equipment"));
+    assert_eq!((template.kind, template.view, template.title, template.label), ("division-equipment", "template", "Division equipment", "By template"));
+    let h1 = &types[&1];
+    let model = program(equipment)(&chosen(equipment, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["type", "held", "needed", "missing", "fill", "short"]);
+    assert_eq!(model.len(), 6, "only the chosen country's rows");
+    let missing = model.column("missing").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(missing).unwrap(), widget_core::Direction::Descending)), "the largest shortfall first");
+    let row = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7").unwrap();
+    assert!(matches!(model.rows().cell(row, missing), widget_table::TableCell::Figure(f) if f.value == whole(-3_000) && f.alert), "a shortfall shows as a negative count, marked");
+    let design = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7/v1001").unwrap();
+    assert_eq!(model.rows().info(design).parent.as_ref().map(RowKey::as_str), Some("s0/t7"));
+    let h1 = &templates[&1];
+    let model = program(template)(&chosen(template, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["template", "divisions", "manpower", "strength", "fill", "short"]);
+    assert_eq!(model.len(), 2);
+    let fill = model.column("fill").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(fill).unwrap(), widget_core::Direction::Ascending)), "the emptiest template first");
+}
+
+#[test]
+fn division_equipment_is_a_function_of_the_recording_and_pinned() {
+    let campaign = equipment_campaign();
+    for (dataset, digest) in [(&crate::equipment::DATASET, "13015 bytes 290ffa2592db6625d84d4f22477ef7f38c17dd257a4af19bf8753aed5f9ee12d"), (&crate::template_equipment::DATASET, "3783 bytes 3da3b3d50d541642e9edf1a58c4ebae0a39f3134aa74ab54e92131e899c0d04e")] {
+        let registration = Registration::Chain(dataset);
+        let instance = instance(dataset.descriptor);
+        bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
+        bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
+        bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 1, digest);
+    }
+}
+
+const NO_MANPOWER: u32 = 4;
+const NO_LINES: u32 = 5;
+const GRADUATED: u32 = 3;
+
+fn training_campaign() -> Campaign {
+    use replay_data::rows::{DeploymentConveyorRow, DeploymentLineRow, DeploymentManpowerRow};
+    let recording = recording(1, |s, h| {
+        holders!(s);
+        let named = |template: u64, owner: u32, name: &str, key: Option<&str>| DivisionTemplateRow { template, owner, name: name.as_bytes().to_vec(), name_key: key.map_or(Recorded::NotRecorded, |k| Recorded::Value(k.as_bytes().to_vec())), ..Default::default() };
+        snapshot(s, TableId::DivisionTemplates, &[named(500, KRR, "Zed Rifles", None), named(501, MNN, "", Some("ZZ_TPL_LINE"))]);
+        snapshot(s, TableId::DivisionTemplateIcons, &[icon(500, TemplateGrids::default(), None)]);
+        let order = |handle: u64, country: u32, template: u64, ordinal: u32| DeploymentConveyorRow { handle, country, template, ordinal, amount: 1, ..Default::default() };
+        snapshot(s, TableId::DeploymentConveyors, &[order(9001, KRR, 500, 1), order(9002, SECOND_LINK, 501, 0), order(9003, MNN, 501, 0), order(9004, 999, 500, 2)]);
+        if h != NO_LINES {
+            let line = |handle: u64, conveyor: u64, ordinal: u32, training: i64, max: i64, name: &[u8], scripted: u8| DeploymentLineRow {
+                handle,
+                conveyor,
+                ordinal,
+                training_raw: training,
+                max_training_raw: max,
+                custom_name: name.to_vec(),
+                custom_flag_b: scripted,
+                ..Default::default()
+            };
+            let mut lines = vec![line(2, 9001, 1, 100_000, 100_000, b"Iron Wolves", 0), line(3, 9002, 0, 30_000, 0, b"zq_scripted_name", 1)];
+            if h < GRADUATED {
+                lines.push(line(1, 9001, 0, 50_000, 100_000, b"", 0));
+            }
+            snapshot(s, TableId::DeploymentLines, &lines);
+        }
+        if h != NO_MANPOWER {
+            let men = |line: u64, side: u8, ordinal: u32, amount: i32| DeploymentManpowerRow { line, side, ordinal, source_country: KRR, amount };
+            snapshot(s, TableId::DeploymentManpower, &[men(1, 0, 0, 400), men(1, 0, 1, 100), men(1, 1, 0, 500), men(2, 0, 0, 1_000)]);
+        }
+    });
+    Campaign { facts: Facts { names: Arc::new(names()), ..Facts::default() }, recording, stretches: vec![(0, 0, 6), (0, 9, 12)], span: Span::new(0, 12).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
+    let by_hour = states(&training_campaign(), &crate::training::DATASET);
+    let h1 = &by_hour[&1];
+    assert_eq!(text(cell(h1, "o9001", "name")).as_deref(), Some("Zed Rifles"), "an order is named by its template");
+    assert!(matches!(cell(h1, "o9001", "counter"), Cell::Art(_)));
+    assert_eq!(text(cell(h1, "o9002", "name")).as_deref(), Some("Korr Line"), "through its country link, by the country's own key");
+    assert_eq!(text(cell(h1, "o9003", "name")).as_deref(), Some("Plain Line"));
+    assert_eq!(text(cell(h1, "o9003", "country")).as_deref(), Some("MNN"));
+    assert_eq!(value(cell(h1, "o9001", "divisions")), &whole(2));
+    assert_eq!(value(cell(h1, "o9003", "divisions")), &Value::Zero);
+    assert!(matches!(value(cell(h1, "o9001", "training")), Value::NotApplicable(_)));
+    assert_eq!(value(cell(h1, "o9001", "manpower")), &whole(1_500), "an order's manpower is its divisions' added");
+    assert_eq!(value(cell(h1, "o9001", "needed")), &whole(500));
+    assert_eq!(value(cell(h1, "o9001", "ordinal")), &whole(1));
+    assert_eq!(text(cell(h1, "o9001/l1", "parent")).as_deref(), Some("o9001"));
+    assert!(matches!(cell(h1, "o9001/l1", "name"), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Division 1 in training" && reason.as_str() == crate::training::GENERATED), "a generated name is not given, so the division is shown by its place, partial");
+    assert_eq!(text(cell(h1, "o9001/l2", "name")).as_deref(), Some("Iron Wolves"), "a division's own name is shown");
+    assert!(matches!(cell(h1, "o9002/l3", "name"), Cell::Text(TextValue::Partial { reason, .. }) if reason.as_str() == crate::training::SCRIPTED));
+    assert_eq!(value(cell(h1, "o9001/l1", "training")), &fixed(5_000_000), "training over its maximum, in points");
+    assert_eq!(value(cell(h1, "o9001/l2", "training")), &fixed(10_000_000));
+    assert!(why(cell(h1, "o9002/l3", "training")).contains("Maximum training not recorded"), "training without a maximum is missing, never zero");
+    assert_eq!(value(cell(h1, "o9001/l1", "manpower")), &whole(500), "a division's available entries are added");
+    assert_eq!(value(cell(h1, "o9001/l1", "needed")), &whole(500));
+    assert!(row(h1, "o9004").is_none());
+    assert_eq!(h1.population.unplaced, 1, "an order whose country has no link is counted as not placed");
+    let h3 = &by_hour[&(GRADUATED as i32)];
+    assert!(row(h3, "o9001/l1").is_none(), "a division that leaves the queue leaves the table");
+    assert_eq!(value(cell(h3, "o9001", "divisions")), &whole(1));
+    assert_eq!(value(cell(h3, "o9001", "manpower")), &whole(1_000));
+    let h4 = &by_hour[&(NO_MANPOWER as i32)];
+    assert!(why(cell(h4, "o9001/l2", "manpower")).contains("not read whole"), "manpower not recorded is missing, never zero");
+    assert!(why(cell(h4, "o9001", "manpower")).contains("manpower was not read whole"));
+    assert!(by_hour[&(NO_LINES as i32)].missing.as_deref().is_some_and(|why| why.contains("training queue")), "an hour without the lines is refused, naming them");
+    assert!(by_hour[&7].missing.is_some());
+    assert_eq!(value(cell(&by_hour[&9], "o9001", "divisions")), &whole(1), "a new stretch lists the queue again");
+}
+
+#[test]
+fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
+    let by_hour = states(&training_campaign(), &crate::training::DATASET);
+    let h1 = &by_hour[&1];
+    let view = &crate::training_view::TABLE;
+    assert_eq!((view.kind, view.view, view.title, view.label), ("training-queue", "default", "Training queue", "Table"));
+    let model = program(view)(&chosen(view, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
+    let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
+    assert_eq!(keys[1..], ["division", "training", "manpower"]);
+    let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
+    assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
+    assert!(model.rows().info(0).open, "the first order is open");
+    assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("o9001"));
+    let training = model.column("training").unwrap();
+    assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_core::Direction::Descending)));
+    let manpower = model.column("manpower").unwrap();
+    assert!(matches!(model.rows().cell(3, manpower), widget_table::TableCell::Figure(f) if f.value == whole(500) && f.of == Some(whole(500))), "manpower shows what a division holds out of what it needs");
+}
+
+#[test]
+fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
+    let registration = Registration::Chain(&crate::training::DATASET);
+    let instance = instance(&crate::training::TRAINING_QUEUE);
+    let campaign = training_campaign();
+    bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
+    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 1, "6159 bytes 48c774f4cf9182733f62cfcea2ac862d6b148baf5b94276ef211bb675adf2bc7");
+}

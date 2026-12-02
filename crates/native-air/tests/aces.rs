@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use bake::testing::{assert_pin, check_dataset, states};
 use dataset::art::{self, EquipmentIcon};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Facts, Identities, Identity, Names, Registration, State};
-use native_air::aces::{self, ACE_FULL_NAME_WHY, ACES, AIRCRAFT, AIRCRAFT_ART, COUNTRY, COUNTRY_TAG, KILLER, SINCE, STATUS, WING};
+use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State};
+use native_air::aces::{self, ACES, AIRCRAFT, AIRCRAFT_ART, COUNTRY, COUNTRY_TAG, KILLER, SINCE, STATUS, WING};
 use native_air::aces_view;
 use replay_data::rows::{
-    AceDeath, AirAceRow, AirWingRow, CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, Recorded, TableId, TagNameRow, VariantDefinitionRow, WingEquipmentRow,
+    AceDeath, AirAcePortraitInputs, AirAcePresentation, AirAceRow, AirWingRow, CountryAppearanceRow, CountryLinkRow, LexicalTokenRow, Recorded, TableId, TagNameRow, VariantDefinitionRow, WingEquipmentRow,
 };
 use timeline::Span;
 use views::{Beside, OptionValue, Program};
@@ -23,16 +24,71 @@ const WING_ONE: u64 = 501;
 const VAR_ONE: u64 = 2001;
 const VAR_TWO: u64 = 2002;
 
+struct AceNames;
+
+impl NameSource for AceNames {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(match key {
+            "KRR_zq_plane" => Some("Korr Pattern Interceptor".to_owned()),
+            "zq_plane" => Some("Zeqq Interceptor".to_owned()),
+            "ACE_FULL_NAME" => Some("$SUR$, $NAME$".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        let Some(mut text) = self.lookup(key)? else { return Ok(None) };
+        for &(name, arg) in args {
+            if let Arg::Text(value) = arg {
+                text = text.replace(&format!("${name}$"), value);
+            }
+        }
+        Ok(Some(text))
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"air-aces-names/v1");
+    }
+}
+
+struct AceDefs;
+
+impl DefinitionSource for AceDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+
+    fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
+        Ok(match name {
+            "GFX_KRR_ace_Trell_Vorr" => Some(Sprite { texture: Some("gfx/aces/trell.dds".to_owned()), frames: 1 }),
+            "GFX_zz_west_ace_f_0" => Some(Sprite { texture: Some("gfx/aces/west_f_0.dds".to_owned()), frames: 1 }),
+            "GFX_zz_west_ace_f_1" => Some(Sprite { texture: Some("gfx/aces/west_f_1.dds".to_owned()), frames: 1 }),
+            _ => None,
+        })
+    }
+
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"air-aces-defs/v1");
+    }
+}
+
 fn facts() -> Facts {
     let mut identities = Identities::default();
     identities.known(0, 1_000);
     for (index, (tag, name)) in [(0, ("KRR", "Korrland")), (1, ("MNN", "Mennish")), (2, ("QRR", "Qorrland"))] {
         identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: None });
     }
-    let mut names = Names::default();
-    names.insert("KRR_zq_plane", "Korr Pattern Interceptor");
-    names.insert("zq_plane", "Zeqq Interceptor");
-    Facts { identities: Arc::new(identities), names: Arc::new(names), ..Facts::default() }
+    Facts {
+        identities: Arc::new(identities),
+        names: Arc::new(Names::with_source(Arc::new(AceNames))),
+        definitions: Arc::new(Definitions::with_source(Arc::new(AceDefs))),
+        ..Facts::default()
+    }
 }
 
 fn synthetic_aces_campaign() -> Campaign {
@@ -127,6 +183,16 @@ fn synthetic_aces_campaign() -> Campaign {
                     name: b"Holv".to_vec(),
                     surname: b"Nerr".to_vec(),
                     callsign: Vec::new(),
+                    presentation: Recorded::Value(Some(AirAcePresentation {
+                        gender: 1,
+                        pool_index: 3,
+                        definition: None,
+                        portrait: Some(AirAcePortraitInputs {
+                            cached: None,
+                            culture: Some(b"zz_west".to_vec()),
+                            fallback: None,
+                        }),
+                    })),
                     ..Default::default()
                 },
             ];
@@ -170,10 +236,9 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
     let h0 = &by_hour[&0];
     assert_eq!(h0.missing, None);
     assert_eq!(h0.population.unplaced, 0);
-    assert!(matches!(
-        cell(h0, "ace#101", dataset::NAME.key),
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Trell Vorr" && reason.as_str() == ACE_FULL_NAME_WHY
-    ));
+    assert_eq!(cell(h0, "ace#101", dataset::NAME.key), &Cell::Text(TextValue::Known(Text::new("Vorr, Trell").unwrap())));
+    assert_eq!(cell(h0, "ace#101", dataset::ART.key), &Cell::Art(art::sprite("GFX_KRR_ace_Trell_Vorr", "KRR")));
+    assert_eq!(cell(h0, "ace#102", dataset::ART.key), &Cell::Art(art::sprite("GFX_zz_west_ace_f_1", "MNN")));
     assert_eq!(cell(h0, "ace#101", COUNTRY.key), &Cell::Text(TextValue::Known(Text::new("Korrland").unwrap())));
     assert_eq!(cell(h0, "ace#101", COUNTRY_TAG.key), &Cell::Text(TextValue::Known(Text::new("KRR#0").unwrap())));
     assert_eq!(cell(h0, "ace#101", WING.key), &Cell::Text(TextValue::Known(Text::new("Zeqq First Wing").unwrap())));
@@ -194,7 +259,7 @@ fn aces_dataset_tracks_wings_designs_first_seen_deaths_refusals_rekey_and_gap() 
 
     let h4 = &by_hour[&4];
     assert_eq!(cell(h4, "ace#102", STATUS.key), &Cell::Text(TextValue::Known(Text::new("Killed").unwrap())));
-    assert_eq!(cell(h4, "ace#102", KILLER.key), &Cell::Text(TextValue::Known(Text::new("Trell Vorr (Korrland)").unwrap())));
+    assert_eq!(cell(h4, "ace#102", KILLER.key), &Cell::Text(TextValue::Known(Text::new("Vorr, Trell (Korrland)").unwrap())));
 
     let h5 = &by_hour[&5];
     assert_eq!(h5.missing, None);
@@ -240,6 +305,8 @@ fn aces_view_projects_columns_sorts_by_since_warns_and_filters_by_country() {
     let filtered = project(&filtered_opts, h4, &h4.population, &Beside::NONE, 4).unwrap();
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered.rows().key(0).as_str(), "ace#101");
+    let ace_col = filtered.column("ace").unwrap();
+    assert!(matches!(filtered.rows().cell(0, ace_col), widget_table::TableCell::Who(who) if who.art.as_ref() == Some(&art::sprite("GFX_KRR_ace_Trell_Vorr", "KRR"))));
 }
 
 #[test]
@@ -248,5 +315,6 @@ fn aces_dataset_is_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&aces::DATASET);
     let instance = ACES.instance(ACES.defaults());
     check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[4, 9], 1, "6557 bytes 4f7d8f2fd7324b77b60245665a160a3c358dde3fbc75eac9d70eb3edca9648e9");
+    bake::carried::check_dataset(&campaign, reg, &instance, &[4, 9]).unwrap();
+    assert_pin(&campaign, reg, &instance, &[4, 9], 2, "5637 bytes bf2a6fdde6b197508ec0c1f0432dc02224f9ad92494166792c23346245c69fa5");
 }

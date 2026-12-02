@@ -173,62 +173,7 @@ fn tag(bytes: &[u8]) -> Option<&str> {
     Some(tag)
 }
 
-fn gcd(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    a
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Minutes {
-    pub(super) num: u128,
-    pub(super) den: u128,
-}
-
-impl Default for Minutes {
-    fn default() -> Self {
-        Self { num: 0, den: 1 }
-    }
-}
-
-const MINUTES_OVERFLOW: &str = "The exact unpaused time for this window exceeds the supported range.";
-
-impl Minutes {
-    fn add_ticks(&mut self, ticks: u128, frequency: u64) -> Result<(), &'static str> {
-        if ticks == 0 || frequency == 0 {
-            return Ok(());
-        }
-        let den = u128::from(frequency) * 60;
-        let divisor = gcd(ticks, den);
-        let other = Self { num: ticks / divisor, den: den / divisor };
-        *self = self.combine(other, u128::checked_add).ok_or(MINUTES_OVERFLOW)?;
-        Ok(())
-    }
-
-    fn combine(self, other: Self, operation: fn(u128, u128) -> Option<u128>) -> Option<Self> {
-        if other.num == 0 {
-            return Some(self);
-        }
-        let divisor = gcd(self.den, other.den);
-        let left = self.num.checked_mul(other.den / divisor)?;
-        let right = other.num.checked_mul(self.den / divisor)?;
-        let num = operation(left, right)?;
-        let den = (self.den / divisor).checked_mul(other.den)?;
-        let reduce = gcd(num, den);
-        Some(Self { num: num / reduce, den: den / reduce })
-    }
-
-    pub(super) fn is_positive(&self) -> bool {
-        self.num > 0
-    }
-
-    pub(super) fn as_f64(&self) -> f64 {
-        self.num as f64 / self.den as f64
-    }
-}
+pub(super) use game_model::apm::{MINUTES_OVERFLOW, Minutes};
 
 #[derive(Clone, Copy)]
 struct Rate {

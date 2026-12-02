@@ -5,6 +5,7 @@ use views::table::{Shown, TableLook, table};
 use views::{Beside, Family, Gain, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_core::model::Valid;
 use widget_core::{Direction, Format};
+use widget_bars::Bind;
 use widget_table::TableModel;
 use widget_time_chart::TimeChartModel;
 
@@ -31,6 +32,19 @@ pub static LINES: View = View {
     options: views::series::OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+};
+
+pub static RACE: View = View {
+    kind: "game-score",
+    view: "race",
+    title: "Game score",
+    group: "World",
+    label: "Race",
+    family: Family::Bars,
+    reads: &[Read { dataset: &SCORE, params: &[] }, views::series::LABELS],
+    options: views::series::OPTIONS,
+    choose: None,
+    program: Program::Bars(|o| Bind { ranks: true, ..views::common::countries(Bind::race(TOTAL.key), o) }),
 };
 
 const TABLE_LOOK: TableLook = TableLook {
