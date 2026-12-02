@@ -1200,7 +1200,7 @@ fn a_first_bake_fills_the_dashboard_unit_by_unit_before_it_ends() {
 }
 
 #[test]
-fn page_tabs_add_rename_and_delete_a_page_through_the_pages_machine() {
+fn sidebar_pages_add_rename_and_delete_a_page_through_the_pages_machine() {
     use app_shell::arrange::*;
     let run = Run::new("tabs");
     let recording = run.recording("campaign");
@@ -1208,7 +1208,7 @@ fn page_tabs_add_rename_and_delete_a_page_through_the_pages_machine() {
     let steps = script([
         opened(&recording),
         vec![json!({ "press": ADD_PAGE }), frames(2), json!({ "press": NAME }), frames(1), select_all, json!({ "text": "Logistics" }), frames(1), json!({ "press": SAVE }), frames(2), json!({ "snapshot": run.path("added.json") })],
-        vec![json!({ "press": PAGE_MENU }), frames(2), json!({ "press": DELETE_PAGE }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DELETE }), frames(2), json!("settle"), frames(1)],
+        vec![json!({ "press": "Logistics" }), frames(2), json!({ "key": { "name": "F10", "shift": true } }), frames(2), json!({ "press": DELETE_PAGE }), frames(2), json!({ "snapshot": run.path("asking.json") }), json!({ "press": CONFIRM_DELETE }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
     let defaults: Vec<String> = app_shell::catalogue::build().pages.iter().map(|page| page.label.clone()).collect();
@@ -3095,7 +3095,6 @@ const DISABLED_CAPTIONS: &str = "Text that informs is drawn outside any disabled
 const GROUNDS: [&str; 4] = ["panel", "chrome", "overlay", "backdrop"];
 const CHROME: &str = "chrome";
 const PAGE: &str = "backdrop";
-const WIDGET: &str = "panel";
 const CHROME_MENU: &str = "chrome+overlayPlate";
 const PAGE_PLATE: &str = "backdrop+overlayPlate";
 const PLATE: &str = "backdrop+overlayGround+overlayPlate";
@@ -3103,24 +3102,28 @@ const NATIVE: [&str; 5] = ["egui::Slider", ".checkbox(", "egui::ComboBox", "menu
 const VISUALS: [&str; 2] = ["button_ink", "quiet_ink"];
 const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "run", PLATE, &[]),
-    ("chrome.rs", "title", CHROME, &[]),
-    ("chrome.rs", "sidebar", CHROME, &[]),
+    ("chrome.rs", "nav_row", CHROME, &[]),
+    ("chrome.rs", "nav_group", CHROME, &[]),
+    ("chrome.rs", "two_line_row", CHROME, &[]),
+    ("chrome.rs", "brand", CHROME, &[]),
+    ("chrome.rs", "search_row", CHROME, &[]),
     ("chrome.rs", "campaigns", CHROME, &[]),
+    ("chrome.rs", "library", CHROME, &[]),
+    ("chrome.rs", "breadcrumb", CHROME, &[]),
     ("chrome.rs", "history", CHROME, &["button_ink", "quiet_ink"]),
     ("chrome.rs", "history", CHROME_MENU, &[]),
     ("chrome.rs", "playback", CHROME, &[]),
+    ("chrome.rs", "timeline", CHROME, &[]),
     ("chrome.rs", "notices", CHROME, &[]),
     ("chrome.rs", "notices", CHROME_MENU, &["notice_ink", "error_ink", "button_ink"]),
     ("chrome.rs", "page", PAGE, &[]),
     ("chrome.rs", "detail_modal", PLATE, &[]),
     ("map_controls.rs", "segment", CHROME, &[]),
-    ("arrange.rs", "toolbar", PAGE, &[]),
-    ("arrange.rs", "tool", PAGE, &[]),
-    ("arrange.rs", "labelled_tool", PAGE, &[]),
+    ("arrange.rs", "tool", CHROME, &[]),
+    ("arrange.rs", "labelled_tool", CHROME, &[]),
     ("icons.rs", "button", CHROME, &[]),
-    ("popovers.rs", "page_menu", PAGE, &[]),
-    ("popovers.rs", "page_popover", PLATE, &[]),
-    ("popovers.rs", "layout_menu", PAGE, &[]),
+    ("popovers.rs", "page_actions", PLATE, &[]),
+    ("popovers.rs", "layout_menu", CHROME, &[]),
     ("popovers.rs", "layout_popover", PLATE, &[]),
     ("popovers.rs", "speed_menu", CHROME, &[]),
     ("popovers.rs", "speed_popover", PLATE, &[]),
@@ -3155,7 +3158,6 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("components/picker.rs", "picker_row", PLATE, &[]),
     ("components/picker.rs", "picker", PLATE, &[]),
     ("components/picker.rs", "chosen_row", PLATE, &[]),
-    ("settings_page.rs", "nav", CHROME, &[]),
     ("settings_page.rs", "page", PAGE, &[]),
     ("settings_page.rs", "folders", PAGE, &[]),
     ("settings_page.rs", "choice", PAGE, &[]),

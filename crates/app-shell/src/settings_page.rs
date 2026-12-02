@@ -64,15 +64,24 @@ impl Folder {
 
 pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Graphics, "Map"), (Section::Diagnostics, DIAGNOSTICS)];
 
+fn section_icon(section: Section) -> crate::icons::Icon {
+    use crate::icons::Icon;
+    match section {
+        Section::Folders => Icon::Folder,
+        Section::Appearance => Icon::Palette,
+        Section::Graphics => Icon::Map,
+        Section::Updates => Icon::Download,
+        Section::Diagnostics => Icon::Monitor,
+    }
+}
+
 pub fn nav(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
-    ui.add_space(kit.space(scene_style::SpaceRole::Sm));
-    if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, BACK).clicked() {
+    if crate::chrome::nav_row(ui, kit, crate::icons::Icon::ChevronLeft, BACK, false).clicked() {
         acts.push(Act::app(AppEvent::Go(app.back())));
     }
-    ui.separator();
-    kit_ui::group(ui, kit, "Settings");
+    ui.add_space(kit.c.sidebar_pad);
     for &(section, label) in SECTIONS {
-        if kit_ui::row(ui, kit, app.location() == Location::Settings(section), label).clicked() {
+        if crate::chrome::nav_row(ui, kit, section_icon(section), label, app.location() == Location::Settings(section)).clicked() {
             acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
         }
     }

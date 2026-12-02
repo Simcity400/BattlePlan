@@ -309,6 +309,10 @@ pub fn category_icon(category: &str) -> Icon {
     CATEGORY_ICONS.iter().find(|(name, _)| *name == category).map_or(Icon::Layout, |(_, icon)| *icon)
 }
 
+pub fn page_icon(page: &PageId) -> Icon {
+    CATEGORY_ICONS.iter().find(|(name, _)| page_id(name) == *page).map_or(Icon::Layout, |(_, icon)| *icon)
+}
+
 pub fn kind_icon(kind: &str) -> Icon {
     KIND_ICONS.iter().find(|(name, _)| *name == kind).map_or(Icon::Grid, |(_, icon)| *icon)
 }
