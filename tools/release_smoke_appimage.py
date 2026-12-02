@@ -294,8 +294,8 @@ def run_mode(image, label, extra, recording=None):
             headless_data = scratch / "headless-data"
             headless_data.mkdir()
             script = scratch / "smoke.json"
-            snapshot = scratch / "snapshot.json"
-            shot = scratch / "shot.png"
+            snapshot = headless_data / "snapshot.json"
+            shot = headless_data / "shot.png"
             script.write_text(json.dumps([
                 "settle",
                 {"frames": {"count": 1, "dt": 1.0 / 60.0}},
