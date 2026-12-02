@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dataset::log::{self, Amendment, Birth, Filter, LogOut};
+use dataset::log::{self, Amendment, Birth, Filter, IndexAdd, LogOut};
 use dataset::log_read::Cost;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, Kind, Level, Seed, Shape, StreamDataset, stream_key};
@@ -57,7 +57,7 @@ fn written(branch: Span, per_hour: u64, dark: (i32, i32)) -> Vec<(i32, Vec<u8>)>
                 if hour % 100 == 0 {
                     for (born, id, steps) in &mut open {
                         *steps += 1;
-                        out.amend(Amendment { born: *born, id: *id, cells: vec![Cell::Int(-*steps), Cell::Empty], children: Vec::new() });
+                        out.amend(Amendment { born: *born, id: *id, index: Vec::new(), cells: vec![Cell::Int(-*steps), Cell::Empty], children: Vec::new() });
                     }
                     open.retain(|(_, _, steps)| *steps < 3);
                 }
@@ -167,13 +167,22 @@ fn a_log_of_a_million_occurrences_is_read_by_its_window_and_count_and_its_costs_
     assert_eq!(mid_page.total, 23 * (middle + 1) as u64 - if middle >= dark.0 { 23 * u64::try_from((middle.min(dark.1) - dark.0) + 1).unwrap() } else { 0 });
     assert!(seek.occurrences < 2_000, "a seek re-reads only the window: {seek:?}");
 
-    let filter = Some(Filter { column: 1, value: 7 });
+    let filter = Some(Filter::one(1, 7));
     let (found, filtered) = spent(&mut store, |s| ask(s, last, 4, scope(0, 50, filter)));
     let (one, ..) = page(&found);
     assert_eq!(one.total, (0..occurrences).filter(|id| id % COUNTRIES == 7).count() as u64, "the filter is counted from the index");
     assert!(one.rows.iter().all(|row| row.occurrence.index.contains(&(1, 7))));
     assert_eq!(one.rows.len(), 50);
     assert!(filtered.hour_entries < 1_000, "a filtered window reads only the hours whose buckets hold a match: {filtered:?}");
+
+    let wanted = [7u64, 42, 300, 777, 1_499];
+    let many = Some(Filter::new(1, wanted));
+    let (found_many, filtered_many) = spent(&mut store, |s| ask(s, last, 5, scope(0, 50, many)));
+    let (several, ..) = page(&found_many);
+    assert_eq!(several.total, (0..occurrences).filter(|id| wanted.contains(&(id % COUNTRIES))).count() as u64, "a several-value filter is counted from the index");
+    assert!(several.rows.iter().all(|row| row.occurrence.index.iter().any(|&(c, v)| c == 1 && wanted.contains(&v))));
+    assert_eq!(several.rows.len(), 50);
+    assert!(filtered_many.hour_entries < 1_000, "a several-value filtered window reads only the hours whose buckets hold a match: {filtered_many:?}");
 
     let memory = match &found {
         Found::Reading { content: Content::Window(slice), .. } => slice.window.memory(),
@@ -184,7 +193,69 @@ fn a_log_of_a_million_occurrences_is_read_by_its_window_and_count_and_its_costs_
     eprintln!("step one hour: {step:?}");
     eprintln!("seek to the middle: {seek:?}");
     eprintln!("one-country filter at the end: {filtered:?}");
+    eprintln!("five-country filter at the end: {filtered_many:?}");
     eprintln!("memory held by one window: {memory} bytes");
+}
+
+#[test]
+fn a_log_step_rereads_on_a_promoting_amendment_and_counts_multi_value_unions_once() {
+    let branch = Span::new(0, 99).unwrap();
+    let mut out = LogOut::new(&DIARY);
+    let hours: Vec<(i32, Vec<u8>)> = branch_hours(branch)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            match hour {
+                10 => out.born(Birth { id: 0, index: vec![(1, 10)], cells: vec![Cell::Int(10), Cell::Empty], children: Vec::new() }),
+                20 => out.born(Birth { id: 1, index: vec![(1, 20)], cells: vec![Cell::Int(20), Cell::Empty], children: Vec::new() }),
+                30 => out.born(Birth { id: 2, index: vec![(1, 10), (1, 20)], cells: vec![Cell::Int(30), Cell::Empty], children: Vec::new() }),
+                50 => out.amend(Amendment {
+                    born: 10,
+                    id: 0,
+                    index: IndexAdd::of(1, &[10], &[20]).into_iter().collect(),
+                    cells: vec![Cell::Int(50), Cell::Empty],
+                    children: Vec::new(),
+                }),
+                _ => {}
+            }
+            let mut bytes = Vec::new();
+            if hour == branch.first() {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let root = Root::new("diary-promote", branch);
+    store_log(&root, &hours, branch.last());
+    let mut store = root.store();
+
+    let (early, ..) = page(&ask(&mut store, 30, 1, scope(0, 10, Some(Filter::one(1, 20)))));
+    assert_eq!((early.total, early.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>()), (2, vec![30, 20]));
+    let (union, ..) = page(&ask(&mut store, 30, 2, scope(0, 10, Some(Filter::new(1, [10, 20])))));
+    assert_eq!((union.total, union.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>()), (3, vec![30, 20, 10]));
+
+    let held = ask(&mut store, 49, 3, scope(0, 10, Some(Filter::one(1, 20))));
+    let (promoted, ..) = page(&ask(&mut store, 50, 3, scope(0, 10, Some(Filter::one(1, 20)))));
+    drop(held);
+    assert_eq!((promoted.total, promoted.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>()), (3, vec![30, 20, 10]));
+    assert_eq!(promoted.rows[2].occurrence.cells[0], Cell::Int(50), "the promoted row carries its amendment");
+
+    let held = ask(&mut store, 49, 4, scope(0, 10, Some(Filter::one(1, 10))));
+    let (found, cost) = spent(&mut store, |s| ask(s, 50, 4, scope(0, 10, Some(Filter::one(1, 10)))));
+    drop(held);
+    let (still, ..) = page(&found);
+    assert_eq!((still.total, still.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>()), (2, vec![30, 10]));
+    assert_eq!((cost.hour_entries, cost.level_entries), (1, 0), "a step without promotion reads only the new hour");
+
+    let held = ask(&mut store, 49, 5, scope(0, 10, Some(Filter::new(1, [10, 20]))));
+    let (found, cost) = spent(&mut store, |s| ask(s, 50, 5, scope(0, 10, Some(Filter::new(1, [10, 20])))));
+    drop(held);
+    let (both, ..) = page(&found);
+    assert_eq!((both.total, both.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>()), (3, vec![30, 20, 10]));
+    assert_eq!((cost.hour_entries, cost.level_entries), (1, 0), "adding a second matching value to an already-matching row does not re-read");
 }
 
 #[test]

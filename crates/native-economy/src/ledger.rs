@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::designs::{Design, Designs};
 use dataset::fold::{self, Holders, Hour, In, Input, Seed};
-use dataset::log::{Amendment, Birth, Child, LogOut};
+use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
@@ -15,7 +15,7 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 1,
+    version: 2,
     title: "Market ledger",
     shape: Shape::Log,
     key: "One occurrence for every market contract or request the recording saw begin, from its first event; its child rows are the contract's dated events",
@@ -30,7 +30,7 @@ pub static LEDGER: Descriptor = Descriptor {
         ColumnSpec::new("paid", CellKind::Value, "Civilian industry paid by the hour, summed from witnessed payments; a lower bound with the reason when a payment's amount or events were not recorded; on a child row the payment's own amount").label("Paid").unit("CIC").decimals(5),
         ColumnSpec::new("status", CellKind::Text, "Request posted, contract started, contract ended or request ended, by the latest event; not recorded with the reason while events were not recorded since the last one").label("Status"),
         ColumnSpec::new("events", CellKind::Value, "The contract's events recorded by the hour, each a child row").label("Events"),
-        ColumnSpec::new("country", CellKind::Value, "Every country party to the contract when it began, by holder slot: the column a view filters on").indexed(),
+        ColumnSpec::new("country", CellKind::Value, "Every country party to the contract, by holder slot, from the hour each is known: the column a view filters on").indexed(),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -126,7 +126,9 @@ struct Contract {
     events: u64,
     children: Vec<Child>,
     touched: bool,
-    index: Option<Vec<(u8, u64)>>,
+    born_pending: bool,
+    countries: Vec<u64>,
+    pending_countries: Vec<u64>,
 }
 
 fn int(n: i64) -> Cell {
@@ -353,7 +355,7 @@ impl Ledger {
         let named = contracted.as_ref().and_then(|items| items.first()).map(|&(variant, _)| variant).map(|variant| self.design(at, holders, variant));
         let id = self.next;
         self.next += 1;
-        let index = [seller_slot, buyer_slot].into_iter().flatten().map(|slot| (COUNTRY as u8, slot)).collect();
+        let pending_countries = [seller_slot, buyer_slot].into_iter().flatten().collect();
         let contract = Contract {
             born: at.hour,
             date: event.hour,
@@ -373,7 +375,9 @@ impl Ledger {
             events: 0,
             children: Vec::new(),
             touched: true,
-            index: Some(index),
+            born_pending: true,
+            countries: Vec::new(),
+            pending_countries,
         };
         self.contracts.insert(id, contract);
         if let Some(agreement) = event.agreement {
@@ -447,6 +451,9 @@ impl Ledger {
             if let Some(contract) = self.contracts.get_mut(&id) {
                 contract.buyer = cell;
                 contract.buyer_known = slot.is_some();
+                if let Some(slot) = slot {
+                    contract.pending_countries.push(slot);
+                }
                 contract.touched = true;
             }
         }
@@ -518,9 +525,22 @@ impl Ledger {
             contract.touched = false;
             let cells = contract.cells();
             let children = std::mem::take(&mut contract.children);
-            match contract.index.take() {
-                Some(index) => self.out.born(Birth { id, index, cells, children }),
-                None => self.out.amend(Amendment { born: contract.born, id, cells, children }),
+            let added = std::mem::take(&mut contract.pending_countries);
+            if contract.born_pending {
+                contract.born_pending = false;
+                contract.countries = added;
+                contract.countries.sort_unstable();
+                contract.countries.dedup();
+                let index = contract.countries.iter().map(|&slot| (COUNTRY as u8, slot)).collect();
+                self.out.born(Birth { id, index, cells, children });
+            } else {
+                let index: Vec<IndexAdd> = IndexAdd::of(COUNTRY as u8, &contract.countries, &added).into_iter().collect();
+                if let Some(gain) = index.first() {
+                    contract.countries.extend(&gain.added);
+                    contract.countries.sort_unstable();
+                    contract.countries.dedup();
+                }
+                self.out.amend(Amendment { born: contract.born, id, index, cells, children });
             }
         }
         let open: HashSet<u64> = self.open.values().copied().collect();
