@@ -7,7 +7,7 @@ use dataset::{Instance, Level, Recording, Registration, State, StateCodec};
 use timeline::{Cache, CacheKey, Cursor, Quality, Span, StreamCursor};
 
 use crate::drive::{Feed, Folding, Outputs, Readers, Took};
-use crate::{Cost, Opened, fold_of};
+use crate::{Cost, Opened, chain_of};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Verified {
@@ -120,18 +120,18 @@ fn error(error: timeline::Error) -> io::Error {
     io::Error::other(error.to_string())
 }
 
-pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<BTreeMap<i32, Arc<State>>> {
-    let dataset = fold_of(instance)?;
+pub fn fresh(opened: &Opened, registered: &[Registration], instance: &Instance, hours: &[i32]) -> io::Result<BTreeMap<i32, Arc<State>>> {
+    let dataset = chain_of(registered, instance)?;
     let mut wanted: Vec<i32> = hours.to_vec();
     wanted.sort_unstable();
     wanted.dedup();
     let mut out = BTreeMap::new();
     let never = AtomicBool::new(false);
-    opened.source.in_scope(|| {
+    opened.in_scope(|| {
         for chunk in dataset::chunks(opened.span) {
             let inside: Vec<i32> = wanted.iter().copied().filter(|&h| chunk.contains(h)).collect();
             let Some(&last) = inside.last() else { continue };
-            replay(opened, Registration::Chain(dataset), instance, chunk, last, &never, |hour, _, _, fold| {
+            replay(Recorded::of(opened), Registration::Chain(dataset), instance, chunk, last, &never, |hour, _, _, fold| {
                 if inside.binary_search(&hour).is_ok() {
                     out.insert(hour, fold.chain().state());
                 }
@@ -142,9 +142,22 @@ pub fn fresh(opened: &Opened, instance: &Instance, hours: &[i32]) -> io::Result<
     })
 }
 
-fn replay(opened: &Opened, registration: Registration, instance: &Instance, chunk: Span, through: i32, stop: &AtomicBool, mut each: impl FnMut(i32, Took, &Outputs, &mut Folding) -> io::Result<()>) -> io::Result<bool> {
-    let mut folds = vec![Folding::open(registration, instance, &opened.facts)];
-    let mut feed = Readers::new(opened.source.replay_ref().recording(), &opened.recording.segments, &[registration], &opened.facts);
+#[derive(Clone, Copy)]
+pub(crate) struct Recorded<'a> {
+    pub frames: &'a replay_recording::columnar_frames::Recording,
+    pub segments: &'a [(u32, i32, i32)],
+    pub facts: &'a dataset::Facts,
+}
+
+impl<'a> Recorded<'a> {
+    fn of(opened: &'a Opened) -> Self {
+        Self { frames: opened.replay_ref().recording(), segments: &opened.recording.segments, facts: &opened.facts }
+    }
+}
+
+fn replay(read: Recorded<'_>, registration: Registration, instance: &Instance, chunk: Span, through: i32, stop: &AtomicBool, mut each: impl FnMut(i32, Took, &Outputs, &mut Folding) -> io::Result<()>) -> io::Result<bool> {
+    let mut folds = vec![Folding::open(registration, instance, read.facts)];
+    let mut feed = Readers::new(read.frames, read.segments, &[registration], read.facts);
     let mut costs = [Cost::default()];
     let mut outputs = Outputs::default();
     for hour in chunk.first()..=through {
@@ -161,18 +174,18 @@ fn replay(opened: &Opened, registration: Registration, instance: &Instance, chun
     Ok(false)
 }
 
-fn registration(instance: &Instance) -> io::Result<Registration> {
-    catalogue::dataset(instance.name()).ok_or_else(|| io::Error::other(format!("{instance} cannot be verified or compared: it is not a catalogued dataset")))
+fn registration(registered: &[Registration], instance: &Instance) -> io::Result<Registration> {
+    registered.iter().copied().find(|r| r.name() == instance.name()).ok_or_else(|| io::Error::other(format!("{instance} cannot be verified or compared: no fold is registered for it")))
 }
 
-pub fn verify(opened: &Opened, cache: &Cache, instance: &Instance, span: Span, stop: &AtomicBool) -> io::Result<Verified> {
-    let registration = registration(instance)?;
+pub fn verify(opened: &Opened, cache: &Cache, registered: &[Registration], instance: &Instance, span: Span, stop: &AtomicBool) -> io::Result<Verified> {
+    let registration = registration(registered, instance)?;
     let mut out = match registration {
-        Registration::Chain(dataset) => opened.source.in_scope(|| verify_with(&opened.recording, span, cache, instance, stop, |chunk, cursor, out| against_fresh(opened, dataset, instance, chunk, cursor, stop, out)))?,
+        Registration::Chain(dataset) => opened.in_scope(|| verify_with(&opened.recording, span, cache, instance, stop, |chunk, cursor, out| against_fresh(Recorded::of(opened), dataset, instance, chunk, cursor, stop, out)))?,
         Registration::Stream(_) => Verified::default(),
     };
     if registration.streams().is_some() && !out.stopped {
-        opened.source.in_scope(|| verify_streams(opened, cache, registration, instance, span, stop, &mut out))?;
+        opened.in_scope(|| verify_streams(opened, cache, registration, instance, span, stop, &mut out))?;
     }
     Ok(out)
 }
@@ -247,7 +260,7 @@ fn verify_streams(opened: &Opened, cache: &Cache, registration: Registration, in
         if let Some(&(last, _)) = hours.last() {
             let mut stored = hours.iter().peekable();
             let mut seed = Vec::new();
-            let stopped = replay(opened, registration, instance, chunk, last, stop, |hour, _, outputs, fold| {
+            let stopped = replay(Recorded::of(opened), registration, instance, chunk, last, stop, |hour, _, outputs, fold| {
                 let fresh = if hour == chunk.first() {
                     seed.clear();
                     fold.stream_seed(&mut seed);
@@ -336,10 +349,10 @@ pub(crate) fn verify_with(recording: &Recording, span: Span, cache: &Cache, inst
     Ok(out)
 }
 
-pub(crate) fn against_fresh(opened: &Opened, dataset: &'static dataset::Dataset, instance: &Instance, chunk: Span, cursor: &mut Cursor<StateCodec>, stop: &AtomicBool, out: &mut Verified) -> io::Result<bool> {
+pub(crate) fn against_fresh(read: Recorded<'_>, dataset: &'static dataset::Dataset, instance: &Instance, chunk: Span, cursor: &mut Cursor<StateCodec>, stop: &AtomicBool, out: &mut Verified) -> io::Result<bool> {
     let frontier = cursor.frontier();
     let through = frontier.fine_through.max(frontier.coarse_through.unwrap_or(chunk.first()));
-    replay(opened, Registration::Chain(dataset), instance, chunk, through, stop, |hour, took, _, fold| {
+    replay(read, Registration::Chain(dataset), instance, chunk, through, stop, |hour, took, _, fold| {
         let position = if hour == chunk.first() { cursor.seek(hour) } else { cursor.step_to(hour) }.map_err(error)?;
         let day_end = chunk.day_end(chunk.day_of(hour)) == hour;
         if !(took.changed || position.shows == hour || day_end || hour == chunk.first()) {
@@ -390,12 +403,12 @@ pub fn sampled(recording: &Recording, span: Span, cache: &Cache, instance: &Inst
     Ok(out)
 }
 
-pub fn compare(opened: &Opened, cache: &Cache, other: &ReadOnly, instance: &Instance, span: Span, stop: &AtomicBool) -> io::Result<Verified> {
-    compare_in(&opened.recording, span, cache, other, instance, stop)
+pub fn compare(opened: &Opened, cache: &Cache, registered: &[Registration], other: &ReadOnly, instance: &Instance, span: Span, stop: &AtomicBool) -> io::Result<Verified> {
+    compare_in(&opened.recording, span, cache, registered, other, instance, stop)
 }
 
-pub(crate) fn compare_in(recording: &Recording, span: Span, cache: &Cache, other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
-    let registration = registration(instance)?;
+pub(crate) fn compare_in(recording: &Recording, span: Span, cache: &Cache, registered: &[Registration], other: &ReadOnly, instance: &Instance, stop: &AtomicBool) -> io::Result<Verified> {
+    let registration = registration(registered, instance)?;
     let mut out = if registration.chain() { compare_chains(recording, span, cache, other, instance, stop)? } else { Verified::default() };
     if registration.streams().is_some() && !out.stopped {
         compare_streams(recording, span, cache, other, instance, stop, &mut out)?;

@@ -138,7 +138,7 @@ fn a_stream_unit_publishes_and_its_damage_takes_the_manifest_back() {
     let chunk = Span::new(0, 47).unwrap();
     let root = crate::test_fold::temp_dir("stream-publish");
     let cache = Cache::new(&root.0, u64::MAX).unwrap();
-    let manifest = dataset::Manifest { recording: crate::open::recording(vec![7; 8], 1, &[(1, 0, 47)], None), span: chunk };
+    let manifest = dataset::Manifest { recording: crate::opened::recording(vec![7; 8], 1, &[(1, 0, 47)], None), span: chunk };
     let keys = keys("ramp", chunk);
     let publication = crate::Publication::default();
     publication.settle(&cache, &manifest, &[crate::Settled { key: &keys[0].1, chunk, done: Some(Done::Baked), damaged: false, stream: true }]).unwrap();
@@ -460,7 +460,7 @@ fn a_recorded_score_has_the_same_game_units_in_a_bucket_and_at_the_edge() {
 fn extending_a_chunk_inside_its_last_bucket_rebuilds_that_bucket() {
     let registration = native_world::DATASETS[0];
     let instance = registration.descriptor().instance(registration.descriptor().defaults());
-    let recording = crate::open::recording(vec![7; 8], 1, &[(1, 0, 4_319)], None);
+    let recording = crate::opened::recording(vec![7; 8], 1, &[(1, 0, 4_319)], None);
     let (short, full) = (Span::new(0, 4_318).unwrap(), Span::new(0, 4_319).unwrap());
     let root = crate::test_fold::temp_dir("stream-extended");
     let cache = Cache::new(&root.0, u64::MAX).unwrap();

@@ -82,6 +82,7 @@ views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
 dashboard-engine = { path = "crates/dashboard-engine" }
 bake = { path = "crates/bake" }
+bake-app = { path = "crates/bake-app" }
 native-world = { path = "crates/native-world" }
 native-diplomacy = { path = "crates/native-diplomacy" }
 native-land = { path = "crates/native-land" }

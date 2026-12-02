@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use crate::{Done, Ended, Plan, Progress};
+use bake::{Done, Ended, Plan, Progress};
 use dataset::Instance;
 use serde_json::json;
 
@@ -110,7 +110,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
     }
 }
 
-fn skips(total: &crate::Cost) {
+fn skips(total: &bake::Cost) {
     for (count, what) in [
         (total.writer_busy, "were held by another writer and were not baked"),
         (total.in_use, "stayed in use or under eviction by another process, never settled and were not baked"),
@@ -163,7 +163,7 @@ fn execute(args: &[String]) -> io::Result<i32> {
         from: parse(args, "--from")?,
         through: parse(args, "--through")?,
         workers: parse(args, "--workers")?.unwrap_or(1),
-        registered: catalogue::datasets().collect(),
+        registered: crate::registered(),
     };
     let mut withheld = false;
     let report = if args.iter().any(|a| a == "--verify-only") {
@@ -186,7 +186,7 @@ fn execute(args: &[String]) -> io::Result<i32> {
                     Done::Skipped(_) | Done::Stopped => 0,
                 };
             };
-            let ran = crate::bake(&opened, &cache, &run, &progress, &STOP);
+            let ran = bake::bake(&opened, &cache, &run, &progress, &STOP);
             let going = matches!(ran.ended, Ended::Complete | Ended::Skipped | Ended::Withheld(_));
             finished = Some(ran);
             if !going {
@@ -212,12 +212,12 @@ fn execute(args: &[String]) -> io::Result<i32> {
             }
         }
     };
-    let checked = crate::requested(opened.span, plan.through).ok_or_else(|| io::Error::other("--through asks for no chunk of this branch"))?;
+    let checked = bake::requested(opened.span, plan.through).ok_or_else(|| io::Error::other("--through asks for no chunk of this branch"))?;
     let mut differed = false;
     let mut verified = Vec::new();
     if args.iter().any(|a| a == "--verify") {
         for instance in &plan.instances {
-            let v = crate::verify(&opened, &cache, instance, checked, &STOP)?;
+            let v = bake::verify(&opened, &cache, &plan.registered, instance, checked, &STOP)?;
             if v.stopped {
                 return Ok(interrupted_check());
             }
@@ -230,9 +230,9 @@ fn execute(args: &[String]) -> io::Result<i32> {
     }
     let mut compared = Vec::new();
     if let Some(other) = value(args, "--compare") {
-        let other = crate::other_cache_root(&PathBuf::from(other));
+        let other = bake::other_cache_root(&PathBuf::from(other));
         for instance in &plan.instances {
-            let v = crate::compare(&opened, &cache, &other, instance, checked, &STOP)?;
+            let v = bake::compare(&opened, &cache, &plan.registered, &other, instance, checked, &STOP)?;
             if v.stopped {
                 return Ok(interrupted_check());
             }
@@ -254,7 +254,7 @@ fn execute(args: &[String]) -> io::Result<i32> {
         pictures = Some(json!({ "compared": p.compared, "equal": p.equal, "firstDifference": p.first_difference, "notCovered": not_covered }));
     }
     let hours = dataset::hours(opened.span);
-    let total = report.as_ref().map(crate::Report::total).unwrap_or_default();
+    let total = report.as_ref().map(bake::Report::total).unwrap_or_default();
     let costs: Vec<_> = report.iter().flat_map(|r| &r.costs).map(|(name, c)| json!({
         "dataset": name, "hours": c.hours, "tableHours": c.table_hours, "readings": c.readings, "keyframes": c.keyframes, "payloadBytes": c.payload_bytes,
         "writerBusy": c.writer_busy, "inUse": c.in_use, "readersPresent": c.readers_present, "corrupt": c.corrupt, "unsettled": c.unsettled, "rebuilt": c.rebuilt, "damaged": c.damaged,
@@ -291,8 +291,8 @@ mod tests {
         super::instance(text).unwrap()
     }
 
-    fn plan(instances: Vec<Instance>) -> crate::Plan {
-        crate::Plan { instances, from: Some(40), through: None, workers: 2, registered: catalogue::datasets().collect() }
+    fn plan(instances: Vec<Instance>) -> bake::Plan {
+        bake::Plan { instances, from: Some(40), through: None, workers: 2, registered: crate::registered() }
     }
 
     fn labels(instances: &[Instance]) -> Vec<String> {

@@ -425,7 +425,7 @@ fn worker_mode_bakes_a_synthetic_recording_without_app_startup() {
 
     let cache = timeline::Cache::new(&cache_dir, u64::MAX).unwrap();
     let identity = dataset::recording_identity(Path::new(&recording)).unwrap();
-    let source = bake::open_with(Path::new(&recording), &bake::Inputs { branch: None, joins: Default::default(), content_cache: cache_dir.join("content") }).unwrap();
+    let source = bake_app::open_with(Path::new(&recording), &bake_app::Inputs { branch: None, joins: Default::default(), content_cache: cache_dir.join("content") }).unwrap();
     let variants = dataset::chain_variants(&cache, &identity, source.branch, &source.recording.segments).unwrap();
     assert!(!variants.is_empty(), "worker mode wrote discovery for the baked recording");
     let registration = catalogue::dataset("world.factories").unwrap();
@@ -3930,7 +3930,7 @@ fn write_twenty_country_army_table(run: &Run, recording: &str) {
     use std::sync::Arc;
     use widget_core::{Cell, Column, Fixed, Paint, Reason, RowKey, Table, TextValue, Value as WValue};
     let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
-    let opened = bake::open(Path::new(recording), None, None).unwrap();
+    let opened = bake_app::open(Path::new(recording), None, None).unwrap();
     let span = opened.span;
     dataset::write_manifest(&cache, &dataset::Manifest { recording: opened.recording.clone(), span }).unwrap();
     let names = [
@@ -4505,7 +4505,7 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     instances.push(dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let registered = instances.iter().map(|instance| catalogue::dataset(instance.name()).unwrap_or_else(|| panic!("{} is registered", instance.name()))).collect();
     let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
-    let store = bake::open(Path::new(&recording), None, None).unwrap();
+    let store = bake_app::open(Path::new(&recording), None, None).unwrap();
     let plan = bake::Plan { instances, from: None, through: None, workers: 1, registered };
     let baked = bake::bake(&store, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
     assert!(matches!(baked.ended, bake::Ended::Complete), "the bake of the faction campaign failed: {:?}", baked.ended);

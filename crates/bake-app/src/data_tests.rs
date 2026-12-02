@@ -199,9 +199,9 @@ fn check_tables(store: &mut Store, instance: &Instance, from: i32, to: i32, seen
 
 #[test]
 fn a_table_read_prints_the_stores_reading_hour_by_hour_in_json_and_csv() {
-    let campaign = crate::testing::fixed_campaign();
+    let campaign = bake::testing::fixed_campaign();
     let units = [registered("world.holders"), registered("world.countries"), registered("world.factories")];
-    let baked = crate::testing::bake_campaign(&campaign, &units).unwrap();
+    let baked = bake::testing::bake_campaign(&campaign, &units).unwrap();
     let mut store = Store::new(baked.cache.clone(), baked.recording.clone(), baked.span, catalogue::dataset);
     let mut seen = Vec::new();
     for (_, instance) in &units[1..] {
@@ -215,9 +215,9 @@ fn a_table_read_prints_the_stores_reading_hour_by_hour_in_json_and_csv() {
 
 #[test]
 fn a_series_read_prints_each_hour_s_values_named_by_who_held_each_slot() {
-    let campaign = crate::testing::fixed_campaign();
+    let campaign = bake::testing::fixed_campaign();
     let units = [registered("world.holders"), registered("world.score")];
-    let baked = crate::testing::bake_campaign(&campaign, &units).unwrap();
+    let baked = bake::testing::bake_campaign(&campaign, &units).unwrap();
     let mut store = Store::new(baked.cache.clone(), baked.recording.clone(), baked.span, catalogue::dataset);
     let mut seen = Vec::new();
     let score = &units[1].1;
@@ -305,7 +305,7 @@ impl dataset::Stream for Diary {
     }
 }
 
-fn check_log(store: &mut Store, stored: &mut crate::testing::LogBaked, instance: &Instance, from: i32, to: i32, first_hour: i32, seen: &mut Vec<String>) {
+fn check_log(store: &mut Store, stored: &mut bake::testing::LogBaked, instance: &Instance, from: i32, to: i32, first_hour: i32, seen: &mut Vec<String>) {
     let all = || dataset::log_read::Ask { offset: 0, limit: u32::MAX, filter: None };
     let before = if from > first_hour { stored.page(from - 1, all()).total } else { 0 };
     let page = stored.page(to, all());
@@ -374,11 +374,11 @@ fn check_log(store: &mut Store, stored: &mut crate::testing::LogBaked, instance:
 
 #[test]
 fn a_log_read_prints_the_occurrences_born_in_the_hours_asked_as_known_at_the_last() {
-    let campaign = crate::testing::fixed_campaign();
+    let campaign = bake::testing::fixed_campaign();
     let diary = DIARY.instance(DIARY.defaults());
-    let baked = crate::testing::bake_campaign(&campaign, &[(Registration::Stream(&DIARY_SET), diary.clone())]).unwrap();
+    let baked = bake::testing::bake_campaign(&campaign, &[(Registration::Stream(&DIARY_SET), diary.clone())]).unwrap();
     let mut store = Store::new(baked.cache.clone(), baked.recording.clone(), baked.span, with_diary);
-    let mut stored = crate::testing::log(&campaign, Registration::Stream(&DIARY_SET), &diary);
+    let mut stored = bake::testing::log(&campaign, Registration::Stream(&DIARY_SET), &diary);
     let (first, last) = (campaign.span.first(), campaign.span.last());
     let mut seen = Vec::new();
     for (from, to) in [(first, last), (first + 30, first + 120), (first + 60, first + 60), (last, last)] {

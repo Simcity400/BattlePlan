@@ -28,7 +28,7 @@ fn the_program_in_data_mode_bakes_a_table_once_then_reads_it_as_json_and_csv() {
 
     let first = battleplan(&["data", "read", &recording, "world.factories", "--hour", "30", "--data", &data]);
     assert!(first.status.success(), "{:?}: {}", first.status, text(&first.stderr));
-    assert!(text(&first.stderr).contains(bake::data::BAKING), "the first read says on stderr that it bakes: {}", text(&first.stderr));
+    assert!(text(&first.stderr).contains(bake_app::data::BAKING), "the first read says on stderr that it bakes: {}", text(&first.stderr));
     let json: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap_or_else(|e| panic!("the output is JSON: {e}\n{}", text(&first.stdout)));
     let rows = json["readings"][0]["rows"].as_array().expect("a reading at the hour asked");
     let zedland = rows.iter().find(|row| row["key"].as_str().is_some_and(|key| key.starts_with("ZZA"))).unwrap_or_else(|| panic!("a row keyed by the recording's tag: {rows:?}"));
@@ -37,13 +37,13 @@ fn the_program_in_data_mode_bakes_a_table_once_then_reads_it_as_json_and_csv() {
 
     let again = battleplan(&["data", "read", &recording, "world.factories", "--hour", "30", "--format", "csv", "--data", &data]);
     assert!(again.status.success(), "{}", text(&again.stderr));
-    assert!(!text(&again.stderr).contains(bake::data::BAKING), "a baked table is read without baking again: {}", text(&again.stderr));
+    assert!(!text(&again.stderr).contains(bake_app::data::BAKING), "a baked table is read without baking again: {}", text(&again.stderr));
     let csv = text(&again.stdout);
     assert!(csv.lines().any(|line| line.starts_with("30,") && line.contains(",Zedland,military.built,6,recorded")), "{csv}");
 
     let unknown = battleplan(&["data", "read", &recording, "world.factorys", "--hour", "30", "--data", &data]);
     assert_eq!(unknown.status.code(), Some(2));
-    assert!(text(&unknown.stderr).contains(bake::data::UNKNOWN_DATASET) && text(&unknown.stderr).contains("world.factories"), "{}", text(&unknown.stderr));
+    assert!(text(&unknown.stderr).contains(bake_app::data::UNKNOWN_DATASET) && text(&unknown.stderr).contains("world.factories"), "{}", text(&unknown.stderr));
     assert!(unknown.stdout.is_empty());
 
     let listed = battleplan(&["data", "datasets", "--json"]);
