@@ -15,6 +15,9 @@ pub mod casualty_pairs;
 pub mod casualties_between;
 pub mod scoreboard;
 pub mod scoreboard_table;
+pub mod war_view;
+pub mod contributions;
+pub mod contribution_measure;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&occupiers::DATASET),
@@ -26,6 +29,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&casualty_totals::DATASET),
     dataset::Registration::Chain(&casualty_pairs::DATASET),
     dataset::Registration::Chain(&scoreboard::DATASET),
+    dataset::Registration::Chain(&contributions::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -41,6 +45,7 @@ pub static VIEWS: &[&views::View] = &[
     &casualties_between::MATRIX,
     &casualties_between::OPPONENTS,
     &scoreboard_table::TABLE,
+    &contribution_measure::MEASURE_VIEW,
 ];
 
 #[cfg(test)]
@@ -53,3 +58,5 @@ mod tests;
 mod casualties_tests;
 #[cfg(test)]
 mod scoreboard_tests;
+#[cfg(test)]
+mod contributions_tests;
