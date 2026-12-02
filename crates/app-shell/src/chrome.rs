@@ -126,6 +126,8 @@ pub enum Act {
     ActivateDetail { id: app_state::details::DetailId, key: scene_marks::Key },
     FocusDetail { id: app_state::details::DetailId },
     Aircraft(crate::details::aircraft::Action),
+    Lifted(crate::arrange::Lift),
+    Announce(String),
 }
 
 impl Act {
@@ -145,7 +147,6 @@ pub struct Shown<'a> {
     pub tooltip_art: &'a BTreeMap<Arc<str>, egui::TextureId>,
     pub country_flags: &'a BTreeMap<Arc<str>, egui::TextureId>,
     pub row_choices: Option<&'a crate::arrange::RowChoices>,
-    pub columns: &'a [(f32, f32)],
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
     pub header: Option<&'a HeaderShown>,
@@ -375,9 +376,6 @@ impl Chrome {
                     egui::Frame::new().inner_margin(kit.space(SpaceRole::Sm) as i8).show(ui, |ui| crate::arrange::toolbar(ui, &kit, app, &mut acts));
                     let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
                     let editing = crate::arrange::editing(app).is_some();
-                    if editing {
-                        crate::arrange::guides(ui, &kit, rect, shown.columns);
-                    }
                     central = rect;
                     scroll = offset;
                     crate::access::join(ui, shown.semantics, pixels_per_point * zoom, editing, &mut acts);

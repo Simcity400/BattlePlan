@@ -1204,10 +1204,12 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
             country: Some(CountryChip { label: "Following".into(), art: None }),
             views: Some(ViewSwitch { label: "Frontline Force view".into(), choices: vec!["Race".into(), "Lines".into()], current: 0 }),
             zoom: 150,
+            editing: true,
         },
     );
     page.update(&kit.cx(), &at, 1.0 / 60.0, Fades::NONE, |_, _| {});
     let frame = page.hosted(0).frame();
+    assert!(frame.editing, "an edited layout draws each header's grip");
     assert_eq!(frame.title, "Frontline Force");
     assert_eq!(frame.subtitle.as_deref(), Some("Zedland"));
     assert_eq!(frame.country.as_ref().map(|c| c.label.as_str()), Some("Following"));

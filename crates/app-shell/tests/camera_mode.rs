@@ -103,7 +103,6 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         tooltip_art: &empty_art,
         country_flags: &empty_flags,
         row_choices: None,
-        columns: &[],
         cells: None,
         unavailable: &empty_unavailable,
         header: None,
