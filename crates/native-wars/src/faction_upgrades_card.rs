@@ -5,7 +5,7 @@ use views::{Beside, Choose, Family, Options, Population, Program, Read, Side, Vi
 use widget_card::{CardBuilder, CardModel};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, RowKey, Valid};
-use widget_core::{Format, TextValue};
+use widget_core::{Format, TextValue, Value};
 
 use crate::faction_rules::{FACTION_RULES, RULE_SECTION, RULES_STATUS_KEY, SECTION, SINCE, SUBTITLE, UPGRADE_SECTION, UPGRADES_STATUS_KEY};
 use crate::factions::{FACTION, FACTIONS, of_country};
@@ -25,9 +25,14 @@ fn text_cell(cell: &Cell, fallback: &str) -> TextValue {
 
 fn since_text(cell: &Cell) -> TextValue {
     match cell {
-        Cell::Value(value) => match value.exact().and_then(|f| i32::try_from(f.trunc()).ok()) {
-            Some(hour) => widget_card::named(&format!("since {}", format_day(hour))),
-            None => TextValue::NotRecorded(value.reason().cloned().unwrap_or_else(|| reason(NO_SINCE))),
+        Cell::Value(value) => match value {
+            Value::Pending(why) => TextValue::Pending(why.clone()),
+            Value::NotApplicable(why) => TextValue::NotApplicable(why.clone()),
+            Value::NotRecorded(why) => TextValue::NotRecorded(why.clone()),
+            Value::Known(_) | Value::Zero | Value::Partial { .. } => match value.exact().and_then(|f| i32::try_from(f.trunc()).ok()) {
+                Some(hour) => widget_card::named(&format!("since {}", format_day(hour))),
+                None => TextValue::NotRecorded(value.reason().cloned().unwrap_or_else(|| reason(NO_SINCE))),
+            },
         },
         _ => TextValue::NotRecorded(reason(NO_SINCE)),
     }
@@ -264,10 +269,10 @@ mod tests {
 
         let m15 = build(15, "U00").unwrap();
         let fk = crate::factions::key(CINDER);
-        let at = |m: &CardModel, key: &str, col_name: &str| {
+        fn at<'a>(m: &'a CardModel, key: &str, col_name: &str) -> &'a Cell {
             let row = m.rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("no row {key}"));
-            m.rows.cell(row, m.rows.column(col_name).unwrap()).clone()
-        };
+            m.rows.cell(row, m.rows.column(col_name).unwrap())
+        }
         assert_eq!(at(&m15, &format!("{fk}/rule#0"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Iron Charter"));
         assert_eq!(at(&m15, &format!("{fk}/rule#1"), col::FIGURE).text().and_then(TextValue::text).map(|t| t.as_str()), Some(format!("since {}", format_day(10)).as_str()));
         assert_eq!(at(&m15, &format!("{fk}/doctrine#0"), col::SUB).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Shared doctrine"));

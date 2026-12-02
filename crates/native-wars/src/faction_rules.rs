@@ -7,7 +7,7 @@ use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, RowKey};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_core::{Bound, Fixed, Reason, Text, TextValue, Value};
 
 use crate::factions::{FACTION, columns, key, link, text};
 
@@ -109,6 +109,12 @@ enum TrackVal {
     Programme(Option<u32>, u64),
 }
 
+enum LabelPart {
+    Known(String),
+    Degraded(String, Reason),
+    Pending(Reason),
+}
+
 #[derive(Clone, Copy)]
 struct Fields {
     rule_token: usize,
@@ -202,27 +208,34 @@ impl FactionRules {
         };
         match self.names.text(spelling) {
             TextValue::Known(text) | TextValue::Partial { text, .. } => TextValue::Partial { text, reason: reason(fallback_reason), bound: Bound::Partial },
-            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) | TextValue::Pending(_) => match Text::new(spelling) {
+            TextValue::Pending(why) => TextValue::Pending(why),
+            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => match Text::new(spelling) {
                 Ok(text) => TextValue::Partial { text, reason: reason(fallback_reason), bound: Bound::Partial },
                 Err(_) => TextValue::NotRecorded(reason(fallback_reason)),
             },
         }
     }
 
-    fn group_text(&self, tokens: &In<'_>, group: u32) -> (String, Option<String>) {
+    fn group_text(&self, tokens: &In<'_>, group: u32) -> LabelPart {
         match self.fallback_name(tokens, group, "Faction upgrade group", GROUP_DEF_FALLBACK) {
-            TextValue::Known(t) => (t.as_str().to_owned(), None),
-            TextValue::Partial { text, reason, .. } => (text.as_str().to_owned(), Some(reason.as_str().to_owned())),
-            TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why) => ("Upgrade group not recorded".to_owned(), Some(why.as_str().to_owned())),
+            TextValue::Known(t) => LabelPart::Known(t.as_str().to_owned()),
+            TextValue::Partial { text, reason, .. } => LabelPart::Degraded(text.as_str().to_owned(), reason),
+            TextValue::Pending(why) => LabelPart::Pending(why),
+            TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => LabelPart::Degraded("Upgrade group not recorded".to_owned(), why),
         }
     }
 
-    fn subtitle(prefix: &str, group: (String, Option<String>)) -> Cell {
-        let joined = format!("{prefix} \u{00b7} {}", group.0);
-        match (Text::new(joined), group.1) {
+    fn subtitle(left: &str, left_why: Option<&Reason>, group: LabelPart) -> Cell {
+        let (right, right_why) = match group {
+            LabelPart::Known(s) => (s, None),
+            LabelPart::Degraded(s, why) => (s, Some(why)),
+            LabelPart::Pending(why) => return Cell::Text(TextValue::Pending(why)),
+        };
+        let joined = format!("{left} \u{00b7} {right}");
+        match (Text::new(joined), left_why.cloned().or(right_why)) {
             (Ok(text), None) => Cell::Text(TextValue::Known(text)),
-            (Ok(text), Some(why)) => Cell::Text(TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial }),
-            (Err(_), Some(why)) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+            (Ok(text), Some(why)) => Cell::Text(TextValue::Partial { text, reason: why, bound: Bound::Partial }),
+            (Err(_), Some(why)) => Cell::Text(TextValue::NotRecorded(why)),
             (Err(_), None) => Cell::Empty,
         }
     }
@@ -271,7 +284,8 @@ impl FactionRules {
             .unwrap_or_else(|| self.names.text(spelling));
         let named = match resolved {
             TextValue::Known(text) | TextValue::Partial { text, .. } => TextValue::Partial { text, reason: reason(PROJECT_DEF_FALLBACK), bound: Bound::Partial },
-            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) | TextValue::Pending(_) => match Text::new(spelling) {
+            TextValue::Pending(why) => TextValue::Pending(why),
+            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => match Text::new(spelling) {
                 Ok(text) => TextValue::Partial { text, reason: reason(PROJECT_DEF_FALLBACK), bound: Bound::Partial },
                 Err(_) => TextValue::NotRecorded(reason(PROJECT_DEF_FALLBACK)),
             },
@@ -292,18 +306,19 @@ impl FactionRules {
         }
     }
 
-    fn member_name(held: &Holders, slot: u32) -> (String, Option<String>) {
+    fn member_name(held: &Holders, slot: u32) -> LabelPart {
         if let Some(why) = held.holding().refused() {
-            return ("Member name not recorded".to_owned(), Some(why.to_owned()));
+            return LabelPart::Degraded("Member name not recorded".to_owned(), reason(why));
         }
         match held.country(slot) {
             Some(c) => match c.cells[0].text() {
-                Some(TextValue::Known(t)) => (t.as_str().to_owned(), None),
-                Some(TextValue::Partial { text, reason, .. }) => (text.as_str().to_owned(), Some(reason.as_str().to_owned())),
-                Some(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why)) => ("Member name not recorded".to_owned(), Some(why.as_str().to_owned())),
-                None => ("Member name not recorded".to_owned(), Some("No country name recorded".to_owned())),
+                Some(TextValue::Known(t)) => LabelPart::Known(t.as_str().to_owned()),
+                Some(TextValue::Partial { text, reason, .. }) => LabelPart::Degraded(text.as_str().to_owned(), reason.clone()),
+                Some(TextValue::Pending(why)) => LabelPart::Pending(why.clone()),
+                Some(TextValue::NotRecorded(why) | TextValue::NotApplicable(why)) => LabelPart::Degraded("Member name not recorded".to_owned(), why.clone()),
+                None => LabelPart::Degraded("Member name not recorded".to_owned(), reason("No country name recorded")),
             },
-            None => ("Member name not recorded".to_owned(), Some(format!("No country holds slot {slot} at this hour"))),
+            None => LabelPart::Degraded("Member name not recorded".to_owned(), reason(&format!("No country holds slot {slot} at this hour"))),
         }
     }
 
@@ -423,7 +438,7 @@ impl Fold for FactionRules {
                 next_tracked.insert(tk, (tv, since));
                 let fk = key(faction);
                 let name = self.fallback_name(&tokens_in, token, "Faction upgrade", UPGRADE_DEF_FALLBACK);
-                let sub = Self::subtitle("Faction minimum", self.group_text(&tokens_in, group));
+                let sub = Self::subtitle("Faction minimum", None, self.group_text(&tokens_in, group));
                 rows.insert(
                     (3, faction, group, 0, 0),
                     (RowKey::new(format!("{fk}/minimum#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()]),
@@ -451,7 +466,7 @@ impl Fold for FactionRules {
                     }
                     _ => continue,
                 };
-                let (member_label, member_why) = Self::member_name(held, slot);
+                let member = Self::member_name(held, slot);
                 let fk = key(faction);
                 for (group, token) in groups.into_iter().zip(tokens) {
                     let tk = TrackKey::Member(faction, account, slot, group);
@@ -459,8 +474,11 @@ impl Fold for FactionRules {
                     let since = self.since_for(&tk, &tv, self.prev_members, at.fresh, at.hour);
                     next_tracked.insert(tk, (tv, since));
                     let name = self.fallback_name(&tokens_in, token, "Faction upgrade", UPGRADE_DEF_FALLBACK);
-                    let (grp_text, grp_why) = self.group_text(&tokens_in, group);
-                    let sub = Self::subtitle(&member_label, (grp_text, member_why.clone().or(grp_why)));
+                    let sub = match &member {
+                        LabelPart::Known(label) => Self::subtitle(label, None, self.group_text(&tokens_in, group)),
+                        LabelPart::Degraded(label, why) => Self::subtitle(label, Some(why), self.group_text(&tokens_in, group)),
+                        LabelPart::Pending(why) => Cell::Text(TextValue::Pending(why.clone())),
+                    };
                     rows.insert(
                         (4, faction, account, slot, group),
                         (RowKey::new(format!("{fk}/member#{account}#{slot}#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()]),
