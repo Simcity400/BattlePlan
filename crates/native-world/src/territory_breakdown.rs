@@ -7,11 +7,14 @@ use dataset::parts::{self, Row, VALUE};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{TableId, TerritoryRegionTotalRow, TerritoryTotalRow};
-use views::breakdown::{self, Look};
-use views::{Beside, Family, Options, Program, Read, View};
+use views::breakdown::{self, Look, Part};
+use views::common::COUNTRIES;
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
 use widget_breakdown::{BreakdownModel, Form};
 use widget_core::model::{Cell, Column, Valid};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+
+use crate::territory::{BREAKDOWN_RULE, BREAKDOWN_RULE_PARAM, MEASURE, MEASURE_PARAM, info};
 
 pub const WORLD: &str = "world";
 pub const UNHELD: &str = "~unheld";
@@ -34,15 +37,37 @@ pub static TERRITORY_REGIONS: Descriptor = Descriptor {
     version: 1,
     title: "Territory by strategic region",
     shape: Shape::Table,
-    key: "A parts table with one owner, the world (owner world): its whole is the world's controlled states, level 1 is each country by its holder slot (TAG#slot, #slot while unnamed, or ~unheld for land no country holds), and level 2 is each strategic region id (or ~region when unrecorded, or ~unread when reconciled from TerritoryTotals)",
+    key: "A parts table with one owner, the world (owner world): its whole is the world's territory, level 1 is each country by its holder slot (TAG#slot, #slot while unnamed, or ~unheld for land no country holds), and level 2 is each strategic region id (or ~region when unrecorded, or ~unread when reconciled from TerritoryTotals)",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
-    params: &[],
-    missing: "The hour is refused, naming why, while TerritoryRegionTotals is not complete. Zero-state regions are omitted. A state share that is not an exact decimal is shown to six decimals as partial. An unrecorded region count is reconciled against TerritoryTotals when complete, or else kept as not recorded with the country total as a lower bound. A region absent from the recording's definitions or localisation is named partial with its reason; an unnamed holder slot keeps its territory with the reason it has no name",
+    params: &[MEASURE_PARAM, BREAKDOWN_RULE_PARAM],
+    missing: "The hour is refused, naming why, while TerritoryRegionTotals is not complete. Zero-territory regions are omitted. A state share that is not an exact decimal is shown to six decimals as partial. An unrecorded region count is reconciled against TerritoryTotals when complete, or else kept as not recorded with the country total as a lower bound. A region absent from the recording's definitions or localisation is named partial with its reason; an unnamed holder slot keeps its territory with the reason it has no name",
 };
 
-const REGION_COLUMNS: [&str; 2] = ["controlled_states", "controlled_states_denominator"];
+const REGION_COLUMNS: [&str; 10] = [
+    "controlled_provinces",
+    "controlled_victory_points",
+    "controlled_area",
+    "controlled_states",
+    "controlled_states_denominator",
+    "owned_provinces",
+    "owned_victory_points",
+    "owned_area",
+    "owned_states",
+    "owned_states_denominator",
+];
+
+const TOTAL_COLUMNS: [&str; 8] = [
+    "controlled_states",
+    "owned_states",
+    "controlled_provinces",
+    "owned_provinces",
+    "controlled_victory_points",
+    "owned_victory_points",
+    "controlled_area",
+    "owned_area",
+];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &TERRITORY_REGIONS,
@@ -50,12 +75,16 @@ pub static DATASET: Dataset = Dataset {
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::TerritoryRegionTotals, columns: &REGION_COLUMNS, keyed: false },
-        Input { table: TableId::TerritoryTotals, columns: &["controlled_states"], keyed: false },
+        Input { table: TableId::TerritoryTotals, columns: &TOTAL_COLUMNS, keyed: false },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(TerritoryRegions::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |instance, facts| {
+        let measure = instance.params.get(MEASURE_PARAM.name).unwrap_or("states");
+        let rule = instance.params.get(BREAKDOWN_RULE_PARAM.name).unwrap_or("controlled");
+        fold::lent(TerritoryRegions::for_measure(Arc::clone(&facts.names), Arc::clone(&facts.definitions), measure, rule), facts, DATASET.inputs)
+    },
 };
 
 pub const NO_TAG: &str = "No tag names this country at this hour";
@@ -204,7 +233,7 @@ pub struct TerritoryRegions {
     regions: BTreeMap<(u32, u32), Option<Ratio>>,
     totals: Option<BTreeMap<u32, Option<i64>>>,
     num_field: usize,
-    den_field: usize,
+    den_field: Option<usize>,
     total_field: usize,
     seen: u64,
     holder_names: HolderNames,
@@ -213,8 +242,19 @@ pub struct TerritoryRegions {
 
 impl TerritoryRegions {
     pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        Self::for_measure(names, definitions, "states", "controlled")
+    }
+
+    pub fn for_measure(names: Arc<Names>, definitions: Arc<Definitions>, measure: &str, rule: &str) -> Self {
+        let owned = rule == "owned";
+        let meta = info(measure, if owned { "owned" } else { "controlled" });
+        let (den_name, format) = if measure == "states" {
+            (Some(if owned { "owned_states_denominator" } else { "controlled_states_denominator" }), Format::Number(NumberFormat::new(2)))
+        } else {
+            (None, Format::Integer)
+        };
         let columns = COLUMNS.iter().map(|c| match c.kind {
-            CellKind::Value => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
+            CellKind::Value => Column::new(c.key, meta.label).format(format.clone()),
             _ => Column::new(c.key, c.label),
         });
         Self {
@@ -225,9 +265,9 @@ impl TerritoryRegions {
             emitted: BTreeSet::new(),
             regions: BTreeMap::new(),
             totals: None,
-            num_field: fold::column(TableId::TerritoryRegionTotals, "controlled_states"),
-            den_field: fold::column(TableId::TerritoryRegionTotals, "controlled_states_denominator"),
-            total_field: fold::column(TableId::TerritoryTotals, "controlled_states"),
+            num_field: fold::column(TableId::TerritoryRegionTotals, meta.field),
+            den_field: den_name.map(|name| fold::column(TableId::TerritoryRegionTotals, name)),
+            total_field: fold::column(TableId::TerritoryTotals, meta.field),
             seen: u64::MAX,
             holder_names: HolderNames::default(),
             refusal: None,
@@ -483,10 +523,13 @@ impl Fold for TerritoryRegions {
         self.seen = holding.version();
         self.holder_names = names;
 
+        let (num_field, den_field) = (self.num_field, self.den_field);
         let read_ratio = |slot: u32| -> Option<Ratio> {
-            let num = reg.number(self.num_field, slot)?;
-            let den = reg.number(self.den_field, slot)?;
-            Ratio::new(num, den)
+            let num = reg.number(num_field, slot)?;
+            match den_field {
+                Some(den_field) => Ratio::new(num, reg.number(den_field, slot)?),
+                None => Ratio::whole(num),
+            }
         };
         if was_refused || reg.whole || reg.moved {
             self.regions = reg.rows().into_iter().map(|(slot, key)| (((key >> 32) as u32, key as u32), read_ratio(slot))).collect();
@@ -560,10 +603,83 @@ impl Fold for TerritoryRegions {
     }
 }
 
-const LOOK: Look = Look::world("Controlled", NO_WORLD).unit("states");
+pub const FORM: OptionSpec = OptionSpec {
+    name: "form",
+    label: "Layout",
+    kind: OptionKind::Choice { choices: &[("ring", "Ring"), ("parts", "Parts"), ("mosaic", "Mosaic")], default: "ring" },
+};
+
+const BREAKDOWN_OPTIONS: &[OptionSpec] = &[FORM, MEASURE, BREAKDOWN_RULE, COUNTRIES];
+const NO_CHOSEN_TERRITORY: &str = "None of the chosen countries hold territory at this hour.";
+
+fn matches_chosen(part_key: &str, chosen: &[Arc<str>]) -> bool {
+    chosen.iter().any(|want| part_key == &**want || part_key.split_once('#').is_some_and(|(tag, _)| tag == &**want))
+}
+
+fn sum_parts(kept: &[Part]) -> Value {
+    let mut total = Fixed::ZERO;
+    let mut any_measured = false;
+    let mut bound: Option<(widget_core::Reason, Bound)> = None;
+    let mut missing: Option<widget_core::Reason> = None;
+    for part in kept {
+        match &part.value {
+            Value::Known(n) => {
+                any_measured = true;
+                match total.checked_add(n.get()) {
+                    Ok(next) => total = next,
+                    Err(_) => return Value::NotRecorded(reason("The chosen countries' territory does not fit a number the breakdown can show")),
+                }
+            }
+            Value::Zero => {
+                any_measured = true;
+            }
+            Value::Partial { value, reason: why, bound: b } => {
+                any_measured = true;
+                match total.checked_add(*value) {
+                    Ok(next) => total = next,
+                    Err(_) => return Value::NotRecorded(reason("The chosen countries' territory does not fit a number the breakdown can show")),
+                }
+                if bound.as_ref().is_none_or(|(_, held)| *held == Bound::Partial && *b == Bound::AtLeast) {
+                    bound = Some((why.clone(), *b));
+                }
+            }
+            Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => {
+                if missing.is_none() {
+                    missing = Some(why.clone());
+                }
+            }
+        }
+    }
+    match (missing, bound, any_measured) {
+        (Some(why), _, true) if !total.is_zero() => Value::partial(total, why, Bound::AtLeast),
+        (Some(why), _, _) => Value::NotRecorded(why),
+        (None, Some((why, b)), _) => Value::partial(total, why, b),
+        (None, None, true) => Value::known(total),
+        (None, None, false) => Value::Zero,
+    }
+}
 
 fn project(options: &Options, state: &State, _: &views::Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    breakdown::project(&LOOK, Form::Ring, options, state, hour)
+    let meta = info(options.choice(MEASURE.name), options.choice(BREAKDOWN_RULE.name));
+    let look = Look::world(meta.verb, NO_WORLD).unit(meta.unit);
+    let form = match options.choice(FORM.name) {
+        "parts" => Form::Parts,
+        "mosaic" => Form::Mosaic,
+        _ => Form::Ring,
+    };
+    let mut parts = breakdown::read(&look, options, state)?;
+    let chosen = options.countries(COUNTRIES.name);
+    if !chosen.is_empty() {
+        parts.parts.retain(|part| matches_chosen(&part.key, chosen));
+        if parts.parts.is_empty() {
+            parts.whole = Value::Zero;
+            parts.unsplit = Some(NO_CHOSEN_TERRITORY.to_owned());
+        } else {
+            parts.whole = sum_parts(&parts.parts);
+            parts.unsplit = None;
+        }
+    }
+    breakdown::build(&look, form, parts, hour)
 }
 
 pub static DEFAULT: View = View {
@@ -573,8 +689,8 @@ pub static DEFAULT: View = View {
     group: "Diplomacy",
     label: "Ring",
     family: Family::Breakdown,
-    reads: &[Read { dataset: &TERRITORY_REGIONS, params: &[] }],
-    options: &[],
+    reads: &[Read { dataset: &TERRITORY_REGIONS, params: &[("measure", Param::Option("measure")), ("rule", Param::Option("rule"))] }],
+    options: BREAKDOWN_OPTIONS,
     choose: None,
     program: Program::Breakdown(project),
 };

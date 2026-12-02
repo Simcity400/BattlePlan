@@ -695,6 +695,106 @@ fn the_countries_table_keys_each_holder_by_slot_follows_a_holder_change_refuses_
     assert_eq!((keys(&states[6]), states[6].missing.is_none()), (vec!["AAA#3", "BBB#1"], true));
 }
 
+#[test]
+fn army_folds_divisions_manpower_and_strength_in_table_and_series_and_factories_emits_all_three_modes() {
+    let held = recording(2, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
+        snapshot(
+            synthetic,
+            TableId::ArmyTotals,
+            &[ArmyTotalRow {
+                slot: 7,
+                owner_battalions: Recorded::Value(24 + i64::from(hour)),
+                owner_divisions: Recorded::Value(3),
+                owner_manpower: Recorded::Value(25_000),
+                owner_strength_raw: Recorded::Value(1_250_000),
+                host_battalions: Recorded::Value(18),
+                host_divisions: Recorded::Value(2),
+                host_manpower: Recorded::Value(19_000),
+                host_strength_raw: Recorded::NotRecorded,
+            }],
+        );
+        snapshot(
+            synthetic,
+            TableId::CountryFactories,
+            &[CountryFactoriesRow {
+                country: 70,
+                military_total_raw: 10 * 100_000,
+                military_damaged_raw: 2 * 100_000,
+                civilian_total_raw: 8 * 100_000,
+                consumer_goods: 3,
+                ..Default::default()
+            }],
+        );
+    });
+    let owner_states = drive(&held, &crate::army::DATASET, &Facts::default(), &[], 2);
+    assert_eq!(cell(&owner_states[0], "AAA#7", "battalions"), &known(24));
+    assert_eq!(cell(&owner_states[0], "AAA#7", "divisions"), &known(3));
+    assert_eq!(cell(&owner_states[0], "AAA#7", "manpower"), &known(25_000));
+    assert_eq!(cell(&owner_states[0], "AAA#7", "strength"), &Cell::Value(Value::known(Fixed::new(1_250_000, 5).unwrap())));
+    let host_states = drive(&held, &crate::army::DATASET, &Facts::default(), &[("count", "host")], 2);
+    assert_eq!(cell(&host_states[0], "AAA#7", "divisions"), &known(2));
+    assert_eq!(cell(&host_states[0], "AAA#7", "manpower"), &known(19_000));
+    assert!(matches!(cell(&host_states[0], "AAA#7", "strength"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("strength")));
+
+    let mut army_fold = (crate::army::DATASET.open)(&crate::army::ARMY.instance(crate::army::ARMY.defaults()), &Facts::default());
+    let readers: Vec<TableReader> = crate::army::DATASET
+        .inputs
+        .iter()
+        .map(|input| {
+            let cols: Vec<usize> = input.columns.iter().map(|n| fold::column(input.table, n)).collect();
+            let mut r = TableReader::new(&held, 0, input.table, Some(&cols)).unwrap();
+            if input.keyed {
+                r.index_keys();
+            }
+            r.seek(&held, 0).unwrap();
+            r
+        })
+        .collect();
+    let map: Vec<usize> = (0..readers.len()).collect();
+    let before = vec![None; readers.len()];
+    army_fold.hour(&fold::Hour::new(0, true, &readers, &map, &before));
+    let mut seed = Vec::new();
+    army_fold.series().unwrap().take(&mut Vec::new());
+    army_fold.series().unwrap().seed(&mut seed);
+    let records = crate::stream::Decoder::default().hour(0, &seed).unwrap();
+    let mut state = crate::stream_replay::SeriesReplay::default();
+    state.hour(0, &records, |_| {});
+    let part = |p: u32| ((7u64) << 32) | u64::from(p);
+    assert_eq!(state.lines.get(&part(crate::army::PART_BATTALIONS)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(24)));
+    assert_eq!(state.lines.get(&part(crate::army::PART_DIVISIONS)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(3)));
+    assert_eq!(state.lines.get(&part(crate::army::PART_MANPOWER)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(25_000)));
+    assert_eq!(state.lines.get(&part(crate::army::PART_STRENGTH)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(1_250_000)));
+    drop(readers);
+
+    let mut fac_fold = (crate::factories::DATASET.open)(&crate::factories::FACTORIES.instance(crate::factories::FACTORIES.defaults()), &Facts::default());
+    let fac_readers: Vec<TableReader> = crate::factories::DATASET
+        .inputs
+        .iter()
+        .map(|input| {
+            let cols: Vec<usize> = input.columns.iter().map(|n| fold::column(input.table, n)).collect();
+            let mut r = TableReader::new(&held, 0, input.table, Some(&cols)).unwrap();
+            if input.keyed {
+                r.index_keys();
+            }
+            r.seek(&held, 0).unwrap();
+            r
+        })
+        .collect();
+    let fac_map: Vec<usize> = (0..fac_readers.len()).collect();
+    let fac_before = vec![None; fac_readers.len()];
+    fac_fold.hour(&fold::Hour::new(0, true, &fac_readers, &fac_map, &fac_before));
+    let mut fseed = Vec::new();
+    fac_fold.series().unwrap().take(&mut Vec::new());
+    fac_fold.series().unwrap().seed(&mut fseed);
+    let frecords = crate::stream::Decoder::default().hour(0, &fseed).unwrap();
+    let mut fstate = crate::stream_replay::SeriesReplay::default();
+    fstate.hour(0, &frecords, |_| {});
+    assert_eq!(fstate.lines.get(&part(crate::factories::PART_BUILT)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(18)));
+    assert_eq!(fstate.lines.get(&part(crate::factories::PART_AVAILABLE)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(13)));
+    assert_eq!(fstate.lines.get(&part(crate::factories::PART_TOP_BAR)).map(|(r, _)| r), Some(&crate::stream::Reading::Value(16)));
+}
+
 mod lists {
     use std::io;
 

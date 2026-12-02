@@ -1,21 +1,48 @@
+use std::sync::Arc;
+
 use dataset::State;
 use dataset::catalogue::PART;
 use widget_bars::{Bind, Parts};
-use widget_core::Direction;
 use widget_core::model::Valid;
+use widget_core::{Direction, Format, NumberFormat};
 use widget_table::TableModel;
 
 use crate::common::{COUNTRIES, FOLLOW, TOP, countries};
 use crate::table::{Shown, TableLook, table};
 use crate::{Family, OptionKind, OptionSpec, Options, Param, Program, Read, View};
 
-const COUNT_FOR: OptionSpec = OptionSpec {
+pub(crate) const COUNT_FOR: OptionSpec = OptionSpec {
     name: "countFor",
     label: "Expeditionary forces count for",
     kind: OptionKind::Choice { choices: &[("owner", "Owner"), ("host", "Host")], default: "owner" },
 };
+pub(crate) const MEASURE: OptionSpec = OptionSpec {
+    name: "measure",
+    label: "Measure",
+    kind: OptionKind::Choice {
+        choices: &[("battalions", "Battalions"), ("manpower", "Fielded manpower"), ("divisions", "Divisions"), ("strength", "Strength")],
+        default: "battalions",
+    },
+};
+const BY_TYPE: OptionSpec = OptionSpec { name: "byType", label: "Battalions by unit group", kind: OptionKind::Toggle { default: false } };
 const OPTIONS: &[OptionSpec] = &[COUNT_FOR, TOP, FOLLOW, COUNTRIES];
+const RACE_OPTIONS: &[OptionSpec] = &[MEASURE, COUNT_FOR, BY_TYPE, TOP, FOLLOW, COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &dataset::catalogue::ARMY, params: &[("count", Param::Option("countFor"))] }];
+
+fn race(o: &Options) -> Bind {
+    let (column, label, unit, format) = match o.choice(MEASURE.name) {
+        "manpower" => ("manpower", "Fielded manpower", "people", Format::Integer),
+        "divisions" => ("divisions", "Divisions", "divisions", Format::Integer),
+        "strength" => ("strength", "Strength", "strength", Format::Number(NumberFormat::new(2))),
+        _ => ("battalions", "Battalions", "battalions", Format::Integer),
+    };
+    let base = if column == "battalions" && o.toggle(BY_TYPE.name) {
+        Bind::race_with_parts(column, Parts::Prefix(Arc::from(PART)))
+    } else {
+        Bind::race(column)
+    };
+    Bind { ranks: true, label: Some(Arc::from(label)), unit: Some(Arc::from(unit)), format: Some(format), ..countries(base, o) }
+}
 
 pub static RACE: View = View {
     kind: "army-size",
@@ -25,9 +52,9 @@ pub static RACE: View = View {
     label: "Race",
     family: Family::Bars,
     reads: READS,
-    options: OPTIONS,
+    options: RACE_OPTIONS,
     choose: None,
-    program: Program::Bars(|o| Bind { ranks: true, ..countries(Bind::race("battalions"), o) }),
+    program: Program::Bars(race),
 };
 
 pub static MIX: View = View {
