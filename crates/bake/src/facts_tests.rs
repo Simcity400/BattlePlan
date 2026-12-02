@@ -392,3 +392,59 @@ fn a_baked_unit_is_stale_when_control_records_change() {
     assert_eq!(bake_once(&after), vec![crate::Done::Baked], "unit baked before command arrived is baked again after");
     assert_eq!(read_hour(&after, 105), (Some(360), ("Complete".to_owned(), true)));
 }
+
+#[test]
+fn baking_without_a_command_dataset_never_builds_commands() {
+    use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
+    use replay_recording::records::Records;
+
+    use crate::testing::{command_packet, command_span};
+
+    dashboard_base::test_fixtures::game::enter();
+    let root = dir("commands-lazy");
+    let zza = NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
+    let frames = (100..=105).map(|hour| named_frame(hour, &[zza])).collect();
+    let (path, _) = recording_with_facts_frames(&root.0, &[NAMES], frames, true);
+
+    let seed = crate::open(&path, None, None).unwrap();
+    let session = seed.source.replay_ref().sessions[0].clone();
+    let freq = session.qpc_frequency;
+    let spans: Vec<_> = (100..=105)
+        .map(|hour| {
+            let base = u64::try_from(hour - 100).unwrap() * 60 * freq;
+            command_span(base, base + 60 * freq, hour, false)
+        })
+        .collect();
+    let records = Records {
+        controls: vec![command_packet(seed.branch, session.id, 1, 1, 0, spans, |_| {})],
+        ..Default::default()
+    };
+    replay::campaign::writer::revise(
+        &path,
+        seed.source.replay_ref().recording(),
+        &replay::campaign::writer::Addition { records: Some(&records), facts: None },
+        true,
+        3,
+    )
+    .unwrap();
+    drop(seed);
+
+    let opened = crate::open(&path, None, None).unwrap();
+    assert!(!opened.facts.commands.is_loaded(), "open does not eagerly build Facts.commands");
+
+    let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
+    let instance = dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults());
+    let plan = crate::Plan {
+        instances: vec![instance],
+        from: None,
+        through: None,
+        workers: 1,
+        registered: vec![dataset::Registration::Chain(&dataset::factories::DATASET)],
+    };
+    let baked = crate::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
+    assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
+    assert!(!opened.facts.commands.is_loaded(), "baking a plan with no command dataset never builds Facts.commands");
+
+    assert!(opened.facts.commands.recorded());
+    assert!(opened.facts.commands.is_loaded(), "reading Facts.commands builds it on demand");
+}

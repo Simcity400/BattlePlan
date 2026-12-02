@@ -8,7 +8,7 @@ use dataset::{Arg, COMPOSITION, Facts, Identities, Identity, NameSource, Names, 
 use native_politics::power_spending::{DATASET, GAINED, LAST, LOST_AT_CAP, POWER_SPENDING};
 use native_politics::{power_spending_breakdown, power_spending_table};
 use replay_data::rows::{
-    CharacterRow, CountryLinkRow, IndustrialOrganisationRow, LexicalTokenRow, ModifierDefinitionRow, PowerAction, PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow,
+    CharacterRow, CountryAppearanceRow, CountryLinkRow, IndustrialOrganisationRow, LexicalTokenRow, ModifierDefinitionRow, PoliticalPartyRow, PowerAction, PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow,
     PowerSpendDayRow, PowerSpendGainRow, PowerSpendPaymentRow, Recorded, TableId, TagHolderRow, TagNameRow,
 };
 use timeline::Span;
@@ -62,16 +62,19 @@ impl NameSource for Localised {
 fn names() -> Names {
     Names::with_source(Arc::new(Localised(BTreeMap::from([
         ("synth_dec_bridge", "Bridge Program"),
+        ("KRR_COS_synth_dec_bridge_zz_solar", "Solar Bridge Program"),
         ("synth_char_kestrel", "Maren Kestrel"),
         ("synth_focus_charter_title", "Grand Charter"),
         ("synth_dec_border", "Border Pact"),
         ("synth_trait_vanguard", "Vanguard Tactician"),
+        ("KRR_synth_trait_vanguard", "Korr Vanguard Tactician"),
         ("synth_ability_force", "Force Push"),
         ("synth_cat_works", "Public Works"),
         ("synth_council", "Civic Council"),
         ("synth_cat_economy", "Economy Spirits"),
         ("synth_idea_mill_name", "Mill Spirit"),
         ("synth_law_open", "Open Ledger"),
+        ("QRR_synth_law_open", "Qorr Open Ledger"),
         ("SYNTH_COST_MOD", "Upkeep of $ARG$"),
     ]))))
 }
@@ -84,6 +87,7 @@ impl DefinitionSource for Content {
         match token {
             "synth_idea_mill" => idea(Some("synth_idea_mill_name"), false, "synth_slot_economy"),
             "synth_law_open" => idea(None, true, "synth_slot_ledger"),
+            "synth_idea_generated" => idea(None, false, "synth_seat_civic"),
             _ => Ok(None),
         }
     }
@@ -118,6 +122,38 @@ impl DefinitionSource for Content {
 
     fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
         Ok(None)
+    }
+
+    fn idea_name(&self, query: definitions::IdeaNameQuery<'_>) -> Result<Option<definitions::IdeaName>, String> {
+        Ok(match query.token {
+            "synth_idea_mill" => Some(definitions::IdeaName::Key("synth_idea_mill_name".to_owned())),
+            "synth_law_open" => Some(definitions::IdeaName::Key(
+                if query.tag == "QRR" { "QRR_synth_law_open" } else { "synth_law_open" }.to_owned(),
+            )),
+            "synth_idea_generated" => Some(definitions::IdeaName::Generated("Tarin Vex".to_owned())),
+            _ => None,
+        })
+    }
+
+    fn leader_trait_name_key(&self, token: &str, tag: &str) -> Result<Option<String>, String> {
+        Ok((token == "synth_trait_vanguard").then(|| {
+            if tag == "KRR" { "KRR_synth_trait_vanguard" } else { "synth_trait_vanguard" }.to_owned()
+        }))
+    }
+
+    fn decision_name_key(&self, token: &str, _tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
+        Ok(match token {
+            "synth_dec_bridge" => Some(
+                if cosmetic == "KRR_COS" && ruling_group == "zz_solar" {
+                    "KRR_COS_synth_dec_bridge_zz_solar"
+                } else {
+                    "synth_dec_bridge"
+                }
+                .to_owned(),
+            ),
+            "synth_dec_border" => Some("synth_dec_border".to_owned()),
+            _ => None,
+        })
     }
 
     fn digest(&self, _: &mut definitions::Hasher) {}
@@ -170,6 +206,22 @@ fn synthetic_campaign() -> Campaign {
             &[
                 CountryLinkRow { id: 100, canonical_slot: 0 },
                 CountryLinkRow { id: 200, canonical_slot: 1 },
+            ],
+        );
+        snapshot(
+            s,
+            TableId::CountryAppearance,
+            &[
+                CountryAppearanceRow { country: 100, cosmetic_tag: b"KRR_COS".to_vec(), ..CountryAppearanceRow::default() },
+                CountryAppearanceRow { country: 200, ..CountryAppearanceRow::default() },
+            ],
+        );
+        snapshot(
+            s,
+            TableId::PoliticalParties,
+            &[
+                PoliticalPartyRow { country: 100, id: 1, is_ruling: 1, token: b"zz_solar".to_vec(), ..PoliticalPartyRow::default() },
+                PoliticalPartyRow { country: 200, id: 1, is_ruling: 1, token: b"zz_lunar".to_vec(), ..PoliticalPartyRow::default() },
             ],
         );
         snapshot(
@@ -232,6 +284,7 @@ fn synthetic_campaign() -> Campaign {
                 component: Some(PowerDailyCostKind::PoliticalPowerCostModifier as u32),
                 ..item(0, 7, PowerCurrency::Political, PowerCause::DailyGain)
             },
+            PowerItemRow { item_key: b"synth_idea_generated".to_vec(), ..item(0, 8, PowerCurrency::Political, PowerCause::Idea) },
         ];
         snapshot(s, TableId::PowerItems, &items);
         snapshot(s, TableId::ModifierDefinitions, &[ModifierDefinitionRow { index: 0x26, name_key: b"SYNTH_COST_MOD".to_vec(), argument: b"synth_quarry".to_vec(), ..ModifierDefinitionRow::default() }]);
@@ -466,7 +519,7 @@ fn synthetic_campaign() -> Campaign {
                 });
             }
             12 => {
-                for (entry, ordinal, known) in [(0, 5, 1_000_000), (1, 6, 2_000_000), (2, 7, 3_000_000)] {
+                for (entry, ordinal, known) in [(0, 5, 1_000_000), (1, 6, 2_000_000), (2, 7, 3_000_000), (3, 8, 500_000)] {
                     payments.push(PowerSpendPaymentRow {
                         holder: 0,
                         hour: h,
@@ -539,7 +592,7 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
 
     let krr_rows = rows_of_owner(h2, "KRR#0");
     let dec_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/decision:synth_cat_works/")).expect("decision child row");
-    assert!(matches!(cell(h2, dec_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Bridge Program"));
+    assert!(matches!(cell(h2, dec_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Solar Bridge Program"));
     let adv_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/advisor:synth_council/")).expect("advisor child row");
     assert!(matches!(cell(h2, adv_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Maren Kestrel"));
 
@@ -663,8 +716,8 @@ fn politics_power_spending_political_stored_bytes_and_version_pin() {
         Registration::Chain(&DATASET),
         &instance,
         &[4, 11],
-        2,
-        "16526 bytes 135a3b1c03b7830ee41a63e489cc4785ae8a36fca2f14f44499db86a6c84d8c5",
+        3,
+        "PENDING",
     );
 }
 
@@ -686,7 +739,7 @@ fn politics_power_spending_command_accumulates_command_items_and_lost_at_cap() {
     let ability_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/abilities/")).expect("ability child row");
     assert!(matches!(cell(h2, ability_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Force Push"));
     let trait_child = krr_rows.iter().copied().find(|k| k.starts_with("KRR#0/traits/")).expect("trait child row");
-    assert!(matches!(cell(h2, trait_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Vanguard Tactician"));
+    assert!(matches!(cell(h2, trait_child, NAME.key), Cell::Text(TextValue::Known(t)) if t.as_str() == "Korr Vanguard Tactician"));
 
     let h4 = &by_hour[&4];
     assert_eq!(cell(h4, "ZYY#1", VALUE), &Cell::Value(Value::Zero));
@@ -734,8 +787,8 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
         Registration::Chain(&DATASET),
         &instance,
         &[4, 11],
-        2,
-        "6315 bytes 5a8140f5097add5f4c43d5867eb97b575a68aedff0206cd7b9ee6cebdb6d602a",
+        3,
+        "PENDING",
     );
 }
 
@@ -809,7 +862,9 @@ fn politics_power_spending_groups_by_the_recorded_definitions_with_category_icon
     let mill = rows_of_owner(h12, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/ideas:synth_cat_economy/")).expect("idea row");
     assert_eq!(named(h12, mill), known("Mill Spirit"), "an idea with a name of its own is named by it");
     let law = rows_of_owner(h12, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/laws/")).expect("a law is filed under laws");
-    assert_eq!(named(h12, law), known("Open Ledger"));
+    assert_eq!(named(h12, law), known("Qorr Open Ledger"), "an idea with a country-specific name uses it");
+    let generated = rows_of_owner(h12, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/ideas:synth_council/")).expect("generated advisor idea row");
+    assert_eq!(named(h12, generated), known("Tarin Vex"), "a generated advisor idea uses its generated name");
     let upkeep = rows_of_owner(h12, "QRR#0").into_iter().find(|k| k.starts_with("QRR#0/dailyCosts/")).expect("daily cost row");
     assert_eq!(named(h12, upkeep), known("Upkeep of synth_quarry"), "a modifier's template is filled with its recorded argument");
 

@@ -14,6 +14,7 @@ pub const TEXT_ICON_PREFIX: &str = "text-icon/1/";
 
 pub const EQUIPMENT_POOL_REASON: &str = "Equipment icon uses a graphics pool chosen from country, ideology, culture, faction and continent at the hour";
 pub const EQUIPMENT_FALLBACK_REASON: &str = "Equipment icon uses fallback rules over country, culture, technology and equipment family at the hour";
+pub const EQUIPMENT_TYPE_ABSENT_REASON: &str = "No equipment type icon sprite is defined in the recording's content";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EquipmentIcon<'a> {
@@ -55,6 +56,19 @@ pub fn equipment(icon: EquipmentIcon<'_>, short: impl Into<Arc<str>>) -> Art {
         EquipmentIcon::Unresolved(reason) => format!("{EQUIPMENT_UNRESOLVED_PREFIX}{reason}"),
     };
     Art::new(handle, short)
+}
+
+pub fn equipment_type(
+    definitions: &crate::definitions::Definitions,
+    archetype: &str,
+    tag: Option<&str>,
+    short: impl Into<Arc<str>>,
+) -> Art {
+    match definitions.equipment_type_icon(archetype, tag) {
+        Ok(Some(sprite)) => equipment(EquipmentIcon::Sprite(&sprite), short),
+        Ok(None) => equipment(EquipmentIcon::Unresolved(EQUIPMENT_TYPE_ABSENT_REASON), short),
+        Err(why) => equipment(EquipmentIcon::Unresolved(&why), short),
+    }
 }
 
 pub fn recorded_equipment_icon(icon_active: u8, icon_kind: u32, icon: &[u8]) -> EquipmentIcon<'_> {
@@ -240,5 +254,43 @@ mod tests {
         assert!(matches!(recorded_equipment_icon(1, 0, b""), EquipmentIcon::Unresolved(why) if why.contains("empty")));
         assert!(matches!(recorded_equipment_icon(1, 0, b"\xff"), EquipmentIcon::Unresolved(why) if why.contains("UTF-8")));
         assert!(matches!(recorded_equipment_icon(1, 2, b"GFX_zz_carbine"), EquipmentIcon::Unresolved(why) if why.contains("unsupported")));
+    }
+
+    #[test]
+    fn equipment_type_builds_sprite_or_named_unresolved_handle() {
+        use crate::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, TokenOf};
+        struct Icons;
+        impl DefinitionSource for Icons {
+            fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+            fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+            fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+            fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+            fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+            fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+            fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+            fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+            fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
+                match (archetype, tag) {
+                    ("zq_rifle_kit", Some("KRR")) => Ok(Some("GFX_KRR_zq_rifle_kit_medium".to_owned())),
+                    ("zq_rifle_kit", _) => Ok(Some("GFX_zq_rifle_kit_medium".to_owned())),
+                    ("zq_broken", _) => Err("sprite catalogue refused".to_owned()),
+                    _ => Ok(None),
+                }
+            }
+            fn digest(&self, hash: &mut Hasher) {
+                hash.update(b"icons");
+            }
+        }
+        let defs = Definitions::with_source(Arc::new(Icons));
+        let tag_art = equipment_type(&defs, "zq_rifle_kit", Some("KRR"), "Rifle kit");
+        assert_eq!(parse(&tag_art.handle), Ok(Handle::Equipment(EquipmentIcon::Sprite("GFX_KRR_zq_rifle_kit_medium"))));
+        let generic_art = equipment_type(&defs, "zq_rifle_kit", None, "Rifle kit");
+        assert_eq!(parse(&generic_art.handle), Ok(Handle::Equipment(EquipmentIcon::Sprite("GFX_zq_rifle_kit_medium"))));
+        let absent = equipment_type(&defs, "zq_absent", Some("KRR"), "Absent");
+        assert_eq!(parse(&absent.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(EQUIPMENT_TYPE_ABSENT_REASON))));
+        let err = equipment_type(&defs, "zq_broken", None, "Broken");
+        assert_eq!(parse(&err.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved("sprite catalogue refused"))));
+        let unopened = equipment_type(&Definitions::default(), "zq_rifle_kit", None, "Rifle kit");
+        assert!(matches!(parse(&unopened.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(why))) if why.contains("not opened")));
     }
 }

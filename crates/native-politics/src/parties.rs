@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
@@ -12,6 +13,7 @@ use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Text, TextValue};
 
 pub const UNNAMED_PART: u32 = 0;
+const FALLBACK_PART_BIT: u32 = 0x8000_0000;
 
 pub fn part_of(token: &[u8]) -> u32 {
     let mut hash: u32 = 0x811C_9DC5;
@@ -19,6 +21,14 @@ pub fn part_of(token: &[u8]) -> u32 {
         hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
     }
     if hash == UNNAMED_PART { 1 } else { hash }
+}
+
+pub fn ordered_part(order: u32) -> Option<u32> {
+    order.checked_add(1).filter(|&part| part < FALLBACK_PART_BIT)
+}
+
+pub fn fallback_part(token: &[u8]) -> u32 {
+    FALLBACK_PART_BIT | (part_of(token) & !FALLBACK_PART_BIT)
 }
 
 pub const ABSENT: &str = "PoliticalParties holds no row for this country and party at this hour";
@@ -30,15 +40,15 @@ pub const TOKEN: ColumnSpec = ColumnSpec::new("token", CellKind::Text, "The reco
 
 pub static PARTIES: Descriptor = Descriptor {
     name: "politics.parties",
-    version: 1,
+    version: 2,
     title: "Political party popularity by country and ideology",
     shape: Shape::Table,
-    key: "Table rows are keyed by #<part> (one row per active ideology group token with its localised name from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is the token's deterministic hash (0 for unnamed/invalid tokens)",
+    key: "Table rows are keyed by #<part> (one row per active ideology group token with its localised name and recorded ideology colour from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is 1 + the ideology's authored order when defined, or a high-bit hash fallback for uncatalogued tokens (0 for unnamed/invalid tokens)",
     columns: &[NAME, PAINT, ART, TOKEN],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused (and the series dark) while TagHolders or PoliticalParties is not complete; a party row with an empty or invalid UTF-8 token or missing popularity is not recorded with its reason; duplicate party tokens for one country or hash collisions are refused by name; unlocalised ideology tokens show as partial text with the token and reason",
+    missing: "The hour is refused (and the series dark) while TagHolders or PoliticalParties is not complete; a party row with an empty or invalid UTF-8 token or missing popularity is not recorded with its reason; duplicate party tokens for one country or hash collisions are refused by name; unlocalised ideology tokens show as partial text with the token and reason; uncatalogued or uncoloured ideologies carry no recorded paint and fall back after authored ideologies",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -51,7 +61,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, facts| fold::lent(Parties::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Parties::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 fn table_columns() -> Vec<Column> {
@@ -90,6 +100,7 @@ fn token_cell(token: &str) -> Cell {
 
 pub struct Parties {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     shown: Shown<u32>,
     series: SeriesOut,
     by_country: HashMap<u32, BTreeMap<u32, PartyEntry>>,
@@ -103,8 +114,13 @@ pub struct Parties {
 
 impl Parties {
     pub fn new(names: Arc<Names>) -> Self {
+        Self::with_definitions(names, Arc::new(Definitions::default()))
+    }
+
+    pub fn with_definitions(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             names,
+            definitions,
             shown: Shown::new(table_columns()),
             series: SeriesOut::new(ABSENT),
             by_country: HashMap::new(),
@@ -114,6 +130,13 @@ impl Parties {
             token_col: fold::column(TableId::PoliticalParties, "token"),
             stale: true,
             refused: None,
+        }
+    }
+
+    fn part_for(&self, token: &str) -> u32 {
+        match self.definitions.ideology(token) {
+            Ok(Some(def)) => ordered_part(def.order).unwrap_or_else(|| fallback_part(token.as_bytes())),
+            Ok(None) | Err(_) => fallback_part(token.as_bytes()),
         }
     }
 
@@ -132,7 +155,7 @@ impl Parties {
                     out.entry(UNNAMED_PART).or_insert_with(|| (Reading::Missing(Arc::from(*why)), None));
                 }
                 Ok(token) => {
-                    let part = part_of(token.as_bytes());
+                    let part = self.part_for(token);
                     let reading = match entry.popularity {
                         Some(v) => Reading::Value(v),
                         None => Reading::Missing(Arc::from(POPULARITY_NOT_RECORDED)),
@@ -204,15 +227,23 @@ impl Parties {
             return;
         };
         let tokens: Vec<&str> = entries.keys().filter_map(Option::as_deref).collect();
-        let (name, tok) = match tokens.as_slice() {
-            [] => (TextValue::NotRecorded(reason(TOKEN_NOT_RECORDED)), Cell::Empty),
-            [only] => (self.names.text(only), token_cell(only)),
+        let (name, paint, tok) = match tokens.as_slice() {
+            [] => (TextValue::NotRecorded(reason(TOKEN_NOT_RECORDED)), Cell::Empty, Cell::Empty),
+            [only] => match self.definitions.ideology(only) {
+                Ok(Some(def)) => (
+                    self.names.text(&def.name_key),
+                    def.paint().map_or(Cell::Empty, Cell::Paint),
+                    token_cell(only),
+                ),
+                Ok(None) | Err(_) => (self.names.text(only), Cell::Empty, token_cell(only)),
+            },
             many => (
                 TextValue::NotRecorded(reason(&format!("Political party tokens ({}) collide on part id {part}", many.join(", ")))),
                 Cell::Empty,
+                Cell::Empty,
             ),
         };
-        self.shown.set(part, RowKey::new(format!("#{part}")), vec![Cell::Text(name), Cell::Empty, Cell::Empty, tok]);
+        self.shown.set(part, RowKey::new(format!("#{part}")), vec![Cell::Text(name), paint, Cell::Empty, tok]);
     }
 }
 
