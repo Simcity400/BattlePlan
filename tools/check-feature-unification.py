@@ -5,11 +5,12 @@ graph and A's own dev-dependencies request; `cargo test --workspace` enables wha
 member requests. A crate resolved with other features is another build: it and every crate
 above it compile from scratch once more for each selection that resolves it differently.
 
-The check resolves `cargo tree` with test targets for the workspace and for each member, once for
-each platform in `PLATFORMS`, and reports every crate a member's test build resolves with fewer
-features than the workspace's test build on that platform, or builds only for build scripts and
-proc-macros where the workspace's test build also builds it for the target with the same features
-(see `differences`). `--fix` makes them equal with generated dev-dependencies, which no non-test
+The check resolves the test build of the workspace and of each member, once for each platform in
+`PLATFORMS`, from one `cargo metadata` with Cargo's feature rules (`Model`); `--oracle` asks
+`cargo tree` once per selection instead, and `--prove` fails unless the two agree. It reports
+every crate a member's test build resolves with fewer features than the workspace's test build on
+that platform, or builds only for build scripts and proc-macros where the workspace's test build
+also builds it for the target with the same features (see `differences`). `--fix` makes them equal with generated dev-dependencies, which no non-test
 build reads, so `cargo build` and checks without `--all-targets` keep their own features. Each
 platform's resolution is written under its own `cfg`, spelt with `all(..)` so it never names a
 table a manifest writes by hand, and a platform's tests never build another platform's crates:
@@ -27,11 +28,12 @@ table a manifest writes by hand, and a platform's tests never build another plat
   distinct feature set.
 
 This tool owns all three: `--fix` removes and regenerates them, so do not edit them by hand.
-CI runs the check when a manifest changes; when it fails, run `--fix`, which takes about half an hour.
+CI runs the check when a manifest changes; when it fails, run `--fix`.
 """
 
 import argparse
 import concurrent.futures
+import functools
 import json
 import os
 import re
@@ -79,11 +81,194 @@ WIDE_SHARE = 0.5
 TREE_LINE = re.compile(r"^(?P<prefix>[ |`-]*)(?P<body>.*)$")
 
 
-def cargo(*args):
-    result = subprocess.run(["cargo", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+def cargo(*args, program="cargo"):
+    result = subprocess.run([program, *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     if result.returncode:
-        sys.exit(f"cargo {' '.join(args)} failed:\n{result.stderr}")
+        sys.exit(f"{program} {' '.join(args)} failed:\n{result.stderr}")
     return result.stdout
+
+
+LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+CFG_TOKEN = re.compile(r'\s*(?:(?P<ident>[A-Za-z_][A-Za-z0-9_]*)|"(?P<string>(?:[^"\\]|\\.)*)"|(?P<punct>[(),=]))')
+
+
+@functools.cache
+def platform(triple):
+    """(triple, cfg atoms) that Cargo matches a dependency's `target` against for that platform."""
+    atoms = set()
+    for line in cargo("--print", "cfg", "--target", triple, program="rustc").splitlines():
+        name, _, value = line.partition("=")
+        atoms.add((name.strip(), value.strip().strip('"')) if value else name.strip())
+    return triple, frozenset(atoms)
+
+
+@functools.cache
+def host_triple():
+    return next(line.split()[1] for line in cargo("-vV", program="rustc").splitlines() if line.startswith("host:"))
+
+
+def platform_matches(spec, triple, atoms):
+    """Whether a dependency's `target` (a triple or `cfg(..)`) holds for a platform, as Cargo decides."""
+    if not spec.startswith("cfg(") or not spec.endswith(")"):
+        return spec == triple
+    tokens = [match.groups() for match in CFG_TOKEN.finditer(spec[4:-1]) if match.group(0).strip()]
+    position = 0
+
+    def take():
+        nonlocal position
+        position += 1
+        return tokens[position - 1]
+
+    def peek():
+        return tokens[position] if position < len(tokens) else (None, None, None)
+
+    def predicate():
+        ident, _, _ = take()
+        if peek()[2] == "(":
+            take()
+            values = []
+            while peek()[2] != ")":
+                values.append(predicate())
+                if peek()[2] == ",":
+                    take()
+            take()
+            return {"all": all, "any": any, "not": lambda v: not v[0]}[ident](values)
+        if peek()[2] == "=":
+            take()
+            return (ident, take()[1]) in atoms
+        return {"true": True, "false": False}.get(ident, ident in atoms)
+
+    return predicate()
+
+
+def feature_value(text):
+    """("feature", name), ("dep", key) or ("dep_feature", key, feature, weak), as Cargo parses a feature."""
+    if text.startswith("dep:"):
+        return ("dep", text[4:])
+    if "/" in text:
+        key, feature = text.split("/", 1)
+        return ("dep_feature", key.removesuffix("?"), feature, key.endswith("?"))
+    return ("feature", text)
+
+
+class Model:
+    """Cargo's feature resolver (resolver 2 and later) over one `cargo metadata` resolution.
+
+    `resolve` reproduces what `cargo tree <selection> --target <triple> -e normal,build,dev` prints
+    with `{p}|{f}`: features are activated as Cargo's FeatureResolver does with dev units, build
+    scripts and proc-macros decoupled from the target, and a dependency's `target` matched against
+    the host for host builds; a printed node is one `cargo tree` reaches from the selection.
+    Dev-dependencies are part of the resolution only for the selected members.
+    """
+
+    def __init__(self, meta, target, host):
+        packages = {p["id"]: p for p in meta["packages"]}
+        self.platforms = {False: target, True: host}
+        self.members = {packages[i]["name"]: i for i in meta["workspace_members"]}
+        self.key = {i: (p["name"], p["version"]) for i, p in packages.items()}
+        self.features = {i: p["features"] for i, p in packages.items()}
+        self.macro = {i for i, p in packages.items() if any("proc-macro" in t["kind"] for t in p["targets"])}
+        library = {i: next((t["name"] for t in p["targets"] if LIBRARY_KINDS & set(t["kind"])), None)
+                   for i, p in packages.items()}
+        self.decls = {}
+        matched = {}
+        for node in meta["resolve"]["nodes"]:
+            decls = []
+            for decl in packages[node["id"]]["dependencies"]:
+                kind = (decl["kind"], decl["target"])
+                found = [dep["pkg"] for dep in node["deps"]
+                         if packages[dep["pkg"]]["name"] == decl["name"]
+                         and kind in {(k["kind"], k["target"]) for k in dep["dep_kinds"]}
+                         and dep["name"] == (decl.get("rename") or library[dep["pkg"]] or dep["name"]).replace("-", "_")]
+                if len(found) > 1:
+                    sys.exit(f"{packages[node['id']]['name']} declares {decl['name']} ambiguously; "
+                             "run with --oracle")
+                if found:
+                    matched[node["id"], found[0], kind] = True
+                    decls.append((found[0], decl.get("rename") or decl["name"], decl["kind"], decl["target"],
+                                  decl["optional"], tuple(map(feature_value, decl["features"])),
+                                  decl["uses_default_features"]))
+            missing = [(dep["pkg"], (k["kind"], k["target"])) for dep in node["deps"] for k in dep["dep_kinds"]
+                       if (node["id"], dep["pkg"], (k["kind"], k["target"])) not in matched]
+            if missing:
+                sys.exit(f"{packages[node['id']]['name']} resolves {self.key[missing[0][0]][0]} through no "
+                         "declaration this tool reads; run with --oracle")
+            self.decls[node["id"]] = decls
+        self.active = {}
+
+    def edges(self, package, host):
+        """[(dependency, key, kind, optional, features, default, dependency built for host)] Cargo
+        follows from a package built for the host or the target, dev-dependencies included."""
+        cached = self.active.get((package, host))
+        if cached is None:
+            cached = []
+            for dep, key, kind, spec, optional, features, default in self.decls[package]:
+                if spec is None or platform_matches(spec, *self.platforms[host or kind == "build"]):
+                    cached.append((dep, key, kind, optional, features, default,
+                                   host or kind == "build" or dep in self.macro))
+            self.active[package, host] = cached
+        return cached
+
+    def requested(self, dep, features, default):
+        return [*features, *([("feature", "default")] if default and "default" in self.features[dep] else [])]
+
+    def resolve(self, members):
+        """{(name, version, side): features} for the test build of `members`; side is host or target."""
+        roots = {self.members[m] for m in members}
+        enabled, deps_on, processed, deferred = {}, {}, set(), {}
+
+        def edges(node):
+            return [e for e in self.edges(*node) if e[2] != "dev" or node[0] in roots]
+
+        work = []
+        for root in sorted(roots):
+            values = self.requested(root, (), True)
+            work += [("pkg", (root, True), values)] if root in self.macro else []
+            work.append(("pkg", (root, root in self.macro), values))
+        while work:
+            task, node, value = work.pop()
+            if task == "pkg":
+                enabled.setdefault(node, set())
+                work += [("fv", node, v) for v in value]
+                if node not in processed:
+                    processed.add(node)
+                    work += [("pkg", (dep, host), self.requested(dep, features, default))
+                             for dep, _, _, optional, features, default, host in edges(node) if not optional]
+            elif value[0] == "feature":
+                if value[1] not in enabled.setdefault(node, set()):
+                    enabled[node].add(value[1])
+                    work += [("fv", node, feature_value(v)) for v in self.features[node[0]].get(value[1], ())]
+            elif value[0] == "dep":
+                deps_on.setdefault(node, set()).add(value[1])
+                later = deferred.pop((node, value[1]), ())
+                for dep, key, _, _, features, default, host in edges(node):
+                    if key == value[1]:
+                        work += [("pkg", (dep, host), [("feature", f) for f in later])]
+                        work.append(("pkg", (dep, host), self.requested(dep, features, default)))
+            else:
+                _, name, feature, weak = value
+                for dep, key, _, optional, _, _, host in edges(node):
+                    if key != name:
+                        continue
+                    if optional:
+                        if weak and name not in deps_on.get(node, ()):
+                            deferred.setdefault((node, name), set()).add(feature)
+                            continue
+                        work.append(("fv", node, ("dep", name)))
+                        if not weak and name in self.features[node[0]]:
+                            work.append(("fv", node, ("feature", name)))
+                    work.append(("pkg", (dep, host), [("feature", feature)]))
+        nodes, seen = {}, set()
+        stack = [(root, root in self.macro) for root in roots]
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            nodes.setdefault((*self.key[node[0]], "host" if node[1] else "target"), set()).update(enabled.get(node, ()))
+            stack += [(dep, host) for dep, key, _, optional, _, _, host in edges(node)
+                      if not optional or key in deps_on.get(node, ())]
+        return nodes
 
 
 def resolve(selection, triple):
@@ -121,13 +306,16 @@ def resolve(selection, triple):
     return nodes
 
 
-def metadata():
+def load():
+    return json.loads(cargo("metadata", "--format-version", "1"))
+
+
+def metadata(meta):
     """Members by name and the resolved package graph by (name, version).
 
     Each member gets `direct`: {(package, version): the key its manifests name it by}. Each graph
     entry holds its `features` table and `deps`: {manifest key: ((name, version), built for host)}.
     """
-    meta = json.loads(cargo("metadata", "--format-version", "1"))
     packages = {p["id"]: p for p in meta["packages"]}
     members = {packages[i]["name"]: packages[i] for i in meta["workspace_members"]}
     graph = {}
@@ -147,12 +335,36 @@ def metadata():
     return members, graph
 
 
-def scan(triple):
-    members, graph = metadata()
+def scan(triple, meta=None, oracle=False):
+    """Members, graph and the workspace's and each member's resolution; `oracle` asks `cargo tree`
+    once per selection instead of resolving the metadata in `Model`."""
+    meta = meta or load()
+    members, graph = metadata(meta)
+    if not oracle:
+        model = Model(meta, platform(triple), platform(host_triple()))
+        return members, graph, model.resolve(members), {name: model.resolve([name]) for name in members}
     selections = [("--workspace",)] + [("-p", name) for name in members]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         resolved = dict(zip(selections, pool.map(lambda s: resolve(s, triple), selections)))
     return members, graph, resolved[("--workspace",)], {s[1]: resolved[s] for s in selections[1:]}
+
+
+def prove():
+    """Whether `Model` and `cargo tree` resolve every selection identically on every platform."""
+    agreed = True
+    for triple, _, _ in PLATFORMS:
+        meta = load()
+        _, _, workspace, members = scan(triple, meta)
+        _, _, expected, oracle = scan(triple, meta, oracle=True)
+        for selection, mine, theirs in [("--workspace", workspace, expected),
+                                        *((m, members[m], oracle[m]) for m in sorted(oracle))]:
+            for node in sorted(mine.keys() | theirs.keys()):
+                if mine.get(node) != theirs.get(node):
+                    agreed = False
+                    print(f"{triple} {selection}: {' '.join(node)} resolves {sorted(mine.get(node, ['absent']))}, "
+                          f"cargo tree {sorted(theirs.get(node, ['absent']))}")
+        print(f"{triple}: compared {len(oracle) + 1} selections, {sum(map(len, oracle.values())) + len(expected)} nodes")
+    return agreed
 
 
 def differences(workspace, selections):
@@ -392,21 +604,21 @@ def write_all(platforms, members, shared):
         write_member(Path(members[member]["manifest_path"]), tables)
 
 
-def fix():
+def fix(oracle=False):
     strip()
     shared = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["dependencies"]
     platforms = {cfg: Platform() for _, cfg, _ in PLATFORMS}
     for triple, cfg, _ in PLATFORMS:
-        if not fix_platform(triple, platforms, platforms[cfg], shared):
+        if not fix_platform(triple, platforms, platforms[cfg], shared, oracle):
             return False
     return True
 
 
-def fix_platform(triple, platforms, platform, shared):
+def fix_platform(triple, platforms, platform, shared, oracle):
     crates, narrow = platform.crates, platform.narrow
     unify_target, unify_host, declared = platform.unify_target, platform.unify_host, platform.declared
     for round_ in range(1, 30):
-        members, graph, workspace, selections = scan(triple)
+        members, graph, workspace, selections = scan(triple, oracle=oracle)
         lacking, unknown = differences(workspace, selections)
         print(f"{triple} round {round_}: {sum(len(n) for n in lacking.values())} differences in {len(lacking)} member test builds")
         if not lacking:
@@ -452,15 +664,20 @@ def fix_platform(triple, platforms, platform, shared):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--fix", action="store_true", help="regenerate the dev-dependencies until none differ")
+    parser.add_argument("--oracle", action="store_true", help="resolve with one `cargo tree` per member (slow)")
+    parser.add_argument("--prove", action="store_true", help="fail unless the resolver and `cargo tree` agree (slow)")
     args = parser.parse_args()
     if missing := unexcluded_hosts():
         sys.exit(f"Add {', '.join(missing)} to `[workspace] exclude` in Cargo.toml: a member would put its "
                  "platform's host-side features in every platform's `--workspace` resolution.")
+    if args.prove:
+        sys.exit(0 if prove() else 1)
     if args.fix:
-        sys.exit(0 if fix() else 1)
+        sys.exit(0 if fix(args.oracle) else 1)
     failed = False
+    meta = load()
     for triple, _, _ in PLATFORMS:
-        members, _, workspace, selections = scan(triple)
+        members, _, workspace, selections = scan(triple, meta, args.oracle)
         lacking, unknown = differences(workspace, selections)
         report(lacking, unknown)
         failed |= bool(lacking)
