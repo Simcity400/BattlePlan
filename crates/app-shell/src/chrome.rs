@@ -118,7 +118,10 @@ pub enum Act {
     CopyDiagnostics,
     CopyText(String),
     CloseDetail,
-    ActivateWidget { placement: app_state::layout::PlacementId, key: scene_marks::Key },
+    ActivateWidget { placement: app_state::layout::PlacementId, key: scene_marks::Key, stamp: u64 },
+    StaleActivation,
+    FocusWidget { placement: app_state::layout::PlacementId },
+    MapAccess(egui::accesskit::ActionRequest),
 }
 
 impl Act {
@@ -146,6 +149,7 @@ pub struct Shown<'a> {
     pub draft_refused: &'a crate::settings_page::DraftRefused,
     pub detail: Option<&'a FailureDetail>,
     pub announcement: Option<&'a str>,
+    pub map_access: Option<crate::access::MapTree<'a>>,
 }
 
 #[derive(Clone, Debug)]
@@ -870,6 +874,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             Some(app_state::map::MapView::Creating { .. }) => message(ui, OPENING, OPENING_DETAIL),
             _ if !open => message(ui, NO_CAMPAIGN, NO_CAMPAIGN_DETAIL),
             _ => {
+                crate::access::graft(ui, shown.map_access.as_ref(), acts);
                 if let Some(refused) = shown.map_refused {
                     ui.label(kit.text(refused, TypeRole::Body, kit.c.quiet_ink));
                 }
