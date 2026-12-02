@@ -1,0 +1,63 @@
+schema = 1
+scenario = "view-many-widgets-drag"
+tier = "nightly"
+package = "app-harness"
+target = { kind = "test", name = "performance" }
+test = "perf_view_many_widgets_drag"
+definition = ["fixture", "warm", "drag"]
+phases = { warm = 1, drag = 306 }
+owners = "placements"
+
+[fixture]
+generator = "perf::synthetic_cache"
+version = 1
+countries = 1500
+hours = 4320
+table_rows = 120
+quiet_stride = 4
+one_change_hours = [264, 288, 312, 336]
+dense_stride = 168
+gap = [1200, 1205]
+reused_slot = [5, 60]
+long_labels = true
+
+[warm]
+hour = 240
+generation = 0
+
+[drag]
+frame_rate = 60
+pixels = 1200
+rest = 6
+sweeps = [[0, 1199, 0.25], [1199, 0, 0.25], [0, 1199, 1.0], [1199, 0, 1.0], [300, 600, 1.0], [600, 300, 1.0]]
+
+[variants.default_pages]
+mode = "default_pages"
+
+[variants.generated_60]
+mode = "generated_60"
+placements = 63
+
+[[metric]]
+name = "scene_patch"
+unit = "bytes"
+phase = "drag"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "models_rebuilt"
+unit = "models"
+phase = "drag"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "placements_touched"
+unit = "placements"
+phase = "drag"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "behind"
+unit = "placements"
+phase = "drag"
+reduction = "max-per-frame"

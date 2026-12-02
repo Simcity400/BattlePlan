@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use widget_core::{Body, Ctx};
 
 use crate::runner::{
-    ActionDecl, FixtureDecl, GENERATOR, GENERATOR_VERSION, ManyWidgetsCase, ManyWidgetsVariant, PerViewHoverCase, PerViewPlayCase,
-    PerViewScrollSortCase, PerViewScrubCase, PerViewSeekCase, PlayDecl, PlayVariant, SCHEMA, ScrubDecl, ScrollSortDecl, SeekDecl, WarmDecl,
-    run_many_widgets, run_per_view_hover, run_per_view_play, run_per_view_scroll_sort, run_per_view_scrub, run_per_view_seek,
+    ActionDecl, DragDecl, FixtureDecl, GENERATOR, GENERATOR_VERSION, ManyWidgetsCase, ManyWidgetsDragCase, ManyWidgetsVariant, PerViewHoverCase,
+    PerViewPlayCase, PerViewScrollSortCase, PerViewScrubCase, PerViewSeekCase, PlayDecl, PlayVariant, SCHEMA, ScrubDecl, ScrollSortDecl, SeekDecl,
+    WarmDecl, run_many_widgets, run_many_widgets_drag, run_per_view_hover, run_per_view_play, run_per_view_scroll_sort, run_per_view_scrub, run_per_view_seek,
 };
 
 const INPUT: &str = "BATTLEPLAN_PERF_INPUT";
@@ -392,6 +392,43 @@ fn perf_view_many_widgets_top_speed() {
         },
         |case| {
             let summary = run_many_widgets(&case);
+            for line in &summary.diagnostics {
+                eprintln!("{line}");
+            }
+            summary.records
+        },
+    );
+}
+
+#[test]
+fn perf_view_many_widgets_drag() {
+    dispatch::<ManyWidgetsDragCase>(
+        || {
+            let mut variants = BTreeMap::new();
+            variants.insert("default_pages".to_owned(), ManyWidgetsVariant { mode: "default_pages".to_owned(), placements: None });
+            variants.insert("generated_60".to_owned(), ManyWidgetsVariant { mode: "generated_60".to_owned(), placements: Some(63) });
+            let case = ManyWidgetsDragCase {
+                schema: SCHEMA,
+                scenario: "view-many-widgets-drag".to_owned(),
+                fixture_hash: "ordinary".to_owned(),
+                run: "ordinary".to_owned(),
+                revision: "ordinary".to_owned(),
+                profile: "ordinary".to_owned(),
+                fixture: ordinary_fixture(40, 720),
+                warm: WarmDecl { hour: 240, generation: 0 },
+                drag: DragDecl { frame_rate: 60.0, pixels: 240, rest: 2, sweeps: vec![[0.0, 239.0, 0.1], [239.0, 0.0, 0.1]] },
+                variants,
+            };
+            let summary = run_many_widgets_drag(&case);
+            for line in &summary.diagnostics {
+                println!("{line}");
+            }
+            let drag: Vec<&Value> = summary.records.iter().filter(|r| r["phase"] == "drag").collect();
+            assert_eq!(drag.len(), 2 * (6 + 6 + 2 + 2));
+            assert!(drag.iter().all(|r| r["counts"]["behind"] == 0), "a drag over synchronous reads left a widget behind");
+        },
+        |case| {
+            let summary = run_many_widgets_drag(&case);
             for line in &summary.diagnostics {
                 eprintln!("{line}");
             }
