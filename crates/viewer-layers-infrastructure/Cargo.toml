@@ -86,9 +86,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-indexmap = { workspace = true }
 unify-once_cell = { workspace = true }
-unify-uuid = { workspace = true }
 unify-winapi-util = { workspace = true }
 unify-windows = { workspace = true }
 viewer-map-icons = { workspace = true, features = ["test-support"] }
@@ -116,7 +114,6 @@ replay-tools = { workspace = true, features = ["default", "journal"] }
 test-unify = { workspace = true }
 unify-ahash = { workspace = true }
 unify-getrandom = { workspace = true }
-unify-indexmap = { workspace = true }
 unify-uuid = { workspace = true }
 unify-windows-sys-0-61 = { workspace = true }
 viewer-map-icons = { workspace = true, features = ["test-support"] }
