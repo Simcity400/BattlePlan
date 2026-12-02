@@ -59,8 +59,25 @@ pub struct FrameStats {
     pub rebuilt: usize,
     pub patch_bytes: usize,
     pub restamps: usize,
+    pub placements_visited: usize,
+    pub placements_touched: usize,
+    pub projections: u64,
+    pub stepped: u64,
+    pub rows_projected: u64,
+    pub rows_stepped: u64,
+    pub rows_labeled: u64,
+    pub side_decisions: usize,
+    pub due_scans: usize,
+    pub refilters: usize,
+    pub refilter_moves: usize,
     pub model_ns: u64,
     pub build_ns: u64,
+}
+
+impl FrameStats {
+    pub fn rows_visited(self) -> u64 {
+        self.rows_projected + self.rows_stepped + self.rows_labeled
+    }
 }
 
 pub struct Page {
@@ -415,10 +432,11 @@ impl Page {
         (requests.len(), delivered)
     }
 
-    fn decide_sides(&mut self, playing: bool) {
+    fn decide_sides(&mut self, playing: bool) -> usize {
         let engine = &self.engine;
         self.sides.retain(|(source, _)| engine.is_live(*source));
         let wanted: Vec<SourceId> = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).flat_map(|w| w.sides().iter().copied()).collect();
+        let decisions = wanted.len();
         for source in wanted {
             let Some(side) = side(&self.engine.decide(source, playing)) else { continue };
             match self.sides.iter_mut().find(|(s, _)| *s == source) {
@@ -430,24 +448,29 @@ impl Page {
                 None => self.sides.push((source, side)),
             }
         }
+        decisions
     }
 
-    fn refilter(&mut self) {
+    fn refilter(&mut self) -> (usize, usize) {
+        let mut checked = 0usize;
         let mut moved = Vec::new();
         for (i, widget) in self.widgets.iter().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let placement = widget.placement();
             let Program::Log(program) = placement.view.program else { continue };
             let Some(scope) = self.engine.scope(widget.source()) else { continue };
+            checked += 1;
             let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.sides.iter().find(|(held, _)| held == source).map(|(_, sided)| (read, sided.side.clone()))).unzip();
             let wanted = views::log::asked(&program, &placement.options, &views::Beside::new(&reads, &sides));
             if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
                 moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
             }
         }
+        let moves = moved.len();
         for (widget, scope) in moved {
             let rect = self.widgets[widget].placement().rect;
             self.resource(widget, rect, Some(scope));
         }
+        (checked, moves)
     }
 
     pub fn update(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, mut out: impl FnMut(usize, Patch)) -> FrameStats {
@@ -459,9 +482,14 @@ impl Page {
         };
         let mut due = std::mem::take(&mut self.due);
         due.sort_by(|(_, a), (_, b)| (b.generation, b.rank()).cmp(&(a.generation, a.rank())));
-        self.decide_sides(clock.playing);
-        self.refilter();
+        stats.side_decisions = self.decide_sides(clock.playing);
+        let (refilters, refilter_moves) = self.refilter();
+        stats.refilters = refilters;
+        stats.refilter_moves = refilter_moves;
         for (i, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
+            stats.placements_visited += 1;
+            stats.due_scans += due.len();
+            let before = widget.work();
             let source = widget.source();
             for at in 0..widget.sides().len() {
                 let held = self.sides.iter().find(|(s, _)| *s == widget.sides()[at]).map(|(_, side)| side.clone());
@@ -475,14 +503,27 @@ impl Page {
             for (_, reading) in due.iter().filter(|(s, _)| *s == source) {
                 widget.offer(reading);
             }
-            stats.models += usize::from(widget.apply(decision));
+            let built = widget.apply(decision);
+            stats.models += usize::from(built);
             let t1 = now();
-            stats.rebuilt += usize::from(widget.rebuild(cx, fades));
+            let rebuilt = widget.rebuild(cx, fades);
+            stats.rebuilt += usize::from(rebuilt);
             stats.model_ns += t1.saturating_sub(t0);
             stats.build_ns += now().saturating_sub(t1);
-            stats.restamps += usize::from(widget.pose(cx, pose, fades));
+            let restamped = widget.pose(cx, pose, fades);
+            stats.restamps += usize::from(restamped);
             let patch = widget.patch();
-            stats.patch_bytes += patch.bytes();
+            let bytes = patch.bytes();
+            stats.patch_bytes += bytes;
+            let delta = widget.work().delta(before);
+            stats.projections += delta.projections;
+            stats.stepped += delta.stepped;
+            stats.rows_projected += delta.rows_projected;
+            stats.rows_stepped += delta.rows_stepped;
+            stats.rows_labeled += delta.rows_labeled;
+            if delta.applied > 0 || rebuilt || restamped || bytes > 0 {
+                stats.placements_touched += 1;
+            }
             out(i, patch);
         }
         self.engine.presented();

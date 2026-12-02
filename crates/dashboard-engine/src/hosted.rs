@@ -51,6 +51,43 @@ pub trait Projection: 'static {
         let _ = (options, content, answered);
         true
     }
+
+    fn step_rows(&self, slice: &Slice, gains: &[(i32, Gain)], hour: i32) -> u64 {
+        let _ = (slice, hour);
+        gain_rows(gains)
+    }
+}
+
+fn gain_rows(gains: &[(i32, Gain)]) -> u64 {
+    gains
+        .iter()
+        .map(|(_, gain)| match gain {
+            Gain::Series(dataset::chart_read::Gain::Hour { changes, .. }) => changes.len() as u64,
+            Gain::Series(dataset::chart_read::Gain::Closed { .. }) => 1,
+            Gain::History { records, .. } => records.len() as u64,
+            Gain::Log { entries, .. } => entries.len() as u64,
+        })
+        .sum()
+}
+
+fn window_rows(slice: &Slice, hour: i32) -> u64 {
+    let through = hour.min(slice.through);
+    let gains = slice.window.gains(None, through, gain_rows);
+    match &slice.window.base {
+        views::Base::Series(read) => {
+            let closed: u64 = read.closed.iter().map(|b| b.len() as u64).sum();
+            closed + read.entered.len() as u64 + gains
+        }
+        views::Base::History { .. } => gains,
+        views::Base::Log(page) => page.rows.len() as u64 + gains,
+    }
+}
+
+fn content_rows(content: &Content, hour: i32) -> u64 {
+    match content {
+        Content::Table(state) => state.table.len() as u64,
+        Content::Window(slice) => window_rows(slice, hour),
+    }
 }
 
 const NOT_RESTAMPED: &str = "This family's model is projected again for each hour";
@@ -143,6 +180,11 @@ impl Projection for Logs {
 
     fn ready(&self, options: &Options, content: &Content, answered: &Beside<'_>) -> bool {
         content.slice().is_none_or(|slice| views::log::ready(&self.0, options, slice, answered))
+    }
+
+    fn step_rows(&self, slice: &Slice, gains: &[(i32, Gain)], hour: i32) -> u64 {
+        let _ = gains;
+        window_rows(slice, hour)
     }
 }
 
@@ -280,6 +322,36 @@ pub struct Work {
     pub projected: u64,
     pub stepped: u64,
     pub cloned: u64,
+    pub projections: u64,
+    pub rows_projected: u64,
+    pub rows_stepped: u64,
+    pub rows_labeled: u64,
+    pub restamped: u64,
+    pub rebuilt: u64,
+    pub applied: u64,
+    pub offers: u64,
+}
+
+impl Work {
+    pub fn rows_visited(self) -> u64 {
+        self.rows_projected + self.rows_stepped + self.rows_labeled
+    }
+
+    pub fn delta(self, before: Self) -> Self {
+        Self {
+            projected: self.projected - before.projected,
+            stepped: self.stepped - before.stepped,
+            cloned: self.cloned - before.cloned,
+            projections: self.projections - before.projections,
+            rows_projected: self.rows_projected - before.rows_projected,
+            rows_stepped: self.rows_stepped - before.rows_stepped,
+            rows_labeled: self.rows_labeled - before.rows_labeled,
+            restamped: self.restamped - before.restamped,
+            rebuilt: self.rebuilt - before.rebuilt,
+            applied: self.applied - before.applied,
+            offers: self.offers - before.offers,
+        }
+    }
 }
 
 struct Kept<M> {
@@ -339,6 +411,27 @@ pub(crate) fn frame(view: &View, decision: Option<&Decision>, chip: Option<TimeC
         time: chip,
         editing: false,
     }
+}
+
+fn project_into<P: Projection>(
+    placement: &Placement,
+    reads: &[views::Read],
+    projection: &P,
+    work: &mut Work,
+    content: &Content,
+    hour: i32,
+    sides: &[Side],
+) -> Result<Model<P>, String> {
+    let beside = Beside::new(reads, sides);
+    let series = placement.view.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
+    work.projections += 1;
+    work.rows_projected += content_rows(content, hour);
+    if series && !projection.steps() && let Some(state) = content.table() {
+        work.rows_labeled += state.table.len() as u64;
+        let labeled = Content::Table(views::series::label_state(state, &beside));
+        return projection.project(&placement.options, &labeled, &beside, hour);
+    }
+    projection.project(&placement.options, content, &beside, hour)
 }
 
 impl<P: Projection> Widget<P> {
@@ -402,18 +495,8 @@ impl<P: Projection> Widget<P> {
         }).collect()
     }
 
-    fn project(&self, content: &Content, hour: i32) -> Result<Model<P>, String> {
-        self.project_with(content, hour, &self.beside)
-    }
-
-    fn project_with(&self, content: &Content, hour: i32, sides: &[Side]) -> Result<Model<P>, String> {
-        let beside = Beside::new(&self.reads, sides);
-        let series = self.placement.view.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
-        if series && !self.projection.steps() && let Some(state) = content.table() {
-            let labeled = Content::Table(views::series::label_state(state, &beside));
-            return self.projection.project(&self.placement.options, &labeled, &beside, hour);
-        }
-        self.projection.project(&self.placement.options, content, &beside, hour)
+    fn project(&mut self, content: &Content, hour: i32) -> Result<Model<P>, String> {
+        project_into(&self.placement, &self.reads, &self.projection, &mut self.work, content, hour, &self.beside)
     }
 
     fn clear(&mut self) {
@@ -448,7 +531,13 @@ impl<P: Projection> Widget<P> {
             }
         };
         let beside = Beside::new(&self.reads, &self.beside);
-        let stepped = target.gains(from, |gains| self.projection.step(&self.placement.options, target, &beside, &mut model, gains, hour));
+        let projection = &self.projection;
+        let options = &self.placement.options;
+        let work = &mut self.work;
+        let stepped = target.gains(from, |gains| {
+            work.rows_stepped += projection.step_rows(target, gains, hour);
+            projection.step(options, target, &beside, &mut model, gains, hour)
+        });
         Some(stepped.map(|()| {
             self.retiring = self.drawn.as_ref().map(|(c, h, _)| (c.clone(), *h));
             self.restamped = true;
@@ -505,7 +594,10 @@ impl<P: Projection> Widget<P> {
             }
             _ => false,
         };
-        let next_model = next.and_then(|(n, h)| self.next_sides(h).and_then(|sides| self.project_with(n, h, &sides).ok()).map(|m| (m, h)));
+        let next_model = next.and_then(|(n, h)| {
+            let sides = self.next_sides(h)?;
+            project_into(&self.placement, &self.reads, &self.projection, &mut self.work, n, h, &sides).ok().map(|m| (m, h))
+        });
         let reused = if restamp { self.spare.take().or_else(|| self.panel.model().cloned()) } else { None };
         let built = match reused {
             Some(mut current) => {
@@ -513,6 +605,7 @@ impl<P: Projection> Widget<P> {
                     self.projection.stamp(&mut current, hour)?;
                 }
                 self.restamped = true;
+                self.work.restamped += 1;
                 self.set_model(current, next_model);
                 false
             }
@@ -612,12 +705,14 @@ impl<P: Projection> Hosted for Widget<P> {
         };
         self.kept = Some(Kept { content: reading.content.clone(), shows: reading.shows, rank: reading.rank(), generation: reading.generation, model });
         self.offered = true;
+        self.work.offers += 1;
     }
 
     fn apply(&mut self, decision: Decision) -> bool {
         if !std::mem::take(&mut self.offered) && self.decision.as_ref() == Some(&decision) {
             return false;
         }
+        self.work.applied += 1;
         let mut built = false;
         let next = decision.next.clone().map(|n| (n, decision.next_hour.unwrap_or(decision.hour)));
         let (body, chip, generation) = if let Some(choose) = self.unbound() {
@@ -680,7 +775,9 @@ impl<P: Projection> Hosted for Widget<P> {
     }
 
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
-        self.panel.rebuild(cx, if self.cut { Fades::NONE } else { fades })
+        let rebuilt = self.panel.rebuild(cx, if self.cut { Fades::NONE } else { fades });
+        self.work.rebuilt += u64::from(rebuilt);
+        rebuilt
     }
 
     fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool {

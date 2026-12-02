@@ -442,9 +442,12 @@ fn a_closed_chunk_frontier_probe_counts_its_hour_bytes() {
     let plan: Vec<Hour> = (0..20).map(|i| Hour::Lit { fresh: false, ops: vec![Op::Set(1, (i % 5) as u8)] }).collect();
     let (mut source, _) = memory(4_315, &plan, &[5]);
     let served = |source: &Memory, hours: &[i32]| -> u64 { source.hours.iter().flatten().filter(|(h, _)| hours.contains(h)).map(|(_, b)| b.len() as u64).sum() };
+    let level_served: u64 = source.levels[0][0].iter().map(|(_, b)| b.len() as u64).sum();
     let read = chart_read::read(&mut source, None, 4_315, 4_320, 4).unwrap();
     assert!(served(&source, &[4_319]) > 0, "hour 4319 has a payload");
+    assert!(level_served > 0, "chunk 0 has a level entry");
     assert_eq!(read.cost.hour_bytes, served(&source, &[4_319, 4_320]), "the read counts the bytes of every hour it was served: the probe of 4319 and the edge's 4320");
+    assert_eq!(read.cost.level_bytes, level_served, "the read counts the bytes of every level entry it was served");
 }
 
 fn seed_header(sight: bool) -> Vec<u8> {

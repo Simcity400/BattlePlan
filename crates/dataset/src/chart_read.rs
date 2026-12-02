@@ -16,6 +16,7 @@ pub trait Source {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cost {
     pub level_entries: u64,
+    pub level_bytes: u64,
     pub window_records: u64,
     pub warm_records: u64,
     pub hour_entries: u64,
@@ -201,6 +202,7 @@ pub fn read(source: &mut dyn Source, keys: Option<&BTreeSet<u64>>, first: i32, l
                 let through = i32::try_from(through).unwrap_or(span.last());
                 let shows = source.level(level, chunk, span.first(), through, &mut |at, bytes| {
                     cost.level_entries += 1;
+                    cost.level_bytes += bytes.len() as u64;
                     if failed.is_ok() {
                         failed = reader.entry(i64::from(at), bytes, |unit, parts| window.put(unit, parts, keys, &mut cost)).map_err(|e| e.to_string());
                     }

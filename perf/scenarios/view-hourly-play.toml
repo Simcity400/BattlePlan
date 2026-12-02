@@ -1,0 +1,50 @@
+schema = 1
+scenario = "view-hourly-play"
+tier = "nightly"
+package = "app-harness"
+target = { kind = "test", name = "performance" }
+test = "perf_view_hourly_play"
+definition = ["fixture", "warm", "play"]
+phases = { warm = 1, play = 16 }
+owners = "placements"
+
+[fixture]
+generator = "perf::synthetic_cache"
+version = 1
+countries = 1500
+hours = 4320
+table_rows = 120
+quiet_stride = 4
+one_change_hours = [241, 244, 248]
+dense_stride = 168
+gap = [1200, 1205]
+reused_slot = [5, 60]
+long_labels = true
+
+[warm]
+hour = 240
+generation = 0
+
+[play]
+frames = 16
+speed = 60
+frame_rate = 60
+offset = 0.5
+
+[[metric]]
+name = "rows_visited"
+unit = "rows"
+phase = "play"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "payload_bytes"
+unit = "bytes"
+phase = "play"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "scene_patch"
+unit = "bytes"
+phase = "play"
+reduction = "max-per-frame"

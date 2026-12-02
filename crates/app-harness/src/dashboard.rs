@@ -2,8 +2,8 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use dashboard_engine::{Clock, FrameStats, Page, Placement, Read, Store};
-use dataset::Manifest;
+use dashboard_engine::{Clock, Delivery, Found, FrameStats, Page, Placement, Progress, Read, ReadMeters, Request, SourceId, Store, Work};
+use dataset::{Instance, Manifest};
 use scene_marks::{Patch, Rect};
 use scene_render::{Layer, Placement as Slot};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
@@ -151,6 +151,7 @@ impl Demo {
             let instance = descriptor.instance(descriptor.defaults());
             let timed = |store: &mut Store, hours: &[i32]| {
                 let start = platform::meter::precise_thread_ns();
+                let before = store.read_meters();
                 let mut changed = 0u32;
                 let mut held: Option<Arc<dataset::State>> = None;
                 for (i, &hour) in hours.iter().enumerate() {
@@ -160,16 +161,31 @@ impl Demo {
                         held = Some(state);
                     }
                 }
-                (platform::meter::precise_thread_ns().saturating_sub(start) as f64 / 1e3 / hours.len().max(1) as f64, changed)
+                let meters = store.read_meters().delta(before);
+                (platform::meter::precise_thread_ns().saturating_sub(start) as f64 / 1e3 / hours.len().max(1) as f64, changed, meters)
             };
             let start = first + next((dataset::hours(self.span) - 1) / 2);
             let hourly: Vec<i32> = (0..steps as i32).map(|i| (start + i).min(last)).collect();
             let daily: Vec<i32> = (0..steps as i32).map(|i| dashboard_engine::on_grid((start + 24 * i).min(last), 24)).filter(|h| *h >= first).collect();
             let seeks: Vec<i32> = (0..steps / 4).map(|_| first + next(dataset::hours(self.span) - 1)).collect();
-            let (hour_us, hour_changes) = timed(&mut self.store, &hourly);
-            let (day_us, day_changes) = timed(&mut self.store, &daily);
-            let (seek_us, _) = timed(&mut self.store, &seeks);
-            out.push(ReadCost { dataset: instance.to_string(), hour_us, hour_changes, day_us, day_changes, seek_us, steps });
+            let (hour_us, hour_changes, hour_meters) = timed(&mut self.store, &hourly);
+            let (day_us, day_changes, day_meters) = timed(&mut self.store, &daily);
+            let (seek_us, _, seek_meters) = timed(&mut self.store, &seeks);
+            out.push(ReadCost {
+                dataset: instance.to_string(),
+                hour_us,
+                hour_changes,
+                hour_payload_bytes: hour_meters.payload_bytes(),
+                hour_decoded: hour_meters.decoded_entries(),
+                day_us,
+                day_changes,
+                day_payload_bytes: day_meters.payload_bytes(),
+                day_decoded: day_meters.decoded_entries(),
+                seek_us,
+                seek_payload_bytes: seek_meters.payload_bytes(),
+                seek_decoded: seek_meters.decoded_entries(),
+                steps,
+            });
         }
         out
     }
@@ -180,10 +196,137 @@ pub struct ReadCost {
     pub dataset: String,
     pub hour_us: f64,
     pub hour_changes: u32,
+    pub hour_payload_bytes: u64,
+    pub hour_decoded: u64,
     pub day_us: f64,
     pub day_changes: u32,
+    pub day_payload_bytes: u64,
+    pub day_decoded: u64,
     pub seek_us: f64,
+    pub seek_payload_bytes: u64,
+    pub seek_decoded: u64,
     pub steps: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadEvent {
+    pub source: SourceId,
+    pub instance: String,
+    pub serial: u64,
+    pub hour: i32,
+    pub found: String,
+    pub meters: ReadMeters,
+}
+
+pub fn found_label(found: &Found) -> String {
+    match found {
+        Found::Reading { quality, .. } => format!("{quality:?}").to_lowercase(),
+        Found::Nothing => "nothing".to_owned(),
+        Found::Outside => "outside".to_owned(),
+        Found::Failed(_) => "failed".to_owned(),
+        Found::Damaged { .. } => "damaged".to_owned(),
+    }
+}
+
+pub struct CountedStore<'a> {
+    pub store: &'a mut Store,
+    pub events: Vec<ReadEvent>,
+}
+
+impl<'a> CountedStore<'a> {
+    pub fn new(store: &'a mut Store) -> Self {
+        Self { store, events: Vec::new() }
+    }
+}
+
+impl Read for CountedStore<'_> {
+    fn read(&mut self, instance: &Instance, request: &Request) -> Delivery {
+        let before = self.store.read_meters();
+        let delivery = self.store.read(instance, request);
+        let meters = self.store.read_meters().delta(before);
+        self.events.push(ReadEvent {
+            source: request.source,
+            instance: instance.to_string(),
+            serial: request.serial,
+            hour: request.hour,
+            found: found_label(&delivery.found),
+            meters,
+        });
+        delivery
+    }
+
+    fn progress(&mut self, instance: &Instance) -> Progress {
+        self.store.progress(instance)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PlacementStep {
+    pub key: u64,
+    pub view: String,
+    pub family: views::Family,
+    pub source: SourceId,
+    pub shown: i32,
+    pub body: widget_core::Body,
+    pub patch_bytes: usize,
+    pub work: Work,
+    pub read_payload_bytes: u64,
+    pub read_decoded_entries: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct CountedFrame {
+    pub requests: usize,
+    pub delivered: usize,
+    pub stats: FrameStats,
+    pub read_meters: ReadMeters,
+    pub reads: Vec<ReadEvent>,
+    pub placements: Vec<PlacementStep>,
+}
+
+pub fn step_counted(
+    page: &mut Page,
+    store: &mut Store,
+    cx: &Ctx<'_>,
+    clock: &Clock,
+    dt: f32,
+    fades: scene_marks::Fades,
+    views: &[String],
+    prev_work: &mut [Work],
+) -> CountedFrame {
+    let meters_before = store.read_meters();
+    let mut counted = CountedStore::new(store);
+    let (requests, delivered) = page.read(&mut counted, clock);
+    let reads = counted.events;
+    let read_meters = store.read_meters().delta(meters_before);
+    let mut patch_bytes = vec![0usize; page.len()];
+    let stats = page.update(cx, clock, dt, fades, |i, patch| patch_bytes[i] += patch.bytes());
+    let mut placements = Vec::with_capacity(page.len());
+    for (i, &bytes) in patch_bytes.iter().enumerate() {
+        let hosted = page.hosted(i);
+        let source = hosted.source();
+        let decision = page.engine().decide(source, clock.playing);
+        let work_now = hosted.work();
+        let before = std::mem::replace(&mut prev_work[i], work_now);
+        let work = work_now.delta(before);
+        let (read_payload_bytes, read_decoded_entries) = reads
+            .iter()
+            .filter(|r| r.source == source || hosted.sides().contains(&r.source))
+            .fold((0u64, 0u64), |(b, e), r| (b + r.meters.payload_bytes(), e + r.meters.decoded_entries()));
+        placements.push(PlacementStep {
+            key: hosted.placement().key,
+            view: views[i].clone(),
+            family: hosted.placement().view.family,
+            source,
+            shown: decision.hour,
+            body: hosted.body().clone(),
+            patch_bytes: bytes,
+            work,
+            read_payload_bytes,
+            read_decoded_entries,
+        });
+    }
+    CountedFrame { requests, delivered, stats, read_meters, reads, placements }
 }
 
 #[cfg(test)]
