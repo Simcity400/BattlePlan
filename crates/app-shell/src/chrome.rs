@@ -1287,7 +1287,10 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
     let play_was = remembered(ui, "playback");
     let play_x = egui::Align2::CENTER_CENTER.anchor_size(full.center(), egui::vec2(play_was, c.header_bar_height)).left().min(tools_left - c.header_gap - play_was).max(bar.left() + c.header_flag_width + c.header_gap);
     let play_rect = egui::Rect::from_min_max(egui::pos2(play_x, bar.top()), egui::pos2(tools_left - c.header_gap, bar.bottom()));
-    let played = placed(ui, "header playback", play_rect, &mut |ui| transport(ui, kit, shown, acts));
+    let played = placed(ui, "header playback", play_rect, &mut |ui| {
+        ui.set_clip_rect(play_rect.intersect(ui.clip_rect()));
+        transport(ui, kit, shown, acts);
+    });
     remember(ui, "playback", played, play_was);
     if let Some(header) = shown.header {
         let country = egui::Rect::from_min_max(bar.min, egui::pos2((play_x - c.header_gap).max(bar.left()), bar.bottom()));
