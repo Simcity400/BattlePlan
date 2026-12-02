@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, Upstream, View};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, Upstream, UploadReceipt, View};
 use viewer_layer_core::{vision::{Vision, complete}, playhead_host::mirror::{Mirror, Mirrors}};
 use playhead::Step;
 use replay_data::rows::TableId;
@@ -277,6 +277,21 @@ impl Layer for Radar {
         self.field = Some(Arc::new(field));
         self.field_dirty = false;
         Ok(())
+    }
+
+    fn upload_counted(&mut self) -> io::Result<UploadReceipt> {
+        if self.uploaded() {
+            return Ok(UploadReceipt::default());
+        }
+        let count = self.groups.len() as u64;
+        self.field_dirty = false;
+        Ok(UploadReceipt {
+            uploads: 1,
+            bytes: count * 32,
+            draws: 1,
+            instances: count,
+            carried: false,
+        })
     }
 
     fn uploaded(&self) -> bool {

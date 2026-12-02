@@ -1,4 +1,4 @@
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, View};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, UploadReceipt, View};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use playhead::Step;
 use replay_columnar::manifest::Status;
@@ -205,6 +205,21 @@ impl Layer for Weather {
         drop(gpu.scene.set_prepared_weather_effects(gpu.device, gpu.queue, Arc::clone(assets), prepared, continuity)?);
         (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, true)), false);
         Ok(())
+    }
+
+    fn upload_counted(&mut self) -> io::Result<UploadReceipt> {
+        let Some(_field) = self.staged.take() else {
+            return Ok(UploadReceipt { carried: !self.uploaded(), ..UploadReceipt::default() });
+        };
+        let active = self.kinds.iter().filter(|&&kind| kind != NONE).count() as u64;
+        (self.installed, self.kinds_changed) = (self.hour.map(|hour| (hour, true)), false);
+        Ok(UploadReceipt {
+            uploads: 1,
+            bytes: active * 16,
+            draws: 1,
+            instances: active,
+            carried: !self.uploaded(),
+        })
     }
 
     fn uploaded(&self) -> bool {
