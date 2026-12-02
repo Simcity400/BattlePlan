@@ -1338,16 +1338,16 @@ fn a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option() {
     let recording = run.recording("campaign");
     let (race, lines, placement) = (2, 0, 3);
     let mut document = fixture::document();
-    document.pages[0].layouts[0].placements[race].options.insert("countFor".into(), app_state::layout::OptionValue::Choice("host".into()));
+    document.pages[0].layouts[0].placements[race].options.insert("byType".into(), app_state::layout::OptionValue::Toggle(true));
     pages_file(&run, &document);
     let catalogue = app_shell::catalogue::build();
     let label = |at: usize| app_shell::catalogue::view_label(app_shell::catalogue::find(&fixture::entry(&catalogue, at).view).unwrap());
-    assert!(fixture::entry(&catalogue, lines).options.iter().all(|option| option.name != "countFor"), "the other view does not offer the option");
+    assert!(fixture::entry(&catalogue, lines).options.iter().all(|option| option.name != "byType"), "the other view does not offer the option");
     let flip = |at: usize| vec![app(json!({ "Frames": { "Open": [placement, "View"] } })), frames(2), json!({ "press": label(at) }), frames(2), json!("settle"), frames(2)];
     let end = run.play(script([opened(&recording), flip(lines), flip(race)]), &[]);
     assert_eq!(entry(&end, placement as u64)["view"], "race", "{:#}", entry(&end, placement as u64));
     let saved = written_pages(&run)["pages"][0]["layouts"][0]["placements"].as_array().unwrap().iter().find(|held| held["id"] == placement).cloned().unwrap();
-    assert_eq!(saved["options"]["countFor"], json!({ "Choice": "host" }), "the race view's own option came back after the flip: {saved:#}");
+    assert_eq!(saved["options"]["byType"], json!({ "Toggle": true }), "the race view's own option came back after the flip: {saved:#}");
 }
 
 #[test]
