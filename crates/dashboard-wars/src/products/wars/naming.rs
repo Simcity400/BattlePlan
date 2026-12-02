@@ -46,17 +46,11 @@ pub(super) fn first_goal(inputs: &RunWars, hour: &Hour, p: Pair, at: i32) -> Res
 }
 
 pub(super) fn goal_country(hour: &Hour, goal: &Goal) -> Result<Option<u32>, String> {
-    if goal.resolved == 0 || goal.country_count == 0 {
-        return Ok(None);
+    match goal.country() {
+        None => Ok(None),
+        Some(war_overview::GoalCountry::Reserved) => Ok(Some(0)),
+        Some(war_overview::GoalCountry::Raw(raw)) => hour.raw_to_slot.get(&raw).copied().map(Some).ok_or_else(|| "Not recorded: first goal's country naming link".into()),
     }
-    if goal.first_country == 0 {
-        return Ok(Some(0));
-    }
-    hour.raw_to_slot
-        .get(&goal.first_country)
-        .copied()
-        .map(Some)
-        .ok_or_else(|| "Not recorded: first goal's country naming link".into())
 }
 
 pub(super) fn country(names: &CountryNames<'_>, slot: u32) -> Option<String> {
@@ -75,14 +69,7 @@ struct Shared {
     arguments: Result<Arguments, String>,
 }
 
-struct Arguments {
-    first: String,
-    second: String,
-    first_country: String,
-    second_country: String,
-    state: Option<String>,
-    country: Option<(String, String)>,
-}
+type Arguments = war_overview::NameArguments<String>;
 
 pub(super) fn name(facts: &Facts<'_>, names: &CountryNames<'_>, hour: &Hour, p: Pair) -> WarName {
     let shared = match shared_part(facts, names, hour, p) {
@@ -111,22 +98,7 @@ pub(super) fn name(facts: &Facts<'_>, names: &CountryNames<'_>, hour: &Hour, p: 
 }
 
 fn text(cat: &Catalogue, key: &str, arguments: &Arguments) -> Result<String, String> {
-    let [first, second, first_country, second_country, order] = war_overview::NAME_ARGUMENTS;
-    let mut held = vec![
-        (first, Argument::Text(&arguments.first)),
-        (second, Argument::Text(&arguments.second)),
-        (first_country, Argument::Text(&arguments.first_country)),
-        (second_country, Argument::Text(&arguments.second_country)),
-        (order, Argument::Text("")),
-    ];
-    if let Some(state) = &arguments.state {
-        held.push((war_overview::NAME_STATE, Argument::Text(state)));
-    }
-    if let Some((name, adj)) = &arguments.country {
-        let [country, adjective] = war_overview::NAME_COUNTRY;
-        held.push((country, Argument::Text(name)));
-        held.push((adjective, Argument::Text(adj)));
-    }
+    let held: Vec<(&str, Argument<'_>)> = arguments.pairs().into_iter().map(|(name, text)| (name, Argument::Text(text))).collect();
     catalogue::localised_with(&cat.localisation, key, &held, catalogue::View::Plain)
 }
 
@@ -143,7 +115,7 @@ fn shared_part(facts: &Facts<'_>, names: &CountryNames<'_>, hour: &Hour, p: Pair
     let cat = facts.cat;
     let localisation = &cat.localisation;
     let (instigator, defender, _) = sides(hour, p);
-    let goal = first_goal(facts.inputs, hour, p, facts.at)?.filter(|goal| goal.resolved != 0);
+    let goal = first_goal(facts.inputs, hour, p, facts.at)?.filter(Goal::names);
     let prefix = facts.prefix.ok_or("native war naming prefix is missing")?;
     let prefix = std::str::from_utf8(prefix).map_err(|_| "native war naming prefix is not UTF-8")?;
     let mut override_key = None;
@@ -164,8 +136,8 @@ fn shared_part(facts: &Facts<'_>, names: &CountryNames<'_>, hour: &Hour, p: Pair
         let mut state = String::new();
         let mut country = None;
         if let Some(goal) = goal {
-            if goal.state_count != 0 {
-                state = state_name(facts, goal.first_state)?;
+            if let Some(first_state) = goal.state() {
+                state = state_name(facts, first_state)?;
             }
             if let Some(slot) = goal_country(hour, &goal)? {
                 country = Some((names.name(slot)?, names.name_with(slot, war_overview::ADJECTIVE)?));

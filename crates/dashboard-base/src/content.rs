@@ -168,6 +168,7 @@ struct RecordedDefinitions {
     air_orders: Loaded<std::collections::BTreeMap<String, u32>>,
     naval_orders: Loaded<std::collections::BTreeMap<String, u32>>,
     guis: Loaded<Arc<content_reader_gui::gui::native::Guis>>,
+    catalogue: Loaded<Arc<crate::catalogue::Catalogue>>,
 }
 
 fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
@@ -211,6 +212,7 @@ impl RecordedDefinitions {
             air_orders: Default::default(),
             naval_orders: Default::default(),
             guis: Default::default(),
+            catalogue: Default::default(),
         }
     }
 
@@ -429,6 +431,50 @@ impl RecordedDefinitions {
             ));
         }
         crate::catalogue::plain_text(&text)
+    }
+}
+
+struct LookChain<'a>(&'a [dataset::definitions::NamingLook]);
+
+impl LookChain<'_> {
+    fn look(&self, id: u32) -> Option<&dataset::definitions::NamingLook> {
+        self.0.get(usize::try_from(id).ok()?)
+    }
+}
+
+impl content_reader_country_names::country_names::NamingRows for LookChain<'_> {
+    fn appearance(&self, id: u32) -> Result<Option<content_reader_country_names::country_names::NamingAppearance>, String> {
+        let overlord = if self.look(id.saturating_add(1)).is_some() { i32::try_from(id.saturating_add(2)).map_err(|_| "the overlord chain is too long".to_owned())? } else { 0 };
+        Ok(self.look(id).map(|look| content_reader_country_names::country_names::NamingAppearance {
+            name_tag: look.name_tag.clone(),
+            cosmetic_tag: look.cosmetic_tag.clone(),
+            leader_ideology: look.leader_ideology.clone(),
+            overlord,
+        }))
+    }
+
+    fn ruling_party(&self, id: u32) -> Result<Option<Option<u32>>, String> {
+        Ok(self.look(id).map(|look| look.ruling_group.as_ref().map(|_| 0)))
+    }
+
+    fn party_token(&self, id: u32, _party: u32) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.look(id).and_then(|look| look.ruling_group.clone()))
+    }
+
+    fn link(&self, raw: u32) -> Result<Option<u32>, String> {
+        Ok(raw.checked_sub(1).filter(|&slot| self.look(slot).is_some()))
+    }
+
+    fn autonomy(&self, id: u32) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.look(id).and_then(|look| look.autonomy.clone()))
+    }
+
+    fn slot_tag(&self, slot: u32) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.look(slot).map(|look| look.tag.as_bytes().to_vec()))
+    }
+
+    fn complete(&self, _table: replay_data::rows::TableId) -> bool {
+        true
     }
 }
 
@@ -824,6 +870,28 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
         Ok(self.leaders()?.traits.get(token).map(|trait_def| trait_def.required_experience()))
     }
 
+    fn country_name_with(&self, chain: &[dataset::definitions::NamingLook], suffix: &str) -> Result<String, String> {
+        use content_reader_country_names::country_names::{CountryNames, naming_operands};
+        if chain.is_empty() {
+            return Err("No country is named".to_owned());
+        }
+        let rows = LookChain(chain);
+        let mut operands = std::collections::BTreeMap::new();
+        for (slot, look) in (0_u32..).zip(chain) {
+            operands.insert(slot, naming_operands(&rows, slot, look.tag.as_bytes()));
+        }
+        CountryNames::of_operands(self.localisation()?, operands).name_with(0, suffix)
+    }
+
+    fn war_goal_name_prefix(&self, goal_type: &str) -> Result<String, String> {
+        let catalogue = loaded(&self.catalogue, || {
+            self.source
+                .in_scope(|| crate::catalogue::catalogue(&self.source, &self.options))
+                .map_err(|error| format!("The recording's content catalogue is unreadable: {error}"))
+        })?;
+        catalogue.war_names()?.prefix(goal_type).map(str::to_owned)
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher) {
         let language = recorded_language(self.source.replay_ref());
         hash.update(b"recorded-definitions/v1");
@@ -1097,6 +1165,7 @@ mod tests {
                 ("common/ideas/zz.txt", "ideas = { zz_minister = { zz_charter_idea = { } zz_unnamed_counsel = { } } }"),
                 ("common/names/00_zz.txt", "default = { male = { names = { \"Tarin\" } surnames = { \"Vex\" } } }"),
                 ("common/unit_leader/00_zz.txt", "leader_traits = { zz_keen_eye = { type = land cost = 500 } }"),
+                ("common/wargoals/zz.txt", "wargoal_types = { zz_claim = { war_name = ZZ_CLAIM_WAR } }"),
                 ("common/decisions/categories/zz.txt", "ZZ_ACTS = { }"),
                 ("common/decisions/zz.txt", "ZZ_ACTS = { zz_muster_act = { allowed = { always = yes } } }"),
                 (
@@ -1115,7 +1184,9 @@ mod tests {
                      zz_keen_eye:0 \"Keen Eye\"\n\
                      KQA_COS_zz_muster_act_zz_solar:0 \"Solar Cosmetic Muster\"\n\
                      KQA_zz_muster_act:0 \"Korr Muster\"\n\
-                     zz_muster_act:0 \"Plain Muster\"\n",
+                     zz_muster_act:0 \"Plain Muster\"\n\
+                     KQA_ADJ:0 \"Korran\"\n\
+                     KQA_zz_solar_ADJ:0 \"Solar Korran\"\n",
                 ),
             ],
         );
@@ -1123,6 +1194,12 @@ mod tests {
         let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
         let defs = super::definitions(&source, Some(&options));
 
+        let look = |group: Option<&[u8]>| dataset::definitions::NamingLook { tag: "KQA".into(), ruling_group: group.map(<[u8]>::to_vec), ..Default::default() };
+        assert_eq!(defs.country_name_with(&[look(None)], "_ADJ").as_deref(), Ok("Korran"));
+        assert_eq!(defs.country_name_with(&[look(Some(b"zz_solar"))], "_ADJ").as_deref(), Ok("Solar Korran"), "the ruling group's adjective comes first");
+        assert!(defs.country_name_with(&[], "_ADJ").is_err());
+        assert_eq!(defs.war_goal_name_prefix("zz_claim").as_deref(), Ok("ZZ_CLAIM_WAR"));
+        assert!(defs.war_goal_name_prefix("zz_absent").unwrap_err().contains("absent"));
         let pike = defs.sub_unit("zz_pikemen").unwrap().unwrap();
         assert_eq!(pike.group.as_deref(), Some("zz_line"));
         assert_eq!(pike.order, 0);
