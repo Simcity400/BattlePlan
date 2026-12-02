@@ -47,6 +47,13 @@ pub const HISTORY: &str = "Campaign history";
 pub const GOES_ON_FROM: &str = "Goes on from";
 pub const AS_RECORDED: &str = "As the recording decides";
 pub const NOT_OPENED: &str = "This campaign couldn’t be opened";
+pub const EMPTY_PAGE: &str = "This page has no widgets yet";
+pub const EMPTY_PAGE_DETAIL: &str = "Add widgets, or reset the page to its default arrangement from Edit.";
+pub const ADD_WIDGETS: &str = "Add widgets";
+pub const GAME_FOLDER_NOTICE: &str = "No game folder is set. Recorded campaign facts and names come from your recording; choose your game folder to draw country flags and map art.";
+pub const USER_FOLDER_NOTICE: &str = "No Paradox user folder is set. Recorded campaign facts and names come from your recording; choose your Paradox user folder to draw mod flags and art.";
+pub const OPEN_FOLDER_SETTINGS: &str = "Open folder settings";
+pub const SETUP_NOTE: &str = "Choose your game folders to see flags and art";
 
 pub fn no_match(query: &str) -> String {
     format!("No recordings match “{query}”.")
@@ -112,6 +119,7 @@ pub enum Act {
     RetryMap,
     RetryBake,
     PickFolder(crate::settings_page::Folder),
+    DetectFolders,
     PickTheme,
     PickImage,
     PickExport(app_state::settings::Theme),
@@ -245,7 +253,7 @@ impl Drop for Chrome {
     }
 }
 
-fn search_id() -> egui::Id {
+pub(crate) fn search_id() -> egui::Id {
     egui::Id::new("battleplan search")
 }
 
@@ -384,14 +392,20 @@ impl Chrome {
             egui::Panel::top("header").exact_size(layout.header_height).resizable(false).frame(chrome_frame(&kit)).show(ui, |ui| header(ui, &kit, shown, layout.slider_min_width, &mut acts));
             notices(ui, shown, &kit, &mut acts);
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
+            let empty_analytics = analytics && app.pages().placements().is_empty();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
                 Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused), drafts, &mut acts),
                 Location::Analytics if analytics => {
-                    let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
                     let editing = crate::arrange::editing(app).is_some();
-                    central = rect;
-                    scroll = offset;
-                    crate::access::join(ui, shown.semantics, pixels_per_point * zoom, editing, &mut acts);
+                    if empty_analytics {
+                        empty_analytics_page(ui, &kit, editing, &mut acts);
+                        central = ui.max_rect();
+                    } else {
+                        let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
+                        central = rect;
+                        scroll = offset;
+                        crate::access::join(ui, shown.semantics, pixels_per_point * zoom, editing, &mut acts);
+                    }
                     crate::access::windows(ui, shown.details, pixels_per_point * zoom, &mut acts);
                 }
                 Location::Map | Location::Analytics => {
@@ -411,6 +425,8 @@ impl Chrome {
                         kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art| shown.tooltip_art.get(&art.handle).copied());
                     }
                 }
+            } else {
+                crate::popovers::page_task_overlay(&ctx, &kit, app, &mut acts);
             }
             if let Some(aircraft) = &shown.aircraft
                 && aircraft.open
@@ -996,6 +1012,38 @@ pub fn app_name() -> &'static str {
     "BattlePlan"
 }
 
+fn setup_note(ui: &mut egui::Ui, kit: &Kit) -> egui::Response {
+    let c = &kit.c;
+    let width = ui.available_width().max(c.popover_min_size);
+    let pad_x = c.nav_row_pad_x;
+    let pad_y = kit.space(SpaceRole::Sm);
+    let text_max = (width - pad_x - pad_x - c.nav_action_glyph_size - c.nav_chevron_size - c.nav_row_gap - c.nav_row_gap).max(c.menu_row_text_min_width);
+    let galley = ui.painter().layout(SETUP_NOTE.to_owned(), kit.font(c.nav_detail_font), kit.ink(c.row_ink), text_max);
+    let height = (galley.size().y + pad_y + pad_y).max(c.nav_row_height);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, SETUP_NOTE));
+    let radius = kit.radius(c.control_radius);
+    let fill = if response.is_pointer_button_down_on() {
+        kit.ink(c.button_press_band)
+    } else if response.hovered() || response.has_focus() {
+        kit.ink(c.placeholder_band)
+    } else {
+        kit.ink(c.row_hover_band)
+    };
+    ui.painter().rect(rect, radius, fill, egui::Stroke::new(c.control_stroke, kit.faded(c.guide_line, c.edit_line_opacity)), egui::StrokeKind::Inside);
+    let left_icon = from_left(rect.left() + pad_x, rect.center().y, egui::Vec2::splat(c.nav_action_glyph_size));
+    crate::icons::paint(ui.painter(), left_icon, crate::icons::Icon::Folder, kit.ink(c.guide_line));
+    let text_x = left_icon.right() + c.nav_row_gap;
+    let text_pos = egui::pos2(text_x, rect.center().y - f32::midpoint(galley.size().y, 0.0));
+    ui.painter().galley(text_pos, galley, kit.ink(c.row_ink));
+    let right_icon = from_right(rect.right() - pad_x, rect.center().y, egui::Vec2::splat(c.nav_chevron_size));
+    crate::icons::paint(ui.painter(), right_icon, crate::icons::Icon::ChevronRight, kit.ink(c.quiet_ink));
+    if response.has_focus() {
+        focus_inset(ui, kit, rect, radius);
+    }
+    response
+}
+
 fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let app = shown.app;
@@ -1014,6 +1062,13 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     }
     if open {
         pages(ui, kit, app, acts);
+    }
+    let resolved = app.folders();
+    if resolved.game.is_none() || resolved.user.is_none() {
+        ui.add_space(c.sidebar_pad);
+        if setup_note(ui, kit).clicked() {
+            acts.push(Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))));
+        }
     }
     ui.add_space(c.sidebar_pad);
     nav_group(ui, kit, CAMPAIGNS, None, None);
@@ -1146,10 +1201,13 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShow
             acts.push(Act::app(AppEvent::Show(role)));
         }
         if let Campaign::Failed { why, .. } = slot.state() {
-            ui.label(kit.text(why, kit.c.nav_detail_font, kit.c.quiet_ink));
-            if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() {
-                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)));
-            }
+            egui::Frame::new().inner_margin(Kit::margin(kit.c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| {
+                ui.add(egui::Label::new(kit.text(why, kit.c.nav_detail_font, kit.c.negative_ink)).wrap());
+                ui.add_space(kit.c.popover_compact_pad);
+                if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() {
+                    acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)));
+                }
+            });
         }
     }
 }
@@ -1183,11 +1241,11 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
     let troubled = problem.is_some();
     if let Some(problem) = problem {
         quiet(ui, problem);
-        match library.state() {
+        egui::Frame::new().inner_margin(Kit::margin(c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| match library.state() {
             Listing::Failed { .. } if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() => acts.push(Act::app(AppEvent::Library(LibraryEvent::Retry))),
             Listing::NoFolder if kit_ui::button(ui, kit, Kind::Primary, Size::Small, CHOOSE_LIBRARY).clicked() => acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings)),
             _ => {}
-        }
+        });
     }
     if !troubled {
         if entries.is_empty() && library.unread().is_empty() {
@@ -1202,8 +1260,12 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
         let line = egui::Frame::new().inner_margin(Kit::margin(c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| ui.label(kit.text(unreadable(&name, entry.unread.as_deref().unwrap_or_default()), c.nav_detail_font, c.quiet_ink)));
         line.inner.on_hover_text(entry.path.display().to_string());
     }
-    if !unread.is_empty() && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, READ_AGAIN).clicked() {
-        acts.push(Act::app(AppEvent::Library(LibraryEvent::Refresh)));
+    if !unread.is_empty() {
+        egui::Frame::new().inner_margin(Kit::margin(c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| {
+            if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, READ_AGAIN).clicked() {
+                acts.push(Act::app(AppEvent::Library(LibraryEvent::Refresh)));
+            }
+        });
     }
     egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, true]).show_rows(ui, c.campaign_row_height, matching.len(), |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1794,6 +1856,23 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
     let mut lines: Vec<(String, Severity, Option<(&'static str, Act)>)> = Vec::new();
     if let Some((recording, _)) = app.campaigns().shown() {
         lines.extend(recording.notices.iter().map(|notice| (notice_text(notice), Severity::Warning, None)));
+        if app.location() == Location::Analytics {
+            let folders = app.folders();
+            let folder_notice = if folders.game.is_none() {
+                Some(GAME_FOLDER_NOTICE)
+            } else if folders.user.is_none() {
+                Some(USER_FOLDER_NOTICE)
+            } else {
+                None
+            };
+            if let Some(text) = folder_notice {
+                lines.push((
+                    text.to_owned(),
+                    Severity::Warning,
+                    Some((OPEN_FOLDER_SETTINGS, Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))))),
+                ));
+            }
+        }
     }
     let bake_refused = app
         .campaigns()
@@ -1873,47 +1952,130 @@ fn grid(ui: &mut egui::Ui, height: f32, scroll_by: f32) -> (egui::Rect, f32) {
     (output.inner_rect, output.state.offset.y)
 }
 
+fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, editing: bool, acts: &mut Vec<Act>) {
+    if kit_ui::empty_state(
+        ui,
+        kit,
+        egui::Id::new("empty analytics page"),
+        kit_ui::EmptyState {
+            icon: crate::icons::Icon::Grid,
+            title: EMPTY_PAGE,
+            detail: EMPTY_PAGE_DETAIL,
+            action: Some((Some(crate::icons::Icon::Plus), ADD_WIDGETS)),
+            error: false,
+            dashed: editing,
+        },
+    ) {
+        if !editing {
+            acts.push(Act::app(AppEvent::Pages(PagesEvent::Edit)));
+        }
+        acts.push(Act::app(AppEvent::Pages(PagesEvent::Picker)));
+    }
+}
+
+fn map_refused_note(ui: &mut egui::Ui, kit: &Kit, refused: &str) {
+    ui.label(kit.text(refused, TypeRole::Body, kit.c.quiet_ink));
+}
+
 fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let app = shown.app;
     let open = app.campaigns().shown().is_some();
-    let message = |ui: &mut egui::Ui, title: &str, detail: &str| {
-        ui.vertical_centered(|ui| {
-            ui.add_space(kit.c.empty_page_pad_y);
-            kit_ui::heading(ui, kit, title);
-            ui.label(kit.text(detail, TypeRole::Body, kit.c.quiet_ink));
-        });
-    };
-    let opening = app.campaigns().shown_role().and_then(|role| app.campaigns().slot(role)).is_some_and(|slot| matches!(slot.state(), Campaign::Opening { .. }));
-    let failed = app.campaigns().shown_role().and_then(|role| app.campaigns().slot(role)).and_then(|slot| match slot.state() {
+    let shown_role = app.campaigns().shown_role();
+    let opening = shown_role.and_then(|role| app.campaigns().slot(role)).is_some_and(|slot| matches!(slot.state(), Campaign::Opening { .. }));
+    let failed = shown_role.and_then(|role| app.campaigns().slot(role)).and_then(|slot| match slot.state() {
         Campaign::Failed { why, .. } => Some(why.as_str()),
         _ => None,
     });
+    let no_library_action = matches!(app.library().state(), Listing::NoFolder).then_some((Some(crate::icons::Icon::Folder), CHOOSE_LIBRARY));
     if let (Some(why), Location::Map | Location::Analytics) = (failed, app.location()) {
-        message(ui, NOT_OPENED, why);
+        if kit_ui::empty_state(
+            ui,
+            kit,
+            egui::Id::new("empty campaign failed"),
+            kit_ui::EmptyState {
+                icon: crate::icons::Icon::Alert,
+                title: NOT_OPENED,
+                detail: why,
+                action: shown_role.map(|_| (None, TRY_AGAIN)),
+                error: true,
+                dashed: false,
+            },
+        ) && let Some(role) = shown_role
+        {
+            acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)));
+        }
         return;
     }
     match app.location() {
         Location::Map => match shown.map {
             Some(app_state::map::MapView::Failed { why, .. }) => {
-                message(ui, crate::map::COULD_NOT_OPEN, why);
-                ui.vertical_centered(|ui| {
-                    if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, TRY_AGAIN).clicked() {
-                        acts.push(Act::RetryMap);
-                    }
-                });
+                if kit_ui::empty_state(
+                    ui,
+                    kit,
+                    egui::Id::new("empty map failed"),
+                    kit_ui::EmptyState {
+                        icon: crate::icons::Icon::Alert,
+                        title: crate::map::COULD_NOT_OPEN,
+                        detail: why,
+                        action: Some((None, TRY_AGAIN)),
+                        error: true,
+                        dashed: false,
+                    },
+                ) {
+                    acts.push(Act::RetryMap);
+                }
             }
-            _ if opening => message(ui, OPENING, OPENING_DETAIL),
-            Some(app_state::map::MapView::Creating { .. }) => message(ui, OPENING, OPENING_DETAIL),
-            _ if !open => message(ui, NO_CAMPAIGN, NO_CAMPAIGN_DETAIL),
+            _ if opening => {
+                kit_ui::empty_state(
+                    ui,
+                    kit,
+                    egui::Id::new("empty map opening"),
+                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: OPENING_DETAIL, action: None, error: false, dashed: false },
+                );
+            }
+            Some(app_state::map::MapView::Creating { .. }) => {
+                kit_ui::empty_state(
+                    ui,
+                    kit,
+                    egui::Id::new("empty map creating"),
+                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: OPENING_DETAIL, action: None, error: false, dashed: false },
+                );
+            }
+            _ if !open => {
+                if kit_ui::empty_state(
+                    ui,
+                    kit,
+                    egui::Id::new("empty map no campaign"),
+                    kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: NO_CAMPAIGN, detail: NO_CAMPAIGN_DETAIL, action: no_library_action, error: false, dashed: false },
+                ) {
+                    acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings));
+                }
+            }
             _ => {
                 crate::access::graft(ui, shown.map_access.as_ref(), acts);
                 if let Some(refused) = shown.map_refused {
-                    ui.label(kit.text(refused, TypeRole::Body, kit.c.quiet_ink));
+                    map_refused_note(ui, kit, refused);
                 }
             }
         },
-        Location::Analytics if opening => message(ui, OPENING, ""),
-        Location::Analytics if !open => message(ui, NO_CAMPAIGN, NO_CAMPAIGN_DETAIL),
+        Location::Analytics if opening => {
+            kit_ui::empty_state(
+                ui,
+                kit,
+                egui::Id::new("empty analytics opening"),
+                kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: OPENING, detail: "", action: None, error: false, dashed: false },
+            );
+        }
+        Location::Analytics if !open => {
+            if kit_ui::empty_state(
+                ui,
+                kit,
+                egui::Id::new("empty analytics no campaign"),
+                kit_ui::EmptyState { icon: crate::icons::Icon::Grid, title: NO_CAMPAIGN, detail: NO_CAMPAIGN_DETAIL, action: no_library_action, error: false, dashed: false },
+            ) {
+                acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings));
+            }
+        }
         Location::Analytics => {}
         Location::Settings(_) => {}
     }

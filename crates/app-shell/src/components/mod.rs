@@ -327,6 +327,19 @@ pub(crate) fn shadow_of(layer: &scene_style::ShadowLayer) -> egui::Shadow {
     }
 }
 
+pub fn panel_plate(kit: &Kit) -> egui::Frame {
+    let c = &kit.c;
+    let surface = scene_style::GlassSurface::Panel;
+    let tier = if kit.tokens.material(surface).solid { scene_style::GlassTier::Solid } else { scene_style::GlassTier::Flat };
+    let glass = kit.tokens.glass(tier, surface);
+    let fill = Color32::from_rgba_unmultiplied(glass.tint.srgb.r, glass.tint.srgb.g, glass.tint.srgb.b, scene_style::pack_alpha(glass.tint.alpha));
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(c.control_stroke, kit.ink(c.divider_line)))
+        .corner_radius(kit.radius(c.overlay_radius))
+        .shadow(shadow_of(&glass.shadow[0]))
+}
+
 pub fn overlay_plate(kit: &Kit, level: SurfaceLevel) -> egui::Frame {
     let c = &kit.c;
     let glass = kit.tokens.glass(scene_style::GlassTier::Flat, scene_style::GlassSurface::Overlay);
@@ -1077,6 +1090,69 @@ pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, label: &str) -> Re
     response
 }
 
+pub fn button_with_icon(ui: &mut Ui, kit: &Kit, primary: bool, size: Size, icon: Icon, label: &str) -> Response {
+    let c = &kit.c;
+    let (height, pad, glyph) = match size {
+        Size::Regular => (c.button_height, c.button_pad_x, c.nav_action_glyph_size),
+        Size::Small => (c.button_small_height, c.button_small_pad_x, c.popover_small_icon_size),
+    };
+    let ink = if primary { kit.ink(c.primary_ink) } else { kit.ink(c.button_ink) };
+    let galley = egui::WidgetText::from(kit.weighted(label, c.button_font, ink)).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default);
+    let width = (pad + pad + glyph + c.edit_button_gap + galley.size().x).ceil().max(height);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    let radius = kit.radius(c.chip_radius);
+    let band = if primary {
+        kit.ink(c.primary_band)
+    } else if response.is_pointer_button_down_on() {
+        kit.ink(c.button_press_band)
+    } else if response.hovered() || response.has_focus() {
+        kit.ink(c.button_hover_band)
+    } else {
+        kit.ink(c.button_band)
+    };
+    let line = if primary { Stroke::NONE } else { Stroke::new(c.control_stroke, kit.ink(c.control_line)) };
+    let painter = ui.painter();
+    painter.rect(rect, radius, band, line, StrokeKind::Inside);
+    let content = Vec2::new(glyph + c.edit_button_gap + galley.size().x, glyph.max(galley.size().y));
+    let inner = egui::Align2::CENTER_CENTER.align_size_within_rect(content, rect);
+    icons::paint(painter, egui::Align2::LEFT_CENTER.align_size_within_rect(Vec2::splat(glyph), inner), icon, ink);
+    painter.galley(egui::Align2::RIGHT_CENTER.align_size_within_rect(galley.size(), inner).min, galley, ink);
+    if response.has_focus() {
+        focus_ring(ui, kit, rect, radius);
+    }
+    response
+}
+
+pub fn switch(ui: &mut Ui, kit: &Kit, on: &mut bool, label: &str) -> Response {
+    let c = &kit.c;
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(c.switch_width, c.switch_height), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, label));
+    let radius = kit.radius(c.round_radius);
+    let (fill, stroke) = if *on {
+        (kit.ink(c.primary_band), Stroke::NONE)
+    } else {
+        let band = if response.hovered() || response.has_focus() { c.button_hover_band } else { c.button_press_band };
+        (kit.ink(band), Stroke::new(c.control_stroke, kit.ink(c.divider_line)))
+    };
+    ui.painter().rect(rect, radius, fill, stroke, StrokeKind::Inside);
+    let duration = if kit.reduced { 0.0 } else { kit.tokens.motion.hover.seconds() };
+    let progress = ui.ctx().animate_bool_with_time(response.id, *on, duration);
+    let knob_radius = f32::midpoint(c.switch_knob_size, 0.0);
+    let left_x = rect.left() + c.switch_knob_inset + knob_radius;
+    let right_x = rect.right() - c.switch_knob_inset - knob_radius;
+    let knob_x = left_x + (right_x - left_x) * progress;
+    ui.painter().circle_filled(egui::pos2(knob_x, rect.center().y), knob_radius, kit.ink(c.switch_knob_tint));
+    if response.has_focus() {
+        focus_ring(ui, kit, rect, radius);
+    }
+    response
+}
+
 pub fn field(ui: &mut Ui, kit: &Kit, text: &mut String, name: &str, id: egui::Id) -> Response {
     let c = &kit.c;
     let response = ui
@@ -1189,14 +1265,150 @@ pub fn notice(ui: &mut Ui, kit: &Kit, tone: Severity, text: &str, action: Option
     let mut pressed = false;
     let frame = egui::Frame::new().fill(band).corner_radius(kit.radius(c.control_radius)).inner_margin(Kit::margin(c.notice_pad_x, c.notice_pad_y));
     overlay(ui, kit, frame, |ui| {
-        ui.spacing_mut().item_spacing.x = c.notice_gap;
-        ui.vertical(|ui| {
-            ui.add(egui::Label::new(kit.text(text, TypeRole::Body, ink)).wrap());
-            if let Some(action) = action {
-                pressed = button(ui, kit, Kind::Secondary, Size::Small, action).clicked();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = c.notice_gap;
+            icons::draw(ui, c.menu_icon_size, Icon::Alert, kit.ink(ink));
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(kit.text(text, TypeRole::Body, ink)).wrap());
+                if let Some(action) = action {
+                    ui.add_space(c.popover_compact_pad);
+                    pressed = button(ui, kit, Kind::Secondary, Size::Small, action).clicked();
+                }
+            });
+        });
+    });
+    pressed
+}
+
+pub fn accent_notice(ui: &mut Ui, kit: &Kit, icon: Icon, text: &str) {
+    let c = &kit.c;
+    egui::Frame::new()
+        .fill(kit.ink(c.placeholder_band))
+        .stroke(Stroke::new(c.control_stroke, kit.faded(c.guide_line, c.edit_line_opacity)))
+        .corner_radius(kit.radius(c.control_radius))
+        .inner_margin(Kit::margin(c.settings_row_pad_x, c.settings_row_pad_y))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = c.notice_gap;
+                icons::draw(ui, c.menu_icon_size, icon, kit.ink(c.guide_line));
+                ui.add(egui::Label::new(kit.text(text, TypeRole::Body, c.overlay_ink)).wrap());
+            });
+        });
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EmptyState<'a> {
+    pub icon: Icon,
+    pub title: &'a str,
+    pub detail: &'a str,
+    pub action: Option<(Option<Icon>, &'a str)>,
+    pub error: bool,
+    pub dashed: bool,
+}
+
+fn dashed_rect_border(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke, dash: f32, gap: f32) {
+    let step = (dash + gap).max(1.0);
+    let draw_span = |a: egui::Pos2, b: egui::Pos2| {
+        let total = a.distance(b);
+        if total <= 0.0 {
+            return;
+        }
+        let dir = (b - a) / total;
+        let mut at = 0.0;
+        while at < total {
+            let end = (at + dash).min(total);
+            painter.line_segment([a + dir * at, a + dir * end], stroke);
+            at += step;
+        }
+    };
+    draw_span(rect.left_top(), rect.right_top());
+    draw_span(rect.right_top(), rect.right_bottom());
+    draw_span(rect.right_bottom(), rect.left_bottom());
+    draw_span(rect.left_bottom(), rect.left_top());
+}
+
+pub fn empty_state(ui: &mut Ui, kit: &Kit, id: egui::Id, state: EmptyState<'_>) -> bool {
+    let c = &kit.c;
+    let ctx = ui.ctx().clone();
+    let now = ctx.input(|input| input.time);
+    let frame_nr = ctx.cumulative_frame_nr();
+    let rise_key = id.with("empty rise");
+    let previous = ctx.data(|data| data.get_temp::<(f64, u64)>(rise_key));
+    let started_at = match previous {
+        Some((started, last)) if last.saturating_add(1) >= frame_nr => started,
+        _ => now,
+    };
+    ctx.data_mut(|data| data.insert_temp(rise_key, (started_at, frame_nr)));
+    let motion = scene_style::Motion { duration_ms: c.empty_rise_ms, easing: kit.tokens.motion.overlay_in.easing };
+    let duration = motion.seconds();
+    let (opacity, offset_y) = if kit.reduced || duration <= 0.0 {
+        (1.0, 0.0)
+    } else {
+        let elapsed = (now - started_at).max(0.0) as f32;
+        if elapsed < duration {
+            ctx.request_repaint();
+            let eased = motion.progress(elapsed);
+            (eased, c.empty_rise_offset * (1.0 - eased))
+        } else {
+            (1.0, 0.0)
+        }
+    };
+    let area = ui.max_rect();
+    let card_w = (area.width() - c.page_pad_x).max(c.min_content_width).min(c.modal_width);
+    let left_pad = f32::midpoint((area.width() - card_w).max(0.0), 0.0);
+    let height_key = id.with("empty height");
+    let prev_h = ctx.data(|data| data.get_temp::<f32>(height_key));
+    let top_pad = prev_h.map_or(c.empty_page_pad_y, |h| f32::midpoint((area.height() - h).max(0.0), 0.0).max(c.empty_page_pad_y));
+    let mut pressed = false;
+    let mut measured = 0.0;
+    egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+        ui.multiply_opacity(opacity);
+        ui.add_space(top_pad + offset_y);
+        egui::Frame::new().inner_margin(Kit::insets(left_pad, left_pad, 0.0, c.empty_page_pad_y)).show(ui, |ui| {
+            let mut plate = panel_plate(kit).inner_margin(Kit::margin(c.modal_pad_x, c.modal_pad_y));
+            if state.dashed {
+                plate = plate.stroke(Stroke::NONE);
+            }
+            let inner_w = (card_w - c.modal_pad_x - c.modal_pad_x).max(c.popover_min_size);
+            let card = plate.show(ui, |ui| {
+                ui.set_width(inner_w);
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let (tile_rect, _) = ui.allocate_exact_size(Vec2::splat(c.empty_icon_tile_size), Sense::hover());
+                    let tile_fill = if state.error { kit.faded(c.error_band, c.notice_opacity) } else { kit.ink(c.button_hover_band) };
+                    let icon_ink = if state.error { kit.ink(c.negative_ink) } else { kit.ink(c.quiet_ink) };
+                    ui.painter().rect(tile_rect, kit.radius(c.control_radius), tile_fill, Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
+                    icons::paint(ui.painter(), egui::Rect::from_center_size(tile_rect.center(), Vec2::splat(c.empty_icon_size)), state.icon, icon_ink);
+                    ui.add_space(c.settings_row_pad_y);
+                    ui.add(egui::Label::new(kit.text(state.title, c.empty_title_font, c.overlay_ink)).wrap());
+                    if !state.detail.is_empty() {
+                        ui.add_space(c.popover_gap);
+                        ui.scope(|ui| {
+                            ui.set_max_width(c.empty_detail_max_width.min(inner_w));
+                            ui.add(egui::Label::new(kit.text(state.detail, TypeRole::Body, c.quiet_ink)).wrap());
+                        });
+                    }
+                    if let Some((action_icon, action_label)) = state.action {
+                        ui.add_space(c.settings_row_pad_x);
+                        let response = match action_icon {
+                            Some(icon) => button_with_icon(ui, kit, true, Size::Regular, icon, action_label),
+                            None => button(ui, kit, Kind::Primary, Size::Regular, action_label),
+                        };
+                        pressed = response.clicked();
+                    }
+                });
+            });
+            measured = card.response.rect.height();
+            if state.dashed {
+                dashed_rect_border(ui.painter(), card.response.rect, Stroke::new(c.control_stroke, kit.ink(c.divider_line)), c.dash_length, c.dash_gap);
             }
         });
     });
+    if prev_h.is_none_or(|was| (was - measured).abs() > 1.0) && measured > 0.0 {
+        ctx.data_mut(|data| data.insert_temp(height_key, measured));
+        ctx.request_repaint();
+    }
     pressed
 }
 
