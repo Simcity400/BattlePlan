@@ -38,11 +38,12 @@ impl Layer {
             Layer::Chrome => 1,
             Layer::Window => 2,
             Layer::Overlay => 3,
+            Layer::Detached => 4,
         }
     }
 }
 
-const BANDS: usize = 4;
+const BANDS: usize = 5;
 const LEGACY_SIGMA: f32 = 16.0;
 const REGION_STEP: u32 = 64;
 
@@ -1042,7 +1043,7 @@ impl Renderer {
                             clip_base: w.clips.base,
                             clip_count: w.mirror.clips.len() as u32,
                             slot_count: w.mirror.slots.len() as u32,
-                            overlay: w.placement.layer.band() as u32,
+                            overlay: if w.placement.layer == Layer::Detached { 0 } else { w.placement.layer.band() as u32 },
                             pad: 0,
                         }
                     }

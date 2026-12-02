@@ -112,6 +112,9 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         detail,
         announcement: None,
         map_access: None,
+        icon_menu: None,
+        pointer: None,
+        details: &[],
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
