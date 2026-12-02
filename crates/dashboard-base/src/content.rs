@@ -178,6 +178,7 @@ struct RecordedDefinitions {
     doctrines: Loaded<content_reader_military::doctrines::Database>,
     special_projects: Loaded<content_reader_military::special_projects::Catalog>,
     faction_upgrades: Loaded<Arc<content_reader_politics::faction_upgrades::Catalog>>,
+    province_terrains: Loaded<std::collections::BTreeMap<u32, Result<String, String>>>,
 }
 
 struct TechnologyEntry {
@@ -317,6 +318,7 @@ impl RecordedDefinitions {
             doctrines: Default::default(),
             special_projects: Default::default(),
             faction_upgrades: Default::default(),
+            province_terrains: Default::default(),
         }
     }
 
@@ -625,6 +627,28 @@ impl RecordedDefinitions {
                 }
             }
             Ok(by_province)
+        })
+    }
+
+    fn province_terrains(&self) -> Result<&std::collections::BTreeMap<u32, Result<String, String>>, String> {
+        loaded(&self.province_terrains, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| {
+                    let (definitions, map) = content_reader_key_names::terrain::read(layers)?;
+                    let provinces = content_reader_map::map::province_terrains(&layers.read(&map.file("definitions")?)?)?;
+                    let categories: Vec<Vec<u8>> = definitions.categories.into_iter().map(|category| category.name).collect();
+                    let mut by_province = std::collections::BTreeMap::new();
+                    for (province, raw) in provinces {
+                        let entry = match categories.iter().find(|category| category.eq_ignore_ascii_case(&raw)) {
+                            Some(category) => Ok(String::from_utf8_lossy(category).into_owned()),
+                            None => Err(format!("province {province}: content terrain category {} is absent", String::from_utf8_lossy(&raw))),
+                        };
+                        by_province.insert(province, entry);
+                    }
+                    Ok::<_, io::Error>(by_province)
+                })
+                .map_err(|error| format!("Land terrain unavailable: {error}"))
         })
     }
 
@@ -1782,6 +1806,10 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
         let def = catalog.group(token.as_bytes())?;
         let key = def.name.as_deref().ok_or_else(|| format!("Faction upgrade group {token}: authored name is unavailable"))?;
         text_of(key, "The faction upgrade group's name key").map(Some)
+    }
+
+    fn province_terrain(&self, province: u32) -> Result<Option<String>, String> {
+        self.province_terrains()?.get(&province).cloned().transpose()
     }
 
     fn digest(&self, hash: &mut blake3::Hasher) {

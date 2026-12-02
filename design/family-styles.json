@@ -1849,6 +1849,27 @@
   "catalogueDetailsBelow": 900,
   "tagHeight": 22,
   "tagPadX": 9,
-  "tagDotSize": 7
+  "tagDotSize": 7,
+  "battleSidesHeight": 76,
+  "battleSideRowHeight": 20,
+  "battleFigureWidth": 92,
+  "battleFactHeight": 28,
+  "battleChartHeight": 148,
+  "battleChartAxisWidth": 44,
+  "battleChartFootHeight": 20,
+  "battleChartHeadHeight": 24,
+  "battleChartLineWidth": 2,
+  "battleChartHatchPitch": 8,
+  "battleChartSwatchSize": 8,
+  "battleDetailRowHeight": 24,
+  "battleSectionGap": 12,
+  "battleTabWidth": 72,
+  "battleNotesHeight": 24,
+  "battleTransportHeight": 40,
+  "battleKnobRadius": 5,
+  "battleGapBandHalf": 3,
+  "battleRetryWidth": 96,
+  "battleRetryHeight": 28,
+  "battleScrollStep": 36
  }
 }

@@ -2,6 +2,7 @@ pub mod aircraft;
 pub mod battle;
 pub mod flow;
 pub mod host;
+pub mod land_battle;
 pub mod layout;
 
 pub use host::{Census, Host};

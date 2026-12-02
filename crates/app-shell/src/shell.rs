@@ -171,6 +171,7 @@ pub enum Done {
     ChromeArt { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
     Aircraft(crate::details::aircraft::JobResult),
     BattleLinked { id: app_state::details::DetailId, result: Result<Result<game_model::battle_link::BattleSelection, String>, String> },
+    LandCourse { id: app_state::details::DetailId, result: Result<Option<game_model::land_battle::LandBattleCourse>, String> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
 }
 
@@ -328,11 +329,13 @@ pub struct Shell {
 #[derive(Clone, Debug, PartialEq)]
 enum MenuItem {
     Seek(i32),
+    Disabled,
     Settings(app_state::layout::PlacementId),
 }
 
 pub const MENU: &str = "menu";
 pub const JUMP_TO: &str = "Jump to";
+pub const OUTSIDE_BRANCH: &str = "Outside this branch’s recorded dates";
 pub const WIDGET_SETTINGS: &str = "Widget settings";
 const MENU_SIZE: (f32, f32) = (260.0, 120.0);
 
@@ -1932,6 +1935,9 @@ impl Shell {
         for want in self.battles.follow(self.app.details(), &mut self.renderer) {
             self.link_battle(want);
         }
+        for want in self.battles.follow_courses(self.app.details()) {
+            self.load_battle_course(want);
+        }
         if self.battles.advance(dt) {
             self.due_for("battle playing", 1.0 / 60.0);
             self.redraw = true;
@@ -2019,13 +2025,40 @@ impl Shell {
         );
     }
 
+    fn load_battle_course(&mut self, want: crate::details::battle::WantedCourse) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some((_, branch)) = self.app.campaigns().shown() else { return };
+        let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
+        let (id, branch) = (want.id, branch.id);
+        match want.kind {
+            game_model::battle_link::BattleKind::Land => {
+                self.pool.run(
+                    move || {
+                        let course = reader
+                            .store(branch)
+                            .map_err(|why| why.to_string())
+                            .and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()))
+                            .and_then(|store| {
+                                let descriptor = &native_land::detail::land_battle::BATTLE_DETAILS;
+                                let mut read = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, hour, ask);
+                                crate::details::battle::read_land_course(&want.subject, want.as_of, &mut read)
+                            });
+                        Done::LandCourse { id, result: course }
+                    },
+                    move |why| Done::LandCourse { id, result: Err(why) },
+                );
+            }
+            game_model::battle_link::BattleKind::Naval => {}
+        }
+    }
+
     fn press_battle(&mut self, id: app_state::details::DetailId, hit: crate::details::battle::Hit) {
         use crate::details::battle::Hit;
         match hit {
             Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
             _ => {
                 if let Some(held) = self.battles.get_mut(id) {
-                    if matches!(hit, Hit::Tab(_) | Hit::Play | Hit::Scrub) {
+                    if matches!(hit, Hit::Tab(_) | Hit::Play | Hit::Scrub | Hit::Retry) {
                         held.focus = Some(hit);
                     }
                     held.press(hit);
@@ -2084,7 +2117,7 @@ impl Shell {
                 if let Some((pressed, at)) = pressed
                     && pressed == id
                     && hit == Some(at)
-                    && matches!(at, Hit::Close | Hit::Tab(_) | Hit::Play)
+                    && matches!(at, Hit::Close | Hit::Tab(_) | Hit::Play | Hit::Retry)
                 {
                     self.press_battle(id, at);
                 }
@@ -2114,8 +2147,18 @@ impl Shell {
                     self.battle_map_input(event);
                 }
             }
-            egui::Event::MouseWheel { delta, modifiers, .. } => {
-                if lent && tab == Some(Tab::Map) {
+            egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                if tab == Some(Tab::Details) {
+                    let line = scene_style::FamilyStyles::at(self.tokens.scale).chrome.battle_scroll_step;
+                    if let Some(held) = self.battles.get_mut(id) {
+                        let dy = match unit {
+                            egui::MouseWheelUnit::Point => -delta.y * ppp,
+                            egui::MouseWheelUnit::Line => -delta.y * line,
+                            egui::MouseWheelUnit::Page => -delta.y * held.body().map_or(line, |body| body.height()),
+                        };
+                        held.scroll_by(dy);
+                    }
+                } else if lent && tab == Some(Tab::Map) {
                     self.battle_map_input(event);
                 } else if let Some(held) = self.battles.get_mut(id) {
                     held.point(self.routing.pointer.map(px), None, delta.y, *modifiers);
@@ -2159,7 +2202,7 @@ impl Shell {
                 self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy }));
             }
             Key::Home if modifiers.ctrl => self.act(AppEvent::Details(DetailsEvent::Home(id))),
-            Key::Enter | Key::Space if matches!(focus, Some(Hit::Close | Hit::Tab(_) | Hit::Play)) => {
+            Key::Enter | Key::Space if matches!(focus, Some(Hit::Close | Hit::Tab(_) | Hit::Play | Hit::Retry)) => {
                 if let Some(hit) = focus {
                     self.press_battle(id, hit);
                 }
@@ -2180,9 +2223,30 @@ impl Shell {
         }
         self.menus.retain(|id, _| self.app.details().window(*id).is_some());
         let view = pixels(self.central, self.pixels_per_point);
+        let countries = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
+        let country_rev = countries.as_ref().map_or(0, |list| (list.as_ptr() as usize as u64) ^ (list.len() as u64));
+        let resolve_country = |slot: u32| -> Option<String> {
+            countries
+                .as_deref()?
+                .iter()
+                .find(|country| country.slot == slot)
+                .map(|country| country.display_name().unwrap_or(&country.tag).to_owned())
+        };
         let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
-            self.battles.sync(self.app.details(), view, &mut self.renderer, &self.tokens, &*self.text, self.pixels_per_point, self.revision, lent, self.map.is_open())
+            self.battles.sync_with_countries(
+                self.app.details(),
+                view,
+                &mut self.renderer,
+                &self.tokens,
+                &*self.text,
+                self.pixels_per_point,
+                self.revision,
+                lent,
+                self.map.is_open(),
+                &resolve_country,
+                country_rev,
+            )
         });
         if let Err(why) = synced {
             self.post(About::Fact(FRAME.into()), format!("A detail window couldn’t be drawn: {why}"), Dismissal::ByUser);
@@ -2238,8 +2302,14 @@ impl Shell {
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let date = widget_core::date::format_date_time(hour);
+        let in_coverage = hour >= branch.extent.first && hour <= branch.extent.last;
+        let (jump_row, jump_item) = if in_coverage {
+            (widget_core::TipRow::new(format!("{JUMP_TO} {date}"), widget_core::TipValue::Text(String::new())), MenuItem::Seek(hour))
+        } else {
+            (widget_core::TipRow::new(format!("{JUMP_TO} {date}"), widget_core::TipValue::NotApplicable(OUTSIDE_BRANCH.to_owned())), MenuItem::Disabled)
+        };
         let rows = vec![
-            widget_core::TipRow::new(format!("{JUMP_TO} {date}"), widget_core::TipValue::Text(String::new())),
+            jump_row,
             widget_core::TipRow::new(WIDGET_SETTINGS, widget_core::TipValue::Text(String::new())),
         ];
         let source = at.map(|(x, y)| {
@@ -2265,8 +2335,8 @@ impl Shell {
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
         if let Some(id) = self.app.details().windows().iter().find(|window| window.endpoint == MENU && window.subject == subject).map(|window| window.id) {
             self.details.adopt(id, Arc::new(widget_core::Tooltip::new(WIDGET_SETTINGS, None, rows, scene_marks::Rect::new(0.0, 0.0, 0.0, 0.0))));
-            self.menus.insert(id, vec![MenuItem::Seek(hour), MenuItem::Settings(placement)]);
-            self.details.focus(id, Some(crate::details::Part::Row(0)));
+            self.menus.insert(id, vec![jump_item, MenuItem::Settings(placement)]);
+            self.details.focus(id, Some(crate::details::Part::Row(usize::from(!in_coverage))));
         }
         self.redraw = true;
     }
@@ -2280,6 +2350,7 @@ impl Shell {
                     self.act(AppEvent::Details(DetailsEvent::Close(id)));
                     match item {
                         MenuItem::Seek(hour) => self.act(AppEvent::Playback(app_state::playback::PlaybackEvent::Seek(hour))),
+                        MenuItem::Disabled => {}
                         MenuItem::Settings(placement) => self.act(AppEvent::Frames(app_state::frame::FramesEvent::Open(placement, app_state::frame::Popover::Settings))),
                     }
                 } else {
@@ -3441,6 +3512,10 @@ impl Shell {
                     Err(why) => Err(why),
                 };
                 self.battles.linked(id, result);
+                self.redraw = true;
+            }
+            Done::LandCourse { id, result } => {
+                self.battles.land_course_loaded(id, result);
                 self.redraw = true;
             }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
