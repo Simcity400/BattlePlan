@@ -1033,6 +1033,10 @@ fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
         for page in &document.pages {
             let on = app.location() == Location::Analytics && document.shown == page.id;
             let row = nav_row(ui, kit, crate::catalogue::page_icon(&page.id), &page.label, on);
+            if on && ctx.data_mut(|data| data.get_temp::<PageId>(menu.with("shown")).as_ref() != Some(&page.id)) {
+                ctx.data_mut(|data| data.insert_temp(menu.with("shown"), page.id.clone()));
+                row.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+            }
             if row.clicked() {
                 row.request_focus();
                 acts.push(Act::app(AppEvent::Go(Location::Analytics)));

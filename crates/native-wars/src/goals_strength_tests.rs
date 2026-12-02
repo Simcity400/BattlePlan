@@ -39,7 +39,7 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
 
 #[test]
 fn faction_goals_are_a_function_of_the_recording_and_pinned() {
-    pinned(Registration::Chain(&crate::faction_goals::DATASET), 2, "PENDING");
+    pinned(Registration::Chain(&crate::faction_goals::DATASET), 2, "11828 bytes 2c6fda61518a62c5c8247116b0e4f196a42cbf712e606c440a02e96436dd1f44");
 }
 
 #[test]
