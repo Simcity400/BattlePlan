@@ -146,7 +146,6 @@ struct Edge {
 
 struct Occurrence {
     born: i32,
-    id: u64,
     cells: Vec<Cell>,
     children: Vec<Child>,
     status: Option<&'static str>,
@@ -318,7 +317,7 @@ impl FeedLog {
                 (vec![int(i64::from(edge.hour)), name, kind, receiver, Cell::Text(TextValue::NotApplicable(reason(AWAITING))), absent(AWAITING), Cell::Empty], slot)
             }
         };
-        let mut occurrence = Occurrence { born: at, id, cells, children: Vec::new(), status: None, unread: None, touched: true, index: Some(slot.map(|slot| vec![(self.country_column(), slot)]).unwrap_or_default()) };
+        let mut occurrence = Occurrence { born: at, cells, children: Vec::new(), status: None, unread: None, touched: true, index: Some(slot.map(|slot| vec![(self.country_column(), slot)]).unwrap_or_default()) };
         if opened_before {
             occurrence.unread = Some(OPENED_BEFORE.to_owned());
         }

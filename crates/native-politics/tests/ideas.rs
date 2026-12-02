@@ -324,7 +324,7 @@ fn gains() -> Vec<(i32, Gain)> {
         .collect()
 }
 
-fn timeline(campaign: &Campaign, view: &views::View, tag: &str, hour: i32) -> (widget_core::model::Valid<widget_timeline::TimelineModel>, views::Options, Vec<Side>) {
+fn timeline(campaign: &Campaign, view: &'static views::View, tag: &str, hour: i32) -> (widget_core::model::Valid<widget_timeline::TimelineModel>, views::Options, Vec<Side>) {
     let holders = states(campaign, Registration::Chain(&dataset::holders::DATASET), &dataset::holders::HOLDERS);
     let names = states(campaign, Registration::Chain(&NAMES_DATASET), &NAMES);
     let sides = vec![Side::Read(Arc::new(holders[&hour].clone())), Side::Read(Arc::new(names[&hour].clone()))];
@@ -351,7 +351,7 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert_eq!(lane_name(&model, &rain).as_deref(), Some("Rain Spirit"), "an ended spirit is named: {lanes:?}");
     assert!(lanes.contains(&format!("idea:{}", idea_of("synth_spirit_mill")).as_str()));
     assert!(!lanes.contains(&format!("idea:{}", idea_of("synth_law_open")).as_str()), "a law is no spirit");
-    let rain_runs: Vec<_> = model.runs.rows().iter().filter(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from(rain.as_str()))).collect();
+    let rain_runs: Vec<_> = model.runs.rows().filter(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from(rain.as_str()))).collect();
     assert_eq!(rain_runs.len(), 1, "the new holder's rain spirit in the same slot is not the chosen country's");
     assert_eq!(rain_runs[0].cells[R::End.at()], Cell::Int(4), "the spirit ended when it was no longer held");
     assert_eq!(rain_runs[0].cells[R::Since.at()], Cell::Int(widget_timeline::tag(widget_timeline::SINCES, &Since::HeldBefore)));
@@ -376,9 +376,9 @@ fn idea_timeline_groups_laws_advisors_and_slotted_ideas_by_category_and_slot() {
     assert_eq!(lane_name(&model, "slot:Ledger Laws/Ledger#0").as_deref(), Some("Ledger"));
     assert_eq!(lane_name(&model, "slot:Council/Civic Seat#0").as_deref(), Some("Civic Seat"), "an advisor fills its seat");
     assert!(model.lanes.rows().iter().all(|row| !row.key.as_str().contains("idea:")), "spirits are not in the idea timeline");
-    let law = model.runs.rows().iter().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:Ledger Laws/Ledger#0"))).expect("the law's run");
+    let law = model.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:Ledger Laws/Ledger#0"))).expect("the law's run");
     assert_eq!(words(&law.cells[R::Label.at()]).as_deref(), Some("Open Ledger"));
-    let advisor = model.runs.rows().iter().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:Council/Civic Seat#0"))).expect("the advisor's run");
+    let advisor = model.runs.rows().find(|row| row.cells[R::Lane.at()] == Cell::Key(RowKey::from("slot:Council/Civic Seat#0"))).expect("the advisor's run");
     assert_eq!(advisor.cells[R::Start.at()], Cell::Int(2));
 }
 

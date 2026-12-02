@@ -152,7 +152,7 @@ pub fn choices_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -
     let kind = t.text("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
     let option = t.text("choice", "Choice").id();
-    let resolved = t.date("resolved", "Resolved").id();
+    let resolved = t.date("resolved", "Resolved").absent(reason(feed_logs::AWAITING)).id();
     t.title(CHOICES.title);
     for gap in &page.gaps {
         t.gap(gap.first, gap.last, reason(gap.dark.reason()));

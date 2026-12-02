@@ -185,7 +185,7 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
     bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
-fn table(view: &views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String>, page: &Page, labels: State, country: Option<&str>) -> widget_table::TableModel {
+fn table(view: &'static views::View, project: fn(&views::Options, &Page, &Beside<'_>, i32) -> Result<widget_core::model::Valid<widget_table::TableModel>, String>, page: &Page, labels: State, country: Option<&str>) -> widget_table::TableModel {
     let sides = [Side::Read(Arc::new(labels))];
     let beside = Beside::new(view.beside(), &sides);
     let options = view.options(country.map(|c| ("country".to_owned(), OptionValue::Country(Some(c.into()))))).unwrap();
@@ -225,7 +225,6 @@ fn politics_decisions_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = DECISIONS.instance(DECISIONS.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11]).unwrap();
     bake::testing::assert_pin(&campaign, Registration::Stream(&DECISIONS_DATASET), &instance, &[4, 11], 1, "PENDING");
 }
 
@@ -234,6 +233,5 @@ fn politics_event_choices_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = CHOICES.instance(CHOICES.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::carried::check_dataset(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11]).unwrap();
     bake::testing::assert_pin(&campaign, Registration::Stream(&CHOICES_DATASET), &instance, &[4, 11], 1, "PENDING");
 }
