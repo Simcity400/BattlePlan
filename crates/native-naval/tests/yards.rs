@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bake::testing::{assert_pin, check_dataset, states};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_naval::{refits, refits_view, repairs, repairs_view, ships};
@@ -22,6 +23,28 @@ const SLOOP: u64 = 1001;
 const LANCER: u64 = 1002;
 const GAP: u32 = 7;
 
+struct YardDefs;
+
+impl DefinitionSource for YardDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+    fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+        Ok((id == 4).then(|| StrategicRegion { name_key: "ZZ_SEA_HARROW".to_owned(), sea: Ok(true), naval_terrain: None }))
+    }
+    fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
+        Ok((province == 7007).then_some(4))
+    }
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"naval-yards-test-defs/v1");
+    }
+}
+
 fn facts() -> Facts {
     let mut identities = Identities::default();
     identities.known(0, 1_000);
@@ -33,7 +56,13 @@ fn facts() -> Facts {
     names.insert("ZQ_PORT_A", "Harrowmouth");
     names.insert("KRR_VICTORY_POINTS_7002", "Korr Lowharbour");
     names.insert("VICTORY_POINTS_7002", "Lowharbour");
-    Facts { identities: Arc::new(identities), names: Arc::new(names), ..Facts::default() }
+    names.insert("ZZ_SEA_HARROW", "Harrow Sound");
+    Facts {
+        identities: Arc::new(identities),
+        names: Arc::new(names),
+        definitions: Arc::new(Definitions::with_source(Arc::new(YardDefs))),
+        ..Facts::default()
+    }
 }
 
 fn ship(id: u64, name: Option<&str>, strength: i64) -> ShipRow {
@@ -80,11 +109,11 @@ fn campaign() -> Campaign {
             snapshot(
                 s,
                 TableId::NavalBases,
-                &[7001, 7002, 7003, 7004, 7005, 7006].map(|province| NavalBaseRow {
+                &[7001, 7002, 7003, 7004, 7005, 7006, 7007, 7008].map(|province| NavalBaseRow {
                     province,
                     country: match province {
                         7001 | 7002 => KRR,
-                        7003 | 7006 => MNN,
+                        7003 | 7006 | 7007 | 7008 => MNN,
                         7004 => UNLINKED,
                         _ => 0,
                     },
@@ -101,6 +130,8 @@ fn campaign() -> Campaign {
                 NavalRepairBaseRow { province: 7004, priority: 1, allocated_dockyards: 1 },
                 NavalRepairBaseRow { province: 7005, priority: 1, allocated_dockyards: 1 },
                 NavalRepairBaseRow { province: 7006, priority: 3, allocated_dockyards: 0 },
+                NavalRepairBaseRow { province: 7007, priority: 0, allocated_dockyards: 0 },
+                NavalRepairBaseRow { province: 7008, priority: 0, allocated_dockyards: 0 },
             ],
         );
         if h != 3 {
@@ -115,7 +146,7 @@ fn campaign() -> Campaign {
             TableId::NavalRepairCountries,
             &[NavalRepairCountryRow { country: KRR, max_allowed_dockyards_to_repair: 9, num_used_dockyards: 4, ..Default::default() }, NavalRepairCountryRow { country: MNN, max_allowed_dockyards_to_repair: 5, num_used_dockyards: 1, ..Default::default() }],
         );
-        snapshot(s, TableId::Provinces, &[(7001, 31), (7002, 31), (7003, 32), (7004, 0), (7005, 0), (7006, 32)].map(|(id, state)| ProvinceRow { id, state, ..Default::default() }));
+        snapshot(s, TableId::Provinces, &[(7001, 31), (7002, 31), (7003, 32), (7004, 0), (7005, 0), (7006, 32), (7007, 0), (7008, 0)].map(|(id, state)| ProvinceRow { id, state, ..Default::default() }));
         snapshot(s, TableId::ProvinceNames, &[ProvinceNameRow { province: 7001, name: b"ZQ_PORT_A".to_vec() }, ProvinceNameRow { province: 7003, name: b"Fenwick Quay".to_vec() }]);
         snapshot(s, TableId::States, &[StateRow { id: 31, owner: KRR, ..Default::default() }, StateRow { id: 32, owner: MNN, custom_name: b"Upper Fen".to_vec(), ..Default::default() }]);
     });
@@ -228,6 +259,9 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     let quay = cell(h0, "MNN#1/p7003", "name");
     assert!(partial(quay) && shown(quay) == Some("Fenwick Quay"), "a recorded name the localisation does not hold is partial: {quay:?}");
     assert_eq!(shown(cell(h0, "MNN#1/p7006", "name")), Some("Upper Fen"), "with no rename and no victory point, the state's name");
+    assert_eq!(cell(h0, "MNN#1/p7007", "name"), &Cell::Text(TextValue::Known(Text::new("Harrow Sound").unwrap())), "a stateless port falls back to its strategic region name");
+    let unmapped_port = cell(h0, "MNN#1/p7008", "name");
+    assert!(partial(unmapped_port) && shown(unmapped_port) == Some("Province 7008"), "a stateless port absent from strategic regions keeps its province id, partial with reason: {unmapped_port:?}");
     assert_eq!(cell(h0, "KRR#0/p7001", "priority"), &whole(2));
     assert_eq!(cell(h0, "KRR#0/p7001", "dockyards"), &whole(4));
     assert_eq!(cell(h0, "KRR#0/p7001", "waiting"), &whole(2));
@@ -258,7 +292,7 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     let priority = model.column("priority").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(priority).unwrap(), widget_core::Direction::Descending)));
     let fen = project(view, h0, "MNN", 0);
-    assert_eq!(keys(&fen), ["MNN#1/p7003", "MNN#1/p7006"]);
+    assert_eq!(keys(&fen), ["MNN#1/p7003", "MNN#1/p7006", "MNN#1/p7007", "MNN#1/p7008"]);
 }
 
 #[test]
@@ -270,6 +304,7 @@ fn refits_and_repairs_are_a_function_of_the_recording_and_pinned() {
     let repairs_instance = repairs::REPAIRS.instance(repairs::REPAIRS.defaults());
     check_dataset(&campaign, refits_reg, &refits_instance, &[3, 8]).unwrap();
     check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
+    bake::carried::check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
     assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 1, "7621 bytes be717b77dd4d17a25f03b557e3480503d789efb04fd513ef9405c773f1803a1b");
-    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 1, "6843 bytes ebf9baeff10faee0412fdbccc09e98f563c2bc3dc4c285e2ba5d77a500dfa7a1");
+    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 1, "7803 bytes b47494b7dcb81409af7af2562af33e9b33f7145405a46fa48fdb98eb94fd422d");
 }

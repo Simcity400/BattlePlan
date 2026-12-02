@@ -7,7 +7,7 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_core::{Fixed, Format, TextValue, Value};
 
 const fn percent(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec {
     ColumnSpec::new(key, CellKind::Value, meaning).label(label).unit("%").decimals(5)
@@ -52,42 +52,12 @@ pub static DATASET: Dataset = Dataset {
 const RESISTANCE_AT: usize = 2;
 const STATES_AT: usize = 3;
 const LINKS_AT: usize = 4;
-const NOT_TEXT: &str = "The state's recorded name is not text";
 const UNSCALED: &str = "The recorded figure does not fit a number the table can show";
+
+pub use dataset::definitions::{state_name, state_template_name};
 
 pub fn occupied(country: Option<i64>, active: Option<i64>) -> bool {
     active.is_some_and(|active| active != 0) && country.is_some_and(|country| i32::try_from(country).is_ok_and(|country| country > 0))
-}
-
-fn partial_state_name(state: u32, why: &str) -> TextValue {
-    match Text::new(format!("State {state}")) {
-        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason(why)),
-    }
-}
-
-pub fn state_template_name(state: u32, names: &Names, definitions: &Definitions) -> TextValue {
-    match definitions.state(state) {
-        Ok(Some(def)) => match def.name_key {
-            Ok(key) => match names.text(&key) {
-                TextValue::Known(text) => TextValue::Known(text),
-                TextValue::Partial { reason, .. }
-                | TextValue::NotRecorded(reason)
-                | TextValue::NotApplicable(reason)
-                | TextValue::Pending(reason) => partial_state_name(state, reason.as_str()),
-            },
-            Err(why) => partial_state_name(state, &why),
-        },
-        Ok(None) => partial_state_name(state, &format!("State {state} is absent from the recording's content definitions")),
-        Err(why) => partial_state_name(state, &why),
-    }
-}
-
-pub fn state_name(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &Names, definitions: &Definitions) -> TextValue {
-    match [custom, owner].into_iter().flatten().find(|name| !name.is_empty()) {
-        Some(name) => std::str::from_utf8(name).ok().and_then(|name| Text::new(name).ok()).map_or_else(|| partial_state_name(state, NOT_TEXT), TextValue::Known),
-        None => state_template_name(state, names, definitions),
-    }
 }
 
 pub fn percent_cell(raw: Option<i64>, missing: &str) -> Cell {

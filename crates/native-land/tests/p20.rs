@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, State as StateDef, TokenOf};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, State as StateDef, StrategicRegion, TokenOf};
 use dataset::log::Filter;
 use dataset::log_read::Ask;
 use dataset::testing::{Campaign, holder, recording, snapshot};
@@ -59,6 +59,15 @@ impl DefinitionSource for TestDefs {
     fn state(&self, id: u32) -> Result<Option<StateDef>, String> {
         Ok((id == 3).then(|| StateDef { name_key: Ok("STATE_ZED_3".to_owned()) }))
     }
+    fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+        Ok((id == 7).then(|| StrategicRegion { name_key: "ZZ_SEA_SEVEN".to_owned(), sea: Ok(true), naval_terrain: None }))
+    }
+    fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
+        Ok((province == 40).then_some(7))
+    }
+    fn province_state(&self, province: u32) -> Result<Option<u32>, String> {
+        Ok((province == 35).then_some(3))
+    }
     fn division_name_group(&self, group: &[u8], order: i32, _ordered: bool) -> Result<String, String> {
         match group {
             b"ZZ_LOG_GROUP" => Ok(if order == 2 { "2nd Peqq Vanguard".to_owned() } else { format!("{order}th Peqq Vanguard") }),
@@ -74,6 +83,10 @@ fn p20_facts() -> Facts {
     let mut names = Names::default();
     names.insert("STATE_ZED_3", "Zed Uplands");
     names.insert("ZED_TPL", "Zed Rifles");
+    names.insert("ZZ_SEA_SEVEN", "Solvik Sound");
+    names.insert("KRR_VICTORY_POINTS_15", "Korr Citadel");
+    names.insert("VICTORY_POINTS_16", "Open Harbour");
+    names.insert("ZZ_PROV_KEY", "Renamed Bastion");
     Facts {
         names: Arc::new(names),
         definitions: Arc::new(Definitions::with_source(Arc::new(TestDefs))),
@@ -253,7 +266,7 @@ fn land_division_log_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
     bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_DIV).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 1, "1189 bytes aed9258d1c2a778306e48454e947bd1db3439a561a119f3d71619944d237d236");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_DIV, 1, "1211 bytes b24045640b36925398c43e90ffd7440484a688f40365ac7fd292e9531acdd8c8");
 }
 
 #[test]
@@ -536,4 +549,72 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     let empty_model = (program.project)(&none, &empty_page, &beside, 26).unwrap();
     assert_eq!(empty_model.len(), 0);
     assert_eq!(empty_model.spec().empty.as_ref().map(|e| e.message.as_ref()), Some(battles_log_view::EMPTY));
+}
+
+#[test]
+fn division_and_land_battle_logs_resolve_vp_renamed_content_state_and_region_places() {
+    let rec = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        snapshot(
+            synthetic,
+            TableId::Provinces,
+            &[
+                ProvinceRow { id: 14, state: 2, ..ProvinceRow::default() },
+                ProvinceRow { id: 15, state: 2, ..ProvinceRow::default() },
+                ProvinceRow { id: 16, state: 0, ..ProvinceRow::default() },
+                ProvinceRow { id: 40, state: 0, ..ProvinceRow::default() },
+            ],
+        );
+        snapshot(synthetic, TableId::ProvinceNames, &[ProvinceNameRow { province: 14, name: b"ZZ_PROV_KEY".to_vec() }]);
+        snapshot(synthetic, TableId::States, &[StateRow { id: 2, owner: 100, ..StateRow::default() }]);
+        let mut events = Vec::new();
+        if hour == 1 {
+            for (division, province) in [(1, 14), (2, 15), (3, 16), (4, 35), (5, 40), (6, 99)] {
+                events.push(DivisionEventRow {
+                    kind: DivisionEventRow::CREATED,
+                    hour: 1,
+                    division,
+                    slot: 0,
+                    native_hour: 1,
+                    province: Recorded::Value(province),
+                    name: Recorded::Value(Some(format!("Unit {division}").into_bytes())),
+                    template_literal: Recorded::Value(b"Line".to_vec()),
+                    ..DivisionEventRow::default()
+                });
+            }
+        }
+        snapshot(synthetic, TableId::DivisionEvents, &events);
+        let mut battles = Vec::new();
+        let mut combats = Vec::new();
+        let mut sides = Vec::new();
+        if hour == 2 {
+            battles.push(LandBattleRow { combat: 10, start_hour: 2, peak_attackers: Recorded::Value(1), peak_defenders: Recorded::Value(1), ..LandBattleRow::default() });
+            combats.push(LandCombatRow { id: 10, province: 15, attackers: vec![1], defenders: vec![2], ..LandCombatRow::default() });
+            sides.push(LandCombatSideRow { combat: 10, attacker_primary: vec![100], defender_primary: vec![101], ..LandCombatSideRow::default() });
+            battles.push(LandBattleRow { combat: 11, start_hour: 2, peak_attackers: Recorded::Value(1), peak_defenders: Recorded::Value(1), ..LandBattleRow::default() });
+            combats.push(LandCombatRow { id: 11, province: 40, attackers: vec![1], defenders: vec![2], ..LandCombatRow::default() });
+            sides.push(LandCombatSideRow { combat: 11, attacker_primary: vec![100], defender_primary: vec![101], ..LandCombatSideRow::default() });
+        }
+        snapshot(synthetic, TableId::LandBattles, &battles);
+        snapshot(synthetic, TableId::LandCombats, &combats);
+        snapshot(synthetic, TableId::LandCombatSides, &sides);
+        snapshot::<LandBattleEndRow>(synthetic, TableId::LandBattleEnds, &[]);
+    });
+    let campaign = Campaign { facts: p20_facts(), recording: rec, stretches: vec![(0, 0, 3)], span: Span::new(0, 3).unwrap(), witnessed: BTreeMap::new() };
+    let mut div_log = bake::testing::log(&campaign, Registration::Stream(&division_log::DATASET), &DIVISION_LOG.instance(DIVISION_LOG.defaults()));
+    let page = div_log.page(3, Ask { offset: 0, limit: 20, filter: None });
+    let place_of = |idx: usize| &page.rows[idx].occurrence.cells[division_log::PLACE];
+    assert!(matches!(place_of(0), Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Province 99" && reason.as_str().contains("absent")));
+    assert_eq!(place_of(1), &Cell::Text(TextValue::Known(Text::new("Solvik Sound").unwrap())));
+    assert_eq!(place_of(2), &Cell::Text(TextValue::Known(Text::new("Zed Uplands").unwrap())));
+    assert_eq!(place_of(3), &Cell::Text(TextValue::Known(Text::new("Open Harbour").unwrap())));
+    assert_eq!(place_of(4), &Cell::Text(TextValue::Known(Text::new("Korr Citadel").unwrap())));
+    assert_eq!(place_of(5), &Cell::Text(TextValue::Known(Text::new("Renamed Bastion").unwrap())));
+
+    let mut bat_log = bake::testing::log(&campaign, Registration::Stream(&battles_log::DATASET), &BATTLES_LOG.instance(BATTLES_LOG.defaults()));
+    let bpage = bat_log.page(3, Ask { offset: 0, limit: 20, filter: None });
+    assert_eq!(bpage.rows[0].occurrence.cells[battles_log::PLACE], Cell::Text(TextValue::Known(Text::new("Solvik Sound").unwrap())));
+    assert_eq!(bpage.rows[1].occurrence.cells[battles_log::PLACE], Cell::Text(TextValue::Known(Text::new("Korr Citadel").unwrap())));
 }

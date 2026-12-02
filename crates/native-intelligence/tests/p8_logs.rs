@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, State as DefState, TokenOf};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, State as DefState, StrategicRegion, TokenOf};
 use dataset::log::Filter;
 use dataset::log_read::Ask;
 use dataset::testing::{Campaign, holder, recording, snapshot};
@@ -39,6 +39,8 @@ impl NameSource for LogNames {
             "zz_op_probe" => Some("Border Probe".to_owned()),
             "raid_type_zz_raid_pier" => Some("Pier Strike".to_owned()),
             "ZZ_STATE_ZEDMERE" => Some("Zedmere".to_owned()),
+            "VICTORY_POINTS_505" => Some("Korr Harbour".to_owned()),
+            "ZZ_SEA_REACH" => Some("Vorn Reach".to_owned()),
             _ => None,
         })
     }
@@ -92,6 +94,18 @@ impl DefinitionSource for LogDefs {
             50 => Some(DefState { name_key: Ok("ZZ_STATE_ZEDMERE".to_owned()) }),
             _ => None,
         })
+    }
+
+    fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+        Ok((id == 9).then(|| StrategicRegion { name_key: "ZZ_SEA_REACH".to_owned(), sea: Ok(true), naval_terrain: None }))
+    }
+
+    fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
+        Ok((province == 506).then_some(9))
+    }
+
+    fn province_state(&self, province: u32) -> Result<Option<u32>, String> {
+        Ok((province == 500).then_some(50))
     }
 
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
@@ -397,5 +411,46 @@ fn raid_log_is_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Stream(&raid_log::DATASET);
     let instance = RAID_LOG.instance(RAID_LOG.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 8]).unwrap();
+    bake::carried::check_dataset(&campaign, registration, &instance, &[3, 8]).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[3, 8], 1, "1629 bytes 20f60701336096ad340264b102f1d5fc7548640dd1971b4686def896fab50cac");
+}
+
+#[test]
+fn raid_log_resolves_vp_region_and_unmapped_province_targets() {
+    let recording = recording(1, |synthetic, _hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        snapshot(synthetic, TableId::CountryLinks, &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }]);
+        snapshot(synthetic, TableId::LexicalTokens, &[LexicalTokenRow { token: 801, literal: b"zz_raid_pier".to_vec() }]);
+        snapshot(synthetic, TableId::Provinces, &[ProvinceRow { id: 506, state: 0, controller: 101, ..Default::default() }]);
+        snapshot::<StateRow>(synthetic, TableId::States, &[]);
+        snapshot(
+            synthetic,
+            TableId::RaidTargets,
+            &[
+                RaidTargetRow { reference_type: 1, id: 1, scope: RaidScope { province: 505, ..Default::default() }, raid_type: 801, detected: 0 },
+                RaidTargetRow { reference_type: 1, id: 2, scope: RaidScope { province: 506, ..Default::default() }, raid_type: 801, detected: 0 },
+                RaidTargetRow { reference_type: 1, id: 3, scope: RaidScope { province: 599, ..Default::default() }, raid_type: 801, detected: 0 },
+            ],
+        );
+        snapshot(
+            synthetic,
+            TableId::Raids,
+            &[
+                RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: PHASE_PREPARING, outcome: 0, preparation_hours: 12, ..Default::default() },
+                RaidRow { reference_type: 1, id: 2, parent_slot: 0, phase: PHASE_PREPARING, outcome: 0, preparation_hours: 12, ..Default::default() },
+                RaidRow { reference_type: 1, id: 3, parent_slot: 0, phase: PHASE_PREPARING, outcome: 0, preparation_hours: 12, ..Default::default() },
+            ],
+        );
+    });
+    let campaign = Campaign { facts: facts(), recording, stretches: vec![(0, 0, 1)], span: Span::new(0, 1).unwrap(), witnessed: BTreeMap::new() };
+    let mut baked = bake::testing::log(&campaign, Registration::Stream(&raid_log::DATASET), &RAID_LOG.instance(RAID_LOG.defaults()));
+    let page = baked.page(1, all());
+    assert_eq!(page.total, 3);
+    assert!(matches!(
+        &page.rows[0].occurrence.cells[raid_log::PLACE],
+        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Province 599" && reason.as_str().contains("absent")
+    ));
+    assert_eq!(page.rows[1].occurrence.cells[raid_log::PLACE], Cell::Text(TextValue::Known(Text::new("Vorn Reach").unwrap())));
+    assert_eq!(page.rows[2].occurrence.cells[raid_log::PLACE], Cell::Text(TextValue::Known(Text::new("Korr Harbour").unwrap())));
 }
