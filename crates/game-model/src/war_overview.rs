@@ -540,6 +540,159 @@ pub const NAME_STATE: &str = "STATE";
 pub const NAME_COUNTRY: [&str; 2] = ["COUNTRY", "COUNTRY_ADJ"];
 pub const ADJECTIVE: &str = "_ADJ";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct WarGoal {
+    pub resolved: u8,
+    pub type_token: u32,
+    pub state_count: u32,
+    pub first_state: u32,
+    pub country_count: u32,
+    pub first_country: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GoalCountry {
+    Reserved,
+    Raw(u32),
+}
+
+impl WarGoal {
+    pub fn names(&self) -> bool {
+        self.resolved != 0
+    }
+
+    pub fn state(&self) -> Option<u32> {
+        (self.state_count != 0).then_some(self.first_state)
+    }
+
+    pub fn country(&self) -> Option<GoalCountry> {
+        if self.resolved == 0 || self.country_count == 0 {
+            return None;
+        }
+        Some(if self.first_country == 0 { GoalCountry::Reserved } else { GoalCountry::Raw(self.first_country) })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameArguments<S> {
+    pub first: S,
+    pub second: S,
+    pub first_country: S,
+    pub second_country: S,
+    pub state: Option<S>,
+    pub country: Option<(S, S)>,
+}
+
+impl<S: AsRef<str>> NameArguments<S> {
+    pub fn pairs(&self) -> Vec<(&'static str, &str)> {
+        let [first, second, first_country, second_country, order] = NAME_ARGUMENTS;
+        let mut held = vec![
+            (first, self.first.as_ref()),
+            (second, self.second.as_ref()),
+            (first_country, self.first_country.as_ref()),
+            (second_country, self.second_country.as_ref()),
+            (order, ""),
+        ];
+        if let Some(state) = &self.state {
+            held.push((NAME_STATE, state.as_ref()));
+        }
+        if let Some((name, adjective)) = &self.country {
+            let [country, country_adjective] = NAME_COUNTRY;
+            held.push((country, name.as_ref()));
+            held.push((country_adjective, adjective.as_ref()));
+        }
+        held
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Capitulated<T> {
+    New(T, i32),
+    Again,
+    Unobserved,
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub struct Capitulations<T> {
+    since: HashMap<u32, (T, i32)>,
+    seen: HashSet<(T, i32)>,
+}
+
+impl<T> Default for Capitulations<T> {
+    fn default() -> Self {
+        Self { since: HashMap::new(), seen: HashSet::new() }
+    }
+}
+
+impl<T: Clone + Eq + Hash> Capitulations<T> {
+    pub fn forget_identities(&mut self) {
+        self.since.clear();
+    }
+
+    pub fn identities(&mut self, held: impl IntoIterator<Item = (u32, T)>, hour: i32, restart: bool) {
+        let held: HashMap<u32, T> = held.into_iter().collect();
+        self.since.retain(|raw, _| held.contains_key(raw));
+        for (raw, identity) in held {
+            let entry = self.since.entry(raw).or_insert_with(|| (identity.clone(), hour));
+            if entry.0 != identity || restart {
+                *entry = (identity, hour);
+            }
+        }
+    }
+
+    pub fn see(&mut self, raw: u32, capitulated: i32, hour: i32) -> Capitulated<T> {
+        let Some((identity, since)) = self.since.get(&raw) else { return Capitulated::Unknown };
+        if capitulated < *since || capitulated > hour {
+            return Capitulated::Unobserved;
+        }
+        if !self.seen.insert((identity.clone(), capitulated)) {
+            return Capitulated::Again;
+        }
+        Capitulated::New(identity.clone(), capitulated)
+    }
+}
+
+pub fn capitulated_during(first: i32, last: i32, capitulated: i32) -> bool {
+    first <= capitulated && capitulated <= last
+}
+
+pub fn side_lead<T: Copy + Eq>(members: &[(T, i32)], viewpoint: Option<T>, representative: &[T]) -> Option<T> {
+    if let Some(viewpoint) = viewpoint.filter(|viewpoint| members.iter().any(|(who, _)| who == viewpoint)) {
+        return Some(viewpoint);
+    }
+    let earliest = members.iter().map(|&(_, first)| first).min()?;
+    let mut first = members.iter().filter(|&&(_, joined)| joined == earliest).map(|&(who, _)| who);
+    let fallback = first.clone().next();
+    first.find(|who| representative.contains(who)).or(fallback)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending<T> {
+    Ongoing,
+    LastRecorded,
+    Capitulated { side: usize, lead: T, hour: i32 },
+    Ended,
+}
+
+pub fn ending<T: Copy + Eq>(ongoing: bool, end_unseen: bool, sides: [(Option<T>, bool); 2], capitulations: &[(T, i32)]) -> Ending<T> {
+    if ongoing {
+        return Ending::Ongoing;
+    }
+    if end_unseen {
+        return Ending::LastRecorded;
+    }
+    let Some(&(_, hour)) = capitulations.iter().max_by_key(|&&(_, hour)| hour) else { return Ending::Ended };
+    for side in [1, 0] {
+        if let (Some(lead), true) = sides[side]
+            && capitulations.iter().any(|&(who, _)| who == lead)
+        {
+            return Ending::Capitulated { side, lead, hour };
+        }
+    }
+    Ending::Ended
+}
+
 pub const LEND_LEASE_SECTION: &str = "NMilitary";
 pub const LEND_LEASE_FACTORS: [&str; 4] = [
     "WAR_SCORE_LEND_LEASE_GIVEN_IC_FACTOR",
@@ -815,5 +968,54 @@ mod tests {
         assert_eq!((participation.share_of_war, participation.members[0].share_of_side), (None, Some(6_920)));
         assert_eq!(war_total(false, false, 5, 5), None, "a side missing a member's score has no share of the war");
         assert_eq!(measure_side(Vec::<(&str, i64, i64)>::new(), false, None).total, None);
+    }
+
+    #[test]
+    fn a_named_goal_gives_its_state_and_country_and_the_arguments_follow_the_name_template() {
+        let goal = WarGoal { resolved: 1, type_token: 4, state_count: 2, first_state: 77, country_count: 1, first_country: 9 };
+        assert!(goal.names());
+        assert_eq!(goal.state(), Some(77));
+        assert_eq!(goal.country(), Some(GoalCountry::Raw(9)));
+        assert_eq!(WarGoal { first_country: 0, ..goal }.country(), Some(GoalCountry::Reserved));
+        assert_eq!(WarGoal { resolved: 0, ..goal }.country(), None, "an unresolved goal names no country");
+        assert_eq!(WarGoal { country_count: 0, ..goal }.country(), None);
+        assert_eq!(WarGoal { state_count: 0, ..goal }.state(), None);
+        let plain = NameArguments { first: "Aish", second: "Bish", first_country: "Aland", second_country: "Bland", state: None, country: None };
+        assert_eq!(plain.pairs(), [("FIRST", "Aish"), ("SECOND", "Bish"), ("FIRST_COUNTRY", "Aland"), ("SECOND_COUNTRY", "Bland"), ("ORDER", "")]);
+        let goal_named = NameArguments { state: Some("Vale"), country: Some(("Cland", "Cish")), ..plain };
+        assert_eq!(goal_named.pairs()[5..], [("STATE", "Vale"), ("COUNTRY", "Cland"), ("COUNTRY_ADJ", "Cish")]);
+    }
+
+    #[test]
+    fn a_capitulation_counts_once_for_the_identity_seen_since_before_it_and_marks_the_runs_it_falls_in() {
+        let mut caps = Capitulations::default();
+        caps.identities([(7, "AAA"), (8, "BBB")], 10, true);
+        assert_eq!(caps.see(7, 12, 15), Capitulated::New("AAA", 12));
+        assert_eq!(caps.see(7, 12, 16), Capitulated::Again);
+        assert_eq!(caps.see(8, 9, 15), Capitulated::Unobserved, "dated before its identity was seen");
+        assert_eq!(caps.see(8, 16, 15), Capitulated::Unobserved, "dated after the hour read");
+        assert_eq!(caps.see(9, 12, 15), Capitulated::Unknown);
+        caps.identities([(7, "AAA"), (8, "CCC")], 20, false);
+        assert_eq!(caps.see(8, 18, 21), Capitulated::Unobserved, "a new identity on the id is seen only from its own hour");
+        assert_eq!(caps.see(8, 20, 21), Capitulated::New("CCC", 20));
+        caps.identities([(7, "AAA")], 30, true);
+        assert_eq!(caps.see(7, 25, 31), Capitulated::Unobserved, "a restart forgets when identities were first seen");
+        assert!(capitulated_during(10, 20, 10) && capitulated_during(10, 20, 20) && !capitulated_during(10, 20, 21));
+    }
+
+    #[test]
+    fn a_side_is_led_by_the_viewpoint_else_its_first_member_named_by_the_war_and_a_war_ends_by_the_fall_of_a_lead() {
+        let members = [("BBB", 5), ("CCC", 5), ("DDD", 3), ("EEE", 3)];
+        assert_eq!(side_lead(&members, Some("CCC"), &[]), Some("CCC"));
+        assert_eq!(side_lead(&members, Some("ZZZ"), &["EEE"]), Some("EEE"));
+        assert_eq!(side_lead(&members, None, &["BBB"]), Some("DDD"));
+        assert_eq!(side_lead::<&str>(&[], None, &[]), None);
+        let sides = [(Some("AAA"), true), (Some("BBB"), true)];
+        assert_eq!(ending(true, false, sides, &[("BBB", 9)]), Ending::Ongoing);
+        assert_eq!(ending(false, true, sides, &[("BBB", 9)]), Ending::LastRecorded);
+        assert_eq!(ending(false, false, sides, &[("BBB", 9), ("AAA", 12)]), Ending::Capitulated { side: 1, lead: "BBB", hour: 12 }, "the defenders' fall is told first, dated by the last capitulation");
+        assert_eq!(ending(false, false, sides, &[("AAA", 4)]), Ending::Capitulated { side: 0, lead: "AAA", hour: 4 });
+        assert_eq!(ending(false, false, sides, &[("CCC", 4)]), Ending::Ended);
+        assert_eq!(ending(false, false, [(Some("AAA"), true), (Some("BBB"), false)], &[("BBB", 4)]), Ending::Ended, "an empty side cannot fall");
     }
 }
