@@ -12,7 +12,7 @@ pub type SourceId = usize;
 
 pub const AHEAD: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Request {
     pub source: SourceId,
     pub hour: i32,
@@ -120,7 +120,7 @@ pub struct Damage {
 
 impl Damage {
     fn blocks(&self, source: &Source, extent: Option<timeline::Span>, hour: i32) -> bool {
-        let (first, last) = match (source.scope, extent) {
+        let (first, last) = match (&source.scope, extent) {
             (None, _) => (hour, hour),
             (Some(scope), Some(branch)) => crate::store::reach(branch, scope, hour),
             (Some(_), None) => (i32::MIN, hour),
@@ -470,7 +470,7 @@ impl Engine {
     }
 
     pub fn scope(&self, source: SourceId) -> Option<Scope> {
-        self.get(source).scope
+        self.get(source).scope.clone()
     }
 
     pub fn sources(&self) -> usize {
@@ -586,7 +586,7 @@ impl Engine {
                 if blocking(broken, source, extent, hour).next().is_none() && source.needs(hour, wanted) {
                     self.serials += 1;
                     source.asked.push(Asked { hour, serial: self.serials, issued: source.revision, shown });
-                    asking.push(Request { source: id, hour, generation, serial: self.serials, window: source.scope });
+                    asking.push(Request { source: id, hour, generation, serial: self.serials, window: source.scope.clone() });
                 }
             }
             if source.asked.len() > AHEAD + 1 {

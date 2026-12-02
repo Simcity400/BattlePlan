@@ -45,7 +45,7 @@ fn refused() -> Arc<State> {
 }
 
 fn exact(request: &Request) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
+    Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
 }
 
 struct Kit {
@@ -99,12 +99,14 @@ fn r3_1_a_seek_cuts_on_the_frame_the_new_reading_is_shown_however_late_it_comes(
         }
         let c = clock(100.4, speed, playing, 1);
         for r in late {
-            page.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(refused()) } });
+            let shows = r.hour;
+            page.deliver(Delivery { request: r, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(refused()) } });
         }
         page.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
         let mut fresh = race_page();
         for r in fresh.requests(&c) {
-            fresh.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(refused()) } });
+            let shows = r.hour;
+            fresh.deliver(Delivery { request: r, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(refused()) } });
         }
         fresh.update(&kit.cx(), &c, dt, kit.fades(), |_, _| {});
         assert!(matches!(page.panel(0).body(), Body::NotRecorded { .. }), "playing {playing}: {:?}", page.panel(0).body());
@@ -134,7 +136,7 @@ fn r3_3_a_request_replaced_by_a_seek_takes_nothing_from_the_one_it_replaces() {
     engine.set_progress(&engine.instance(source).clone(), cover(1, 2));
     let sought = engine.frame(&clock(600.0, 0.0, false, 1)).requests;
     assert_eq!(hours(&sought), [600]);
-    engine.deliver(Delivery { request: sought[0], found: Found::Nothing });
+    engine.deliver(Delivery { request: sought[0].clone(), found: Found::Nothing });
     assert!(engine.frame(&clock(600.0, 0.0, false, 1)).requests.is_empty(), "coverage has not moved since 600 was asked, so it is not asked again");
 }
 
@@ -144,7 +146,7 @@ fn r3_4_coverage_is_counted_so_the_last_hour_of_a_long_branch_still_counts() {
     let source = engine.source(army(), None);
     engine.set_progress(&engine.instance(source).clone(), cover(33_554_431, 33_554_432));
     let first = engine.frame(&clock(500.0, 0.0, false, 0)).requests;
-    engine.deliver(Delivery { request: first[0], found: Found::Nothing });
+    engine.deliver(Delivery { request: first[0].clone(), found: Found::Nothing });
     engine.set_progress(&engine.instance(source).clone(), cover(33_554_432, 33_554_432));
     assert_eq!(hours(&engine.frame(&clock(500.0, 0.0, false, 0)).requests), [500], "the last hour baked is a coverage change");
 }
@@ -173,7 +175,7 @@ fn r3_7_an_empty_or_older_lookahead_neither_blanks_the_widget_nor_jumps_it_back(
         let asked = engine.frame(&clock(100.0, 30.0, true, 0)).requests;
         engine.deliver(exact(&asked[0]));
         let found = if older { Found::Reading { shows: 90, quality: Quality::Beyond, content: Content::Table(state(90)) } } else { Found::Nothing };
-        engine.deliver(Delivery { request: asked[1], found });
+        engine.deliver(Delivery { request: asked[1].clone(), found });
         engine.frame(&clock(101.0, 30.0, true, 0));
         assert_eq!(engine.decide(source, true).body, Body::Held { since: 100 }, "older {older}");
     }
@@ -186,7 +188,7 @@ fn r3_8_the_first_hour_of_a_branch_reached_inside_a_stride_is_read() {
     engine.set_extent(Span::new(100, 400).unwrap());
     let before = engine.frame(&clock(99.0, 1_440.0, true, 0)).requests;
     assert_eq!(hours(&before), [99]);
-    engine.deliver(Delivery { request: before[0], found: Found::Outside });
+    engine.deliver(Delivery { request: before[0].clone(), found: Found::Outside });
     assert_eq!(on_grid(99, 24), on_grid(100, 24), "both samples fall in one stride");
     let first = engine.frame(&clock(100.0, 1_440.0, true, 0)).requests;
     assert_eq!(hours(&first), [100], "the branch's first hour is never read while the stride lasts");
@@ -276,7 +278,8 @@ fn r3_24_a_per_hour_program_is_evaluated_at_each_hour_never_restamped() {
     for hour in [700, 701] {
         let c = clock(f64::from(hour), 0.0, false, 0);
         for r in page.requests(&c) {
-            page.deliver(Delivery { request: r, found: Found::Reading { shows: r.hour, quality: Quality::Exact, content: Content::Table(Arc::clone(&shared)) } });
+            let shows = r.hour;
+            page.deliver(Delivery { request: r, found: Found::Reading { shows, quality: Quality::Exact, content: Content::Table(Arc::clone(&shared)) } });
         }
         page.update(&kit.cx(), &c, 0.0, Fades::NONE, |_, _| {});
         let model = page.panel(0).model().expect("a picture");

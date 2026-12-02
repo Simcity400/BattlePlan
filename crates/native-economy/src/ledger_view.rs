@@ -1,7 +1,7 @@
 use dataset::log::Filter;
 use dataset::log_read::Page;
 use dataset::rows::reason;
-use views::common::COUNTRY as CHOSEN;
+use views::common::COUNTRIES as CHOSEN;
 use views::log::LogProgram;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
@@ -18,7 +18,7 @@ pub const EMPTY: &str = "No market contracts match these settings.";
 const NOT_A_FIGURE: &str = "The ledger holds no figure here";
 
 fn filter(options: &Options) -> Option<Filter> {
-    views::log::country(&LEDGER, "country", options, CHOSEN.name)
+    views::log::countries(&LEDGER, "country", options, CHOSEN.name)
 }
 
 fn value(cell: &Cell) -> Value {
@@ -83,7 +83,7 @@ fn signed(paid: Value, buyer: bool) -> Value {
 
 pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     let labels = Labels::of(beside);
-    let chosen = filter(options).map(|f| f.value);
+    let chosen = filter(options);
     let amount = Format::Number(NumberFormat::new(FIXED5));
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").id();
@@ -104,7 +104,9 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
             Cell::Int(at) => i32::try_from(*at).unwrap_or(o.born),
             _ => o.born,
         };
-        let bought = chosen.is_some_and(|slot| matches!(cells[ledger::BUYER], Cell::Int(at) if u64::try_from(at).ok() == Some(slot)));
+        let buyer_chosen = chosen.as_ref().is_some_and(|f| matches!(cells[ledger::BUYER], Cell::Int(at) if u64::try_from(at).ok().is_some_and(|slot| f.contains(slot))));
+        let seller_chosen = chosen.as_ref().is_some_and(|f| matches!(cells[ledger::SELLER], Cell::Int(at) if u64::try_from(at).ok().is_some_and(|slot| f.contains(slot))));
+        let bought = buyer_chosen && !seller_chosen;
         let mut party = vec![];
         party.extend(who(&labels, &cells[ledger::SELLER]));
         party.extend(who(&labels, &cells[ledger::BUYER]));

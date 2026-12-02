@@ -5,7 +5,7 @@ use dataset::chart_read::{self, Read};
 use dataset::level::{Held, RECORDED};
 use dataset::stream::Record;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scope {
     pub trailing: Option<u32>,
     pub px: u32,
@@ -13,7 +13,7 @@ pub struct Scope {
     pub log: Option<LogAsk>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LogAsk {
     pub offset: u32,
     pub limit: u32,
@@ -21,8 +21,8 @@ pub struct LogAsk {
 }
 
 impl LogAsk {
-    pub fn ask(self) -> dataset::log_read::Ask {
-        dataset::log_read::Ask { offset: u64::from(self.offset), limit: self.limit, filter: self.filter }
+    pub fn ask(&self) -> dataset::log_read::Ask {
+        dataset::log_read::Ask { offset: u64::from(self.offset), limit: self.limit, filter: self.filter.clone() }
     }
 }
 
