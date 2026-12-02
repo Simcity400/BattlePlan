@@ -393,6 +393,16 @@ BATTLEPLAN_GAME_DIR</system-err></testcase></testsuite>
         self.assertTrue(any("interrupted" in line for line in lines))
         self.assertIsNone(ci.failure_report("not XML"))
 
+    def test_every_compiler_error_of_a_log_is_reported_once_with_its_message(self):
+        mismatch = ["error[E0308]: mismatched types", "  --> crates/a/src/lib.rs:7:9", "   |", " 7 |     row",
+                    "   |     ^^^ expected `u32`, found `usize`", ""]
+        log = ["   Compiling a v0.1.0 (crates/a)", "warning: unused import: `x`", " --> crates/a/src/lib.rs:1:5", *mismatch,
+               "error: could not compile `a` (lib) due to 1 previous error", "   Compiling b v0.1.0 (crates/b)", *mismatch,
+               "warning: build failed, waiting for other jobs to finish..."]
+        errors = ci.compile_errors(log)
+        self.assertEqual(errors, ["\n".join(mismatch[:-1]), "error: could not compile `a` (lib) due to 1 previous error"])
+        self.assertEqual(ci.compile_errors(["warning: unused", "   Compiling a v1"]), [])
+
 
 class ReviewOfFourteen(unittest.TestCase):
     def test_a_planned_job_the_runner_would_skip_fails_the_leg(self):
