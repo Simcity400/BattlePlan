@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, PageId, PagesDocument, Placement, PlacementId, ViewRef, NEW_PAGE};
+use crate::layout::{self, Catalogue, Cell, Change, Layout, LayoutId, PageId, PagesDocument, PickerTarget, Placement, PlacementId, PresetEntry, PresetId, ViewRef, NEW_PAGE};
 use crate::machine::{table, Event, Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Panel {
     Closed,
-    Picker { query: String, chosen: Option<ViewRef> },
+    Picker { query: String, chosen: Option<PickerTarget> },
     Naming { name: String },
     ConfirmDiscard,
     ConfirmReset,
@@ -71,6 +71,8 @@ pub enum PagesEvent {
     AddBelow { source: PlacementId, view: ViewRef },
     #[serde(skip)]
     CommitAll,
+    PickPreset(PresetId),
+    AddPreset(PresetId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +109,8 @@ impl Kind for PagesEvent {
             PagesEvent::Change(..) => "change",
             PagesEvent::AddBelow { .. } => "add-below",
             PagesEvent::CommitAll => "commit-all",
+            PagesEvent::PickPreset(_) => "pick-preset",
+            PagesEvent::AddPreset(_) => "add-preset",
         }
     }
 }
@@ -145,12 +149,14 @@ pub struct Pages {
     eras: BTreeMap<PageId, u32>,
     task: PageTask,
     catalogue: Catalogue,
+    static_presets: usize,
 }
 
 impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
         let document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
-        Pages { doc: document, edits: BTreeMap::new(), eras: BTreeMap::new(), task: PageTask::Idle, catalogue }
+        let static_presets = catalogue.presets.len();
+        Pages { doc: document, edits: BTreeMap::new(), eras: BTreeMap::new(), task: PageTask::Idle, catalogue, static_presets }
     }
 
     pub fn document(&self) -> &PagesDocument {
@@ -159,6 +165,22 @@ impl Pages {
 
     pub fn catalogue(&self) -> &Catalogue {
         &self.catalogue
+    }
+
+    pub fn set_recording_presets(&mut self, presets: Vec<PresetEntry>) {
+        if self.catalogue.presets[self.static_presets..] == presets[..] {
+            return;
+        }
+        self.catalogue.presets.truncate(self.static_presets);
+        self.catalogue.presets.extend(presets);
+        for edit in self.edits.values_mut() {
+            if let Edit::Editing { panel: Panel::Picker { chosen, .. }, .. } = edit {
+                let stale = matches!(chosen.as_ref(), Some(PickerTarget::Preset(id)) if self.catalogue.preset(id).is_none());
+                if stale {
+                    *chosen = None;
+                }
+            }
+        }
     }
 
     pub fn shown(&self) -> &PageId {
@@ -612,14 +634,31 @@ impl Pages {
                 if self.catalogue.view(&view).is_none() {
                     return Outcome::Refused(Refusal(layout::not_installed(&view.kind)));
                 }
-                if chosen.as_ref() == Some(&view) {
+                let target = PickerTarget::View(view);
+                if chosen.as_ref() == Some(&target) {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query, chosen: Some(view) } })
+                self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query, chosen: Some(target) } })
+            }
+            (Edit::Editing { draft, panel: Panel::Picker { query, chosen } }, PagesEvent::PickPreset(id)) => {
+                if self.catalogue.preset(&id).is_none() {
+                    return Outcome::Refused(Refusal(layout::unknown_preset(&id)));
+                }
+                let target = PickerTarget::Preset(id);
+                if chosen.as_ref() == Some(&target) {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query, chosen: Some(target) } })
             }
             (Edit::Editing { draft, panel: panel @ Panel::Picker { .. } }, PagesEvent::Add(view)) => {
                 let Some(placement) = self.catalogue.placement(&view, layout::fresh_placement(&draft), None) else {
                     return Outcome::Refused(Refusal(layout::not_installed(&view.kind)));
+                };
+                self.set_edit(Edit::Editing { draft: layout::add(draft, placement), panel })
+            }
+            (Edit::Editing { draft, panel: panel @ Panel::Picker { .. } }, PagesEvent::AddPreset(id)) => {
+                let Some(placement) = self.catalogue.preset_placement(&id, layout::fresh_placement(&draft), None) else {
+                    return Outcome::Refused(Refusal(layout::unknown_preset(&id)));
                 };
                 self.set_edit(Edit::Editing { draft: layout::add(draft, placement), panel })
             }
@@ -696,8 +735,10 @@ const PAGES_TABLE: &[Transition] = table! {
     "confirming-delete", "commit-all" => "viewing";
     "confirming-delete", "commit-all" => "viewing" ["save"];
     "picking", "add" => "picking";
+    "picking", "add-preset" => "picking";
     "picking", "back" => "editing";
     "picking", "pick" => "picking";
+    "picking", "pick-preset" => "picking";
     "picking", "query" => "picking";
     "viewing", "change" => "viewing" ["save"];
     "viewing", "choose-layout" => "viewing" ["save"];
