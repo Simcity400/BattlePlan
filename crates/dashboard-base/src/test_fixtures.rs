@@ -301,6 +301,14 @@ pub fn recording_with_facts_sessions(
 }
 
 pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
+    bakeable_sessions(path, campaign, &[(0..hours, 0)]);
+}
+
+pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
+    bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)]);
+}
+
+fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
     use replay_data::rows::{
         AirBaseRegistrationRow, AirWingGameScoreStatsRow, CampaignRow, CountryFactoriesRow,
         CountryGameScoreInputRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow,
@@ -334,9 +342,9 @@ pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
         launcher: Default::default(),
         memory: Default::default(),
     };
-    let frames: Vec<DecodedFrame> = (0..hours)
+    let session_frames = |hours: std::ops::Range<i32>, lift: i64| -> Vec<DecodedFrame> { hours
         .map(|hour| {
-            let step = i64::from(hour / 24);
+            let step = i64::from(hour / 24) + lift;
             let zza = NamedCountry {
                 slot: 7,
                 id: 701,
@@ -484,13 +492,25 @@ pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
             );
             frame
         })
+        .collect() };
+    let segments: Vec<Vec<Record>> = sessions
+        .iter()
+        .zip(1u64..)
+        .map(|((hours, lift), id)| {
+            let frames = session_frames(hours.clone(), *lift).into_iter().map(|frame| DecodedFrame { branch: id, ..frame }).collect();
+            let mut input = records(id, frames);
+            let Record::SessionStart(session) = &mut input[0] else {
+                unreachable!("a recording starts with its session")
+            };
+            session.identity = identity.clone();
+            if id > 1 {
+                session.process_id = u32::try_from(id).unwrap();
+                session.process_start_time = id;
+            }
+            input
+        })
         .collect();
-    let mut input = records(1, frames);
-    let Record::SessionStart(session) = &mut input[0] else {
-        unreachable!("a recording starts with its session")
-    };
-    session.identity = identity.clone();
-    write_segments_with_facts(path, &options, &identity, campaign, &[input], recorded_tables());
+    write_segments_with_facts(path, &options, &identity, campaign, &segments, recorded_tables());
 }
 
 pub fn with_facts(

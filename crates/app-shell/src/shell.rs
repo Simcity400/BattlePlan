@@ -1972,7 +1972,8 @@ impl Shell {
             AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
             AppEffect::Map(surface, MapEffect::Create { token, camera, showing }) => {
                 let folders = self.map_folders();
-                let made = self.map.create(surface, token, camera, (&showing.recording, &showing.path), &self.gpu.map, self.gpu.format, &folders);
+                let source = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins)).and_then(|reader| reader.replay());
+                let made = self.map.create(surface, token, camera, &showing, source, &self.gpu.map, self.gpu.format, &folders);
                 queue.push_back(AppEvent::Map(surface, match made {
                     Ok(()) => MapEvent::Created { token },
                     Err(why) => MapEvent::NotCreated { token, why },
@@ -2055,14 +2056,21 @@ impl Shell {
         match done {
             Done::Opened { role, token, result: Ok(opened) } => {
                 let (recording, reader) = *opened;
+                let reader = Arc::new(reader);
+                let previous = self.readers.insert(role, Arc::clone(&reader));
                 let stale = self.step(AppEvent::Campaign(role, CampaignEvent::Opened { token, recording }), &mut queue);
                 let open = self.app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Open { .. }));
-                if stale.is_none() && open {
-                    self.readers.insert(role, Arc::new(reader));
+                let held = self.readers.get(&role).is_some_and(|held| Arc::ptr_eq(held, &reader));
+                if stale.is_none() && open && held {
                     self.counts.readers_opened += 1;
                 } else {
                     self.counts.readers_stale += 1;
-                    drop(reader);
+                    if held {
+                        match previous {
+                            Some(previous) => self.readers.insert(role, previous),
+                            None => self.readers.remove(&role),
+                        };
+                    }
                 }
             }
             Done::Opened { role, token, result: Err(why) } => {

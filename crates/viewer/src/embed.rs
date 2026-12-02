@@ -67,6 +67,7 @@ pub struct Setup {
     config: Config,
     options: Options,
     error: Option<String>,
+    replay: Option<(Arc<replay::campaign::Replay>, String)>,
 }
 
 impl Setup {
@@ -89,7 +90,13 @@ impl Setup {
         if let Some(path) = &options.user_dir {
             config.user_dir = path.clone();
         }
-        Self { config, options, error }
+        Self { config, options, error, replay: None }
+    }
+
+    #[must_use]
+    pub fn replay(mut self, replay: Arc<replay::campaign::Replay>, revision: String) -> Self {
+        self.replay = Some((replay, revision));
+        self
     }
 
     #[must_use]
@@ -230,10 +237,10 @@ impl Map {
         ctx.set_request_repaint_callback(move |info| wake(info.delay));
         let mut frame = eframe::Frame::_new_kittest();
         frame.wgpu_render_state = Some(state.clone());
-        let Setup { config, options, error } = setup;
+        let Setup { config, options, error, replay } = setup;
         let viewer = {
             let _generation = content_reader_layers::content::Generation::enter();
-            app::Viewer::new(&ctx, Some(&state), config, options, error, Arc::clone(&failure))
+            app::Viewer::new_with_video_source(&ctx, Some(&state), config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, None)))
         };
         Self(Some(Held {
             ctx,

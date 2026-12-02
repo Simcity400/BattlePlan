@@ -67,7 +67,7 @@ pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Secti
 pub fn nav(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     ui.add_space(kit.space(scene_style::SpaceRole::Sm));
     if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, BACK).clicked() {
-        acts.push(Act::app(AppEvent::Go(Location::Map)));
+        acts.push(Act::app(AppEvent::Go(app.back())));
     }
     ui.separator();
     kit_ui::group(ui, kit, "Settings");
