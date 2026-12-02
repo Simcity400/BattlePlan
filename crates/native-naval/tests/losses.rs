@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{Dark, Held, assert_pin, check_dataset, series, states, stored_digest};
+use bake::testing::{Dark, Held, assert_pin, check_dataset, series, states};
 use dataset::chart_read::read;
 use dataset::level::build;
 use dataset::stream_out::SeriesOut;
@@ -249,6 +249,5 @@ fn naval_losses_are_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&losses::DATASET);
     let instance = LOSSES.instance(LOSSES.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 9]).unwrap();
-    eprintln!("losses {}", stored_digest(&campaign, reg, &instance, &[3, 9]));
     assert_pin(&campaign, reg, &instance, &[3, 9], 1, "13913 bytes c75177b2f87a5de06a665e6bd610ff8e72518a3858eacb86c86e1965ec4a30bb");
 }

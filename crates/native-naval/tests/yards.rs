@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bake::testing::{assert_pin, check_dataset, states, stored_digest};
+use bake::testing::{assert_pin, check_dataset, states};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_naval::{refits, refits_view, repairs, repairs_view, ships};
@@ -270,7 +270,6 @@ fn refits_and_repairs_are_a_function_of_the_recording_and_pinned() {
     let repairs_instance = repairs::REPAIRS.instance(repairs::REPAIRS.defaults());
     check_dataset(&campaign, refits_reg, &refits_instance, &[3, 8]).unwrap();
     check_dataset(&campaign, repairs_reg, &repairs_instance, &[3, 8]).unwrap();
-    eprintln!("refits {}; repairs {}", stored_digest(&campaign, refits_reg, &refits_instance, &[3, 8]), stored_digest(&campaign, repairs_reg, &repairs_instance, &[3, 8]));
-    assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 1, "PENDING");
-    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 1, "PENDING");
+    assert_pin(&campaign, refits_reg, &refits_instance, &[3, 8], 1, "7621 bytes be717b77dd4d17a25f03b557e3480503d789efb04fd513ef9405c773f1803a1b");
+    assert_pin(&campaign, repairs_reg, &repairs_instance, &[3, 8], 1, "6843 bytes ebf9baeff10faee0412fdbccc09e98f563c2bc3dc4c285e2ba5d77a500dfa7a1");
 }
