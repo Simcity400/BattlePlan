@@ -29,8 +29,6 @@ use ts_rs::TS;
 
 pub const KIND_ARMY: u8 = engine_native::cunit_leader::KIND_ARMY;
 pub const KIND_NAVY: u8 = engine_native::cunit_leader::KIND_NAVY;
-const PORTRAIT_ARMY: u32 = 1;
-const PORTRAIT_NAVY: u32 = 2;
 const PORTRAIT_THUMBNAIL_EDGE: u32 = 96;
 const PORTRAITS_NOT_RECORDED: &str = "Character portraits were not recorded at this hour";
 pub const RESULTS_MISSING: &str = "Outcomes require a recorded native result linked to the observed combat. Unfinished combats and missing result coverage remain unknown.";
@@ -203,23 +201,19 @@ impl Content {
 
     fn maximum_skill(&self, level: i32, category: i32) -> Option<i32> {
         let skills = &self.leaders.as_ref().ok()?.skills;
-        if !skills.conditions().is_empty() || level < 0 {
+        if !skills.conditions().is_empty() {
             return None;
         }
-        let mut ceiling = level;
-        while skills.next_required_experience(ceiling, category)?.is_some() {
-            ceiling = ceiling.checked_add(1)?;
-        }
-        Some(ceiling)
+        game_model::leader_career::maximum_skill(level, |at| skills.next_required_experience(at, category))
     }
 
     pub fn next_required(&self, level: i32, category: i32) -> Option<i64> {
         let required = self.leaders.as_ref().ok()?.skills.next_required_experience(level, category)??;
-        Some(i64::from(required) * 100_000)
+        Some(game_model::leader_career::required_experience_raw(required))
     }
 
     pub fn trait_required(&self, token: &str) -> Option<i64> {
-        Some(i64::from(self.leaders.as_ref().ok()?.traits.get(token)?.required_experience()) * 100_000)
+        Some(game_model::leader_career::required_experience_raw(self.leaders.as_ref().ok()?.traits.get(token)?.required_experience()))
     }
 
     pub fn trait_name(&self, token: &str) -> Option<String> {
@@ -557,13 +551,8 @@ pub fn cell_number(cell: &log::Cell) -> Option<i64> {
 }
 
 fn fold_date(dates: &mut BTreeMap<(u64, String), (i32, u8)>, key: (u64, String), hour: i32, class: u8) {
-    use replay_data::rows::LeaderTraitGainRow as Gain;
-    match (dates.get(&key), class) {
-        (_, Gain::GAINED) | (None, _) => {
-            dates.insert(key, (hour, class));
-        }
-        _ => {}
-    }
+    let next = game_model::leader_career::fold_trait_date(dates.get(&key).copied(), hour, class);
+    dates.insert(key, next);
 }
 
 pub fn battles_partial_from(query: &Query<'_>, from: i32, to: i32) -> io::Result<Option<i32>> {
@@ -817,23 +806,8 @@ pub struct UnitLeadersReply {
 
 dashboard_base::reply_warnings!(UnitLeadersReply, LeaderPortraitsReply);
 
-const SKILL_WINDOW: &str = "unitleader_trait_tree_window";
-const LAND_ENTRY_WINDOW: &str = "armyleaderentry";
-const NAVY_ENTRY_WINDOW: &str = "navyleaderentry";
-const LAND_SKILL_ICONS: [(&str, &str); 5] = [
-    (SKILL_WINDOW, "skill_bg"),
-    (LAND_ENTRY_WINDOW, "leader_stat_attack_bg"),
-    (LAND_ENTRY_WINDOW, "leader_stat_defense_bg"),
-    (LAND_ENTRY_WINDOW, "leader_stat_planning_bg"),
-    (LAND_ENTRY_WINDOW, "leader_stat_logistics_bg"),
-];
-const NAVY_SKILL_ICONS: [(&str, &str); 5] = [
-    (SKILL_WINDOW, "skill_bg"),
-    (NAVY_ENTRY_WINDOW, "leader_stat_attack_bg"),
-    (NAVY_ENTRY_WINDOW, "leader_stat_defense_bg"),
-    (NAVY_ENTRY_WINDOW, "leader_stat_maneuvering_bg"),
-    (NAVY_ENTRY_WINDOW, "leader_stat_coordination_bg"),
-];
+const LAND_SKILL_ICONS: [(&str, &str); 5] = game_model::leader_career::LAND_SKILL_ICONS;
+const NAVY_SKILL_ICONS: [(&str, &str); 5] = game_model::leader_career::NAVY_SKILL_ICONS;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(any(test, feature = "export-types"), derive(TS))]
@@ -870,10 +844,6 @@ pub(crate) fn skill_icons(catalogue: Result<&Catalogue, &String>, warnings: &mut
     LeaderSkillIcons { land: window_icons(guis(), LAND_SKILL_ICONS, warnings), navy: window_icons(guis(), NAVY_SKILL_ICONS, warnings) }
 }
 
-fn components_sum(components: [i32; 4]) -> i64 {
-    components.iter().map(|&v| i64::from(v)).sum()
-}
-
 pub(crate) fn leader_rank_cmp(
     a_skill: Option<i32>,
     a_won: u64,
@@ -888,14 +858,10 @@ pub(crate) fn leader_rank_cmp(
     b_name: Option<&str>,
     b_handle: u64,
 ) -> std::cmp::Ordering {
-    b_skill.is_some().cmp(&a_skill.is_some())
-        .then_with(|| b_skill.cmp(&a_skill))
-        .then_with(|| b_won.cmp(&a_won))
-        .then_with(|| b_fought.cmp(&a_fought))
-        .then_with(|| components_sum(b_components).cmp(&components_sum(a_components)))
-        .then_with(|| b_name.is_some().cmp(&a_name.is_some()))
-        .then_with(|| a_name.cmp(&b_name))
-        .then_with(|| a_handle.cmp(&b_handle))
+    game_model::leader_career::leader_rank_cmp(
+        game_model::leader_career::LeaderRank { skill: a_skill, won: a_won, fought: a_fought, components_sum: game_model::leader_career::components_sum(a_components), name: a_name, handle: a_handle },
+        game_model::leader_career::LeaderRank { skill: b_skill, won: b_won, fought: b_fought, components_sum: game_model::leader_career::components_sum(b_components), name: b_name, handle: b_handle },
+    )
 }
 
 pub(crate) struct EvaluatedLeader<'a> {
@@ -1411,7 +1377,7 @@ fn portrait_of(frame: &DecodedFrame, row: &UnitLeaderRow, politics: &PoliticsCon
     let Some(holder) = holders.binary_search_by_key(&row.character_id, |holder| holder.character).ok().map(|at| &holders[at]) else {
         return unrecorded("Character portrait holder not recorded".into());
     };
-    let category = if row.kind == KIND_NAVY { PORTRAIT_NAVY } else { PORTRAIT_ARMY };
+    let category = game_model::leader_career::portrait_category(row.kind);
     match replay_data::rows::portrait_entry(&holder.portraits, category, replay_data::rows::PORTRAIT_LARGE).filter(|entry| entry.is_set != 0) {
         Some(entry) => politics.recorded_portrait_art(entry.kind, &entry.identity, edge),
         None => unrecorded("The game generates this portrait from unrecorded inputs".into()),
