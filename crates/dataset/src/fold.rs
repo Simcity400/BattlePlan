@@ -41,6 +41,7 @@ pub struct Facts {
     pub names: Arc<crate::Names>,
     pub definitions: Arc<crate::definitions::Definitions>,
     pub commands: Arc<crate::commands::Commands>,
+    pub tenures: Arc<crate::tenures::Tenures>,
 }
 
 pub struct Dataset {
@@ -425,6 +426,10 @@ impl Holding {
 
     pub fn held(&self, slot: u32) -> bool {
         self.slot_tags.contains_key(&slot)
+    }
+
+    pub fn slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.slot_tags.keys().copied()
     }
 
     pub fn unresolved(&self) -> Option<String> {

@@ -49,6 +49,13 @@ const NOT_A_TABLE: &str = "This view reads a table at each hour, and its source 
 const NOT_A_WINDOW: &str = "This view steps through a window, and its source answered a table";
 pub(crate) const UNSIDED: &str = "A read beside this view's first read has not answered yet.";
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sided {
+    pub side: Side,
+    pub hour: Option<i32>,
+    pub next: Option<(Side, i32)>,
+}
+
 fn table(content: &Content) -> Result<&State, String> {
     content.table().map(|state| &**state).ok_or_else(|| NOT_A_TABLE.to_owned())
 }
@@ -161,7 +168,7 @@ pub trait Hosted {
 
     fn set_views(&mut self, views: Option<ViewSwitch>);
 
-    fn beside(&mut self, at: usize, side: Side);
+    fn beside(&mut self, at: usize, side: Sided);
 
     fn offer(&mut self, reading: &Reading);
 
@@ -223,6 +230,9 @@ pub(crate) struct Widget<P: Projection> {
     source: SourceId,
     sides: Vec<SourceId>,
     beside: Vec<Side>,
+    beside_at: Vec<Option<i32>>,
+    beside_next: Vec<Option<(Side, i32)>>,
+    pictured: Option<i32>,
     projection: P,
     panel: Panel<P::Family>,
     kept: Option<Kept<Model<P>>>,
@@ -269,12 +279,16 @@ impl<P: Projection> Widget<P> {
     pub(crate) fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
         let panel = Panel::new(frame(placement.view, None, None, None), subject(placement.view), size);
-        let beside = vec![Side::Without(Arc::from(UNSIDED)); placement.view.beside().len()];
+        let count = placement.view.beside().len();
+        let beside = vec![Side::Without(Arc::from(UNSIDED)); count];
         Box::new(Widget {
             placement,
             source,
             sides: Vec::new(),
             beside,
+            beside_at: vec![None; count],
+            beside_next: vec![None; count],
+            pictured: None,
             projection,
             panel,
             kept: None,
@@ -299,8 +313,25 @@ impl<P: Projection> Widget<P> {
         Some(Body::Choose { choice: Choice::Country { prompt: Some(choose.prompt.to_owned()) } })
     }
 
+    fn consistent(&self, hour: i32) -> bool {
+        self.beside_at.iter().all(|at| at.is_none_or(|at| at == hour))
+    }
+
+    fn next_sides(&self, hour: i32) -> Option<Vec<Side>> {
+        self.beside.iter().zip(&self.beside_at).zip(&self.beside_next).map(|((side, at), next)| match (at, next) {
+            (None, _) => Some(side.clone()),
+            (Some(at), _) if *at == hour => Some(side.clone()),
+            (Some(_), Some((next, at))) if *at == hour => Some(next.clone()),
+            (Some(_), _) => None,
+        }).collect()
+    }
+
     fn project(&self, content: &Content, hour: i32) -> Result<Model<P>, String> {
-        let beside = Beside::new(self.placement.view.beside(), &self.beside);
+        self.project_with(content, hour, &self.beside)
+    }
+
+    fn project_with(&self, content: &Content, hour: i32, sides: &[Side]) -> Result<Model<P>, String> {
+        let beside = Beside::new(self.placement.view.beside(), sides);
         let series = self.placement.view.reads.first().is_some_and(|read| read.dataset.shape == dataset::Shape::Series);
         if series && !self.projection.steps() && let Some(state) = content.table() {
             let labeled = Content::Table(views::series::label_state(state, &beside));
@@ -311,10 +342,21 @@ impl<P: Projection> Widget<P> {
 
     fn clear(&mut self) {
         self.panel.clear_model();
+        self.pictured = None;
         self.drawn = None;
         self.spare = None;
         self.spare_at = None;
         self.lookahead = None;
+    }
+
+    fn hold(&mut self, decision: &Decision) -> (Body, TimeChip, Option<u64>) {
+        match self.pictured.filter(|_| self.panel.model().is_some()) {
+            Some(at) => (Body::Held { since: at }, TimeChip::Held { hour: at }, None),
+            None => {
+                self.clear();
+                (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None)
+            }
+        }
     }
 
     fn step_to(&mut self, state: &Content, hour: i32) -> Option<Result<(), String>> {
@@ -346,6 +388,7 @@ impl<P: Projection> Widget<P> {
         }
         if let Some(Ok(())) = self.step_to(state, hour) {
             self.drawn = Some((state.clone(), hour, None));
+            self.pictured = Some(hour);
             return Ok(false);
         }
         self.spare = None;
@@ -358,6 +401,7 @@ impl<P: Projection> Widget<P> {
         self.work.projected += 1;
         self.set_model(main, None);
         self.drawn = Some((state.clone(), hour, None));
+        self.pictured = Some(hour);
         Ok(true)
     }
 
@@ -385,7 +429,7 @@ impl<P: Projection> Widget<P> {
             }
             _ => false,
         };
-        let next_model = next.and_then(|(n, h)| self.project(n, h).ok().map(|m| (m, h)));
+        let next_model = next.and_then(|(n, h)| self.next_sides(h).and_then(|sides| self.project_with(n, h, &sides).ok()).map(|m| (m, h)));
         let reused = if restamp { self.spare.take().or_else(|| self.panel.model().cloned()) } else { None };
         let built = match reused {
             Some(mut current) => {
@@ -409,6 +453,7 @@ impl<P: Projection> Widget<P> {
             }
         };
         self.drawn = Some((state.clone(), hour, next_state.cloned()));
+        self.pictured = Some(hour);
         Ok(built)
     }
 }
@@ -443,12 +488,16 @@ impl<P: Projection> Hosted for Widget<P> {
         }
     }
 
-    fn beside(&mut self, at: usize, side: Side) {
+    fn beside(&mut self, at: usize, sided: Sided) {
         let Some(held) = self.beside.get_mut(at) else { return };
-        if held.same(&side) {
+        let moved = self.beside_at[at] != sided.hour;
+        self.beside_at[at] = sided.hour;
+        self.beside_next[at] = sided.next;
+        if held.same(&sided.side) {
+            self.offered |= moved;
             return;
         }
-        *held = side;
+        *held = sided.side;
         self.offered = true;
         self.drawn = None;
         self.spare = None;
@@ -464,7 +513,7 @@ impl<P: Projection> Hosted for Widget<P> {
             return;
         }
         let restamp = self.projection.restamps() && self.kept.as_ref().is_some_and(|k| k.content.same(&reading.content));
-        let model = if restamp || self.projection.steps() {
+        let model = if restamp || self.projection.steps() || !self.consistent(reading.shows) {
             None
         } else {
             match self.project(&reading.content, reading.shows) {
@@ -487,6 +536,7 @@ impl<P: Projection> Hosted for Widget<P> {
             (choose, decision.chip, None)
         } else {
             match (&decision.body, &decision.now) {
+                (Body::Picture | Body::Held { .. }, Some(_)) if !self.consistent(decision.hour) => self.hold(&decision),
                 (Body::Picture, Some(now)) => match self.draw(&now.clone(), decision.hour, next.as_ref().map(|(n, h)| (n, *h))) {
                     Ok(b) => {
                         built = b;
@@ -505,6 +555,7 @@ impl<P: Projection> Hosted for Widget<P> {
                     (decision.body.clone(), decision.chip, decision.generation)
                 }
                 _ => match self.kept.as_ref().map(|k| (k.content.clone(), k.shows, k.generation)) {
+                    Some((_, shows, _)) if !self.consistent(shows) => self.hold(&decision),
                     Some((state, shows, generation)) => match self.draw(&state, shows, None) {
                         Ok(b) => {
                             built = b;

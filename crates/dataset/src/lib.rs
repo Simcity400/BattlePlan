@@ -11,6 +11,7 @@ pub mod designs;
 pub mod factories;
 pub mod fold;
 pub mod history;
+pub mod holders;
 mod identity;
 pub mod level;
 mod names;
@@ -21,6 +22,7 @@ mod store;
 pub mod stream;
 pub mod stream_out;
 pub mod stream_replay;
+pub mod tenures;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
@@ -35,7 +37,7 @@ pub use store::{BAKE_EPOCH, CHUNK_HOURS, Discovered, Failure, Level, Manifest, R
 #[cfg(any(test, feature = "test-support"))]
 pub use store::{discard_unit_between, manifest_path_at, unit_keys_at};
 
-pub static DATASETS: &[&Dataset] = &[&army::DATASET, &factories::DATASET, &countries::DATASET];
+pub static DATASETS: &[&Dataset] = &[&army::DATASET, &factories::DATASET, &countries::DATASET, &holders::DATASET];
 
 pub fn datasets() -> impl Iterator<Item = &'static Dataset> {
     DATASETS.iter().copied()

@@ -2,7 +2,7 @@ use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::TimeChartModel;
 
-use crate::series::{self, LABELS, Lines, Look, OPTIONS};
+use crate::series::{self, HOLDERS, Lines, Look, OPTIONS};
 use crate::{Beside, Family, Gain, Options, Program, Read, Slice, Stepping, View};
 
 const FACTORIES: Look = Look { measure: "Factories (top bar)", format: Format::Integer, decimals: 0, step: true, absent: dataset::factories::ABSENT };
@@ -31,7 +31,7 @@ pub static FACTORY_LINES: View = View {
     group: "Economy",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }, LABELS],
+    reads: &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }, HOLDERS],
     options: OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: factories, step: factories_step, trailing: |_| None }),
@@ -44,7 +44,7 @@ pub static ARMY_LINES: View = View {
     group: "Army",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &dataset::catalogue::ARMY, params: &[] }, LABELS],
+    reads: &[Read { dataset: &dataset::catalogue::ARMY, params: &[] }, HOLDERS],
     options: OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: army, step: army_step, trailing: |_| None }),

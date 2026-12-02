@@ -1,4 +1,4 @@
-use views::series::{self, LABELS, Lines, Look, OPTIONS};
+use views::series::{self, HOLDERS, Lines, Look, OPTIONS};
 use views::{Beside, Family, Gain, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
@@ -21,7 +21,7 @@ macro_rules! lines {
             group: $group,
             label: $label,
             family: Family::TimeChart,
-            reads: &[Read { dataset: &$dataset, params: &[] }, LABELS],
+            reads: &[Read { dataset: &$dataset, params: &[] }, HOLDERS],
             options: OPTIONS,
             choose: None,
             program: Program::TimeChart(Stepping { project: $project, step: $step, trailing: |_| None }),

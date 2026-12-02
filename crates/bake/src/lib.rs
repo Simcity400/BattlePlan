@@ -47,6 +47,9 @@ mod fold_property;
 mod facts_tests;
 
 #[cfg(test)]
+mod identity_tests;
+
+#[cfg(test)]
 mod stream_tests;
 
 #[cfg(test)]

@@ -290,6 +290,50 @@ pub(crate) fn job_units(cache: &Cache, campaign: &Campaign, units: &[(Registrati
     Ok(())
 }
 
+pub struct Baked {
+    dir: Dir,
+    pub cache: Cache,
+    pub recording: dataset::Recording,
+    pub span: Span,
+}
+
+impl Baked {
+    pub fn path(&self) -> &std::path::Path {
+        &self.dir.0
+    }
+}
+
+pub fn bake_campaign(campaign: &Campaign, units: &[(Registration, Instance)]) -> Result<Baked, String> {
+    let dir = dir();
+    let cache = Cache::new(&dir.0, u64::MAX).map_err(|e| e.to_string())?;
+    let recording = dataset::Recording { identity: b"identity campaign".to_vec(), branch: 1, segments: campaign.stretches.clone(), content: None };
+    let registered: Vec<Registration> = units.iter().map(|(registration, _)| *registration).collect();
+    for chunk in dataset::chunks(campaign.span) {
+        let mut folds: Vec<Folding> = units.iter().map(|(registration, instance)| Folding::open(*registration, instance, &campaign.facts)).collect();
+        let mut held: Vec<crate::UnitLanes> = units.iter().enumerate().map(|(fold, (registration, instance))| crate::unit_lanes(&recording, *registration, instance, chunk, fold)).collect();
+        let mut lanes: Vec<Lane> = held.iter_mut().filter_map(|unit| unit.chain.take()).collect();
+        let mut streams: Vec<StreamLane> = held.iter_mut().filter_map(|unit| unit.stream.take()).collect();
+        let stop = AtomicBool::new(false);
+        let mut feed = Readers::new(&campaign.recording, &campaign.stretches, &registered, &campaign.facts);
+        drive::produce(&cache, chunk, &mut lanes, &mut streams, &mut folds, &mut feed, &stop);
+        for lane in &mut lanes {
+            match drive::finish(&cache, chunk, lane) {
+                Finished::Done(Ok(Done::Baked)) => {}
+                Finished::Done(other) => return Err(format!("a chain {}..{} ended {other:?}", chunk.first(), chunk.last())),
+                Finished::Rebuild => return Err(format!("a chain {}..{} was found damaged", chunk.first(), chunk.last())),
+            }
+        }
+        for lane in &mut streams {
+            match streams::finish(&cache, chunk, lane) {
+                streams::Finished::Done(Ok(Done::Baked)) => {}
+                streams::Finished::Done(other) => return Err(format!("a stream {}..{} ended {other:?}", chunk.first(), chunk.last())),
+                streams::Finished::Rebuild => return Err(format!("a stream {}..{} was found damaged", chunk.first(), chunk.last())),
+            }
+        }
+    }
+    Ok(Baked { dir, cache, recording, span: campaign.span })
+}
+
 struct Stored {
     chunks: Vec<Span>,
     files: Vec<Vec<StreamCursor>>,

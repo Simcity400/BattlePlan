@@ -7,7 +7,7 @@ pub struct Batch {
     pub views: &'static [&'static View],
 }
 
-static CORE: &[Registration] = &[Registration::Chain(&dataset::army::DATASET), Registration::Chain(&dataset::factories::DATASET), Registration::Chain(&dataset::countries::DATASET)];
+static CORE: &[Registration] = &[Registration::Chain(&dataset::army::DATASET), Registration::Chain(&dataset::factories::DATASET), Registration::Chain(&dataset::countries::DATASET), Registration::Chain(&dataset::holders::DATASET)];
 
 pub static BATCHES: &[Batch] = &[
     Batch { datasets: CORE, views: views::VIEWS },

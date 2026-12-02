@@ -1,0 +1,357 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::{Descriptor, State};
+use widget_core::model::{Cell, Paint, RowKey, Table};
+use widget_core::{Art, TextValue, Value};
+
+use crate::{Beside, Side};
+
+pub(crate) const UNNAMED: &str = "This chart reads no country names (world.countries), so its lines are not named.";
+const NOT_HELD: &str = "world.countries holds no country in this line's slot at this hour.";
+pub(crate) const NO_HISTORY: &str = "This chart reads world.countries, which names a slot's holder only at the playhead, so values recorded earlier are not given to a country; a picture over time reads world.holders.";
+pub(crate) const NO_NAME: &str = "The recording holds no name for this series.";
+const UNREASONED: &str = "The recording gives no reason.";
+
+fn reason(text: &str) -> widget_core::Reason {
+    dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })
+}
+
+#[derive(Clone, Debug)]
+struct Stint {
+    slot: u64,
+    first: i32,
+    last: Option<i32>,
+    row: usize,
+    country: usize,
+}
+
+impl Stint {
+    fn covers(&self, hour: i32) -> bool {
+        self.first <= hour && self.last.is_none_or(|last| hour <= last)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Country {
+    id: Arc<str>,
+    latest: usize,
+    seed: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holding {
+    One(usize),
+    Nobody,
+    Many,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Tenancy {
+    stints: Vec<Stint>,
+    by_slot: HashMap<u64, Vec<usize>>,
+    countries: Vec<Country>,
+    by_tag: HashMap<Arc<str>, Vec<usize>>,
+    by_id: HashMap<Arc<str>, usize>,
+    edges: BTreeSet<i32>,
+}
+
+fn whole(cell: &Cell) -> Option<i64> {
+    cell.value().and_then(Value::measured).and_then(|f| i64::try_from(f.trunc()).ok())
+}
+
+fn line_id(id: String) -> Arc<str> {
+    if id.parse::<u64>().is_ok() || id.starts_with("part") { Arc::from(format!("{id}#")) } else { Arc::from(id) }
+}
+
+impl Tenancy {
+    fn read(table: &Table) -> Option<Tenancy> {
+        let slot_col = table.column(dataset::holders::SLOT.key)?;
+        let first_col = table.column(dataset::holders::FIRST.key)?;
+        let last_col = table.column(dataset::holders::LAST.key)?;
+        let tag_col = table.column(dataset::TAG.key);
+        let mut out = Tenancy::default();
+        let mut tags: BTreeMap<Arc<str>, Vec<usize>> = BTreeMap::new();
+        for (row, held) in table.rows().iter().enumerate() {
+            let tag = tag_col.and_then(|c| table.cell(row, c).text()).and_then(TextValue::text).map(|t| Arc::from(t.as_str())).or_else(|| held.key.as_str().split_once('#').map(|(tag, _)| Arc::from(tag)));
+            let slot = whole(table.cell(row, slot_col)).and_then(|s| u64::try_from(s).ok());
+            let first = whole(table.cell(row, first_col)).and_then(|f| i32::try_from(f).ok());
+            let (Some(tag), Some(slot), Some(first)) = (tag, slot, first) else { continue };
+            let last = whole(table.cell(row, last_col)).and_then(|l| i32::try_from(l).ok());
+            out.edges.insert(first);
+            if let Some(after) = last.and_then(|l| l.checked_add(1)) {
+                out.edges.insert(after);
+            }
+            tags.entry(tag).or_default().push(out.stints.len());
+            out.stints.push(Stint { slot, first, last, row, country: 0 });
+        }
+        for (tag, mut held) in tags {
+            held.sort_by_key(|&at| (out.stints[at].first, out.stints[at].slot));
+            let mut reach: Option<i64> = None;
+            let mut overlaps = false;
+            for &at in &held {
+                let stint = &out.stints[at];
+                overlaps |= reach.is_some_and(|r| i64::from(stint.first) <= r);
+                reach = Some(reach.unwrap_or(i64::MIN).max(stint.last.map_or(i64::MAX, i64::from)));
+            }
+            let mut ids: BTreeMap<Arc<str>, Vec<usize>> = BTreeMap::new();
+            for &at in &held {
+                let id = if overlaps { line_id(format!("{tag}#{}", out.stints[at].slot)) } else { line_id(tag.to_string()) };
+                ids.entry(id).or_default().push(at);
+            }
+            for (id, stints) in ids {
+                let country = out.countries.len();
+                let latest = stints.iter().copied().max_by_key(|&at| out.stints[at].first).unwrap_or(stints[0]);
+                let seed = out.stints[stints[0]].slot;
+                for &at in &stints {
+                    out.stints[at].country = country;
+                }
+                out.by_tag.entry(Arc::clone(&tag)).or_default().push(country);
+                out.by_id.insert(Arc::clone(&id), country);
+                out.countries.push(Country { id, latest: out.stints[latest].row, seed });
+            }
+        }
+        for (at, stint) in out.stints.iter().enumerate() {
+            out.by_slot.entry(stint.slot).or_default().push(at);
+        }
+        for held in out.by_slot.values_mut() {
+            held.sort_by_key(|&at| out.stints[at].first);
+        }
+        Some(out)
+    }
+
+    pub fn at(&self, slot: u64, hour: i32) -> Holding {
+        let mut found = self.by_slot.get(&slot).into_iter().flatten().map(|&at| &self.stints[at]).filter(|s| s.covers(hour));
+        match (found.next(), found.next()) {
+            (None, _) => Holding::Nobody,
+            (Some(one), None) => Holding::One(one.country),
+            (Some(_), Some(_)) => Holding::Many,
+        }
+    }
+
+    pub fn timeline(&self, slot: u64, from: i32, to: i32) -> Vec<(i32, i32, Holding)> {
+        if from > to {
+            return Vec::new();
+        }
+        let mut cuts: BTreeSet<i32> = BTreeSet::from([from]);
+        for stint in self.by_slot.get(&slot).into_iter().flatten().map(|&at| &self.stints[at]) {
+            for cut in [Some(stint.first), stint.last.and_then(|l| l.checked_add(1))].into_iter().flatten() {
+                if cut > from && cut <= to {
+                    cuts.insert(cut);
+                }
+            }
+        }
+        let cuts: Vec<i32> = cuts.into_iter().collect();
+        let mut out: Vec<(i32, i32, Holding)> = Vec::with_capacity(cuts.len());
+        for (i, &a) in cuts.iter().enumerate() {
+            let z = cuts.get(i + 1).map_or(to, |next| next - 1);
+            let held = self.at(slot, a);
+            match out.last_mut() {
+                Some(last) if last.2 == held => last.1 = z,
+                _ => out.push((a, z, held)),
+            }
+        }
+        out
+    }
+
+    pub fn changes_in(&self, after: i32, through: i32) -> bool {
+        after < through && self.edges.range(after.saturating_add(1)..=through).next().is_some()
+    }
+
+    pub fn countries(&self, tag: &str) -> &[usize] {
+        self.by_tag.get(tag).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn id(&self, country: usize) -> &Arc<str> {
+        &self.countries[country].id
+    }
+
+    pub fn seed(&self, country: usize) -> u64 {
+        self.countries[country].seed
+    }
+
+    pub fn country(&self, id: &str) -> Option<usize> {
+        self.by_id.get(id).copied()
+    }
+
+    pub fn stints(&self, country: usize, from: i32, to: i32) -> Vec<(u64, i32, i32)> {
+        let mut out: Vec<(u64, i32, i32)> = self.stints.iter().filter(|s| s.country == country && s.first <= to && s.last.is_none_or(|l| l >= from)).map(|s| (s.slot, s.first.max(from), s.last.map_or(to, |l| l.min(to)))).collect();
+        out.sort_by_key(|&(_, a, _)| a);
+        out
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Kind {
+    #[default]
+    Other,
+    Countries,
+    Holders,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Labels {
+    state: Option<Arc<State>>,
+    why: Option<Arc<str>>,
+    slots: HashMap<u64, usize>,
+    many: HashMap<u64, Vec<usize>>,
+    source: Option<&'static str>,
+    kind: Kind,
+    tenancy: Option<Arc<Tenancy>>,
+}
+
+fn slot_of(key: &RowKey) -> Option<u64> {
+    key.as_str().rsplit_once('#').and_then(|(_, slot)| slot.parse().ok())
+}
+
+impl Labels {
+    pub fn of(beside: &Beside<'_>) -> Labels {
+        if let Some(side) = beside.of(&dataset::holders::HOLDERS) {
+            return match side {
+                Side::Without(why) => Labels { why: Some(Arc::clone(why)), kind: Kind::Holders, ..Labels::default() },
+                Side::Read(state) => Labels { kind: Kind::Holders, ..Labels::read(state) },
+            };
+        }
+        match beside.of(&dataset::countries::COUNTRIES) {
+            None => Labels { why: Some(Arc::from(UNNAMED)), ..Labels::default() },
+            Some(Side::Without(why)) => Labels { why: Some(Arc::clone(why)), kind: Kind::Countries, ..Labels::default() },
+            Some(Side::Read(state)) => Labels { kind: Kind::Countries, ..Labels::read(state) },
+        }
+    }
+
+    pub fn from(beside: &Beside<'_>, labels: &'static Descriptor) -> Labels {
+        if labels.name == dataset::countries::COUNTRIES.name || labels.name == dataset::holders::HOLDERS.name {
+            return Labels::of(beside);
+        }
+        let source = Some(labels.name);
+        match beside.of(labels) {
+            None => Labels { why: Some(Arc::from(format!("This chart reads no names from {}, so its lines are not named.", labels.name))), source, ..Labels::default() },
+            Some(Side::Without(why)) => Labels { why: Some(Arc::clone(why)), source, ..Labels::default() },
+            Some(Side::Read(state)) => Labels { source, ..Labels::read(state) },
+        }
+    }
+
+    pub fn read(state: &Arc<State>) -> Labels {
+        if let Some(why) = &state.missing {
+            return Labels { why: Some(Arc::clone(why)), ..Labels::default() };
+        }
+        if let Some(tenancy) = Tenancy::read(&state.table) {
+            let mut slots: HashMap<u64, usize> = HashMap::new();
+            let mut many: HashMap<u64, Vec<usize>> = HashMap::new();
+            for stint in tenancy.stints.iter().filter(|s| s.last.is_none()) {
+                if let Some(held) = many.get_mut(&stint.slot) {
+                    held.push(stint.row);
+                } else if let Some(was) = slots.remove(&stint.slot) {
+                    many.insert(stint.slot, vec![was, stint.row]);
+                } else {
+                    slots.insert(stint.slot, stint.row);
+                }
+            }
+            return Labels { state: Some(Arc::clone(state)), why: None, slots, many, source: None, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)) };
+        }
+        let slots = state.table.rows().iter().enumerate().filter_map(|(at, row)| Some((slot_of(&row.key)?, at))).collect();
+        Labels { state: Some(Arc::clone(state)), why: None, slots, many: HashMap::new(), source: None, kind: Kind::Other, tenancy: None }
+    }
+
+    pub fn tenancy(&self) -> Option<&Tenancy> {
+        self.tenancy.as_deref()
+    }
+
+    pub(crate) fn countries_only(&self) -> bool {
+        self.kind == Kind::Countries && self.tenancy.is_none()
+    }
+
+    pub(crate) fn why(&self) -> Option<&Arc<str>> {
+        self.why.as_ref()
+    }
+
+    fn cells(&self, row: usize) -> (TextValue, Option<Paint>, Option<Art>) {
+        let Some(state) = self.state.as_ref() else { return (TextValue::NotRecorded(reason(UNNAMED)), None, None) };
+        let t = &state.table;
+        let cell = |key: &str| t.column(key).map(|c| t.cell(row, c));
+        let name = match cell(dataset::NAME.key) {
+            Some(Cell::Text(text)) => text.clone(),
+            _ => TextValue::NotRecorded(reason(NO_NAME)),
+        };
+        let paint = match cell(dataset::PAINT.key) {
+            Some(Cell::Paint(paint)) => Some(*paint),
+            _ => None,
+        };
+        let art = match cell(dataset::ART.key) {
+            Some(Cell::Art(art)) => Some(art.clone()),
+            _ => None,
+        };
+        (name, paint, art)
+    }
+
+    fn tag_of(&self, row: usize) -> String {
+        let Some(state) = self.state.as_ref() else { return String::new() };
+        let t = &state.table;
+        let named = t.column(dataset::TAG.key).and_then(|c| t.cell(row, c).text()).and_then(TextValue::text).map(|text| text.as_str().to_owned());
+        named.unwrap_or_else(|| t.rows()[row].key.as_str().split(['#', '@']).next().unwrap_or("").to_owned())
+    }
+
+    fn unheld(&self) -> TextValue {
+        let why = match (&self.why, self.source) {
+            (Some(why), _) => reason(why),
+            (None, Some(source)) => reason(&format!("{source} holds no name for this line at this hour.")),
+            (None, None) => reason(if self.state.is_some() { NOT_HELD } else { UNNAMED }),
+        };
+        TextValue::NotRecorded(why)
+    }
+
+    pub fn who(&self, key: u64) -> (TextValue, Option<Paint>, Option<Art>) {
+        if let Some(rows) = self.many.get(&key) {
+            let tags: Vec<String> = rows.iter().map(|&row| self.tag_of(row)).collect();
+            let why = reason(&format!("Slot {key} holds {} at this hour, so its name and colour cannot be given to one of them", tags.join(" and ")));
+            return (TextValue::NotRecorded(why), None, None);
+        }
+        match self.slots.get(&key) {
+            Some(&row) if self.state.is_some() => self.cells(row),
+            _ => (self.unheld(), None, None),
+        }
+    }
+
+    pub fn who_at(&self, key: u64, hour: i32) -> (TextValue, Option<Paint>, Option<Art>) {
+        let Some(tenancy) = self.tenancy() else {
+            return match self.kind {
+                Kind::Countries if self.why.is_none() && self.state.is_some() => (TextValue::NotRecorded(reason(NO_HISTORY)), None, None),
+                Kind::Other => self.who(key),
+                Kind::Countries | Kind::Holders => (self.unheld(), None, None),
+            };
+        };
+        match tenancy.at(key, hour) {
+            Holding::One(country) => self.cells(tenancy.countries[country].latest),
+            Holding::Nobody => (TextValue::NotRecorded(reason(&format!("No country held slot {key} at hour {hour}, so this is not given to a country."))), None, None),
+            Holding::Many => (TextValue::NotRecorded(reason(&format!("Slot {key} was held by more than one country at hour {hour}, so this is not given to one of them."))), None, None),
+        }
+    }
+
+    pub fn country_who(&self, country: usize) -> (TextValue, Option<Paint>, Option<Art>) {
+        match self.tenancy() {
+            Some(tenancy) => self.cells(tenancy.countries[country].latest),
+            None => (self.unheld(), None, None),
+        }
+    }
+
+    pub fn slots(&self, tag: &str) -> Vec<u64> {
+        if let Some(tenancy) = self.tenancy() {
+            let mut slots: Vec<u64> = tenancy.countries(tag).iter().flat_map(|&c| tenancy.stints.iter().filter(move |s| s.country == c && s.last.is_none()).map(|s| s.slot)).collect();
+            slots.sort_unstable();
+            slots.dedup();
+            return slots;
+        }
+        self.state.as_ref().map(|state| dataset::rows::holders(&state.table, tag).filter_map(slot_of).collect()).unwrap_or_default()
+    }
+
+    pub fn row_key(&self, key: u64) -> Option<String> {
+        if self.many.contains_key(&key) {
+            return Some(format!("#{key}"));
+        }
+        let row = *self.slots.get(&key)?;
+        if self.tenancy.is_some() {
+            return Some(format!("{}#{key}", self.tag_of(row)));
+        }
+        self.state.as_ref()?.table.rows().get(row).map(|r| r.key.as_str().to_owned())
+    }
+}

@@ -4,15 +4,16 @@ use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use dataset::rows::reason as make_reason;
 use replay_data::rows::NavalRegionControlRow;
-use views::series::{self, VARIES};
-use views::{Base, Beside, Choose, Family, Gain, Options, Program, Slice, Stepping, View};
+use views::common::COUNTRY;
+use views::series::{self, Labels, VARIES};
+use views::{Base, Beside, Choose, Family, Gain, Options, Program, Read as ViewRead, Side, Slice, Stepping, View};
 use widget_core::model::series::flag;
 use widget_core::model::{LogDelta, Row, RowKey, Valid};
-use widget_core::{Fixed, Format, Reason, Value};
+use widget_core::{Bound, Fixed, Format, Reason, Value};
 use widget_heat::{LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
-use crate::supremacy::{region_name, series_key, split_series_key};
-use crate::supremacy_shares::{CHOOSE_PROMPT, OPTIONS, READS, TOP_REGIONS, resolve_viewer};
+use crate::supremacy::{SUPREMACY, region_name, series_key, split_series_key};
+use crate::supremacy_shares::{CHOOSE_PROMPT, OPTIONS, TOP_REGIONS};
 
 const DECIMALS: u8 = 2;
 const NOT_SERIES: &str = "These lanes read a series window, and their source answered another kind";
@@ -47,29 +48,6 @@ fn held_tile(held: &Held) -> Option<Tile> {
         Held::Value(v) => Some(known_tile(*v)),
         Held::Missing(why) => Some(Tile::Level(Value::NotRecorded(reason(why)))),
         Held::Dark(_) | Held::Absent => None,
-    }
-}
-
-fn summarised_tile(bucket: &Bucket) -> Option<Tile> {
-    let sum = &bucket.sum;
-    if sum.has_value() {
-        return Some(known_tile(sum.last));
-    }
-    if sum.flags & flag::MISSING == 0 {
-        return None;
-    }
-    let why = match &bucket.reason {
-        _ if sum.varied() => VARIES,
-        Some(why) => why,
-        None => UNREASONED,
-    };
-    Some(Tile::Level(Value::NotRecorded(reason(why))))
-}
-
-fn read_of(slice: &Slice) -> Result<&Read, String> {
-    match &slice.window.base {
-        Base::Series(read) => Ok(read),
-        Base::History { .. } => Err(NOT_SERIES.to_owned()),
     }
 }
 
@@ -109,8 +87,81 @@ impl Lane {
     }
 }
 
+fn summarised_tile(bucket: &Bucket) -> Option<Tile> {
+    let sum = &bucket.sum;
+    if let Some(why) = views::lanes::mixed(bucket) {
+        return Some(match known_tile(sum.last) {
+            Tile::Level(Value::Known(n)) => Tile::Level(Value::partial(n.get(), reason(&why), Bound::Partial)),
+            other => other,
+        });
+    }
+    if sum.has_value() {
+        return Some(known_tile(sum.last));
+    }
+    if sum.flags & flag::MISSING == 0 {
+        return None;
+    }
+    let why = match &bucket.reason {
+        _ if sum.varied() => VARIES,
+        Some(why) => why,
+        None => UNREASONED,
+    };
+    Some(Tile::Level(Value::NotRecorded(reason(why))))
+}
+
+fn read_of(slice: &Slice) -> Result<&Read, String> {
+    match &slice.window.base {
+        Base::Series(read) => Ok(read),
+        Base::History { .. } => Err(NOT_SERIES.to_owned()),
+    }
+}
+
+pub const READS: &[ViewRead] = &[ViewRead { dataset: &SUPREMACY, params: &[] }, views::series::HOLDERS];
+const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so the chosen country cannot be followed through its slots.";
+const MOVED: &str = "The chosen country changed slot within these hours; a finer zoom shows each hour.";
+
+fn viewer(options: &Options, beside: &Beside<'_>) -> Result<(Labels, usize), String> {
+    let Some(tag) = options.country(COUNTRY.name) else {
+        return Err(CHOOSE_PROMPT.to_owned());
+    };
+    match beside.of(&dataset::holders::HOLDERS) {
+        None => return Err(NO_HOLDERS.to_owned()),
+        Some(Side::Without(why)) => return Err(why.to_string()),
+        Some(Side::Read(holders)) => {
+            if let Some(why) = &holders.missing {
+                return Err(why.to_string());
+            }
+        }
+    }
+    let labels = Labels::of(beside);
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let country = match tenancy.countries(tag) {
+        [] => return Err(format!("world.holders holds no country for {tag} up to this hour.")),
+        [one] => *one,
+        [first, second, ..] => return Err(format!("More than one country holds {tag} (as {} and {}), so its naval supremacy cannot be followed as one.", tenancy.id(*first), tenancy.id(*second))),
+    };
+    Ok((labels, country))
+}
+
+struct Viewed<'a> {
+    stints: &'a [(u32, i32, i32)],
+    own: HashMap<u64, Held>,
+    every: HashMap<u32, Held>,
+}
+
+impl Viewed<'_> {
+    fn slot_at(&self, hour: i32) -> Option<u32> {
+        self.stints.iter().find(|(_, a, z)| *a <= hour && hour <= *z).map(|(slot, ..)| *slot)
+    }
+
+    fn tile(&self, region: u32, hour: i32) -> Option<Tile> {
+        let slot = self.slot_at(hour)?;
+        self.own.get(&series_key(slot, region)).and_then(held_tile).or_else(|| self.every.get(&region).and_then(held_tile))
+    }
+}
+
 pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<LanesModel>, String> {
-    let viewer = resolve_viewer(options, beside)?;
+    let (labels, country) = viewer(options, beside)?;
     let read = read_of(slice)?;
     let every = NavalRegionControlRow::EVERY_VIEWER;
     let shift = read.shift;
@@ -118,6 +169,9 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let hour = hour.min(slice.through).max(origin);
     let first = slice.window.first.max(origin);
     let (gains, bands) = slice.window.gains(None, hour, |g| (g.to_vec(), series::gaps(read, first, g)));
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    let stints: Vec<(u32, i32, i32)> = tenancy.stints(country, first, hour).into_iter().filter_map(|(slot, a, z)| Some((u32::try_from(slot).ok()?, a, z))).collect();
+    let slots: BTreeSet<u32> = stints.iter().map(|(slot, ..)| *slot).collect();
 
     let mut regions: BTreeSet<u32> = BTreeSet::new();
     let mut collect = |key: u64| {
@@ -125,7 +179,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
             return;
         }
         let (holder, region) = split_series_key(key);
-        if holder == viewer.slot || holder == every {
+        if slots.contains(&holder) || holder == every {
             regions.insert(region);
         }
     };
@@ -149,32 +203,47 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
 
     let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap_or(i32::MAX).max(first);
     let mut lanes: BTreeMap<u32, Lane> = BTreeMap::new();
-    let mut own_held: HashMap<u32, Held> = HashMap::new();
-    let mut every_held: HashMap<u32, Held> = HashMap::new();
-
     for &region in &regions {
-        let own_key = series_key(viewer.slot, region);
-        let every_key = series_key(every, region);
         let lane = lanes.entry(region).or_default();
+        let every_key = series_key(every, region);
         for (i, bucket) in read.closed.iter().enumerate() {
-            let start = i32::try_from(bucket_start(read.first + i as i64, shift)).unwrap_or(i32::MIN).max(first);
-            let tile = bucket.get(&own_key).and_then(summarised_tile).or_else(|| bucket.get(&every_key).and_then(summarised_tile));
+            let at = read.first + i as i64;
+            let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
+            let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
+            let tile = match stints.iter().find(|(_, a, z)| *a <= start && *z >= end) {
+                Some((slot, ..)) => bucket.get(&series_key(*slot, region)).and_then(summarised_tile).or_else(|| bucket.get(&every_key).and_then(summarised_tile)),
+                None if stints.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason(MOVED)))),
+                None => None,
+            };
             lane.at(start, tile);
         }
-        if let Some(held) = read.entered.get(&own_key) {
-            own_held.insert(region, held.clone());
-        }
-        if let Some(held) = read.entered.get(&every_key) {
-            every_held.insert(region, held.clone());
-        }
-        let edge_tile = own_held.get(&region).and_then(held_tile).or_else(|| every_held.get(&region).and_then(held_tile));
-        lane.at(edge, edge_tile);
     }
-
+    let mut viewed = Viewed { stints: &stints, own: HashMap::new(), every: HashMap::new() };
+    for (&key, held) in &read.entered {
+        if key == RECORDED {
+            continue;
+        }
+        let (holder, region) = split_series_key(key);
+        if holder == every {
+            viewed.every.insert(region, held.clone());
+        } else if slots.contains(&holder) {
+            viewed.own.insert(key, held.clone());
+        }
+    }
+    for (&region, lane) in lanes.iter_mut() {
+        lane.at(edge, viewed.tile(region, edge));
+    }
+    let mut cuts: BTreeSet<i32> = stints.iter().flat_map(|(_, a, z)| [*a, z.saturating_add(1)]).filter(|at| *at > edge && *at <= hour).collect();
     for (_, gain) in &gains {
         let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain else { continue };
         if *at > hour {
             continue;
+        }
+        for cut in cuts.iter().copied().filter(|c| *c < *at).collect::<Vec<i32>>() {
+            cuts.remove(&cut);
+            for (&region, lane) in lanes.iter_mut() {
+                lane.at(cut, viewed.tile(region, cut));
+            }
         }
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         for (key, held) in changes {
@@ -182,19 +251,26 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
                 continue;
             }
             let (holder, region) = split_series_key(*key);
-            if holder == viewer.slot {
-                own_held.insert(region, held.clone());
+            if holder == every {
+                viewed.every.insert(region, held.clone());
                 touched.insert(region);
-            } else if holder == every {
-                every_held.insert(region, held.clone());
+            } else if slots.contains(&holder) {
+                viewed.own.insert(*key, held.clone());
                 touched.insert(region);
             }
         }
+        if cuts.remove(at) {
+            touched.extend(lanes.keys().copied());
+        }
         for region in touched {
             if let Some(lane) = lanes.get_mut(&region) {
-                let tile = own_held.get(&region).and_then(held_tile).or_else(|| every_held.get(&region).and_then(held_tile));
-                lane.at(*at, tile);
+                lane.at(*at, viewed.tile(region, *at));
             }
+        }
+    }
+    for cut in cuts {
+        for (&region, lane) in lanes.iter_mut() {
+            lane.at(cut, viewed.tile(region, cut));
         }
     }
 
@@ -242,13 +318,22 @@ enum Open {
     Added(usize),
 }
 
+const REHELD: &str = "The chosen country changes slot at this hour, so the lanes are projected again";
+
 pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
     let base = model.hour;
     let hour = hour.min(slice.through);
     if hour < base {
         return Err(BACKWARD.to_owned());
     }
-    let viewer = resolve_viewer(options, beside)?;
+    let (labels, country) = viewer(options, beside)?;
+    let tenancy = labels.tenancy().ok_or(NO_HOLDERS)?;
+    if tenancy.changes_in(base, hour) {
+        return Err(REHELD.to_owned());
+    }
+    let Some(viewer_slot) = tenancy.stints(country, hour, hour).first().and_then(|(slot, ..)| u32::try_from(*slot).ok()) else {
+        return Err(REHELD.to_owned());
+    };
     let every = NavalRegionControlRow::EVERY_VIEWER;
     let through = slice.through.max(hour);
     let held = &model.spec.0;
@@ -284,7 +369,7 @@ pub fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut V
             if holder == every {
                 return Err(FALLBACK_CHANGED.to_owned());
             }
-            if holder != viewer.slot {
+            if holder != viewer_slot {
                 continue;
             }
             let lane = RowKey::new(region.to_string());
@@ -356,10 +441,16 @@ mod tests {
     }
 
     fn countries_state(entries: &[(u32, &str, &str)]) -> Arc<State> {
-        let mut table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
-        for &(slot, tag, name) in entries {
+        holders_state(&entries.iter().map(|&(slot, tag, name)| (slot, tag, name, 0, None)).collect::<Vec<_>>())
+    }
+
+    fn holders_state(entries: &[(u32, &str, &str, i32, Option<i32>)]) -> Arc<State> {
+        let mut table = Table::new(dataset::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let n = |v: i64| Cell::Value(Value::known(Fixed::from(v)));
+        for &(slot, tag, name, first, last) in entries {
             let art = Cell::Art(dataset::art::flag([tag], tag));
-            table.push(RowKey::new(format!("{tag}#{slot}")), vec![known(name), Cell::Paint(Paint::Series(slot as u8)), art, known(tag)]).unwrap();
+            let cells = vec![known(name), Cell::Paint(Paint::Series(slot as u8)), art, known(tag), n(i64::from(slot)), n(i64::from(first)), last.map_or(Cell::Empty, |l| n(i64::from(l)))];
+            table.push(RowKey::new(format!("{tag}#{slot}@{first}")), cells).unwrap();
         }
         Arc::new(State::new(table))
     }

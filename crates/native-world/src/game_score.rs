@@ -27,7 +27,7 @@ pub static LINES: View = View {
     group: "World",
     label: "Lines over time",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &SCORE, params: &[] }, views::series::LABELS],
+    reads: &[Read { dataset: &SCORE, params: &[] }, views::series::HOLDERS],
     options: views::series::OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),

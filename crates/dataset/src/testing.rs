@@ -358,7 +358,9 @@ impl Plan {
             write(synthetic, plan, world, coverage, ordinal as usize);
         });
         let span = Span::new(self.first_hour(), last.max(self.first_hour())).unwrap();
-        Campaign { facts: self.facts(span), recording: Recording::open(bytes).unwrap(), stretches, span, witnessed }
+        let recording = Recording::open(bytes).unwrap();
+        let facts = crate::Facts { tenures: std::sync::Arc::new(crate::tenures::Tenures::read(&recording, &stretches)), ..self.facts(span) };
+        Campaign { facts, recording, stretches, span, witnessed }
     }
 
     pub fn facts(&self, span: Span) -> crate::Facts {
@@ -532,4 +534,22 @@ pub fn bucketed(states: &[HourState], shift: u32) -> Buckets {
         }
     }
     out.into_iter().map(|(at, buckets)| (at, buckets.into_iter().map(|(k, (b, _))| (k, b)).filter(|(_, b)| content(&b.sum)).collect())).collect()
+}
+
+pub fn holders_of(countries: &crate::State, first: i32) -> crate::State {
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    let mut table = Table::new(crate::holders::HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    if let Some(why) = &countries.missing {
+        return crate::State::refused(&table, std::sync::Arc::clone(why));
+    }
+    let t = &countries.table;
+    let cell = |row: usize, key: &str| t.column(key).map_or(Cell::Empty, |c| t.cell(row, c).clone());
+    let n = |v: i64| Cell::Value(widget_core::Value::known(widget_core::Fixed::from(v)));
+    for (row, held) in t.rows().iter().enumerate() {
+        let Some((tag, slot)) = held.key.as_str().split_once('#').and_then(|(tag, slot)| Some((tag.to_owned(), slot.parse::<u32>().ok()?))) else { continue };
+        let tag_cell = Cell::Text(widget_core::TextValue::Known(widget_core::Text::new(tag.as_str()).expect("a made-up tag")));
+        let cells = vec![cell(row, crate::NAME.key), cell(row, crate::PAINT.key), cell(row, crate::ART.key), tag_cell, n(i64::from(slot)), n(i64::from(first)), Cell::Empty];
+        table.push(RowKey::new(format!("{tag}#{slot}@{first}")), cells).expect("one row per holder");
+    }
+    crate::State::new(table)
 }

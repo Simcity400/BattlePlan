@@ -338,20 +338,20 @@ fn the_occupation_trend_names_its_lines_from_the_labels_and_shows_the_most_resis
     let view: &View = &crate::occupation_trend::LINES;
     let mut source = three_occupiers(10);
     let slice = slice(&mut source, 10);
-    let sides = [views::Side::Read(labels())];
+    let sides = [views::Side::Read(Arc::new(dataset::testing::holders_of(&labels(), 0)))];
     let Program::TimeChart(stepping) = view.program else { panic!("the occupation trend is a line chart") };
-    assert_eq!(view.reads[1].dataset.name, "world.countries", "the labels are read beside the series");
+    assert_eq!(view.reads[1].dataset.name, "world.holders", "the holders are read beside the series");
     let options = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
     let model = (stepping.project)(&options, &slice, &views::Beside::new(view.beside(), &sides), 10).unwrap();
     let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
-    assert_eq!(keys, [line(3, RESISTED), line(9, RESISTED)], "the two occupiers facing the most resistance at the playhead; compliance, the second part, is neither ranked nor drawn");
-    let name = model.name(&RowKey::new(line(9, RESISTED))).and_then(TextValue::text).map(|t| t.as_str().to_owned());
-    assert_eq!(name.as_deref(), Some("Covet"), "a line is named by the country in its slot");
-    assert_eq!(measured(&model, &line(3, RESISTED), 10), Some(Fixed::new(4_250_000, 5).unwrap()), "the stored hundred-thousandths are read as percent");
+    assert_eq!(keys, ["KAA", "KCC"], "the two occupiers facing the most resistance at the playhead; compliance, the second part, is neither ranked nor drawn");
+    let name = model.name(&RowKey::new("KCC")).and_then(TextValue::text).map(|t| t.as_str().to_owned());
+    assert_eq!(name.as_deref(), Some("Covet"), "a line is a country, named as itself");
+    assert_eq!(measured(&model, "KAA", 10), Some(Fixed::new(4_250_000, 5).unwrap()), "the stored hundred-thousandths are read as percent");
 }
 
-fn line(slot: u64, part: u32) -> String {
-    views::series::line_key(views::series::part_key(slot, part))
+fn line(part: u32) -> String {
+    format!("part{part}")
 }
 
 fn measured(model: &widget_time_chart::TimeChartModel, key: &str, hour: i32) -> Option<Fixed> {
@@ -367,7 +367,7 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
     let view: &View = &crate::occupation_trend::MIX;
     let Program::TimeChart(stepping) = view.program else { panic!("the occupation mix is a line chart") };
     let mut source = three_occupiers(12);
-    let sides = [views::Side::Read(labels())];
+    let sides = [views::Side::Read(Arc::new(dataset::testing::holders_of(&labels(), 0)))];
     let beside = views::Beside::new(view.beside(), &sides);
     let options = |country: Option<&str>, measure: &str| {
         let mut given = vec![("measure".to_owned(), OptionValue::Choice(Arc::from(measure)))];
@@ -381,22 +381,22 @@ fn the_occupation_mix_draws_one_countrys_resistance_and_compliance_named_by_part
     assert!(project(&options(None, "resistance"), 7).is_err_and(|why| why.contains("no country is chosen")));
     assert!(project(&options(Some("KZZ"), "resistance"), 7).is_err_and(|why| why.contains("holds no country KZZ")), "a country the labels do not hold is named, never another country's lines");
     let resisted = project(&options(Some("KBB"), "resistance"), 7).unwrap();
-    assert_eq!(looks(&resisted), [(line(5, RESISTED), Some("Average resistance".to_owned()), Role::Primary)], "by default the chosen country's resistance, named by its part");
-    assert_eq!(measured(&resisted, &line(5, RESISTED), 7), Some(Fixed::new(1_000_000, 5).unwrap()));
+    assert_eq!(looks(&resisted), [(line(RESISTED), Some("Average resistance".to_owned()), Role::Primary)], "by default the chosen country's resistance, named by its part");
+    assert_eq!(measured(&resisted, &line(RESISTED), 7), Some(Fixed::new(1_000_000, 5).unwrap()));
     let both = project(&options(Some("KBB"), "both"), 7).unwrap();
-    assert_eq!(looks(&both), [(line(5, RESISTED), Some("Average resistance".to_owned()), Role::Primary), (line(5, COMPLIED), Some("Average compliance".to_owned()), Role::Comparison)], "both parts of the one slot, compliance as the comparison; no other slot's parts");
-    assert_eq!(measured(&both, &line(5, COMPLIED), 7), Some(Fixed::new(9_000_000, 5).unwrap()));
+    assert_eq!(looks(&both), [(line(RESISTED), Some("Average resistance".to_owned()), Role::Primary), (line(COMPLIED), Some("Average compliance".to_owned()), Role::Comparison)], "both parts of the one slot, compliance as the comparison; no other slot's parts");
+    assert_eq!(measured(&both, &line(COMPLIED), 7), Some(Fixed::new(9_000_000, 5).unwrap()));
     let complied = project(&options(Some("KBB"), "compliance"), 7).unwrap();
-    assert_eq!(looks(&complied), [(line(5, COMPLIED), Some("Average compliance".to_owned()), Role::Primary)]);
+    assert_eq!(looks(&complied), [(line(COMPLIED), Some("Average compliance".to_owned()), Role::Primary)]);
     let missing = project(&options(Some("KCC"), "compliance"), 7).unwrap();
-    assert!(matches!(missing.answer(&RowKey::new(line(9, COMPLIED)), 7), Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing, never zero");
+    assert!(matches!(missing.answer(&RowKey::new(line(COMPLIED)), 7), Some(widget_time_chart::Answer::Listed { value: widget_core::Value::NotRecorded(_), .. })), "a compliance not recorded stays missing, never zero");
     let mut played = played(&mut source, 7);
     let chosen = options(Some("KBB"), "both");
     let mut stepped = (stepping.project)(&chosen, &played.slice(7), &beside, 7).unwrap();
     let gains = played.extend(&mut source, 12);
     (stepping.step)(&chosen, &played.slice(12), &beside, &mut stepped, &gains, 12).unwrap();
     assert_eq!(*stepped, *(stepping.project)(&chosen, &played.slice(12), &beside, 12).unwrap(), "stepping one country's parts equals projecting them");
-    assert_eq!(measured(&stepped, &line(5, COMPLIED), 12), Some(Fixed::new(8_000_000, 5).unwrap()));
+    assert_eq!(measured(&stepped, &line(COMPLIED), 12), Some(Fixed::new(8_000_000, 5).unwrap()));
 }
 
 struct Played {
