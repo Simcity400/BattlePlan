@@ -1,163 +1,130 @@
-use app_shell::access::{self, Frame, Node};
+use app_shell::access::{self, Frame, MapTree, Node};
 use app_shell::chrome::Act;
 use app_state::layout::PlacementId;
-use egui::accesskit::{Action, ActionRequest, NodeId, Role, TreeId};
+use egui::accesskit::{Action, ActionRequest, NodeId, Role, Tree, TreeId, TreeUpdate};
 use scene_marks::{Key, Rect, Role as Mark};
 
-fn run_access_frame(
-    ctx: &egui::Context,
-    frames: &[Frame],
-    editing: bool,
-    events: Vec<egui::Event>,
-) -> (egui::accesskit::TreeUpdate, Vec<Act>) {
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
-    let raw = egui::RawInput {
-        screen_rect: Some(screen),
-        events,
-        ..Default::default()
-    };
+fn pass(ctx: &egui::Context, events: Vec<egui::Event>, draw: impl FnMut(&mut egui::Ui, &mut Vec<Act>)) -> (TreeUpdate, Vec<Act>) {
+    let mut draw = draw;
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))), events, ..Default::default() };
     let mut acts = Vec::new();
     let mut output = ctx.run_ui(raw, |ui| {
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-            access::join(ui, frames, 1.0, editing, &mut acts);
-        });
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| draw(ui, &mut acts));
     });
     output.textures_delta.clear();
-    let update = output.platform_output.accesskit_update.expect("accesskit enabled");
-    (update, acts)
+    (output.platform_output.accesskit_update.expect("accessibility is on"), acts)
 }
 
-fn find_node<'a>(update: &'a egui::accesskit::TreeUpdate, label: &str) -> Option<(NodeId, &'a egui::accesskit::Node)> {
+fn joined(ctx: &egui::Context, frames: &[Frame], events: Vec<egui::Event>) -> (TreeUpdate, Vec<Act>) {
+    pass(ctx, events, |ui, acts| access::join(ui, frames, 1.0, false, acts))
+}
+
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx
+}
+
+fn find<'a>(update: &'a TreeUpdate, label: &str) -> Option<(NodeId, &'a egui::accesskit::Node)> {
     update.nodes.iter().find(|(_, node)| node.label() == Some(label)).map(|(id, node)| (*id, node))
 }
 
+fn request(target_node: NodeId, action: Action) -> egui::Event {
+    egui::Event::AccessKitActionRequest(ActionRequest { action, target_tree: TreeId::ROOT, target_node, data: None })
+}
+
+fn row(key: Key, name: &str, y0: f32) -> Node {
+    Node { key, parent: None, role: Role::Row, actionable: access::actionable(Mark::Row), name: name.to_owned(), value: None, bounds: Rect::new(0.0, y0, 300.0, y0 + 30.0) }
+}
+
+fn widget(placement: u32, stamp: u64, nodes: Vec<Node>) -> Frame {
+    Frame { placement, stamp, title: "Forces".to_owned(), rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 100.0)), nodes }
+}
+
 #[test]
-fn reordering_rows_keeps_each_rows_accesskit_id_and_click_target() {
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
+fn a_row_that_moves_keeps_its_node_id_so_an_activation_reaches_it_and_not_the_row_now_in_its_place() {
+    let ctx = context();
+    let (alpha, beta) = (Key::of(("row", "alpha")), Key::of(("row", "beta")));
+    let (first, _) = joined(&ctx, &[widget(7, 1, vec![row(alpha, "Alpha", 10.0), row(beta, "Beta", 50.0)])], Vec::new());
+    let (alpha_id, beta_id) = (find(&first, "Alpha").expect("Alpha").0, find(&first, "Beta").expect("Beta").0);
+    assert_ne!(alpha_id, beta_id);
+    let (moved, acts) = joined(&ctx, &[widget(7, 1, vec![row(beta, "Beta", 10.0), row(alpha, "Alpha", 50.0)])], vec![request(alpha_id, Action::Click)]);
+    assert_eq!((find(&moved, "Alpha").expect("Alpha").0, find(&moved, "Beta").expect("Beta").0), (alpha_id, beta_id), "each row keeps its id when the two swap places");
+    assert_eq!(acts, [Act::ActivateWidget { placement: PlacementId(7), key: alpha, stamp: 1 }], "the id Alpha was published with activates Alpha");
+}
+
+#[test]
+fn an_activation_of_a_node_published_from_a_page_that_has_changed_since_is_refused() {
+    let ctx = context();
     let alpha = Key::of(("row", "alpha"));
-    let beta = Key::of(("row", "beta"));
-    let make_row = |key: Key, name: &str, y0: f32| Node {
-        key,
-        parent: None,
-        role: Role::Button,
-        name: name.to_owned(),
-        value: None,
-        bounds: Rect::new(0.0, y0, 300.0, y0 + 30.0),
-    };
-    let frame1 = [Frame {
-        placement: 7,
-        title: "Forces".to_owned(),
-        rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 200.0)),
-        nodes: vec![make_row(alpha, "Alpha", 10.0), make_row(beta, "Beta", 50.0)],
-    }];
-    let (update1, _) = run_access_frame(&ctx, &frame1, false, Vec::new());
-    let (alpha_id_1, _) = find_node(&update1, "Alpha").expect("Alpha in frame 1");
-    let (beta_id_1, _) = find_node(&update1, "Beta").expect("Beta in frame 1");
-    assert_ne!(alpha_id_1, beta_id_1);
-
-    let frame2 = [Frame {
-        placement: 7,
-        title: "Forces".to_owned(),
-        rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 200.0)),
-        nodes: vec![make_row(beta, "Beta", 10.0), make_row(alpha, "Alpha", 50.0)],
-    }];
-    let click_alpha = egui::Event::AccessKitActionRequest(ActionRequest {
-        action: Action::Click,
-        target_tree: TreeId::ROOT,
-        target_node: alpha_id_1,
-        data: None,
-    });
-    let (update2, acts) = run_access_frame(&ctx, &frame2, false, vec![click_alpha]);
-    let (alpha_id_2, _) = find_node(&update2, "Alpha").expect("Alpha in frame 2");
-    let (beta_id_2, _) = find_node(&update2, "Beta").expect("Beta in frame 2");
-    assert_eq!(alpha_id_2, alpha_id_1, "Alpha keeps its NodeId after moving from row 0 to row 1");
-    assert_eq!(beta_id_2, beta_id_1, "Beta keeps its NodeId after moving from row 1 to row 0");
-    assert_eq!(
-        acts,
-        vec![Act::ActivateWidget { placement: PlacementId(7), key: alpha }],
-        "clicking Alpha's NodeId after reorder must activate Alpha, not Beta"
-    );
+    let (first, _) = joined(&ctx, &[widget(7, 1, vec![row(alpha, "Alpha", 10.0)])], Vec::new());
+    let alpha_id = find(&first, "Alpha").expect("Alpha").0;
+    let (_, acts) = joined(&ctx, &[widget(7, 2, vec![row(alpha, "Alpha", 10.0)])], vec![request(alpha_id, Action::Click)]);
+    assert_eq!(acts, [Act::StaleActivation], "the stamp the reader saw is not the page's stamp now");
+    let (_, acts) = joined(&ctx, &[widget(7, 2, vec![row(alpha, "Alpha", 10.0)])], vec![request(alpha_id, Action::Click)]);
+    assert_eq!(acts, [Act::ActivateWidget { placement: PlacementId(7), key: alpha, stamp: 2 }], "once read again from the new page it activates");
 }
 
 #[test]
-fn a_fully_clipped_row_has_no_accesskit_node() {
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let frame = [Frame {
-        placement: 3,
-        title: "Factories".to_owned(),
-        rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(300.0, 100.0)),
-        nodes: vec![
-            Node {
-                key: Key::of("visible"),
-                parent: None,
-                role: Role::Row,
-                name: "Visible row".to_owned(),
-                value: None,
-                bounds: Rect::new(0.0, 10.0, 300.0, 40.0),
-            },
-            Node {
-                key: Key::of("below"),
-                parent: None,
-                role: Role::Row,
-                name: "Clipped below".to_owned(),
-                value: None,
-                bounds: Rect::new(0.0, 140.0, 300.0, 170.0),
-            },
-            Node {
-                key: Key::of("empty"),
-                parent: None,
-                role: Role::Row,
-                name: "Clipped empty".to_owned(),
-                value: None,
-                bounds: Rect::new(0.0, 100.0, 300.0, 100.0),
-            },
-        ],
-    }];
-    let (update, _) = run_access_frame(&ctx, &frame, false, Vec::new());
-    assert!(find_node(&update, "Visible row").is_some(), "visible row is published");
-    assert!(find_node(&update, "Clipped below").is_none(), "fully clipped row outside frame must be omitted");
-    assert!(find_node(&update, "Clipped empty").is_none(), "zero-height clipped row must be omitted");
+fn a_fully_clipped_row_has_no_node_and_its_visible_child_moves_up_to_the_widget() {
+    let ctx = context();
+    let mut child = row(Key::of("child"), "Visible child", 20.0);
+    child.parent = Some(1);
+    let nodes = vec![row(Key::of("visible"), "Visible row", 10.0), row(Key::of("below"), "Clipped below", 140.0), child, row(Key::of("empty"), "Clipped empty", 100.0)];
+    let mut flat = nodes;
+    flat[3].bounds = Rect::new(0.0, 100.0, 300.0, 100.0);
+    let (update, _) = joined(&ctx, &[widget(3, 1, flat)], Vec::new());
+    assert!(find(&update, "Clipped below").is_none() && find(&update, "Clipped empty").is_none(), "rows wholly outside the widget, or empty, are not published");
+    let (_, group) = find(&update, "Forces").expect("the widget's group");
+    let (visible, _) = find(&update, "Visible row").expect("visible row");
+    let (orphan, _) = find(&update, "Visible child").expect("visible child");
+    assert_eq!(group.children(), [visible, orphan], "nothing stands in for the clipped row, and its shown child hangs from the widget");
 }
 
 #[test]
-fn every_actionable_role_exposes_click_and_focus_while_containers_do_not() {
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let make = |tag: &str, mark: Mark, y0: f32| Node {
-        key: Key::of(tag),
-        parent: None,
-        role: access::role(mark),
-        name: tag.to_owned(),
-        value: None,
-        bounds: Rect::new(0.0, y0, 200.0, y0 + 10.0),
-    };
-    let frame = [Frame {
-        placement: 5,
-        title: "Mixed".to_owned(),
-        rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(300.0, 200.0)),
-        nodes: vec![
-            make("button", Mark::Button, 0.0),
-            make("row", Mark::Row, 10.0),
-            make("list-item", Mark::ListItem, 20.0),
-            make("cell", Mark::Cell, 30.0),
-            make("column-header", Mark::ColumnHeader, 40.0),
-            make("point", Mark::Point, 50.0),
-            make("label", Mark::Label, 60.0),
-            make("table", Mark::Table, 70.0),
-            make("status", Mark::Status, 80.0),
-        ],
-    }];
-    let (update, _) = run_access_frame(&ctx, &frame, false, Vec::new());
-    for name in ["button", "row", "list-item", "cell", "column-header", "point"] {
-        let (_, node) = find_node(&update, name).unwrap_or_else(|| panic!("{name} present"));
-        assert!(node.supports_action(Action::Click), "{name} should expose Click");
-        assert!(node.supports_action(Action::Focus), "{name} should expose Focus");
+fn every_actionable_role_offers_click_and_focus_and_focus_moves_to_the_widget() {
+    let ctx = context();
+    let marks = [Mark::Button, Mark::Row, Mark::ListItem, Mark::Cell, Mark::ColumnHeader, Mark::Point, Mark::Label, Mark::Table, Mark::Status];
+    let nodes = marks.iter().enumerate().map(|(at, mark)| Node { key: Key::of(("mark", at as u32)), parent: None, role: access::role(*mark), actionable: access::actionable(*mark), name: format!("{mark:?}"), value: None, bounds: Rect::new(0.0, at as f32 * 10.0, 200.0, at as f32 * 10.0 + 10.0) }).collect();
+    let frames = [widget(5, 1, nodes)];
+    let (update, _) = joined(&ctx, &frames, Vec::new());
+    for mark in marks {
+        let (_, node) = find(&update, &format!("{mark:?}")).unwrap_or_else(|| panic!("{mark:?}"));
+        let offered = (node.supports_action(Action::Click), node.supports_action(Action::Focus));
+        assert_eq!(offered, if access::actionable(mark) { (true, true) } else { (false, false) }, "{mark:?}");
     }
-    for name in ["label", "table", "status"] {
-        let (_, node) = find_node(&update, name).unwrap_or_else(|| panic!("{name} present"));
-        assert!(!node.supports_action(Action::Click), "{name} should not expose Click");
-        assert!(!node.supports_action(Action::Focus), "{name} should not expose Focus");
-    }
+    let (row_id, _) = find(&update, "Row").expect("row");
+    let (_, acts) = joined(&ctx, &frames, vec![request(row_id, Action::Focus)]);
+    assert_eq!(acts, [Act::FocusWidget { placement: PlacementId(5) }]);
+}
+
+#[test]
+fn the_map_viewers_tree_is_grafted_under_the_map_region_and_its_actions_go_back_to_the_viewer() {
+    let ctx = context();
+    let mut root = egui::accesskit::Node::new(Role::Window);
+    root.set_children(vec![NodeId(2)]);
+    let mut group = egui::accesskit::Node::new(Role::Group);
+    group.set_children(vec![NodeId(3), NodeId(4)]);
+    let mut fly = egui::accesskit::Node::new(Role::Button);
+    fly.set_label("Fly");
+    fly.set_bounds(egui::accesskit::Rect { x0: 100.0, y0: 100.0, x1: 200.0, y1: 150.0 });
+    fly.set_labelled_by(vec![NodeId(4)]);
+    fly.add_action(Action::Click);
+    let mut speed = egui::accesskit::Node::new(Role::Label);
+    speed.set_label("Speed");
+    let tree = TreeUpdate { nodes: vec![(NodeId(1), root), (NodeId(2), group), (NodeId(3), fly), (NodeId(4), speed)], tree: Some(Tree::new(NodeId(1))), tree_id: TreeId::ROOT, focus: NodeId(1) };
+    let map = MapTree { tree: &tree, scale: 0.5 };
+    let (update, _) = pass(&ctx, Vec::new(), |ui, acts| access::graft(ui, Some(&map), acts));
+    let (region_id, region) = find(&update, access::MAP).expect("the Map region");
+    assert_eq!(region.role(), Role::Region);
+    let (fly_id, fly) = find(&update, "Fly").expect("the viewer's button");
+    let (speed_id, _) = find(&update, "Speed").expect("the viewer's label");
+    let group_id = region.children()[0];
+    assert_eq!(update.nodes.iter().find(|(id, _)| *id == group_id).map(|(_, node)| node.children().to_vec()), Some(vec![fly_id, speed_id]), "the viewer's own nesting is kept under the region");
+    assert!(![NodeId(2), NodeId(3), NodeId(4)].contains(&fly_id), "grafted nodes take ids of their own");
+    assert_eq!(fly.bounds(), Some(egui::accesskit::Rect { x0: 50.0, y0: 50.0, x1: 100.0, y1: 75.0 }), "bounds move from the viewer's points to the app's");
+    assert_eq!(fly.labelled_by(), [speed_id], "relations point at the grafted nodes");
+    assert_ne!(region_id, fly_id);
+    let (_, acts) = pass(&ctx, vec![request(fly_id, Action::Click)], |ui, acts| access::graft(ui, Some(&map), acts));
+    assert_eq!(acts, [Act::MapAccess(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: NodeId(3), data: None })], "the viewer is asked with its own id");
 }

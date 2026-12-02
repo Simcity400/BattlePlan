@@ -305,6 +305,8 @@ pub struct Shell {
     trace: bool,
     detail_modal: Option<crate::chrome::FailureDetail>,
     announcement: Option<String>,
+    cursor_grab: Option<bool>,
+    map_cursor: egui::CursorIcon,
     exit: bool,
 }
 
@@ -500,6 +502,8 @@ impl Shell {
             trace: false,
             detail_modal: None,
             announcement: None,
+            cursor_grab: None,
+            map_cursor: egui::CursorIcon::Default,
             exit: false,
             gpu,
         };
@@ -790,6 +794,10 @@ impl Shell {
         }
     }
 
+    pub fn take_grab(&mut self) -> Option<bool> {
+        self.cursor_grab.take()
+    }
+
     pub fn gpu(&self) -> &Gpu {
         &self.gpu
     }
@@ -949,6 +957,10 @@ impl Shell {
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
         let entry = self.meter.entry(mode).or_default();
         *entry = (entry.0 + 1, entry.1 + self.frame_cpu_ns, entry.2.max(self.frame_cpu_ns));
+        let mut out = out;
+        if location == Location::Map && out.cursor_icon == egui::CursorIcon::Default {
+            out.cursor_icon = self.map_cursor;
+        }
         FrameOutput { exit: self.exit, platform: Some(out) }
     }
 
@@ -999,6 +1011,7 @@ impl Shell {
             draft_refused: &self.draft_refused,
             detail: self.detail_modal.as_ref(),
             announcement: self.announcement.as_deref(),
+            map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
         };
         let zoom = zoom(self.app.settings().value());
         self.drawn_zoom = zoom;
@@ -1039,7 +1052,13 @@ impl Shell {
                     self.detail_modal = None;
                     self.redraw = true;
                 }
-                Act::ActivateWidget { placement, key } => {
+                Act::StaleActivation => {
+                    self.announcement = Some(crate::access::STALE.into());
+                    self.redraw = true;
+                }
+                Act::FocusWidget { placement } => queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Widget(placement)))),
+                Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
+                Act::ActivateWidget { placement, key, stamp: _ } => {
                     if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
                         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
                         let intents = self.dashboard.activate(at, &cx, key);
@@ -1311,6 +1330,7 @@ impl Shell {
                 let ppp = self.pixels_per_point;
                 crate::access::Frame {
                     placement: widget.placement.0,
+                    stamp: self.dashboard.generation(),
                     title: widget.title.clone(),
                     rect: egui::Rect::from_min_max(egui::pos2(rect.x0 / ppp, rect.y0 / ppp), egui::pos2(rect.x1 / ppp, rect.y1 / ppp)),
                     nodes: crate::access::nodes(&self.dashboard.semantics(at)),
@@ -1367,13 +1387,32 @@ impl Shell {
         let focused = matches!(self.app.input().focus(), Surface::Map(_));
         self.map.fog(self.app.map_toggles(MapSurface::Page).fog);
         let map_ppp = self.window_ppp * map_zoom(self.app.settings().value());
-        let (failed, repaint) = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample });
-        if let Some(delay) = repaint {
+        let frame = self.map.frame(embed::View { area, pixels_per_point: map_ppp, focused, sample });
+        if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
-        if let Some((token, why)) = failed {
-            self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why })].into());
+        self.map_cursor = frame.cursor;
+        if let Some(text) = frame.missed {
+            self.announcement = Some(text);
+            self.redraw = true;
         }
+        let mut queue: VecDeque<AppEvent> = VecDeque::new();
+        if let Some(token) = frame.token {
+            queue.extend(frame.changes.into_iter().map(|change| AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation: frame.generation, change })));
+        }
+        let covered = self.app.frames().about().is_some() || self.detail_modal.is_some() || egui::Popup::is_any_open(self.chrome.context());
+        match frame.grab {
+            Some(on) => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: on && !covered })),
+            None if covered && self.app.input().grab().is_some() => queue.push_back(AppEvent::Input(InputEvent::Grab { surface: Surface::Map(0), on: false })),
+            None => {}
+        }
+        if frame.close && focused {
+            queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
+        }
+        if let Some((token, why)) = frame.failed {
+            queue.push_back(AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why }));
+        }
+        self.drain(queue);
     }
 
     fn dashboard_pass(&mut self, sample: &playback_clock::Sample, dt: f64) {
@@ -2267,16 +2306,16 @@ impl Shell {
                 None => queue.push_back(AppEvent::Header(role, app_state::country::HeaderEvent::Resolved { token, holder: None })),
             },
             AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
-            AppEffect::Map(surface, MapEffect::Create { token, camera, showing }) => {
+            AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing }) => {
                 let folders = self.map_folders();
                 let source = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins)).and_then(|reader| reader.replay());
-                let made = self.map.create(surface, token, camera, &showing, source, &self.gpu.map, self.gpu.format, &folders);
+                let made = self.map.create(surface, (token, generation), camera, &showing, source, &self.gpu.map, self.gpu.format, &folders);
                 queue.push_back(AppEvent::Map(surface, match made {
                     Ok(()) => MapEvent::Created { token },
                     Err(why) => MapEvent::NotCreated { token, why },
                 }));
             }
-            AppEffect::Map(_, MapEffect::Configure { token, camera }) => self.map.configure(token, camera),
+            AppEffect::Map(_, MapEffect::Configure { token, generation, camera }) => self.map.configure(token, generation, camera),
             AppEffect::Map(_, MapEffect::NextMonitor { .. }) => self.post(About::NotBuilt("pop-out map".into()), crate::map::NOT_BUILT.into(), Dismissal::ByUser),
             AppEffect::Map(_, MapEffect::Destroy { token }) => self.map.destroy(token),
             AppEffect::Files(FilesEffect::Import { token, from }) => {
@@ -2333,6 +2372,7 @@ impl Shell {
                     }
                 }
             }
+            AppEffect::Input(InputEffect::Grab(on)) => self.cursor_grab = Some(on),
             AppEffect::Input(InputEffect::Shortcut(Shortcut::FindCampaign)) => self.chrome.focus_search(),
             AppEffect::Input(InputEffect::Shortcut(Shortcut::ToggleSidebar | Shortcut::ToggleDiagnostics)) => {}
             AppEffect::Exit => self.exit = true,
