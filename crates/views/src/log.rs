@@ -26,17 +26,21 @@ pub struct LogProgram {
     pub filter: fn(&Options) -> Option<Filter>,
 }
 
+fn logged(gains: &[(i32, Gain)]) -> impl Iterator<Item = (i32, &[dataset::log::Entry])> {
+    gains.iter().filter_map(|(_, gain)| match gain {
+        Gain::Log { hour, entries } => Some((*hour, entries.as_slice())),
+        Gain::Series(_) | Gain::History { .. } => None,
+    })
+}
+
 pub fn page(slice: &Slice, hour: i32) -> Result<Page, String> {
     let Base::Log(base) = &slice.window.base else { return Err(NOT_LOG.to_owned()) };
     let through = hour.min(slice.through);
-    let entries = |gains: &[(i32, Gain)]| {
-        let logged = gains.iter().filter_map(|(_, gain)| match gain {
-            Gain::Log { hour, entries } => Some((*hour, entries.as_slice())),
-            Gain::Series(_) | Gain::History { .. } => None,
-        });
-        base.stepped(logged, through)
-    };
-    slice.window.gains(None, through, entries).ok_or_else(|| PROMOTED_STEP.to_owned())
+    slice.window.gains(None, through, |gains| base.stepped(logged(gains), through)).ok_or_else(|| PROMOTED_STEP.to_owned())
+}
+
+pub fn step(page: &Page, gains: &[(i32, Gain)], through: i32) -> Result<Page, String> {
+    page.stepped(logged(gains), through).ok_or_else(|| PROMOTED_STEP.to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,12 +100,17 @@ pub fn asked(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> Op
     }
 }
 
-pub fn project(program: &LogProgram, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+pub fn options_for(program: &LogProgram, options: &Options, beside: &Beside<'_>) -> Result<Options, String> {
     match chosen(program, options, beside) {
-        Chosen::Ready(options, _) => (program.project)(&options, &page(slice, hour)?, beside, hour),
+        Chosen::Ready(options, _) => Ok(options),
         Chosen::Waiting => Err(WAITING.to_owned()),
         Chosen::Refused(why) => Err(why.to_string()),
     }
+}
+
+pub fn project(program: &LogProgram, options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let options = options_for(program, options, beside)?;
+    (program.project)(&options, &page(slice, hour)?, beside, hour)
 }
 
 pub fn column(descriptor: &Descriptor, key: &str) -> Option<u8> {

@@ -1255,3 +1255,41 @@ fn a_repeated_1500_row_traversal_is_detected_in_raw_work_counts() {
     assert_eq!(second.rows_projected, rows as u64);
     assert_eq!(page.hosted(0).work().rows_projected, (rows * 2) as u64, "the repeated 1,500-row traversal is visible in raw work counts");
 }
+
+static STAMPED: views::View = views::View {
+    view: "stamped",
+    reads: &[views::Read { dataset: &dataset::catalogue::ARMY, params: &[("count", views::Param::Fixed("owner"))] }, views::series::LABELS],
+    program: views::Program::Stamped(views::Stamped::Table(counted)),
+    ..COUNTED
+};
+
+fn labels(name: &str) -> Arc<State> {
+    let mut table = Table::new(vec![Column::new("name", "name")]);
+    table.push(RowKey::from("AAA"), vec![Cell::Text(TextValue::from_option(Some(name), Reason::new("no name").unwrap()))]).unwrap();
+    Arc::new(State::new(table))
+}
+
+#[test]
+fn a_stamped_table_on_the_same_table_and_sides_restamps_and_any_change_projects_again() {
+    let kit = Kit::new();
+    let mut page = Page::new(vec![Placement { key: 1, view: &STAMPED, options: STAMPED.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 360.0) }], timeline::Span::new(0, 5_000).unwrap()).unwrap();
+    let (first, second) = (army_parts(100), army_parts(172));
+    let gap = Arc::new(State::with_missing(Table::new(Vec::new()), Arc::from("The army was not read at this hour")));
+    let (alpha, renamed) = (labels("Alpha"), labels("Renamed"));
+    let mut at = |hour: i32, army: &Arc<State>, side: &Arc<State>| {
+        let paused = clock(f64::from(hour), 0.0, false, 0);
+        for request in page.requests(&paused) {
+            let content = if page.engine().instance(request.source).descriptor.name == catalogue::ARMY.name { army } else { side };
+            page.deliver(Delivery { request, found: Found::Reading { shows: hour, quality: Quality::Exact, content: Content::Table(Arc::clone(content)) } });
+        }
+        let stats = page.update(&kit.cx(), &paused, 0.0, Fades::NONE, |_, _| {});
+        let shown = page.panel_of::<widget_table::TableFamily>(0).and_then(|p| p.model()).map(|m| m.hour());
+        (stats.projections, stats.rows_visited(), page.hosted(0).body().clone(), shown)
+    };
+    assert_eq!(at(100, &first, &alpha), (1, 3, Body::Picture, Some(100)));
+    assert_eq!(at(124, &first, &alpha), (0, 0, Body::Picture, Some(124)), "the same table and sides at a later hour are the same model stamped with the hour");
+    assert_eq!(at(148, &first, &renamed), (1, 3, Body::Picture, Some(148)), "a side that changed is a change");
+    assert_eq!(at(172, &second, &renamed), (1, 3, Body::Picture, Some(172)), "a table that changed is a change");
+    assert_eq!(at(196, &gap, &renamed).2, Body::NotRecorded { reason: Some("The army was not read at this hour".to_owned()), span: None }, "a gap is shown as not recorded");
+    assert_eq!(at(220, &second, &renamed), (1, 3, Body::Picture, Some(220)), "after the gap the table is projected again, never restamped across it");
+}

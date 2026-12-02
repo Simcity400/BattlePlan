@@ -387,3 +387,54 @@ fn a_page_with_a_country_chosen_in_the_chooser_filters_its_log_to_every_slot_the
     assert_eq!(shown.ask.filter, Some(Filter::new(1, [3, 7])), "the plain tag the chooser writes is read as the country in both slots it held");
     assert_eq!((shown.total, shown.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>()), (2, vec![30, 10]), "its rows before and after it changed slot, and no other country's");
 }
+
+#[test]
+fn a_played_log_steps_by_the_hours_it_gained_not_by_every_hour_since_its_window_opened() {
+    let branch = Span::new(0, 199).unwrap();
+    let mut out = LogOut::new(&DIARY);
+    let birth = |id: u64, slot: u64, hour: i32| Birth { id, index: vec![(1, slot)], cells: vec![Cell::Int(i64::from(hour)), Cell::Empty], children: Vec::new() };
+    let hours: Vec<(i32, Vec<u8>)> = branch_hours(branch)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            let id = u64::try_from(hour).unwrap() * 2;
+            out.born(birth(id, 9, hour));
+            if hour % 10 == 0 && hour > 0 {
+                out.born(birth(id + 1, 7, hour));
+            }
+            let mut bytes = Vec::new();
+            if hour == branch.first() {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let root = Root::new("diary-played", branch);
+    store_log(&root, &hours, branch.last());
+    let mut store = Holders { store: root.store() };
+    let options = CHOSEN_DIARY.options([(views::common::COUNTRY.name.to_owned(), views::OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
+    let placement = crate::page::Placement { key: 0, view: &CHOSEN_DIARY, options: options.clone(), rect: scene_marks::Rect::new(0.0, 0.0, 480.0, 300.0) };
+    let mut page = crate::page::Page::new(vec![placement], branch).unwrap();
+    let kit = crate::stream_tests::Kit::new();
+    let at = |hour: i32, playing: bool| crate::cadence::Clock { position: f64::from(hour), speed: if playing { 60.0 } else { 0.0 }, frame_rate: 60.0, playing, generation: 0 };
+    for _ in 0..6 {
+        page.read(&mut store, &at(40, false));
+        page.update(&kit.cx(), &at(40, false), 1.0 / 60.0, scene_marks::Fades::NONE, |_, _| {});
+    }
+    let mut stepped = Vec::new();
+    for hour in 41..=120 {
+        page.read(&mut store, &at(hour, true));
+        stepped.push(page.update(&kit.cx(), &at(hour, true), 1.0 / 60.0, scene_marks::Fades::NONE, |_, _| {}).rows_stepped);
+    }
+    assert_eq!(page.hosted(0).body(), &widget_core::Body::Picture);
+    let (content, shown) = page.hosted(0).shows().expect("the log is drawn from a window");
+    let whole = views::log::page(content.slice().expect("a log window"), shown).unwrap();
+    assert_eq!(shown, 120);
+    assert_eq!(whole.rows.len(), 12, "KQA's births at every tenth hour through 120");
+    assert_eq!(stepped.last(), Some(&(2 + 12)), "the last hour steps its own two entries and builds the twelve rows it shows, never every entry since the window opened");
+    let model = page.panel_of::<widget_table::TableFamily>(0).and_then(|p| p.model()).expect("a drawn log");
+    assert_eq!(model, &listed(&options, &whole, &views::Beside::NONE, shown).unwrap(), "the stepped log is the log projected from its whole window");
+}
