@@ -14,7 +14,7 @@ use timeline::Span;
 use views::{Beside, OptionValue, Population, Program, View};
 use widget_core::model::{Cell, Paint, RowKey, Valid};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
-use widget_table::TableModel;
+use widget_table::{TableModel, TableState};
 
 const KQA: u32 = 200;
 const KQB: u32 = 201;
@@ -85,7 +85,7 @@ impl DefinitionSource for SpriteDefs {
 
     fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
         match name {
-            "GFX_zq_foundry_explicit" | "GFX_KQA_zq_dockyard_guild" => Ok(Some(Sprite { texture: "gfx/interface/zq_test.dds".to_owned(), frames: 1 })),
+            "GFX_zq_foundry_explicit" | "GFX_KQA_zq_dockyard_guild" => Ok(Some(Sprite { texture: Some("gfx/interface/zq_test.dds".to_owned()), frames: 1 })),
             _ => Ok(None),
         }
     }
@@ -358,8 +358,8 @@ fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rek
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("production-lines", "default", "Production lines", "Economy", "Table"));
     assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
-    let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, [row_a.as_str(), row_b.as_str()], "sorted descending by active factories");
+    let keys = widget_table::sorted_keys(&model, &TableState::default());
+    assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [row_a.as_str(), row_b.as_str()], "sorted descending by active factories");
 }
 
 #[test]
@@ -389,8 +389,8 @@ fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() 
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment designs", "Economy", "Table"));
     assert!(project(view, None, h2, BASE_HOUR + 2).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
-    let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, [carbine_key.as_str(), cannon_key.as_str()], "Current sorts before Obsolete");
+    let keys = widget_table::sorted_keys(&model, &TableState::default());
+    assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [carbine_key.as_str(), cannon_key.as_str()], "Current sorts before Obsolete");
 }
 
 #[test]
@@ -434,8 +434,8 @@ fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_an
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("industrial-organisations", "default", "Industrial organisations", "Economy", "Table"));
     assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
     let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
-    let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(keys, [foundry_key.as_str(), guild_key.as_str()], "sorted descending by size");
+    let keys = widget_table::sorted_keys(&model, &TableState::default());
+    assert_eq!(keys.iter().map(RowKey::as_str).collect::<Vec<_>>(), [foundry_key.as_str(), guild_key.as_str()], "sorted descending by size");
 }
 
 fn check_and_pin(dataset: &'static dataset::fold::Dataset, version: u32, digest: &str) {
