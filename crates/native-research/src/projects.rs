@@ -1161,9 +1161,6 @@ pub(crate) mod tests {
                 TableId::CountryLinks,
                 &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }],
             );
-            if h == 35 {
-                return;
-            }
             snapshot(
                 s,
                 TableId::LexicalTokens,
@@ -1180,6 +1177,9 @@ pub(crate) mod tests {
                     SliceReadRow { table: HISTORY_TABLE, owner: 100, sample_hour: hour },
                 ],
             );
+            if h == 35 {
+                return;
+            }
             let prog_ref = (u64::from(900u32) << 32) | u64::from(PROGRAM_REFERENCE);
             let sci_ref = (u64::from(77u32) << 32) | u64::from(CHARACTER_REFERENCE);
             snapshot(s, TableId::ProjectPrograms, &[ProjectProgramRow { id: 900, owner: 100, scientist: sci_ref, ..Default::default() }]);
@@ -1292,6 +1292,6 @@ pub(crate) mod tests {
         assert_eq!(s24.table.cell(p1_done, col(s24, COL_STATE)).text().and_then(TextValue::text).map(|t| t.as_str()), Some(STATE_COMPLETED));
         assert_eq!(s24.table.cell(p1_done, col(s24, COL_COMPLETED_AT)).value().and_then(Value::measured), Some(Fixed::integer(20)));
 
-        assert!(states[&35].missing.as_deref().is_some_and(|m| m.contains("Special projects")));
+        assert_eq!(states[&35].missing.as_deref(), Some("Special projects are not known at this hour: Projects not recorded at this hour"));
     }
 }
