@@ -883,7 +883,7 @@ pub(super) fn read_key(table: TableId, raw: u32) -> u128 {
 }
 
 pub(super) fn current(read: i32, hour: i32) -> bool {
-    read <= hour && hour - read < STAGGER_PERIOD
+    game_model::special_projects::read_is_current(read, hour)
 }
 
 pub(super) fn sample(cells: Option<&[Cell]>) -> Option<i32> {

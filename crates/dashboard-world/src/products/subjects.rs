@@ -188,8 +188,8 @@ fn fold(stretches: &[Stretch], held: &HashMap<u32, (Arc<RunSubjects>, Arc<RunLin
                 let Some(cell) = cell else { continue };
                 let (began, end) = split(cell);
                 let (a, mut b) = (a.max(stretch.first), b.min(stretch.last));
-                if end > began {
-                    b = b.min(end.saturating_sub(1));
+                if let Some(limit) = game_model::subjects::relation_end_limit(began, end) {
+                    b = b.min(limit);
                 }
                 if a > b {
                     continue;

@@ -2,7 +2,7 @@
 use super::ProjectState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub const COMPLETION_MARKER: u32 = 0x4c17;
+pub const COMPLETION_MARKER: u32 = game_model::special_projects::COMPLETION_MARKER;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
@@ -65,7 +65,7 @@ pub struct Look {
 }
 
 pub fn completed(row: &Row) -> bool {
-    row.not_completed == 0 && row.offset == 0xe8
+    game_model::special_projects::is_project_completed(row.offset, row.not_completed)
 }
 
 pub fn state(row: &Row) -> ProjectState {
@@ -167,7 +167,7 @@ impl Evidence {
         for (at, entry) in entries.iter().enumerate() {
             if !self.entries.iter().any(|kept| kept.entry == *entry) {
                 let counted = entry.completion() && counted(entry);
-                let definition = named.filter(|&(_, read)| counted && at + 1 == entries.len() && read >= entry.date).map(|(definition, _)| definition);
+                let definition = game_model::special_projects::completion_definition(counted, at + 1 == entries.len(), entry.date, stamp, named);
                 self.entries.push(Kept { entry: *entry, read: stamp, counted, definition });
             }
         }

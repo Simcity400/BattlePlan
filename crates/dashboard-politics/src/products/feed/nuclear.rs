@@ -17,7 +17,6 @@ use std::{collections::BTreeMap, io, sync::atomic::AtomicBool};
 
 pub(crate) const LOG: &str = "nuclear-strikes";
 
-const LEVEL_HEALTH: f64 = 10_000_000.0;
 const WAR_SUPPORT_PERCENT: f64 = 1_000.0;
 const EQUIPMENT_UNIT: f64 = 100_000.0;
 
@@ -35,7 +34,7 @@ pub(crate) fn detail(strike: &NuclearStrikeRow) -> EventFeedStrike {
     EventFeedStrike {
         province: strike.province,
         state: (strike.state != 0).then_some(strike.state),
-        building_levels: complete(NuclearStrikePart::Buildings).then(|| strike.buildings.iter().map(|building| building.amount_raw as f64).sum::<f64>() / LEVEL_HEALTH),
+        building_levels: complete(NuclearStrikePart::Buildings).then(|| game_model::nuclear_strikes::building_levels(strike.buildings.iter().map(|building| building.amount_raw))),
         war_support: complete(NuclearStrikePart::WarSupport).then(|| strike.war_support.iter().map(|change| change.after_raw as f64 - change.before_raw as f64).sum::<f64>() / WAR_SUPPORT_PERCENT),
         units: complete(NuclearStrikePart::Units).then_some(strike.units.len() as u32),
         manpower_lost: (complete(NuclearStrikePart::Units) && complete(NuclearStrikePart::Equipment)).then(|| {
