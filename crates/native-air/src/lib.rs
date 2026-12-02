@@ -6,6 +6,7 @@ pub mod losses;
 pub mod losses_view;
 pub mod missions;
 pub mod missions_view;
+mod paired_bars;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&aces::DATASET),
@@ -19,4 +20,7 @@ pub static VIEWS: &[&views::View] = &[
     &missions_view::DEFAULT,
     &losses_view::LINES,
     &bombing_view::DEFAULT,
+    &losses_view::BUTTERFLY,
+    &losses_view::PAIRED,
+    &losses_view::BREAKDOWN,
 ];
