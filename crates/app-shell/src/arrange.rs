@@ -20,7 +20,6 @@ pub const DISCARD: &str = "Discard";
 pub const RESET: &str = "Reset";
 pub const ADD_WIDGET: &str = "Add widget";
 pub const ADD_PAGE: &str = "Add page";
-pub const PAGE_MENU: &str = "Page";
 pub const LAYOUT_MENU: &str = "Layout";
 pub const RENAME: &str = "Rename page…";
 pub const DELETE_PAGE: &str = "Delete page…";
@@ -116,32 +115,19 @@ fn pages(event: PagesEvent) -> Act {
     Act::app(AppEvent::Pages(event))
 }
 
-pub fn toolbar(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
-    let document = app.pages().document();
-    let shown = app.pages().shown().clone();
-    ui.horizontal_wrapped(|ui| {
-        kit_ui::tabs(ui, kit, |ui| {
-            for page in &document.pages {
-                if kit_ui::tab(ui, kit, page.id == shown, &page.label).clicked() && page.id != shown {
-                    acts.push(pages(PagesEvent::Show(page.id.clone())));
-                }
-            }
-        });
-        if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, ADD_PAGE).clicked() {
-            acts.push(pages(PagesEvent::AddPage));
-        }
-        crate::popovers::page_menu(ui, kit, app, acts);
-        crate::popovers::layout_menu(ui, kit, app, acts);
-        edit_buttons(ui, kit, app, acts);
-    });
+pub fn toolbar(ui: &mut Ui, kit: &Kit, app: &App, medium: bool, narrow: bool, acts: &mut Vec<Act>) {
+    if editing(app).is_none() {
+        crate::popovers::layout_menu(ui, kit, app, medium, acts);
+    }
+    edit_buttons(ui, kit, app, narrow, acts);
 }
 
-pub fn edit_buttons(ui: &mut Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+pub fn edit_buttons(ui: &mut Ui, kit: &Kit, app: &App, narrow: bool, acts: &mut Vec<Act>) {
     let c = &kit.c;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = c.toolbar_gap;
         let Some((draft, _)) = editing(app) else {
-            if labelled_tool(ui, kit, Icon::Edit, EDIT_SHORT, EDIT, false).clicked() {
+            if !narrow && labelled_tool(ui, kit, Icon::Edit, EDIT_SHORT, EDIT, false).clicked() {
                 acts.push(pages(PagesEvent::Edit));
             }
             return;

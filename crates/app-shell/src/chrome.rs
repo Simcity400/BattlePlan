@@ -192,24 +192,23 @@ pub struct A11y {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChromeLayout {
-    pub title_height: f32,
+    pub header_height: f32,
     pub sidebar_width: f32,
-    pub transport_height: f32,
     pub content_width: f32,
     pub slider_min_width: f32,
 }
 
+pub fn sidebar_widths() -> (f32, f32) {
+    let widths = app_state::settings::SIDEBAR_WIDTHS;
+    (f32::from(*widths.start()), f32::from(*widths.end()))
+}
+
 pub fn chrome_layout(c: &scene_style::ChromeStyle, screen_width: f32, sidebar_shown: bool, preferred_sidebar: f32) -> ChromeLayout {
-    let target = if screen_width < c.compact_below { preferred_sidebar.min(c.sidebar_compact_width) } else { preferred_sidebar };
+    let (least, most) = sidebar_widths();
+    let target = preferred_sidebar.clamp(least, most);
     let sidebar_width = if sidebar_shown { target.min((screen_width - c.min_content_width).max(0.0)).max(0.0) } else { 0.0 };
     let content_width = (screen_width - sidebar_width).max(0.0);
-    ChromeLayout {
-        title_height: c.title_bar_height,
-        sidebar_width,
-        transport_height: c.transport_height,
-        content_width,
-        slider_min_width: c.transport_slider_min_width.min(content_width),
-    }
+    ChromeLayout { header_height: c.header_height, sidebar_width, content_width, slider_min_width: c.transport_slider_min_width.min(content_width) }
 }
 
 pub struct Out {
@@ -235,6 +234,7 @@ pub struct Chrome {
     focus: Option<egui::accesskit::NodeId>,
     painting: Option<(Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor)>,
     textures: egui::TexturesDelta,
+    brand: Option<egui::TextureHandle>,
     pub causes: Vec<String>,
 }
 
@@ -269,6 +269,7 @@ impl Chrome {
             focus: None,
             painting: None,
             textures: Default::default(),
+            brand: None,
             causes: Vec::new(),
         };
         chrome.restyle(tokens, styles, reduced);
@@ -349,31 +350,42 @@ impl Chrome {
             self.ctx.memory_mut(|memory| memory.request_focus(search_id()));
         }
         let kit = self.kit.clone();
+        if self.brand.is_none() {
+            self.brand = crate::brand::mark().map(|image| self.ctx.load_texture("brand mark", image, egui::TextureOptions::LINEAR));
+        }
+        let brand = self.brand.as_ref().map(egui::TextureHandle::id);
         let search = &mut self.search;
         let drafts = &mut self.drafts;
         let scroll_by = std::mem::take(&mut self.scroll_by);
         let mut scroll = 0.0;
         let output = self.ctx.run_ui(raw, |ui| {
             let app = shown.app;
-            let layout = chrome_layout(&kit.c, screen.width(), app.settings().value().sidebar.shown, f32::from(app.settings().value().sidebar.width));
             if let Some(header) = shown.header {
                 crate::components::picker::store_flag_reasons(ui.ctx(), header.flag_reasons.clone());
                 crate::components::picker::store_countries_status(ui.ctx(), header.pending, header.error.clone());
             }
-            title(ui, shown, &kit, layout.title_height, layout.content_width, &mut acts);
-            if layout.sidebar_width > 0.0 {
-                egui::Panel::left("sidebar").exact_size(layout.sidebar_width).resizable(false).show(ui, |ui| match app.location() {
-                    Location::Settings(_) => crate::settings_page::nav(ui, &kit, app, &mut acts),
-                    Location::Map | Location::Analytics => sidebar(ui, &kit, shown, search, &mut acts),
-                });
+            let sidebar_setting = app.settings().value().sidebar;
+            let typing = ui.ctx().memory(|memory| memory.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ui.ctx(), id).is_some());
+            if !typing && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+                acts.push(sidebar_shown(app, !sidebar_setting.shown));
             }
-            egui::Panel::top("transport").exact_size(layout.transport_height).show(ui, |ui| transport(ui, &kit, shown, layout.slider_min_width, &mut acts));
+            let preferred = ui.ctx().data(|data| data.get_temp::<f32>(rail_id())).unwrap_or(f32::from(sidebar_setting.width));
+            let layout = chrome_layout(&kit.c, screen.width(), sidebar_setting.shown, preferred);
+            let mut side = SideInput { shown, brand, search, peeking: false };
+            if layout.sidebar_width > 0.0 {
+                egui::Panel::left("sidebar").exact_size(layout.sidebar_width).resizable(false).frame(chrome_frame(&kit)).show(ui, |ui| {
+                    let full = ui.max_rect();
+                    sidebar_frame(ui, &kit, full, &mut side, &mut acts);
+                });
+            } else {
+                peek(ui, &kit, screen, preferred, &mut side, &mut acts);
+            }
+            egui::Panel::top("header").exact_size(layout.header_height).resizable(false).frame(chrome_frame(&kit)).show(ui, |ui| header(ui, &kit, shown, layout.slider_min_width, &mut acts));
             notices(ui, shown, &kit, &mut acts);
             let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
             let response = egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match app.location() {
                 Location::Settings(section) => crate::settings_page::page(ui, &kit, app, section, (shown.diagnostics, shown.draft_refused), drafts, &mut acts),
                 Location::Analytics if analytics => {
-                    egui::Frame::new().inner_margin(kit.space(SpaceRole::Sm) as i8).show(ui, |ui| crate::arrange::toolbar(ui, &kit, app, &mut acts));
                     let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
                     let editing = crate::arrange::editing(app).is_some();
                     central = rect;
@@ -489,10 +501,6 @@ impl Chrome {
     }
 }
 
-fn recording_name(app: &App) -> Option<String> {
-    app.campaigns().shown().map(|(recording, _)| app.notes().value().name(recording).to_owned())
-}
-
 pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags: &BTreeMap<Arc<str>, egui::TextureId>, container_width: f32, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
     use crate::components::picker::{self, FlagLook, HEADER_PICKER_WIDTH, HeaderTrigger, LIST_MAX_HEIGHT, PICKER_PAD, PickerAction, PickerConfig};
@@ -602,30 +610,384 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
     }
 }
 
-fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, height: f32, content_width: f32, acts: &mut Vec<Act>) {
-    egui::Panel::top("title").exact_size(height).show(ui, |ui| {
-        ui.horizontal_centered(|ui| {
-            kit_ui::heading(ui, kit, app_name());
-            if let Some(name) = recording_name(shown.app) {
-                ui.separator();
-                ui.label(kit.text(name, TypeRole::Body, kit.c.quiet_ink));
-            }
-            if let Some(header) = shown.header {
-                ui.separator();
-                header_country(ui, kit, header, shown.country_flags, content_width, acts);
-            }
-            if shown.app.location() == Location::Map
-                && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
-            {
-                ui.separator();
-                crate::map_controls::camera(ui, kit, camera, acts);
-                if camera.mode == app_state::map::CameraMode::Fly
-                    && let Some(aircraft) = &shown.aircraft
-                {
-                    crate::details::aircraft::trigger(ui, kit, camera, aircraft, acts);
-                }
-            }
+pub const SETTINGS: &str = "Settings";
+pub const CAMPAIGN_MAP: &str = "Campaign map";
+pub const ANALYTICS: &str = "Analytics";
+pub const CAMPAIGNS: &str = "Campaigns";
+pub const LIBRARY: &str = "Library";
+pub const HIDE_SIDEBAR: &str = "Hide sidebar";
+pub const KEEP_SIDEBAR: &str = "Keep the sidebar shown";
+pub const RESIZE_SIDEBAR: &str = "Resize sidebar";
+pub const PAGE_ACTIONS: &str = "Page actions";
+const SEARCH_KEY: &str = "/";
+
+fn rail_id() -> egui::Id {
+    egui::Id::new("sidebar rail width")
+}
+
+fn page_menu_id() -> egui::Id {
+    egui::Id::new("sidebar page menu")
+}
+
+pub fn chrome_fill(kit: &Kit) -> egui::Color32 {
+    crate::style::chrome_fill(&kit.tokens)
+}
+
+fn chrome_frame(kit: &Kit) -> egui::Frame {
+    egui::Frame::new().fill(chrome_fill(kit))
+}
+
+fn from_left(x: f32, middle: f32, size: egui::Vec2) -> egui::Rect {
+    egui::Align2::LEFT_CENTER.anchor_size(egui::pos2(x, middle), size)
+}
+
+fn from_right(x: f32, middle: f32, size: egui::Vec2) -> egui::Rect {
+    egui::Align2::RIGHT_CENTER.anchor_size(egui::pos2(x, middle), size)
+}
+
+fn icon_slot(kit: &Kit, x: f32, middle: f32) -> egui::Rect {
+    let slot = from_left(x, middle, egui::Vec2::splat(kit.c.nav_icon_size));
+    egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(kit.c.nav_glyph_size))
+}
+
+fn dot(ui: &egui::Ui, kit: &Kit, at: egui::Pos2) {
+    let c = &kit.c;
+    ui.painter().rect_filled(egui::Rect::from_center_size(at, egui::Vec2::splat(c.campaign_dot_size)), kit.radius(c.round_radius), kit.ink(c.primary_band));
+}
+
+fn hairline(ui: &egui::Ui, kit: &Kit, band: egui::Rect, role: scene_style::ColourRole) {
+    ui.painter().rect_filled(band, 0.0, kit.ink(role));
+}
+
+fn changed_settings(app: &App, change: impl FnOnce(&mut app_state::settings::Settings)) -> Act {
+    let mut next = app.settings().value().clone();
+    change(&mut next);
+    Act::app(AppEvent::Settings(next))
+}
+
+fn sidebar_shown(app: &App, shown: bool) -> Act {
+    changed_settings(app, |settings| settings.sidebar.shown = shown)
+}
+
+fn label_galley(ui: &egui::Ui, kit: &Kit, text: &str, font: TypeRole, ink: egui::Color32, strong: bool, width: f32) -> Arc<egui::Galley> {
+    let spec = kit.tokens.type_scale.get(font);
+    let weight = if strong { kit.tokens.type_scale.get(kit.c.nav_strong_font).weight } else { spec.weight };
+    let rich = egui::RichText::new(text).font(kit.font(font)).color(ink).variation(b"wght", f32::from(weight)).extra_letter_spacing(spec.tracking);
+    egui::WidgetText::from(rich).into_galley(ui, Some(egui::TextWrapMode::Truncate), width.max(0.0), egui::TextStyle::Body)
+}
+
+fn fit_left(ui: &egui::Ui, kit: &Kit, text: &str, font: TypeRole, width: f32) -> String {
+    let measure = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), kit.font(font), egui::Color32::WHITE).size().x;
+    if measure(text) <= width {
+        return text.to_owned();
+    }
+    let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let (mut fits, mut over) = (starts.len(), 0);
+    while fits - over > 1 {
+        let mid = usize::midpoint(over, fits);
+        if measure(&format!("…{}", &text[starts[mid]..])) <= width {
+            fits = mid;
+        } else {
+            over = mid;
+        }
+    }
+    starts.get(fits).map_or_else(|| "…".to_owned(), |&at| format!("…{}", &text[at..]))
+}
+
+fn focus_inset(ui: &egui::Ui, kit: &Kit, rect: egui::Rect, radius: egui::CornerRadius) {
+    ui.painter().rect_stroke(rect, radius, egui::Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)), egui::StrokeKind::Inside);
+}
+
+fn row_band(kit: &Kit, response: &egui::Response, current: bool) -> Option<scene_style::ColourRole> {
+    let c = &kit.c;
+    if response.is_pointer_button_down_on() {
+        Some(c.button_press_band)
+    } else if current {
+        Some(c.row_selected_band)
+    } else if response.hovered() || response.has_focus() {
+        Some(c.row_hover_band)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn nav_row(ui: &mut egui::Ui, kit: &Kit, icon: crate::icons::Icon, label: &str, current: bool) -> egui::Response {
+    let c = &kit.c;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.nav_row_height), egui::Sense::click());
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label);
+        info.selected = Some(current);
+        info
+    });
+    let radius = kit.radius(c.control_radius);
+    let band = row_band(kit, &response, current);
+    if let Some(band) = band {
+        ui.painter().rect_filled(rect, radius, kit.ink(band));
+    }
+    if current {
+        let bar = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + c.nav_bar_inset), egui::pos2(rect.left() + c.nav_bar_width, rect.bottom() - c.nav_bar_inset));
+        ui.painter().rect_filled(bar, kit.radius(c.round_radius), kit.ink(c.primary_band));
+    }
+    let ink = if band.is_some() { kit.ink(c.row_ink) } else { kit.ink(c.quiet_ink) };
+    crate::icons::paint(ui.painter(), icon_slot(kit, rect.left() + c.nav_row_pad_x, rect.center().y), icon, ink);
+    let x = rect.left() + c.nav_row_pad_x + c.nav_icon_size + c.nav_row_gap;
+    let galley = label_galley(ui, kit, label, c.nav_font, ink, current, rect.right() - c.nav_row_pad_x - x);
+    ui.painter().galley(from_left(x, rect.center().y, galley.size()).min, galley, ink);
+    if response.has_focus() {
+        focus_inset(ui, kit, rect, radius);
+    }
+    response
+}
+
+struct Group {
+    toggled: bool,
+    added: bool,
+}
+
+fn nav_group(ui: &mut egui::Ui, kit: &Kit, label: &str, open: Option<bool>, add: Option<&str>) -> Group {
+    let c = &kit.c;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.nav_group_height), egui::Sense::hover());
+    let galley = label_galley(ui, kit, label, c.nav_group_font, kit.ink(c.group_ink), true, rect.width() - c.nav_row_pad_x - c.nav_action_size - c.nav_action_size);
+    ui.painter().galley(from_left(rect.left() + c.nav_row_pad_x, rect.center().y, galley.size()).min, galley, kit.ink(c.group_ink));
+    let mut group = Group { toggled: false, added: false };
+    let mut right = rect.right();
+    let mut slot = |ui: &mut egui::Ui, icon, glyph, name: &str| {
+        let at = from_right(right, rect.center().y, egui::Vec2::splat(c.nav_action_size));
+        right = at.left();
+        ui.put(at, |ui: &mut egui::Ui| crate::icons::button(ui, kit, icon, c.nav_action_size, glyph, name, true)).clicked()
+    };
+    if let Some(open) = open {
+        let (icon, verb) = if open { (crate::icons::Icon::ChevronDown, "Collapse") } else { (crate::icons::Icon::ChevronRight, "Expand") };
+        group.toggled = slot(ui, icon, c.nav_chevron_size, &format!("{verb} {label}"));
+    }
+    if let Some(name) = add {
+        group.added = slot(ui, crate::icons::Icon::Plus, c.nav_action_glyph_size, name);
+    }
+    group
+}
+
+enum Lead {
+    Flag(egui::TextureId),
+    Icon(crate::icons::Icon),
+}
+
+struct Two<'a> {
+    lead: Lead,
+    title: &'a str,
+    detail: Option<&'a str>,
+    current: bool,
+    dot: bool,
+    action: Option<(crate::icons::Icon, String)>,
+}
+
+fn two_line_row(ui: &mut egui::Ui, kit: &Kit, row: &Two<'_>) -> (egui::Response, bool) {
+    let c = &kit.c;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.campaign_row_height), egui::Sense::click());
+    let title = row.title.to_owned();
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.as_str());
+        info.selected = Some(row.current);
+        info
+    });
+    let action = row.action.as_ref().map(|(icon, name)| {
+        let at = from_right(rect.right() - kit.space(SpaceRole::Xs), rect.center().y, egui::Vec2::splat(c.nav_action_size));
+        let id = response.id.with("action");
+        let pressed = ui.interact(at, id, egui::Sense::click());
+        pressed.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.as_str()));
+        (at, pressed, *icon, name)
+    });
+    let lit = response.hovered() || response.has_focus() || action.as_ref().is_some_and(|(_, pressed, ..)| pressed.hovered() || pressed.has_focus());
+    let radius = kit.radius(c.control_radius);
+    let band = row_band(kit, &response, row.current).or_else(|| lit.then_some(c.row_hover_band));
+    if let Some(band) = band {
+        ui.painter().rect_filled(rect, radius, kit.ink(band));
+    }
+    let lead_box = from_left(rect.left() + c.nav_row_pad_x, rect.center().y, egui::Vec2::splat(c.nav_icon_size));
+    match row.lead {
+        Lead::Flag(texture) => {
+            let flag = egui::Rect::from_center_size(lead_box.center(), egui::vec2(c.campaign_flag_width, c.campaign_flag_height));
+            ui.painter().image(texture, flag, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+        }
+        Lead::Icon(icon) => crate::icons::paint(ui.painter(), egui::Rect::from_center_size(lead_box.center(), egui::Vec2::splat(c.nav_glyph_size)), icon, kit.ink(c.quiet_ink)),
+    }
+    let x = rect.left() + c.nav_row_pad_x + c.nav_icon_size + c.nav_row_gap;
+    let trailing = if row.action.is_some() || row.dot { c.nav_action_size + kit.space(SpaceRole::Xs) } else { c.nav_row_pad_x };
+    let width = rect.right() - trailing - x;
+    let name = label_galley(ui, kit, row.title, c.nav_font, kit.ink(c.row_ink), false, width);
+    let name_height = name.size().y;
+    let detail = row.detail.map(|detail| {
+        let text = fit_left(ui, kit, detail, c.nav_detail_font, width);
+        label_galley(ui, kit, &text, c.nav_detail_font, kit.ink(c.quiet_ink), false, width)
+    });
+    let total = name_height + detail.as_ref().map_or(0.0, |detail| detail.size().y);
+    let top = from_left(x, rect.center().y, egui::vec2(width, total)).top();
+    ui.painter().galley(egui::pos2(x, top), name, kit.ink(c.row_ink));
+    if let Some(detail) = detail {
+        ui.painter().galley(egui::pos2(x, top + name_height), detail, kit.ink(c.quiet_ink));
+    }
+    let mut acted = false;
+    if let Some((at, pressed, icon, name)) = action {
+        if lit {
+            crate::icons::paint(ui.painter(), egui::Rect::from_center_size(at.center(), egui::Vec2::splat(c.nav_action_glyph_size)), icon, if pressed.hovered() { kit.ink(c.row_ink) } else { kit.ink(c.quiet_ink) });
+        } else if row.dot {
+            dot(ui, kit, at.center());
+        }
+        if pressed.has_focus() {
+            focus_inset(ui, kit, at, radius);
+        }
+        acted = pressed.on_hover_text(name.as_str()).clicked();
+    } else if row.dot {
+        dot(ui, kit, from_right(rect.right() - kit.space(SpaceRole::Xs), rect.center().y, egui::Vec2::splat(c.nav_action_size)).center());
+    }
+    if response.has_focus() {
+        focus_inset(ui, kit, rect, radius);
+    }
+    (response, acted)
+}
+
+struct SideInput<'s, 'a> {
+    shown: &'s Shown<'a>,
+    brand: Option<egui::TextureId>,
+    search: &'s mut String,
+    peeking: bool,
+}
+
+fn sidebar_frame(ui: &mut egui::Ui, kit: &Kit, full: egui::Rect, side: &mut SideInput<'_, '_>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let app = side.shown.app;
+    let brand_rect = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), c.header_height));
+    brand(ui, kit, brand_rect, side.brand, side.peeking, app, acts);
+    let footer = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - c.sidebar_footer_height), full.max);
+    let body = egui::Rect::from_min_max(egui::pos2(full.left(), brand_rect.bottom()), egui::pos2(full.right(), footer.top())).shrink(c.sidebar_pad);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)).id_salt("sidebar body"), |ui| {
+        ui.set_clip_rect(body.expand(c.focus_stroke));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        match app.location() {
+            Location::Settings(_) => crate::settings_page::nav(ui, kit, app, acts),
+            Location::Map | Location::Analytics => sidebar(ui, kit, side.shown, side.search, acts),
+        }
+    });
+    let gear = from_left(footer.left() + c.sidebar_pad, footer.center().y, egui::Vec2::splat(c.gear_size));
+    if ui.put(gear, |ui: &mut egui::Ui| crate::icons::button(ui, kit, crate::icons::Icon::Settings, c.gear_size, c.gear_glyph_size, SETTINGS, true)).clicked() {
+        acts.push(Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))));
+    }
+    if !side.peeking {
+        rail(ui, kit, full, app, acts);
+    }
+}
+
+fn brand(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, mark: Option<egui::TextureId>, peeking: bool, app: &App, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let mark_rect = from_left(rect.left() + c.brand_pad_left, rect.center().y, egui::Vec2::splat(c.brand_mark_size));
+    if let Some(texture) = mark {
+        ui.painter().image(texture, mark_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    }
+    let x = mark_rect.right() + c.brand_gap;
+    let button = from_right(rect.right() - c.brand_pad_right, rect.center().y, egui::Vec2::splat(c.nav_action_size));
+    let word = label_galley(ui, kit, app_name(), c.brand_font, kit.ink(c.row_ink), true, button.left() - x);
+    let word_rect = from_left(x, rect.center().y, word.size());
+    ui.painter().galley(word_rect.min, word, kit.ink(c.row_ink));
+    ui.interact(word_rect, egui::Id::new("brand"), egui::Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, app_name()));
+    let name = if peeking { KEEP_SIDEBAR } else { HIDE_SIDEBAR };
+    if ui.put(button, |ui: &mut egui::Ui| crate::icons::button(ui, kit, crate::icons::Icon::Sidebar, c.nav_action_size, c.nav_action_glyph_size, name, true)).clicked() {
+        acts.push(sidebar_shown(app, peeking));
+    }
+    hairline(ui, kit, egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - c.control_stroke), rect.max), c.divider_line);
+}
+
+fn rail(ui: &mut egui::Ui, kit: &Kit, panel: egui::Rect, app: &App, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let (least, most) = sidebar_widths();
+    let area = egui::Rect::from_x_y_ranges(panel.right() - c.rail_width..=panel.right(), panel.y_range());
+    let id = egui::Id::new("sidebar rail");
+    let response = ui.interact(area, id, egui::Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let width = panel.width();
+    response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(width), RESIZE_SIDEBAR));
+    let commit = |acts: &mut Vec<Act>, wanted: f32| {
+        let wanted = wanted.clamp(least, most).round() as u16;
+        if wanted != app.settings().value().sidebar.width {
+            acts.push(changed_settings(app, |settings| settings.sidebar.width = wanted));
+        }
+    };
+    if response.dragged()
+        && let Some(at) = ui.input(|input| input.pointer.interact_pos())
+    {
+        ui.data_mut(|data| data.insert_temp(rail_id(), (at.x - panel.left()).clamp(least, most)));
+    }
+    if response.drag_stopped()
+        && let Some(wanted) = ui.data_mut(|data| data.remove_temp::<f32>(rail_id()))
+    {
+        commit(acts, wanted);
+    }
+    if response.double_clicked() {
+        commit(acts, f32::from(app_state::settings::Settings::default().sidebar.width));
+    }
+    if response.clicked() {
+        response.request_focus();
+    }
+    if response.has_focus() {
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        let pressed: Vec<(egui::Key, bool)> = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, modifiers.shift)),
+                    _ => None,
+                })
+                .collect()
         });
+        for (key, shift) in pressed {
+            let step = if shift { c.rail_step_large } else { c.rail_step };
+            match key {
+                egui::Key::ArrowLeft => commit(acts, width - step),
+                egui::Key::ArrowRight => commit(acts, width + step),
+                egui::Key::Home => commit(acts, least),
+                egui::Key::End => commit(acts, most),
+                _ => {}
+            }
+        }
+    }
+    let line = if response.has_focus() {
+        Some(c.rail_focus_stroke)
+    } else if response.hovered() || response.dragged() {
+        Some(c.control_stroke)
+    } else {
+        None
+    };
+    if let Some(stroke) = line {
+        hairline(ui, kit, egui::Rect::from_min_max(egui::pos2(panel.right() - stroke, panel.top()), panel.max), c.guide_line);
+    }
+}
+
+fn peek(ui: &mut egui::Ui, kit: &Kit, screen: egui::Rect, preferred: f32, side: &mut SideInput<'_, '_>, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let ctx = ui.ctx().clone();
+    let (least, most) = sidebar_widths();
+    let panel = egui::Rect::from_min_size(screen.min, egui::vec2(preferred.clamp(least, most).min(screen.width()), screen.height()));
+    let edge = egui::Rect::from_min_size(screen.min, egui::vec2(c.peek_edge, screen.height()));
+    let key = egui::Id::new("sidebar peek");
+    let now = ctx.input(|input| input.time);
+    let pointer = ctx.pointer_hover_pos();
+    let until = ctx.data(|data| data.get_temp::<f64>(key));
+    let over_edge = pointer.is_some_and(|at| edge.contains(at));
+    let over_panel = pointer.is_some_and(|at| panel.contains(at));
+    let open = over_edge || until.is_some_and(|until| over_panel || now < until);
+    if !open {
+        ctx.data_mut(|data| data.remove_temp::<f64>(key));
+        return;
+    }
+    let close = std::time::Duration::from_millis(u64::from(c.peek_close_ms));
+    if over_edge || over_panel {
+        ctx.data_mut(|data| data.insert_temp(key, now + close.as_secs_f64()));
+    }
+    ctx.request_repaint_after(close);
+    side.peeking = true;
+    egui::Area::new(key).order(egui::Order::Foreground).fixed_pos(panel.min).constrain(false).show(&ctx, |ui| {
+        ui.painter().rect_filled(panel, 0.0, chrome_fill(kit));
+        ui.painter().vline(panel.right(), panel.y_range(), egui::Stroke::new(c.control_stroke, kit.ink(c.divider_line)));
+        ui.set_min_size(panel.size());
+        sidebar_frame(ui, kit, panel, side, acts);
     });
 }
 
@@ -634,33 +996,161 @@ pub fn app_name() -> &'static str {
 }
 
 fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String, acts: &mut Vec<Act>) {
+    let c = &kit.c;
     let app = shown.app;
-    ui.add_space(kit.space(SpaceRole::Sm));
-    if kit_ui::row(ui, kit, app.location() == Location::Map, "Campaign map").clicked() {
+    if nav_row(ui, kit, crate::icons::Icon::Map, CAMPAIGN_MAP, app.location() == Location::Map).clicked() {
         acts.push(Act::app(AppEvent::Go(Location::Map)));
     }
-    if kit_ui::row(ui, kit, false, "Settings").clicked() {
-        acts.push(Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))));
+    ui.add_space(c.sidebar_pad);
+    let open_id = egui::Id::new("sidebar analytics open");
+    let open = ui.data_mut(|data| *data.get_persisted_mut_or(open_id, true));
+    let group = nav_group(ui, kit, ANALYTICS, Some(open), Some(crate::arrange::ADD_PAGE));
+    if group.toggled {
+        ui.data_mut(|data| data.insert_persisted(open_id, !open));
     }
-    ui.separator();
-    kit_ui::group(ui, kit, "Analytics");
+    if group.added {
+        acts.push(Act::app(AppEvent::Pages(PagesEvent::AddPage)));
+    }
+    if open {
+        pages(ui, kit, app, acts);
+    }
+    ui.add_space(c.sidebar_pad);
+    nav_group(ui, kit, CAMPAIGNS, None, None);
+    let entered = search_row(ui, kit, search);
+    campaigns(ui, kit, app, shown.header, acts);
+    ui.add_space(c.sidebar_pad);
+    library(ui, kit, app, search, entered, acts);
+}
+
+fn pages(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
+    use app_state::pages::Shift;
     let document = app.pages().document();
-    for page in &document.pages {
-        let on = app.location() == Location::Analytics && document.shown == page.id;
-        if kit_ui::row(ui, kit, on, &page.label).clicked() {
-            acts.push(Act::app(AppEvent::Go(Location::Analytics)));
-            if document.shown != page.id {
-                acts.push(Act::app(AppEvent::Pages(PagesEvent::Show(PageId(page.id.0.clone())))));
+    let ctx = ui.ctx().clone();
+    let menu = page_menu_id();
+    let most = (ui.available_height() * kit.c.nav_pages_height_ratio).max(kit.c.nav_row_height);
+    egui::ScrollArea::vertical().id_salt("sidebar pages").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for page in &document.pages {
+            let on = app.location() == Location::Analytics && document.shown == page.id;
+            let row = nav_row(ui, kit, crate::catalogue::page_icon(&page.id), &page.label, on);
+            if row.clicked() {
+                row.request_focus();
+                acts.push(Act::app(AppEvent::Go(Location::Analytics)));
+                if document.shown != page.id {
+                    acts.push(Act::app(AppEvent::Pages(PagesEvent::Show(PageId(page.id.0.clone())))));
+                }
+            }
+            let mut anchor = None;
+            if row.secondary_clicked() {
+                anchor = Some(egui::Rect::from_min_size(row.interact_pointer_pos().unwrap_or(row.rect.left_bottom()), egui::Vec2::ZERO));
+            }
+            if row.has_focus() {
+                let (keyed, rename, up, down) = ui.input_mut(|input| {
+                    (
+                        input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10),
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::F2),
+                        input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
+                        input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown),
+                    )
+                });
+                if keyed {
+                    anchor = Some(row.rect);
+                }
+                if rename {
+                    acts.push(Act::app(AppEvent::Pages(PagesEvent::BeginRename(page.id.clone()))));
+                }
+                if up {
+                    acts.push(Act::app(AppEvent::Pages(PagesEvent::MovePage(page.id.clone(), Shift::Up))));
+                }
+                if down {
+                    acts.push(Act::app(AppEvent::Pages(PagesEvent::MovePage(page.id.clone(), Shift::Down))));
+                }
+            }
+            if let Some(anchor) = anchor {
+                ctx.data_mut(|data| data.insert_temp(menu.with("page"), (page.id.clone(), anchor)));
+                kit_ui::popover_open(&ctx, menu, Some(row.id));
+            }
+        }
+    });
+    if kit_ui::popover_is_open(&ctx, menu)
+        && let Some((page, anchor)) = ctx.data(|data| data.get_temp::<(PageId, egui::Rect)>(menu.with("page")))
+    {
+        crate::popovers::page_actions(&ctx, kit, app, &page, menu, kit_ui::AnchorRect::of(anchor), acts);
+    }
+}
+
+fn search_row(ui: &mut egui::Ui, kit: &Kit, search: &mut String) -> bool {
+    let c = &kit.c;
+    let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), c.nav_row_height), egui::Sense::click());
+    let id = search_id();
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    let radius = kit.radius(c.control_radius);
+    if row.hovered() || focused {
+        ui.painter().rect_filled(rect, radius, kit.ink(c.row_hover_band));
+    }
+    crate::icons::paint(ui.painter(), icon_slot(kit, rect.left() + c.nav_row_pad_x, rect.center().y), crate::icons::Icon::Search, kit.ink(c.quiet_ink));
+    let kbd = from_right(rect.right() - kit.space(SpaceRole::Xs), rect.center().y, egui::Vec2::splat(c.nav_kbd_size));
+    if search.is_empty() && !focused {
+        ui.painter().rect_stroke(kbd, kit.radius(c.chip_radius), egui::Stroke::new(c.control_stroke, kit.ink(c.control_line)), egui::StrokeKind::Inside);
+        let key = ui.painter().layout_no_wrap(SEARCH_KEY.to_owned(), kit.font(c.nav_detail_font), kit.ink(c.quiet_ink));
+        ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(kbd.center(), key.size()).min, key, kit.ink(c.quiet_ink));
+    }
+    let x = rect.left() + c.nav_row_pad_x + c.nav_icon_size + c.nav_row_gap;
+    let field_rect = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(kbd.left() - kit.space(SpaceRole::Xs), rect.bottom()));
+    let field = ui.put(
+        field_rect,
+        egui::TextEdit::singleline(search)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .hint_text(kit.text(SEARCH, c.nav_font, c.quiet_ink))
+            .font(kit.font(c.nav_font))
+            .text_color(kit.ink(c.row_ink))
+            .vertical_align(Align::Center)
+            .desired_width(field_rect.width()),
+    );
+    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, SEARCH));
+    if row.clicked() {
+        field.request_focus();
+    }
+    if field.has_focus() {
+        focus_inset(ui, kit, rect, radius);
+    }
+    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
+}
+
+fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShown>, acts: &mut Vec<Act>) {
+    let shown = app.campaigns().shown_role();
+    let several = app.campaigns().roles().count() > 1;
+    for (role, slot) in app.campaigns().roles() {
+        let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = slot.path().and_then(|path| path.parent()).map(|parent| parent.display().to_string());
+        let label = match slot.state() {
+            Campaign::Opening { .. } => format!("{name} · opening…"),
+            Campaign::Failed { .. } => format!("{name} · couldn’t open"),
+            Campaign::Open { recording, .. } => app.notes().value().name(recording).to_owned(),
+            Campaign::Empty => name.clone(),
+        };
+        let current = shown == Some(role);
+        let flag = header.filter(|header| current && header.role == role).and_then(|header| header.flag.clone()).and_then(Result::ok);
+        let lead = flag.map_or(Lead::Icon(crate::icons::Icon::Flag), Lead::Flag);
+        let row = Two { lead, title: &label, detail: folder.as_deref(), current, dot: current && several, action: Some((crate::icons::Icon::Close, format!("Close {name}"))) };
+        let (response, closed) = two_line_row(ui, kit, &row);
+        if closed {
+            acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Close)));
+        } else if response.clicked() {
+            acts.push(Act::app(AppEvent::Show(role)));
+        }
+        if let Campaign::Failed { why, .. } = slot.state() {
+            ui.label(kit.text(why, kit.c.nav_detail_font, kit.c.quiet_ink));
+            if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() {
+                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)));
             }
         }
     }
-    ui.separator();
-    campaigns(ui, kit, app, acts);
-    ui.separator();
-    kit_ui::group(ui, kit, "Library");
-    let field = kit_ui::field(ui, kit, search, SEARCH, search_id());
-    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-    let query = search.trim().to_lowercase();
+}
+
+fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool, acts: &mut Vec<Act>) {
+    let c = &kit.c;
     let library = app.library();
     let (entries, problem, folder) = match library.state() {
         Listing::NoFolder => (&[][..], Some(NO_LIBRARY.to_owned()), None),
@@ -668,43 +1158,60 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
         Listing::Reading { entries, folder, .. } | Listing::Listed { entries, folder } => (entries.as_slice(), None, Some(folder)),
         Listing::Failed { entries, why, folder } => (entries.as_slice(), Some(why.clone()), Some(folder)),
     };
+    let open = app.settings().value().sidebar.library_open;
+    let heading = if entries.is_empty() { LIBRARY.to_owned() } else { format!("{LIBRARY} {}", entries.len()) };
+    if nav_group(ui, kit, &heading, Some(open), None).toggled {
+        acts.push(changed_settings(app, |settings| settings.sidebar.library_open = !open));
+    }
+    let query = search.trim().to_lowercase();
+    let labels = entry_labels(entries, folder.map(std::path::PathBuf::as_path));
+    let matching: Vec<_> = entries.iter().zip(&labels).filter(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query)).collect();
+    if entered && let [(only, _)] = matching.as_slice() {
+        acts.push(Act::app(AppEvent::Open(only.path.clone())));
+    }
+    if !open {
+        return;
+    }
+    let quiet = |ui: &mut egui::Ui, text: String| {
+        egui::Frame::new().inner_margin(Kit::margin(c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| ui.label(kit.text(text, c.nav_detail_font, c.quiet_ink)));
+    };
     let troubled = problem.is_some();
     if let Some(problem) = problem {
-        ui.label(kit.text(problem, TypeRole::Body, kit.c.quiet_ink));
-        match app.library().state() {
+        quiet(ui, problem);
+        match library.state() {
             Listing::Failed { .. } if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() => acts.push(Act::app(AppEvent::Library(LibraryEvent::Retry))),
             Listing::NoFolder if kit_ui::button(ui, kit, Kind::Primary, Size::Small, CHOOSE_LIBRARY).clicked() => acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings)),
             _ => {}
         }
     }
-    let labels = entry_labels(entries, folder.map(std::path::PathBuf::as_path));
-    let matching: Vec<_> = entries.iter().zip(&labels).filter(|(_, label)| query.is_empty() || label.to_lowercase().contains(&query)).collect();
     if !troubled {
-        let quiet = |ui: &mut egui::Ui, text: String| ui.label(kit.text(text, TypeRole::Body, kit.c.quiet_ink));
         if entries.is_empty() && library.unread().is_empty() {
             quiet(ui, EMPTY_FOLDER.to_owned());
         } else if matching.is_empty() && !query.is_empty() {
             quiet(ui, no_match(search.trim()));
         }
     }
-    if entered && let [(only, _)] = matching.as_slice() {
-        acts.push(Act::app(AppEvent::Open(only.path.clone())));
+    let unread = library.unread();
+    for entry in unread {
+        let name = entry.path.file_name().map_or_else(|| entry.name.clone(), |name| name.to_string_lossy().into_owned());
+        let line = egui::Frame::new().inner_margin(Kit::margin(c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| ui.label(kit.text(unreadable(&name, entry.unread.as_deref().unwrap_or_default()), c.nav_detail_font, c.quiet_ink)));
+        line.inner.on_hover_text(entry.path.display().to_string());
     }
-    egui::ScrollArea::vertical().id_salt("library").show(ui, |ui| {
-        for (entry, label) in matching {
+    if !unread.is_empty() && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, READ_AGAIN).clicked() {
+        acts.push(Act::app(AppEvent::Library(LibraryEvent::Refresh)));
+    }
+    egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, true]).show_rows(ui, c.campaign_row_height, matching.len(), |ui, range| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (entry, label) in &matching[range] {
             let holder = app.campaigns().holding(&entry.path);
-            let shown = holder.is_some() && holder == app.campaigns().shown_role();
-            let text = if holder.is_some() && !shown { format!("{label} · {OPEN_ALREADY}") } else { label.clone() };
-            if kit_ui::row(ui, kit, shown, &text).on_hover_text(entry.path.display().to_string()).clicked() {
+            let current = holder.is_some() && holder == app.campaigns().shown_role();
+            let text = if holder.is_some() && !current { format!("{label} · {OPEN_ALREADY}") } else { (*label).clone() };
+            let folder = entry.path.parent().map(|parent| parent.display().to_string());
+            let row = Two { lead: Lead::Icon(crate::icons::Icon::File), title: &text, detail: folder.as_deref(), current, dot: false, action: None };
+            let (response, _) = two_line_row(ui, kit, &row);
+            if response.on_hover_text(entry.path.display().to_string()).clicked() {
                 acts.push(Act::app(AppEvent::Open(entry.path.clone())));
             }
-        }
-        for entry in library.unread() {
-            let name = entry.path.file_name().map_or_else(|| entry.name.clone(), |name| name.to_string_lossy().into_owned());
-            ui.label(kit.text(unreadable(&name, entry.unread.as_deref().unwrap_or_default()), TypeRole::Body, kit.c.quiet_ink)).on_hover_text(entry.path.display().to_string());
-        }
-        if !library.unread().is_empty() && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, READ_AGAIN).clicked() {
-            acts.push(Act::app(AppEvent::Library(LibraryEvent::Refresh)));
         }
     });
 }
@@ -727,42 +1234,90 @@ pub fn entry_labels(entries: &[app_state::library::Entry], root: Option<&std::pa
         .collect()
 }
 
-fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
-    let shown = app.campaigns().shown_role();
-    for (role, slot) in app.campaigns().roles() {
-        let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        let row_height = kit.c.tab_height.max(kit.c.button_small_height);
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_height), Layout::right_to_left(Align::Center), |ui| {
-            if kit_ui::button(ui, kit, Kind::Quiet, Size::Small, "Close").on_hover_text(format!("Close {name}")).clicked() {
-                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Close)));
-            }
-            if matches!(slot.state(), Campaign::Failed { .. }) && kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() {
-                acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Retry)));
-            }
-            let label = match slot.state() {
-                Campaign::Opening { .. } => format!("{name} · opening…"),
-                Campaign::Failed { .. } => format!("{name} · couldn’t open"),
-                Campaign::Open { recording, .. } => app.notes().value().name(recording).to_owned(),
-                Campaign::Empty => name.clone(),
-            };
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                if kit_ui::tab(ui, kit, shown == Some(role), &label).clicked() {
-                    acts.push(Act::app(AppEvent::Show(role)));
-                }
-            });
-        });
-        if let Campaign::Failed { why, .. } = slot.state() {
-            ui.label(kit.text(why, TypeRole::Body, kit.c.quiet_ink));
-        }
+fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32, acts: &mut Vec<Act>) {
+    let c = &kit.c;
+    let app = shown.app;
+    let full = ui.max_rect();
+    let bar = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), c.header_bar_height)).shrink2(egui::vec2(c.header_pad_x, 0.0));
+    if let Location::Settings(section) = app.location() {
+        breadcrumb(ui, kit, bar, section);
+        return;
     }
+    let medium = full.width() <= c.header_medium_below;
+    let narrow = full.width() <= c.header_narrow_below;
+    let placed = |ui: &mut egui::Ui, key: &str, rect: egui::Rect, add: &mut dyn FnMut(&mut egui::Ui)| -> f32 {
+        let used = ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)).id_salt(key), |ui| {
+            ui.spacing_mut().item_spacing.x = c.header_gap;
+            add(ui);
+            ui.min_rect().width()
+        });
+        used.inner
+    };
+    let remembered = |ui: &egui::Ui, key: &str| ui.data(|data| data.get_temp::<f32>(egui::Id::new(("header width", key)))).unwrap_or(0.0);
+    let remember = |ui: &egui::Ui, key: &str, width: f32, was: f32| {
+        if (width - was).abs() >= c.control_stroke {
+            ui.data_mut(|data| data.insert_temp(egui::Id::new(("header width", key)), width));
+            ui.ctx().request_repaint();
+        }
+    };
+    let tools_was = remembered(ui, "tools");
+    let tools_rect = egui::Rect::from_min_max(egui::pos2((bar.right() - tools_was).max(bar.left()), bar.top()), bar.max);
+    let analytics = app.location() == Location::Analytics && app.campaigns().shown().is_some();
+    let tools = placed(ui, "header tools", tools_rect, &mut |ui| {
+        if analytics {
+            crate::arrange::toolbar(ui, kit, app, medium, narrow, acts);
+        }
+        if app.location() == Location::Map
+            && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
+        {
+            crate::map_controls::camera(ui, kit, camera, acts);
+            if camera.mode == app_state::map::CameraMode::Fly
+                && let Some(aircraft) = &shown.aircraft
+            {
+                crate::details::aircraft::trigger(ui, kit, camera, aircraft, acts);
+            }
+        }
+    });
+    remember(ui, "tools", tools, tools_was);
+    let tools_left = bar.right() - tools;
+    let play_was = remembered(ui, "playback");
+    let play_x = egui::Align2::CENTER_CENTER.anchor_size(full.center(), egui::vec2(play_was, c.header_bar_height)).left().min(tools_left - c.header_gap - play_was).max(bar.left() + c.header_flag_width + c.header_gap);
+    let play_rect = egui::Rect::from_min_max(egui::pos2(play_x, bar.top()), egui::pos2(tools_left - c.header_gap, bar.bottom()));
+    let played = placed(ui, "header playback", play_rect, &mut |ui| transport(ui, kit, shown, acts));
+    remember(ui, "playback", played, play_was);
+    if let Some(header) = shown.header {
+        let country = egui::Rect::from_min_max(bar.min, egui::pos2((play_x - c.header_gap).max(bar.left()), bar.bottom()));
+        placed(ui, "header country", country, &mut |ui| {
+            ui.set_clip_rect(country);
+            header_country(ui, kit, header, shown.country_flags, full.width(), acts);
+        });
+    }
+    let line = egui::Rect::from_min_max(egui::pos2(bar.left() + c.header_flag_width + c.header_gap, full.bottom() - c.header_timeline_height), egui::pos2(bar.right(), full.bottom()));
+    let marks = app.campaigns().shown().map(|(_, branch)| marks(branch)).unwrap_or_default();
+    placed(ui, "header timeline", line, &mut |ui| timeline(ui, kit, app.sample(), app.playback().extent(), &marks, slider_min_width, acts));
 }
 
-fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32, acts: &mut Vec<Act>) {
+fn breadcrumb(ui: &mut egui::Ui, kit: &Kit, bar: egui::Rect, section: app_state::app::Section) {
+    let c = &kit.c;
+    let current = crate::settings_page::SECTIONS.iter().find(|(at, _)| *at == section).map_or("", |(_, label)| *label);
+    let first = label_galley(ui, kit, SETTINGS, c.nav_font, kit.ink(c.quiet_ink), false, bar.width());
+    let mut x = bar.left();
+    let y = bar.center().y;
+    let first_width = first.size().x;
+    ui.painter().galley(from_left(x, y, first.size()).min, first, kit.ink(c.quiet_ink));
+    x += first_width + kit.space(SpaceRole::Xs);
+    crate::icons::paint(ui.painter(), from_left(x, y, egui::Vec2::splat(c.nav_chevron_size)), crate::icons::Icon::ChevronRight, kit.ink(c.quiet_ink));
+    x += c.nav_chevron_size + kit.space(SpaceRole::Xs);
+    let last = label_galley(ui, kit, current, c.nav_font, kit.ink(c.row_ink), true, bar.right() - x);
+    let rect = from_left(x, y, last.size());
+    ui.painter().galley(rect.min, last, kit.ink(c.row_ink));
+    ui.interact(rect, egui::Id::new("breadcrumb"), egui::Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{SETTINGS} › {current}")));
+}
+
+fn transport(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
     let app = shown.app;
-    let marks = app.campaigns().shown().map(|(_, branch)| marks(branch)).unwrap_or_default();
     let mut chosen = Vec::new();
-    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &marks, slider_min_width, &mut |ui| history(ui, kit, app, &mut chosen), acts);
+    playback(ui, kit, app.sample(), app.playback().extent(), app.playback().speed(), &mut |ui| history(ui, kit, app, &mut chosen), acts);
     acts.extend(chosen);
 }
 
@@ -808,8 +1363,7 @@ fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
     response.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title.as_str()));
 }
 
-#[expect(clippy::too_many_arguments, reason = "the transport's whole input, each part from a different owner")]
-fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, marks: &[(i32, i32, String)], slider_min_width: f32, history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
+fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, current: Speed, history: &mut dyn FnMut(&mut egui::Ui), acts: &mut Vec<Act>) {
     ui.horizontal_centered(|ui| {
         let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
         let hour = sample.map_or(first, |sample| sample.hour());
@@ -830,35 +1384,39 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>
         history(ui);
         let date = sample.map_or_else(|| "No campaign".to_owned(), |sample| widget_core::date::format_date_time(sample.hour()));
         ui.label(kit.text(date, kit.c.date_font, kit.c.button_ink));
-        ui.add_enabled_ui(sample.is_some(), |ui| {
-            let mut position = sample.map_or(f64::from(first), |sample| sample.position);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let label = ui.label(kit.text(TIMELINE, kit.c.group_font, kit.c.group_ink));
-                ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x).max(slider_min_width);
-                let response = ui.add(egui::Slider::new(&mut position, f64::from(first)..=f64::from(last)).show_value(false)).labelled_by(label.id);
-                let enabled = sample.is_some();
-                response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
-                if response.drag_started() {
-                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubBegin(position))));
-                } else if response.drag_stopped() {
-                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
-                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubEnd)));
-                } else if response.dragged() && response.changed() {
-                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
-                } else if response.changed() {
-                    acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(position.floor() as i32))));
-                }
-                let rect = response.rect;
-                let span = f64::from(last - first).max(1.0);
-                let at = |hour: i32| rect.left() + (f64::from(hour - first) / span) as f32 * rect.width();
-                for (from, to, text) in marks {
-                    let (left, right) = (at(*from), at(*to).max(at(*from) + kit.c.timeline_mark_min_width));
-                    let area = egui::Rect::from_x_y_ranges(left..=right, rect.y_range());
-                    ui.painter().rect_filled(area, 0.0, kit.ink(kit.c.quiet_ink));
-                    let mark = ui.interact(area, ui.id().with(("timeline mark", from, to)), egui::Sense::hover()).on_hover_text(text.as_str());
-                    mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
-                }
-            });
+    });
+}
+
+fn timeline(ui: &mut egui::Ui, kit: &Kit, sample: Option<playback_clock::Sample>, extent: Option<playback_clock::Extent>, marks: &[(i32, i32, String)], slider_min_width: f32, acts: &mut Vec<Act>) {
+    let (first, last) = extent.map_or((0, 0), |extent| (extent.first, extent.last));
+    ui.add_enabled_ui(sample.is_some(), |ui| {
+        let mut position = sample.map_or(f64::from(first), |sample| sample.position);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let label = ui.label(kit.text(TIMELINE, kit.c.group_font, kit.c.group_ink));
+            ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x).max(slider_min_width);
+            let response = ui.add(egui::Slider::new(&mut position, f64::from(first)..=f64::from(last)).show_value(false)).labelled_by(label.id);
+            let enabled = sample.is_some();
+            response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
+            if response.drag_started() {
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubBegin(position))));
+            } else if response.drag_stopped() {
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubEnd)));
+            } else if response.dragged() && response.changed() {
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::ScrubMove(position))));
+            } else if response.changed() {
+                acts.push(Act::app(AppEvent::Playback(PlaybackEvent::Seek(position.floor() as i32))));
+            }
+            let rect = response.rect;
+            let span = f64::from(last - first).max(1.0);
+            let at = |hour: i32| rect.left() + (f64::from(hour - first) / span) as f32 * rect.width();
+            for (from, to, text) in marks {
+                let (left, right) = (at(*from), at(*to).max(at(*from) + kit.c.timeline_mark_min_width));
+                let area = egui::Rect::from_x_y_ranges(left..=right, rect.y_range());
+                ui.painter().rect_filled(area, 0.0, kit.ink(kit.c.quiet_ink));
+                let mark = ui.interact(area, ui.id().with(("timeline mark", from, to)), egui::Sense::hover()).on_hover_text(text.as_str());
+                mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
+            }
         });
     });
 }
@@ -1039,10 +1597,10 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_global_style(crate::style::egui_style(&styled.tokens, &styled.styles, false));
         let mut acts = Vec::new();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], kit.c.transport_slider_min_width, &mut |_| {}, &mut acts));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &mut |_| {}, &mut acts));
         for _ in 0..2 {
             out.textures_delta.clear();
-            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &[], kit.c.transport_slider_min_width, &mut |_| {}, &mut acts));
+            out = ctx.run_ui(egui::RawInput::default(), |ui| playback(ui, &kit, None, None, Speed::DEFAULT, &mut |_| {}, &mut acts));
         }
         out.textures_delta.clear();
         let status: Vec<egui::Color32> = out
@@ -1127,7 +1685,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(raw, |ui| {
-            playback(ui, &kit, Some(sample), Some(extent), Speed::DEFAULT, &marks, kit.c.transport_slider_min_width, &mut |_| {}, &mut acts);
+            timeline(ui, &kit, Some(sample), Some(extent), &marks, kit.c.transport_slider_min_width, &mut acts);
         });
         output.textures_delta.clear();
         let quiet = kit.ink(kit.c.quiet_ink);
@@ -1150,12 +1708,16 @@ mod tests {
         let wide = chrome_layout(&kit.c, 1280.0, true, 232.0);
         assert_eq!(wide.sidebar_width, 232.0);
         assert_eq!(wide.content_width, 1048.0);
-        assert_eq!(wide.title_height, kit.c.title_bar_height);
+        assert_eq!(wide.header_height, kit.c.header_height);
         assert_eq!(wide.slider_min_width, kit.c.transport_slider_min_width);
 
         let narrow = chrome_layout(&kit.c, 800.0, true, 232.0);
-        assert_eq!(narrow.sidebar_width, kit.c.sidebar_compact_width);
+        assert_eq!(narrow.sidebar_width, 232.0, "the sidebar keeps its width in a narrow window, as the old app did");
         assert_eq!(narrow.sidebar_width + narrow.content_width, 800.0);
+
+        let (least, most) = sidebar_widths();
+        assert_eq!(chrome_layout(&kit.c, 1920.0, true, 900.0).sidebar_width, most, "a dragged width is held to the widest the settings allow");
+        assert_eq!(chrome_layout(&kit.c, 1920.0, true, 10.0).sidebar_width, least, "and to the narrowest");
 
         let cramped = chrome_layout(&kit.c, 320.0, true, 232.0);
         assert_eq!(cramped.content_width, kit.c.min_content_width);

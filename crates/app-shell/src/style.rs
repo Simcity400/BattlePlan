@@ -74,8 +74,7 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     visuals.hyperlink_color = ink(ColourRole::AccentInk);
     visuals.warn_fg_color = ink(ColourRole::TextWarning);
     visuals.error_fg_color = ink(ColourRole::TextNegative);
-    let chrome = tokens.glass(scene_style::GlassTier::Flat, scene_style::GlassSurface::Chrome).tint;
-    let chrome = egui::Color32::from_rgba_unmultiplied(chrome.srgb.r, chrome.srgb.g, chrome.srgb.b, scene_style::pack_alpha(chrome.alpha));
+    let chrome = chrome_fill(tokens);
     visuals.panel_fill = chrome;
     visuals.window_fill = ink(c.overlay_plate);
     visuals.window_stroke = Stroke::new(line, ink(c.overlay_line));
@@ -133,6 +132,13 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     let bar = egui::style::ScrollStyle { bar_width: c.scroll_bar_width, ..egui::style::ScrollStyle::floating() };
     style.spacing.scroll = bar;
     style
+}
+
+pub fn chrome_fill(tokens: &Tokens) -> egui::Color32 {
+    let surface = scene_style::GlassSurface::Chrome;
+    let tier = if tokens.material(surface).solid { scene_style::GlassTier::Solid } else { scene_style::GlassTier::Flat };
+    let tint = tokens.glass(tier, surface).tint;
+    egui::Color32::from_rgba_unmultiplied(tint.srgb.r, tint.srgb.g, tint.srgb.b, scene_style::pack_alpha(tint.alpha))
 }
 
 pub fn theme_mode(settings: &Settings, system_dark: bool) -> Mode {
