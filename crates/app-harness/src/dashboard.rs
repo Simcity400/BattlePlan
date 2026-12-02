@@ -282,6 +282,9 @@ pub struct CountedFrame {
     pub read_meters: ReadMeters,
     pub reads: Vec<ReadEvent>,
     pub placements: Vec<PlacementStep>,
+    pub read_ns: u64,
+    pub update_ns: u64,
+    pub update_cpu_ns: u64,
 }
 
 pub fn step_counted(
@@ -296,11 +299,17 @@ pub fn step_counted(
 ) -> CountedFrame {
     let meters_before = store.read_meters();
     let mut counted = CountedStore::new(store);
+    let read_start = std::time::Instant::now();
     let (requests, delivered) = page.read(&mut counted, clock);
+    let read_ns = elapsed_ns(read_start);
     let reads = counted.events;
     let read_meters = store.read_meters().delta(meters_before);
     let mut patch_bytes = vec![0usize; page.len()];
+    let cpu_start = platform::meter::thread_cpu_ns();
+    let update_start = std::time::Instant::now();
     let stats = page.update(cx, clock, dt, fades, |i, patch| patch_bytes[i] += patch.bytes());
+    let update_ns = elapsed_ns(update_start);
+    let update_cpu_ns = platform::meter::thread_cpu_ns().saturating_sub(cpu_start);
     let mut placements = Vec::with_capacity(page.len());
     for (i, &bytes) in patch_bytes.iter().enumerate() {
         let hosted = page.hosted(i);
@@ -326,7 +335,11 @@ pub fn step_counted(
             read_decoded_entries,
         });
     }
-    CountedFrame { requests, delivered, stats, read_meters, reads, placements }
+    CountedFrame { requests, delivered, stats, read_meters, reads, placements, read_ns, update_ns, update_cpu_ns }
+}
+
+fn elapsed_ns(start: std::time::Instant) -> u64 {
+    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
