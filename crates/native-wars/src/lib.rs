@@ -29,6 +29,8 @@ pub mod contributions;
 pub mod contribution_measure;
 pub mod war_history;
 pub mod war_histories;
+pub mod war_choice;
+pub mod contribution_sides;
 #[cfg(test)]
 mod contributions_tests;
 
@@ -74,6 +76,7 @@ pub static VIEWS: &[&views::View] = &[
     &contribution_measure::MEASURE_VIEW,
     &war_histories::GANTT,
     &war_histories::COUNTRIES,
+    &contribution_sides::SIDES_VIEW,
 ];
 
 #[cfg(test)]

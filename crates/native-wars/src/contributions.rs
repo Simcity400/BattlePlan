@@ -11,7 +11,7 @@ use replay_data::war_participation::{self as derive, Factors};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Fixed, Format, Text, TextValue, Value};
 
-use crate::war_view::{self, Follow, Reader, Seen, War};
+use crate::war_view::{self, Follow, Reader, Seen, War, WarId};
 
 pub const WAR: ColumnSpec = ColumnSpec::new(
     "war",
@@ -22,6 +22,10 @@ pub const WAR: ColumnSpec = ColumnSpec::new(
 pub const SIDE: ColumnSpec = ColumnSpec::new("side", CellKind::Value, "0 for the viewpoint's side of the war, 1 for the opposing side").label("Side");
 pub const ATTACKS: ColumnSpec = ColumnSpec::new("attacks", CellKind::Value, "1 when this side holds the instigator of the war relation the war is represented by, 0 when it defends").label("Attacking side");
 pub const PARTICIPANTS: ColumnSpec = ColumnSpec::new("participants", CellKind::Value, "How many countries take part in the war, both sides together").label("Participants");
+pub const ACTIVE: ColumnSpec = ColumnSpec::new("active", CellKind::Value, "1 while the war is ongoing at this hour, 0 once it has ended and its last figures are carried").label("Active");
+pub const AS_OF: ColumnSpec = ColumnSpec::new("as-of", CellKind::Value, "The game hour these figures were last recorded; equals the playhead hour while the war is active, and stays at its last active hour once ended").label("As of");
+pub const OUTSIDE: ColumnSpec = ColumnSpec::new("outside", CellKind::Value, "How many countries on the war's roster are outside the recorded contribution group").label("Outside group");
+pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The member country's canonical holder slot at the hour these figures were recorded").label("Slot");
 
 pub const MEASURE_COLUMNS: [ColumnSpec; 12] = [
     ColumnSpec::new("participation", CellKind::Value, "The country's share of its side's war participation, as the game scores it").label("War participation").decimals(5),
@@ -39,15 +43,26 @@ pub const MEASURE_COLUMNS: [ColumnSpec; 12] = [
 ];
 
 pub const PARTICIPATION: usize = 0;
+pub const EQUIPMENT_DAMAGE: usize = 1;
+pub const OCCUPATION: usize = 2;
+pub const AIR_DAMAGE: usize = 3;
+pub const STRATEGIC_BOMBING: usize = 4;
+pub const SHIP_DAMAGE: usize = 5;
+pub const CONVOY_DAMAGE: usize = 6;
 pub const CASUALTIES: usize = 7;
 pub const UNKNOWN_CASUALTIES: usize = 8;
+pub const LEND_LEASE_SENT: usize = 9;
+pub const LEND_LEASE_RECEIVED: usize = 10;
+pub const SCORE: usize = 11;
+
+const ACTIVE_COL: usize = 8;
 
 pub static CONTRIBUTIONS: Descriptor = Descriptor {
     name: "wars.contributions",
     version: 1,
     title: "War contributions",
     shape: Shape::Table,
-    key: "The war (hour.number, see the war column) and the member country's tag and slot (hour.number:TAG#slot); one row for every member of the group the game lists for each war the recording client's viewpoint is in at the hour",
+    key: "The war (hour.number, see the war column) and the member country's tag and slot (hour.number:TAG#slot); one row for every member of the group the game lists for each war the recording client's viewpoint has fought in this branch, carrying ended wars' last recorded figures with active = 0 and as-of at their last active hour",
     columns: &[
         NAME,
         PAINT,
@@ -57,6 +72,10 @@ pub static CONTRIBUTIONS: Descriptor = Descriptor {
         SIDE,
         ATTACKS,
         PARTICIPANTS,
+        ACTIVE,
+        AS_OF,
+        OUTSIDE,
+        SLOT,
         MEASURE_COLUMNS[0],
         MEASURE_COLUMNS[1],
         MEASURE_COLUMNS[2],
@@ -73,7 +92,7 @@ pub static CONTRIBUTIONS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming why, while the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint); a war whose sides match no group the game lists, or whose participation ledgers or lend-lease histories are not recorded or ambiguous, keeps its members with every measure not recorded and why; a side whose orientation the overview cannot name has its attacking side not recorded; the lend-lease factors come from the recording's own defines and are refused by name when absent; a war is followed through a recording gap only as a new war",
+    missing: "The hour is refused, naming why, while the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) or during a recording gap; a war whose sides match no group the game lists, or whose participation ledgers or lend-lease histories are not recorded or ambiguous, keeps its members with every measure not recorded and why; a side whose orientation the overview cannot name has its attacking side not recorded; the lend-lease factors come from the recording's own defines and are refused by name when absent; ended wars keep their last recorded figures with active = 0 and as-of at their last observed hour, and a war seen again after a gap is a new war",
 };
 
 const PARTICIPATION_COLUMNS: [&str; 12] = [
@@ -112,7 +131,7 @@ pub static DATASET: Dataset = Dataset {
     descriptor: &CONTRIBUTIONS,
     inputs: &INPUTS,
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
     open: |_, facts| fold::lent(WarContributions::new(facts), facts, &INPUTS),
 };
@@ -133,8 +152,12 @@ pub fn fixed5(raw: i64) -> Value {
     Fixed::new(i128::from(raw), 5).map_or_else(|_| Value::NotRecorded(reason("The recorded figure cannot be shown exactly")), Value::known)
 }
 
+fn integer<T: Into<i128>>(value: T) -> Cell {
+    Cell::Value(Value::known(Fixed::integer(value.into())))
+}
+
 fn table_columns() -> Vec<Column> {
-    let mut columns: Vec<Column> = [NAME, PAINT, ART, TAG, WAR, SIDE, ATTACKS, PARTICIPANTS].iter().map(|c| Column::new(c.key, c.label)).collect();
+    let mut columns: Vec<Column> = [NAME, PAINT, ART, TAG, WAR, SIDE, ATTACKS, PARTICIPANTS, ACTIVE, AS_OF, OUTSIDE, SLOT].iter().map(|c| Column::new(c.key, c.label)).collect();
     columns.extend(MEASURE_COLUMNS.iter().map(|c| Column::new(c.key, c.label).format(Format::Integer)));
     columns
 }
@@ -145,9 +168,10 @@ struct Inputs {
 }
 
 pub struct WarContributions {
-    shown: Shown<u64>,
+    shown: Shown<(u64, u32)>,
     reader: Reader,
     follow: Follow,
+    active_wars: HashMap<WarId, Vec<(u64, u32)>>,
     factors: Result<Factors, String>,
     participation: [usize; 12],
     history: [usize; 4],
@@ -160,6 +184,7 @@ impl WarContributions {
             shown: Shown::new(table_columns()),
             reader: Reader::default(),
             follow: Follow::default(),
+            active_wars: HashMap::new(),
             factors: factors(facts),
             participation: PARTICIPATION_COLUMNS.map(|name| fold::column(TableId::WarParticipation, name)),
             history: HISTORY_COLUMNS.map(|name| fold::column(TableId::WarLendLeaseHistories, name)),
@@ -167,11 +192,19 @@ impl WarContributions {
         }
     }
 
+    fn end_all_active(&mut self) {
+        let inactive = integer(0);
+        for (_, ids) in self.active_wars.drain() {
+            for id in ids {
+                self.shown.set_cell(id, ACTIVE_COL, inactive.clone());
+            }
+        }
+    }
+
     fn refuse(&mut self, why: String) {
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
         }
-        self.shown.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why.as_str())));
         self.refused = Some(why);
@@ -252,41 +285,50 @@ impl WarContributions {
         Ok(scores.into_iter().map(|score| (score, derive::share_of(score.total(false), denominator))).collect())
     }
 
-    fn rows(&mut self, seen: &Seen, inputs: &Result<Inputs, String>, held: &Holders) -> HashSet<u64> {
-        let mut present = HashSet::new();
+    fn rows(&mut self, seen: &Seen, inputs: &Result<Inputs, String>, held: &Holders, hour: i32) -> HashMap<WarId, Vec<(u64, u32)>> {
+        let mut active = HashMap::with_capacity(seen.wars.len());
         for war in &seen.wars {
             let shown = war.shown.map(|g| &seen.groups[g].blob);
+            let outside = match shown {
+                Some(blob) => {
+                    let in_group: HashSet<u32> = blob.first.iter().chain(&blob.second).copied().collect();
+                    war.viewpoint.iter().chain(&war.opposing).copied().filter(|slot| !in_group.contains(slot)).collect::<HashSet<_>>().len()
+                }
+                None => 0,
+            };
             let sides: [(&[u32], &[u32]); 2] = match shown {
                 Some(blob) => [(blob.first.as_slice(), blob.second.as_slice()), (blob.second.as_slice(), blob.first.as_slice())],
                 None => [(war.viewpoint.as_slice(), war.opposing.as_slice()), (war.opposing.as_slice(), war.viewpoint.as_slice())],
             };
+            let mut ids = Vec::new();
+            let mut seen_slots = HashSet::new();
             for (side, (own, opponents)) in sides.into_iter().enumerate() {
                 let scored = if shown.is_some() { self.side(inputs, seen, own, opponents) } else { Err(NO_GROUP.to_owned()) };
-                let mut listed = HashSet::new();
                 for (at, &slot) in own.iter().enumerate() {
-                    if !listed.insert(slot) {
+                    if !seen_slots.insert(slot) {
                         continue;
                     }
                     let Some(country) = held.country(slot) else { continue };
-                    let id = (war.index as u64) << 32 | u64::from(slot);
+                    let id = (war.id.rank(), slot);
                     let key = format!("{}:{}", war.id.text(), country.key.as_str());
-                    let mut cells = Vec::with_capacity(20);
+                    let mut cells = Vec::with_capacity(24);
                     cells.extend(country.cells.iter().cloned());
-                    cells.extend(identity_cells(war, side));
+                    cells.extend(identity_cells(war, side, hour, outside, slot));
                     match &scored {
                         Ok(scores) => cells.extend(measure_cells(scores[at])),
                         Err(why) => cells.extend((0..MEASURE_COLUMNS.len()).map(|_| Cell::Value(Value::NotRecorded(reason(why))))),
                     }
                     self.shown.set(id, RowKey::from(key.as_str()), cells);
-                    present.insert(id);
+                    ids.push(id);
                 }
             }
+            active.insert(war.id, ids);
         }
-        present
+        active
     }
 }
 
-fn identity_cells(war: &War, side: usize) -> [Cell; 4] {
+fn identity_cells(war: &War, side: usize, hour: i32, outside: usize, slot: u32) -> [Cell; 8] {
     let text = Text::new(war.id.text()).map_or_else(|_| TextValue::NotRecorded(reason("The war has no name")), TextValue::Known);
     let attacks = match war.viewpoint_attacks {
         Some(viewpoint) => Value::known(Fixed::integer(i128::from((side == 0) == viewpoint))),
@@ -294,9 +336,13 @@ fn identity_cells(war: &War, side: usize) -> [Cell; 4] {
     };
     [
         Cell::Text(text),
-        Cell::Value(Value::known(Fixed::integer(side as i128))),
+        integer(side as i64),
         Cell::Value(attacks),
-        Cell::Value(Value::known(Fixed::integer(war.participants as i128))),
+        integer(war.participants as i64),
+        integer(1),
+        integer(hour),
+        integer(outside as i64),
+        integer(slot),
     ]
 }
 
@@ -322,11 +368,13 @@ impl Fold for WarContributions {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
             self.follow = Follow::default();
+            self.end_all_active();
         }
         let read = match self.reader.read(at) {
             Ok(read) => read,
             Err(why) => {
                 self.follow.reset();
+                self.end_all_active();
                 self.refuse(format!("War contributions are not known at this hour: {why}"));
                 return;
             }
@@ -337,17 +385,28 @@ impl Fold for WarContributions {
             self.shown.refuse(None);
         }
         let held = at.holders();
-        let present = self.rows(&seen, &inputs, held);
-        let gone: Vec<u64> = self.shown.ids().filter(|id| !present.contains(id)).collect();
-        for id in gone {
-            self.shown.remove(id);
+        let next_active = self.rows(&seen, &inputs, held, at.hour);
+        let inactive = integer(0);
+        for (war_id, old_ids) in std::mem::take(&mut self.active_wars) {
+            if let Some(current_ids) = next_active.get(&war_id) {
+                for id in old_ids {
+                    if !current_ids.contains(&id) {
+                        self.shown.remove(id);
+                    }
+                }
+            } else {
+                for id in old_ids {
+                    self.shown.set_cell(id, ACTIVE_COL, inactive.clone());
+                }
+            }
         }
+        self.active_wars = next_active;
         self.shown.populate(Population { refused: held.holding().unresolved().map(|why| reason(&why)), unplaced: 0, breakdown: None });
     }
 
     fn gap(&mut self, why: &str) {
         self.follow = Follow::default();
-        self.refused = None;
+        self.end_all_active();
         self.refuse(why.to_owned());
     }
 
