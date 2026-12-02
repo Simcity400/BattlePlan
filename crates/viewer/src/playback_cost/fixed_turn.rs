@@ -1127,7 +1127,7 @@ pub fn run_fixed_turn_scenario(config: &RunConfig) -> io::Result<FixedTurnReport
         step_threads: 1,
         fetch_threads: 1,
         ahead: 2,
-        ring: 4,
+        ring: 1,
         speed: 1440.0,
         rate: 60.0,
         entering: None,
