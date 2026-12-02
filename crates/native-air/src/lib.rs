@@ -11,6 +11,10 @@ pub mod bombing_totals;
 pub mod bombing_totals_view;
 pub mod superiority;
 pub mod superiority_region;
+pub mod statistics;
+pub mod statistics_view;
+pub mod superiority_sides;
+pub mod superiority_timeline;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&aces::DATASET),
@@ -19,6 +23,8 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&bombing::DATASET),
     dataset::Registration::Chain(&bombing_totals::DATASET),
     dataset::Registration::Chain(&superiority::DATASET),
+    dataset::Registration::Chain(&statistics::DATASET),
+    dataset::Registration::Chain(&superiority_sides::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -31,4 +37,6 @@ pub static VIEWS: &[&views::View] = &[
     &losses_view::BREAKDOWN,
     &bombing_totals_view::DEFAULT,
     &superiority_region::REGION,
+    &statistics_view::DEFAULT,
+    &superiority_timeline::TIMELINE,
 ];
