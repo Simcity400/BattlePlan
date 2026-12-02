@@ -432,10 +432,10 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     let read = bake::testing::series(&campaign, reg, &instance);
 
     let h0 = &states[&BASE_HOUR];
-    let cell = |state: &State, key: &str, col: &str| {
+    fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
         let row = state.table.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing row {key}"));
         state.table.cell(row, state.table.column(col).unwrap())
-    };
+    }
     assert_eq!(cell(h0, "KQA#0/t#41", NAME.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Carbines").unwrap())));
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::STORED.key), &Cell::Value(Value::known(Fixed::new(75_000_000, 5).unwrap())), "sums both carbine variants");
     assert_eq!(cell(h0, "KQA#0/t#41", stockpile::PRODUCED.key), &Cell::Value(Value::known(Fixed::new(250_000, 5).unwrap())));
