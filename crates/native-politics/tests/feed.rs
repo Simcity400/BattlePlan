@@ -78,6 +78,14 @@ impl DefinitionSource for Content {
         Ok((id == 7).then(|| definitions::State { name_key: Ok("synth_state_glass".to_owned()) }))
     }
 
+    fn province_strategic_region(&self, _: u32) -> Result<Option<u32>, String> {
+        Ok(None)
+    }
+
+    fn province_state(&self, province: u32) -> Result<Option<u32>, String> {
+        Ok((province == 321).then_some(7))
+    }
+
     fn sprite(&self, name: &str) -> Result<Option<definitions::Sprite>, String> {
         Ok((name == "GFX_synth_win_pic").then(|| definitions::Sprite { texture: Some("gfx/zz/win.dds".to_owned()), frames: 1 }))
     }
@@ -119,6 +127,7 @@ fn names() -> Names {
     names.insert("synth_bomb", "Sun Lance");
     names.insert("synth_cat_civic", "Civic Works");
     names.insert("synth_state_glass", "Glass Coast");
+    names.insert("VOS_VICTORY_POINTS_321", "Vossic Harbor");
     names.insert("ZAR_synth_proj_prism", "Zarovian Prism");
     names.insert("VOS_COS_synth_dec_dam_zz_tidal", "Vossic Tidal Dam");
     names.insert("synth_dec_dam", "Plain Dam");
@@ -381,11 +390,14 @@ fn politics_feed_lists_nuclear_strikes_with_their_recorded_effects() {
     assert_eq!(detail(named, "War support change, percentage points")[column::AMOUNT], Cell::Value(Value::known(Fixed::from_i64(-7_500, 3).unwrap())));
     assert_eq!(detail(named, "Building levels destroyed")[column::AMOUNT], Cell::Value(Value::known(Fixed::new(25_000_000, 7).unwrap())), "building damage converted through game_model::nuclear_strikes");
     assert_eq!(words(&detail(named, "State")[column::EVENT]).as_deref(), Some("Glass Coast"));
-    assert_eq!(why(&detail(named, "Province")[column::EVENT]).as_deref(), Some(feed::PROVINCE_NAME));
+    assert_eq!(words(&detail(named, "Province")[column::EVENT]).as_deref(), Some("Vossic Harbor"));
+    assert_eq!(why(&detail(named, "Province")[column::EVENT]), None);
 
     let unnamed = strikes.iter().find(|o| o.cells[column::ACTOR] == Cell::Int(1)).expect("the second strike");
     assert!(why(&unnamed.cells[column::EVENT]).is_some_and(|why| why.contains("Nuclear type 5")), "an unnamed type is not recorded, naming why");
     assert_eq!(why(&unnamed.cells[column::TARGET]).as_deref(), Some(feed::NO_ROLE), "a province without a state has no owner");
+    assert_eq!(words(&detail(unnamed, "Province")[column::EVENT]).as_deref(), Some("Province 400"));
+    assert!(why(&detail(unnamed, "Province")[column::EVENT]).is_some_and(|why| why.contains("absent")));
     assert!(why(&detail(unnamed, "Equipment lost")[column::AMOUNT]).is_some_and(|why| why.contains("synthetic refusal (2×)")), "a refused part is not recorded with its recorded reason");
     assert!(why(&detail(unnamed, "Building levels destroyed")[column::AMOUNT]).is_some_and(|why| why.contains("building hook unread (1×)")), "refused building damage names its recorded refusal");
     assert!(why(&detail(unnamed, "Manpower lost")[column::AMOUNT]).is_some());
@@ -840,5 +852,5 @@ fn politics_feed_holds_the_bakes_property_and_its_pin() {
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "8055 bytes 5acc512418838fb44a7303fe4362b1a24342b405b38a26a683d1a3234cc9d5d1");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "7974 bytes 601fa3007eaa84ea85960ad65930d9f675f084df406fcefc1d0310756395cb56");
 }

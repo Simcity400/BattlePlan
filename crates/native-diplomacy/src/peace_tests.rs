@@ -10,7 +10,6 @@ use widget_core::model::{Cell, RowKey};
 
 use crate::peace_deals_view::{DEFAULT, peace_table};
 use crate::peace_log::*;
-use crate::places::STATE_UNNAMED;
 
 fn settlement(sequence: u64, winners: &[u32], losers: &[u32]) -> PeaceSettlementRow {
     PeaceSettlementRow { sequence, conference: Some(70 + sequence), hour: Some(0), winners: winners.to_vec(), losers: losers.to_vec(), ..PeaceSettlementRow::default() }
@@ -110,7 +109,11 @@ fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_it
     assert_eq!(shown(&failed.cells[KIND]), Some(NOT_CAPTURED));
     assert!(why(&failed.cells[TERMS]).contains("conference vanished"), "a failed capture names why: {:?}", failed.cells[TERMS]);
     let last = &page.rows[0].occurrence.children[0];
-    assert_eq!((shown(&last.cells[TERMS]), why(&last.cells[TERMS])), (Some("State 13"), STATE_UNNAMED.to_owned()), "a state the content does not name is shown by its id, partial");
+    assert_eq!(
+        (shown(&last.cells[TERMS]), why(&last.cells[TERMS])),
+        (Some("State 13"), "State 13 is absent from the recording's content definitions".to_owned()),
+        "a state the content does not name is shown by its id, partial"
+    );
 
     let mut count = |slot| baked.page(9, Ask { filter: Some(Filter::one(COUNTRY as u8, slot)), ..all() }).total;
     assert_eq!((count(1), count(3), count(4)), (2, 1, 1), "a filter matches any side");

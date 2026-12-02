@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use dataset::definitions::{Definitions, LEXICON, Lexicon};
-use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::definitions::{Definitions, LEXICON, Lexicon, ProvinceNameQuery};
+use dataset::fold::{self, Facts, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
 use dataset::log::{Amendment, Birth, IndexAdd, LogOut};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
@@ -23,7 +23,7 @@ pub static RAID_LOG: Descriptor = Descriptor {
         ColumnSpec::new("raid-type", CellKind::Text, "The raid type's localised name from RaidTargets.raid_type, LexicalTokens and raid_type_<spelling> in recorded names; partial or not recorded naming why").label("Raid"),
         ColumnSpec::new("raider", CellKind::Value, "The raiding country's canonical holder slot from Raids.parent_slot").label("Raider"),
         ColumnSpec::new("victim", CellKind::Value, "The target country's canonical holder slot from completion_country, fixed building_country, leader_country, or target province/state controller; not recorded naming why when absent").label("Target"),
-        ColumnSpec::new("place", CellKind::Text, "The target state's recorded or content-defined name; partial or not recorded naming why when only a province id or no target is recorded").label("Place"),
+        ColumnSpec::new("place", CellKind::Text, "The target province, state or strategic region name from the recording's place tables and definitions; partial with its numeric id and reason when unavailable").label("Place"),
         ColumnSpec::new("preparation", CellKind::Value, "Recorded preparation hours while preparing or ready to launch; not applicable once under way or ended; not recorded when absent").label("Preparation").unit("h"),
         ColumnSpec::new("status", CellKind::Text, "Assembling, Preparing, Ready to launch, In progress, Succeeded, Critical success, Limited success, Failed, Cancelled, or not recorded naming why").label("Status"),
         ColumnSpec::new("country", CellKind::Value, "The raider and target country holder slots known when the raid was born: the indexed column a view filters on").indexed(),
@@ -68,7 +68,6 @@ const PLACE_NOT_RECORDED: &str = "The raid's target place is not recorded";
 const NOT_PREPARING: &str = "Not preparing";
 const OUTCOME_NOT_RECORDED: &str = "Raid outcome was not recorded";
 const BLIND_ENDED: &str = "Raid outcome was not recorded while raids were not recorded";
-const NOT_TEXT: &str = "The state's recorded name is not text";
 
 const RAID_FIELDS: [&str; 7] = ["parent_slot", "phase", "outcome", "preparation_hours", "end_hour", "completion_country", "completion_recorded"];
 const TARGET_FIELDS: [&str; 9] = [
@@ -83,9 +82,9 @@ const TARGET_FIELDS: [&str; 9] = [
     "raid_type",
 ];
 const PROVINCE_FIELDS: [&str; 2] = ["state", "controller"];
-const STATE_FIELDS: [&str; 3] = ["controller", "custom_name", "owner_name"];
+const STATE_FIELDS: [&str; 4] = ["controller", "owner", "custom_name", "owner_name"];
 
-const INPUTS: [Input; 8] = [
+const INPUTS: [Input; 9] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: false },
@@ -94,6 +93,7 @@ const INPUTS: [Input; 8] = [
     Input { table: TableId::RaidTargets, columns: &TARGET_FIELDS, keyed: true },
     Input { table: TableId::Provinces, columns: &PROVINCE_FIELDS, keyed: true },
     Input { table: TableId::States, columns: &STATE_FIELDS, keyed: true },
+    Input { table: TableId::ProvinceNames, columns: &["name"], keyed: true },
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -127,13 +127,6 @@ pub fn raid_status(phase: i32, outcome: i32) -> TextValue {
             PHASE_IN_PROGRESS => known_text(STATUS_IN_PROGRESS),
             other => TextValue::NotRecorded(reason(&format!("Unsupported raid phase ({other})"))),
         }
-    }
-}
-
-fn partial_state(state: u32, why: &str) -> TextValue {
-    match Text::new(format!("State {state}")) {
-        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason(why)),
     }
 }
 
@@ -191,7 +184,8 @@ pub struct RaidLog {
     raid_cols: [usize; 7],
     target_cols: [usize; 9],
     province_cols: [usize; 2],
-    state_cols: [usize; 3],
+    state_cols: [usize; 4],
+    province_name_col: usize,
     links: HashMap<u32, u32>,
     links_complete: bool,
     live_raids: BTreeMap<u128, RawRaid>,
@@ -213,6 +207,7 @@ impl RaidLog {
             target_cols: TARGET_FIELDS.map(|name| fold::column(TableId::RaidTargets, name)),
             province_cols: PROVINCE_FIELDS.map(|name| fold::column(TableId::Provinces, name)),
             state_cols: STATE_FIELDS.map(|name| fold::column(TableId::States, name)),
+            province_name_col: fold::column(TableId::ProvinceNames, "name"),
             links: HashMap::new(),
             links_complete: false,
             live_raids: BTreeMap::new(),
@@ -283,40 +278,40 @@ impl RaidLog {
         }
     }
 
+    fn tag_of_country<'a>(&self, holding: &'a Holding, raw: u32) -> Option<&'a str> {
+        if raw == 0 || holding.refused().is_some() {
+            return None;
+        }
+        let slot = self
+            .links_complete
+            .then(|| self.links.get(&raw).copied().filter(|&s| holding.held(s)))
+            .flatten()
+            .or_else(|| holding.slots_of_id(raw).find(|&s| holding.held(s)))?;
+        match holding.holder(slot)? {
+            Holder::One { tag, .. } => Some(tag),
+            Holder::Many(_) => None,
+        }
+    }
+
     fn state_name(&mut self, state_id: u32, states: &In<'_>) -> TextValue {
         if states.complete()
             && let Some(slot) = states.find(u128::from(state_id))
         {
-            let custom = states.text(self.state_cols[1], slot);
-            let owner = states.text(self.state_cols[2], slot);
-            if let Some(bytes) = [custom, owner].into_iter().flatten().find(|b| !b.is_empty()) {
-                return std::str::from_utf8(bytes)
-                    .ok()
-                    .and_then(|s| Text::new(s).ok())
-                    .map_or_else(|| partial_state(state_id, NOT_TEXT), TextValue::Known);
+            let custom = states.text(self.state_cols[2], slot);
+            let owner = states.text(self.state_cols[3], slot);
+            if custom.is_some_and(|b| !b.is_empty()) || owner.is_some_and(|b| !b.is_empty()) {
+                return dataset::definitions::state_name(state_id, custom, owner, &self.names, &self.definitions);
             }
         }
         if let Some(cached) = self.state_names.get(&state_id) {
             return cached.clone();
         }
-        let resolved = match self.definitions.state(state_id) {
-            Ok(Some(def)) => match def.name_key {
-                Ok(key) => match self.names.text(&key) {
-                    TextValue::Known(t) => TextValue::Known(t),
-                    TextValue::Pending(why) => TextValue::Pending(why),
-                    TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => {
-                        partial_state(state_id, reason.as_str())
-                    }
-                },
-                Err(why) => partial_state(state_id, &why),
-            },
-            Ok(None) => partial_state(state_id, &format!("State {state_id} is absent from the recording's content definitions")),
-            Err(why) => partial_state(state_id, &why),
-        };
+        let resolved = dataset::definitions::state_template_name(state_id, &self.names, &self.definitions);
         self.state_names.insert(state_id, resolved.clone());
         resolved
     }
 
+    #[expect(clippy::too_many_arguments, reason = "raid target resolution reads distinct hourly input tables")]
     fn resolve_target(
         &mut self,
         key: u128,
@@ -326,6 +321,7 @@ impl RaidLog {
         targets: &In<'_>,
         provinces: &In<'_>,
         states: &In<'_>,
+        province_names: &In<'_>,
     ) -> (Cell, (Cell, Option<u64>), (Cell, bool)) {
         let mut raid_type_cell = Cell::Text(TextValue::NotRecorded(reason(TYPE_NOT_RECORDED)));
         let mut place_cell = Cell::Text(TextValue::NotRecorded(reason(PLACE_NOT_RECORDED)));
@@ -411,15 +407,39 @@ impl RaidLog {
                 None
             };
 
-            if let Some(st) = resolved_state {
-                place_cell = Cell::Text(self.state_name(st, states));
+            if let Some(p) = fallback_prov {
+                let rename = province_names
+                    .complete()
+                    .then(|| province_names.find(u128::from(p)).and_then(|pslot| province_names.text(self.province_name_col, pslot)))
+                    .flatten();
+                let (state_custom, state_owner, vp_tag) = if let Some(st) = resolved_state
+                    && states.complete()
+                    && let Some(sslot) = states.find(u128::from(st))
+                {
+                    let custom = states.text(self.state_cols[2], sslot);
+                    let owner_name = states.text(self.state_cols[3], sslot);
+                    let owner_raw = states.number(self.state_cols[1], sslot).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+                    (custom, owner_name, self.tag_of_country(holding, owner_raw))
+                } else {
+                    (None, None, None)
+                };
+                let provinces_refusal = (!provinces.complete()).then(|| provinces.refusal(TableId::Provinces));
+                place_cell = Cell::Text(dataset::definitions::province_name(
+                    ProvinceNameQuery {
+                        province: p,
+                        rename,
+                        vp_tag,
+                        state: resolved_state,
+                        state_custom,
+                        state_owner,
+                        provinces_refusal: provinces_refusal.as_deref(),
+                    },
+                    &self.names,
+                    &self.definitions,
+                ));
                 place_known = true;
-            } else if let Some(p) = fallback_prov {
-                let why = "The raid's target state was not recorded";
-                place_cell = Cell::Text(match Text::new(format!("Province {p}")) {
-                    Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
-                    Err(_) => TextValue::NotRecorded(reason(why)),
-                });
+            } else if let Some(st) = resolved_state {
+                place_cell = Cell::Text(self.state_name(st, states));
                 place_known = true;
             }
 
@@ -504,6 +524,7 @@ impl Stream for RaidLog {
         let targets = at.input(5);
         let provinces = at.input(6);
         let states = at.input(7);
+        let province_names = at.input(8);
 
         self.lexicon.hour(&tokens);
         self.update_links(&links_in);
@@ -552,7 +573,7 @@ impl Stream for RaidLog {
             } else {
                 Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)))
             };
-            let (raid_type_cell, (victim_cell, victim_slot), (place_cell, place_known)) = self.resolve_target(key, &raw, holding, &tokens, &targets, &provinces, &states);
+            let (raid_type_cell, (victim_cell, victim_slot), (place_cell, place_known)) = self.resolve_target(key, &raw, holding, &tokens, &targets, &provinces, &states, &province_names);
 
             if let Some(ep) = self.open.get_mut(&key) {
                 ep.phase = raw.phase;
