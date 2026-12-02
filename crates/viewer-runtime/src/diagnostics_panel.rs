@@ -63,7 +63,7 @@ mod tests {
     fn warning_list_uses_visuals_warn_fg_color() {
         let ctx = egui::Context::default();
         let expected = egui::Color32::from_rgb(34, 211, 238);
-        ctx.style_mut(|style| style.visuals.warn_fg_color = expected);
+        ctx.all_styles_mut(|style| style.visuals.warn_fg_color = expected);
         let warnings = vec!["synthetic warning".to_owned()];
         let mut output = ctx.run_ui(
             egui::RawInput {
