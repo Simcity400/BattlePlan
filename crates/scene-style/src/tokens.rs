@@ -2,10 +2,10 @@ use crate::appearance::Appearance;
 use crate::colour::Colour;
 use crate::generated::{
     BACKDROP_BAKE_BLUR, BACKDROP_CANVAS, BACKDROP_LIGHTS, Blurs, ColourRole, ColourRoles, Elevations, FOLLOWERS,
-    FocusRing, Followers, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_HIGHLIGHT, GLASS_SATURATION, GlassSurface,
-    Grid, MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
+    FocusRing, Followers, GATE, GLASS_EDGE, GLASS_EDGE_WIDTH, GLASS_GRAIN, GLASS_HIGHLIGHT, GLASS_LEGIBLE, GLASS_SATURATION,
+    GlassSurface, Grid, MOTIONS, Motions, Radii, Space, Strokes, TYPE_MIN_SIZE, TypeScale,
 };
-use crate::glass::{Backdrop, GlassRecipe, GlassTier};
+use crate::glass::{Backdrop, GlassRecipe, GlassTier, Material, legible_window};
 use crate::palette::{Palette, Ramp, RampKind};
 use crate::scale::Scale;
 use crate::theme::{Mode, Theme};
@@ -31,6 +31,7 @@ pub struct Tokens {
     pub motion: Motions,
     pub followers: Followers,
     pub appearance: Appearance,
+    pub materials: [Material; GlassSurface::COUNT],
 }
 
 impl Tokens {
@@ -38,10 +39,36 @@ impl Tokens {
         let appearance = *theme.appearance();
         let stroke = Strokes::at(scale);
         let radius = appearance.radii(Radii::at(scale));
+        let blur = appearance.blurs(Blurs::at(scale));
+        let elevation = Elevations::at(theme.mode(), scale);
+        let colour = *theme.colour();
+        let inks = GLASS_LEGIBLE.map(|role| colour.get(role));
+        let materials = GlassSurface::ALL.map(|surface| {
+            let spec = surface.spec();
+            let tint = colour.get(spec.tint);
+            let (window, legible) = legible_window(tint, &inks, GATE.text);
+            Material {
+                surface,
+                solid: spec.solid,
+                tint,
+                flat_tint: colour.get(spec.flat_tint),
+                blur: blur.get(spec.blur),
+                saturation: spec.saturation[usize::from(theme.mode() == Mode::Light)],
+                window,
+                legible,
+                rim: spec.rim,
+                grain: GLASS_GRAIN,
+                highlight: colour.get(GLASS_HIGHLIGHT),
+                edge: colour.get(GLASS_EDGE),
+                edge_width: stroke.get(GLASS_EDGE_WIDTH),
+                radius: radius.get(spec.radius),
+                shadow: elevation.get(spec.elevation),
+            }
+        });
         Self {
             mode: theme.mode(),
             scale,
-            colour: *theme.colour(),
+            colour,
             series: theme.series().clone(),
             sequential: theme.sequential().clone(),
             diverging: theme.diverging().clone(),
@@ -52,12 +79,13 @@ impl Tokens {
             focus_ring: FocusRing::at(scale, &stroke, &radius),
             radius,
             stroke,
-            blur: appearance.blurs(Blurs::at(scale)),
-            elevation: Elevations::at(theme.mode(), scale),
+            blur,
+            elevation,
             glass_saturation: GLASS_SATURATION,
             motion: appearance.motions(MOTIONS),
             followers: appearance.followers(FOLLOWERS),
             appearance,
+            materials,
         }
     }
 
@@ -75,12 +103,13 @@ impl Tokens {
     pub fn glass(&self, tier: GlassTier, surface: GlassSurface) -> GlassRecipe {
         let spec = surface.spec();
         let (tint, blur, saturation) = match tier {
-            GlassTier::Full => (spec.tint, self.blur.get(spec.blur), self.glass_saturation),
-            GlassTier::Flat => (spec.flat_tint, 0.0, 1.0),
+            GlassTier::Full | GlassTier::Lite => (self.colour(spec.tint), self.blur.get(spec.blur), self.glass_saturation),
+            GlassTier::Flat => (self.colour(spec.flat_tint), 0.0, 1.0),
+            GlassTier::Solid => (self.colour(spec.flat_tint).with_alpha(1.0), 0.0, 1.0),
         };
         GlassRecipe {
             tier,
-            tint: self.colour(tint),
+            tint,
             blur,
             saturation,
             highlight: self.colour(GLASS_HIGHLIGHT),
@@ -89,6 +118,10 @@ impl Tokens {
             radius: self.radius.get(spec.radius),
             shadow: self.elevation.get(spec.elevation),
         }
+    }
+
+    pub fn material(&self, surface: GlassSurface) -> Material {
+        self.materials[surface as usize]
     }
 
     pub fn backdrop(&self) -> Backdrop {

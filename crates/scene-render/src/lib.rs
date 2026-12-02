@@ -2,16 +2,18 @@ mod apply;
 mod art;
 mod backdrop;
 mod gpu;
+mod plates;
 
 pub use apply::{Buffer, PatchError};
 pub use art::ArtError;
 pub use backdrop::{BackdropSpec, Light, PassStats};
+pub use plates::{Plate, ShellGlass};
 pub use scene_style::GlassTier;
 
 use apply::{BLANK, Known, grown};
-use backdrop::{Backdrop, LiveBlur};
+use backdrop::{Backdrop, BlurShape, Live};
 use art::ArtAtlas;
-use gpu::{ArtGpu, GlyphGpu, Grow, UniformGpu, WidgetGpu};
+use gpu::{ArtGpu, BandGpu, GlyphGpu, Grow, REGIONS, UniformGpu, WidgetGpu};
 use scene_marks::record::{kind, Record, SlotRecord};
 use scene_marks::{ArtId, GlyphId, Patch, Presented, RampId, Rect};
 use scene_text::{AtlasEntry, GlyphAtlas, Ink, InkedGlyph, TextSystem};
@@ -22,7 +24,26 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub enum Layer {
     Page,
     Overlay,
+    Chrome,
+    Window,
 }
+
+impl Layer {
+    pub const ABOVE_PAGE: [Layer; 3] = [Layer::Chrome, Layer::Window, Layer::Overlay];
+
+    fn band(self) -> usize {
+        match self {
+            Layer::Page => 0,
+            Layer::Chrome => 1,
+            Layer::Window => 2,
+            Layer::Overlay => 3,
+        }
+    }
+}
+
+const BANDS: usize = 4;
+const LEGACY_SIGMA: f32 = 16.0;
+const REGION_STEP: u32 = 64;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Placement {
@@ -153,6 +174,13 @@ pub struct BlurStats {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct BlurTargets {
+    pub backdrop: usize,
+    pub live: usize,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct GpuMemory {
     pub records: u64,
     pub order: u64,
@@ -220,7 +248,15 @@ struct Dirty {
     clips: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct GlassUse {
+    sigma: f32,
+    live: bool,
+    any: bool,
+}
+
 struct Widget {
+    glass: GlassUse,
     placement: Placement,
     mirror: Presented,
     records: Range,
@@ -274,12 +310,26 @@ pub struct Renderer {
     table_dirty: bool,
     bind: Option<wgpu::BindGroup>,
     backdrop: Backdrop,
-    live: LiveBlur,
+    band_layout: wgpu::BindGroupLayout,
+    page_band: Option<wgpu::BindGroup>,
+    page_uniform: wgpu::Buffer,
+    bands: [Band; 3],
+    gens: [u64; BANDS],
+    external_still: bool,
+    last_size: (u32, u32),
     tier: GlassTier,
     text_gamma: [f32; 2],
     writes: QueueWrites,
     shadow: Shadow,
     sent_uniforms: Option<UniformGpu>,
+}
+
+struct Band {
+    live: Live,
+    uniform: wgpu::Buffer,
+    sent: Option<BandGpu>,
+    bind: Option<wgpu::BindGroup>,
+    seen: Option<(u64, Vec<[u32; 4]>, BlurShape)>,
 }
 
 #[derive(Default)]
@@ -382,11 +432,12 @@ impl Renderer {
             return Err(OptionsError::ArtPage { page: options.art_page, min: 3, max: max_side });
         }
         let limits = Limits { storage: u64::from(dl.max_storage_buffer_binding_size).min(dl.max_buffer_size), uniform: u64::from(dl.max_uniform_buffer_binding_size).min(dl.max_buffer_size) };
-        let fixed: [(&'static str, u64, u64); 4] = [
+        let fixed: [(&'static str, u64, u64); 5] = [
             ("ramps", (256 * RAMP_STRIDE * 16) as u64, limits.storage(16)),
             ("uniforms", size_of::<UniformGpu>() as u64, fits_under(limits.uniform, 16)),
             ("backdrop lights", size_of::<gpu::LightsGpu>() as u64, fits_under(limits.uniform, 16)),
             ("blur pass", size_of::<gpu::PassGpu>() as u64, fits_under(limits.uniform, 16)),
+            ("glass band", size_of::<BandGpu>() as u64, fits_under(limits.uniform, 16)),
         ];
         if let Some(&(binding, required, limit)) = fixed.iter().find(|f| f.1 > f.2) {
             return Err(OptionsError::BindingBeyondDevice { binding, required, limit });
@@ -423,8 +474,6 @@ impl Renderer {
                 storage_entry(8, wgpu::ShaderStages::FRAGMENT),
                 texture_entry(9, wgpu::TextureViewDimension::D2Array, false),
                 texture_entry(10, wgpu::TextureViewDimension::D2Array, true),
-                texture_entry(11, wgpu::TextureViewDimension::D2, true),
-                texture_entry(12, wgpu::TextureViewDimension::D2, true),
                 wgpu::BindGroupLayoutEntry {
                     binding: 13,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -433,9 +482,25 @@ impl Renderer {
                 },
             ],
         });
+        let band_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("scene glass band"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                texture_entry(1, wgpu::TextureViewDimension::D2, true),
+                texture_entry(2, wgpu::TextureViewDimension::D2, true),
+                texture_entry(3, wgpu::TextureViewDimension::D2, true),
+                texture_entry(4, wgpu::TextureViewDimension::D2, true),
+                texture_entry(5, wgpu::TextureViewDimension::D2, true),
+            ],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene marks"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&band_layout)],
             immediate_size: 0,
         });
         let marks = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -490,7 +555,16 @@ impl Renderer {
         let art_texture = array_texture(device, "scene art atlas", options.art_page, art_layers, wgpu::TextureFormat::Rgba8Unorm);
         let art = ArtAtlas::new(art_texture, options.art_page, art_layers);
         let backdrop = Backdrop::new(device, format);
-        let live = backdrop.live();
+        let band_uniform = || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("scene glass band"),
+                size: size_of::<BandGpu>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let bands = std::array::from_fn(|_| Band { live: Live::new(backdrop.chain()), uniform: band_uniform(), sent: None, bind: None, seen: None });
+        let page_uniform = band_uniform();
         Ok(Renderer {
             id: NEXT_RENDERER.fetch_add(1, Ordering::Relaxed),
             limits,
@@ -505,7 +579,13 @@ impl Renderer {
             glyph_table: Grow::new(device, "scene glyph table", storage, (16 << 10).min(limits.storage(16))),
             art_table: Grow::new(device, "scene art table", storage, (1 << 10).min(limits.storage(32))),
             backdrop,
-            live,
+            band_layout,
+            page_band: None,
+            page_uniform,
+            bands,
+            gens: [0; BANDS],
+            external_still: false,
+            last_size: (0, 0),
             marks,
             layout,
             sampler,
@@ -546,6 +626,7 @@ impl Renderer {
 
     pub fn add_widget(&mut self, placement: Placement) -> Result<WidgetId, RenderError> {
         let w = Widget {
+            glass: GlassUse::default(),
             placement,
             mirror: Presented::default(),
             records: Range::default(),
@@ -572,6 +653,7 @@ impl Renderer {
         self.widgets[index].widget = Some(w);
         self.table_dirty = true;
         self.paint.push(index as u32);
+        self.gens[placement.layer.band()] += 1;
         Ok(WidgetId { renderer: self.id, index: index as u32, generation: self.widgets[index].generation })
     }
 
@@ -586,18 +668,26 @@ impl Renderer {
     }
 
     pub fn raise(&mut self, id: WidgetId) -> Result<(), RenderError> {
-        self.live(id)?;
-        if let Some(k) = self.paint.iter().position(|&i| i == id.index) {
+        let i = self.live(id)?;
+        if let Some(k) = self.paint.iter().position(|&p| p == id.index) {
             self.paint.remove(k);
             self.paint.push(id.index);
         }
+        let band = self.widgets[i].widget.as_ref().expect("live widget").placement.layer.band();
+        self.gens[band] += 1;
         Ok(())
+    }
+
+    pub fn beneath_unchanged(&mut self) {
+        self.external_still = true;
     }
 
     pub fn set_placement(&mut self, id: WidgetId, placement: Placement) -> Result<(), RenderError> {
         let i = self.live(id)?;
         let w = self.widgets[i].widget.as_mut().expect("live widget");
         if w.placement != placement {
+            self.gens[w.placement.layer.band()] += 1;
+            self.gens[placement.layer.band()] += 1;
             w.placement = placement;
             self.table_dirty = true;
         }
@@ -621,19 +711,32 @@ impl Renderer {
         self.atlas.retry();
         self.paint.retain(|&p| p != id.index);
         self.table_dirty = true;
+        self.gens[w.placement.layer.band()] += 1;
         Ok(())
     }
 
     pub fn set_tier(&mut self, tier: GlassTier) {
-        self.tier = tier;
+        if self.tier != tier {
+            self.tier = tier;
+            self.gens[0] += 1;
+        }
+    }
+
+    pub fn tier(&self) -> GlassTier {
+        self.tier
     }
 
     pub fn set_text_gamma(&mut self, dark_ink: f32, light_ink: f32) {
-        self.text_gamma = [dark_ink, light_ink];
+        if self.text_gamma != [dark_ink, light_ink] {
+            self.text_gamma = [dark_ink, light_ink];
+            self.gens[0] += 1;
+        }
     }
 
     pub fn set_backdrop(&mut self, spec: BackdropSpec) {
-        self.backdrop.set(spec);
+        if self.backdrop.set(spec) {
+            self.gens[0] += 1;
+        }
     }
 
     pub fn set_ramp(&mut self, id: RampId, ramp: &scene_style::Ramp) {
@@ -647,6 +750,7 @@ impl Renderer {
         }
         self.ramps_dirty = true;
         self.ramps_known[usize::from(id.0)] = true;
+        self.gens[0] += 1;
     }
 
     pub fn set_art(&mut self, queue: &wgpu::Queue, id: ArtId, name: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(), ArtError> {
@@ -654,6 +758,7 @@ impl Renderer {
         if (u64::from(id.0) + 1) * size_of::<ArtGpu>() as u64 > limit {
             return Err(ArtError::IdBeyondTable { id: id.0, limit });
         }
+        self.gens[0] += 1;
         self.art.set(queue, &mut self.writes, id.0, name, width, height, rgba)
     }
 
@@ -735,6 +840,12 @@ impl Renderer {
         if patch.widget.is_some() || patch.order_len.is_some() || patch.slot_len.is_some() || patch.clips.is_some() {
             self.table_dirty = true;
         }
+        if !patch.record_runs.is_empty() || patch.pool_len.is_some() {
+            w.glass = glass_use(&w.mirror);
+        }
+        if !patch.is_empty() {
+            self.gens[w.placement.layer.band()] += 1;
+        }
         Ok(())
     }
 
@@ -747,11 +858,21 @@ impl Renderer {
     }
 
     pub fn take_queue_writes(&mut self) -> QueueWrites {
-        self.writes.take() + self.backdrop.count.writes.take() + self.live.count.writes.take()
+        let live = self.bands.iter_mut().fold(QueueWrites::default(), |acc, b| acc + b.live.count.writes.take());
+        self.writes.take() + self.backdrop.count.writes.take() + live
     }
 
     pub fn blur_stats(&self) -> BlurStats {
-        BlurStats { backdrop: self.backdrop.count.passes, live: self.live.count.passes }
+        let live = self.bands.iter().fold(PassStats::default(), |acc, b| PassStats { passes: acc.passes + b.live.count.passes.passes, allocations: acc.allocations + b.live.count.passes.allocations });
+        BlurStats { backdrop: self.backdrop.count.passes, live }
+    }
+
+    pub fn blur_targets(&self) -> BlurTargets {
+        BlurTargets {
+            backdrop: self.backdrop.targets(),
+            live: self.bands.iter().map(|b| b.live.targets()).sum(),
+            bytes: self.backdrop.bytes() + self.bands.iter().map(|b| b.live.bytes()).sum::<u64>(),
+        }
     }
 
     pub fn instance_count(&self) -> usize {
@@ -776,7 +897,7 @@ impl Renderer {
                 glyph_atlas: u64::from(self.glyph_layers) * s.page_bytes as u64,
                 art_atlas: u64::from(self.art.page) * u64::from(self.art.page) * 4 * u64::from(self.art.layers),
                 backdrop: self.backdrop.bytes(),
-                live_blur: self.live.bytes(),
+                live_blur: self.bands.iter().map(|b| b.live.bytes()).sum(),
             },
             cpu: CpuMemory {
                 mirrors: self
@@ -920,7 +1041,7 @@ impl Renderer {
                             clip_base: w.clips.base,
                             clip_count: w.mirror.clips.len() as u32,
                             slot_count: w.mirror.slots.len() as u32,
-                            overlay: u32::from(w.placement.layer == Layer::Overlay),
+                            overlay: w.placement.layer.band() as u32,
                             pad: 0,
                         }
                     }
@@ -1007,8 +1128,6 @@ impl Renderer {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let backdrop_view = self.backdrop.blurred_view();
-        let live_view = self.live.view();
         let b = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene marks"),
             layout: &self.layout,
@@ -1024,13 +1143,29 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 8, resource: self.ramps.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&glyph_view) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&art_view) },
-                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&backdrop_view) },
-                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&live_view) },
                 wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ],
         });
         self.bind = Some(b.clone());
         b
+    }
+
+    fn band_bind(&self, device: &wgpu::Device, uniform: &wgpu::Buffer, captures: &[backdrop::Capture]) -> wgpu::BindGroup {
+        let placeholder = self.backdrop.placeholder().create_view(&Default::default());
+        let views: Vec<wgpu::TextureView> = (0..REGIONS).map(|i| captures.get(i).map_or_else(|| placeholder.clone(), backdrop::Capture::view)).collect();
+        let behind = self.backdrop.blurred_view();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene glass band"),
+            layout: &self.band_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&views[0]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[1]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&views[2]) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&views[3]) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&behind) },
+            ],
+        })
     }
 
     fn draw_layer(&self, pass: &mut wgpu::RenderPass<'_>, layer: Layer) {
@@ -1043,36 +1178,92 @@ impl Renderer {
         }
     }
 
-    fn live_glass_region(&self, size: (u32, u32), margin: f32) -> Option<[u32; 4]> {
-        let mut r: Option<Rect> = None;
-        for w in self.live_widgets() {
-            if w.placement.layer != Layer::Overlay || !draws_live_glass(w, Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32)) {
+    fn page_glass(&self) -> Option<f32> {
+        let page: Vec<GlassUse> = self.live_widgets().filter(|w| w.placement.layer == Layer::Page && w.glass.any).map(|w| w.glass).collect();
+        let sigma = page.iter().map(|g| g.sigma).fold(0.0, f32::max);
+        (!page.is_empty()).then_some(if sigma > 0.0 { sigma } else { LEGACY_SIGMA })
+    }
+
+    fn plan_band(&self, layers: &[Layer], size: (u32, u32)) -> Option<(Vec<[u32; 4]>, f32)> {
+        let target = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        let margin = self.backdrop.live_margin();
+        let legacy = if margin > 0.0 { margin * 0.5 } else { LEGACY_SIGMA };
+        let mut rects: Vec<Rect> = Vec::new();
+        let mut sigma = 0.0f32;
+        for w in self.paint.iter().filter_map(|&i| self.widgets[i as usize].widget.as_ref()) {
+            if !layers.contains(&w.placement.layer) || !w.glass.live {
                 continue;
             }
-            let p = w.placement.rect;
-            r = Some(match r {
-                None => p,
-                Some(q) => Rect::new(q.x0.min(p.x0), q.y0.min(p.y0), q.x1.max(p.x1), q.y1.max(p.y1)),
-            });
+            for (quad, s) in live_glass(w, target) {
+                let (s, m) = if s > 0.0 { (s, (2.0 * s).ceil()) } else { (legacy, margin) };
+                sigma = sigma.max(s);
+                rects.push(Rect::new(quad.x0 - m, quad.y0 - m, quad.x1 + m, quad.y1 + m));
+            }
         }
-        let r = r?;
-        let x0 = (r.x0 - margin).floor().max(0.0) as u32;
-        let y0 = (r.y0 - margin).floor().max(0.0) as u32;
-        let x1 = ((r.x1 + margin).ceil() as u32).min(size.0);
-        let y1 = ((r.y1 + margin).ceil() as u32).min(size.1);
-        (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
+        if rects.is_empty() {
+            return None;
+        }
+        let regions = regions(rects, size);
+        (!regions.is_empty()).then_some((regions, sigma))
     }
 
     pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
-        if self.backdrop.bake(device, queue, encoder, target.size, self.tier == GlassTier::Full) {
-            self.bind = None;
+        if self.last_size != target.size {
+            self.last_size = target.size;
+            self.gens[0] += 1;
+        }
+        let blurs = self.tier.blurs();
+        let lite = self.tier == GlassTier::Lite;
+        let page = self.page_glass().filter(|_| blurs).map(|sigma| (sigma, lite));
+        if self.backdrop.bake(device, queue, encoder, target.size, page) {
+            self.page_band = None;
+            for b in &mut self.bands {
+                b.bind = None;
+            }
         }
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
-        let live = if self.tier == GlassTier::Full && can_copy { self.live_glass_region(target.size, self.backdrop.live_margin()) } else { None };
-        if let Some(r) = live {
-            let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
-            if self.live.ensure(device, queue, format, r, self.backdrop.saturation()) {
-                self.bind = None;
+        let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
+        let still = target.backdrop || std::mem::take(&mut self.external_still);
+        let mut fresh = [false; 3];
+        let mut source = [0, 1, 2];
+        let mut shared: Option<usize> = None;
+        for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
+            let layers = if lite { &Layer::ABOVE_PAGE[k..] } else { &Layer::ABOVE_PAGE[k..=k] };
+            let plan = if blurs && can_copy && shared.is_none() { self.plan_band(layers, target.size) } else { None };
+            if let Some(from) = shared {
+                source[k] = from;
+            } else if lite && plan.is_some() {
+                shared = Some(k);
+            }
+            let beneath: u64 = self.gens[..layer.band()].iter().sum();
+            let band = &mut self.bands[k];
+            let gpu = match &plan {
+                Some((regions, sigma)) => {
+                    let shape = BlurShape::of(*sigma, 1.0, lite);
+                    if band.live.ensure(device, queue, format, regions, shape) {
+                        band.bind = None;
+                    }
+                    let key = (beneath, regions.clone(), shape);
+                    fresh[k] = !(still && band.seen.as_ref() == Some(&key));
+                    band.seen = Some(key);
+                    let mut g = BandGpu { count: regions.len() as u32, ..BandGpu::default() };
+                    for (slot, r) in g.rects.iter_mut().zip(regions) {
+                        *slot = r.map(|v| v as f32);
+                    }
+                    g
+                }
+                None => {
+                    if band.live.clear() {
+                        band.bind = None;
+                    }
+                    band.seen = None;
+                    BandGpu::default()
+                }
+            };
+            if band.sent != Some(gpu) {
+                queue.write_buffer(&band.uniform, 0, bytemuck::bytes_of(&gpu));
+                self.writes.count(size_of::<BandGpu>() as u64);
+                band.sent = Some(gpu);
             }
         }
         let uniforms = UniformGpu {
@@ -1080,52 +1271,125 @@ impl Renderer {
             tier: match self.tier {
                 GlassTier::Full => 0,
                 GlassTier::Flat => 1,
+                GlassTier::Lite => 2,
+                GlassTier::Solid => 3,
             },
-            live: u32::from(live.is_some()),
+            pad0: 0,
             text_gamma: self.text_gamma,
-            pad: [0.0; 2],
-            live_rect: live.map_or([0.0; 4], |r| r.map(|v| v as f32)),
+            saturation: self.backdrop.saturation(),
+            pad1: 0.0,
         };
         if self.sent_uniforms.is_none_or(|s| bytemuck::bytes_of(&s) != bytemuck::bytes_of(&uniforms)) {
             self.write(queue, &self.uniforms.clone(), 0, bytemuck::bytes_of(&uniforms));
             self.sent_uniforms = Some(uniforms);
         }
         let bind = self.bind_group(device);
-        {
-            let mut pass = begin(encoder, target.view, if target.backdrop { None } else { Some(()) });
-            if target.backdrop {
-                self.backdrop.draw_sharp(&mut pass);
-            }
-            pass.set_pipeline(&self.marks);
-            pass.set_bind_group(0, &bind, &[]);
-            self.draw_layer(&mut pass, Layer::Page);
-            if live.is_none() {
-                self.draw_layer(&mut pass, Layer::Overlay);
+        if self.page_band.is_none() {
+            self.page_band = Some(self.band_bind(device, &self.page_uniform, &[]));
+        }
+        for k in 0..self.bands.len() {
+            if self.bands[k].bind.is_none() {
+                let b = self.band_bind(device, &self.bands[k].uniform, self.bands[k].live.captures());
+                self.bands[k].bind = Some(b);
             }
         }
-        if let (Some(_), Some(texture)) = (live, target.texture) {
-            self.live.capture(queue, encoder, texture, self.backdrop.saturation());
-            let mut pass = begin(encoder, target.view, Some(()));
-            pass.set_pipeline(&self.marks);
-            pass.set_bind_group(0, &bind, &[]);
-            self.draw_layer(&mut pass, Layer::Overlay);
+        let page_band = self.page_band.clone().expect("the page band is bound");
+        let band_binds: Vec<wgpu::BindGroup> = self.bands.iter().map(|b| b.bind.clone().expect("every band is bound")).collect();
+        let mut pass = begin(encoder, target.view, if target.backdrop { None } else { Some(()) });
+        if target.backdrop {
+            self.backdrop.draw_sharp(&mut pass);
+        }
+        pass.set_pipeline(&self.marks);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(1, &page_band, &[]);
+        self.draw_layer(&mut pass, Layer::Page);
+        for (k, layer) in Layer::ABOVE_PAGE.into_iter().enumerate() {
+            if fresh[k]
+                && let Some(texture) = target.texture
+            {
+                drop(pass);
+                self.bands[k].live.capture(encoder, texture);
+                pass = begin(encoder, target.view, Some(()));
+                pass.set_pipeline(&self.marks);
+                pass.set_bind_group(0, &bind, &[]);
+            }
+            pass.set_bind_group(1, &band_binds[source[k]], &[]);
+            self.draw_layer(&mut pass, layer);
         }
     }
 }
 
-fn draws_live_glass(w: &Widget, target: Rect) -> bool {
-    let m = &w.mirror;
-    if m.opacity <= 0.0 {
-        return false;
+fn glass_use(m: &Presented) -> GlassUse {
+    m.pool.iter().filter(|r| r.kind == kind::GLASS).fold(GlassUse::default(), |g, r| GlassUse { sigma: g.sigma.max(r.f[3]), live: g.live || r.f[2] > 0.5, any: true })
+}
+
+fn regions(rects: Vec<Rect>, size: (u32, u32)) -> Vec<[u32; 4]> {
+    let area = |r: &Rect| (r.x1 - r.x0).max(0.0) * (r.y1 - r.y0).max(0.0);
+    let union = |a: &Rect, b: &Rect| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1));
+    let meets = |a: &Rect, b: &Rect| a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+    let mut out: Vec<Rect> = Vec::new();
+    for r in rects {
+        let mut r = Rect::new(r.x0.max(0.0), r.y0.max(0.0), r.x1.min(size.0 as f32), r.y1.min(size.1 as f32));
+        if area(&r) <= 0.0 {
+            continue;
+        }
+        while let Some(i) = out.iter().position(|o| meets(o, &r)) {
+            r = union(&out.swap_remove(i), &r);
+        }
+        out.push(r);
     }
+    while out.len() > REGIONS {
+        let mut best = (f32::INFINITY, 0, 1);
+        for i in 0..out.len() {
+            for j in i + 1..out.len() {
+                let grown = area(&union(&out[i], &out[j])) - area(&out[i]) - area(&out[j]);
+                if grown < best.0 {
+                    best = (grown, i, j);
+                }
+            }
+        }
+        let b = out.swap_remove(best.2);
+        let a = out.swap_remove(best.1);
+        let mut r = union(&a, &b);
+        while let Some(i) = out.iter().position(|o| meets(o, &r)) {
+            r = union(&out.swap_remove(i), &r);
+        }
+        out.push(r);
+    }
+    let fit = |from: f32, to: f32, max: u32| -> (u32, u32) {
+        let a = from.floor().max(0.0) as u32;
+        let b = (to.ceil() as u32).min(max);
+        let len = (b - a).next_multiple_of(REGION_STEP).min(max);
+        let start = a.min(max - len);
+        (start, start + len)
+    };
+    let fitted = |r: &Rect| {
+        let (x0, x1) = fit(r.x0, r.x1, size.0);
+        let (y0, y1) = fit(r.y0, r.y1, size.1);
+        Rect::new(x0 as f32, y0 as f32, x1 as f32, y1 as f32)
+    };
+    let overlaps = |a: &Rect, b: &Rect| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+    let mut fit_all: Vec<Rect> = out.iter().map(fitted).collect();
+    while let Some((i, j)) = (0..fit_all.len()).flat_map(|i| (i + 1..fit_all.len()).map(move |j| (i, j))).find(|&(i, j)| overlaps(&fit_all[i], &fit_all[j])) {
+        let b = fit_all.swap_remove(j);
+        let a = fit_all.swap_remove(i);
+        fit_all.push(fitted(&union(&a, &b)));
+    }
+    let mut regions: Vec<[u32; 4]> = fit_all.iter().map(|r| [r.x0 as u32, r.y0 as u32, r.x1 as u32, r.y1 as u32]).filter(|r| r[2] > r[0] && r[3] > r[1]).collect();
+    regions.sort_unstable();
+    regions
+}
+
+fn live_glass(w: &Widget, target: Rect) -> impl Iterator<Item = (Rect, f32)> + '_ {
+    let m = &w.mirror;
     let org = w.placement.rect;
-    m.order.iter().filter(|&&o| o != BLANK).map(|&o| &m.pool[o as usize]).any(|r| {
+    m.order.iter().filter(move |_| m.opacity > 0.0).filter(|&&o| o != BLANK).map(|&o| &m.pool[o as usize]).filter_map(move |r| {
         if r.kind != kind::GLASS || r.f[2] <= 0.5 {
-            return false;
+            return None;
         }
         let s = m.slots.get(usize::from(r.slot)).copied().unwrap_or(SlotRecord::IDENTITY);
         if s.opacity <= 0.0 {
-            return false;
+            return None;
         }
         let at = |x: f32, y: f32| (org.x0 + x * s.scale[0] + s.translate[0], org.y0 + y * s.scale[1] + s.translate[1]);
         let (p, q) = (at(r.a[0], r.a[1]), at(r.a[2], r.a[3]));
@@ -1133,7 +1397,7 @@ fn draws_live_glass(w: &Widget, target: Rect) -> bool {
         let mut clip = Rect::new(org.x0.max(target.x0), org.y0.max(target.y0), org.x1.min(target.x1), org.y1.min(target.y1));
         match usize::from(r.clip) {
             0 => {}
-            c if c > m.clips.len() => return false,
+            c if c > m.clips.len() => return None,
             c => {
                 let k = m.clips[c - 1];
                 clip = Rect::new(clip.x0.max(org.x0 + k.x0), clip.y0.max(org.y0 + k.y0), clip.x1.min(org.x0 + k.x1), clip.y1.min(org.y0 + k.y1));
@@ -1141,7 +1405,7 @@ fn draws_live_glass(w: &Widget, target: Rect) -> bool {
         }
         quad = Rect::new(quad.x0.max(clip.x0), quad.y0.max(clip.y0), quad.x1.min(clip.x1), quad.y1.min(clip.y1));
         let covers_a_centre = |from: f32, to: f32| (from - 0.5).ceil() + 0.5 < to;
-        covers_a_centre(quad.x0, quad.x1) && covers_a_centre(quad.y0, quad.y1)
+        (covers_a_centre(quad.x0, quad.x1) && covers_a_centre(quad.y0, quad.y1)).then_some((quad, r.f[3]))
     })
 }
 

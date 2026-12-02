@@ -429,7 +429,7 @@ pub(crate) const RENDERER_RAMP_STOPS: usize = 16;
 pub(crate) const GATE: GateDesign = GateDesign {
     canvas: ColourRole::SurfaceCanvas,
     lights: &[ColourRole::BackdropGlowB, ColourRole::BackdropGlowA],
-    glass: [(ColourRole::GlassPanel, ColourRole::GlassPanelFlat), (ColourRole::GlassChrome, ColourRole::GlassChromeFlat), (ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat)],
+    glass: [(ColourRole::GlassPanel, ColourRole::GlassPanelFlat), (ColourRole::GlassChrome, ColourRole::GlassChromeFlat), (ColourRole::GlassOverlay, ColourRole::GlassOverlayFlat), (ColourRole::GlassPanel, ColourRole::GlassPanelFlat)],
     saturation: 1.35,
     text: 4.5,
     marks: 3.0,
@@ -974,9 +974,9 @@ impl Blurs {
 
     pub(crate) fn at(scale: Scale) -> Self {
         Self {
-            panel: scale.px(28.0),
-            chrome: scale.px(24.0),
-            overlay: scale.px(20.0),
+            panel: scale.px(16.0),
+            chrome: scale.px(16.0),
+            overlay: scale.px(16.0),
             backdrop_bake: scale.px(160.0),
         }
     }
@@ -1071,16 +1071,18 @@ pub enum GlassSurface {
     Panel,
     Chrome,
     Overlay,
+    Window,
 }
 
 impl GlassSurface {
-    pub const COUNT: usize = 3;
-    pub const ALL: [Self; 3] = [Self::Panel, Self::Chrome, Self::Overlay];
+    pub const COUNT: usize = 4;
+    pub const ALL: [Self; 4] = [Self::Panel, Self::Chrome, Self::Overlay, Self::Window];
     pub const fn name(self) -> &'static str {
         match self {
             Self::Panel => "panel",
             Self::Chrome => "chrome",
             Self::Overlay => "overlay",
+            Self::Window => "window",
         }
     }
 }
@@ -1089,6 +1091,9 @@ pub(crate) struct GlassSpec {
     pub tint: ColourRole,
     pub flat_tint: ColourRole,
     pub blur: BlurRole,
+    pub saturation: [f32; 2],
+    pub rim: f32,
+    pub solid: bool,
     pub radius: RadiusRole,
     pub elevation: ElevationRole,
 }
@@ -1100,6 +1105,9 @@ impl GlassSurface {
                 tint: ColourRole::GlassPanel,
                 flat_tint: ColourRole::GlassPanelFlat,
                 blur: BlurRole::Panel,
+                saturation: [1.08, 1.14],
+                rim: 0.6,
+                solid: false,
                 radius: RadiusRole::Panel,
                 elevation: ElevationRole::Panel,
             },
@@ -1107,6 +1115,9 @@ impl GlassSurface {
                 tint: ColourRole::GlassChrome,
                 flat_tint: ColourRole::GlassChromeFlat,
                 blur: BlurRole::Chrome,
+                saturation: [1.08, 1.14],
+                rim: 0.6,
+                solid: true,
                 radius: RadiusRole::Overlay,
                 elevation: ElevationRole::Chrome,
             },
@@ -1114,8 +1125,21 @@ impl GlassSurface {
                 tint: ColourRole::GlassOverlay,
                 flat_tint: ColourRole::GlassOverlayFlat,
                 blur: BlurRole::Overlay,
+                saturation: [1.08, 1.14],
+                rim: 0.6,
+                solid: false,
                 radius: RadiusRole::Overlay,
                 elevation: ElevationRole::Overlay,
+            },
+            Self::Window => GlassSpec {
+                tint: ColourRole::GlassPanel,
+                flat_tint: ColourRole::GlassPanelFlat,
+                blur: BlurRole::Overlay,
+                saturation: [1.08, 1.14],
+                rim: 0.6,
+                solid: false,
+                radius: RadiusRole::Overlay,
+                elevation: ElevationRole::Lifted,
             },
         }
     }
@@ -1125,6 +1149,8 @@ pub(crate) const GLASS_SATURATION: f32 = 1.35;
 pub(crate) const GLASS_HIGHLIGHT: ColourRole = ColourRole::GlassHighlight;
 pub(crate) const GLASS_EDGE: ColourRole = ColourRole::GlassEdge;
 pub(crate) const GLASS_EDGE_WIDTH: StrokeRole = StrokeRole::Hairline;
+pub(crate) const GLASS_LEGIBLE: [ColourRole; 7] = [ColourRole::TextPrimary, ColourRole::TextSecondary, ColourRole::TextTertiary, ColourRole::AccentInk, ColourRole::TextNegative, ColourRole::TextPositive, ColourRole::TextWarning];
+pub(crate) const GLASS_GRAIN: f32 = 0.0;
 pub(crate) const BACKDROP_CANVAS: ColourRole = ColourRole::SurfaceCanvas;
 pub(crate) const BACKDROP_LIGHTS: [ColourRole; 2] = [ColourRole::BackdropGlowB, ColourRole::BackdropGlowA];
 pub(crate) const BACKDROP_BAKE_BLUR: BlurRole = BlurRole::BackdropBake;
@@ -1286,7 +1312,7 @@ pub struct AxisFollower {
     pub shrink_delay_ms: u32,
 }
 
-pub(crate) const GLASS_SETTING: GlassSetting = GlassSetting { reference: 78.0, min: 40.0, max: 100.0, blur_offset: 60.0, surfaces: &[GlassSurface::Panel, GlassSurface::Overlay] };
+pub(crate) const GLASS_SETTING: GlassSetting = GlassSetting { reference: 78.0, min: 40.0, max: 100.0, blur_offset: 60.0, surfaces: &[GlassSurface::Panel, GlassSurface::Overlay, GlassSurface::Window] };
 pub(crate) const CHROME_GLASS_SETTING: GlassSetting = GlassSetting { reference: 82.4, min: 40.0, max: 100.0, blur_offset: 48.0, surfaces: &[GlassSurface::Chrome] };
 pub(crate) const RADIUS_SETTING: RadiusSetting = RadiusSetting { reference: 8.0, min: 0.0, max: 18.0, kept: &[RadiusRole::Round] };
 pub(crate) const CHART_MOTION_SETTING: ChartMotionSetting = ChartMotionSetting { snappy_ms: 90, smooth_ms: 180, cinematic_ms: 320, roles: &[MotionRole::Digit, MotionRole::Settle, MotionRole::Enter, MotionRole::Exit, MotionRole::Axis] };

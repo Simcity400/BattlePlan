@@ -1426,6 +1426,25 @@ impl SceneBuilder {
         });
     }
 
+    pub fn glass_surface(&mut self, key: Key, rect: Rect, material: &scene_style::Material) {
+        for (i, s) in material.shadow.iter().enumerate() {
+            if s.colour.alpha > 0.0 {
+                self.shadow(key.child(("shadow", i)), rect, material.radius, &Shadow { dx: s.x, dy: s.y, blur: s.blur, spread: s.spread, color: s.colour.into() });
+            }
+        }
+        self.begin(key);
+        let packed = crate::record::glass::pack(material.window, material.rim, material.solid, material.grain);
+        self.push(Record {
+            a: rect.to_array(),
+            f: [f32::from_bits(Color::from(material.highlight).0), f32::from_bits(Color::from(material.edge).0), 1.0, material.blur.max(0.0)],
+            b: [material.radius, material.edge_width, material.saturation, f32::from_bits(packed)],
+            kind: kind::GLASS,
+            color: Color::from(material.tint).0,
+            color2: Color::from(material.flat_tint).0,
+            ..Record::default()
+        });
+    }
+
     pub fn hit_area(&mut self, key: Key, rect: impl Into<Tween<Rect>>) {
         let rect = rect.into();
         if ![rect.from, rect.to].iter().flat_map(|r| r.to_array()).all(f32::is_finite) {
