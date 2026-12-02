@@ -175,6 +175,7 @@ mod tests {
                             known("Sea zone 42"),
                             known("Sunk by BNS Valkor"),
                             Cell::Empty,
+                            Cell::Key(RowKey::new("combat-ref:77")),
                         ],
                         children: Vec::new(),
                     },
