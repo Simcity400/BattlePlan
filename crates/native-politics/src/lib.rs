@@ -1,3 +1,5 @@
+pub mod command_power;
+pub mod command_power_view;
 pub mod elections;
 pub mod exiles;
 pub mod governments_in_exile;
@@ -7,12 +9,14 @@ pub mod power_spending_breakdown;
 pub mod power_spending_table;
 
 pub static DATASETS: &[dataset::Registration] = &[
+    dataset::Registration::Stream(&command_power::DATASET),
     dataset::Registration::Chain(&elections::DATASET),
     dataset::Registration::Chain(&exiles::DATASET),
     dataset::Registration::Chain(&power_spending::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
+    &command_power_view::DEFAULT,
     &next_elections::DEFAULT,
     &governments_in_exile::DEFAULT,
     &power_spending_table::POLITICAL,
