@@ -291,6 +291,7 @@ pub struct Shell {
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, CountryScope>,
     countries_asked: Option<CountryScope>,
+    choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), (Arc<dataset::State>, Arc<[views::choices::Listed]>)>,
     replace_on_open: Option<PathBuf>,
     scratch: Option<PathBuf>,
     watch_failed: Option<PathBuf>,
@@ -483,6 +484,7 @@ impl Shell {
             countries: BTreeMap::new(),
             countries_failed: BTreeMap::new(),
             countries_asked: None,
+            choice_rows: BTreeMap::new(),
             replace_on_open: None,
             scratch: None,
             watch_failed: None,
@@ -967,7 +969,8 @@ impl Shell {
         let spots = self.spots();
         let tooltips = self.tooltips();
         let tooltip_art = self.tooltip_art(&tooltips);
-        let country_flags = self.country_flags(header.as_ref());
+        let row_choices = self.row_choices();
+        let country_flags = self.country_flags(header.as_ref(), row_choices.as_ref());
         let columns = self.columns(&arrangement);
         let shown = crate::chrome::Shown {
             grid_height,
@@ -979,6 +982,7 @@ impl Shell {
             tooltips: &tooltips,
             tooltip_art: &tooltip_art,
             country_flags: &country_flags,
+            row_choices: row_choices.as_ref(),
             columns: &columns,
             cells: crate::arrange::editing(&self.app).map(|_| crate::arrange::Grid {
                 columns: arrangement.columns,
@@ -1200,12 +1204,42 @@ impl Shell {
         }).collect()
     }
 
-    fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>) -> BTreeMap<Arc<str>, egui::TextureId> {
+    fn row_choices(&mut self) -> Option<crate::arrange::RowChoices> {
+        let app_state::frame::Frames::Open { placement, .. } = self.app.frames() else {
+            self.choice_rows.clear();
+            return None;
+        };
+        let placement = *placement;
+        self.choice_rows.retain(|(at, _), _| *at == placement);
+        let view = self.app.pages().placement(placement).and_then(|placed| crate::catalogue::find(&placed.view))?;
+        let mut options = BTreeMap::new();
+        for spec in view.options {
+            let Some(choices) = spec.kind.choices() else { continue };
+            let listed = match self.dashboard.side(placement, choices.dataset) {
+                Some(views::Side::Read(state)) => match state.missing.as_deref().map(str::to_owned) {
+                    Some(why) => Err(why),
+                    None => {
+                        let held = self.choice_rows.get(&(placement, spec.name)).filter(|(held, _)| Arc::ptr_eq(held, &state)).map(|(_, listed)| Arc::clone(listed));
+                        let listed = held.unwrap_or_else(|| views::choices::listed(choices, &state).into());
+                        self.choice_rows.insert((placement, spec.name), (state, Arc::clone(&listed)));
+                        Ok(listed)
+                    }
+                },
+                Some(views::Side::Without(why)) => Err(why.to_string()),
+                None => continue,
+            };
+            options.insert(spec.name.to_owned(), listed);
+        }
+        Some(crate::arrange::RowChoices { placement, options })
+    }
+
+    fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> BTreeMap<Arc<str>, egui::TextureId> {
         if !matches!(self.app.frames(), app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, .. }) {
             return BTreeMap::new();
         }
-        let Some(header) = header else { return BTreeMap::new() };
-        let handles: Vec<Arc<str>> = header.list.iter().filter_map(|country| country.art.clone()).take(COUNTRY_FLAG_LIMIT).collect();
+        let countries = header.into_iter().flat_map(|header| header.list.iter().filter_map(|country| country.art.clone()).take(COUNTRY_FLAG_LIMIT));
+        let chosen = rows.into_iter().flat_map(|rows| rows.options.values()).filter_map(|listed| listed.as_ref().ok()).flat_map(|listed| listed.iter().filter_map(|row| row.art.as_ref().map(|art| Arc::clone(&art.handle))).take(COUNTRY_FLAG_LIMIT));
+        let handles: Vec<Arc<str>> = countries.chain(chosen).collect();
         handles
             .into_iter()
             .filter_map(|handle| match self.chrome_texture(&handle) {
@@ -2710,7 +2744,7 @@ fn classify_intent(intent: widget_core::Intent) -> IntentAction {
             FrameControl::Grip | FrameControl::Icon | FrameControl::Title => IntentAction::ChromeOnly,
         },
         Intent::State(action) => match action {
-            Action::ChooseCountry | Action::ChooseCountries => IntentAction::OpenPopover(Popover::Countries),
+            Action::ChooseCountry | Action::ChooseCountries | Action::Choose(_) => IntentAction::OpenPopover(Popover::Countries),
             Action::ChooseHolder => IntentAction::OpenPopover(Popover::Settings),
             Action::ChangeTime => IntentAction::OpenPopover(Popover::Time),
             Action::Retry(_) => IntentAction::Retry,
@@ -2873,6 +2907,7 @@ mod tests {
             (Intent::Control(FrameControl::Title), IntentAction::ChromeOnly),
             (Intent::State(Action::ChooseCountry), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseCountries), IntentAction::OpenPopover(Popover::Countries)),
+            (Intent::State(Action::Choose("Choose a faction")), IntentAction::OpenPopover(Popover::Countries)),
             (Intent::State(Action::ChooseHolder), IntentAction::OpenPopover(Popover::Settings)),
             (Intent::State(Action::ChangeTime), IntentAction::OpenPopover(Popover::Time)),
             (Intent::State(Action::Retry(Retry::Stream)), IntentAction::Retry),
