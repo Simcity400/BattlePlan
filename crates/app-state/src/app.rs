@@ -64,6 +64,7 @@ pub enum AppEvent {
     Campaign(Role, CampaignEvent),
     Bake(BakeEvent),
     Missing { role: Role, revision: String, branch: u64, from: Option<i32>, wants: Wants },
+    RetryBake { role: Role, revision: String, branch: u64, from: Option<i32>, wants: Wants },
     Damaged { role: Role, revision: String, branch: u64, part: Part },
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
     Header(Role, HeaderEvent),
@@ -135,7 +136,7 @@ impl AppEvent {
         match self {
             AppEvent::Go(_) => "navigation",
             AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
-            AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::Damaged { .. } => "bake",
+            AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => "bake",
             AppEvent::Header(..) => "header country",
             AppEvent::Map(..) => "map",
             AppEvent::Notice(_) => "notices",
@@ -566,7 +567,7 @@ impl App {
                 out.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
                 Outcome::Applied(out)
             }
-            AppEvent::Bake(BakeEvent::Held { .. } | BakeEvent::Missing(_) | BakeEvent::Damaged { .. } | BakeEvent::Tick(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Bake(BakeEvent::Held { .. } | BakeEvent::Missing(_) | BakeEvent::Retry(_) | BakeEvent::Damaged { .. } | BakeEvent::Tick(_)) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Bake(event) => {
                 let outcome = self.bakes.step(event);
                 self.baked(outcome)
@@ -574,6 +575,13 @@ impl App {
             AppEvent::Missing { role, revision, branch, from, wants } => match self.bake_key(role, revision, branch) {
                 Some((chain, recording, path)) => {
                     let outcome = self.bakes.step(BakeEvent::Missing(Order { chain, recording, path, from, wants }));
+                    self.baked(outcome)
+                }
+                None => Outcome::Ignored(Ignored::NotNow),
+            },
+            AppEvent::RetryBake { role, revision, branch, from, wants } => match self.bake_key(role, revision, branch) {
+                Some((chain, recording, path)) => {
+                    let outcome = self.bakes.step(BakeEvent::Retry(Order { chain, recording, path, from, wants }));
                     self.baked(outcome)
                 }
                 None => Outcome::Ignored(Ignored::NotNow),

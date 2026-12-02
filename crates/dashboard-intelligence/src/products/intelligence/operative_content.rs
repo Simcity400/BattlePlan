@@ -343,14 +343,7 @@ pub fn mission_variant(variant: Option<u32>) -> Result<bool, String> {
     }
 }
 
-pub fn capture_progress(captured_hour: i32, now: i32, duration: i32) -> (i32, f32) {
-    let captured_day = captured_hour.wrapping_sub(HOUR_EPOCH) / 24;
-    let now_day = now.wrapping_sub(HOUR_EPOCH) / 24;
-    let remaining = captured_day.wrapping_sub(now_day).wrapping_add(duration);
-    let elapsed = now_day.wrapping_sub(captured_day).max(0);
-    let denominator = elapsed.wrapping_add(remaining).max(1);
-    (remaining, elapsed as f32 / denominator as f32)
-}
+pub use game_model::operatives::capture_progress;
 
 pub fn capture_valid_through(now: i32) -> i32 {
     let offset = now.wrapping_sub(HOUR_EPOCH);

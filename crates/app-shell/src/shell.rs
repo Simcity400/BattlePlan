@@ -61,7 +61,7 @@ pub struct Folders {
     pub data: PathBuf,
     pub content_cache: PathBuf,
     pub documents: Documents,
-    pub baker: PathBuf,
+    pub baker: crate::bake::Baker,
     pub roots: Vec<PathBuf>,
     pub explicit_data: bool,
 }
@@ -994,6 +994,7 @@ impl Shell {
             match act {
                 Act::App(event) => self.act(*event),
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
+                Act::RetryBake => self.retry_bake(),
                 Act::CopySnapshot => {
                     let mut current = crate::snapshot::snapshot(self);
                     if let Some(fields) = current.as_object_mut() {
@@ -1321,6 +1322,8 @@ impl Shell {
         if refused.is_some() && self.refusal_offered.as_ref() != Some(&reader.id) {
             self.refusal_offered = Some(reader.id.clone());
             self.dashboard.ask_again();
+        } else if refused.is_none() && self.refusal_offered.as_ref() == Some(&reader.id) {
+            self.refusal_offered = None;
         }
         if let Some(asks) = self.dashboard.asks(&clock) {
             let (reader, branch) = (Arc::clone(&reader), branch.id);
@@ -1795,7 +1798,21 @@ impl Shell {
     }
 
     pub fn retry_widget(&mut self, index: usize) -> bool {
+        if self.app.campaigns().shown_role().and_then(|role| self.bake_of(role)).is_some_and(|launch| matches!(launch.child, app_state::bake::Child::Refused { .. })) {
+            self.retry_bake();
+        }
         self.dashboard.retry(index)
+    }
+
+    fn retry_bake(&mut self) {
+        let Some(role) = self.app.campaigns().shown_role() else { return };
+        let Some(Campaign::Open { recording, branch, .. }) = self.app.campaigns().slot(role).map(app_state::session::Slot::state) else { return };
+        let (revision, branch, from, wants) = (recording.revision.clone(), *branch, self.app.sample().map(|sample| sample.hour()), self.wants());
+        self.refusal_offered = None;
+        self.progressed_for = None;
+        self.redraw = true;
+        self.dashboard.ask_again();
+        self.act(AppEvent::RetryBake { role, revision, branch, from, wants });
     }
 
     fn chain_of(&self, role: Role) -> Option<app_state::bake::Chain> {
@@ -1834,6 +1851,7 @@ impl Shell {
             return;
         }
         self.baking = text.clone();
+        self.redraw = true;
         let about = About::Fact(BAKE.into());
         let event = match text {
             Some(text) => NoticeEvent::Post { about, text, dismissal: Dismissal::BySender },

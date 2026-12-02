@@ -1,10 +1,69 @@
 use std::collections::HashMap;
 
 pub const SCALE: i32 = 100_000;
+pub const ONE: i64 = 100_000;
 pub const SHARE_BPS_MAX: i64 = 10_000;
+pub const CONTROL_CONTESTED: u8 = 0;
+pub const CONTROL_FRIENDLY: u8 = 1;
+pub const CONTROL_ENEMY: u8 = 2;
 pub const NEGATIVE_SCORE: &str = "A naval dominance score is negative, so no share in 0..=100% is defined";
 pub const INCOMPLETE_ROSTER: &str = "country diplomacy roster ordinal is incomplete";
 pub const UNRECORDED_SCORES: &str = "A region's naval scores are not recorded on this day";
+pub const DIVISION_OVERFLOW: &str = "native regional dominance division overflows";
+
+pub fn dominance_value(minimum: i64, ratio: i64) -> i64 {
+    let (scaled, remaining) = if ratio < ONE {
+        (minimum.wrapping_mul(ratio), ONE.wrapping_sub(ratio))
+    } else {
+        (minimum.wrapping_mul(99_000), 1_000)
+    };
+    if remaining == 0 {
+        return u32::MAX as i64;
+    }
+    let quotient = scaled / ONE;
+    if (quotient as u64).wrapping_add(0x7fff_ffff_ffff_fffe) > 0xffff_ffff_ffff_fffc {
+        u32::MAX as i64
+    } else {
+        quotient.wrapping_mul(ONE) / remaining
+    }
+}
+
+pub fn quotient(numerator: i64, denominator: i64) -> Result<i64, &'static str> {
+    if denominator == 0 {
+        return Ok(ONE);
+    }
+    if (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd {
+        return Ok(0xffff_ffff);
+    }
+    numerator
+        .wrapping_mul(ONE)
+        .checked_div(denominator)
+        .ok_or(DIVISION_OVERFLOW)
+}
+
+pub fn share(friendly: i64, enemy: i64) -> Result<i64, &'static str> {
+    let denominator = friendly.wrapping_add(enemy);
+    if denominator == 0 {
+        Ok(0)
+    } else {
+        quotient(friendly, denominator)
+    }
+}
+
+pub fn control(friendly: i64, enemy: i64, minimum: i64, ratio: i64) -> Result<u8, &'static str> {
+    let threshold = dominance_value(minimum, ratio);
+    Ok(
+        if (quotient(friendly, enemy)? < ratio && quotient(enemy, friendly)? < ratio)
+            || (friendly < threshold && enemy < threshold)
+        {
+            CONTROL_CONTESTED
+        } else if friendly >= enemy {
+            CONTROL_FRIENDLY
+        } else {
+            CONTROL_ENEMY
+        },
+    )
+}
 
 pub fn activity(friendly: i64, enemy: i64) -> i128 {
     i128::from(friendly.max(0)) + i128::from(enemy.max(0))
@@ -90,5 +149,16 @@ mod tests {
         let order = ranked_regions([(9, Some(100)), (4, Some(400)), (2, Some(400)), (7, Some(0))].into_iter()).unwrap();
         assert_eq!(order, vec![2, 4, 9]);
         assert_eq!(ranked_regions([(9, Some(100)), (4, None)].into_iter()), Err(UNRECORDED_SCORES));
+
+        let big_min = (u32::MAX as i64 + 1) * ONE;
+        assert_eq!(dominance_value(big_min, 1), big_min / (ONE - 1));
+        assert_ne!(dominance_value(big_min, 1), u32::MAX as i64);
+        assert_eq!(control(100, 0, 100_000, 73_000), Ok(CONTROL_CONTESTED));
+        assert_eq!(control(300_000, 100_000, 100_000, 73_000), Ok(CONTROL_FRIENDLY));
+        assert_eq!(control(100_000, 300_000, 100_000, 73_000), Ok(CONTROL_ENEMY));
+        assert_eq!(share(300_000, 100_000), Ok(75_000));
+        assert_eq!(share(0, 0), Ok(0));
+        assert_eq!(quotient(3, 0), Ok(ONE));
+        assert_eq!(quotient(i64::MIN, 1), Ok(0xffff_ffff));
     }
 }

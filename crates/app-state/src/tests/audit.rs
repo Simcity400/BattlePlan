@@ -672,9 +672,10 @@ fn baking(app: &App, pick: u32) -> AppEvent {
     let part = Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 719 + (pick / 7 % 2) as i32 };
     let exit = Exit { code: [Some(0), Some(3), None][pick as usize / 8 % 3] };
     match (pick % 10, child) {
-        (0 | 1, Some((token, "starting" | "exited-early" | "abandoned" | "unanswered"))) => AppEvent::Bake(if pick / 10 % 3 == 0 { BakeEvent::NotStarted { token, why: "Not installed.".into() } } else { BakeEvent::Started { token, pid: 100 + pick % 50 } }),
+        (0 | 1, Some((token, "starting" | "exited-early" | "abandoned" | "unanswered"))) => AppEvent::Bake(if pick / 10 % 3 == 0 { BakeEvent::NotStarted { token, why: "Couldn’t start the background bake: Access is denied.".into() } } else { BakeEvent::Started { token, pid: 100 + pick % 50 } }),
         (0 | 1 | 2, Some((token, _))) => AppEvent::Bake(BakeEvent::Exited { token, exit }),
-        (0..=3, None) => AppEvent::Missing { role, revision, branch, from: None, wants: super::bake::wants_of(pick / 4) },
+        (0..=2, None) => AppEvent::Missing { role, revision, branch, from: None, wants: super::bake::wants_of(pick / 4) },
+        (3, None) => AppEvent::RetryBake { role, revision, branch, from: None, wants: super::bake::wants_of(pick / 4) },
         (3, Some(_)) => AppEvent::Missing { role, revision: [revision, "other".into()][pick as usize / 10 % 2].clone(), branch, from: None, wants: super::bake::wants_of(pick / 4) },
         (4, _) => [AppEvent::Campaign(role, CampaignEvent::Close), AppEvent::ChooseJoin { role, segment: "s1".into(), parent: [None, Some("p1".to_owned())][pick as usize / 10 % 2].clone() }, AppEvent::Campaign(role, CampaignEvent::ChooseBranch(u64::from(pick / 10 % 2)))][pick as usize / 20 % 3].clone(),
         (5, _) => AppEvent::Damaged { role, revision, branch, part },

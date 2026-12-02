@@ -269,7 +269,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
     events.extend(
         [
             BakeEvent::Started { token: Token::raw(4), pid: 4242 },
-            BakeEvent::NotStarted { token: Token::raw(4), why: "Not installed.".into() },
+            BakeEvent::NotStarted { token: Token::raw(4), why: "Couldn’t start the background bake: Access is denied.".into() },
             BakeEvent::Exited { token: Token::raw(4), exit: Exit { code: Some(3) } },
             BakeEvent::Exited { token: Token::raw(4), exit: Exit { code: None } },
             BakeEvent::Rebaked { token: Token::raw(5), outcome: Rebaked::Done },
@@ -279,6 +279,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
         .map(AppEvent::Bake),
     );
     events.push(AppEvent::Missing { role, revision: "abc".into(), branch: 1, from: Some(40), wants: Wants::default() });
+    events.push(AppEvent::RetryBake { role, revision: "abc".into(), branch: 1, from: Some(40), wants: Wants::default() });
     events.push(AppEvent::Damaged { role, revision: "abc".into(), branch: 1, part });
     events.extend([ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone() }, ThemeEvent::Edit(theme), ThemeEvent::Save, ThemeEvent::Cancel].map(AppEvent::Theme));
     let surfaces = [Surface::Chrome, Surface::Dashboard, Surface::Map(1), Surface::Widget(id), Surface::Text(Field::Search), Surface::Text(Field::Other(2))];
@@ -339,6 +340,7 @@ fn internal_events() -> Vec<AppEvent> {
         AppEvent::Leaving(LeavingEvent::RestartFailed),
         AppEvent::Bake(BakeEvent::Held { held: BTreeSet::new(), leaving: true }),
         AppEvent::Bake(BakeEvent::Missing(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None, wants: Wants::default() })),
+        AppEvent::Bake(BakeEvent::Retry(Order { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, recording: RecordingId("r".into()), path: "/x".into(), from: None, wants: Wants::default() })),
         AppEvent::Bake(BakeEvent::Damaged { chain: Chain { revision: "abc".into(), branch: 1, joins: BTreeMap::new() }, part: Part { dataset: "army".into(), params: Vec::new(), first: 0, last: 1 } }),
         AppEvent::Bake(BakeEvent::Tick(1.0)),
     ]
@@ -384,7 +386,7 @@ fn machine_of(event: &AppEvent) -> Option<(&'static str, &'static str)> {
         AppEvent::Leaving(event) => ("leaving", event.kind()),
         AppEvent::Theme(event) => ("theme editor", event.kind()),
         AppEvent::Input(event) => ("input", event.kind()),
-        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::Damaged { .. } => return None,
+        AppEvent::Go(_) | AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::ChooseJoin { .. } | AppEvent::Note(_) | AppEvent::ResetWidget(_) | AppEvent::ExportOf(_) | AppEvent::Leave(_) | AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::Visible(_) | AppEvent::Width(_) | AppEvent::Tick(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => return None,
     })
 }
 

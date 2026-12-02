@@ -8,6 +8,7 @@ use widget_core::Value;
 use widget_core::model::{Cell, RowKey};
 
 use crate::Cost;
+use crate::carried::Carrying;
 use crate::drive::{Feed, Folding, Readers};
 use crate::testing::{Chunking, assert_pin, check_dataset, check_units, countries_campaign, dir, fixed_campaign, hourly, instances_of, job_units, key, same, seeded};
 
@@ -494,4 +495,33 @@ fn army_part_columns_follow_the_recorded_content_order() {
         [("part:group:armour", Some(widget_core::model::Paint::Series(1))), ("part:group:infantry", Some(widget_core::model::Paint::Series(0)))],
         "parts are stored in key order, as the product has always shown them, and each is painted at its recorded content ordinal"
     );
+}
+
+fn running_units() -> Vec<(Registration, Instance)> {
+    let running = &crate::test_fold::RUNNING;
+    all_units()
+        .into_iter()
+        .filter(|(registration, _)| registration.seed() == dataset::Seed::RunStart)
+        .chain(std::iter::once((Registration::Chain(running), running.descriptor.instance(running.descriptor.defaults()))))
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
+    #[test]
+    fn a_running_total_carried_from_chunk_to_chunk_stores_what_continuous_folding_shows(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), present in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12) {
+        let campaign = plan.write();
+        let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
+        crate::carried::check(&campaign, &running_units(), &Carrying { cuts: &cuts, present: &present, kill: kill.0.then_some((kill.1, kill.2)), commit }).map_err(TestCaseError::fail)?;
+    }
+}
+
+#[test]
+fn a_running_total_carried_past_a_present_chunk_folds_each_hour_once() {
+    let hours = (0..60u8).map(|n| HourPlan::recorded(vec![Op::Factories { slot: 0, military: Some(n % 7) }])).collect();
+    let campaign = Plan::new(vec![RunPlan::new(hours)]).write();
+    let units = running_units().len() as u64;
+    let folded = crate::carried::check(&campaign, &running_units(), &Carrying { cuts: &[20, 40], present: &[0, u8::MAX], kill: None, commit: 5 }).unwrap();
+    let hours = u64::try_from(campaign.span.last() - campaign.span.first() + 1).unwrap();
+    assert_eq!(folded, units * hours, "each hour is folded once: the present chunk's hours are carried through, not replayed from the stretch's start for the chunk after it");
 }
