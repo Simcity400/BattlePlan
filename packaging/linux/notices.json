@@ -1,0 +1,54 @@
+{
+  "components": [
+    {
+      "name": "Microsoft DirectX Shader Compiler",
+      "use": "Compiles the map's shaders. libdxcompiler.so, shipped unmodified.",
+      "files": ["LICENSES/DirectXShaderCompiler-LICENSE-MS.txt", "LICENSES/DirectXShaderCompiler-LICENSE-MIT.txt", "LICENSES/DirectXShaderCompiler-LICENSE-LLVM.txt"]
+    },
+    {
+      "name": "Independent JPEG Group's libjpeg 9a",
+      "use": "The JPEG texture reader is a modified Rust adaptation. This software is based in part on the work of the Independent JPEG Group.",
+      "files": ["LICENSES/IJG-libjpeg-README.txt"]
+    },
+    {
+      "name": "PhysicsFS",
+      "use": "The archive reader is a modified Rust adaptation.",
+      "files": ["LICENSES/PhysFS-LICENSE.txt"]
+    },
+    {
+      "name": "SDL 2.0.20",
+      "use": "The map audio's sample conversion is altered from SDL's and rewritten in Rust.",
+      "files": ["LICENSES/SDL-LICENSE.txt"]
+    },
+    {
+      "name": "image (Rust library)",
+      "use": "Decodes BMP, ICO, PNG and fallback Targa textures.",
+      "files": ["LICENSES/image-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "byteorder-lite",
+      "use": "Byte-order reading, used by the image library.",
+      "files": ["LICENSES/byteorder-lite-LICENSE-MIT.txt"]
+    },
+    {
+      "name": "moxcms",
+      "use": "Colour management, used by the image library.",
+      "files": ["LICENSES/moxcms-LICENSE-BSD.txt"]
+    },
+    {
+      "name": "pxfm",
+      "use": "Mathematical functions, used by moxcms.",
+      "files": ["LICENSES/pxfm-LICENSE-BSD.txt"]
+    },
+    {
+      "name": "eframe 0.36.2",
+      "use": "The map window's framework, included in modified form.",
+      "files": ["LICENSES/eframe-LICENSE-MIT.txt", "LICENSES/eframe-LICENSE-APACHE.txt"]
+    },
+    {
+      "name": "Inter font",
+      "use": "Interface typeface, embedded in the program.",
+      "files": ["crates/scene-text/fonts/LICENSE-Inter.txt"]
+    }
+  ]
+}
