@@ -334,7 +334,8 @@ impl Months {
         for line in lines {
             let change = match (&line.spent, self.base_of(line.key, line.id)) {
                 (Ok(now), Ok(base)) => Ok(i128::from(*now) - i128::from(base)),
-                (Err(why), _) | (_, Err(ref why)) => Err(Arc::clone(why)),
+                (Err(why), _) => Err(Arc::clone(why)),
+                (_, Err(why)) => Err(why),
             };
             let kind = self.kinds.domain(definitions, line.variant);
             let slots: Vec<u32> = self.holding.slots_of_id(line.id).filter(|&slot| self.holding.held(slot)).collect();
