@@ -15,7 +15,7 @@ mod writer;
 
 pub use cache::{Cache, Eviction, OldFormats};
 pub use codec::{Codec, CodecError, RouteMismatch, check_routes};
-pub use cursor::{Cursor, Frontier, Position, Quality};
+pub use cursor::{Cursor, Frontier, Position, Quality, ReadStats};
 pub use error::Error;
 pub use format::{FORMAT_VERSION, KEYFRAME_EVERY, Span};
 pub use key::{CacheKey, ViewKey};

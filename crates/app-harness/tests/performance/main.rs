@@ -1,3 +1,6 @@
+mod fixture;
+mod runner;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 
@@ -10,11 +13,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use widget_core::{Body, Ctx};
 
+use crate::runner::{
+    ActionDecl, FixtureDecl, GENERATOR, GENERATOR_VERSION, ManyWidgetsCase, ManyWidgetsVariant, PerViewHoverCase, PerViewPlayCase,
+    PerViewScrollSortCase, PerViewScrubCase, PerViewSeekCase, PlayDecl, PlayVariant, SCHEMA, ScrubDecl, ScrollSortDecl, SeekDecl, WarmDecl,
+    run_many_widgets, run_per_view_hover, run_per_view_play, run_per_view_scroll_sort, run_per_view_scrub, run_per_view_seek,
+};
+
 const INPUT: &str = "BATTLEPLAN_PERF_INPUT";
 const OUTPUT: &str = "BATTLEPLAN_PERF_OUTPUT";
-const SCHEMA: u32 = 1;
-const GENERATOR: &str = "bake::testing::countries_campaign";
-const GENERATOR_VERSION: u32 = 1;
+const SHARED_GENERATOR: &str = "bake::testing::countries_campaign";
+const SHARED_GENERATOR_VERSION: u32 = 1;
 const SHARED_READ: &str = "engine-shared-read";
 const METRIC: &str = "scene_patch";
 
@@ -77,7 +85,7 @@ fn ordinary() -> Case {
         run: "ordinary".to_owned(),
         revision: "ordinary".to_owned(),
         profile: "ordinary".to_owned(),
-        fixture: Fixture { generator: GENERATOR.to_owned(), version: GENERATOR_VERSION, countries: 20, hours: 720 },
+        fixture: Fixture { generator: SHARED_GENERATOR.to_owned(), version: SHARED_GENERATOR_VERSION, countries: 20, hours: 720 },
         placements: vec![placed(0, "army-size/race"), placed(1, "army-size/mix")],
         warm: Warm { hour: 240, generation: 0 },
         play: Play { frames: 2, speed: 1_440.0, frame_rate: 60.0, offset: 0.5 },
@@ -211,8 +219,8 @@ fn measure(case: &Case) -> Vec<Value> {
     assert_eq!(case.schema, SCHEMA, "the perf case has schema {}, this binary reads schema {SCHEMA}", case.schema);
     assert_eq!(case.scenario, SHARED_READ, "this test measures {SHARED_READ}, not {}", case.scenario);
     assert!(
-        case.fixture.generator == GENERATOR && case.fixture.version == GENERATOR_VERSION,
-        "the fixture generator {} version {} is not supported: this binary has {GENERATOR} version {GENERATOR_VERSION}",
+        case.fixture.generator == SHARED_GENERATOR && case.fixture.version == SHARED_GENERATOR_VERSION,
+        "the fixture generator {} version {} is not supported: this binary has {SHARED_GENERATOR} version {SHARED_GENERATOR_VERSION}",
         case.fixture.generator,
         case.fixture.version
     );
@@ -308,10 +316,40 @@ fn var(name: &str) -> Option<OsString> {
     std::env::var_os(name).filter(|v| !v.is_empty())
 }
 
+fn dispatch<C: for<'de> Deserialize<'de>>(ordinary_run: impl FnOnce(), run_case: impl FnOnce(C) -> Vec<Value>) {
+    match (var(INPUT), var(OUTPUT)) {
+        (None, None) => ordinary_run(),
+        (Some(_), None) => panic!("{OUTPUT} is not set: a perf run passes both {INPUT} and {OUTPUT}"),
+        (None, Some(_)) => panic!("{INPUT} is not set: a perf run passes both {INPUT} and {OUTPUT}"),
+        (Some(input), Some(output)) => {
+            let input = input.into_string().unwrap_or_else(|_| panic!("{INPUT} is not UTF-8"));
+            let case: C = serde_json::from_str(&input).unwrap_or_else(|e| panic!("{INPUT} is not a perf case: {e}"));
+            let lines: String = run_case(case).iter().map(|record| format!("{record}\n")).collect();
+            std::fs::write(&output, lines).unwrap_or_else(|e| panic!("{OUTPUT} {} cannot be written: {e}", std::path::Path::new(&output).display()));
+        }
+    }
+}
+
+fn ordinary_fixture(countries: u32, hours: u32) -> FixtureDecl {
+    FixtureDecl {
+        generator: GENERATOR.to_owned(),
+        version: GENERATOR_VERSION,
+        countries,
+        hours,
+        table_rows: Some(countries),
+        quiet_stride: Some(4),
+        one_change_hours: Some(vec![241, 264, 288]),
+        dense_stride: Some(168),
+        gap: None,
+        reused_slot: Some([5, 60]),
+        long_labels: Some(true),
+    }
+}
+
 #[test]
 fn perf_engine_shared_read() {
-    match (var(INPUT), var(OUTPUT)) {
-        (None, None) => {
+    dispatch::<Case>(
+        || {
             let records = measure(&ordinary());
             assert_eq!(records.len(), 1 + 1 + 2 + 1);
             let play: Vec<&Value> = records.iter().filter(|r| r["phase"] == "play").collect();
@@ -321,14 +359,211 @@ fn perf_engine_shared_read() {
             for r in records.iter().filter(|r| r["record"] == "frame") {
                 println!("{SHARED_READ} ordinary {} frame {}: {METRIC} {} bytes, {} reads", r["phase"].as_str().unwrap_or_default(), r["ordinal"], r["counts"][METRIC], r["counts"]["requests"]);
             }
-        }
-        (Some(_), None) => panic!("{OUTPUT} is not set: a perf run passes both {INPUT} and {OUTPUT}"),
-        (None, Some(_)) => panic!("{INPUT} is not set: a perf run passes both {INPUT} and {OUTPUT}"),
-        (Some(input), Some(output)) => {
-            let input = input.into_string().unwrap_or_else(|_| panic!("{INPUT} is not UTF-8"));
-            let case: Case = serde_json::from_str(&input).unwrap_or_else(|e| panic!("{INPUT} is not a perf case: {e}"));
-            let lines: String = measure(&case).iter().map(|record| format!("{record}\n")).collect();
-            std::fs::write(&output, lines).unwrap_or_else(|e| panic!("{OUTPUT} {} cannot be written: {e}", std::path::Path::new(&output).display()));
-        }
-    }
+        },
+        |case| measure(&case),
+    );
+}
+
+#[test]
+fn perf_view_many_widgets_top_speed() {
+    dispatch::<ManyWidgetsCase>(
+        || {
+            let mut variants = BTreeMap::new();
+            variants.insert("default_pages".to_owned(), ManyWidgetsVariant { mode: "default_pages".to_owned(), placements: None });
+            variants.insert("generated_60".to_owned(), ManyWidgetsVariant { mode: "generated_60".to_owned(), placements: Some(63) });
+            let case = ManyWidgetsCase {
+                schema: SCHEMA,
+                scenario: "view-many-widgets-top-speed".to_owned(),
+                fixture_hash: "ordinary".to_owned(),
+                run: "ordinary".to_owned(),
+                revision: "ordinary".to_owned(),
+                profile: "ordinary".to_owned(),
+                fixture: ordinary_fixture(40, 720),
+                warm: WarmDecl { hour: 240, generation: 0 },
+                play: PlayDecl { frames: 16, speed: 1_440.0, frame_rate: 60.0, offset: 0.5 },
+                variants,
+            };
+            let summary = run_many_widgets(&case);
+            for line in &summary.diagnostics {
+                println!("{line}");
+            }
+            let first_play: Vec<&Value> = summary.records.iter().filter(|r| r["phase"] == "play").collect();
+            assert_eq!(first_play.len(), 32);
+        },
+        |case| {
+            let summary = run_many_widgets(&case);
+            for line in &summary.diagnostics {
+                eprintln!("{line}");
+            }
+            summary.records
+        },
+    );
+}
+
+#[test]
+fn perf_view_top_play() {
+    dispatch::<PerViewPlayCase>(
+        || {
+            let mut variants = BTreeMap::new();
+            variants.insert("known".to_owned(), PlayVariant { withheld: Vec::new() });
+            variants.insert("withheld".to_owned(), PlayVariant { withheld: vec!["land.army".to_owned(), "world.factories".to_owned()] });
+            let case = PerViewPlayCase {
+                schema: SCHEMA,
+                scenario: "view-top-play".to_owned(),
+                fixture_hash: "ordinary".to_owned(),
+                run: "ordinary".to_owned(),
+                revision: "ordinary".to_owned(),
+                profile: "ordinary".to_owned(),
+                fixture: ordinary_fixture(40, 720),
+                warm: WarmDecl { hour: 240, generation: 0 },
+                play: PlayDecl { frames: 4, speed: 1_440.0, frame_rate: 60.0, offset: 0.5 },
+                variants: Some(variants),
+            };
+            let records = run_per_view_play(&case, "perf_view_top_play");
+            assert_eq!(records.last().unwrap()["complete"], true);
+        },
+        |case| run_per_view_play(&case, "perf_view_top_play"),
+    );
+}
+
+#[test]
+fn perf_view_hourly_play() {
+    dispatch::<PerViewPlayCase>(
+        || {
+            let case = PerViewPlayCase {
+                schema: SCHEMA,
+                scenario: "view-hourly-play".to_owned(),
+                fixture_hash: "ordinary".to_owned(),
+                run: "ordinary".to_owned(),
+                revision: "ordinary".to_owned(),
+                profile: "ordinary".to_owned(),
+                fixture: ordinary_fixture(40, 720),
+                warm: WarmDecl { hour: 240, generation: 0 },
+                play: PlayDecl { frames: 4, speed: 60.0, frame_rate: 60.0, offset: 0.5 },
+                variants: None,
+            };
+            let records = run_per_view_play(&case, "perf_view_hourly_play");
+            assert_eq!(records.last().unwrap()["complete"], true);
+        },
+        |case| run_per_view_play(&case, "perf_view_hourly_play"),
+    );
+}
+
+#[test]
+fn perf_view_seek() {
+    dispatch::<PerViewSeekCase>(
+        || {
+            let mut f = ordinary_fixture(40, 720);
+            f.gap = Some([400, 405]);
+            let case = PerViewSeekCase {
+                schema: SCHEMA,
+                scenario: "view-seek".to_owned(),
+                fixture_hash: "ordinary".to_owned(),
+                run: "ordinary".to_owned(),
+                revision: "ordinary".to_owned(),
+                profile: "ordinary".to_owned(),
+                fixture: f,
+                warm: WarmDecl { hour: 240, generation: 0 },
+                seek: SeekDecl { targets: vec![520, 120, 402, 600] },
+            };
+            let records = run_per_view_seek(&case);
+            assert_eq!(records.last().unwrap()["complete"], true);
+        },
+        |case| run_per_view_seek(&case),
+    );
+}
+
+#[test]
+fn perf_view_scrub() {
+    dispatch::<PerViewScrubCase>(
+        || {
+            let case = PerViewScrubCase {
+                schema: SCHEMA,
+                scenario: "view-scrub".to_owned(),
+                fixture_hash: "ordinary".to_owned(),
+                run: "ordinary".to_owned(),
+                revision: "ordinary".to_owned(),
+                profile: "ordinary".to_owned(),
+                fixture: ordinary_fixture(40, 720),
+                warm: WarmDecl { hour: 240, generation: 0 },
+                scrub: ScrubDecl { targets: vec![250, 260, 290, 270] },
+            };
+            let records = run_per_view_scrub(&case);
+            assert_eq!(records.last().unwrap()["complete"], true);
+        },
+        |case| run_per_view_scrub(&case),
+    );
+}
+
+#[test]
+fn perf_view_hover() {
+    dispatch::<PerViewHoverCase>(
+        || {
+            let case = PerViewHoverCase {
+                schema: SCHEMA,
+                scenario: "view-hover".to_owned(),
+                fixture_hash: "ordinary".to_owned(),
+                run: "ordinary".to_owned(),
+                revision: "ordinary".to_owned(),
+                profile: "ordinary".to_owned(),
+                fixture: ordinary_fixture(40, 720),
+                warm: WarmDecl { hour: 240, generation: 0 },
+                hover: ActionDecl { turns: 4 },
+            };
+            let records = run_per_view_hover(&case);
+            assert_eq!(records.last().unwrap()["complete"], true);
+        },
+        |case| run_per_view_hover(&case),
+    );
+}
+
+#[test]
+fn perf_view_scroll_sort() {
+    dispatch::<PerViewScrollSortCase>(
+        || {
+            let case = PerViewScrollSortCase {
+                schema: SCHEMA,
+                scenario: "view-scroll-sort".to_owned(),
+                fixture_hash: "ordinary".to_owned(),
+                run: "ordinary".to_owned(),
+                revision: "ordinary".to_owned(),
+                profile: "ordinary".to_owned(),
+                fixture: ordinary_fixture(40, 720),
+                warm: WarmDecl { hour: 240, generation: 0 },
+                actions: ScrollSortDecl { scroll_turns: 2, sort_turns: 2 },
+            };
+            let records = run_per_view_scroll_sort(&case);
+            assert_eq!(records.last().unwrap()["complete"], true);
+        },
+        |case| run_per_view_scroll_sort(&case),
+    );
+}
+
+#[test]
+fn perf_repeated_1500_row_traversal_is_detected() {
+    let view = catalogue::view("army-size", "table").expect("army-size/table");
+    let options = fixture::default_options(view, "K000");
+    let cfg = fixture::FixtureConfig::mod_default(1_500, 720);
+    let span = timeline::Span::new(0, 719).expect("span");
+    let mut page = Page::new(vec![Placement { key: 0, view, options, rect: Rect::new(0.0, 0.0, 640.0, 360.0) }], span).expect("page");
+    let units = fixture::collect_units(&page);
+    let built = fixture::build_fixture("repeat-1500", &cfg, &units);
+    let mut store = Store::new(built.cache.clone(), built.recording.clone(), built.span, catalogue::dataset);
+    let text = TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 0);
+    let views = vec![view.id()];
+    let mut prev = vec![dashboard_engine::Work::default()];
+
+    let warm = Clock { position: 240.0, speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    let f0 = app_harness::dashboard::step_counted(&mut page, &mut store, &cx, &warm, 0.0, Fades::NONE, &views, &mut prev);
+    assert_eq!(f0.placements[0].body, Body::Picture);
+    assert_eq!(f0.stats.rows_projected, 1_500, "initial projection visits all 1,500 rows once");
+
+    let next_quiet = Clock { position: 265.0, speed: 1_440.0, frame_rate: 60.0, playing: true, generation: 0 };
+    let f1 = app_harness::dashboard::step_counted(&mut page, &mut store, &cx, &next_quiet, 1.0 / 60.0, Fades::NONE, &views, &mut prev);
+    assert_eq!(f1.placements[0].body, Body::Picture);
+    assert_eq!(f1.stats.rows_projected, 1_500, "repeating a 1,500-row table traversal on a quiet hour is detected in raw counts");
+    assert_eq!(page.hosted(0).work().rows_projected, 3_000, "cumulative raw count reflects both 1,500-row traversals");
 }

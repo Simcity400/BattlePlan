@@ -1217,3 +1217,41 @@ fn presentation_sets_custom_title_country_chip_and_zoom_without_dropping_view_sw
     let lines = semantics.iter().find(|n| n.role == scene_marks::Role::Button && n.name == "Lines").expect("view switch button");
     assert_eq!(page.activate(0, &kit.cx(), lines.key), vec![widget_core::Intent::SetView(1)]);
 }
+
+#[test]
+fn a_repeated_1500_row_traversal_is_detected_in_raw_work_counts() {
+    let kit = Kit::new();
+    let rows = 1_500usize;
+    let make = |hour: i32| -> Arc<State> {
+        let mut table = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+        for i in 0..rows {
+            let tag = format!("K{i:04}");
+            let name = TextValue::from_option(Some(&tag), Reason::new("no name").unwrap());
+            table.push(RowKey::new(tag), vec![Cell::Text(name), Cell::Paint(Paint::Series((i % 20) as u8)), Cell::Empty, Cell::Value(Value::known(Fixed::from(i as i64 + i64::from(hour))))]).unwrap();
+        }
+        Arc::new(State::new(table))
+    };
+    let mut page = Page::new(
+        vec![Placement { key: 1, view: &COUNTED, options: COUNTED.options(Vec::new()).unwrap(), rect: Rect::new(0.0, 0.0, 640.0, 360.0) }],
+        timeline::Span::new(0, 5_000).unwrap(),
+    )
+    .unwrap();
+    let state = make(100);
+    let at = clock(100.0, 0.0, false, 0);
+    for request in page.requests(&at) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 100, quality: Quality::Exact, content: Content::Table(Arc::clone(&state)) } });
+    }
+    let first = page.update(&kit.cx(), &at, 0.0, Fades::NONE, |_, _| {});
+    assert_eq!(first.projections, 1);
+    assert_eq!(first.rows_projected, rows as u64);
+    assert_eq!(first.rows_visited(), rows as u64);
+
+    let repeat = clock(124.0, 1_440.0, true, 0);
+    for request in page.requests(&repeat) {
+        page.deliver(Delivery { request, found: Found::Reading { shows: 124, quality: Quality::Exact, content: Content::Table(Arc::clone(&state)) } });
+    }
+    let second = page.update(&kit.cx(), &repeat, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(second.projections, 1, "a non-restamping table projects again even on an identical Arc<State>");
+    assert_eq!(second.rows_projected, rows as u64);
+    assert_eq!(page.hosted(0).work().rows_projected, (rows * 2) as u64, "the repeated 1,500-row traversal is visible in raw work counts");
+}
