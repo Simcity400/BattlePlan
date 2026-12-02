@@ -192,7 +192,7 @@ mod tests {
         let main_at_hour = |h: i32| {
             let mut held = BTreeMap::new();
             if let Some(dark) = read.dark(h) {
-                held.insert(RECORDED, Held::Dark(dark));
+                held.insert(RECORDED, Held::Dark(dark.clone()));
             } else {
                 for (hs, ss) in [(0, 2), (0, 3), (1, 4), (1, UNLINKED_SOURCE)] {
                     let k = part_key(hs, ss);
