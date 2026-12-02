@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
-use dataset::parts::{self, ART, NAME, PAINT, PART, Row, VALUE};
+use dataset::parts::{self, Row, VALUE};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::{TableId, TerritoryTotalRow};
+use views::breakdown::{self, Look, Part};
 use views::{Beside, Family, Options, Program, Read, View};
-use widget_breakdown::{BreakdownBuilder, BreakdownModel, Who};
+use widget_breakdown::{BreakdownModel, Form, Who};
 use widget_core::model::{Cell, Column, Valid};
 use widget_core::{Fixed, Format, TextValue, Value};
 
@@ -202,66 +203,42 @@ impl Fold for TerritoryShare {
     }
 }
 
-const NOT_PARTS: &str = "The dataset is not a parts table";
 const UNHELD_NAME: &str = "Held by no country";
-
-fn text(cell: &Cell) -> Option<&str> {
-    match cell {
-        Cell::Text(text) => text.text().map(|t| t.as_str()),
-        _ => None,
-    }
-}
+const SHARE_LOOK: Look = Look::world("Controlled", NO_WORLD).unit("states");
 
 pub fn share(state: &State, hour: i32) -> Result<Valid<BreakdownModel>, String> {
-    let t = &state.table;
-    let column = |key: &str| t.column(key).ok_or(NOT_PARTS);
-    let (part, name, value) = (column(PART.key)?, column(NAME.key)?, column(VALUE)?);
-    let (paint, art) = (column(PAINT.key)?, column(ART.key)?);
-    let mut b = BreakdownBuilder::parts(hour, "Controlled", Format::Integer);
-    b.unit("states");
-    let whole = (0..t.len()).find(|&i| text(t.cell(i, part)).is_none()).and_then(|i| t.cell(i, value).value().cloned());
-    let whole = whole.unwrap_or_else(|| Value::NotRecorded(reason(NO_WORLD)));
-    b.whole(whole.clone());
-    let mut known: Vec<(Fixed, usize)> = Vec::new();
-    let mut unread: Vec<usize> = Vec::new();
-    for i in (0..t.len()).filter(|&i| text(t.cell(i, part)).is_some()) {
-        match t.cell(i, value).value().and_then(Value::exact) {
+    let mut parts = breakdown::read(&SHARE_LOOK, &Options::defaults(&[]), state)?;
+    let mut known: Vec<(Fixed, usize, Part)> = Vec::new();
+    let mut unread: Vec<Part> = Vec::new();
+    for (at, part) in parts.parts.into_iter().enumerate() {
+        match part.value.exact() {
             Some(n) if n.is_zero() => {}
-            Some(n) => known.push((n, i)),
-            None => unread.push(i),
+            Some(n) => known.push((n, at, part)),
+            None => unread.push(part),
         }
     }
     known.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    let who = |i: usize| {
-        let named = match t.cell(i, name) {
-            Cell::Text(text) => text.clone(),
-            _ => TextValue::NotRecorded(reason(NO_TAG)),
-        };
-        let who = match t.cell(i, paint) {
-            Cell::Paint(p) => Who::new(named, *p),
-            _ => Who::unpainted(named),
-        };
-        match t.cell(i, art) {
-            Cell::Art(a) => who.art(a.clone()),
-            _ => who,
-        }
-    };
-    let key = |i: usize| text(t.cell(i, part)).unwrap_or_default().to_owned();
     let mut held = Fixed::integer(0);
-    for &(n, i) in &known {
+    let mut ordered = Vec::with_capacity(known.len() + unread.len() + 1);
+    for (n, _, part) in known {
         held = held.checked_add(n).map_err(|_| "The territory held does not fit a number the breakdown can show".to_owned())?;
-        b.part(&key(i), who(i), Value::known(n));
+        ordered.push(part);
     }
-    if let (Some(world), true) = (whole.exact(), unread.is_empty()) {
+    if let (Some(world), true) = (parts.whole.exact(), unread.is_empty()) {
         let left = world.checked_sub(held).map_err(|_| "The territory no country holds does not fit a number the breakdown can show".to_owned())?;
         if left > Fixed::integer(0) {
-            b.part(UNHELD, Who::unpainted(TextValue::from_option(Some(UNHELD_NAME), reason(NO_WORLD))), Value::known(left));
+            ordered.push(Part {
+                key: UNHELD.to_owned(),
+                who: Who::unpainted(TextValue::from_option(Some(UNHELD_NAME), reason(NO_WORLD))),
+                value: Value::known(left),
+                note: None,
+                children: Vec::new(),
+            });
         }
     }
-    for &i in &unread {
-        b.part(&key(i), who(i), t.cell(i, value).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_RECORDED))));
-    }
-    b.build().map_err(|e| e.to_string())
+    ordered.extend(unread);
+    parts.parts = ordered;
+    breakdown::build(&SHARE_LOOK, Form::Parts, parts, hour)
 }
 
 fn project(_: &Options, state: &State, _: &views::Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, String> {
