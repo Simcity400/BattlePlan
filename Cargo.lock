@@ -13872,6 +13872,7 @@ dependencies = [
  "replay-recording",
  "replay-settings",
  "replay-tools",
+ "scene-style",
  "serde",
  "serde_json",
  "sha2",

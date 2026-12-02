@@ -435,3 +435,23 @@ fn every_face_a_text_system_registers_is_a_bundled_font() {
     assert_eq!(inner.fonts.primary().name, bundled.iter().find(|f| f.role == crate::FontRole::Primary).map(|f| f.name).unwrap_or_default());
     assert_eq!(bundled.iter().filter(|f| f.role == crate::FontRole::Primary).count(), 1);
 }
+
+#[test]
+fn tabular_primary_font_maps_ascii_digits_to_equal_width_tnum_glyphs_at_every_weight() {
+    use skrifa::instance::Size;
+    use skrifa::{FontRef, MetadataProvider, Tag};
+
+    let bytes = crate::tabular_primary_font().expect("primary font produces a tabular variant");
+    let font = FontRef::new(&bytes).expect("tabular font parses");
+    assert!(font.axes().iter().any(|axis| axis.tag() == Tag::new(b"wght")), "weight axis is preserved");
+    let map = font.charmap();
+    for weight in [400.0f32, 600.0, 800.0] {
+        let loc = font.axes().location([("wght", weight)]);
+        let metrics = font.glyph_metrics(Size::new(17.0), &loc);
+        let one = metrics.advance_width(map.map('1').unwrap()).unwrap();
+        for digit in '0'..='9' {
+            let adv = metrics.advance_width(map.map(digit).unwrap()).unwrap();
+            assert!((adv - one).abs() < 1e-3, "weight {weight}: digit {digit} advance {adv} != {one}");
+        }
+    }
+}

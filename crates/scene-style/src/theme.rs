@@ -100,6 +100,7 @@ pub(crate) enum Source {
     Literal { srgb: Srgb8, alpha: f32, rule: Rule },
     Input { input: Input, alpha: Option<f32> },
     Role { role: ColourRole, alpha: Option<f32> },
+    Floored { role: ColourRole, alpha: Option<f32>, floor: Floor },
     Ramp { ramp: RampKind, step: usize },
 }
 
@@ -237,7 +238,7 @@ impl ModeDesign<'_> {
         match self.sources[role as usize] {
             Source::Literal { srgb, alpha, .. } => Colour::new(srgb, alpha),
             Source::Input { input, alpha } => Colour::new(inputs.input(input), alpha.unwrap_or(1.0)),
-            Source::Role { role, alpha } => {
+            Source::Role { role, alpha } | Source::Floored { role, alpha, .. } => {
                 let c = self.reference_value(role);
                 alpha.map_or(c, |a| c.with_alpha(a))
             }
@@ -408,6 +409,11 @@ impl<'a> Derivation<'a> {
                 let c = self.get(role);
                 alpha.map_or(c, |a| c.with_alpha(a))
             }
+            Source::Floored { role: from, alpha, floor } => {
+                let c = self.get(from);
+                let a = alpha.unwrap_or(c.alpha);
+                Colour::new(self.solve(role, c.srgb, a, floor)?, a)
+            }
             Source::Ramp { ramp, step } => match ramp {
                 RampKind::Sequential => self.sequential.steps()[step],
                 RampKind::Diverging => Colour::opaque(self.design.diverging[step]),
@@ -513,8 +519,14 @@ impl<'a> Derivation<'a> {
         realias(colours);
         let canvas = self.inputs.canvas.oklab();
         for &role in order {
-            let Source::Literal { rule: Rule { fade, floor: Some(floor), .. }, .. } = self.design.sources[role as usize] else { continue };
-            let c = colours[role as usize];
+            let (c, fade, floor) = match self.design.sources[role as usize] {
+                Source::Literal { rule: Rule { fade, floor: Some(floor), .. }, .. } => (colours[role as usize], fade, floor),
+                Source::Floored { role: from, alpha, floor } => {
+                    let base = colours[from as usize];
+                    (alpha.map_or(base, |a| base.with_alpha(a)), false, floor)
+                }
+                _ => continue,
+            };
             let solved = if fade {
                 let mixed = Colour::from_oklab(canvas.mix(c.srgb.oklab(), amount), c.alpha).srgb;
                 self.refloor(role, mixed, c.alpha, floor, colours)?

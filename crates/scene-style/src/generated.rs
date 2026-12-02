@@ -5,7 +5,7 @@ use crate::gate::{GateDesign, Ground, Pairing, PairingInk as Ink};
 use crate::glass::ShadowLayer;
 use crate::motion::{CubicBezier, Easing, Motion};
 use crate::palette::RampKind;
-use crate::scale::{ByDensity, Scale};
+use crate::scale::{ByDensity, Density, Scale};
 use crate::theme::{Anchor, Floor, FloorOn, Input, Keep, Mode, Rule, Source, ThemeInputs};
 use crate::type_scale::TypeStyle;
 
@@ -331,7 +331,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 47]; 2] = [
         Source::Literal { srgb: Srgb8::new(255, 107, 114), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Literal { srgb: Srgb8::new(254, 154, 0), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(34, 197, 94), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Positive)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
-        Source::Literal { srgb: Srgb8::new(254, 154, 0), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Warning)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } },
         Source::Role { role: ColourRole::TextTertiary, alpha: None },
         Source::Literal { srgb: Srgb8::new(245, 245, 245), alpha: 0.3, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(245, 245, 245), alpha: 0.03, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
@@ -380,7 +380,7 @@ pub(crate) const COLOUR_SOURCES: [[Source; 47]; 2] = [
         Source::Literal { srgb: Srgb8::new(212, 32, 32), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Negative)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
         Source::Literal { srgb: Srgb8::new(180, 83, 9), alpha: 1.0, rule: Rule { keep: Keep::Fixed, floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(21, 128, 61), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Positive)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
-        Source::Literal { srgb: Srgb8::new(180, 83, 9), alpha: 1.0, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::Warning)), floor: Some(Floor { ratio: 4.5, on: FloorOn::Panels }), fade: false } },
+        Source::Floored { role: ColourRole::Warning, alpha: None, floor: Floor { ratio: 4.5, on: FloorOn::Panels } },
         Source::Role { role: ColourRole::TextTertiary, alpha: None },
         Source::Literal { srgb: Srgb8::new(39, 39, 42), alpha: 0.32, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
         Source::Literal { srgb: Srgb8::new(39, 39, 42), alpha: 0.025, rule: Rule { keep: Keep::Offset(Anchor::Role(ColourRole::TextPrimary)), floor: None, fade: false } },
@@ -581,6 +581,8 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "chrome.overlayQuietInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Backdrop, &[(ColourRole::GlassOverlayFlat, 1.0)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::GlassOverlayFlat, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.positiveInk", ink: Ink::Role(ColourRole::TextPositive), text: true, on: &[(Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::GlassOverlayFlat, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.negativeInk", ink: Ink::Role(ColourRole::TextNegative), text: true, on: &[(Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::GlassOverlayFlat, 1.0)])], opacity: 1.0 },
+        Pairing { name: "chrome.warningMark", ink: Ink::Role(ColourRole::Warning), text: false, on: &[(Ground::Glass(GlassSurface::Overlay), &[]), (Ground::Backdrop, &[(ColourRole::GlassOverlayFlat, 1.0)])], opacity: 1.0 },
+        Pairing { name: "chrome.warningInk", ink: Ink::Role(ColourRole::TextWarning), text: true, on: &[(Ground::Glass(GlassSurface::Overlay), &[]), (Ground::Backdrop, &[(ColourRole::GlassOverlayFlat, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.noticeInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::Warning, 0.14)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::GlassOverlayFlat, 1.0), (ColourRole::SurfaceCanvas, 1.0), (ColourRole::Warning, 0.14)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::Warning, 0.14)])], opacity: 1.0 },
         Pairing { name: "chrome.errorInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Chrome), &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::Negative, 0.14)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::GlassOverlayFlat, 1.0), (ColourRole::SurfaceCanvas, 1.0), (ColourRole::Negative, 0.14)]), (Ground::Backdrop, &[(ColourRole::SurfaceCanvas, 1.0), (ColourRole::Negative, 0.14)]), (Ground::Backdrop, &[(ColourRole::GlassOverlayFlat, 1.0), (ColourRole::SurfaceCanvas, 1.0), (ColourRole::Negative, 0.14)]), (Ground::Backdrop, &[(ColourRole::GlassOverlayFlat, 1.0)])], opacity: 1.0 },
         Pairing { name: "chrome.transportMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControl, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Chrome), &[(ColourRole::FillPress, 1.0)])], opacity: 1.0 },
@@ -775,6 +777,9 @@ impl Grid {
         }
     }
 }
+
+pub const CONTROL_DENSITY: Density = Density::Normal;
+pub const CONTROL_DENSITY_SCALE: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RadiusRole {
@@ -1378,15 +1383,15 @@ pub struct FrameStyle {
 impl FrameStyle {
     pub(crate) fn at(scale: Scale) -> Self {
         Self {
-            header_height: scale.px(38.0),
+            header_height: scale.px(38.0 * CONTROL_DENSITY_SCALE),
             header_pad_left: scale.px(10.0),
             header_pad_right: scale.px(6.0),
             icon_size: scale.px(16.0),
             title_gap: scale.px(8.0),
-            control_height: scale.px(24.0),
+            control_height: scale.px(24.0 * CONTROL_DENSITY_SCALE),
             control_gap: scale.px(4.0),
-            menu_width: scale.px(24.0),
-            hit_target: scale.px(32.0),
+            menu_width: scale.px(24.0 * CONTROL_DENSITY_SCALE),
+            hit_target: scale.px(32.0 * CONTROL_DENSITY_SCALE),
             title_keep_ratio: 0.7,
             body_pad_x: scale.px(10.0),
             body_pad_top: scale.px(1.0),
@@ -1394,7 +1399,7 @@ impl FrameStyle {
             state_icon_disc: scale.px(28.0),
             state_max_width: scale.px(360.0),
             state_line_gap: scale.px(4.0),
-            state_button_height: scale.px(26.0),
+            state_button_height: scale.px(26.0 * CONTROL_DENSITY_SCALE),
             held_opacity: 0.55,
             held_badge_delay_ms: 400,
             title_font: TypeRole::Title,
@@ -1681,8 +1686,8 @@ impl TableStyle {
             text_width: scale.px(150.0),
             wide_width: scale.px(220.0),
             action_width: scale.px(76.0),
-            action_height: scale.px(22.0),
-            action_pad_x: scale.px(10.0),
+            action_height: scale.px(22.0 * CONTROL_DENSITY_SCALE),
+            action_pad_x: scale.px(10.0 * CONTROL_DENSITY_SCALE),
             mark_width: scale.px(52.0),
             mark_art: scale.px(26.0),
             date_width: scale.px(116.0),
@@ -3397,6 +3402,16 @@ pub struct ChromeStyle {
     pub tab_pad_x: f32,
     pub tab_gap: f32,
     pub tab_track_pad: f32,
+    pub title_bar_height: f32,
+    pub header_flag_width: f32,
+    pub header_flag_height: f32,
+    pub timeline_mark_min_width: f32,
+    pub transport_slider_min_width: f32,
+    pub sidebar_compact_width: f32,
+    pub compact_below: f32,
+    pub min_content_width: f32,
+    pub page_pad_x: f32,
+    pub empty_page_pad_y: f32,
     pub modal_width: f32,
     pub modal_pad_x: f32,
     pub modal_pad_y: f32,
@@ -3478,6 +3493,8 @@ pub struct ChromeStyle {
     pub overlay_quiet_ink: ColourRole,
     pub positive_ink: ColourRole,
     pub negative_ink: ColourRole,
+    pub warning_mark: ColourRole,
+    pub warning_ink: ColourRole,
     pub notice_band: ColourRole,
     pub notice_ink: ColourRole,
     pub error_band: ColourRole,
@@ -3493,20 +3510,30 @@ pub struct ChromeStyle {
 impl ChromeStyle {
     pub(crate) fn at(scale: Scale) -> Self {
         Self {
-            button_height: scale.px(32.0),
-            button_small_height: scale.px(28.0),
-            button_pad_x: scale.px(12.0),
-            button_small_pad_x: scale.px(10.0),
-            button_gap: scale.px(8.0),
-            icon_button_size: scale.px(30.0),
-            field_height: scale.px(32.0),
-            field_pad_x: scale.px(10.0),
-            row_height: scale.px(28.0),
-            row_pad_x: scale.px(8.0),
-            tab_height: scale.px(26.0),
-            tab_pad_x: scale.px(11.0),
+            button_height: scale.px(32.0 * CONTROL_DENSITY_SCALE),
+            button_small_height: scale.px(28.0 * CONTROL_DENSITY_SCALE),
+            button_pad_x: scale.px(12.0 * CONTROL_DENSITY_SCALE),
+            button_small_pad_x: scale.px(10.0 * CONTROL_DENSITY_SCALE),
+            button_gap: scale.px(8.0 * CONTROL_DENSITY_SCALE),
+            icon_button_size: scale.px(30.0 * CONTROL_DENSITY_SCALE),
+            field_height: scale.px(32.0 * CONTROL_DENSITY_SCALE),
+            field_pad_x: scale.px(10.0 * CONTROL_DENSITY_SCALE),
+            row_height: scale.px(28.0 * CONTROL_DENSITY_SCALE),
+            row_pad_x: scale.px(8.0 * CONTROL_DENSITY_SCALE),
+            tab_height: scale.px(26.0 * CONTROL_DENSITY_SCALE),
+            tab_pad_x: scale.px(11.0 * CONTROL_DENSITY_SCALE),
             tab_gap: scale.px(2.0),
             tab_track_pad: scale.px(3.0),
+            title_bar_height: scale.px(38.0 * CONTROL_DENSITY_SCALE),
+            header_flag_width: scale.px(16.0),
+            header_flag_height: scale.px(11.0),
+            timeline_mark_min_width: scale.px(3.0),
+            transport_slider_min_width: scale.px(32.0),
+            sidebar_compact_width: scale.px(200.0),
+            compact_below: scale.px(900.0),
+            min_content_width: scale.px(200.0),
+            page_pad_x: scale.px(32.0),
+            empty_page_pad_y: scale.px(28.0),
             modal_width: scale.px(440.0),
             modal_pad_x: scale.px(32.0),
             modal_pad_y: scale.px(28.0),
@@ -3534,7 +3561,7 @@ impl ChromeStyle {
             tooltip_mark_gap: scale.px(4.0),
             scroll_bar_width: scale.px(4.0),
             transport_mark_size: scale.px(10.0),
-            transport_height: scale.px(44.0),
+            transport_height: scale.px(44.0 * CONTROL_DENSITY_SCALE),
             transport_bar_width: scale.px(3.0),
             combo_width: scale.px(140.0),
             page_width: scale.px(640.0),
@@ -3588,6 +3615,8 @@ impl ChromeStyle {
             overlay_quiet_ink: ColourRole::TextSecondary,
             positive_ink: ColourRole::TextPositive,
             negative_ink: ColourRole::TextNegative,
+            warning_mark: ColourRole::Warning,
+            warning_ink: ColourRole::TextWarning,
             notice_band: ColourRole::Warning,
             notice_ink: ColourRole::TextPrimary,
             error_band: ColourRole::Negative,

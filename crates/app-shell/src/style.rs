@@ -15,8 +15,26 @@ fn margin(tokens: &Tokens, x: SpaceRole, y: SpaceRole) -> Margin {
     Margin::symmetric(at(x), at(y))
 }
 
-fn font(tokens: &Tokens, role: TypeRole) -> FontId {
-    FontId::new(tokens.type_scale.get(role).size, FontFamily::Proportional)
+pub fn font_id(tokens: &Tokens, role: TypeRole) -> FontId {
+    let spec = tokens.type_scale.get(role);
+    let family = if spec.tabular { FontFamily::Monospace } else { FontFamily::Proportional };
+    FontId::new(spec.size, family)
+}
+
+pub fn text_format(tokens: &Tokens, role: TypeRole, ink: egui::Color32) -> egui::TextFormat {
+    let spec = tokens.type_scale.get(role);
+    egui::TextFormat {
+        font_id: font_id(tokens, role),
+        extra_letter_spacing: spec.tracking,
+        color: ink,
+        coords: egui::epaint::text::VariationCoords::new([(b"wght", f32::from(spec.weight))]),
+        ..Default::default()
+    }
+}
+
+pub fn rich_text(tokens: &Tokens, text: impl Into<String>, role: TypeRole, ink: egui::Color32) -> egui::RichText {
+    let spec = tokens.type_scale.get(role);
+    egui::RichText::new(text).font(font_id(tokens, role)).color(ink).variation(b"wght", f32::from(spec.weight)).extra_letter_spacing(spec.tracking)
 }
 
 pub fn fonts() -> egui::FontDefinitions {
@@ -26,11 +44,21 @@ pub fn fonts() -> egui::FontDefinitions {
         fonts.font_data.insert(face.name.to_owned(), Arc::new(egui::FontData::from_static(face.bytes)));
         names.push(face.name.to_owned());
     }
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        let list = fonts.families.entry(family).or_default();
-        for name in names.iter().rev() {
-            list.insert(0, name.clone());
-        }
+    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
+    for name in names.iter().rev() {
+        proportional.insert(0, name.clone());
+    }
+    let tabular = scene_text::tabular_primary_font().map(|bytes| {
+        let name = "Inter latin tabular".to_owned();
+        fonts.font_data.insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+        name
+    });
+    let monospace = fonts.families.entry(FontFamily::Monospace).or_default();
+    for name in names.iter().rev() {
+        monospace.insert(0, name.clone());
+    }
+    if let Some(name) = tabular {
+        monospace.insert(0, name);
     }
     fonts
 }
@@ -80,11 +108,11 @@ pub fn egui_style(tokens: &Tokens, styles: &FamilyStyles, reduced: bool) -> egui
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(line, ink(c.quiet_ink));
     style.visuals = visuals;
     style.text_styles = [
-        (TextStyle::Small, font(tokens, c.group_font)),
-        (TextStyle::Body, font(tokens, TypeRole::Body)),
-        (TextStyle::Button, font(tokens, c.button_font)),
-        (TextStyle::Heading, font(tokens, c.heading_font)),
-        (TextStyle::Monospace, FontId::new(tokens.type_scale.get(TypeRole::Data).size, FontFamily::Monospace)),
+        (TextStyle::Small, font_id(tokens, c.group_font)),
+        (TextStyle::Body, font_id(tokens, TypeRole::Body)),
+        (TextStyle::Button, font_id(tokens, c.button_font)),
+        (TextStyle::Heading, font_id(tokens, c.heading_font)),
+        (TextStyle::Monospace, font_id(tokens, TypeRole::Data)),
     ]
     .into();
     let spacing = &mut style.spacing;

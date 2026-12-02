@@ -283,6 +283,12 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles) {
+        let held = self.held();
+        held.viewer.restyle(tokens, styles);
+        held.ctx.request_repaint();
+    }
+
     pub fn focus_province(&mut self, province: Option<u32>) {
         let held = self.held();
         held.viewer.focus_province(province);

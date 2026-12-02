@@ -1,4 +1,4 @@
-use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType};
+use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, TypeRole};
 use widget_core::{Art, TipValue, Tone, Tooltip};
 
@@ -65,15 +65,15 @@ impl Kit {
     }
 
     pub fn font(&self, role: TypeRole) -> FontId {
-        FontId::new(self.tokens.type_scale.get(role).size, FontFamily::Proportional)
+        crate::style::font_id(&self.tokens, role)
     }
 
     pub fn weighted(&self, text: impl Into<String>, font: TypeRole, ink: Color32) -> RichText {
-        RichText::new(text).font(self.font(font)).color(ink).variation(b"wght", f32::from(self.tokens.type_scale.get(font).weight))
+        crate::style::rich_text(&self.tokens, text, font, ink)
     }
 
     pub fn text(&self, text: impl Into<String>, font: TypeRole, ink: ColourRole) -> RichText {
-        RichText::new(text).font(self.font(font)).color(self.ink(ink))
+        self.weighted(text, font, self.ink(ink))
     }
 
     pub fn space(&self, role: scene_style::SpaceRole) -> f32 {
@@ -107,6 +107,10 @@ pub fn overlay<R>(ui: &mut Ui, kit: &Kit, frame: egui::Frame, add: impl FnOnce(&
     ground.show(ui, |ui| frame.show(ui, add).inner).inner
 }
 
+fn focus_ring(ui: &Ui, kit: &Kit, rect: egui::Rect, radius: CornerRadius) {
+    ui.painter().rect_stroke(rect, radius, Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)), egui::StrokeKind::Outside);
+}
+
 pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, label: &str) -> Response {
     let c = &kit.c;
     let (band, ink) = match kind {
@@ -120,48 +124,74 @@ pub fn button(ui: &mut Ui, kit: &Kit, kind: Kind, size: Size, label: &str) -> Re
         Size::Small => (c.button_small_height, c.button_small_pad_x),
     };
     let line = if kind == Kind::Secondary { Stroke::new(c.control_stroke, kit.ink(c.control_line)) } else { Stroke::NONE };
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = Vec2::new(pad, 0.0);
-        ui.add(egui::Button::new(RichText::new(label).font(kit.font(c.button_font)).color(ink)).fill(band).stroke(line).corner_radius(kit.radius(c.chip_radius)).min_size(Vec2::new(height, height)))
-    })
-    .inner
+    let radius = kit.radius(c.chip_radius);
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(pad, 0.0);
+            ui.spacing_mut().interact_size = Vec2::new(height, height);
+            ui.add(egui::Button::new(kit.weighted(label, c.button_font, ink)).wrap_mode(egui::TextWrapMode::Extend).fill(band).stroke(line).corner_radius(radius).min_size(Vec2::new(height, height)))
+        })
+        .inner;
+    if response.has_focus() {
+        focus_ring(ui, kit, response.rect, radius);
+    }
+    response
 }
 
 pub fn field(ui: &mut Ui, kit: &Kit, text: &mut String, name: &str, id: egui::Id) -> Response {
     let c = &kit.c;
-    let response = ui.add(
-        egui::TextEdit::singleline(text)
-            .id(id)
-            .hint_text(name)
-            .font(kit.font(c.field_font))
-            .margin(Kit::margin(c.field_pad_x, 0.0))
-            .vertical_align(egui::Align::Center)
-            .min_size(Vec2::new(0.0, c.field_height))
-            .desired_width(f32::INFINITY),
-    );
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.y = c.field_height;
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .hint_text(kit.text(name, c.field_font, c.quiet_ink))
+                    .font(kit.font(c.field_font))
+                    .margin(Kit::margin(c.field_pad_x, 0.0))
+                    .vertical_align(egui::Align::Center)
+                    .min_size(Vec2::new(0.0, c.field_height))
+                    .desired_width(f32::INFINITY),
+            )
+        })
+        .inner;
     response.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, name));
     response
 }
 
 pub fn row(ui: &mut Ui, kit: &Kit, selected: bool, label: &str) -> Response {
     let c = &kit.c;
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = Vec2::new(c.row_pad_x, 0.0);
-        let width = ui.available_width();
-        ui.add(egui::Button::selectable(selected, RichText::new(label).font(kit.font(c.button_font)).color(kit.ink(c.row_ink))).min_size(Vec2::new(width, c.row_height)).corner_radius(kit.radius(c.control_radius)))
-    })
-    .inner
+    let radius = kit.radius(c.control_radius);
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(c.row_pad_x, 0.0);
+            ui.spacing_mut().interact_size.y = c.row_height;
+            let width = ui.available_width();
+            ui.add(egui::Button::selectable(selected, kit.text(label, c.button_font, c.row_ink)).min_size(Vec2::new(width, c.row_height)).corner_radius(radius))
+        })
+        .inner;
+    if response.has_focus() {
+        focus_ring(ui, kit, response.rect, radius);
+    }
+    response
 }
 
 pub fn tab(ui: &mut Ui, kit: &Kit, selected: bool, label: &str) -> Response {
     let c = &kit.c;
     let ink = if selected { c.tab_selected_ink } else { c.tab_ink };
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = Vec2::new(c.tab_pad_x, 0.0);
-        let fill = if selected { kit.ink(c.tab_selected_band) } else { Color32::TRANSPARENT };
-        ui.add(egui::Button::new(RichText::new(label).font(kit.font(c.tab_font)).color(kit.ink(ink))).selected(selected).fill(fill).frame_when_inactive(selected).corner_radius(kit.radius(c.chip_radius)).min_size(Vec2::new(c.tab_height, c.tab_height)))
-    })
-    .inner
+    let radius = kit.radius(c.chip_radius);
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(c.tab_pad_x, 0.0);
+            ui.spacing_mut().interact_size = Vec2::new(c.tab_height, c.tab_height);
+            let fill = if selected { kit.ink(c.tab_selected_band) } else { Color32::TRANSPARENT };
+            ui.add(egui::Button::new(kit.text(label, c.tab_font, ink)).selected(selected).fill(fill).frame_when_inactive(selected).corner_radius(radius).min_size(Vec2::new(c.tab_height, c.tab_height)))
+        })
+        .inner;
+    if response.has_focus() {
+        focus_ring(ui, kit, response.rect, radius);
+    }
+    response
 }
 
 pub fn tabs<R>(ui: &mut Ui, kit: &Kit, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -240,7 +270,7 @@ pub fn mark(ui: &mut Ui, kit: &Kit, mark: Mark, name: &str, enabled: bool) -> Re
     let shape = if mark == Mark::Play || mark == Mark::Pause { c.round_radius } else { c.chip_radius };
     painter.rect_filled(rect, kit.radius(shape), fill);
     if response.has_focus() {
-        painter.rect_stroke(rect, kit.radius(shape), Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), egui::StrokeKind::Outside);
+        focus_ring(ui, kit, rect, kit.radius(shape));
     }
     let ink = if enabled { kit.ink(c.transport_mark) } else { kit.faded(c.transport_mark, c.disabled_opacity) };
     let box_ = egui::Rect::from_center_size(rect.center(), Vec2::splat(c.transport_mark_size));
@@ -286,7 +316,7 @@ fn picture(ui: &mut Ui, kit: &Kit, art: &Art, size: Vec2, shown: &dyn Fn(&Art) -
             ui.painter().add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))));
         }
         None => {
-            let galley = ui.painter().layout_no_wrap(art.short.to_string(), kit.font(TypeRole::Micro), quiet);
+            let galley = ui.painter().layout_job(egui::text::LayoutJob::single_section(art.short.to_string(), crate::style::text_format(&kit.tokens, TypeRole::Micro, quiet)));
             if galley.size().x <= rect.width() {
                 ui.painter().galley(egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size()).min, galley, quiet);
             }
@@ -404,4 +434,233 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scene_style::{Mode, Scale, Theme};
+
+    fn text_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::epaint::TextShape> {
+        let mut out = Vec::new();
+        for clipped in shapes {
+            collect_text(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.clone()),
+            egui::Shape::Vec(list) => {
+                for item in list {
+                    collect_text(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn rect_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::epaint::RectShape> {
+        let mut out = Vec::new();
+        for clipped in shapes {
+            collect_rects(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(rect) => out.push(rect.clone()),
+            egui::Shape::Vec(list) => {
+                for item in list {
+                    collect_rects(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn wght_of(format: &egui::TextFormat) -> Option<f32> {
+        format
+            .coords
+            .as_ref()
+            .iter()
+            .rev()
+            .find(|(tag, _)| tag.into_bytes() == *b"wght")
+            .map(|(_, value)| *value)
+    }
+
+    #[test]
+    fn style_owners_text_adapter_applies_size_weight_tracking_and_tabular_from_role() {
+        for factor in [1.0_f32, 2.0_f32] {
+            let scale = Scale::new(factor).unwrap();
+            let mut tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+            tokens.type_scale.title.weight = 800;
+            tokens.type_scale.title.tracking = 1.5 * factor;
+            tokens.type_scale.ui.weight = 700;
+            tokens.type_scale.ui.tracking = 0.75 * factor;
+            tokens.type_scale.body.weight = 600;
+            tokens.type_scale.body_strong.weight = 700;
+            tokens.type_scale.label.weight = 600;
+            let styles = FamilyStyles::at(scale);
+            let kit = Kit::new(&tokens, &styles, false);
+
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::style::fonts());
+            ctx.set_global_style(crate::style::egui_style(&tokens, &styles, false));
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0 * factor, 600.0 * factor))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                heading(ui, &kit, "SettingsHeading");
+                button(ui, &kit, Kind::Secondary, Size::Regular, "ActionButton");
+                row(ui, &kit, false, "SidebarRow");
+                tab(ui, &kit, true, "ActiveTab");
+                ui.label(kit.text("1936-01-11 11:00", kit.c.date_font, kit.c.button_ink));
+                ui.label(kit.text("1936-08-08 08:00", kit.c.date_font, kit.c.button_ink));
+            });
+            output.textures_delta.clear();
+
+            let texts = text_shapes(&output.shapes);
+            for (needle, role) in [
+                ("SettingsHeading", kit.c.heading_font),
+                ("ActionButton", kit.c.button_font),
+                ("SidebarRow", kit.c.button_font),
+                ("ActiveTab", kit.c.tab_font),
+            ] {
+                let spec = tokens.type_scale.get(role);
+                let found = texts
+                    .iter()
+                    .find(|shape| shape.galley.text() == needle)
+                    .unwrap_or_else(|| panic!("scale {factor}: missing text shape for {needle}"));
+                let section = found.galley.job.sections.first().expect("text section");
+                assert!(
+                    (section.format.font_id.size - spec.size).abs() < 0.01,
+                    "scale {factor} {needle}: size {} != {}",
+                    section.format.font_id.size,
+                    spec.size
+                );
+                assert_eq!(
+                    wght_of(&section.format),
+                    Some(f32::from(spec.weight)),
+                    "scale {factor} {needle}: wght must follow {role:?} weight {}",
+                    spec.weight
+                );
+                assert!(
+                    (section.format.extra_letter_spacing - spec.tracking).abs() < 0.01,
+                    "scale {factor} {needle}: tracking {} != {}",
+                    section.format.extra_letter_spacing,
+                    spec.tracking
+                );
+            }
+
+            let narrow = texts
+                .iter()
+                .find(|shape| shape.galley.text() == "1936-01-11 11:00")
+                .expect("narrow date");
+            let wide = texts
+                .iter()
+                .find(|shape| shape.galley.text() == "1936-08-08 08:00")
+                .expect("wide date");
+            assert!(
+                (narrow.galley.size().x - wide.galley.size().x).abs() < 0.05,
+                "scale {factor}: tabular date figures must align: {} vs {}",
+                narrow.galley.size().x,
+                wide.galley.size().x
+            );
+        }
+    }
+
+    #[test]
+    fn style_owners_control_density_moves_paint_focus_and_pointer_bounds_together() {
+        let scale = Scale::new(1.0).unwrap();
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let mut styles = FamilyStyles::at(scale);
+        let compact = 0.85_f32;
+        styles.chrome.button_height *= compact;
+        styles.chrome.button_small_height *= compact;
+        styles.chrome.button_pad_x *= compact;
+        styles.chrome.button_small_pad_x *= compact;
+        styles.chrome.row_height *= compact;
+        styles.chrome.row_pad_x *= compact;
+        styles.chrome.tab_height *= compact;
+        styles.chrome.tab_pad_x *= compact;
+        styles.chrome.field_height *= compact;
+        styles.chrome.field_pad_x *= compact;
+        styles.chrome.icon_button_size *= compact;
+
+        let kit = Kit::new(&tokens, &styles, false);
+        let focus_stroke = Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line));
+
+        for kind in ["button", "button_small", "row", "tab", "field", "mark"] {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::style::fonts());
+            ctx.set_global_style(crate::style::egui_style(&tokens, &styles, false));
+            let mut text = String::new();
+            let mut target_id = None;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))),
+                ..Default::default()
+            };
+            let mut first = ctx.run_ui(raw.clone(), |ui| {
+                let response = match kind {
+                    "button" => button(ui, &kit, Kind::Secondary, Size::Regular, "Save"),
+                    "button_small" => button(ui, &kit, Kind::Secondary, Size::Small, "Copy"),
+                    "row" => row(ui, &kit, false, "Campaign"),
+                    "tab" => tab(ui, &kit, true, "Dark"),
+                    "field" => field(ui, &kit, &mut text, "Search", egui::Id::new("density_field")),
+                    "mark" => mark(ui, &kit, Mark::Play, "Play", true),
+                    _ => unreachable!(),
+                };
+                target_id = Some(response.id);
+            });
+            first.textures_delta.clear();
+            let id = target_id.unwrap();
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            let mut measured = None;
+            let mut output = ctx.run_ui(raw, |ui| {
+                let response = match kind {
+                    "button" => button(ui, &kit, Kind::Secondary, Size::Regular, "Save"),
+                    "button_small" => button(ui, &kit, Kind::Secondary, Size::Small, "Copy"),
+                    "row" => row(ui, &kit, false, "Campaign"),
+                    "tab" => tab(ui, &kit, true, "Dark"),
+                    "field" => field(ui, &kit, &mut text, "Search", egui::Id::new("density_field")),
+                    "mark" => mark(ui, &kit, Mark::Play, "Play", true),
+                    _ => unreachable!(),
+                };
+                measured = Some((response.rect, response.interact_rect, response.has_focus()));
+            });
+            output.textures_delta.clear();
+            let (rect, interact_rect, focused) = measured.unwrap();
+            assert!(focused, "{kind}: control should hold focus on second pass");
+            let expected_h = match kind {
+                "button" => kit.c.button_height,
+                "button_small" => kit.c.button_small_height,
+                "row" => kit.c.row_height,
+                "tab" => kit.c.tab_height,
+                "field" => kit.c.field_height,
+                "mark" => kit.c.icon_button_size,
+                _ => unreachable!(),
+            };
+            assert!(
+                (rect.height() - expected_h).abs() <= 0.5,
+                "{kind}: height {} must follow compact density token {expected_h}",
+                rect.height()
+            );
+            assert_eq!(rect, interact_rect, "{kind}: paint and pointer bounds must match");
+
+            let rects = rect_shapes(&output.shapes);
+            let has_focus_ring = rects.iter().any(|shape| {
+                shape.stroke == focus_stroke
+                    && (shape.rect.min - rect.min).length() <= 1.0
+                    && (shape.rect.max - rect.max).length() <= 1.0
+            });
+            assert!(
+                has_focus_ring,
+                "{kind}: focused control must paint focus ring matching bounds {rect:?} and stroke {focus_stroke:?}"
+            );
+        }
+    }
 }
