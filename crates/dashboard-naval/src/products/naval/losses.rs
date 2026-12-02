@@ -162,9 +162,9 @@ impl Counts {
 
     pub fn baseline(&self, kind: u8, hour: i32) -> Option<i32> {
         let key = Row::run_key(kind);
-        (at(self.known.get(&key), hour)? != 0).then_some(())?;
-        let from = i32::try_from(at(self.counted_from.get(&key), hour)?).ok()?;
-        (from <= hour).then_some(from)
+        let known = at(self.known.get(&key), hour)? != 0;
+        let from = i32::try_from(at(self.counted_from.get(&key), hour)?).ok();
+        game_model::naval_losses::counting_from(known, from, hour)
     }
 
     pub fn running(&self, kind: u8, key: u128, hour: i32) -> Option<i64> {
@@ -205,9 +205,7 @@ impl Counts {
                 next = i64::from(last) + 1;
             }
         }
-        let what = if kind == Row::SHIPS { "ship sinkings" } else { "convoy losses" };
-        let date = i32::try_from(from).map(dashboard_text::division_history::date).unwrap_or_else(|_| "an unknown date".into());
-        Some(format!("Some {what} may be missing from {date}: hours went unread long enough for the game to forget sinkings, or its retention is not known."))
+        Some(game_model::naval_losses::retention_note(kind, i32::try_from(from).unwrap_or(i32::MIN)))
     }
 
     fn refused_count(&self, kind: u8, key: u128, hour: i32, period: NavalPeriod) -> i64 {
@@ -222,11 +220,7 @@ impl Counts {
         if count == 0 {
             return retention;
         }
-        let what = match (kind == Row::SHIPS, count == 1) {
-            (true, true) => "ship sinking", (true, false) => "ship sinkings",
-            (false, true) => "convoy loss", (false, false) => "convoy losses",
-        };
-        let refused = format!("{count} {what} could not be counted: the game listed an hour or a flag out of range.");
+        let refused = game_model::naval_losses::uncounted_note(kind, count);
         Some(match retention { Some(reason) => format!("{reason} {refused}"), None => refused })
     }
 
