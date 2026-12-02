@@ -1,3 +1,5 @@
+use crate::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY};
+
 pub const ACTIVE_ROSTER: u8 = 0;
 
 pub const CAPTURED: u32 = 0;
@@ -11,6 +13,17 @@ pub const COUNTER_INTELLIGENCE: u32 = 3;
 
 pub const OPERATIVE_CATEGORY: i32 = 3;
 pub const OPERATIVE_ROLE: u32 = 4;
+
+pub const NULL_CAPTURE_HOUR: i32 = HOUR_EPOCH + DAYS_PER_YEAR * HOURS_PER_DAY;
+
+pub fn capture_progress(captured_hour: i32, now: i32, duration: i32) -> (i32, f32) {
+    let captured_day = captured_hour.wrapping_sub(HOUR_EPOCH) / HOURS_PER_DAY;
+    let now_day = now.wrapping_sub(HOUR_EPOCH) / HOURS_PER_DAY;
+    let remaining = captured_day.wrapping_sub(now_day).wrapping_add(duration);
+    let elapsed = now_day.wrapping_sub(captured_day).max(0);
+    let denominator = elapsed.wrapping_add(remaining).max(1);
+    (remaining, elapsed as f32 / denominator as f32)
+}
 
 pub fn terminal(assignment: u32) -> bool {
     matches!(assignment, DISBANDED | KILLED)
@@ -74,5 +87,9 @@ mod tests {
         assert!(terminal(DISBANDED) && terminal(KILLED) && !terminal(COOLDOWN));
         assert_eq!(mission_key(9), None);
         assert_eq!(cooldown_key(1), None);
+        assert_eq!(NULL_CAPTURE_HOUR, 43_808_760);
+        let (remaining, progress) = capture_progress(HOUR_EPOCH + 240, HOUR_EPOCH + 480, 47);
+        assert_eq!(remaining, 37);
+        assert!((progress - (10.0 / 47.0)).abs() < 1e-6);
     }
 }
