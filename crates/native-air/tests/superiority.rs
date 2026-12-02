@@ -197,7 +197,7 @@ fn tag_name(number: u32, tag: &str) -> TagNameRow {
 }
 
 fn sides_campaign() -> Campaign {
-    let rec = recording(6, |s, h| {
+    let rec = recording(8, |s, h| {
         let holders = vec![
             holder_row(1, 4, 40, "KQA"),
             holder_row(2, 5, 50, "KQB"),
@@ -215,11 +215,11 @@ fn sides_campaign() -> Campaign {
             FactionMemberRow { country: 50, faction: 7, ordinal: 1 },
         ];
         let wars = vec![
-            WarRelationRow { first_country: 40, second_country: 60, start_hour: 0, end_hour: 3, ..Default::default() },
-            WarRelationRow { first_country: 50, second_country: 60, start_hour: 0, end_hour: 3, ..Default::default() },
+            WarRelationRow { first_country: 40, second_country: 60, start_hour: 0, end_hour: 5, ..Default::default() },
+            WarRelationRow { first_country: 50, second_country: 60, start_hour: 0, end_hour: 5, ..Default::default() },
         ];
         match h {
-            0 | 1 | 3 | 5 => {
+            0 | 1 | 5 | 7 => {
                 snapshot(s, TableId::TagHolders, &holders);
                 snapshot(s, TableId::TagNames, &tag_names);
                 snapshot(s, TableId::CountryLinks, &links);
@@ -236,6 +236,13 @@ fn sides_campaign() -> Campaign {
                 ]);
             }
             2 => {
+                snapshot(s, TableId::TagNames, &tag_names);
+                snapshot(s, TableId::CountryLinks, &links);
+                snapshot(s, TableId::Factions, &factions);
+                snapshot(s, TableId::FactionMembers, &members);
+                snapshot(s, TableId::RaidAirScores, &[score(40, 7, 850_000, 150_000)]);
+            }
+            3 => {
                 snapshot(s, TableId::TagHolders, &holders);
                 snapshot(s, TableId::TagNames, &tag_names);
                 snapshot(s, TableId::CountryLinks, &links);
@@ -243,10 +250,18 @@ fn sides_campaign() -> Campaign {
                 snapshot(s, TableId::FactionMembers, &members);
                 snapshot(s, TableId::RaidAirScores, &[score(40, 7, 850_000, 150_000)]);
             }
+            4 => {
+                snapshot(s, TableId::TagHolders, &holders);
+                snapshot(s, TableId::TagNames, &tag_names);
+                snapshot(s, TableId::CountryLinks, &links);
+                snapshot(s, TableId::Factions, &factions);
+                snapshot(s, TableId::FactionMembers, &members);
+                snapshot(s, TableId::WarRelations, &wars);
+            }
             _ => {}
         }
     });
-    Campaign { facts: facts(), recording: rec, stretches: vec![(0, 0, 3), (0, 5, 5)], span: Span::new(0, 5).unwrap(), witnessed: BTreeMap::new() }
+    Campaign { facts: facts(), recording: rec, stretches: vec![(0, 0, 5), (0, 7, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() }
 }
 
 fn countries(entries: &[(u32, &str, &str, Paint)]) -> Arc<State> {
@@ -264,9 +279,11 @@ fn superiority_region_view_defaults_to_per_side_most_contested_with_state_labels
     let side_reg = Registration::Chain(&superiority_sides::DATASET);
     let side_inst = SUPERIORITY_SIDES.instance(SUPERIORITY_SIDES.defaults());
     let side_hours = states(&side_camp, side_reg, &side_inst);
-    check_dataset(&side_camp, side_reg, &side_inst, &[2, 4]).unwrap();
+    check_dataset(&side_camp, side_reg, &side_inst, &[3, 6]).unwrap();
 
-    assert!(side_hours[&2].missing.as_deref().is_some_and(|why| why.contains("War relations")));
+    assert!(side_hours[&2].missing.as_deref().is_some_and(|why| why.contains("Tag holders")));
+    assert!(side_hours[&3].missing.as_deref().is_some_and(|why| why.contains("War relations")));
+    assert!(side_hours[&4].missing.as_deref().is_some_and(|why| why.contains("Raid air scores")));
 
     let view_camp = campaign();
     let view_hours = states(&view_camp, Registration::Chain(&superiority::DATASET), &SUPERIORITY.instance(SUPERIORITY.defaults()));

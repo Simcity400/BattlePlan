@@ -286,6 +286,9 @@ impl AirSuperioritySides {
     }
 
     fn refuse(&mut self, why: String) {
+        if self.refused && self.shown.shown().missing.as_deref() == Some(why.as_str()) {
+            return;
+        }
         self.shown.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
@@ -317,16 +320,11 @@ impl Fold for AirSuperioritySides {
             (&wars, TableId::WarRelations),
         ];
         if let Some(why) = holding.refused() {
-            let why = format!("Per-side air superiority is not known at this hour: {why}");
-            if self.shown.shown().missing.as_deref() != Some(why.as_str()) {
-                self.refuse(why);
-            }
+            self.refuse(format!("Per-side air superiority is not known at this hour: {why}"));
             return;
         }
         if let Some((table, id)) = required.iter().find(|(table, _)| !table.complete()) {
-            if !self.refused || required.iter().any(|(table, _)| table.moved) {
-                self.refuse(format!("Per-side air superiority is not known at this hour: {}", table.refusal(*id)));
-            }
+            self.refuse(format!("Per-side air superiority is not known at this hour: {}", table.refusal(*id)));
             return;
         }
 

@@ -298,6 +298,9 @@ impl AirSuperiority {
     }
 
     fn refuse(&mut self, why: String) {
+        if self.refused && self.shown.shown().missing.as_deref() == Some(why.as_str()) {
+            return;
+        }
         self.shown.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
@@ -325,9 +328,7 @@ impl Fold for AirSuperiority {
             self.unlinked.clear();
             self.stale = true;
             self.series.dark(Dark::Blind(Arc::from(why.as_str())));
-            if !self.refused || scores.moved || links.moved {
-                self.refuse(why);
-            }
+            self.refuse(why);
             return;
         }
 
