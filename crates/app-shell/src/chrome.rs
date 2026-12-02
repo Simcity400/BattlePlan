@@ -216,6 +216,12 @@ pub struct Chrome {
     pub causes: Vec<String>,
 }
 
+impl Drop for Chrome {
+    fn drop(&mut self) {
+        self.textures.clear();
+    }
+}
+
 fn search_id() -> egui::Id {
     egui::Id::new("battleplan search")
 }
