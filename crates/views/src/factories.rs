@@ -87,6 +87,6 @@ pub static COUNTRY_VIEW: View = View {
     family: Family::Bars,
     reads: READS,
     options: &[COUNTRY, MODE],
-    program: Program::BarsAt(one_country),
+    program: Program::Stamped(crate::Stamped::Bars(one_country)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };

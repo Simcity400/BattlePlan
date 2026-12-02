@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use views::{Family, Program, View};
+use views::{Family, Program, Stamped, View};
 
 use crate::{BATCHES, dataset, datasets, view, views};
 
@@ -76,6 +76,13 @@ fn drawn(program: &Program) -> Family {
         Program::TimeChart(_) => Family::TimeChart,
         Program::Timeline(_) => Family::Timeline,
         Program::HeatLanes(_) => Family::HeatLanes,
+        Program::Stamped(Stamped::Bars(_)) => Family::Bars,
+        Program::Stamped(Stamped::Table(_)) => Family::Table,
+        Program::Stamped(Stamped::Meter(_)) => Family::Meter,
+        Program::Stamped(Stamped::Breakdown(_)) => Family::Breakdown,
+        Program::Stamped(Stamped::Card(_)) => Family::Card,
+        Program::Stamped(Stamped::Flow(_)) => Family::Flow,
+        Program::Stamped(Stamped::HeatMatrix(_)) => Family::HeatMatrix,
     }
 }
 

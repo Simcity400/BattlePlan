@@ -8,7 +8,7 @@ use dataset::{Instance, Registration, State};
 use scene_marks::{Fades, Rect};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use timeline::Cache;
-use views::{OptionValue, Options, Program, View};
+use views::{OptionValue, Options, Program, Stamped, View};
 use widget_bars::Bars;
 use widget_core::testing::MonoMeasure;
 use widget_core::body::{Choice, Subject};
@@ -84,7 +84,7 @@ pub fn verify_pictures(opened: &Opened, cache: &Cache, samples: u32, seed: u64, 
 }
 
 fn coverage(view: &'static View) -> Result<Vec<Instance>, String> {
-    if !matches!(view.program, Program::Bars(_) | Program::BarsAt(_)) {
+    if !matches!(view.program, Program::Bars(_) | Program::BarsAt(_) | Program::Stamped(Stamped::Bars(_))) {
         return Err("its program does not draw bars, and picture verification compares bars only".to_owned());
     }
     let sources = options(view, None).map_err(|e| e.to_string()).and_then(|options| view.sources(&options).map_err(|e| e.to_string()))?;
