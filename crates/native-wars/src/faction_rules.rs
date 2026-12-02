@@ -1,0 +1,530 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::definitions::{self, Lexicon};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::rows::reason;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use replay_data::rows::TableId;
+use widget_core::model::{Cell, RowKey};
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
+
+use crate::factions::{FACTION, columns, key, link, text};
+
+pub const SECTION: ColumnSpec = ColumnSpec::new("section", CellKind::Text, "Which section of the card the row belongs to: rule or upgrade");
+pub const SUBTITLE: ColumnSpec = ColumnSpec::new("subtitle", CellKind::Text, "Where the upgrade comes from: Shared doctrine, Shared programme, Faction minimum, or member upgrade group");
+pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The game hour when the rule or upgrade began, or why when it began is not recorded").label("Since");
+
+pub const RULE_SECTION: &str = "rule";
+pub const UPGRADE_SECTION: &str = "upgrade";
+pub const RULES_STATUS_KEY: &str = "status/rules";
+pub const UPGRADES_STATUS_KEY: &str = "status/upgrades";
+
+pub const SINCE_BEFORE: &str = "Held when the recording began, so when it began is not recorded";
+pub const SINCE_UNRECORDED: &str = "It began during an unrecorded stretch, so when is not recorded";
+pub const UPGRADE_DEF_FALLBACK: &str = "Faction upgrade definitions are not in Facts.definitions yet, so this upgrade is named from its token";
+pub const GROUP_DEF_FALLBACK: &str = "Faction upgrade group definitions are not in Facts.definitions yet, so this group is named from its token";
+pub const PROJECT_DEF_FALLBACK: &str = "Special project definitions are not in Facts.definitions yet, so this shared programme is named from its definition token";
+
+pub static FACTION_RULES: Descriptor = Descriptor {
+    name: "wars.faction-rules",
+    version: 1,
+    title: "Faction upgrades and rules",
+    shape: Shape::Table,
+    key: "faction#id/rule#ordinal, faction#id/doctrine#ordinal, faction#id/programme#ordinal, faction#id/minimum#<group>, faction#id/member#<account>#<slot>#<group>; status/rules and status/upgrades carry table refusals when incomplete",
+    columns: &[FACTION, SECTION, NAME, SUBTITLE, SINCE],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "A rule or upgrade held at the stretch's first hour or seen after an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show",
+};
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &FACTION_RULES,
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::FactionRules, columns: &["token"], keyed: false },
+        Input { table: TableId::FactionDoctrine, columns: &["token"], keyed: false },
+        Input { table: TableId::FactionPrograms, columns: &["reference"], keyed: false },
+        Input { table: TableId::FactionMinimumUpgrades, columns: &["group", "token"], keyed: false },
+        Input { table: TableId::FactionAccounts, columns: &["upgrade_groups", "upgrade_tokens"], keyed: true },
+        Input { table: TableId::FactionAccountOwners, columns: &["faction", "slot", "member"], keyed: false },
+        Input { table: TableId::ProjectPrograms, columns: &["owner", "active_project"], keyed: true },
+        Input { table: TableId::Projects, columns: &["definition_id", "program_reference"], keyed: true },
+        Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
+        definitions::LEXICON,
+    ],
+    stored: Stored::Chain,
+    seed: Seed::RunStart,
+    series: false,
+    open: |_, facts| fold::lent(FactionRules::new(facts), facts, DATASET.inputs),
+};
+
+const RULES_AT: usize = 2;
+const DOCTRINE_AT: usize = 3;
+const PROGRAMS_AT: usize = 4;
+const MINIMUMS_AT: usize = 5;
+const ACCOUNTS_AT: usize = 6;
+const OWNERS_AT: usize = 7;
+const PROJ_PROGRAMS_AT: usize = 8;
+const PROJECTS_AT: usize = 9;
+const LINKS_AT: usize = 10;
+const LEXICON_AT: usize = 11;
+
+type KeyId = (u8, u64, u32, u32, u32);
+
+const STATUS_RULES_ID: KeyId = (0, 0, 1, 0, 0);
+const STATUS_UPGRADES_ID: KeyId = (0, 0, 2, 0, 0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SinceState {
+    Known(i32),
+    BeforeRecording,
+    UnrecordedStretch,
+}
+
+impl SinceState {
+    fn cell(self) -> Cell {
+        match self {
+            Self::Known(hour) => Cell::Value(Value::known(Fixed::from(hour))),
+            Self::BeforeRecording => Cell::Value(Value::NotRecorded(reason(SINCE_BEFORE))),
+            Self::UnrecordedStretch => Cell::Value(Value::NotRecorded(reason(SINCE_UNRECORDED))),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum TrackKey {
+    Rule(u64, u32),
+    Doctrine(u64, u32),
+    Programme(u64, u32),
+    Minimum(u64, u32),
+    Member(u64, u32, u32, u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TrackVal {
+    Token(u32),
+    Programme(Option<u32>, u64),
+}
+
+#[derive(Clone, Copy)]
+struct Fields {
+    rule_token: usize,
+    doctrine_token: usize,
+    program_ref: usize,
+    min_group: usize,
+    min_token: usize,
+    acc_groups: usize,
+    acc_tokens: usize,
+    owner_faction: usize,
+    owner_slot: usize,
+    owner_member: usize,
+    pp_owner: usize,
+    pp_active: usize,
+    proj_def: usize,
+    proj_ref: usize,
+    canonical: usize,
+}
+
+pub struct FactionRules {
+    shown: Shown<KeyId>,
+    fields: Fields,
+    names: Arc<Names>,
+    lexicon: Lexicon,
+    tracked: BTreeMap<TrackKey, (TrackVal, SinceState)>,
+    prev_rules: bool,
+    prev_doctrines: bool,
+    prev_programmes: bool,
+    prev_minimums: bool,
+    prev_members: bool,
+    refused: bool,
+}
+
+impl FactionRules {
+    pub fn new(facts: &Facts) -> Self {
+        let fields = Fields {
+            rule_token: fold::column(TableId::FactionRules, "token"),
+            doctrine_token: fold::column(TableId::FactionDoctrine, "token"),
+            program_ref: fold::column(TableId::FactionPrograms, "reference"),
+            min_group: fold::column(TableId::FactionMinimumUpgrades, "group"),
+            min_token: fold::column(TableId::FactionMinimumUpgrades, "token"),
+            acc_groups: fold::column(TableId::FactionAccounts, "upgrade_groups"),
+            acc_tokens: fold::column(TableId::FactionAccounts, "upgrade_tokens"),
+            owner_faction: fold::column(TableId::FactionAccountOwners, "faction"),
+            owner_slot: fold::column(TableId::FactionAccountOwners, "slot"),
+            owner_member: fold::column(TableId::FactionAccountOwners, "member"),
+            pp_owner: fold::column(TableId::ProjectPrograms, "owner"),
+            pp_active: fold::column(TableId::ProjectPrograms, "active_project"),
+            proj_def: fold::column(TableId::Projects, "definition_id"),
+            proj_ref: fold::column(TableId::Projects, "program_reference"),
+            canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
+        };
+        Self {
+            shown: Shown::new(columns(&FACTION_RULES)),
+            fields,
+            names: Arc::clone(&facts.names),
+            lexicon: Lexicon::default(),
+            tracked: BTreeMap::new(),
+            prev_rules: false,
+            prev_doctrines: false,
+            prev_programmes: false,
+            prev_minimums: false,
+            prev_members: false,
+            refused: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.lexicon.forget();
+        self.tracked.clear();
+        self.prev_rules = false;
+        self.prev_doctrines = false;
+        self.prev_programmes = false;
+        self.prev_minimums = false;
+        self.prev_members = false;
+    }
+
+    fn plain_name(&self, tokens: &In<'_>, token: u32, what: &str) -> TextValue {
+        match self.lexicon.spelling(tokens, token) {
+            Ok(Some(spelling)) => self.names.text(spelling),
+            Ok(None) => TextValue::NotRecorded(reason(&format!("{what} token {token} has no recorded spelling"))),
+            Err(why) => TextValue::NotRecorded(reason(&why)),
+        }
+    }
+
+    fn fallback_name(&self, tokens: &In<'_>, token: u32, what: &str, fallback_reason: &str) -> TextValue {
+        let spelling = match self.lexicon.spelling(tokens, token) {
+            Ok(Some(spelling)) => spelling,
+            Ok(None) => return TextValue::NotRecorded(reason(&format!("{what} token {token} has no recorded spelling"))),
+            Err(why) => return TextValue::NotRecorded(reason(&why)),
+        };
+        match self.names.text(spelling) {
+            TextValue::Known(text) | TextValue::Partial { text, .. } => TextValue::Partial { text, reason: reason(fallback_reason), bound: Bound::Partial },
+            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) | TextValue::Pending(_) => match Text::new(spelling) {
+                Ok(text) => TextValue::Partial { text, reason: reason(fallback_reason), bound: Bound::Partial },
+                Err(_) => TextValue::NotRecorded(reason(fallback_reason)),
+            },
+        }
+    }
+
+    fn group_text(&self, tokens: &In<'_>, group: u32) -> (String, Option<String>) {
+        match self.fallback_name(tokens, group, "Faction upgrade group", GROUP_DEF_FALLBACK) {
+            TextValue::Known(t) => (t.as_str().to_owned(), None),
+            TextValue::Partial { text, reason, .. } => (text.as_str().to_owned(), Some(reason.as_str().to_owned())),
+            TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why) => ("Upgrade group not recorded".to_owned(), Some(why.as_str().to_owned())),
+        }
+    }
+
+    fn subtitle(prefix: &str, group: (String, Option<String>)) -> Cell {
+        let joined = format!("{prefix} \u{00b7} {}", group.0);
+        match (Text::new(joined), group.1) {
+            (Ok(text), None) => Cell::Text(TextValue::Known(text)),
+            (Ok(text), Some(why)) => Cell::Text(TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial }),
+            (Err(_), Some(why)) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+            (Err(_), None) => Cell::Empty,
+        }
+    }
+
+    fn programme_name(&self, reference: u64, pp: &In<'_>, projects: &In<'_>, links: &In<'_>, tokens: &In<'_>, held: &Holders) -> Option<(Option<u32>, TextValue)> {
+        if !pp.complete() {
+            return Some((None, TextValue::NotRecorded(reason(&pp.refusal(TableId::ProjectPrograms)))));
+        }
+        let prog_id = (reference >> 32) as u32;
+        let Some(pp_row) = pp.find(u128::from(prog_id)) else {
+            return Some((None, TextValue::NotRecorded(reason("Shared programme is not recorded"))));
+        };
+        let active = pp.number(self.fields.pp_active, pp_row).and_then(|v| u32::try_from(v).ok())?;
+        let Some(owner) = pp.number(self.fields.pp_owner, pp_row).and_then(|v| u32::try_from(v).ok()) else {
+            return Some((None, TextValue::NotRecorded(reason("Shared programme owner is not recorded"))));
+        };
+        if !projects.complete() {
+            return Some((None, TextValue::NotRecorded(reason(&projects.refusal(TableId::Projects)))));
+        }
+        let proj_key = (u128::from(owner) << 32) | u128::from(active);
+        let Some(proj_row) = projects.find(proj_key) else {
+            return Some((None, TextValue::NotRecorded(reason("Shared programme's active project is not recorded"))));
+        };
+        if projects.number(self.fields.proj_ref, proj_row).map(|v| v as u64) != Some(reference) {
+            return Some((None, TextValue::NotRecorded(reason("Shared programme's active project reference does not match"))));
+        }
+        let Some(def_id) = projects.number(self.fields.proj_def, proj_row).and_then(|v| u32::try_from(v).ok()) else {
+            return Some((None, TextValue::NotRecorded(reason("Shared programme's project definition token is not recorded"))));
+        };
+        let spelling = match self.lexicon.spelling(tokens, def_id) {
+            Ok(Some(spelling)) => spelling,
+            Ok(None) => return Some((Some(def_id), TextValue::NotRecorded(reason(&format!("Shared project token {def_id} has no recorded spelling"))))),
+            Err(why) => return Some((Some(def_id), TextValue::NotRecorded(reason(&why)))),
+        };
+        let country_tag = if links.complete() && held.holding().refused().is_none() {
+            link(links, self.fields.canonical, owner)
+                .and_then(|slot| held.country(slot))
+                .and_then(|c| c.cells[3].text().and_then(TextValue::text).map(|t| t.as_str().to_owned()))
+        } else {
+            None
+        };
+        let resolved = country_tag
+            .map(|tag| format!("{tag}_{spelling}"))
+            .map(|k| self.names.text(&k))
+            .filter(|tv| matches!(tv, TextValue::Known(_)))
+            .unwrap_or_else(|| self.names.text(spelling));
+        let named = match resolved {
+            TextValue::Known(text) | TextValue::Partial { text, .. } => TextValue::Partial { text, reason: reason(PROJECT_DEF_FALLBACK), bound: Bound::Partial },
+            TextValue::NotRecorded(_) | TextValue::NotApplicable(_) | TextValue::Pending(_) => match Text::new(spelling) {
+                Ok(text) => TextValue::Partial { text, reason: reason(PROJECT_DEF_FALLBACK), bound: Bound::Partial },
+                Err(_) => TextValue::NotRecorded(reason(PROJECT_DEF_FALLBACK)),
+            },
+        };
+        Some((Some(def_id), named))
+    }
+
+    fn since_for(&self, key: &TrackKey, val: &TrackVal, prev_complete: bool, fresh: bool, hour: i32) -> SinceState {
+        if prev_complete {
+            match self.tracked.get(key) {
+                Some((old, since)) if old == val => *since,
+                _ => SinceState::Known(hour),
+            }
+        } else if fresh {
+            SinceState::BeforeRecording
+        } else {
+            SinceState::UnrecordedStretch
+        }
+    }
+
+    fn member_name(held: &Holders, slot: u32) -> (String, Option<String>) {
+        if let Some(why) = held.holding().refused() {
+            return ("Member name not recorded".to_owned(), Some(why.to_owned()));
+        }
+        match held.country(slot) {
+            Some(c) => match c.cells[0].text() {
+                Some(TextValue::Known(t)) => (t.as_str().to_owned(), None),
+                Some(TextValue::Partial { text, reason, .. }) => (text.as_str().to_owned(), Some(reason.as_str().to_owned())),
+                Some(TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why)) => ("Member name not recorded".to_owned(), Some(why.as_str().to_owned())),
+                None => ("Member name not recorded".to_owned(), Some("No country name recorded".to_owned())),
+            },
+            None => ("Member name not recorded".to_owned(), Some(format!("No country holds slot {slot} at this hour"))),
+        }
+    }
+
+    fn refuse(&mut self, why: &str) {
+        self.shown.clear();
+        self.shown.refuse(Some(Arc::from(why)));
+        self.refused = true;
+    }
+}
+
+impl Fold for FactionRules {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.reset();
+        }
+        let held = at.holders();
+        let rules_in = at.input(RULES_AT);
+        let doc_in = at.input(DOCTRINE_AT);
+        let prog_in = at.input(PROGRAMS_AT);
+        let min_in = at.input(MINIMUMS_AT);
+        let acc_in = at.input(ACCOUNTS_AT);
+        let owner_in = at.input(OWNERS_AT);
+        let pp_in = at.input(PROJ_PROGRAMS_AT);
+        let proj_in = at.input(PROJECTS_AT);
+        let links_in = at.input(LINKS_AT);
+        let tokens_in = at.input(LEXICON_AT);
+        self.lexicon.hour(&tokens_in);
+
+        if !at.fresh
+            && !self.refused
+            && rules_in.complete() == self.prev_rules
+            && doc_in.complete() == self.prev_doctrines
+            && (prog_in.complete() && pp_in.complete() && proj_in.complete()) == self.prev_programmes
+            && min_in.complete() == self.prev_minimums
+            && (owner_in.complete() && acc_in.complete()) == self.prev_members
+            && [&rules_in, &doc_in, &prog_in, &min_in, &acc_in, &owner_in, &pp_in, &proj_in, &links_in, &tokens_in].iter().all(|t| t.quiet() && !t.moved)
+            && !held.whole()
+            && !held.renamed()
+            && held.changed().is_empty()
+        {
+            return;
+        }
+
+        if self.refused {
+            self.shown.refuse(None);
+            self.refused = false;
+        }
+
+        let mut rows: BTreeMap<KeyId, (RowKey, Vec<Cell>)> = BTreeMap::new();
+        let mut next_tracked: BTreeMap<TrackKey, (TrackVal, SinceState)> = BTreeMap::new();
+
+        let rules_ok = rules_in.complete();
+        if rules_ok {
+            for (row, entry) in rules_in.rows() {
+                let (faction, ordinal) = ((entry >> 32) as u64, entry as u32);
+                let Some(token) = rules_in.number(self.fields.rule_token, row).and_then(|v| u32::try_from(v).ok()) else { continue };
+                let tk = TrackKey::Rule(faction, ordinal);
+                let tv = TrackVal::Token(token);
+                let since = self.since_for(&tk, &tv, self.prev_rules, at.fresh, at.hour);
+                next_tracked.insert(tk, (tv, since));
+                let fk = key(faction);
+                let name = self.plain_name(&tokens_in, token, "Faction rule");
+                rows.insert(
+                    (1, faction, ordinal, 0, 0),
+                    (RowKey::new(format!("{fk}/rule#{ordinal}")), vec![text(&fk), text(RULE_SECTION), Cell::Text(name), Cell::Empty, since.cell()]),
+                );
+            }
+        } else {
+            let why = format!("The faction's rules were not read at this hour: {}", rules_in.refusal(TableId::FactionRules));
+            rows.insert(STATUS_RULES_ID, (RowKey::new(RULES_STATUS_KEY), vec![Cell::Empty, text(RULE_SECTION), Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty, Cell::Empty]));
+        }
+
+        let mut upgrade_refusal: Option<String> = None;
+        let mut note_unread = |table: &In<'_>, id: TableId| {
+            if !table.complete() && upgrade_refusal.is_none() {
+                upgrade_refusal = Some(format!("The faction's upgrades were not read whole at this hour: {}", table.refusal(id)));
+            }
+        };
+        note_unread(&doc_in, TableId::FactionDoctrine);
+        note_unread(&prog_in, TableId::FactionPrograms);
+        note_unread(&min_in, TableId::FactionMinimumUpgrades);
+        note_unread(&acc_in, TableId::FactionAccounts);
+        note_unread(&owner_in, TableId::FactionAccountOwners);
+
+        let prog_ok = prog_in.complete();
+        let prog_full = prog_ok && pp_in.complete() && proj_in.complete();
+        if prog_ok {
+            for (row, entry) in prog_in.rows() {
+                let (faction, ordinal) = ((entry >> 32) as u64, entry as u32);
+                let Some(reference) = prog_in.number(self.fields.program_ref, row).map(|v| v as u64) else { continue };
+                let Some((def_id, name)) = self.programme_name(reference, &pp_in, &proj_in, &links_in, &tokens_in, held) else { continue };
+                let tk = TrackKey::Programme(faction, ordinal);
+                let tv = TrackVal::Programme(def_id, reference);
+                let since = self.since_for(&tk, &tv, self.prev_programmes, at.fresh, at.hour);
+                next_tracked.insert(tk, (tv, since));
+                let fk = key(faction);
+                rows.insert(
+                    (2, faction, ordinal, 0, 0),
+                    (RowKey::new(format!("{fk}/programme#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared programme"), since.cell()]),
+                );
+            }
+        }
+
+        let min_ok = min_in.complete();
+        if min_ok {
+            for (row, entry) in min_in.rows() {
+                let (faction, _) = ((entry >> 32) as u64, entry as u32);
+                let (Some(group), Some(token)) = (
+                    min_in.number(self.fields.min_group, row).and_then(|v| u32::try_from(v).ok()),
+                    min_in.number(self.fields.min_token, row).and_then(|v| u32::try_from(v).ok()),
+                ) else {
+                    continue;
+                };
+                let tk = TrackKey::Minimum(faction, group);
+                let tv = TrackVal::Token(token);
+                let since = self.since_for(&tk, &tv, self.prev_minimums, at.fresh, at.hour);
+                next_tracked.insert(tk, (tv, since));
+                let fk = key(faction);
+                let name = self.fallback_name(&tokens_in, token, "Faction upgrade", UPGRADE_DEF_FALLBACK);
+                let sub = Self::subtitle("Faction minimum", self.group_text(&tokens_in, group));
+                rows.insert(
+                    (3, faction, group, 0, 0),
+                    (RowKey::new(format!("{fk}/minimum#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()]),
+                );
+            }
+        }
+
+        let members_ok = owner_in.complete() && acc_in.complete();
+        if members_ok {
+            for (row, account_key) in owner_in.rows() {
+                let account = account_key as u32;
+                let Some(faction) = owner_in.number(self.fields.owner_faction, row).map(|v| v as u64).filter(|&f| f != 0) else { continue };
+                if owner_in.number(self.fields.owner_member, row) != Some(1) {
+                    continue;
+                }
+                let Some(slot) = owner_in.number(self.fields.owner_slot, row).and_then(|v| u32::try_from(v).ok()) else { continue };
+                let Some(acc_row) = acc_in.find(u128::from(account) << 64) else { continue };
+                let (groups, tokens) = match (acc_in.u32s(self.fields.acc_groups, acc_row), acc_in.u32s(self.fields.acc_tokens, acc_row)) {
+                    (Some(Ok(groups)), Some(Ok(tokens))) => (groups, tokens),
+                    (Some(Err(err)), _) | (_, Some(Err(err))) => {
+                        if upgrade_refusal.is_none() {
+                            upgrade_refusal = Some(format!("Member upgrade list could not be decoded: {err}"));
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let (member_label, member_why) = Self::member_name(held, slot);
+                let fk = key(faction);
+                for (group, token) in groups.into_iter().zip(tokens) {
+                    let tk = TrackKey::Member(faction, account, slot, group);
+                    let tv = TrackVal::Token(token);
+                    let since = self.since_for(&tk, &tv, self.prev_members, at.fresh, at.hour);
+                    next_tracked.insert(tk, (tv, since));
+                    let name = self.fallback_name(&tokens_in, token, "Faction upgrade", UPGRADE_DEF_FALLBACK);
+                    let (grp_text, grp_why) = self.group_text(&tokens_in, group);
+                    let sub = Self::subtitle(&member_label, (grp_text, member_why.clone().or(grp_why)));
+                    rows.insert(
+                        (4, faction, account, slot, group),
+                        (RowKey::new(format!("{fk}/member#{account}#{slot}#{group}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), sub, since.cell()]),
+                    );
+                }
+            }
+        }
+
+        let doc_ok = doc_in.complete();
+        if doc_ok {
+            for (row, entry) in doc_in.rows() {
+                let (faction, ordinal) = ((entry >> 32) as u64, entry as u32);
+                let Some(token) = doc_in.number(self.fields.doctrine_token, row).and_then(|v| u32::try_from(v).ok()) else { continue };
+                let tk = TrackKey::Doctrine(faction, ordinal);
+                let tv = TrackVal::Token(token);
+                let since = self.since_for(&tk, &tv, self.prev_doctrines, at.fresh, at.hour);
+                next_tracked.insert(tk, (tv, since));
+                let fk = key(faction);
+                let name = self.plain_name(&tokens_in, token, "Shared doctrine");
+                rows.insert(
+                    (5, faction, ordinal, 0, 0),
+                    (RowKey::new(format!("{fk}/doctrine#{ordinal}")), vec![text(&fk), text(UPGRADE_SECTION), Cell::Text(name), text("Shared doctrine"), since.cell()]),
+                );
+            }
+        }
+
+        if let Some(why) = upgrade_refusal {
+            rows.insert(STATUS_UPGRADES_ID, (RowKey::new(UPGRADES_STATUS_KEY), vec![Cell::Empty, text(UPGRADE_SECTION), Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty, Cell::Empty]));
+        }
+
+        self.tracked = next_tracked;
+        self.prev_rules = rules_ok;
+        self.prev_doctrines = doc_ok;
+        self.prev_programmes = prog_full;
+        self.prev_minimums = min_ok;
+        self.prev_members = members_ok;
+
+        let gone: Vec<KeyId> = self.shown.ids().filter(|id| !rows.contains_key(id)).collect();
+        for id in gone {
+            self.shown.remove(id);
+        }
+        for (id, (key, cells)) in rows {
+            self.shown.set(id, key, cells);
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.reset();
+        self.refuse(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
