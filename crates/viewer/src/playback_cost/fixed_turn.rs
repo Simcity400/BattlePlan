@@ -23,6 +23,7 @@ use viewer_buildings::map_buildings::BuildingHistory;
 use viewer_foundation::visibility::{Defines as VisionDefines, FogContent, Topology};
 use viewer_gpu::{
     camera::{Camera, MapDefines, MapSize, Placement, Pose},
+    gradient_math::FieldDefines,
     textures::IntelCells,
 };
 use viewer_layer_core::{
@@ -610,6 +611,44 @@ fn synthetic_gates() -> Gates {
     }
 }
 
+fn synthetic_map_defines() -> MapDefines {
+    MapDefines {
+        tilt_lead: 30.0,
+        heights: [50.0, 3000.0],
+        outside: [200.0, 200.0],
+        sun: [600.0, 848.0, 5000.0],
+        moon: [600.0, 550.0],
+        second_latitude: [100.0, 100.0],
+        gradient_borders: [1.0, 0.0, 0.98, 0.973],
+        shadows: [400.0, 50.0],
+        fog: [400.0, 350.0],
+        tree_fade: [250.0, 350.0],
+        ambient: [[0.2, 0.2, 0.2]; 6],
+        sun_diffuse: [1.0, 1.0, 1.0, 1.0],
+        moon_diffuse: [0.5, 0.5, 1.0, 2.5],
+        raid_icons: [10.0, 500.0],
+        raid_icons_raid_mode: 1450.0,
+        sun_specular: 1.0,
+        cubemap: 1.0,
+        country_names_cutoff: 275.0,
+        gradient_field: FieldDefines {
+            center: 2.0,
+            country_thickness: [1.0, 4.0],
+            country_area: [10.0, 100.0],
+            strategic_thickness: 2.0,
+            optimization_range: 10.0,
+            navy_neutral: [128, 128, 128],
+            mode_thickness_max: 4.0,
+        },
+        border_width: 1.75,
+        border_fades: [[200.0, 300.0], [400.0, 500.0]],
+        sprawl_cutoff: 235.0,
+        map_objects_cutoff: 1050.0,
+        railway_cutoff: 315.0,
+        railway_cutoff_speed: 3.5,
+    }
+}
+
 struct FixedTurnOverlay {
     fault: OverlayFault,
     fault_from_hour: Hour,
@@ -1096,7 +1135,7 @@ pub fn run_fixed_turn_scenario(config: &RunConfig) -> io::Result<FixedTurnReport
     let entry = open_private(units, playhead_settings, Side::Map)?;
 
     let map_size = MapSize { width: MAP_WIDTH, height: MAP_HEIGHT };
-    let map_defines = MapDefines::default();
+    let map_defines = synthetic_map_defines();
     let default_placement = Placement {
         center: [MAP_WIDTH as f32 * 0.5, MAP_HEIGHT as f32 * 0.5],
         height: 80.0,
@@ -1248,113 +1287,682 @@ pub fn run_fixed_turn_scenario(config: &RunConfig) -> io::Result<FixedTurnReport
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
+    use std::{ffi::OsString, path::Path};
     use viewer_layer_core::playhead_host::fixed_turn::TurnFailureKind;
 
-    #[test]
-    fn map_top_speed_repeated_trace_is_identical_and_within_24h_ceiling() {
-        let config = RunConfig::for_scenario(ScenarioKind::MapTopSpeed);
-        let first = run_fixed_turn_scenario(&config).unwrap();
-        let second = run_fixed_turn_scenario(&config).unwrap();
+    const PERF_INPUT: &str = "BATTLEPLAN_PERF_INPUT";
+    const PERF_OUTPUT: &str = "BATTLEPLAN_PERF_OUTPUT";
+    const PERF_SCHEMA: u32 = 1;
+    const TOP_SPEED_TEST: &str = "playback_cost::fixed_turn::tests::map_top_speed_repeated_trace_is_identical_and_within_24h_ceiling";
+    const FLIGHT_TEST: &str = "playback_cost::fixed_turn::tests::map_flight_paused_and_playing_traces_are_identical_and_cover_all_legs";
 
-        assert_eq!(first.to_jsonl(), second.to_jsonl(), "repeated fixed-turn traces must be identical");
-        assert_eq!(first.digest(), second.digest());
-        assert_eq!(first.frames.len(), FIXED_TURNS as usize);
-        assert!(first.passed(), "unexpected failures: {:?}", first.all_failures());
-        assert!(first.worst_layer_lag_hours().unwrap() <= 24);
-        assert!(first.worst_overlay_lag_hours().unwrap() <= 24);
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PerfFixture {
+        generator_version: String,
+        profile: String,
+        countries: u32,
+        provinces: u32,
+        land_provinces: u32,
+        states: u32,
+        weather_regions: u32,
+        radar_groups: u32,
+        hours: u32,
+        start_hour: Hour,
+        branch: BranchId,
+        generation: u64,
+        map_width: u32,
+        map_height: u32,
+        viewport: [u32; 2],
+        actor_targets: u32,
+    }
 
-        let replay_steps: u64 = first.frames.iter().map(|f| f.turn.replay.admitted).sum();
-        assert!(replay_steps >= 47, "replay lane must advance across top-speed frames");
-        for layer_name in REQUIRED_LAYERS {
-            let builds: u64 = first
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PerfAllowances {
+        replay_advances: u32,
+        compose_steps: u32,
+        layer_builds: u32,
+        layer_installs: u32,
+        overlay_builds: u32,
+        overlay_installs: u32,
+        actor_candidate_visits: usize,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PerfItemBoundaries {
+        replay: String,
+        compose: String,
+        layer_build: String,
+        layer_install: String,
+        overlay_build: String,
+        overlay_install: String,
+        actors: String,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TopSpeedSchedule {
+        turns: u32,
+        paused: bool,
+        stride_hours: Hour,
+        clock_hz: u32,
+        dependency_order: Vec<String>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TopSpeedCoverage {
+        required_layers: Vec<String>,
+        require_overlay: bool,
+        require_all_lanes_traversed: bool,
+        max_layer_lag_hours: i32,
+        max_overlay_lag_hours: i32,
+        reject_missing_required: bool,
+        reject_cross_branch: bool,
+        reject_stale_generation: bool,
+        reject_future_only: bool,
+        reject_carried_layer: bool,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TopSpeedCase {
+        schema: u32,
+        scenario: String,
+        fixture_hash: String,
+        run: String,
+        revision: String,
+        profile: String,
+        fixture: PerfFixture,
+        schedule: TopSpeedSchedule,
+        allowances: PerfAllowances,
+        item_boundaries: PerfItemBoundaries,
+        coverage: TopSpeedCoverage,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PerfFlight {
+        start: [f32; 2],
+        height: f32,
+        climb_to: f32,
+        short_turns: u32,
+        legs: Vec<String>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FlightSchedule {
+        turns: u32,
+        clock_hz: u32,
+        dependency_order: Vec<String>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FlightVariant {
+        paused: bool,
+        stride_hours: Hour,
+        max_layer_lag_hours: i32,
+        max_overlay_lag_hours: i32,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FlightCoverage {
+        required_layers: Vec<String>,
+        require_overlay: bool,
+        require_all_legs: bool,
+        require_high_altitude_actor_cull: bool,
+        reject_missing_required: bool,
+        reject_cross_branch: bool,
+        reject_stale_generation: bool,
+        reject_future_only: bool,
+        reject_carried_layer: bool,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FlightCase {
+        schema: u32,
+        scenario: String,
+        fixture_hash: String,
+        run: String,
+        revision: String,
+        profile: String,
+        fixture: PerfFixture,
+        flight: PerfFlight,
+        schedule: FlightSchedule,
+        variants: BTreeMap<String, FlightVariant>,
+        allowances: PerfAllowances,
+        item_boundaries: PerfItemBoundaries,
+        coverage: FlightCoverage,
+    }
+
+    fn perf_env_var(name: &str) -> Option<OsString> {
+        std::env::var_os(name).filter(|value| !value.is_empty())
+    }
+
+    fn validate_fixture(fixture: &PerfFixture) {
+        assert_eq!(
+            fixture.generator_version, GENERATOR_VERSION,
+            "unsupported fixture generator_version {}",
+            fixture.generator_version
+        );
+        assert_eq!(fixture.profile, "mod-synthetic", "unsupported fixture profile {}", fixture.profile);
+        assert_eq!(fixture.countries, SYNTHETIC_COUNTRIES, "unsupported fixture countries {}", fixture.countries);
+        assert_eq!(fixture.provinces, SYNTHETIC_PROVINCES, "unsupported fixture provinces {}", fixture.provinces);
+        assert_eq!(
+            fixture.land_provinces, SYNTHETIC_LAND_PROVINCES,
+            "unsupported fixture land_provinces {}",
+            fixture.land_provinces
+        );
+        assert_eq!(fixture.states, SYNTHETIC_STATES, "unsupported fixture states {}", fixture.states);
+        assert_eq!(
+            fixture.weather_regions, SYNTHETIC_WEATHER_REGIONS,
+            "unsupported fixture weather_regions {}",
+            fixture.weather_regions
+        );
+        assert_eq!(
+            fixture.radar_groups, SYNTHETIC_RADAR_GROUPS,
+            "unsupported fixture radar_groups {}",
+            fixture.radar_groups
+        );
+        assert_eq!(fixture.hours, SYNTHETIC_HOURS, "unsupported fixture hours {}", fixture.hours);
+        assert_eq!(fixture.map_width, MAP_WIDTH, "unsupported fixture map_width {}", fixture.map_width);
+        assert_eq!(fixture.map_height, MAP_HEIGHT, "unsupported fixture map_height {}", fixture.map_height);
+        assert_eq!(fixture.viewport, VIEWPORT, "unsupported fixture viewport {:?}", fixture.viewport);
+        assert_eq!(fixture.actor_targets, 64, "unsupported fixture actor_targets {}", fixture.actor_targets);
+    }
+
+    fn validate_boundaries(boundaries: &PerfItemBoundaries) {
+        for (name, text) in [
+            ("replay", &boundaries.replay),
+            ("compose", &boundaries.compose),
+            ("layer_build", &boundaries.layer_build),
+            ("layer_install", &boundaries.layer_install),
+            ("overlay_build", &boundaries.overlay_build),
+            ("overlay_install", &boundaries.overlay_install),
+            ("actors", &boundaries.actors),
+        ] {
+            assert!(!text.trim().is_empty(), "item_boundaries.{name} must be declared");
+        }
+    }
+
+    fn to_turn_allowance(allowances: &PerfAllowances) -> TurnAllowance {
+        TurnAllowance {
+            replay_advances: allowances.replay_advances,
+            compose_steps: allowances.compose_steps,
+            layer_builds: allowances.layer_builds,
+            layer_installs: allowances.layer_installs,
+            overlay_builds: allowances.overlay_builds,
+            overlay_installs: allowances.overlay_installs,
+            actor_candidate_visits: allowances.actor_candidate_visits,
+            layer_entity_limit: None,
+        }
+    }
+
+    fn runner_lanes_json(frame: &FrameRecord) -> Vec<Value> {
+        let t = &frame.turn;
+        let mut lanes = Vec::with_capacity(t.layers.len() + 5);
+        lanes.push(json!({
+            "name": "replay",
+            "allowance": t.replay.allowance,
+            "admitted": t.replay.admitted,
+            "completed": t.replay.completed,
+            "carried": t.replay.carried,
+            "superseded": t.replay.superseded,
+        }));
+        lanes.push(json!({
+            "name": "compose",
+            "allowance": t.compose.allowance,
+            "admitted": t.compose.admitted,
+            "completed": t.compose.completed,
+            "carried": t.compose.carried,
+            "superseded": t.compose.superseded,
+        }));
+        for (build, install) in t.layers.iter().zip(&t.layer_installs) {
+            let layer_name = build.lane.strip_prefix("layer:").unwrap_or(&build.lane);
+            let stamp = t.layer_stamps.iter().find(|s| s.name == layer_name);
+            let mut entry = serde_json::Map::new();
+            entry.insert("name".to_owned(), json!(build.lane));
+            entry.insert("draws".to_owned(), json!(install.draws));
+            entry.insert("upload_bytes".to_owned(), json!(install.upload_bytes));
+            entry.insert("uploads".to_owned(), json!(install.uploads));
+            entry.insert("instances".to_owned(), json!(install.instances));
+            if let Some(lag) = stamp.and_then(|s| s.lag_hours) {
+                entry.insert("worst_layer_lag_hours".to_owned(), json!(lag));
+            }
+            entry.insert("admitted".to_owned(), json!(build.admitted));
+            entry.insert("completed".to_owned(), json!(build.completed));
+            entry.insert("carried".to_owned(), json!(build.carried.saturating_add(install.carried)));
+            entry.insert("install_admitted".to_owned(), json!(install.admitted));
+            entry.insert("install_completed".to_owned(), json!(install.completed));
+            entry.insert("drawn_hour".to_owned(), json!(stamp.and_then(|s| s.drawn_hour)));
+            entry.insert("installed_hour".to_owned(), json!(stamp.and_then(|s| s.installed_hour)));
+            lanes.push(Value::Object(entry));
+        }
+        lanes.push(json!({
+            "name": t.overlay.lane,
+            "allowance": t.overlay.allowance,
+            "admitted": t.overlay.admitted,
+            "completed": t.overlay.completed,
+            "carried": t.overlay.carried,
+            "superseded": t.overlay.superseded,
+        }));
+        {
+            let mut entry = serde_json::Map::new();
+            entry.insert("name".to_owned(), json!(t.overlay_install.lane));
+            entry.insert("draws".to_owned(), json!(t.overlay_install.draws));
+            entry.insert("upload_bytes".to_owned(), json!(t.overlay_install.upload_bytes));
+            entry.insert("uploads".to_owned(), json!(t.overlay_install.uploads));
+            entry.insert("instances".to_owned(), json!(t.overlay_install.instances));
+            if let Some(lag) = t.overlay_stamp.as_ref().and_then(|s| s.lag_hours) {
+                entry.insert("worst_overlay_lag_hours".to_owned(), json!(lag));
+            }
+            entry.insert("admitted".to_owned(), json!(t.overlay_install.admitted));
+            entry.insert("completed".to_owned(), json!(t.overlay_install.completed));
+            entry.insert("carried".to_owned(), json!(t.overlay_install.carried));
+            entry.insert("drawn_hour".to_owned(), json!(t.overlay_stamp.as_ref().and_then(|s| s.drawn_hour)));
+            entry.insert("installed_hour".to_owned(), json!(t.overlay_stamp.as_ref().and_then(|s| s.installed_hour)));
+            lanes.push(Value::Object(entry));
+        }
+        lanes.push(json!({
+            "name": "actors",
+            "allowance": frame.actors.allowance,
+            "admitted": frame.actors.admitted,
+            "completed": frame.actors.completed,
+            "carried": frame.actors.carried,
+            "exhausted": frame.actors.exhausted,
+            "placed": frame.placed_actors,
+        }));
+        lanes
+    }
+
+    fn runner_frame_json(variant: Option<&str>, frame: &FrameRecord) -> Value {
+        let t = &frame.turn;
+        let worst_layer_lag = t
+            .worst_layer_lag_hours
+            .expect("passed fixed-turn frame must record worst_layer_lag_hours");
+        let worst_overlay_lag = t
+            .worst_overlay_lag_hours
+            .expect("passed fixed-turn frame must record worst_overlay_lag_hours");
+        let mut record = serde_json::Map::new();
+        record.insert("record".to_owned(), json!("frame"));
+        if let Some(variant) = variant {
+            record.insert("variant".to_owned(), json!(variant));
+        }
+        record.insert("phase".to_owned(), json!("turn"));
+        record.insert("ordinal".to_owned(), json!(t.frame));
+        if let Some(leg) = frame.leg {
+            record.insert("leg".to_owned(), json!(leg));
+        }
+        record.insert("requested_hour".to_owned(), json!(t.requested_hour));
+        record.insert("branch".to_owned(), json!(t.branch));
+        record.insert("generation".to_owned(), json!(t.generation));
+        record.insert("queue_head".to_owned(), json!(t.queue_head));
+        record.insert("last_step".to_owned(), json!(t.last_step));
+        record.insert("worst_offending".to_owned(), json!(t.worst_offending));
+        record.insert(
+            "counts".to_owned(),
+            json!({
+                "draws": t.total_draws,
+                "upload_bytes": t.total_upload_bytes,
+                "worst_layer_lag_hours": worst_layer_lag,
+                "worst_overlay_lag_hours": worst_overlay_lag,
+                "uploads": t.total_uploads,
+                "instances": t.total_instances,
+                "actor_admitted": frame.actors.admitted,
+                "actor_completed": frame.actors.completed,
+                "actor_carried": frame.actors.carried,
+            }),
+        );
+        record.insert("lanes".to_owned(), Value::Array(runner_lanes_json(frame)));
+        Value::Object(record)
+    }
+
+    fn variant_summary_json(report: &FixedTurnReport) -> Value {
+        let (actor_admitted, actor_completed, actor_max_carried) = report.actor_totals();
+        json!({
+            "turns": report.frames.len(),
+            "worst_layer_lag_hours": report.worst_layer_lag_hours(),
+            "worst_overlay_lag_hours": report.worst_overlay_lag_hours(),
+            "total_draws": report.total_draws(),
+            "max_frame_draws": report.max_frame_draws(),
+            "total_uploads": report.total_uploads(),
+            "total_upload_bytes": report.total_upload_bytes(),
+            "max_frame_upload_bytes": report.max_frame_upload_bytes(),
+            "actor_total_admitted": actor_admitted,
+            "actor_total_completed": actor_completed,
+            "actor_max_carried": actor_max_carried,
+        })
+    }
+
+    fn write_runner_report(output: &OsString, records: &[Value]) {
+        let lines: String = records.iter().map(|record| format!("{record}\n")).collect();
+        std::fs::write(output, lines).unwrap_or_else(|error| {
+            panic!(
+                "{PERF_OUTPUT} {} cannot be written: {error}",
+                Path::new(output).display()
+            )
+        });
+    }
+
+    fn assert_top_speed_report(report: &FixedTurnReport, expected_turns: usize, max_layer_lag: i32, max_overlay_lag: i32) {
+        assert_eq!(report.frames.len(), expected_turns);
+        assert!(report.passed(), "unexpected failures: {:?}", report.all_failures());
+        assert!(report.worst_layer_lag_hours().unwrap() <= max_layer_lag);
+        assert!(report.worst_overlay_lag_hours().unwrap() <= max_overlay_lag);
+
+        let replay_steps: u64 = report.frames.iter().map(|f| f.turn.replay.admitted).sum();
+        assert!(
+            replay_steps >= expected_turns.saturating_sub(1) as u64,
+            "replay lane must advance across top-speed frames"
+        );
+        for layer_name in &report.required_layers {
+            let builds: u64 = report
                 .frames
                 .iter()
                 .flat_map(|f| &f.turn.layers)
                 .filter(|l| l.lane == format!("layer:{layer_name}"))
                 .map(|l| l.admitted)
                 .sum();
-            assert!(builds >= 48, "layer {layer_name} must be traversed");
+            assert!(builds >= expected_turns as u64, "layer {layer_name} must be traversed");
         }
-        assert!(first.total_uploads() > 0, "required layers must publish uploads");
-        assert!(first.total_upload_bytes() > 0, "required layers must report upload bytes");
-        assert!(first.total_draws() > 0, "required layers must report draw commands");
+        assert!(report.total_uploads() > 0, "required layers must publish uploads");
+        assert!(report.total_upload_bytes() > 0, "required layers must report upload bytes");
+        assert!(report.total_draws() > 0, "required layers must report draw commands");
 
-        let (actor_admitted, actor_completed, actor_max_carried) = first.actor_totals();
+        let (actor_admitted, actor_completed, actor_max_carried) = report.actor_totals();
         assert!(actor_admitted >= 64, "actor lane must visit candidates across turns");
         assert!(actor_completed >= 64, "actor lane must complete creations");
         assert!(actor_max_carried > 0, "32-candidate cap must carry unfinished actors on turn 0");
         assert!(
-            first.frames.iter().all(|f| f.actors.admitted <= 32),
-            "no turn may exceed the 32 actor-candidate visit allowance"
+            report.frames.iter().all(|f| f.actors.admitted <= report.allowance.actor_candidate_visits),
+            "no turn may exceed the actor-candidate visit allowance"
         );
+    }
 
-        eprintln!(
-            "PERF_COUNT map-top-speed digest={} frames={} worst_layer_lag_h={:?} worst_overlay_lag_h={:?} total_draws={} max_frame_draws={} total_uploads={} total_upload_bytes={} max_frame_upload_bytes={} actor_admitted={} actor_completed={} actor_max_carried={}",
-            first.digest(),
-            first.frames.len(),
-            first.worst_layer_lag_hours(),
-            first.worst_overlay_lag_hours(),
-            first.total_draws(),
-            first.max_frame_draws(),
-            first.total_uploads(),
-            first.total_upload_bytes(),
-            first.max_frame_upload_bytes(),
-            actor_admitted,
-            actor_completed,
-            actor_max_carried,
+    fn assert_flight_variant_report(
+        report: &FixedTurnReport,
+        expected_turns: usize,
+        paused: bool,
+        max_layer_lag: i32,
+        max_overlay_lag: i32,
+    ) {
+        assert_eq!(report.frames.len(), expected_turns);
+        assert!(report.passed(), "{} unexpected failures: {:?}", report.scenario, report.all_failures());
+
+        let mut legs = Vec::new();
+        for frame in &report.frames {
+            let leg = frame.leg.expect("flight frame carries leg name");
+            if legs.last() != Some(&leg) {
+                legs.push(leg);
+            }
+        }
+        assert_eq!(legs, ["tilted", "pan", "turn", "climb", "high"]);
+
+        if paused {
+            assert_eq!(report.worst_layer_lag_hours(), Some(0));
+            assert_eq!(report.worst_overlay_lag_hours(), Some(0));
+        } else {
+            assert!(report.worst_layer_lag_hours().unwrap() <= max_layer_lag);
+            assert!(report.worst_overlay_lag_hours().unwrap() <= max_overlay_lag);
+        }
+
+        let high_frames: Vec<_> = report.frames.iter().filter(|f| f.leg == Some("high")).collect();
+        assert!(!high_frames.is_empty());
+        assert!(
+            high_frames.iter().all(|f| f.actors.admitted == 0),
+            "high-altitude cull leg must admit zero unit candidates"
         );
     }
 
     #[test]
-    fn map_flight_paused_and_playing_traces_are_identical_and_cover_all_legs() {
-        for scenario in [ScenarioKind::MapFlightPaused, ScenarioKind::MapFlightPlaying] {
-            let config = RunConfig::for_scenario(scenario);
-            let first = run_fixed_turn_scenario(&config).unwrap();
-            let second = run_fixed_turn_scenario(&config).unwrap();
-            assert_eq!(first.to_jsonl(), second.to_jsonl(), "{} trace must be identical", scenario.name());
-            assert!(first.passed(), "{} unexpected failures: {:?}", scenario.name(), first.all_failures());
+    fn map_top_speed_repeated_trace_is_identical_and_within_24h_ceiling() {
+        match (perf_env_var(PERF_INPUT), perf_env_var(PERF_OUTPUT)) {
+            (Some(_), None) => panic!("{PERF_OUTPUT} is not set: a perf run passes both {PERF_INPUT} and {PERF_OUTPUT}"),
+            (None, Some(_)) => panic!("{PERF_INPUT} is not set: a perf run passes both {PERF_INPUT} and {PERF_OUTPUT}"),
+            (Some(input), Some(output)) => {
+                let input = input.into_string().unwrap_or_else(|_| panic!("{PERF_INPUT} is not UTF-8"));
+                let case: TopSpeedCase = serde_json::from_str(&input)
+                    .unwrap_or_else(|error| panic!("{PERF_INPUT} is not a map-top-speed perf case: {error}"));
+                assert_eq!(case.schema, PERF_SCHEMA, "perf case schema {} != {PERF_SCHEMA}", case.schema);
+                assert_eq!(case.scenario, "map-top-speed", "wrong scenario {}", case.scenario);
+                validate_fixture(&case.fixture);
+                validate_boundaries(&case.item_boundaries);
+                assert!(case.schedule.turns > 0, "schedule.turns must be positive");
+                assert!(!case.schedule.paused, "map-top-speed must not be paused");
+                assert_eq!(case.schedule.stride_hours, STRIDE_HOURS, "unsupported stride_hours {}", case.schedule.stride_hours);
+                assert_eq!(case.schedule.clock_hz, 60, "unsupported clock_hz {}", case.schedule.clock_hz);
+                assert_eq!(
+                    case.schedule.dependency_order,
+                    ["replay", "compose", "layers", "overlay", "install_draw", "actors"]
+                );
+                assert!(case.coverage.require_all_lanes_traversed);
+                assert!(case.coverage.reject_missing_required);
+                assert!(case.coverage.reject_cross_branch);
+                assert!(case.coverage.reject_stale_generation);
+                assert!(case.coverage.reject_future_only);
+                assert!(case.coverage.reject_carried_layer);
 
-            let mut legs = Vec::new();
-            for frame in &first.frames {
-                let leg = frame.leg.expect("flight frame carries leg name");
-                if legs.last() != Some(&leg) {
-                    legs.push(leg);
+                let mut config = RunConfig::for_scenario(ScenarioKind::MapTopSpeed);
+                config.turns = case.schedule.turns;
+                config.start_hour = case.fixture.start_hour;
+                config.branch = case.fixture.branch;
+                config.generation = case.fixture.generation;
+                config.allowance = to_turn_allowance(&case.allowances);
+                config.required_layers = case.coverage.required_layers.clone();
+                config.require_overlay = case.coverage.require_overlay;
+
+                let report = run_fixed_turn_scenario(&config).unwrap();
+                assert_top_speed_report(
+                    &report,
+                    case.schedule.turns as usize,
+                    case.coverage.max_layer_lag_hours,
+                    case.coverage.max_overlay_lag_hours,
+                );
+
+                let header = json!({
+                    "record": "header",
+                    "schema": PERF_SCHEMA,
+                    "scenario": case.scenario,
+                    "test": TOP_SPEED_TEST,
+                    "fixture_hash": case.fixture_hash,
+                    "run": case.run,
+                    "revision": case.revision,
+                    "profile": case.profile,
+                    "os": std::env::consts::OS,
+                    "arch": std::env::consts::ARCH,
+                    "generator_version": GENERATOR_VERSION,
+                    "datasets": [],
+                });
+                let (actor_admitted, actor_completed, actor_max_carried) = report.actor_totals();
+                let coverage = json!({
+                    "record": "coverage",
+                    "complete": true,
+                    "frames": { "turn": report.frames.len() },
+                    "required_layers": report.required_layers,
+                    "require_overlay": report.require_overlay,
+                    "worst_layer_lag_hours": report.worst_layer_lag_hours(),
+                    "worst_overlay_lag_hours": report.worst_overlay_lag_hours(),
+                    "total_draws": report.total_draws(),
+                    "total_uploads": report.total_uploads(),
+                    "total_upload_bytes": report.total_upload_bytes(),
+                    "actor_total_admitted": actor_admitted,
+                    "actor_total_completed": actor_completed,
+                    "actor_max_carried": actor_max_carried,
+                });
+                let mut records = Vec::with_capacity(report.frames.len() + 2);
+                records.push(header);
+                for frame in &report.frames {
+                    records.push(runner_frame_json(None, frame));
+                }
+                records.push(coverage);
+                write_runner_report(&output, &records);
+            }
+            (None, None) => {
+                let config = RunConfig::for_scenario(ScenarioKind::MapTopSpeed);
+                let first = run_fixed_turn_scenario(&config).unwrap();
+                let second = run_fixed_turn_scenario(&config).unwrap();
+
+                assert_eq!(first.to_jsonl(), second.to_jsonl(), "repeated fixed-turn traces must be identical");
+                assert_eq!(first.digest(), second.digest());
+                assert_top_speed_report(&first, FIXED_TURNS as usize, 24, 24);
+
+                let (actor_admitted, actor_completed, actor_max_carried) = first.actor_totals();
+                eprintln!(
+                    "PERF_COUNT map-top-speed digest={} frames={} worst_layer_lag_h={:?} worst_overlay_lag_h={:?} total_draws={} max_frame_draws={} total_uploads={} total_upload_bytes={} max_frame_upload_bytes={} actor_admitted={} actor_completed={} actor_max_carried={}",
+                    first.digest(),
+                    first.frames.len(),
+                    first.worst_layer_lag_hours(),
+                    first.worst_overlay_lag_hours(),
+                    first.total_draws(),
+                    first.max_frame_draws(),
+                    first.total_uploads(),
+                    first.total_upload_bytes(),
+                    first.max_frame_upload_bytes(),
+                    actor_admitted,
+                    actor_completed,
+                    actor_max_carried,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn map_flight_paused_and_playing_traces_are_identical_and_cover_all_legs() {
+        match (perf_env_var(PERF_INPUT), perf_env_var(PERF_OUTPUT)) {
+            (Some(_), None) => panic!("{PERF_OUTPUT} is not set: a perf run passes both {PERF_INPUT} and {PERF_OUTPUT}"),
+            (None, Some(_)) => panic!("{PERF_INPUT} is not set: a perf run passes both {PERF_INPUT} and {PERF_OUTPUT}"),
+            (Some(input), Some(output)) => {
+                let input = input.into_string().unwrap_or_else(|_| panic!("{PERF_INPUT} is not UTF-8"));
+                let case: FlightCase = serde_json::from_str(&input)
+                    .unwrap_or_else(|error| panic!("{PERF_INPUT} is not a map-flight perf case: {error}"));
+                assert_eq!(case.schema, PERF_SCHEMA, "perf case schema {} != {PERF_SCHEMA}", case.schema);
+                assert_eq!(case.scenario, "map-flight", "wrong scenario {}", case.scenario);
+                validate_fixture(&case.fixture);
+                validate_boundaries(&case.item_boundaries);
+                assert_eq!(case.flight.start, [24.0, 16.0], "unsupported flight.start {:?}", case.flight.start);
+                assert_eq!(case.flight.height, 80.0, "unsupported flight.height {}", case.flight.height);
+                assert_eq!(case.flight.climb_to, 600.0, "unsupported flight.climb_to {}", case.flight.climb_to);
+                assert_eq!(case.flight.short_turns, case.schedule.turns, "flight.short_turns must match schedule.turns");
+                assert_eq!(case.flight.legs, ["tilted", "pan", "turn", "climb", "high"]);
+                assert!(case.schedule.turns > 0, "schedule.turns must be positive");
+                assert_eq!(case.schedule.clock_hz, 60, "unsupported clock_hz {}", case.schedule.clock_hz);
+                assert_eq!(
+                    case.schedule.dependency_order,
+                    ["replay", "compose", "layers", "overlay", "install_draw", "actors"]
+                );
+                assert!(case.coverage.require_all_legs);
+                assert!(case.coverage.require_high_altitude_actor_cull);
+                assert!(case.coverage.reject_missing_required);
+                assert!(case.coverage.reject_cross_branch);
+                assert!(case.coverage.reject_stale_generation);
+                assert!(case.coverage.reject_future_only);
+                assert!(case.coverage.reject_carried_layer);
+
+                let variant_names: Vec<&str> = case.variants.keys().map(String::as_str).collect();
+                assert_eq!(variant_names, ["paused", "playing"], "unsupported map-flight variants {variant_names:?}");
+
+                let header = json!({
+                    "record": "header",
+                    "schema": PERF_SCHEMA,
+                    "scenario": case.scenario,
+                    "test": FLIGHT_TEST,
+                    "fixture_hash": case.fixture_hash,
+                    "run": case.run,
+                    "revision": case.revision,
+                    "profile": case.profile,
+                    "os": std::env::consts::OS,
+                    "arch": std::env::consts::ARCH,
+                    "generator_version": GENERATOR_VERSION,
+                    "datasets": [],
+                });
+                let mut records = Vec::with_capacity(case.schedule.turns as usize * 2 + 2);
+                records.push(header);
+                let mut coverage_frames = serde_json::Map::new();
+                let mut variant_summaries = serde_json::Map::new();
+
+                for (variant_name, kind) in [
+                    ("paused", ScenarioKind::MapFlightPaused),
+                    ("playing", ScenarioKind::MapFlightPlaying),
+                ] {
+                    let variant = &case.variants[variant_name];
+                    assert_eq!(variant.paused, kind.paused(), "variant {variant_name} paused mismatch");
+                    assert_eq!(variant.stride_hours, kind.stride_hours(), "variant {variant_name} stride_hours mismatch");
+
+                    let mut config = RunConfig::for_scenario(kind);
+                    config.turns = case.schedule.turns;
+                    config.start_hour = case.fixture.start_hour;
+                    config.branch = case.fixture.branch;
+                    config.generation = case.fixture.generation;
+                    config.allowance = to_turn_allowance(&case.allowances);
+                    config.required_layers = case.coverage.required_layers.clone();
+                    config.require_overlay = case.coverage.require_overlay;
+
+                    let report = run_fixed_turn_scenario(&config).unwrap();
+                    assert_flight_variant_report(
+                        &report,
+                        case.schedule.turns as usize,
+                        variant.paused,
+                        variant.max_layer_lag_hours,
+                        variant.max_overlay_lag_hours,
+                    );
+                    for frame in &report.frames {
+                        records.push(runner_frame_json(Some(variant_name), frame));
+                    }
+                    coverage_frames.insert(variant_name.to_owned(), json!({ "turn": report.frames.len() }));
+                    variant_summaries.insert(variant_name.to_owned(), variant_summary_json(&report));
+                }
+
+                records.push(json!({
+                    "record": "coverage",
+                    "complete": true,
+                    "frames": Value::Object(coverage_frames),
+                    "required_layers": case.coverage.required_layers,
+                    "require_overlay": case.coverage.require_overlay,
+                    "legs": case.flight.legs,
+                    "variants": Value::Object(variant_summaries),
+                }));
+                write_runner_report(&output, &records);
+            }
+            (None, None) => {
+                for scenario in [ScenarioKind::MapFlightPaused, ScenarioKind::MapFlightPlaying] {
+                    let config = RunConfig::for_scenario(scenario);
+                    let first = run_fixed_turn_scenario(&config).unwrap();
+                    let second = run_fixed_turn_scenario(&config).unwrap();
+                    assert_eq!(first.to_jsonl(), second.to_jsonl(), "{} trace must be identical", scenario.name());
+                    assert_flight_variant_report(
+                        &first,
+                        FIXED_TURNS as usize,
+                        scenario.paused(),
+                        scenario.max_lag_hours(),
+                        scenario.max_lag_hours(),
+                    );
+
+                    let (actor_admitted, actor_completed, actor_max_carried) = first.actor_totals();
+                    eprintln!(
+                        "PERF_COUNT {} digest={} frames={} worst_layer_lag_h={:?} worst_overlay_lag_h={:?} total_draws={} max_frame_draws={} total_uploads={} total_upload_bytes={} max_frame_upload_bytes={} actor_admitted={} actor_completed={} actor_max_carried={}",
+                        scenario.name(),
+                        first.digest(),
+                        first.frames.len(),
+                        first.worst_layer_lag_hours(),
+                        first.worst_overlay_lag_hours(),
+                        first.total_draws(),
+                        first.max_frame_draws(),
+                        first.total_uploads(),
+                        first.total_upload_bytes(),
+                        first.max_frame_upload_bytes(),
+                        actor_admitted,
+                        actor_completed,
+                        actor_max_carried,
+                    );
                 }
             }
-            assert_eq!(legs, ["tilted", "pan", "turn", "climb", "high"]);
-
-            if scenario.paused() {
-                assert_eq!(first.worst_layer_lag_hours(), Some(0));
-                assert_eq!(first.worst_overlay_lag_hours(), Some(0));
-            } else {
-                assert!(first.worst_layer_lag_hours().unwrap() <= 24);
-                assert!(first.worst_overlay_lag_hours().unwrap() <= 24);
-            }
-
-            let high_frames: Vec<_> = first.frames.iter().filter(|f| f.leg == Some("high")).collect();
-            assert!(!high_frames.is_empty());
-            assert!(
-                high_frames.iter().all(|f| f.actors.admitted == 0),
-                "high-altitude cull leg must admit zero unit candidates"
-            );
-
-            let (actor_admitted, actor_completed, actor_max_carried) = first.actor_totals();
-            eprintln!(
-                "PERF_COUNT {} digest={} frames={} worst_layer_lag_h={:?} worst_overlay_lag_h={:?} total_draws={} max_frame_draws={} total_uploads={} total_upload_bytes={} max_frame_upload_bytes={} actor_admitted={} actor_completed={} actor_max_carried={}",
-                scenario.name(),
-                first.digest(),
-                first.frames.len(),
-                first.worst_layer_lag_hours(),
-                first.worst_overlay_lag_hours(),
-                first.total_draws(),
-                first.max_frame_draws(),
-                first.total_uploads(),
-                first.total_upload_bytes(),
-                first.max_frame_upload_bytes(),
-                actor_admitted,
-                actor_completed,
-                actor_max_carried,
-            );
         }
     }
 
