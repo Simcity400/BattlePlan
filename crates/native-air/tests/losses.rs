@@ -12,8 +12,8 @@ use native_air::losses_view;
 use replay_data::rows::{AirLossTotalRow, Recorded, TableId, TagNameRow};
 use timeline::Span;
 use views::series::{LABELS, part_key};
-use views::{Beside, OptionValue, Program, Side, Window};
-use widget_bars::{Bind, project as project_bars};
+use views::{Beside, Family, OptionValue, Program, Side, Window};
+use widget_bars::{Bind, Form, Population as BarsPopulation, col as bars_col, project as project_bars, project_population as project_bars_population};
 use widget_core::model::{Cell, Paint, RowKey};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
@@ -254,4 +254,166 @@ fn losses_dataset_is_a_function_of_the_recording_and_pinned() {
     let instance = LOSSES.instance(LOSSES.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
     assert_pin(&campaign, reg, &instance, &[3, 7], 1, "9089 bytes d369328644d1137bafa8bc2e84d5bef594103653b6a262e53db749df0972baf7");
+}
+
+fn bar_cell<'m>(model: &'m widget_bars::BarsModel, key: &str, col: &str) -> &'m Cell {
+    let row = model.rows.position(&RowKey::from(key)).unwrap_or_else(|| panic!("bar row {key} missing"));
+    let col = model.rows.column(col).unwrap_or_else(|| panic!("bar column {col} missing"));
+    model.rows.cell(row, col)
+}
+
+fn bar_keys(model: &widget_bars::BarsModel) -> Vec<&str> {
+    model.rows.rows().iter().map(|r| r.key.as_str()).collect()
+}
+
+fn bars_population(state: &State) -> BarsPopulation {
+    let pop = dataset::rows::population(state);
+    BarsPopulation { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown }
+}
+
+#[test]
+fn losses_breakdown_view_stacks_own_losses_by_cause_and_keeps_unproved_and_unattributed_honest() {
+    let view = &losses_view::BREAKDOWN;
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), ("air-kills-losses", "breakdown", "Air kills & losses", "Loss causes", "Air", Family::Bars));
+    assert_eq!(view.hosted(), Ok(()));
+    let Program::Bars(bind_fn) = view.program else { panic!("expected Program::Bars") };
+
+    let campaign = synthetic_losses_campaign();
+    let by_hour = states(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
+
+    let opts = view.options([]).unwrap();
+    let h0 = &by_hour[&0];
+    let m0 = project_bars_population(&bind_fn(&opts), &h0.table, &bars_population(h0), 0).unwrap();
+    assert_eq!(m0.spec.0.form, Form::Stacked);
+    assert_eq!(m0.spec.0.unit.as_deref(), Some("Aircraft"));
+    assert_eq!(m0.spec.0.unranked, None);
+    assert_eq!(bar_keys(&m0), vec!["KRR#0", "MNN#1"]);
+    assert_eq!(bar_cell(&m0, "KRR#0", bars_col::WHOLE), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
+    assert_eq!(bar_cell(&m0, "KRR#0", "part:cause:1"), &Cell::Value(Value::known(Fixed::new(300_000, 5).unwrap())));
+    assert_eq!(bar_cell(&m0, "KRR#0", "part:cause:3"), &Cell::Value(Value::known(Fixed::new(400_000, 5).unwrap())));
+
+    let h2 = &by_hour[&2];
+    let m2 = project_bars_population(&bind_fn(&opts), &h2.table, &bars_population(h2), 2).unwrap();
+    let col9 = m2.rows.column("part:cause:9").expect("unproved cause:9 column");
+    assert_eq!(m2.rows.columns()[col9].label.as_ref(), "Cause 9 (unproved)");
+    assert_eq!(bar_cell(&m2, "MNN#1", "part:cause:9"), &Cell::Value(Value::known(Fixed::new(150_000, 5).unwrap())));
+
+    let h3 = &by_hour[&3];
+    let m3 = project_bars_population(&bind_fn(&opts), &h3.table, &bars_population(h3), 3).unwrap();
+    assert_eq!(m3.spec.0.unranked.as_deref(), Some(UNATTRIBUTED));
+    assert!(matches!(bar_cell(&m3, "KRR#0", bars_col::WHOLE), Cell::Value(Value::Partial { bound: Bound::AtLeast, .. })));
+
+    let only_opts = view
+        .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("MNN"), Arc::from("PQQ")]))])
+        .unwrap();
+    let m_only = project_bars_population(&bind_fn(&only_opts), &h0.table, &bars_population(h0), 0).unwrap();
+    assert_eq!(bar_keys(&m_only), vec!["MNN#1", "PQQ"]);
+    assert!(matches!(bar_cell(&m_only, "PQQ", bars_col::WHOLE), Cell::Value(Value::NotRecorded(_))));
+}
+
+#[test]
+fn losses_butterfly_and_paired_views_rank_by_measure_compute_ratio_and_keep_sides_aligned() {
+    let butterfly = &losses_view::BUTTERFLY;
+    let paired = &losses_view::PAIRED;
+    assert_eq!(
+        (butterfly.kind, butterfly.view, butterfly.title, butterfly.label, butterfly.group, butterfly.family),
+        ("air-kills-losses", "butterfly", "Air kills & losses", "Butterfly", "Air", Family::Bars)
+    );
+    assert_eq!(
+        (paired.kind, paired.view, paired.title, paired.label, paired.group, paired.family),
+        ("air-kills-losses", "paired", "Air kills & losses", "Paired bars", "Air", Family::Bars)
+    );
+    assert_eq!(butterfly.hosted(), Ok(()));
+    assert_eq!(paired.hosted(), Ok(()));
+    let Program::BarsAt(butterfly_fn) = butterfly.program else { panic!("expected Program::BarsAt") };
+    let Program::BarsAt(paired_fn) = paired.program else { panic!("expected Program::BarsAt") };
+
+    let campaign = synthetic_losses_campaign();
+    let by_hour = states(&campaign, Registration::Chain(&losses::DATASET), &LOSSES.instance(LOSSES.defaults()));
+    let h0 = &by_hour[&0];
+    let pop0 = dataset::rows::population(h0);
+
+    let taken_opts = butterfly.options([]).unwrap();
+    let b0 = butterfly_fn(&taken_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
+    assert_eq!(b0.spec.0.form, Form::Paired);
+    assert_eq!(b0.spec.0.left_header.as_deref(), Some("Own losses"));
+    assert_eq!(b0.spec.0.right_header.as_deref(), Some("Enemy losses"));
+    assert_eq!(b0.spec.0.readout_header.as_deref(), Some("Ratio"));
+    assert_eq!(b0.spec.0.unit.as_deref(), Some("Aircraft"));
+    assert_eq!(b0.spec.0.unranked, None);
+    assert_eq!(bar_keys(&b0), vec!["KRR#0", "MNN#1"]);
+    assert_eq!(bar_cell(&b0, "KRR#0", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
+    assert_eq!(bar_cell(&b0, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
+    assert_eq!(bar_cell(&b0, "KRR#0", bars_col::READOUT), &Cell::Text(TextValue::Known(Text::new("0.29 : 1").unwrap())));
+    assert_eq!(bar_cell(&b0, "MNN#1", bars_col::READOUT), &Cell::Text(TextValue::Known(Text::new("5.00 : 1").unwrap())));
+
+    let dealt_opts = butterfly
+        .options([("measure".to_owned(), OptionValue::Choice(Arc::from("dealt")))])
+        .unwrap();
+    let b0_dealt = butterfly_fn(&dealt_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
+    assert_eq!(bar_keys(&b0_dealt), vec!["MNN#1", "KRR#0"]);
+    assert_eq!(bar_cell(&b0_dealt, "KRR#0", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
+    assert_eq!(bar_cell(&b0_dealt, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
+
+    let top_follow_opts = butterfly
+        .options([("top".to_owned(), OptionValue::Count(Some(1))), ("follow".to_owned(), OptionValue::Country(Some(Arc::from("MNN"))))])
+        .unwrap();
+    let b0_tf = butterfly_fn(&top_follow_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
+    assert_eq!(bar_keys(&b0_tf), vec!["KRR#0", "MNN#1"]);
+    assert_eq!(b0_tf.spec.0.followed, Some(RowKey::from("MNN#1")));
+
+    let only_absent_opts = butterfly
+        .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))])
+        .unwrap();
+    let b0_absent = butterfly_fn(&only_absent_opts, h0, &pop0, &Beside::NONE, 0).unwrap();
+    assert_eq!(bar_keys(&b0_absent), vec!["PQQ"]);
+    assert!(matches!(bar_cell(&b0_absent, "PQQ", bars_col::LEFT), Cell::Value(Value::NotRecorded(why)) if why.as_str() == ABSENT));
+
+    let p0 = paired_fn(&paired.options([]).unwrap(), h0, &pop0, &Beside::NONE, 0).unwrap();
+    assert_eq!(p0.spec.0.form, Form::StackedPair);
+    assert_eq!(p0.spec.0.left_header.as_deref(), Some("Own losses"));
+    assert_eq!(p0.spec.0.right_header.as_deref(), Some("Enemy losses"));
+    assert_eq!(p0.spec.0.unit.as_deref(), Some("Aircraft"));
+    assert_eq!(bar_keys(&p0), vec!["KRR#0", "MNN#1"]);
+    assert_eq!(bar_cell(&p0, "KRR#0", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(700_000, 5).unwrap())));
+    assert_eq!(bar_cell(&p0, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
+    assert_eq!(bar_cell(&p0, "KRR#0", bars_col::READOUT), &Cell::Text(TextValue::Known(Text::new("2 / 7 \u{00b7} 0.29").unwrap())));
+    assert_eq!(bar_cell(&p0, "MNN#1", bars_col::READOUT), &Cell::Text(TextValue::Known(Text::new("5 / 1 \u{00b7} 5.00").unwrap())));
+
+    let p0_dealt = paired_fn(
+        &paired.options([("measure".to_owned(), OptionValue::Choice(Arc::from("dealt")))]).unwrap(),
+        h0,
+        &pop0,
+        &Beside::NONE,
+        0,
+    )
+    .unwrap();
+    assert_eq!(bar_keys(&p0_dealt), vec!["MNN#1", "KRR#0"]);
+    assert_eq!(bar_cell(&p0_dealt, "MNN#1", bars_col::LEFT), &Cell::Value(Value::known(Fixed::new(100_000, 5).unwrap())));
+    assert_eq!(bar_cell(&p0_dealt, "MNN#1", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(500_000, 5).unwrap())));
+
+    let h3 = &by_hour[&3];
+    let pop3 = dataset::rows::population(h3);
+    let b3 = butterfly_fn(&taken_opts, h3, &pop3, &Beside::NONE, 3).unwrap();
+    assert_eq!(b3.spec.0.unranked.as_deref(), Some(UNATTRIBUTED));
+    assert_eq!(bar_cell(&b3, "KRR#0", bars_col::READOUT), &Cell::Empty);
+    let p3 = paired_fn(&paired.options([]).unwrap(), h3, &pop3, &Beside::NONE, 3).unwrap();
+    assert_eq!(p3.spec.0.unranked.as_deref(), Some(UNATTRIBUTED));
+    assert!(matches!(
+        bar_cell(&p3, "KRR#0", bars_col::READOUT),
+        Cell::Text(TextValue::Partial { text, reason, bound: Bound::AtLeast }) if text.as_str() == "2 / 7" && reason.as_str() == UNATTRIBUTED
+    ));
+
+    let h4 = &by_hour[&4];
+    let pop4 = dataset::rows::population(h4);
+    let b4 = butterfly_fn(&taken_opts, h4, &pop4, &Beside::NONE, 4).unwrap();
+    assert!(b4.spec.0.unranked.as_deref().is_some_and(|why| why.contains("not recorded")));
+    assert!(matches!(bar_cell(&b4, "KRR#0", bars_col::LEFT), Cell::Value(Value::NotRecorded(why)) if why.as_str() == OVERFLOW_WHY));
+    assert_eq!(bar_cell(&b4, "KRR#0", bars_col::RIGHT), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
+    assert_eq!(bar_cell(&b4, "KRR#0", bars_col::READOUT), &Cell::Empty);
+
+    let h5 = &by_hour[&5];
+    let pop5 = dataset::rows::population(h5);
+    assert!(butterfly_fn(&taken_opts, h5, &pop5, &Beside::NONE, 5).unwrap_err().contains("Air loss totals"));
+    assert!(paired_fn(&paired.options([]).unwrap(), h5, &pop5, &Beside::NONE, 5).unwrap_err().contains("Air loss totals"));
 }

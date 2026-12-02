@@ -1,11 +1,16 @@
-use views::common::{COUNTRIES, FOLLOW, TOP};
+use std::sync::Arc;
+
+use dataset::State;
+use views::common::{COUNTRIES, FOLLOW, TOP, countries};
 use views::series::{self, LABELS, Lines, Look};
-use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
-use widget_core::Format;
+use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
+use widget_bars::{BarsModel, Bind};
 use widget_core::model::Valid;
+use widget_core::{Format, NumberFormat};
 use widget_time_chart::TimeChartModel;
 
-use crate::losses::{ABSENT, DEALT_PART, LOSSES, TAKEN_PART};
+use crate::losses::{ABSENT, CAUSE_PREFIX, DEALT_COL, DEALT_PART, LOSSES, TAKEN_COL, TAKEN_PART};
+use crate::paired_bars::{self, PairedSpec};
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
@@ -14,7 +19,9 @@ pub const MEASURE: OptionSpec = OptionSpec {
 };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE];
+const BREAKDOWN_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }, LABELS];
+const BAR_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }];
 
 static TAKEN_LOOK: Look = Look { measure: "Own losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
 static DEALT_LOOK: Look = Look { measure: "Enemy losses", format: Format::Integer, decimals: 5, step: true, absent: ABSENT };
@@ -33,6 +40,37 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
     series::step(look, &Lines::part(options, beside, part), slice, model, gains, hour)
 }
 
+fn rank_column(options: &Options) -> &'static str {
+    if options.choice(MEASURE.name) == "dealt" { DEALT_COL.key } else { TAKEN_COL.key }
+}
+
+fn pair_spec(options: &Options, stacked: bool) -> PairedSpec {
+    PairedSpec {
+        left_col: TAKEN_COL.key,
+        right_col: DEALT_COL.key,
+        rank_col: rank_column(options),
+        left_label: TAKEN_COL.label,
+        right_label: DEALT_COL.label,
+        unit: "Aircraft",
+        format: Format::Number(NumberFormat::new(0)),
+        stacked,
+        ratio: true,
+        no_row: ABSENT,
+    }
+}
+
+fn butterfly(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    paired_bars::project(&pair_spec(options, false), options, state, population, hour)
+}
+
+fn paired(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    paired_bars::project(&pair_spec(options, true), options, state, population, hour)
+}
+
+fn breakdown_bind(options: &Options) -> Bind {
+    Bind { unit: Some(Arc::from("Aircraft")), ..countries(Bind::stacked(TAKEN_COL.key, CAUSE_PREFIX), options) }
+}
+
 pub static LINES: View = View {
     kind: "air-kills-losses",
     view: "lines",
@@ -44,4 +82,43 @@ pub static LINES: View = View {
     options: OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+};
+
+pub static BUTTERFLY: View = View {
+    kind: "air-kills-losses",
+    view: "butterfly",
+    title: "Air kills & losses",
+    group: "Air",
+    label: "Butterfly",
+    family: Family::Bars,
+    reads: BAR_READS,
+    options: OPTIONS,
+    choose: None,
+    program: Program::BarsAt(butterfly),
+};
+
+pub static PAIRED: View = View {
+    kind: "air-kills-losses",
+    view: "paired",
+    title: "Air kills & losses",
+    group: "Air",
+    label: "Paired bars",
+    family: Family::Bars,
+    reads: BAR_READS,
+    options: OPTIONS,
+    choose: None,
+    program: Program::BarsAt(paired),
+};
+
+pub static BREAKDOWN: View = View {
+    kind: "air-kills-losses",
+    view: "breakdown",
+    title: "Air kills & losses",
+    group: "Air",
+    label: "Loss causes",
+    family: Family::Bars,
+    reads: BAR_READS,
+    options: BREAKDOWN_OPTIONS,
+    choose: None,
+    program: Program::Bars(breakdown_bind),
 };
