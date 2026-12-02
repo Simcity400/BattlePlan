@@ -85,7 +85,7 @@ fn summarised(look: &LanesLook, bucket: &Bucket) -> Option<Tile> {
 fn read_of(slice: &Slice) -> Result<&Read, String> {
     match &slice.window.base {
         Base::Series(read) => Ok(read),
-        Base::History { .. } => Err(NOT_SERIES.to_owned()),
+        Base::History { .. } | Base::Log(_) => Err(NOT_SERIES.to_owned()),
     }
 }
 

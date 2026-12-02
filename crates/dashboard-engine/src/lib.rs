@@ -13,6 +13,8 @@ pub use store::{Read, Store, shift_for, window_at};
 #[cfg(test)]
 mod machine_tests;
 #[cfg(test)]
+mod log_tests;
+#[cfg(test)]
 mod review2_tests;
 #[cfg(test)]
 mod review3_tests;

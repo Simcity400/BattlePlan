@@ -127,6 +127,7 @@ fn settled(model: &TableModel, l: &TableLayout, state: &TableState) -> TableStat
         s.cell = None;
     }
     s.scroll_x = s.scroll_x.clamp(0.0, l.max_scroll_x);
+    s.seen = model.spec().paged.and(l.panes.first()).map(|pane| (s.list.scroll.max(0.0) / pane.geo.base.max(1.0)) as u64);
     s
 }
 

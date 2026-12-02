@@ -662,6 +662,11 @@ impl TableBuilder {
     }
 
 
+    pub fn paged(&mut self, newer: u64, older: u64) -> &mut Self {
+        self.spec.paged = (newer > 0 || older > 0).then_some(crate::model::Paged { newer, older });
+        self
+    }
+
     pub fn dropped(&mut self, dropped: u64) -> &mut Self {
         self.dropped = dropped;
         self

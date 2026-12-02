@@ -10,18 +10,34 @@ pub struct Scope {
     pub trailing: Option<u32>,
     pub px: u32,
     pub zoom: Option<(i32, i32)>,
+    pub log: Option<LogAsk>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LogAsk {
+    pub offset: u32,
+    pub limit: u32,
+    pub filter: Option<dataset::log::Filter>,
+}
+
+impl LogAsk {
+    pub fn ask(self) -> dataset::log_read::Ask {
+        dataset::log_read::Ask { offset: u64::from(self.offset), limit: self.limit, filter: self.filter }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum Base {
     Series(Box<Read>),
     History { from: i32 },
+    Log(Box<dataset::log_read::Page>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gain {
     Series(chart_read::Gain),
     History { hour: i32, records: Vec<Record> },
+    Log { hour: i32, entries: Vec<dataset::log::Entry> },
 }
 
 pub type Values = Arc<BTreeMap<u64, i64>>;
@@ -49,7 +65,7 @@ impl Window {
     pub fn shift(&self) -> u32 {
         match &self.base {
             Base::Series(read) => read.shift,
-            Base::History { .. } => 0,
+            Base::History { .. } | Base::Log(_) => 0,
         }
     }
 
@@ -104,10 +120,12 @@ impl Window {
             Gain::Series(chart_read::Gain::Hour { changes, .. }) => changes.capacity() * size_of::<(u64, dataset::level::Held)>(),
             Gain::Series(chart_read::Gain::Closed { .. }) => 0,
             Gain::History { records, .. } => records.capacity() * size_of::<Record>(),
+            Gain::Log { entries, .. } => entries.capacity() * size_of::<dataset::log::Entry>(),
         };
         let base = match &self.base {
             Base::Series(read) => read.closed.iter().map(|b| b.len() * (size_of::<u64>() + size_of::<dataset::level::Bucket>()) + size_of::<std::collections::BTreeMap<u64, dataset::level::Bucket>>()).sum::<usize>() + read.entered.len() * (size_of::<u64>() + size_of::<dataset::level::Held>()),
             Base::History { .. } => 0,
+            Base::Log(page) => page.rows.capacity() * size_of::<dataset::log_read::Row>(),
         };
         size_of::<Window>() + base + log.gains.capacity() * size_of::<(i32, Gain)>() + log.gains.iter().map(|(_, g)| gain(g)).sum::<usize>()
     }
