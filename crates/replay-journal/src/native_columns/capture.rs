@@ -10,7 +10,7 @@ use replay_data::{
     codec::invalid_static,
     rows::{
         Field, List, Opaque,
-        capture::CaptureRows,
+        capture::{CaptureRows, Picks},
     },
 };
 use std::io;
@@ -51,6 +51,7 @@ pub enum Staging {
 pub struct RowCells {
     staging: Staging,
     batch: Batch,
+    keys: Vec<u128>,
     entries: Vec<Entry>,
     bytes: Vec<u8>,
     u32s: Vec<u32>,
@@ -72,6 +73,10 @@ impl RowCells {
     pub fn release_scratch(&mut self) {
         const LIMIT: usize = 4 * 1024 * 1024;
         self.batch.release_scratch();
+        self.keys.clear();
+        if self.keys.capacity().saturating_mul(size_of::<u128>()) > LIMIT {
+            self.keys = Vec::new();
+        }
         self.entries.clear();
         if self.entries.capacity().saturating_mul(size_of::<Entry>()) > LIMIT {
             self.entries = Vec::new();
@@ -388,6 +393,17 @@ fn visit(
     coverage: Coverage<'_>,
     rows: &dyn CaptureRows,
 ) -> io::Result<Prepared> {
+    if cells.staging == Staging::Columns {
+        cells.keys.clear();
+        rows.keys(&mut cells.keys)?;
+        cells.batch.begin(writer.kinds(), rows.len())?;
+        let (batch, keys) = (&mut cells.batch, &cells.keys);
+        for (at, &key) in keys.iter().enumerate() {
+            batch.key(key)?;
+            rows.wire(at, &mut |column, field| put(batch, column, field))?;
+        }
+        return writer.prepare(dictionary, coverage, &cells.batch);
+    }
     stage(
         writer,
         dictionary,
@@ -397,7 +413,7 @@ fn visit(
         rows.len(),
         false,
         None,
-        (0..rows.len()).map(|at| Ok((at, None, u64::MAX))),
+        (0..rows.len()).map(|at| Ok((at, None, u64::MAX, rows.key(at)))),
     )
 }
 
@@ -411,7 +427,7 @@ fn visit_keyed(
 ) -> io::Result<Prepared> {
     let changed = keys.iter().map(|&key| {
         rows.find(key)
-            .map(|at| (at, None, u64::MAX))
+            .map(|at| (at, None, u64::MAX, key))
             .ok_or_else(|| invalid_static("A changed key names no row"))
     });
     stage(
@@ -488,23 +504,20 @@ fn stage(
     count: usize,
     sparse: bool,
     uniform_optional_i32: Option<(usize, Option<i32>)>,
-    picks: impl Iterator<Item = io::Result<(usize, Option<usize>, u64)>>,
+    picks: impl Iterator<Item = io::Result<(usize, Option<usize>, u64, u128)>>,
 ) -> io::Result<Prepared> {
     let heavy = heavy(writer.kinds());
-    let kept = |at: usize, key: u128, previous: Option<usize>, precomputed: u64| -> io::Result<u64> {
+    let kept = |at: usize, previous: Option<usize>, precomputed: u64| -> u64 {
         match previous {
-            Some(before) if rows.previous_key(before) != key => {
-                Err(invalid_static("A row's previous row has another key"))
-            }
             Some(before) if heavy != 0 => {
                 let diff = if precomputed != u64::MAX {
                     precomputed
                 } else {
                     rows.differing(at, before)
                 };
-                Ok(!diff & heavy)
+                !diff & heavy
             }
-            _ => Ok(0),
+            _ => 0,
         }
     };
     if (cells.staging == Staging::Columns && sparse) || uniform_optional_i32.is_some() {
@@ -518,14 +531,10 @@ fn stage(
             .filter(|&(col, _)| col < MAX_FIELDS)
             .map_or(0, |(col, _)| 1_u64 << col);
         for pick in picks {
-            let (at, previous, precomputed) = pick?;
-            let key = rows.key(at);
+            let (at, previous, precomputed, key) = pick?;
             cells.batch.key(key)?;
             match previous {
                 Some(before) => {
-                    if rows.previous_key(before) != key {
-                        return Err(invalid_static("A row's previous row has another key"));
-                    }
                     let mut diff = if precomputed != u64::MAX {
                         precomputed
                     } else {
@@ -552,22 +561,27 @@ fn stage(
         Staging::Columns => {
             cells.batch.begin(writer.kinds(), count)?;
             for pick in picks {
-                let (at, previous, precomputed) = pick?;
-                let key = rows.key(at);
-                cells.batch_row(rows, at, key, kept(at, key, previous, precomputed)?)?;
+                let (at, previous, precomputed, key) = pick?;
+                cells.batch_row(rows, at, key, kept(at, previous, precomputed))?;
             }
             writer.prepare(dictionary, coverage, &cells.batch)
         }
         Staging::Rows => {
             let mut hour = writer.begin(dictionary, coverage)?;
             for pick in picks {
-                let (at, previous, precomputed) = pick?;
-                let key = rows.key(at);
-                cells.row(&mut hour, rows, at, key, kept(at, key, previous, precomputed)?)?;
+                let (at, previous, precomputed, key) = pick?;
+                cells.row(&mut hour, rows, at, key, kept(at, previous, precomputed))?;
             }
             hour.finish()
         }
     }
+}
+
+fn picked_keys(rows: &dyn CaptureRows, picks: Picks<'_>, cells: &mut RowCells) -> io::Result<Vec<u128>> {
+    let mut keys = std::mem::take(&mut cells.keys);
+    keys.clear();
+    rows.picked_keys(picks, &mut keys)?;
+    Ok(keys)
 }
 
 fn heavy(kinds: &[Column]) -> u64 {
@@ -674,32 +688,24 @@ pub fn table_hour<'d>(
             read,
             sample,
         } => {
-            let changed = pairs.iter().map(|&pair| {
-                let row = pair.row as usize;
-                if row >= rows.len() {
-                    return Err(invalid_static("A changed row is past the table"));
-                }
-                let previous = match pair.previous {
-                    Some(before) if before as usize >= rows.previous_len() => {
-                        return Err(invalid_static("A previous row is past the table"));
-                    }
-                    Some(before) => Some(before as usize),
-                    None => None,
-                };
-                Ok((row, previous, pair.diff))
+            let keys = picked_keys(rows, Picks::Pairs(pairs), cells)?;
+            let changed = pairs.iter().zip(&keys).map(|(&pair, &key)| {
+                Ok((pair.row as usize, pair.previous.map(|before| before as usize), pair.diff, key))
             });
+            let prepared = stage(
+                writer,
+                dictionary,
+                cells,
+                Coverage::Changes { removed },
+                rows,
+                pairs.len(),
+                true,
+                uniform_optional_i32,
+                changed,
+            );
+            cells.keys = keys;
             TableHour {
-                prepared: Some(stage(
-                    writer,
-                    dictionary,
-                    cells,
-                    Coverage::Changes { removed },
-                    rows,
-                    pairs.len(),
-                    true,
-                    uniform_optional_i32,
-                    changed,
-                )?),
+                prepared: Some(prepared?),
                 evidence: evidence(Status::Complete, read, sample),
             }
         }
@@ -709,19 +715,22 @@ pub fn table_hour<'d>(
                     "Aligned rows differ in count from their previous rows",
                 ));
             }
-            let aligned = (0..rows.len()).map(|at| Ok((at, Some(at), u64::MAX)));
+            let keys = picked_keys(rows, Picks::Aligned, cells)?;
+            let aligned = keys.iter().enumerate().map(|(at, &key)| Ok((at, Some(at), u64::MAX, key)));
+            let prepared = stage(
+                writer,
+                dictionary,
+                cells,
+                Coverage::Complete,
+                rows,
+                rows.len(),
+                true,
+                None,
+                aligned,
+            );
+            cells.keys = keys;
             TableHour {
-                prepared: Some(stage(
-                    writer,
-                    dictionary,
-                    cells,
-                    Coverage::Complete,
-                    rows,
-                    rows.len(),
-                    true,
-                    None,
-                    aligned,
-                )?),
+                prepared: Some(prepared?),
                 evidence: evidence(Status::Complete, read, sample),
             }
         }

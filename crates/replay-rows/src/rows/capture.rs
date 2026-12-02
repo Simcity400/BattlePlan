@@ -1,4 +1,5 @@
 use super::{Field, RowCodec};
+use crate::codec::invalid_static;
 use engine_allocation as allocation;
 use std::{io, ops::Range};
 
@@ -26,6 +27,12 @@ pub enum Merged {
     Dense,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Picks<'a> {
+    Aligned,
+    Pairs(&'a [Pair]),
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Slices<'a> {
     pub ranges: &'a [Range<u128>],
@@ -42,11 +49,11 @@ pub trait CaptureRows {
     }
     fn key(&self, at: usize) -> u128;
     fn keys(&self, out: &mut Vec<u128>) -> io::Result<()>;
+    fn picked_keys(&self, picks: Picks<'_>, out: &mut Vec<u128>) -> io::Result<()>;
     fn find(&self, key: u128) -> Option<usize>;
     fn wire(&self, at: usize, visit: &mut Wire<'_>) -> io::Result<()>;
     fn wire_masked(&self, at: usize, mask: u64, visit: &mut Wire<'_>) -> io::Result<()>;
     fn previous_len(&self) -> usize;
-    fn previous_key(&self, before: usize) -> u128;
     fn differing(&self, at: usize, before: usize) -> u64;
     fn aligned(&self) -> bool;
     fn merge(
@@ -100,6 +107,42 @@ impl<R: RowCodec> CaptureRows for Capture<'_, R> {
         Ok(())
     }
 
+    fn picked_keys(&self, picks: Picks<'_>, out: &mut Vec<u128>) -> io::Result<()> {
+        match picks {
+            Picks::Aligned => {
+                allocation::reserve(out, self.rows.len())?;
+                for (row, last) in self.rows.iter().zip(self.previous) {
+                    let key = row.key();
+                    if last.key() != key {
+                        return Err(invalid_static("A row's previous row has another key"));
+                    }
+                    out.push(key);
+                }
+            }
+            Picks::Pairs(pairs) => {
+                allocation::reserve(out, pairs.len())?;
+                for pair in pairs {
+                    let key = self
+                        .rows
+                        .get(pair.row as usize)
+                        .ok_or_else(|| invalid_static("A changed row is past the table"))?
+                        .key();
+                    if let Some(before) = pair.previous {
+                        let last = self
+                            .previous
+                            .get(before as usize)
+                            .ok_or_else(|| invalid_static("A previous row is past the table"))?;
+                        if last.key() != key {
+                            return Err(invalid_static("A row's previous row has another key"));
+                        }
+                    }
+                    out.push(key);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn find(&self, key: u128) -> Option<usize> {
         self.rows.binary_search_by_key(&key, R::key).ok()
     }
@@ -114,10 +157,6 @@ impl<R: RowCodec> CaptureRows for Capture<'_, R> {
 
     fn previous_len(&self) -> usize {
         self.previous.len()
-    }
-
-    fn previous_key(&self, before: usize) -> u128 {
-        self.previous[before].key()
     }
 
     fn differing(&self, at: usize, before: usize) -> u64 {
@@ -352,6 +391,7 @@ fn push_item<T>(values: &mut Vec<T>, value: T) -> io::Result<()> {
     Ok(())
 }
 
+#[inline]
 fn index(at: usize) -> io::Result<u32> {
     u32::try_from(at).map_err(|_| invalid("A table holds more than 2^32 rows"))
 }
