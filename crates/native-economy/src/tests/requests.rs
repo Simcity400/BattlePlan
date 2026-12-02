@@ -99,7 +99,7 @@ fn market_requests_list_each_open_request_with_buyer_seller_wanted_design_amount
 #[test]
 fn market_requests_view_leads_with_the_buyer_and_sorts_by_amount() {
     let states = states(&campaign(), &DATASET);
-    let Program::Table(program) = REQUESTS_VIEW.program else { panic!("requests is a table view") };
+    let Program::Stamped(views::Stamped::Table(program)) = REQUESTS_VIEW.program else { panic!("requests is a table view") };
     let options = REQUESTS_VIEW.options(Vec::new()).unwrap();
     let state = at(&states, 0);
     let model = program(&options, state, &state.population, &Beside::NONE, 0).unwrap();

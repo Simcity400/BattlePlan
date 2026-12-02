@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use scene_marks::{Fades, Patch, Point, Rect};
 use dataset::{Instance, Shape};
-use views::{Options, Program, Scope, Side, View, ViewError};
+use views::{Options, Program, Scope, Side, Stamped, View, ViewError};
 use widget_bars::Bars;
 use widget_core::body::{Action, Retry};
 use widget_core::{Body, Button, Ctx, Family, Intent, Mods, Nav, Panel};
@@ -87,6 +87,7 @@ pub struct Page {
     hidden: Vec<u64>,
     reduced: bool,
     sides: Vec<(SourceId, Sided)>,
+    refilter_all: bool,
 }
 
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
@@ -101,7 +102,14 @@ fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>::zoomed(program, chart_zoom), placement, source),
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
         Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
-        Program::Log(program) => Widget::boxed(crate::hosted::Logs(program), placement, source),
+        Program::Log(program) => Widget::boxed(crate::hosted::Logs::new(program), placement, source),
+        Program::Stamped(Stamped::Bars(_)) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
+        Program::Stamped(Stamped::Table(program)) => Widget::boxed(crate::hosted::Stamped::<TableFamily>(program), placement, source),
+        Program::Stamped(Stamped::Meter(program)) => Widget::boxed(crate::hosted::Stamped::<Meters>(program), placement, source),
+        Program::Stamped(Stamped::Breakdown(program)) => Widget::boxed(crate::hosted::Stamped::<Breakdown>(program), placement, source),
+        Program::Stamped(Stamped::Card(program)) => Widget::boxed(crate::hosted::Stamped::<Card>(program), placement, source),
+        Program::Stamped(Stamped::Flow(program)) => Widget::boxed(crate::hosted::Stamped::<Flow>(program), placement, source),
+        Program::Stamped(Stamped::HeatMatrix(program)) => Widget::boxed(crate::hosted::Stamped::<HeatMatrix>(program), placement, source),
     }
 }
 
@@ -167,7 +175,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new() };
+        let mut page = Self { engine, widgets: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -208,6 +216,7 @@ impl Page {
         }
         let keys: Vec<u64> = self.widgets.iter().map(|w| w.placement().key).collect();
         self.hidden.retain(|key| keys.contains(key));
+        self.refilter_all = true;
         self.settle();
         Ok(())
     }
@@ -244,6 +253,7 @@ impl Page {
         if let Some(reading) = self.engine.held(moved).filter(|_| shown) {
             self.widgets[widget].offer(reading);
         }
+        self.refilter_all = true;
         self.settle();
     }
 
@@ -277,6 +287,7 @@ impl Page {
         } else {
             self.hidden.push(key);
         }
+        self.refilter_all = true;
         self.hush();
     }
 
@@ -312,7 +323,7 @@ impl Page {
         let hosted = &self.widgets[widget];
         let at = hosted.placement().view.sides().iter().position(|read| read.dataset.name == dataset.name)?;
         let source = *hosted.sides().get(at)?;
-        self.sides.iter().find(|(held, _)| *held == source).map(|(_, sided)| (&sided.side, sided.hour))
+        self.held_side(source).map(|sided| (&sided.side, sided.hour))
     }
 
     pub fn panel_of<F: Family + 'static>(&self, widget: usize) -> Option<&Panel<F>> {
@@ -432,34 +443,51 @@ impl Page {
         (requests.len(), delivered)
     }
 
-    fn decide_sides(&mut self, playing: bool) -> usize {
+    fn held_side(&self, source: SourceId) -> Option<&Sided> {
+        self.sides.binary_search_by_key(&source, |(held, _)| *held).ok().map(|at| &self.sides[at].1)
+    }
+
+    fn decide_sides(&mut self, playing: bool) -> (usize, Vec<SourceId>) {
         let engine = &self.engine;
         self.sides.retain(|(source, _)| engine.is_live(*source));
-        let wanted: Vec<SourceId> = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).flat_map(|w| w.sides().iter().copied()).collect();
-        let decisions = wanted.len();
-        for source in wanted {
+        let mut wanted: Vec<SourceId> = self.widgets.iter().filter(|w| !self.hidden.contains(&w.placement().key)).flat_map(|w| w.sides().iter().copied()).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut changed = Vec::new();
+        for &source in &wanted {
             let Some(side) = side(&self.engine.decide(source, playing)) else { continue };
-            match self.sides.iter_mut().find(|(s, _)| *s == source) {
-                Some((_, held)) if held.side.same(&side.side) => {
+            match self.sides.binary_search_by_key(&source, |(held, _)| *held) {
+                Ok(at) if self.sides[at].1.side.same(&side.side) => {
+                    let held = &mut self.sides[at].1;
                     held.hour = side.hour;
                     held.next = side.next;
                 }
-                Some((_, held)) => *held = side,
-                None => self.sides.push((source, side)),
+                Ok(at) => {
+                    self.sides[at].1 = side;
+                    changed.push(source);
+                }
+                Err(at) => {
+                    self.sides.insert(at, (source, side));
+                    changed.push(source);
+                }
             }
         }
-        decisions
+        (wanted.len(), changed)
     }
 
-    fn refilter(&mut self) -> (usize, usize) {
+    fn refilter(&mut self, changed: &[SourceId]) -> (usize, usize) {
+        let all = std::mem::take(&mut self.refilter_all);
         let mut checked = 0usize;
         let mut moved = Vec::new();
         for (i, widget) in self.widgets.iter().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let placement = widget.placement();
             let Program::Log(program) = placement.view.program else { continue };
+            if !all && !widget.sides().iter().any(|source| changed.binary_search(source).is_ok()) {
+                continue;
+            }
             let Some(scope) = self.engine.scope(widget.source()) else { continue };
             checked += 1;
-            let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.sides.iter().find(|(held, _)| held == source).map(|(_, sided)| (read, sided.side.clone()))).unzip();
+            let (reads, sides): (Vec<views::Read>, Vec<Side>) = placement.view.sides().into_iter().zip(widget.sides()).filter_map(|(read, source)| self.held_side(*source).map(|sided| (read, sided.side.clone()))).unzip();
             let wanted = views::log::asked(&program, &placement.options, &views::Beside::new(&reads, &sides));
             if scope.log.as_ref().is_some_and(|ask| ask.filter != wanted) {
                 moved.push((i, Scope { log: scope.log.map(|ask| views::LogAsk { offset: 0, filter: wanted, ..ask }), ..scope }));
@@ -481,18 +509,18 @@ impl Page {
             _ => f32::INFINITY,
         };
         let mut due = std::mem::take(&mut self.due);
-        due.sort_by(|(_, a), (_, b)| (b.generation, b.rank()).cmp(&(a.generation, a.rank())));
-        stats.side_decisions = self.decide_sides(clock.playing);
-        let (refilters, refilter_moves) = self.refilter();
+        due.sort_by(|(s, a), (t, b)| s.cmp(t).then_with(|| (b.generation, b.rank()).cmp(&(a.generation, a.rank()))));
+        let (side_decisions, changed) = self.decide_sides(clock.playing);
+        stats.side_decisions = side_decisions;
+        let (refilters, refilter_moves) = self.refilter(&changed);
         stats.refilters = refilters;
         stats.refilter_moves = refilter_moves;
         for (i, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             stats.placements_visited += 1;
-            stats.due_scans += due.len();
             let before = widget.work();
             let source = widget.source();
             for at in 0..widget.sides().len() {
-                let held = self.sides.iter().find(|(s, _)| *s == widget.sides()[at]).map(|(_, side)| side.clone());
+                let held = self.sides.binary_search_by_key(&widget.sides()[at], |(held, _)| *held).ok().map(|i| self.sides[i].1.clone());
                 if let Some(side) = held {
                     widget.beside(at, side);
                 }
@@ -500,7 +528,10 @@ impl Page {
             let decision = self.engine.decide(source, clock.playing);
             let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: self.reduced, reset: false };
             let t0 = now();
-            for (_, reading) in due.iter().filter(|(s, _)| *s == source) {
+            let first = due.partition_point(|(s, _)| *s < source);
+            let readings = &due[first..first + due[first..].partition_point(|(s, _)| *s == source)];
+            stats.due_scans += readings.len();
+            for (_, reading) in readings {
                 widget.offer(reading);
             }
             let built = widget.apply(decision);

@@ -651,7 +651,7 @@ fn politics_power_spending_political_accumulates_payments_days_gains_names_holes
 fn political_power_spending_table_view_shows_categories_children_share_last_summary_and_empty_states() {
     let campaign = synthetic_campaign();
     let by_hour = capture(&campaign, "political");
-    let Program::Table(program) = power_spending_table::POLITICAL.program else { panic!("political spending is a table") };
+    let Program::Stamped(views::Stamped::Table(program)) = power_spending_table::POLITICAL.program else { panic!("political spending is a table") };
     let with = |tag: Option<&str>| {
         power_spending_table::POLITICAL
             .options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))))
@@ -749,7 +749,7 @@ fn politics_power_spending_command_accumulates_command_items_and_lost_at_cap() {
 fn command_power_spending_table_view_shows_cp_unit_and_lost_at_cap_summary() {
     let campaign = synthetic_campaign();
     let by_hour = capture(&campaign, "command");
-    let Program::Table(program) = power_spending_table::COMMAND.program else { panic!("command spending is a table") };
+    let Program::Stamped(views::Stamped::Table(program)) = power_spending_table::COMMAND.program else { panic!("command spending is a table") };
     let with = |tag: Option<&str>| {
         power_spending_table::COMMAND
             .options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))))
@@ -796,7 +796,7 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
 fn political_power_spending_breakdown_ring_shows_whole_parts_children_comparison_and_unsplit_hole() {
     let campaign = synthetic_campaign();
     let by_hour = capture(&campaign, "political");
-    let Program::Breakdown(program) = power_spending_breakdown::DEFAULT.program else { panic!("political spending breakdown is a ring") };
+    let Program::Stamped(views::Stamped::Breakdown(program)) = power_spending_breakdown::DEFAULT.program else { panic!("political spending breakdown is a ring") };
     let with = |tag: Option<&str>| {
         power_spending_breakdown::DEFAULT
             .options(tag.map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))))

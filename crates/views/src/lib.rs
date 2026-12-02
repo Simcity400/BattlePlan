@@ -13,6 +13,7 @@ pub mod matrix;
 mod options;
 pub mod pairs;
 pub mod series;
+pub mod stamp;
 pub mod table;
 pub mod window;
 
@@ -123,6 +124,18 @@ pub enum Program {
     Timeline(Stepping<widget_timeline::TimelineModel>),
     HeatLanes(Stepping<widget_heat::LanesModel>),
     Log(log::LogProgram),
+    Stamped(Stamped),
+}
+
+#[derive(Clone, Copy)]
+pub enum Stamped {
+    Bars(PerHour<BarsModel>),
+    Table(PerHour<widget_table::TableModel>),
+    Meter(PerHour<widget_meter::MeterModel>),
+    Breakdown(PerHour<widget_breakdown::BreakdownModel>),
+    Card(PerHour<widget_card::CardModel>),
+    Flow(PerHour<widget_flow::FlowModel>),
+    HeatMatrix(PerHour<widget_heat::MatrixModel>),
 }
 
 impl Program {
@@ -132,7 +145,7 @@ impl Program {
             Program::Timeline(s) => Some((s.trailing)(options)),
             Program::HeatLanes(s) => Some((s.trailing)(options)),
             Program::Log(_) => Some(None),
-            Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) | Program::Meter(_) | Program::Breakdown(_) | Program::Card(_) | Program::Flow(_) | Program::HeatMatrix(_) => None,
+            Program::Bars(_) | Program::BarsAt(_) | Program::Table(_) | Program::Meter(_) | Program::Breakdown(_) | Program::Card(_) | Program::Flow(_) | Program::HeatMatrix(_) | Program::Stamped(_) => None,
         }
     }
 }
@@ -152,6 +165,13 @@ impl fmt::Debug for Program {
             Program::Timeline(_) => "Timeline",
             Program::HeatLanes(_) => "HeatLanes",
             Program::Log(_) => "Log",
+            Program::Stamped(Stamped::Bars(_)) => "Stamped(Bars)",
+            Program::Stamped(Stamped::Table(_)) => "Stamped(Table)",
+            Program::Stamped(Stamped::Meter(_)) => "Stamped(Meter)",
+            Program::Stamped(Stamped::Breakdown(_)) => "Stamped(Breakdown)",
+            Program::Stamped(Stamped::Card(_)) => "Stamped(Card)",
+            Program::Stamped(Stamped::Flow(_)) => "Stamped(Flow)",
+            Program::Stamped(Stamped::HeatMatrix(_)) => "Stamped(HeatMatrix)",
         })
     }
 }

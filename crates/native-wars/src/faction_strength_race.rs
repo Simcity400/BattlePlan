@@ -59,7 +59,7 @@ pub static RACE: View = View {
     reads: READS,
     options: &[],
     choose: None,
-    program: Program::BarsAt(race),
+    program: Program::Stamped(views::Stamped::Bars(race)),
 };
 
 #[cfg(test)]
@@ -81,7 +81,7 @@ mod tests {
     fn faction_strength_race_ranks_factions_by_available_factories_and_names_them() {
         assert_eq!(RACE.hosted(), Ok(()));
         assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.group, RACE.label), ("faction-strength", "race", "Faction strength", "Diplomacy", "Race"));
-        let Program::BarsAt(project) = RACE.program else { panic!("faction strength race is BarsAt") };
+        let Program::Stamped(views::Stamped::Bars(project)) = RACE.program else { panic!("faction strength race is BarsAt") };
 
         let registration = Registration::Stream(&crate::faction_strength::DATASET);
         let read = bake::testing::series(&campaign(ORDINARY), registration, &defaults(registration));

@@ -177,7 +177,7 @@ pub static FLOW_VIEW: View = View {
     reads: FLOW_READS,
     options: &[],
     choose: None,
-    program: Program::Flow(trade_flow),
+    program: Program::Stamped(views::Stamped::Flow(trade_flow)),
 };
 
 fn trade_matrix(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<MatrixModel>, String> {
@@ -194,7 +194,7 @@ pub static TABLE_VIEW: View = View {
     reads: FLOW_READS,
     options: TABLE_OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
-    program: Program::Table(trade_table),
+    program: Program::Stamped(views::Stamped::Table(trade_table)),
 };
 
 pub static MATRIX_VIEW: View = View {
@@ -207,5 +207,5 @@ pub static MATRIX_VIEW: View = View {
     reads: MATRIX_READS,
     options: OPTIONS,
     choose: None,
-    program: Program::HeatMatrix(trade_matrix),
+    program: Program::Stamped(views::Stamped::HeatMatrix(trade_matrix)),
 };

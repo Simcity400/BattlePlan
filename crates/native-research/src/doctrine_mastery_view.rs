@@ -213,7 +213,7 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Meter(project),
+    program: Program::Stamped(views::Stamped::Meter(project)),
 };
 
 #[cfg(test)]

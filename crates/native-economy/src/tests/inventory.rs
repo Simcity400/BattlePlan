@@ -86,7 +86,7 @@ fn market_inventory_lists_each_sellers_items_with_design_names_icons_and_price_l
 #[test]
 fn market_inventory_view_shows_seller_equipment_amount_and_level_sorted_by_amount() {
     let states = states(&campaign(), &DATASET);
-    let Program::Table(program) = INVENTORY_VIEW.program else { panic!("the inventory is a table view") };
+    let Program::Stamped(views::Stamped::Table(program)) = INVENTORY_VIEW.program else { panic!("the inventory is a table view") };
     let options = INVENTORY_VIEW.options(Vec::new()).unwrap();
     let state = &states[&0];
     let model = program(&options, state, &state.population, &Beside::NONE, 0).unwrap();

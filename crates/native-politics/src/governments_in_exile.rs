@@ -42,5 +42,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: None,
-    program: Program::Table(exiles_table),
+    program: Program::Stamped(views::Stamped::Table(exiles_table)),
 };

@@ -243,7 +243,7 @@ fn licences_count_each_licensing_pair_and_flow_from_licensor_to_licensee() {
     assert!(at(&states, LICENCES_GONE).missing.as_ref().is_some_and(|why| why.contains("Licences are not recorded")));
 
     let countries = baked_countries(&campaign);
-    let Program::Flow(program) = LICENCES_VIEW.program else { panic!("production-licences is a flow view") };
+    let Program::Stamped(views::Stamped::Flow(program)) = LICENCES_VIEW.program else { panic!("production-licences is a flow view") };
     let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
     let beside = Beside::new(LICENCES_VIEW.beside(), &sides);
     let options = LICENCES_VIEW.options(Vec::new()).unwrap();

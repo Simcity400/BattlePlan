@@ -99,7 +99,7 @@ fn market_contracts_list_each_contract_with_its_agreed_price_and_purchase_progre
 #[test]
 fn market_contracts_view_leads_with_the_seller_and_sorts_by_payment_collected() {
     let states = states(&campaign(), &DATASET);
-    let Program::Table(program) = CONTRACTS_VIEW.program else { panic!("contracts is a table view") };
+    let Program::Stamped(views::Stamped::Table(program)) = CONTRACTS_VIEW.program else { panic!("contracts is a table view") };
     let options = CONTRACTS_VIEW.options(Vec::new()).unwrap();
     let state = at(&states, 0);
     let model = program(&options, state, &state.population, &Beside::NONE, 0).unwrap();

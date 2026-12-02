@@ -40,5 +40,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: &[],
     choose: None,
-    program: Program::Table(campaign_clock),
+    program: Program::Stamped(views::Stamped::Table(campaign_clock)),
 };

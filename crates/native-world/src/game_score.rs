@@ -147,7 +147,7 @@ pub static RACE: View = View {
     reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }],
     options: RACE_OPTIONS,
     choose: None,
-    program: Program::BarsAt(race),
+    program: Program::Stamped(views::Stamped::Bars(race)),
 };
 
 fn withheld(population: &Population) -> Option<String> {
@@ -239,5 +239,5 @@ pub static TABLE: View = View {
     reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }],
     options: TABLE_OPTIONS,
     choose: None,
-    program: Program::Table(scores),
+    program: Program::Stamped(views::Stamped::Table(scores)),
 };

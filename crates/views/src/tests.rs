@@ -77,7 +77,7 @@ fn a_bars_view_is_its_dataset_bound_by_options_with_no_per_hour_code() {
 #[test]
 fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     let view = find("factories", "country").unwrap();
-    let Program::BarsAt(program) = view.program else { panic!("the one-country view is per hour") };
+    let Program::Stamped(crate::Stamped::Bars(program)) = view.program else { panic!("the one-country view is per hour") };
     let none = view.options(Vec::new()).unwrap();
     assert!(program(&none, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err().contains("Choose a country"));
     let ccc = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("CCC"))))]).unwrap();
@@ -154,7 +154,7 @@ fn item_r3_17_an_unbound_country_is_its_own_outcome_not_a_missing_reading() {
 #[test]
 fn item_r3_13_the_one_country_view_refuses_a_tag_with_two_holders_by_name() {
     let view = find("factories", "country").unwrap();
-    let Program::BarsAt(program) = view.program else { panic!("the one-country view is per hour") };
+    let Program::Stamped(crate::Stamped::Bars(program)) = view.program else { panic!("the one-country view is per hour") };
     let mut state = factories();
     let width = state.table.columns().len();
     for key in ["DDD#3", "DDD#7"] {
@@ -184,7 +184,7 @@ fn army() -> State {
 fn the_army_table_is_one_row_per_country_with_its_total_and_parts_sorted_by_the_total() {
     let view = find("army-size", "table").unwrap();
     assert_eq!(view.family, crate::Family::Table);
-    let Program::Table(program) = view.program else { panic!("the army table is a table program") };
+    let Program::Stamped(crate::Stamped::Table(program)) = view.program else { panic!("the army table is a table program") };
     let model = program(&view.options(Vec::new()).unwrap(), &army(), &crate::Population::default(), &crate::Beside::NONE, 9).unwrap();
     assert_eq!(model.hour(), 9);
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();

@@ -460,7 +460,7 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
     assert_eq!(bars.hosted(), Ok(()));
     assert_eq!(time.hosted(), Ok(()));
 
-    let Program::Table(f) = bars.program else { panic!("expected table") };
+    let Program::Stamped(views::Stamped::Table(f)) = bars.program else { panic!("expected table") };
     let opts = bars.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KQA"))))]).unwrap();
     let table_model: Valid<TableModel> = f(&opts, h0, &Population::default(), &Beside::NONE, BASE_HOUR).unwrap();
     let rows = widget_table::sorted_keys(&table_model, &TableState::default());
@@ -504,7 +504,7 @@ fn equipment_losses_accumulates_ships_splits_three_levels_and_supports_combat_lo
             given.push(("country".to_owned(), OptionValue::Country(Some(Arc::from(t)))));
         }
         let opts = view.options(given).unwrap();
-        let Program::Breakdown(f) = view.program else { panic!("expected breakdown") };
+        let Program::Stamped(views::Stamped::Breakdown(f)) = view.program else { panic!("expected breakdown") };
         f(&opts, state, &Population::default(), &Beside::NONE, hour)
     };
     let row_val = |model: &BreakdownModel, key: &str| -> Value {

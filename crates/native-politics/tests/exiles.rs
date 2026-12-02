@@ -250,7 +250,7 @@ fn politics_exiles_covers_host_identity_missing_figures_refusals_and_host_rekey(
 #[test]
 fn governments_in_exile_view_shows_host_and_figures_sorted_by_legitimacy() {
     let view = &governments_in_exile::DEFAULT;
-    let Program::Table(program) = view.program else { panic!("governments in exile is a table view") };
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("governments in exile is a table view") };
     let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
     let missing = Reason::new("Exile manpower was not recorded at this hour").unwrap();
     let mut table = Table::new(vec![

@@ -41,5 +41,5 @@ pub static CONTRACTS_VIEW: View = View {
     reads: READS,
     options: &[],
     choose: None,
-    program: Program::Table(contracts_table),
+    program: Program::Stamped(views::Stamped::Table(contracts_table)),
 };

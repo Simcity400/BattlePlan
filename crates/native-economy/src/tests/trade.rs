@@ -145,7 +145,7 @@ fn trade_flow_view_projects_exporters_importers_and_resource_parts_and_keeps_mis
     let instance = TRADE.instance(TRADE.defaults());
     let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
     let countries = baked_countries(&campaign);
-    let Program::Flow(program) = FLOW_VIEW.program else { panic!("trade-flows/flow is a flow view") };
+    let Program::Stamped(views::Stamped::Flow(program)) = FLOW_VIEW.program else { panic!("trade-flows/flow is a flow view") };
     let options = FLOW_VIEW.options(Vec::new()).unwrap();
 
     let h0 = at(&states, 0);
@@ -183,7 +183,7 @@ fn trade_table_view_shows_signed_net_by_partner_and_resource_for_the_chosen_coun
     let instance = TRADE.instance(TRADE.defaults());
     let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
     let countries = baked_countries(&campaign);
-    let Program::Table(program) = TABLE_VIEW.program else { panic!("trade-flows/table is a table view") };
+    let Program::Stamped(views::Stamped::Table(program)) = TABLE_VIEW.program else { panic!("trade-flows/table is a table view") };
 
     let h0 = at(&states, 0);
     let sides = [Side::Read(Arc::new(at(&countries, 0).clone()))];
@@ -256,7 +256,7 @@ fn trade_matrix_view_projects_directed_deliveries_zero_absent_pairs_and_missing_
     let instance = TRADE.instance(TRADE.defaults());
     let states = bake::testing::states(&campaign, Registration::Chain(&DATASET), &instance);
     let countries = baked_countries(&campaign);
-    let Program::HeatMatrix(program) = MATRIX_VIEW.program else { panic!("trade-flows/matrix is a heat matrix view") };
+    let Program::Stamped(views::Stamped::HeatMatrix(program)) = MATRIX_VIEW.program else { panic!("trade-flows/matrix is a heat matrix view") };
 
     let h0 = at(&states, 0);
     let factories = factories_state(&[(0, "KRR", 50), (1, "MNN", 30), (2, "PQQ", 10)]);

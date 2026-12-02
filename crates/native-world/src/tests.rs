@@ -221,7 +221,7 @@ fn scores_state() -> State {
 #[test]
 fn the_game_score_table_ranks_countries_by_total_and_shows_a_part_not_recorded_with_its_reason() {
     let view = &crate::game_score::TABLE;
-    let Program::Table(program) = view.program else { panic!("the game score table is a table program") };
+    let Program::Stamped(views::Stamped::Table(program)) = view.program else { panic!("the game score table is a table program") };
     let model = program(&view.options(Vec::new()).unwrap(), &scores_state(), &views::Population::default(), &views::Beside::NONE, 9).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
     assert_eq!(keys[1..], ["country", "total", "army", "navy", "air", "industry", "land"], "who, then the total and its parts");
@@ -1130,7 +1130,7 @@ fn game_score_race_and_table_rank_by_every_domain_split_total_and_exclude_zero_u
 
     let race = &crate::game_score::RACE;
     assert_eq!(race.hosted(), Ok(()));
-    let Program::BarsAt(race_fn) = race.program else { panic!("game-score/race is BarsAt") };
+    let Program::Stamped(views::Stamped::Bars(race_fn)) = race.program else { panic!("game-score/race is BarsAt") };
 
     let default_model = race_fn(&race.options(Vec::new()).unwrap(), &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
     let keys: Vec<&str> = default_model.rows.rows().iter().map(|r| r.key.as_str()).collect();
@@ -1166,7 +1166,7 @@ fn game_score_race_and_table_rank_by_every_domain_split_total_and_exclude_zero_u
     assert_eq!(chosen.rows.rows()[0].key.as_str(), "KDD#12");
 
     let table = &crate::game_score::TABLE;
-    let Program::Table(table_fn) = table.program else { panic!("game-score/table is Table") };
+    let Program::Stamped(views::Stamped::Table(table_fn)) = table.program else { panic!("game-score/table is Table") };
     let ind_opts = table.options([("rankBy".to_owned(), OptionValue::Choice(Arc::from("industry")))]).unwrap();
     let ind_model = table_fn(&ind_opts, &state, &views::Population::default(), &views::Beside::NONE, 9).unwrap();
     let ind_col = ind_model.column("industry").unwrap();
@@ -1295,7 +1295,7 @@ fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_res
     let states = bake::testing::states(&camp, share_reg, &occ_vp_inst);
     let at5 = &states[&5];
     let share_view = &crate::territory_share::SHARE;
-    let Program::Breakdown(share_fn) = share_view.program else { panic!("territory/share is Breakdown") };
+    let Program::Stamped(views::Stamped::Breakdown(share_fn)) = share_view.program else { panic!("territory/share is Breakdown") };
     let occ_opts = share_view.options([("measure".to_owned(), OptionValue::Choice(Arc::from("victoryPoints"))), ("rule".to_owned(), OptionValue::Choice(Arc::from("occupied")))]).unwrap();
     let all_occ = share_fn(&occ_opts, at5, &views::Population::default(), &views::Beside::NONE, 5).unwrap();
     assert_eq!(all_occ.spec.0.label.as_ref(), "Occupied");
