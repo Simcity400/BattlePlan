@@ -58,7 +58,7 @@ fn rebuilding(damage: &dashboard_engine::Damage) -> String {
 pub const THEME: &str = "theme";
 pub const PROGRESS_FRAMES: u64 = 30;
 pub const PROGRESS_SECONDS: f64 = 1.0;
-const COUNTRY_FLAG_LIMIT: usize = 32;
+const INITIAL_FLAG_PREFETCH: usize = 20;
 
 pub struct Folders {
     pub data: PathBuf,
@@ -294,14 +294,14 @@ pub struct Shell {
     pub(crate) copied: Option<String>,
     draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
-    countries_failed: BTreeMap<Role, CountryScope>,
+    countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: Option<CountryScope>,
     choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), (Arc<dataset::State>, Arc<[views::choices::Listed]>)>,
     replace_on_open: Option<PathBuf>,
     scratch: Option<PathBuf>,
     watch_failed: Option<PathBuf>,
     pub(crate) countries_requests: u64,
-    chrome_art: BTreeMap<(u64, Arc<str>), Result<egui::TextureHandle, String>>,
+    chrome_art: BTreeMap<(u64, Arc<str>), Option<Result<egui::TextureHandle, String>>>,
     pub(crate) releases: Vec<u32>,
     pub(crate) presses: Vec<u32>,
     pub(crate) paged: Vec<String>,
@@ -1012,7 +1012,7 @@ impl Shell {
     fn chrome_pass(&mut self, dt: f64, focused: bool) -> egui::PlatformOutput {
         let events = std::mem::take(&mut self.routing.chrome);
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
-        let header = self.header_shown();
+        let mut header = self.header_shown();
         let on_diagnostics = self.app.location() == Location::Settings(app_state::app::Section::Diagnostics);
         self.diagnostics_shown &= on_diagnostics;
         let diagnostics = on_diagnostics.then(|| self.diagnostics());
@@ -1023,7 +1023,10 @@ impl Shell {
         let tooltips = self.tooltips();
         let tooltip_art = self.tooltip_art(&tooltips);
         let row_choices = self.row_choices();
-        let country_flags = self.country_flags(header.as_ref(), row_choices.as_ref());
+        let (country_flags, flag_reasons) = self.country_flags(header.as_ref(), row_choices.as_ref());
+        if let Some(header) = header.as_mut() {
+            header.flag_reasons = flag_reasons;
+        }
         let aircraft_flags = self.aircraft_pass(header.as_ref());
         let aircraft_status = self.app.map(MapSurface::Page).and_then(|map| map.feedback().aircraft.as_ref());
         let aircraft_view = self.aircraft.view(aircraft_status, &aircraft_flags);
@@ -1237,7 +1240,8 @@ impl Shell {
         let (scope, reader) = self.country_scope()?;
         self.art_pass(&reader);
         let (role, branch, hour) = (scope.role, scope.branch, scope.hour);
-        let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == scope) || self.countries_failed.get(&role) == Some(&scope);
+        let failed_here = self.countries_failed.get(&role).filter(|(at, _)| *at == scope).map(|(_, why)| why.clone());
+        let fresh = self.countries.get(&role).is_some_and(|(at, _)| *at == scope) || failed_here.is_some();
         if !fresh && self.countries_asked.is_none() {
             self.countries_asked = Some(scope.clone());
             self.countries_requests += 1;
@@ -1250,21 +1254,26 @@ impl Shell {
             );
         }
         let read = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
-        let pending = read.is_none();
+        let pending = read.is_none() && failed_here.is_none();
         let list = read.unwrap_or_else(|| Arc::from([]));
-        let chosen = match self.app.followed(role) {
+        let player_slot = self.app.campaigns().shown().and_then(|(recording, _)| recording.player_slot);
+        let player = player_slot.and_then(|slot| list.iter().find(|country| country.slot == slot).cloned());
+        let followed = self.app.followed(role);
+        let gone = matches!(followed, app_state::country::Followed::Gone { .. });
+        let chosen = match followed {
             app_state::country::Followed::Player => None,
             app_state::country::Followed::Country { tag, slot } => Some((tag.to_owned(), slot)),
             app_state::country::Followed::Gone { tag } => Some((tag.to_owned(), u32::MAX)),
         }
-        .map(|(tag, slot)| list.iter().find(|country| country.tag == tag).cloned().unwrap_or(crate::header::Country { tag, slot, name: None, art: None }));
-        let flag = match chosen.as_ref().filter(|_| !pending).map(|country| country.art.clone()) {
+        .map(|(tag, slot)| list.iter().find(|country| country.tag == tag).cloned().unwrap_or(crate::header::Country { tag, slot, name: None, name_missing: None, art: None }));
+        let shown_art = chosen.as_ref().or(player.as_ref()).filter(|_| !pending).map(|country| country.art.clone());
+        let flag = match shown_art {
             None => None,
             Some(Some(art)) => self.chrome_texture(&art),
             Some(None) if self.art.loader().is_none() => Some(Err(crate::art::NO_GAME_FOLDER.to_owned())),
             Some(None) => Some(Err(crate::header::NO_FLAG.to_owned())),
         };
-        Some(crate::chrome::HeaderShown { role, chosen, flag, list })
+        Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, flag_reasons: BTreeMap::new(), list })
     }
 
     fn chrome_texture(&mut self, art: &Arc<str>) -> Option<Result<egui::TextureId, String>> {
@@ -1272,10 +1281,10 @@ impl Shell {
         self.chrome_art.retain(|(from, _), _| *from == source);
         let key = (source, Arc::clone(art));
         if let Some(shown) = self.chrome_art.get(&key) {
-            return Some(shown.as_ref().map(egui::TextureHandle::id).map_err(Clone::clone));
+            return shown.as_ref().map(|result| result.as_ref().map(egui::TextureHandle::id).map_err(Clone::clone));
         }
         let Some(loader) = self.art.loader() else { return Some(Err(crate::art::NO_GAME_FOLDER.to_owned())) };
-        self.chrome_art.insert(key, Err(crate::art::NO_GAME_FOLDER.to_owned()));
+        self.chrome_art.insert(key, None);
         let (art, failed) = (Arc::clone(art), Arc::clone(art));
         self.pool.run(move || Done::ChromeArt { source, result: crate::art::dispatch(&*loader, &art).map_err(|unavailable| unavailable.reason), art }, move |why| Done::ChromeArt { source, art: failed, result: Err(why) });
         None
@@ -1318,20 +1327,36 @@ impl Shell {
         Some(crate::arrange::RowChoices { placement, options })
     }
 
-    fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> BTreeMap<Arc<str>, egui::TextureId> {
-        if !matches!(self.app.frames(), app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, .. }) {
-            return BTreeMap::new();
+    fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> (BTreeMap<Arc<str>, egui::TextureId>, BTreeMap<Arc<str>, String>) {
+        let widget_open = matches!(self.app.frames(), app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, .. });
+        let header_open = header.is_some_and(|header| crate::components::popover_is_open(self.chrome.context(), crate::chrome::header_country_popover_id(header.role)));
+        if !widget_open && !header_open {
+            return (BTreeMap::new(), BTreeMap::new());
         }
-        let countries = header.into_iter().flat_map(|header| header.list.iter().filter_map(|country| country.art.clone()).take(COUNTRY_FLAG_LIMIT));
-        let chosen = rows.into_iter().flat_map(|rows| rows.options.values()).filter_map(|listed| listed.as_ref().ok()).flat_map(|listed| listed.iter().filter_map(|row| row.art.as_ref().map(|art| Arc::clone(&art.handle))).take(COUNTRY_FLAG_LIMIT));
-        let handles: Vec<Arc<str>> = countries.chain(chosen).collect();
-        handles
-            .into_iter()
-            .filter_map(|handle| match self.chrome_texture(&handle) {
-                Some(Ok(texture)) => Some((handle, texture)),
-                _ => None,
-            })
-            .collect()
+        let mut handles = crate::components::picker::wanted_art(self.chrome.context());
+        if handles.is_empty() {
+            let countries = header.into_iter().flat_map(|header| header.list.iter().filter_map(|country| country.art.clone()).take(INITIAL_FLAG_PREFETCH));
+            let chosen = rows
+                .into_iter()
+                .flat_map(|rows| rows.options.values())
+                .filter_map(|listed| listed.as_ref().ok())
+                .flat_map(|listed| listed.iter().filter_map(|row| row.art.as_ref().map(|art| Arc::clone(&art.handle))).take(INITIAL_FLAG_PREFETCH));
+            handles.extend(countries.chain(chosen));
+        }
+        let mut loaded = BTreeMap::new();
+        let mut reasons = BTreeMap::new();
+        for handle in handles {
+            match self.chrome_texture(&handle) {
+                Some(Ok(texture)) => {
+                    loaded.insert(handle, texture);
+                }
+                Some(Err(why)) => {
+                    reasons.insert(handle, why);
+                }
+                None => {}
+            }
+        }
+        (loaded, reasons)
     }
 
     fn act(&mut self, event: AppEvent) {
@@ -1642,7 +1667,7 @@ impl Shell {
         let mut presentations = BTreeMap::new();
         let lookup = |tag: &str| {
             let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
-            let name = entry.and_then(|country| country.name.as_deref()).unwrap_or(tag).to_owned();
+            let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
             let art = entry.and_then(|country| country.art.as_ref()).map(|handle| widget_core::Art { handle: Arc::clone(handle), short: Arc::from(tag) });
             let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
             (name, art, present)
@@ -1673,7 +1698,7 @@ impl Shell {
                     (Some(label.clone()), Some(widget_core::CountryChip { label, art: None }))
                 }
                 Some(app_state::layout::BoundCountry::Unset) => (None, Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None })),
-                None => (None, None),
+                None => (None, multi_country_chip(catalogue, placement, &lookup)),
             };
             presentations.insert(
                 placement.id,
@@ -3007,7 +3032,7 @@ impl Shell {
                         answered(&mut self.countries, scope, Some(list));
                     }
                     Err(why) => {
-                        self.countries_failed.insert(scope.role, scope.clone());
+                        self.countries_failed.insert(scope.role, (scope.clone(), why.clone()));
                         answered(&mut self.countries, scope, None);
                         self.post(About::Fact(crate::header::HEADER.into()), why, Dismissal::ByUser);
                     }
@@ -3017,7 +3042,7 @@ impl Shell {
             Done::ChromeArt { source, .. } if source != self.art.token() => {}
             Done::ChromeArt { source, art, result } => {
                 let shown = result.map(|image| self.chrome.context().load_texture(format!("flag {source} {art}"), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR));
-                self.chrome_art.insert((source, art), shown);
+                self.chrome_art.insert((source, art), Some(shown));
                 self.redraw = true;
             }
             Done::Aircraft(result) => {
@@ -3192,6 +3217,45 @@ fn read_for<'a>(stored: Option<&'a (CountryScope, Arc<[crate::header::Country]>)
     stored.filter(|(at, _)| at.reader.ptr_eq(&scope.reader) && at.branch == scope.branch)
 }
 
+fn multi_country_chip(
+    catalogue: &app_state::layout::Catalogue,
+    placement: &app_state::layout::Placement,
+    lookup: &dyn Fn(&str) -> (String, Option<widget_core::Art>, bool),
+) -> Option<widget_core::CountryChip> {
+    use app_state::layout::{OptionKind, OptionValue};
+    let entry = catalogue.view(&placement.view)?;
+    let option = entry.options.iter().find(|opt| opt.kind == OptionKind::Countries)?;
+    if let Some(OptionValue::Countries(tags)) = placement.options.get(&option.name)
+        && !tags.is_empty()
+    {
+        let (name, art, present) = lookup(&tags[0]);
+        let label = if tags.len() > 1 {
+            format!("{name} +{}", tags.len() - 1)
+        } else if present {
+            name
+        } else {
+            format!("{name} · Not at this date")
+        };
+        return Some(widget_core::CountryChip { label, art: if present { art } else { None } });
+    }
+    let top_limit = entry
+        .options
+        .iter()
+        .find(|opt| opt.name == views::common::TOP.name)
+        .and_then(|opt| match placement.options.get(&opt.name) {
+            Some(OptionValue::Count(count)) => *count,
+            _ => match opt.kind {
+                OptionKind::Count { default, .. } => default,
+                _ => None,
+            },
+        });
+    let label = match top_limit {
+        Some(n) => format!("Top {n}"),
+        None => "Every country".to_owned(),
+    };
+    Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()) })
+}
+
 fn in_map_points(event: egui::Event, per_chrome_point: f32) -> egui::Event {
     let scaled = |at: egui::Pos2| (at.to_vec2() * per_chrome_point).to_pos2();
     match event {
@@ -3345,7 +3409,7 @@ mod tests {
     }
 
     fn list(tag: &str) -> Arc<[crate::header::Country]> {
-        Arc::from([crate::header::Country { tag: tag.into(), slot: 3, name: None, art: None }])
+        Arc::from([crate::header::Country { tag: tag.into(), slot: 3, name: None, name_missing: None, art: None }])
     }
 
     fn shown(read: &super::CountriesRead, at: &super::CountryScope) -> Option<(i32, String)> {

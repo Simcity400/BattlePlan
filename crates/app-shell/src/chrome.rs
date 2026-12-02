@@ -164,8 +164,17 @@ pub struct Shown<'a> {
 pub struct HeaderShown {
     pub role: Role,
     pub chosen: Option<crate::header::Country>,
+    pub player: Option<crate::header::Country>,
+    pub gone: bool,
+    pub pending: bool,
+    pub error: Option<String>,
     pub flag: Option<Result<egui::TextureId, String>>,
+    pub flag_reasons: BTreeMap<Arc<str>, String>,
     pub list: Arc<[crate::header::Country]>,
+}
+
+pub fn header_country_popover_id(role: Role) -> egui::Id {
+    egui::Id::new(("header country popover", role.0))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -346,7 +355,11 @@ impl Chrome {
         let output = self.ctx.run_ui(raw, |ui| {
             let app = shown.app;
             let layout = chrome_layout(&kit.c, screen.width(), app.settings().value().sidebar.shown, f32::from(app.settings().value().sidebar.width));
-            title(ui, shown, &kit, layout.title_height, &mut acts);
+            if let Some(header) = shown.header {
+                crate::components::picker::store_flag_reasons(ui.ctx(), header.flag_reasons.clone());
+                crate::components::picker::store_countries_status(ui.ctx(), header.pending, header.error.clone());
+            }
+            title(ui, shown, &kit, layout.title_height, layout.content_width, &mut acts);
             if layout.sidebar_width > 0.0 {
                 egui::Panel::left("sidebar").exact_size(layout.sidebar_width).resizable(false).show(ui, |ui| match app.location() {
                     Location::Settings(_) => crate::settings_page::nav(ui, &kit, app, &mut acts),
@@ -482,43 +495,116 @@ fn recording_name(app: &App) -> Option<String> {
     app.campaigns().shown().map(|(recording, _)| app.notes().value().name(recording).to_owned())
 }
 
-fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, acts: &mut Vec<Act>) {
+pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags: &BTreeMap<Arc<str>, egui::TextureId>, container_width: f32, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
-    use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER};
-    match &header.flag {
-        Some(Ok(texture)) => {
-            ui.add(egui::Image::new((*texture, egui::vec2(kit.c.header_flag_width, kit.c.header_flag_height))));
-        }
-        Some(Err(why)) => {
-            ui.label(kit.text("□", TypeRole::Body, kit.c.quiet_ink)).on_hover_text(why);
-        }
-        None => {}
+    use crate::components::picker::{self, FlagLook, HEADER_PICKER_WIDTH, HeaderTrigger, LIST_MAX_HEIGHT, PICKER_PAD, PickerAction, PickerConfig};
+    use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, NAME_NOT_RECORDED, PLAYER, SEARCH_COUNTRIES};
+    use crate::icons::Icon;
+
+    let pop_id = header_country_popover_id(header.role);
+    let trigger_id = egui::Id::new(("header country trigger", header.role.0));
+    let open = kit_ui::popover_is_open(ui.ctx(), pop_id);
+    let accessible_tail = header.chosen.as_ref().map_or_else(|| PLAYER.to_owned(), crate::header::Country::label);
+    let accessible_label = format!("{HEADER}: {accessible_tail}");
+
+    let shown_country = header.chosen.as_ref().or(header.player.as_ref());
+    let (title, missing_note, tooltip) = match shown_country {
+        Some(country) if header.gone && header.chosen.is_some() => (
+            country.tag.as_str(),
+            Some("Not at this date"),
+            Some(app_state::country::gone(&country.tag)),
+        ),
+        Some(country) => match country.display_name() {
+            Some(name) => (name, None, country.name_missing.clone()),
+            None => (country.tag.as_str(), Some(NAME_NOT_RECORDED), country.name_missing.clone()),
+        },
+        None => (PLAYER, None, None),
+    };
+    let flag_look = match &header.flag {
+        Some(Ok(texture)) => Some(FlagLook::Loaded(*texture)),
+        Some(Err(why)) => Some(FlagLook::Missing {
+            tag: shown_country.map_or("", |country| country.tag.as_str()),
+            reason: Some(why.as_str()),
+        }),
+        None if shown_country.is_some() => Some(FlagLook::Pending),
+        None => None,
+    };
+    let trigger = picker::header_trigger(
+        ui,
+        kit,
+        HeaderTrigger {
+            id: trigger_id,
+            open,
+            disabled: false,
+            accessible_label: &accessible_label,
+            title,
+            missing_note,
+            tooltip: tooltip.as_deref(),
+            flag: flag_look,
+            leading_icon: flag_look.is_none().then_some(Icon::Globe),
+            container_width,
+        },
+    );
+    if trigger.clicked() {
+        kit_ui::popover_toggle(ui.ctx(), pop_id, Some(trigger.id));
     }
-    let label = header.chosen.as_ref().map_or_else(|| PLAYER.to_owned(), crate::header::Country::label);
-    let response = ui.menu_button(kit.text(format!("{HEADER}: {label}"), kit.c.button_font, kit.c.button_ink), |ui| {
-        let id = egui::Id::new(("header search", header.role.0));
-        let mut query = crate::arrange::drafted(ui, id, String::new());
-        kit_ui::field(ui, kit, &mut query, FIND_COUNTRY, id);
-        crate::arrange::keep(ui, id, &query);
-        if kit_ui::row(ui, kit, header.chosen.is_none(), FOLLOW_PLAYER).clicked() {
-            acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Follow)));
-            ui.close();
+    if kit_ui::popover_is_open(ui.ctx(), pop_id) {
+        let mut entries = Vec::with_capacity(header.list.len() + 1);
+        entries.push(picker::unset_entry(FOLLOW_PLAYER, Icon::Globe, header.chosen.is_none()));
+        for country in header.list.iter() {
+            let selected = header.chosen.as_ref().is_some_and(|chosen| chosen.tag == country.tag);
+            entries.push(picker::country_entry(country, selected));
         }
-        let needle = query.trim().to_lowercase();
-        egui::ScrollArea::vertical().max_height(kit.c.picker_height).show(ui, |ui| {
-            for country in header.list.iter().filter(|country| needle.is_empty() || country.label().to_lowercase().contains(&needle)) {
-                let on = header.chosen.as_ref().is_some_and(|chosen| chosen.tag == country.tag);
-                if kit_ui::row(ui, kit, on, &country.label()).clicked() {
-                    acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Pick { tag: country.tag.clone(), slot: country.slot })));
-                    ui.close();
+        let gone_notes: Vec<String> = if header.gone {
+            header.chosen.as_ref().map(|chosen| app_state::country::gone(&chosen.tag)).into_iter().collect()
+        } else {
+            Vec::new()
+        };
+        let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger.rect), "Choose country")
+            .align(kit_ui::PopoverAlign::Start)
+            .width(HEADER_PICKER_WIDTH)
+            .padding(egui::Vec2::splat(PICKER_PAD))
+            .opener(kit_ui::popover_opener(ui.ctx(), pop_id));
+        let out = kit_ui::popover(ui.ctx(), kit, config, |ui, scope| {
+            let picked = picker::picker(
+                ui,
+                kit,
+                scope,
+                PickerConfig {
+                    id: pop_id.with("list"),
+                    search_label: FIND_COUNTRY,
+                    search_placeholder: SEARCH_COUNTRIES,
+                    max_height: LIST_MAX_HEIGHT,
+                    multi: false,
+                    loading: header.pending && header.list.is_empty(),
+                    error: header.error.as_deref(),
+                    empty_message: "No countries at this date.",
+                    no_match: &|query| format!("{query} isn’t in this recording at this date."),
+                    gone: &gone_notes,
+                    autofocus_search: true,
+                },
+                &entries,
+                flags,
+            );
+            if let Some(action) = picked {
+                match action {
+                    PickerAction::Unset => acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Follow))),
+                    PickerAction::Choose(tag) => {
+                        if let Some(country) = header.list.iter().find(|country| country.tag == tag) {
+                            acts.push(Act::app(AppEvent::Header(header.role, HeaderEvent::Pick { tag: country.tag.clone(), slot: country.slot })));
+                        }
+                    }
                 }
+                scope.close();
             }
         });
-    });
-    response.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{HEADER}: {label}")));
+        if out.closed {
+            kit_ui::popover_close(ui.ctx(), pop_id, false);
+        }
+    }
 }
 
-fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, height: f32, acts: &mut Vec<Act>) {
+fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, height: f32, content_width: f32, acts: &mut Vec<Act>) {
     egui::Panel::top("title").exact_size(height).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             kit_ui::heading(ui, kit, app_name());
@@ -528,7 +614,7 @@ fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, height: f32, acts: &mu
             }
             if let Some(header) = shown.header {
                 ui.separator();
-                header_country(ui, kit, header, acts);
+                header_country(ui, kit, header, shown.country_flags, content_width, acts);
             }
             if shown.app.location() == Location::Map
                 && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
@@ -990,16 +1076,22 @@ mod tests {
         let header = HeaderShown {
             role: Role(0),
             chosen: None,
+            player: None,
+            gone: false,
+            pending: false,
+            error: None,
             flag: Some(Ok(flag_id)),
+            flag_reasons: BTreeMap::new(),
             list: Arc::from([]),
         };
+        let empty_flags = BTreeMap::new();
         let mut acts = Vec::new();
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 120.0))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 120.0))),
             ..Default::default()
         };
         let mut output = ctx.run_ui(raw, |ui| {
-            header_country(ui, &kit, &header, &mut acts);
+            header_country(ui, &kit, &header, &empty_flags, 1000.0, &mut acts);
         });
         output.textures_delta.clear();
 
