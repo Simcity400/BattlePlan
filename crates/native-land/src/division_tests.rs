@@ -248,7 +248,7 @@ fn by_template(slot: u32, side: u8, template: u64, unknown: i64, needed: Option<
     }
 }
 
-#[allow(clippy::too_many_arguments, reason = "a fixture row names each recorded figure")]
+#[expect(clippy::too_many_arguments, reason = "a fixture row names each recorded figure")]
 fn by_type(slot: u32, side: u8, archetype: Option<u32>, held: i64, needed: Option<i64>, filled: i64, missing: i64, short: i64) -> replay_data::rows::DivisionEquipmentTypeRow {
     replay_data::rows::DivisionEquipmentTypeRow {
         slot,
