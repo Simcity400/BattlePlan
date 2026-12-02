@@ -29,6 +29,15 @@ pub const PREVIOUS_HOUR: &str = "Previous hour";
 pub const NEXT_HOUR: &str = "Next hour";
 pub const PLAY: &str = "Play";
 pub const PAUSE: &str = "Pause";
+pub const FAILURE_DETAILS: &str = "Failure details";
+pub const COPY_DETAILS: &str = "Copy details";
+pub const CLOSE_DETAILS: &str = "Close details";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailureDetail {
+    pub title: String,
+    pub detail: String,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -38,7 +47,10 @@ pub enum Act {
     PickTheme,
     PickImage,
     PickExport(app_state::settings::Theme),
-    CopySnapshot,
+    CopyDiagnostics,
+    CopyText(String),
+    CloseDetail,
+    ActivateWidget { placement: app_state::layout::PlacementId, key: scene_marks::Key },
 }
 
 impl Act {
@@ -56,12 +68,15 @@ pub struct Shown<'a> {
     pub spots: &'a [Spot],
     pub tooltips: &'a [(widget_core::Tooltip, egui::Rect)],
     pub tooltip_art: &'a BTreeMap<Arc<str>, egui::TextureId>,
+    pub country_flags: &'a BTreeMap<Arc<str>, egui::TextureId>,
     pub columns: &'a [(f32, f32)],
     pub cells: Option<crate::arrange::Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
     pub header: Option<&'a HeaderShown>,
     pub diagnostics: Option<&'a str>,
     pub draft_refused: &'a crate::settings_page::DraftRefused,
+    pub detail: Option<&'a FailureDetail>,
+    pub announcement: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -74,12 +89,14 @@ pub struct HeaderShown {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct A11y {
+    pub id: egui::accesskit::NodeId,
     pub depth: usize,
     pub role: String,
     pub label: Option<String>,
     pub value: Option<String>,
     pub bounds: Option<egui::Rect>,
     pub focused: bool,
+    pub actions: Vec<String>,
 }
 
 pub struct Out {
@@ -170,6 +187,12 @@ impl Chrome {
         tree.iter().filter(named).rfind(|node| !["Label", "Group", "TextRun"].contains(&node.role.as_str())).or_else(|| tree.iter().filter(named).next_back()).and_then(|node| node.bounds).map(|bounds| bounds.center())
     }
 
+    pub fn find_id(&self, label: &str) -> Option<egui::accesskit::NodeId> {
+        let tree = self.tree();
+        let named = |node: &&A11y| node.label.as_deref() == Some(label) || node.value.as_deref() == Some(label);
+        tree.iter().filter(named).rfind(|node| !["Label", "Group", "TextRun"].contains(&node.role.as_str())).or_else(|| tree.iter().filter(named).next_back()).map(|node| node.id)
+    }
+
     pub fn tree(&self) -> Vec<A11y> {
         let mut out = Vec::new();
         let mut stack: Vec<(egui::accesskit::NodeId, usize)> = self.root.into_iter().map(|root| (root, 0)).collect();
@@ -229,12 +252,13 @@ impl Chrome {
                 Location::Analytics if analytics => {
                     egui::Frame::new().inner_margin(kit.space(SpaceRole::Sm) as i8).show(ui, |ui| crate::arrange::toolbar(ui, &kit, app, &mut acts));
                     let (rect, offset) = grid(ui, shown.grid_height, scroll_by);
-                    if crate::arrange::editing(app).is_some() {
+                    let editing = crate::arrange::editing(app).is_some();
+                    if editing {
                         crate::arrange::guides(ui, &kit, rect, shown.columns);
                     }
                     central = rect;
                     scroll = offset;
-                    crate::access::join(ui, shown.semantics);
+                    crate::access::join(ui, shown.semantics, pixels_per_point * zoom, editing, &mut acts);
                 }
                 Location::Map | Location::Analytics => page(ui, &kit, shown, &mut acts),
             });
@@ -243,12 +267,23 @@ impl Chrome {
             }
             let ctx = ui.ctx().clone();
             if analytics {
-                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &mut acts);
+                let chooser = crate::arrange::CountryChooser { list: shown.header.map_or(&[][..], |header| &header.list), flags: shown.country_flags };
+                crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), shown.unavailable, &chooser, &mut acts);
                 if crate::arrange::editing(app).is_none() {
                     for (at, (tip, anchor)) in shown.tooltips.iter().enumerate() {
                         kit_ui::tooltip(&ctx, &kit, egui::Id::new(("tooltip", at)), tip, *anchor, &|art| shown.tooltip_art.get(&art.handle).copied());
                     }
                 }
+            }
+            if let Some(detail) = shown.detail {
+                detail_modal(&ctx, &kit, detail, &mut acts);
+            }
+            if let Some(text) = shown.announcement {
+                let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::NOTHING));
+                ctx.accesskit_node_builder(status.unique_id(), |node| {
+                    node.set_role(egui::accesskit::Role::Status);
+                    node.set_label(text);
+                });
             }
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
         });
@@ -266,7 +301,18 @@ impl Chrome {
             self.focus = Some(update.focus);
             for (id, node) in &update.nodes {
                 let bounds = node.bounds().map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)));
-                let shown = A11y { depth: 0, role: format!("{:?}", node.role()), label: node.label().map(str::to_owned), value: node.value().map(str::to_owned), bounds, focused: false };
+                let actions: Vec<String> = [
+                    egui::accesskit::Action::Click,
+                    egui::accesskit::Action::Focus,
+                    egui::accesskit::Action::SetValue,
+                    egui::accesskit::Action::Increment,
+                    egui::accesskit::Action::Decrement,
+                ]
+                .into_iter()
+                .filter(|action| node.supports_action(*action))
+                .map(|action| format!("{action:?}"))
+                .collect();
+                let shown = A11y { id: *id, depth: 0, role: format!("{:?}", node.role()), label: node.label().map(str::to_owned), value: node.value().map(str::to_owned), bounds, focused: false, actions };
                 self.tree.insert(*id, (shown, node.children().to_vec()));
             }
         }
@@ -622,6 +668,27 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         Location::Analytics if !open => message(ui, NO_CAMPAIGN, NO_CAMPAIGN_DETAIL),
         Location::Analytics => {}
         Location::Settings(_) => {}
+    }
+}
+
+fn detail_modal(ctx: &egui::Context, kit: &Kit, detail: &FailureDetail, acts: &mut Vec<Act>) {
+    kit_ui::modal(ctx, kit, "failure details", |ui| {
+        kit_ui::heading(ui, kit, &format!("{} · {FAILURE_DETAILS}", detail.title));
+        let mut text = detail.detail.as_str();
+        egui::ScrollArea::vertical().id_salt("failure details text").max_height(kit.c.picker_height).show(ui, |ui| {
+            ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+        });
+        ui.horizontal(|ui| {
+            if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, COPY_DETAILS).clicked() {
+                acts.push(Act::CopyText(detail.detail.clone()));
+            }
+            if kit_ui::button(ui, kit, Kind::Secondary, Size::Regular, CLOSE_DETAILS).clicked() {
+                acts.push(Act::CloseDetail);
+            }
+        });
+    });
+    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        acts.push(Act::CloseDetail);
     }
 }
 
