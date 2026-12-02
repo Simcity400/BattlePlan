@@ -295,21 +295,24 @@ fn casualty_breakdown_attributes_wars_ended_relations_ungrouped_and_departed_ide
         project(&options, state, &dataset::rows::population(state), &beside, h)
     };
 
-    assert!(run(5, "Z00", "ring").unwrap_err().contains("No casualties recorded"), "at peace with complete totals");
+    assert!(run(5, "Z00", "ring").unwrap_err().contains("took no casualties"), "at peace with complete totals");
 
     let at_25 = run(25, "Z00", "ring").unwrap();
     assert_eq!(at_25.spec.0.form, Form::Ring);
     assert_eq!(at_25.spec.0.whole, Value::known(Fixed::from(250 + 40)), "living Z02 (250) + ended Z04 (40)");
     assert_eq!(name_of(&at_25, "10.0").as_deref(), Some("Z00_ADJ-Z02_ADJ War"), "war label comes from wars.war-labels");
-    assert_eq!(value_of(&at_25, "10.0"), Some(Value::known(Fixed::from(290))));
+    assert_eq!(value_of(&at_25, "10.0"), Some(Value::known(Fixed::from(250))));
     assert_eq!(value_of(&at_25, &child_key("10.0", "Z02#2")), Some(Value::known(Fixed::from(250))));
-    assert_eq!(value_of(&at_25, &child_key("10.0", "Z04#4")), Some(Value::known(Fixed::from(40))), "ended lifetime keeps its last count and war attribution");
-    assert!(note_of(&at_25, &child_key("10.0", "Z04#4")).as_deref().is_some_and(|n| n.starts_with("Last fought ")), "ended enemy carries last fought date");
+    assert_eq!(name_of(&at_25, "15.0").as_deref(), Some("Z00_ADJ-Z04_ADJ War"), "an ended war keeps its name");
+    assert_eq!(value_of(&at_25, "15.0"), Some(Value::known(Fixed::from(40))), "the war the relation was in at its last hour, as the old rule groups an ended lifetime");
+    assert_eq!(value_of(&at_25, &child_key("15.0", "Z04#4")), Some(Value::known(Fixed::from(40))), "ended lifetime keeps its last count and war attribution");
+    assert!(note_of(&at_25, &child_key("15.0", "Z04#4")).as_deref().is_some_and(|n| n.starts_with("Last fought ")), "ended enemy carries last fought date");
 
     let at_32 = run(32, "Z00", "parts").unwrap();
     assert_eq!(at_32.spec.0.form, Form::Parts);
     assert_eq!(at_32.spec.0.whole, Value::known(Fixed::from(320 + 40 + 132)), "two wars summed");
-    assert_eq!(value_of(&at_32, "10.0"), Some(Value::known(Fixed::from(360))));
+    assert_eq!(value_of(&at_32, "10.0"), Some(Value::known(Fixed::from(320))));
+    assert_eq!(value_of(&at_32, "15.0"), Some(Value::known(Fixed::from(40))));
     assert_eq!(value_of(&at_32, "30.0"), Some(Value::known(Fixed::from(132))));
     assert_eq!(name_of(&at_32, "30.0").as_deref(), Some("Z00_ADJ-Z03_ADJ War"));
 
@@ -370,7 +373,7 @@ fn casualty_breakdown_is_a_function_of_the_recording_carried_and_pinned() {
     bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "PENDING");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "18980 bytes eb42359fee7f41cde2621971598e211e0a67f9e00be99532289c597420991f81");
 }
 
 #[test]

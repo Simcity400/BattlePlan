@@ -802,7 +802,7 @@ fn project_breakdown(options: &Options, state: &State, _: &views::Population, be
             }
             return b.build().map_err(|e| e.to_string());
         }
-        return Err(format!("No casualties recorded for {tag} at this hour."));
+        return Err(format!("{tag} took no casualties in a recorded war relation by this hour."));
     };
 
     let war_labels = read_war_labels(beside);

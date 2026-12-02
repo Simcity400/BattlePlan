@@ -50,7 +50,7 @@ pub static CASUALTY_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while who holds each tag or CasualtyTotals is not complete; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap shows its totals as at-least lower bounds; a country with no casualty total (never at war) is absent, never zero; a departed identity keeps its totals under its last witnessed tag, identity and hour",
+    missing: "The hour is refused while who holds each tag or CasualtyTotals is not complete; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap shows its totals as at-least lower bounds; a country with no casualty total (never at war) is absent, never zero; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it",
 };
 
 pub const FIELDS: [&str; 4] = ["dealt", "taken", "unknown", "partial"];
