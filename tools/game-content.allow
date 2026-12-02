@@ -29,6 +29,7 @@ crates/engine-dlc-features/src/dlc_feature_state.rs copied-text DLC names the re
 LICENSES/*.txt copied-text notices for our dependencies use the same standard licences as upstream projects
 vendor/eframe/LICENSE-* copied-text upstream eframe licences shared with other open source projects
 vendor/tao/LICENSE copied-text upstream tao licence shared with other open source projects
+vendor/cc/LICENSE-* copied-text upstream cc licences shared with other open source projects
 crates/app-harness/goldens/*.png offscreen pictures our scene renderer drew from synthetic marks, the golden images of its tests
 crates/app-shell/goldens/*.png offscreen pictures the headless native app drew from the synthetic recording, the golden images of its look test
 crates/scene-text/fonts/Inter-*.ttf the Inter variable font (SIL OFL 1.1): the subsets the UI already ships through @fontsource-variable/inter 5.3.0, converted from woff2, and Inter-symbols.ttf, cut from InterVariable.ttf in the official Inter 4.1 release at optical size 14 with the weight axis kept, holding the nine non-ASCII characters the widgets print and the at-most sign that mirrors the at-least sign
