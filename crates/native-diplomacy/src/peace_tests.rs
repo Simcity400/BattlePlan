@@ -107,7 +107,7 @@ fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_it
     let last = &page.rows[0].occurrence.children[0];
     assert_eq!((shown(&last.cells[TERMS]), why(&last.cells[TERMS])), (Some("State 13"), STATE_UNNAMED.to_owned()), "a state the content does not name is shown by its id, partial");
 
-    let mut count = |slot| baked.page(9, Ask { filter: Some(Filter { column: COUNTRY as u8, value: slot }), ..all() }).total;
+    let mut count = |slot| baked.page(9, Ask { filter: Some(Filter::one(COUNTRY as u8, slot)), ..all() }).total;
     assert_eq!((count(1), count(3), count(4)), (2, 1, 1), "a filter matches any side");
 
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance(), &[2, 5]).unwrap();
@@ -129,5 +129,5 @@ fn the_peace_deals_view_lists_settlements_newest_first_with_their_sides_terms_ga
     assert_eq!(model.spec().gaps.len(), 2);
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 4 peace deals")), "{:?}", model.spec().end_note);
     let chosen = DEFAULT.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KQC#3"))))]).unwrap();
-    assert_eq!(views::log::country(&PEACE_LOG, "country", &chosen, "country"), Some(Filter { column: COUNTRY as u8, value: 3 }), "the view's country option is the store's filter");
+    assert_eq!(views::log::country(&PEACE_LOG, "country", &chosen, "country"), Some(Filter::one(COUNTRY as u8, 3)), "the view's country option is the store's filter");
 }

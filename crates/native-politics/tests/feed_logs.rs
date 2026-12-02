@@ -159,7 +159,7 @@ fn politics_decisions_log_each_decision_once_amended_by_its_linked_events() {
     let later = baked.page(11, all());
     assert_eq!(later.total, 3, "an event linked to a decision opened before the stretch begins its own occurrence");
     assert!(why(&later.rows[0].occurrence.cells[decision::STATUS]).is_some_and(|why| why == feed_logs::OPENED_BEFORE), "and says so");
-    let mut filtered = |slot| baked.page(5, Ask { filter: Some(Filter { column: decision::COUNTRY as u8, value: slot }), ..all() }).total;
+    let mut filtered = |slot| baked.page(5, Ask { filter: Some(Filter::one(decision::COUNTRY as u8, slot)), ..all() }).total;
     assert_eq!((filtered(0), filtered(1)), (1, 1), "the filter is the deciding country");
 }
 
@@ -210,7 +210,7 @@ fn decisions_and_event_choices_views_list_occurrences_with_countries_children_ga
     let model = table(&DECISIONS_VIEW, decisions_table, &page, labels(&campaign, 3), None);
     assert_eq!(model.spec().gaps.len(), 1, "the unread hour is placed");
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 2 decisions")));
-    assert_eq!(views::log::country(&DECISIONS, "country", &DECISIONS_VIEW.options([("country".to_owned(), OptionValue::Country(Some("MNN#1".into())))]).unwrap(), "country"), Some(Filter { column: decision::COUNTRY as u8, value: 1 }));
+    assert_eq!(views::log::country(&DECISIONS, "country", &DECISIONS_VIEW.options([("country".to_owned(), OptionValue::Country(Some("MNN#1".into())))]).unwrap(), "country"), Some(Filter::one(decision::COUNTRY as u8, 1)));
 
     let mut choices = bake::testing::log(&campaign, Registration::Stream(&CHOICES_DATASET), &CHOICES.instance(CHOICES.defaults()));
     let page = choices.page(3, all());

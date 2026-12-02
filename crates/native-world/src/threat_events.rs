@@ -283,7 +283,7 @@ impl Stream for ThreatEvents {
                 Some(since) => Cell::Text(TextValue::NotRecorded(reason(&format!("Threat sources were not recorded from hour {since} to hour {}, so when this event left the list is not known.", at.hour - 1)))),
                 None => Cell::Int(i64::from(at.hour - 1)),
             };
-            self.out.amend(Amendment { born: event.born, id: event.id, cells: event.cells(), children: Vec::new() });
+            self.out.amend(Amendment { index: Vec::new(), born: event.born, id: event.id, cells: event.cells(), children: Vec::new() });
         }
         for identity in ordered {
             let Some(&(final_raw, date_opt, has_reason)) = seen.get(&identity) else { continue };
@@ -291,7 +291,7 @@ impl Stream for ThreatEvents {
                 if existing.added_raw != final_raw {
                     existing.added_raw = final_raw;
                     existing.added = amount_cell(final_raw);
-                    self.out.amend(Amendment { born: existing.born, id: existing.id, cells: existing.cells(), children: Vec::new() });
+                    self.out.amend(Amendment { index: Vec::new(), born: existing.born, id: existing.id, cells: existing.cells(), children: Vec::new() });
                 }
                 continue;
             }
@@ -563,7 +563,7 @@ mod tests {
         let fifth = &at14.rows[0].occurrence;
         assert!(matches!(&fifth.cells[REASON], Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "New pact" && reason.as_str() == UNSUPPORTED_CONTROL));
 
-        let filtered = baked.page(14, Ask { filter: Some(Filter { column: SLOT as u8, value: 0 }), ..all() });
+        let filtered = baked.page(14, Ask { filter: Some(Filter::one(SLOT as u8, 0)), ..all() });
         assert_eq!(filtered.total, 2, "slot 0 matches K00's early event and K02's later event");
 
         let after_gap = baked.page(18, all());
@@ -598,7 +598,7 @@ mod tests {
         assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 5 threat events")));
 
         let opt = EVENTS.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("K01#1"))))]).unwrap();
-        assert_eq!(filter(&opt), Some(Filter { column: SLOT as u8, value: 1 }));
+        assert_eq!(filter(&opt), Some(Filter::one(SLOT as u8, 1)));
     }
 
     #[test]

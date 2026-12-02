@@ -433,7 +433,7 @@ impl FeedLog {
             let children = std::mem::take(&mut occurrence.children);
             match occurrence.index.take() {
                 Some(index) => self.out.born(Birth { id, index, cells, children }),
-                None => self.out.amend(Amendment { born: occurrence.born, id, cells, children }),
+                None => self.out.amend(Amendment { index: Vec::new(), born: occurrence.born, id, cells, children }),
             }
         }
     }

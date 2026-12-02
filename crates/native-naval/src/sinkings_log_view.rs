@@ -192,6 +192,6 @@ mod tests {
         assert!(flags_text.contains("Bexholm") && flags_text.contains("Aldenmark"), "{flags_text}");
 
         let opts_filter = SHIPS_SUNK.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KQA#1"))))]).unwrap();
-        assert_eq!(filter(&opts_filter), Some(Filter { column: COL_COUNTRY as u8, value: 1 }));
+        assert_eq!(filter(&opts_filter), Some(Filter::one(COL_COUNTRY as u8, 1)));
     }
 }

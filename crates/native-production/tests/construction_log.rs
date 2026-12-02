@@ -208,7 +208,7 @@ fn the_construction_log_logs_each_project_once_and_amends_its_levels_factories_a
     assert_eq!(later.total, 4, "a project open when the next stretch begins is logged again there");
     assert_eq!(later.rows[0].occurrence.born, 12);
 
-    let mut by = |slot| baked.page(7, Ask { filter: Some(Filter { column: log::COUNTRY as u8, value: slot }), ..all() }).total;
+    let mut by = |slot| baked.page(7, Ask { filter: Some(Filter::one(log::COUNTRY as u8, slot)), ..all() }).total;
     assert_eq!((by(0), by(1), by(2)), (1, 1, 0), "the filter is the owner's slot");
 }
 
@@ -235,7 +235,7 @@ fn the_construction_log_view_lists_projects_newest_first_with_their_owner_gaps_a
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 3 construction projects")), "{:?}", model.spec().end_note);
 
     let chosen = CONSTRUCTION_LOG.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1"))))]).unwrap();
-    assert_eq!(views::log::country(&LOG, "country", &chosen, "country"), Some(Filter { column: log::COUNTRY as u8, value: 1 }), "the country option is the store's filter");
+    assert_eq!(views::log::country(&LOG, "country", &chosen, "country"), Some(Filter::one(log::COUNTRY as u8, 1)), "the country option is the store's filter");
 }
 
 #[test]

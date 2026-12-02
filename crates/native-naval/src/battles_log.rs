@@ -388,7 +388,7 @@ impl BattlesFold {
             let index = state.country_index();
             self.out.born(Birth { id, index, cells, children: Vec::new() });
         } else {
-            self.out.amend(Amendment { born: state.born, id, cells, children: Vec::new() });
+            self.out.amend(Amendment { index: Vec::new(), born: state.born, id, cells, children: Vec::new() });
         }
     }
 }
@@ -925,7 +925,7 @@ mod tests {
         assert_eq!(strike.cells[COL_RESULT], known_text(STATUS_DEFENDER_WON));
         assert!(matches!(&strike.cells[COL_BATTLE], Cell::Text(TextValue::Partial { text, .. }) if text.as_str().contains("Port strike")));
 
-        let slot2 = baked.page(4, Ask { offset: 0, limit: 10, filter: Some(Filter { column: COL_COUNTRY as u8, value: 2 }) });
+        let slot2 = baked.page(4, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)) });
         assert_eq!(slot2.total, 1);
     }
 

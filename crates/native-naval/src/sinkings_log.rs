@@ -499,8 +499,8 @@ mod tests {
         assert!(matches!(oldest.cells[COL_ART], Cell::Art(_)));
         assert_eq!(oldest.cells[COL_CAUSE], Cell::Text(TextValue::Known(Text::new("Sunk by BNS Valkor").unwrap())));
 
-        let slot1 = baked.page(5, Ask { offset: 0, limit: 10, filter: Some(Filter { column: COL_COUNTRY as u8, value: 1 }) });
-        let slot2 = baked.page(5, Ask { offset: 0, limit: 10, filter: Some(Filter { column: COL_COUNTRY as u8, value: 2 }) });
+        let slot1 = baked.page(5, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 1)) });
+        let slot2 = baked.page(5, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 2)) });
         assert_eq!(slot1.total, 1);
         assert_eq!(slot2.total, 2);
 

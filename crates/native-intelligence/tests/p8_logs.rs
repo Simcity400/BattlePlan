@@ -218,7 +218,7 @@ fn operations_log_records_lifecycle_completions_orphans_blind_and_gaps() {
     assert!(h7.bounded, "blind hour 6 makes count a lower bound");
     assert!(h7.rows.iter().any(|r| named(&r.occurrence.cells[operations_log::OUTCOME]) == Some("Signals intercepted · Detected")));
 
-    let filtered = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter { column: operations_log::COUNTRY as u8, value: 0 }) });
+    let filtered = baked.page(7, Ask { offset: 0, limit: 20, filter: Some(Filter::one(operations_log::COUNTRY as u8, 0)) });
     assert_eq!(filtered.total, 2, "Korr (slot 0) participated in op 10 and op 30");
 
     let h12 = baked.page(12, all());
@@ -237,7 +237,7 @@ fn espionage_log_view_projects_dates_flags_operation_art_live_progress_and_filte
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("espionage-log", "default", "Espionage operations", "Table", "Intelligence"));
     let Program::Log(program) = view.program else { panic!("espionage-log is Program::Log") };
     let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR#0"))))]).unwrap();
-    assert_eq!((program.filter)(&opts), Some(Filter { column: operations_log::COUNTRY as u8, value: 0 }));
+    assert_eq!((program.filter)(&opts), Some(Filter::one(operations_log::COUNTRY as u8, 0)));
 
     let page = baked.page(5, all());
     let sides = [Side::Read(Arc::new(countries[&5].clone()))];
@@ -362,7 +362,7 @@ fn raid_log_records_phases_outcomes_targets_places_victims_restarts_blind_and_ga
     assert!(h6.bounded, "blind hour 5 makes count a lower bound");
     assert_eq!(named(&h6.rows[0].occurrence.cells[raid_log::STATUS]), Some(STATUS_CRITICAL_SUCCESS));
 
-    let filtered = baked.page(6, Ask { offset: 0, limit: 20, filter: Some(Filter { column: raid_log::COUNTRY as u8, value: 2 }) });
+    let filtered = baked.page(6, Ask { offset: 0, limit: 20, filter: Some(Filter::one(raid_log::COUNTRY as u8, 2)) });
     assert_eq!(filtered.total, 1, "Peqq (slot 2) was target of raid 2");
 
     let h10 = baked.page(10, all());
@@ -381,7 +381,7 @@ fn raid_log_view_projects_dates_flags_type_place_preparation_status_and_filter()
     assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-log", "default", "Raid log", "Table", "Intelligence"));
     let Program::Log(program) = view.program else { panic!("raid-log is Program::Log") };
     let opts = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("PQQ#2"))))]).unwrap();
-    assert_eq!((program.filter)(&opts), Some(Filter { column: raid_log::COUNTRY as u8, value: 2 }));
+    assert_eq!((program.filter)(&opts), Some(Filter::one(raid_log::COUNTRY as u8, 2)));
 
     let page = baked.page(3, all());
     let sides = [Side::Read(Arc::new(countries[&3].clone()))];

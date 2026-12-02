@@ -272,7 +272,7 @@ impl ConstructionLog {
                 if let Cell::Value(Value::Known(_)) | Cell::Int(_) = project.cells[FACTORIES] {
                     project.cells[FACTORIES] = Cell::Value(Value::NotApplicable(reason(OUT_OF_QUEUE)));
                 }
-                self.out.amend(Amendment { born: project.born, id, cells: project.cells, children: Vec::new() });
+                self.out.amend(Amendment { index: Vec::new(), born: project.born, id, cells: project.cells, children: Vec::new() });
             }
         }
     }
@@ -313,7 +313,7 @@ impl Stream for ConstructionLog {
                     let cells = self.cells(&rows, &lexical, row, project.cells[COUNTRY].clone());
                     if cells != project.cells {
                         let born = project.born;
-                        self.out.amend(Amendment { born, id, cells: cells.clone(), children: Vec::new() });
+                        self.out.amend(Amendment { index: Vec::new(), born, id, cells: cells.clone(), children: Vec::new() });
                         self.open.insert(id, Project { born, cells });
                     }
                 }

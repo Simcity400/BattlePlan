@@ -303,6 +303,6 @@ mod tests {
         assert!(flags_text.contains("Aldenmark") && flags_text.contains("Bexholm"), "{flags_text}");
 
         let opts_filter = NAVAL_BATTLES.options([(COUNTRY.name.to_owned(), OptionValue::Country(Some(Arc::from("KQB#2"))))]).unwrap();
-        assert_eq!(filter(&opts_filter), Some(Filter { column: COL_COUNTRY as u8, value: 2 }));
+        assert_eq!(filter(&opts_filter), Some(Filter::one(COL_COUNTRY as u8, 2)));
     }
 }

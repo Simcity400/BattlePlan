@@ -232,7 +232,7 @@ fn land_division_log_records_events_with_names_places_killers_filtering_blind_an
     assert_eq!(oldest.cells[division_log::EVENT].text().and_then(TextValue::text).map(|t| t.as_str()), Some(CREATED_LABEL));
     assert!(matches!(oldest.cells[division_log::KILLER], Cell::Value(Value::NotApplicable(_))));
 
-    let filtered = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter { column: division_log::COUNTRY as u8, value: 1 }) });
+    let filtered = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter::one(division_log::COUNTRY as u8, 1)) });
     let hours: Vec<i32> = filtered.rows.iter().map(|r| r.occurrence.born).collect();
     assert_eq!(hours, [8, 5]);
 }
@@ -254,7 +254,7 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     let Program::Log(program) = view.program else { panic!("division log is a log view") };
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("MNN#1"))))]).unwrap();
-    assert_eq!((program.filter)(&chosen), Some(Filter { column: division_log::COUNTRY as u8, value: 1 }));
+    assert_eq!((program.filter)(&chosen), Some(Filter::one(division_log::COUNTRY as u8, 1)));
 
     let campaign = division_log_campaign();
     let reg = Registration::Stream(&division_log::DATASET);
@@ -280,7 +280,7 @@ fn division_log_view_projects_newest_first_historical_flags_gaps_and_empty() {
     assert_eq!(flag_name(model.rows().cell(0, country_col)).as_deref(), Some("Korr Republic"));
     assert_eq!(flag_name(model.rows().cell(3, country_col)).as_deref(), Some("Peqq Union"));
 
-    let empty_page = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter { column: division_log::COUNTRY as u8, value: 99 }) });
+    let empty_page = baked.page(30, Ask { offset: 0, limit: 20, filter: Some(Filter::one(division_log::COUNTRY as u8, 99)) });
     let empty_model = (program.project)(&none, &empty_page, &beside, 30).unwrap();
     assert_eq!(empty_model.len(), 0);
     assert_eq!(empty_model.spec().empty.as_ref().map(|e| e.message.as_ref()), Some(division_log_view::EMPTY));
@@ -476,7 +476,7 @@ fn land_battles_log_tracks_ongoing_amendments_terminal_ends_result_only_disappea
     assert_eq!(b1.cells[battles_log::DEFENDER_IC], Cell::Value(Value::known(Fixed::from_i64(0, 5).unwrap())));
     assert_eq!(b1.cells[battles_log::ATTACKER_DIVISIONS], Cell::Value(Value::known(Fixed::integer(4))));
 
-    let only_qrr = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter { column: battles_log::COUNTRY as u8, value: 2 }) });
+    let only_qrr = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 2)) });
     assert_eq!(only_qrr.total, 1);
     assert_eq!(only_qrr.rows[0].occurrence.born, 10);
 }
@@ -498,7 +498,7 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     let Program::Log(program) = view.program else { panic!("land battles is a log view") };
 
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("QRR#2"))))]).unwrap();
-    assert_eq!((program.filter)(&chosen), Some(Filter { column: battles_log::COUNTRY as u8, value: 2 }));
+    assert_eq!((program.filter)(&chosen), Some(Filter::one(battles_log::COUNTRY as u8, 2)));
 
     let campaign = battles_log_campaign();
     let reg = Registration::Stream(&battles_log::DATASET);
@@ -522,7 +522,7 @@ fn land_battles_view_projects_pair_columns_live_marker_flags_gaps_and_empty() {
     assert!(!model.rows().info(0).live);
     assert!(model.rows().info(3).live);
 
-    let empty_page = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter { column: battles_log::COUNTRY as u8, value: 99 }) });
+    let empty_page = baked.page(26, Ask { offset: 0, limit: 20, filter: Some(Filter::one(battles_log::COUNTRY as u8, 99)) });
     let empty_model = (program.project)(&none, &empty_page, &beside, 26).unwrap();
     assert_eq!(empty_model.len(), 0);
     assert_eq!(empty_model.spec().empty.as_ref().map(|e| e.message.as_ref()), Some(battles_log_view::EMPTY));
