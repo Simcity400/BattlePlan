@@ -559,18 +559,17 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::convoys::{ROUTE_NOT_RECORDED, SCALE, row_key, series_key, table_columns};
+    use crate::convoys::{ROUTE_NOT_RECORDED, SCALE, row_key, table_columns};
     use dataset::State;
-    use dataset::chart_read::{self, Edge, Source};
-    use dataset::level::{self, LEVELS, bucket_start, level_span};
+    use dataset::chart_read::{Edge, Source};
+    use dataset::level::{self, LEVELS, level_span};
     use dataset::rows::count;
     use dataset::stream::{Dark, Reading};
     use dataset::stream_out::SeriesOut;
     use timeline::Span;
-    use views::{Base, OptionValue, Side, Window};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
-    use widget_heat::Tile;
+    use views::{OptionValue, Window};
+    use widget_core::model::{Column, Paint, Table};
+    use widget_core::Text;
 
     fn known(s: &str) -> Cell {
         Cell::Text(TextValue::Known(Text::new(s).unwrap()))
@@ -694,7 +693,7 @@ mod tests {
                 return;
             }
             out.lit();
-            if h >= 32 && h < 48 {
+            if (32..48).contains(&h) {
                 out.gone(series_key(4, 11));
                 out.set(series_key(4, TRAFFIC_UNKNOWN_REGION), Reading::Missing(Arc::from(ROUTE_NOT_RECORDED)));
             } else {
