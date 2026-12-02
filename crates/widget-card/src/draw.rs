@@ -154,7 +154,7 @@ impl Pen<'_, '_> {
         let sign = (f.look == Look::AtLeast).then(|| self.cx.shape(AT_LEAST, font, None));
         let lead = sign.as_ref().map_or(0.0, |s| s.width + st.bound_gap);
         let trail = if f.look == Look::Partial { self.tab_width() } else { 0.0 };
-        let shaped = self.cx.shape(&f.drawn, font, Some((width - lead - trail).max(0.0)));
+        let shaped = self.cx.fit_label(&f.drawn, font, (width - lead - trail).max(0.0));
         if shaped.glyphs.is_empty() {
             let tab = self.cx.styles.table.partial_tab_w;
             if f.look == Look::Figure || f.look == Look::Zero || width < tab {
@@ -222,7 +222,7 @@ pub fn hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
     let (x, y) = (rect.x0, rect.y0);
     let w = (rect.width() - st.hero_gap).max(0.0);
     let x1 = x + w;
-    let label = cx.shape(facts.label, st.label_font, Some(w));
+    let label = cx.fit_label(facts.label, st.label_font, w);
     pen.text(x, y + st.hero_label_y, label, cx.ink(st.label_ink));
     pen.shows(Field::Label, Shown::Exact);
     let v = facts.value.text();
@@ -247,7 +247,7 @@ pub fn hero(facts: &HeroFacts<'_>, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
             if c.way() != Way::Flat {
                 tx += st.triangle_width + st.triangle_gap;
             }
-            let s = cx.shape(&t.drawn, st.label_font, Some((x1 - tx).max(0.0)));
+            let s = cx.fit_label(&t.drawn, st.label_font, (x1 - tx).max(0.0));
             let end = tx + s.width;
             pen.text(tx, cy, s, cx.ink(st.delta_ink));
             end
@@ -306,16 +306,30 @@ fn columns(name: f32, figure: f32, height: f32) -> Columns {
     Columns { media: (0.0, 0.0), pair: 0.0, name, figure, note: 0.0, height, sub: false, tab: true }
 }
 
+pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
+    let st = &cx.styles.card;
+    if title.look.is_missing() || title.look == Look::AtLeast || !title.drawn.contains(' ') {
+        return None;
+    }
+    let trail = if title.look == Look::Partial { st.tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
+    let avail = (width - trail).max(0.0);
+    if avail <= 0.0 || cx.text.width(&title.drawn, &cx.ty(font)) <= avail {
+        return None;
+    }
+    let lines = cx.wrap_clamped(&title.drawn, font, avail, st.title_max_lines_count as usize);
+    (lines.len() > 1).then_some(lines)
+}
+
 fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, meter_spec): (&CardSpec, &widget_meter::MeterSpec), geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new(), band: (0.0, height) };
     let mut names = Vec::new();
     let mid = f32::midpoint(height, 0.0);
     let centred = |h: f32| (mid - f32::midpoint(h, 0.0)).round();
-    let shift = if geo.date.is_some() && i.date.is_none() { -(st.date_width + st.date_gap) } else { 0.0 };
+    let shift = if geo.date.is_some() && i.date.is_none() { -(geo.date_w + st.date_gap) } else { 0.0 };
     if let (Some(x), Some(d)) = (geo.date, i.date) {
         let t = d.text();
-        let _ = pen.figure(Rect::new(x, 0.0, x + st.date_width, height), &t, (st.date_font, cx.ink(st.date_ink)), Field::Date, false);
+        let _ = pen.figure(Rect::new(x, 0.0, x + geo.date_w, height), &t, (st.date_font, cx.ink(st.date_ink)), Field::Date, false);
     }
     if let (Some((x, inset)), Some(a)) = (geo.flag, i.flag) {
         pen.art(Rect::from_size(x + inset, centred(st.item_flag_h), st.item_flag_w, st.item_flag_h), a, st.flag_radius, "Flag", Field::RowFlag, &mut names);
@@ -329,10 +343,33 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&widget_meter::Facts<'_>>, (spec, m
     let ink = cx.ink(if ended { st.muted_ink } else { st.title_ink });
     let folded = if geo.compact { i.place } else { None };
     let two = i.sub.is_some() || i.sub_art.is_some() || folded.is_some();
-    let ty = if two { mid - st.title_up } else { mid };
-    let _ = pen.words((tx, tw, ty), &text_of(i.title, "Name"), (font, ink), Field::Title, false);
+    let title_fmt = text_of(i.title, "Name");
+    let sy = if let Some(lines) = wrapped_title_lines(&title_fmt, font, tw, cx) {
+        let title_lh = cx.ty(font).line_height;
+        let sub_lh = cx.ty(st.sub_font).line_height;
+        let n = lines.len();
+        let titles_h = n as f32 * title_lh + n.saturating_sub(1) as f32 * st.wrap_line_gap;
+        let block_h = if two { titles_h + st.wrap_line_gap + sub_lh } else { titles_h };
+        let y0 = f32::midpoint((height - block_h).max(0.0), 0.0);
+        let mut last_end = tx;
+        let mut last_cy = mid;
+        for (k, line) in lines.into_iter().enumerate() {
+            let cy = y0 + f32::midpoint(title_lh, 0.0) + k as f32 * (title_lh + st.wrap_line_gap);
+            last_end = tx + line.width;
+            last_cy = cy;
+            pen.text(tx, cy, line, ink);
+        }
+        if title_fmt.look == Look::Partial {
+            pen.tab(last_end + st.tab_gap, last_cy);
+        }
+        pen.shows(Field::Title, Shown::of(title_fmt.look));
+        y0 + titles_h + st.wrap_line_gap + f32::midpoint(sub_lh, 0.0)
+    } else {
+        let ty = if two { mid - st.title_up } else { mid };
+        let _ = pen.words((tx, tw, ty), &title_fmt, (font, ink), Field::Title, false);
+        mid + st.sub_down
+    };
     if two {
-        let sy = mid + st.sub_down;
         let mut sx = tx;
         if let Some(a) = i.sub_art {
             pen.art(Rect::from_size(sx, (sy - f32::midpoint(st.sub_flag_h, 0.0)).round(), st.sub_flag_w, st.sub_flag_h), a, st.flag_radius, "Owner flag", Field::SubArt, &mut names);
@@ -413,7 +450,7 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
         let reserve = if missing.is_some() { m.stub_width + m.gap } else if partly { pen.tab_width() } else { 0.0 };
         let room = (x1 - x - reserve).max(0.0);
         let shown = fit(l, room, cx);
-        let text = cx.shape(&l.items_text(shown), st.list_font, Some(room));
+        let text = cx.fit_label(&l.items_text(shown), st.list_font, room);
         let end = x + text.width;
         pen.text(x, cy, text, cx.ink(st.list_ink));
         match &missing {

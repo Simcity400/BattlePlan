@@ -1409,3 +1409,59 @@ fn a_growing_unattributed_share_paints_the_rest_of_the_pickable_ribbon() {
     assert!(hatched, "the newly unattributed share is painted there");
     assert_eq!(p.over(Point::new(f32::midpoint(x.0, x.1), y + off)), Some(Target::Body(ribbon("A", "B"))), "and the ribbon takes the pointer there");
 }
+
+#[test]
+fn flow_expands_label_columns_and_falls_back_to_country_tags_per_side_with_full_accessible_name() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let long = "Democratic Republic of the Very Long Federation Name";
+
+    let mut b = FlowBuilder::bipartite(1, "Trade", Format::Integer);
+    b.node("l:uk", Side::Left, Who::named("United Kingdom")).country(text("ENG"));
+    b.node("r:sa", Side::Right, Who::named("Saudi Arabia")).country(text("SAU"));
+    b.edge("l:uk", "r:sa", known(12));
+    let mut p = panel((390.0, 220.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    let texts_of = |key: &str| -> Vec<String> {
+        placed(l, &node(key))
+            .marks
+            .iter()
+            .filter_map(|mk| match mk {
+                Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(texts_of("l:uk").iter().any(|s| s == "United Kingdom"), "expanded left column fits full name: {:?}", texts_of("l:uk"));
+    assert!(texts_of("r:sa").iter().any(|s| s == "Saudi Arabia"), "expanded right column fits full name: {:?}", texts_of("r:sa"));
+
+    let mut b2 = FlowBuilder::bipartite(1, "Trade", Format::Integer);
+    b2.node("l:ru", Side::Left, Who::named("Russia")).country(text("RUS"));
+    b2.node("l:long", Side::Left, Who::named(long)).country(text("DRC"));
+    b2.node("r:sa", Side::Right, Who::named("Saudi Arabia")).country(text("SAU"));
+    b2.edge("l:ru", "r:sa", known(248048));
+    b2.edge("l:long", "r:sa", known(50));
+    let m2 = b2.build().unwrap();
+    let mut p2 = panel((390.0, 220.0));
+    p2.set_model(m2.clone(), None);
+    p2.rebuild(&cx, Fades::NONE);
+    let l2 = p2.layout().unwrap();
+    let texts_of2 = |key: &str| -> Vec<String> {
+        placed(l2, &node(key))
+            .marks
+            .iter()
+            .filter_map(|mk| match mk {
+                Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(texts_of2("l:ru").iter().any(|s| s == "RUS"), "left side uses tags consistently when one overflows: {:?}", texts_of2("l:ru"));
+    assert!(texts_of2("l:long").iter().any(|s| s == "DRC"), "overflowing left country draws tag, never ellipsis: {:?}", texts_of2("l:long"));
+    assert!(texts_of2("r:sa").iter().any(|s| s == "Saudi Arabia"), "fitting right side still keeps full country name: {:?}", texts_of2("r:sa"));
+    assert_eq!(placed(l2, &node("l:long")).sem.name, long, "accessible name carries the full country name");
+    let tip = crate::tooltip(&m2, l2, &node("l:long")).unwrap();
+    assert_eq!(tip.title, long, "tooltip carries the full country name");
+}

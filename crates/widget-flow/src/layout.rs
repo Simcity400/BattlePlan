@@ -5,6 +5,7 @@ use scene_marks::{BandEdges, Color, Key, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::RadiusRole;
 use widget_core::art::unshown;
 use widget_core::ctx::baseline;
+use widget_core::fit::{Priority, Slot, allocate, use_alt_for_group_with};
 use widget_core::model::RowKey;
 use widget_core::paint::LegendEntry;
 use widget_core::stamp::row_stamp;
@@ -174,17 +175,127 @@ struct Columns {
     left: f32,
     right: f32,
     centre: f32,
-    label: f32,
+    left_label: f32,
+    right_label: f32,
+    use_tags_left: bool,
+    use_tags_right: bool,
 }
 
 impl Columns {
-    fn of(body: Rect, cx: &Ctx<'_>) -> Self {
+    fn of_plan(body: Rect, centred: bool, model: &FlowModel, cols: &Cols, plan: &Plan, now: &Reading, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.flow;
-        let label = (body.width() * st.label_width_ratio).round().clamp(st.label_width_min, st.label_width_max).min(f32::midpoint((body.width() - st.node_bar_width).max(0.0), 0.0));
-        let left = body.x0 + label;
-        let right = (body.x1 - label - st.node_bar_width).max(left + st.node_bar_width);
+        let tab_w = cx.styles.table.partial_tab_w;
+        let name_style = cx.ty(st.name_font);
+        let fig_style = cx.ty(st.figure_font);
+        let at_least_w = cx.text.width(AT_LEAST, &fig_style);
+        let fmt = crate::facts::format_of(model, cols);
+
+        let entry_info = |i: usize| -> (f32, f32, f32, f32, String, bool, Option<&str>) {
+            let e = &plan.entries[i];
+            let printed = widget_core::fact::printed(&now.entries[i].figure, &fmt);
+            let fig_w = cx.text.width(&figure_text(&printed), &fig_style);
+            let bound = printed.look == Look::AtLeast;
+            let partial = printed.look == Look::Partial;
+            let extra = if bound { at_least_w + st.label_gap } else { 0.0 } + if partial { tab_w + st.label_gap } else { 0.0 };
+            match &e.end {
+                End::Others(_) => {
+                    let drawn = others_label(model, e.members.len());
+                    (0.0, fig_w, extra, 0.0, drawn, false, None)
+                }
+                End::Node(k) => {
+                    let Some(j) = model.nodes.position(k) else {
+                        return (0.0, fig_w, extra, 0.0, k.as_str().to_owned(), false, None);
+                    };
+                    let art = model.nodes.cell(j, cols.art).art();
+                    let flag_w = if art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
+                    let named = model.nodes.cell(j, cols.name).text().map(name_of);
+                    let (drawn, missing, name_partial) = match named {
+                        Some(f) => {
+                            let m = f.look.is_missing();
+                            let p = matches!(f.look, Look::Partial | Look::AtLeast);
+                            (f.drawn, m, p)
+                        }
+                        None => (k.as_str().to_owned(), false, false),
+                    };
+                    let name_partial_w = if name_partial { tab_w + st.label_gap } else { 0.0 };
+                    let tag = (!missing)
+                        .then(|| model.nodes.cell(j, cols.country).text().and_then(widget_core::TextValue::text).map(|t| t.as_str()).filter(|s| !s.is_empty()))
+                        .flatten();
+                    (flag_w, fig_w, extra, name_partial_w, drawn, missing, tag)
+                }
+            }
+        };
+
+        let mut want_left = 0.0f32;
+        let mut want_right = 0.0f32;
+        let mut left_indices = Vec::new();
+        let mut right_indices = Vec::new();
+        for (i, e) in plan.entries.iter().enumerate() {
+            if e.side == Side::Centre {
+                continue;
+            }
+            let (flag_w, fig_w, extra, name_partial_w, drawn, _, _) = entry_info(i);
+            let need = flag_w + cx.text.width(&drawn, &name_style) + name_partial_w + fig_w + extra + st.label_gap + st.label_gap;
+            match e.side {
+                Side::Left => {
+                    want_left = want_left.max(need);
+                    left_indices.push(i);
+                }
+                Side::Right => {
+                    want_right = want_right.max(need);
+                    right_indices.push(i);
+                }
+                Side::Centre => {}
+            }
+        }
+
+        let total = (body.width() - st.node_bar_width - st.node_bar_width).max(0.0);
+        let ribbon_min = if centred { st.ribbon_centred_min_span } else { st.ribbon_min_span }.max((body.width() * st.ribbon_min_ratio).round());
+        let side_slot = |has: bool, want: f32| {
+            if has {
+                Slot { min: st.label_width_min, desired: want.ceil().max(st.label_width_min), max: st.label_width_max, priority: Priority::Primary, grow: false }
+            } else {
+                Slot { min: 0.0, desired: 0.0, max: 0.0, priority: Priority::Primary, grow: false }
+            }
+        };
+        let slots = [
+            side_slot(!left_indices.is_empty(), want_left),
+            Slot { min: ribbon_min, desired: ribbon_min, max: total, priority: Priority::Secondary, grow: true },
+            side_slot(!right_indices.is_empty(), want_right),
+        ];
+        let mut allocated = allocate(total, &slots).into_iter();
+        let left_label = allocated.next().unwrap_or(0.0).round();
+        let _ribbon = allocated.next().unwrap_or(0.0);
+        let right_label = allocated.next().unwrap_or(0.0).round();
+        let left = body.x0 + left_label;
+        let right = (body.x1 - right_label - st.node_bar_width).max(left + st.node_bar_width);
         let centre = (f32::midpoint(left + st.node_bar_width, right) - f32::midpoint(st.centre_bar_width, 0.0)).round();
-        Columns { left, right, centre, label }
+
+        let side_uses_tags = |indices: &[usize], room: f32| {
+            use_alt_for_group_with(
+                indices,
+                indices.len(),
+                |&i| {
+                    let (_, _, _, _, drawn, missing, tag) = entry_info(i);
+                    if missing || tag.is_none() { 0 } else { drawn.len().max(1) }
+                },
+                |&i| {
+                    let (flag_w, fig_w, extra, name_partial_w, drawn, missing, tag) = entry_info(i);
+                    let _ = tag?;
+                    if missing {
+                        return Some(true);
+                    }
+                    let avail = (room - flag_w - st.label_gap - st.label_gap - extra - name_partial_w).max(0.0);
+                    let min_name = st.name_min_width.min(avail);
+                    let fig_max = (avail - min_name).max(0.0);
+                    let name_room = (avail - fig_w.min(fig_max)).max(0.0);
+                    Some(cx.text.width(&drawn, &name_style) <= name_room)
+                },
+            )
+        };
+        let use_tags_left = side_uses_tags(&left_indices, left_label);
+        let use_tags_right = side_uses_tags(&right_indices, right_label);
+        Columns { left, right, centre, left_label, right_label, use_tags_left, use_tags_right }
     }
 
     fn bar(&self, side: Side) -> f32 {
@@ -192,6 +303,22 @@ impl Columns {
             Side::Left => self.left,
             Side::Right => self.right,
             Side::Centre => self.centre,
+        }
+    }
+
+    fn label_room(&self, side: Side) -> f32 {
+        match side {
+            Side::Left => self.left_label,
+            Side::Right => self.right_label,
+            Side::Centre => 0.0,
+        }
+    }
+
+    fn use_tags(&self, side: Side) -> bool {
+        match side {
+            Side::Left => self.use_tags_left,
+            Side::Right => self.use_tags_right,
+            Side::Centre => false,
         }
     }
 }
@@ -252,6 +379,8 @@ fn ink_of(f: &Formatted, normal: Color, cx: &Ctx<'_>) -> Color {
 
 struct Label<'a> {
     name: Formatted,
+    tag: Option<&'a str>,
+    use_tags: bool,
     figure: Formatted,
     art: Option<&'a Art>,
     muted: bool,
@@ -263,19 +392,26 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let tab_w = cx.styles.table.partial_tab_w;
     let bound = l.figure.look == Look::AtLeast;
     let partial = l.figure.look == Look::Partial;
+    let name_partial = matches!(l.name.look, Look::Partial | Look::AtLeast);
     let sign = bound.then(|| cx.shape(AT_LEAST, st.figure_font, None));
     let extra = sign.as_ref().map_or(0.0, |s| s.width + st.label_gap) + if partial { tab_w + st.label_gap } else { 0.0 };
+    let name_partial_w = if name_partial { tab_w + st.label_gap } else { 0.0 };
     let flag = if l.art.is_some() { st.flag_w + st.flag_gap } else { 0.0 };
-    let room_beside = |figure: &ShapedText| (room - figure.width - extra - st.label_gap - st.label_gap - flag).max(0.0);
-    let worded = l.figure.look.is_missing().then(|| cx.shape(NOT_RECORDED, st.figure_font, None)).filter(|w| cx.text.width(&l.name.drawn, &cx.ty(st.name_font)) <= room_beside(w));
-    let figure = worded.unwrap_or_else(|| cx.shape(&figure_text(&l.figure), st.figure_font, None));
+    let avail = (room - flag - st.label_gap - st.label_gap - extra - name_partial_w).max(0.0);
+    let min_name = st.name_min_width.min(avail);
+    let fig_max = (avail - min_name).max(0.0);
+    let room_beside = |figure: &ShapedText| (avail - figure.width).max(0.0);
+    let worded = l.figure.look.is_missing().then(|| cx.shape(NOT_RECORDED, st.figure_font, None)).filter(|w| w.width <= fig_max && cx.text.width(&l.name.drawn, &cx.ty(st.name_font)) <= room_beside(w));
+    let figure = worded.unwrap_or_else(|| {
+        let raw = cx.shape(&figure_text(&l.figure), st.figure_font, None);
+        if raw.width <= fig_max { raw } else { cx.fit_label(&figure_text(&l.figure), st.figure_font, fig_max) }
+    });
     let name_room = room_beside(&figure);
     let name_ink = if l.muted { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let name = cx.shape(&l.name.drawn, st.name_font, Some(name_room));
+    let name = cx.fit_group_label(&l.name.drawn, l.tag, l.use_tags, st.name_font, name_room);
     let fig_ink = ink_of(&l.figure, cx.ink(st.figure_ink), cx);
     let name_ink = ink_of(&l.name, name_ink, cx);
     let flag_y = (f32::midpoint(row.0, row.0 + row.1) - f32::midpoint(st.flag_h, 0.0)).round();
-    let name_partial = matches!(l.name.look, Look::Partial | Look::AtLeast);
     let picture = |pen: &mut Pen<'_, '_>, x: f32| {
         if let Some(a) = l.art {
             pen.marks.push(Mark::Art { rect: Rect::from_size(x, flag_y, st.flag_w, st.flag_h), art: a.clone(), radius: st.flag_radius });
@@ -405,7 +541,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         Unaccounted::None => {}
     }
     let m = c.model;
-    let (name, art, spoken, printed) = match &e.end {
+    let (name, tag, art, spoken, printed) = match &e.end {
         End::Others(_) => {
             let label_text = others_label(m, e.members.len());
             let figure = widget_core::fact::printed(&read.figure, &crate::facts::format_of(m, c.cols));
@@ -427,7 +563,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
                 pen.shows("membership", Shown::Withheld);
             }
             let name = Formatted { look: Look::Figure, drawn: label_text.clone(), exact: label_text.clone(), spoken: label_text, reason: None };
-            (name, None, spoken, figure)
+            (name, None, None, spoken, figure)
         }
         End::Node(k) => {
             let j = m.nodes.position(k).expect("a planned node");
@@ -436,27 +572,38 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             let art = if e.side == Side::Centre { None } else { f.art };
             let mut facts = f;
             facts.unshown = art.and_then(|a| unshown(a, cx)).into_iter().collect();
-            (facts.named(), art, facts.speech(m), printed)
+            let named = facts.named();
+            let tag = (!named.look.is_missing())
+                .then(|| facts.country.and_then(widget_core::TextValue::text).map(|t| t.as_str()).filter(|s| !s.is_empty()))
+                .flatten();
+            (named, tag, art, facts.speech(m), printed)
         }
     };
     let row = g.bar;
     if e.side == Side::Centre {
         let room = (c.columns.right - c.columns.left - st.node_bar_width).max(0.0);
-        let text = cx.shape(&name.drawn, st.name_font, Some(room));
+        let text = cx.fit_label_or(&name.drawn, tag, st.name_font, room);
         let tx = x + f32::midpoint(w, 0.0) - f32::midpoint(text.width, 0.0);
         let ink = ink_of(&name, cx.ink(st.name_ink), cx);
         pen.text(tx, (g.bar.0 - st.centre_label_gap - st.centre_label_height, st.centre_label_height), text, ink);
         pen.shows("name", Shown::of(name.look));
     } else {
-        label(&mut pen, e.side, x, row, c.columns.label, &Label { name: name.clone(), figure: printed.clone(), art, muted: muted || name.look.is_missing() });
+        label(
+            &mut pen,
+            e.side,
+            x,
+            row,
+            c.columns.label_room(e.side),
+            &Label { name: name.clone(), tag, use_tags: c.columns.use_tags(e.side), figure: printed.clone(), art, muted: muted || name.look.is_missing() },
+        );
     }
     let slot = Rect::new(
-        if e.side == Side::Right { x } else { c.columns.left - c.columns.label },
+        if e.side == Side::Right { x } else { c.columns.left - c.columns.left_label },
         g.slot.0,
         match e.side {
             Side::Left => x + w,
             Side::Centre => x + w,
-            Side::Right => x + w + c.columns.label,
+            Side::Right => x + w + c.columns.right_label,
         },
         g.slot.0 + g.slot.1,
     );
@@ -647,15 +794,15 @@ fn headers(model: &FlowModel, body: Rect, top: f32, columns: &Columns, cx: &Ctx<
     let ink = cx.ink(st.header_ink);
     let half = f32::midpoint(body.width(), 0.0);
     if !s.left.is_empty() {
-        pen.text(body.x0, row, cx.shape(&s.left, st.header_font, Some(half)), ink);
+        pen.text(body.x0, row, cx.fit_label(&s.left, st.header_font, half), ink);
     }
     if let Some(u) = &s.unit {
-        let t = cx.shape(u, st.header_font, Some(half));
+        let t = cx.fit_label(u, st.header_font, half);
         let mid = if s.form == Form::Centred { columns.centre + f32::midpoint(st.centre_bar_width, 0.0) } else { f32::midpoint(body.x0, body.x1) };
         pen.text(mid - f32::midpoint(t.width, 0.0), row, t, ink);
     }
     if !s.right.is_empty() {
-        let t = cx.shape(&s.right, st.header_font, Some(half));
+        let t = cx.fit_label(&s.right, st.header_font, half);
         pen.text(body.x1 - t.width, row, t, ink);
     }
     Some(pen.marks)
@@ -697,17 +844,18 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
     let cols = Cols::of(model);
     let ix = Index::of(model, &cols);
     let reads = node_reads(model, &cols, &ix);
-    let columns = Columns::of(body, cx);
     let centred = model.spec.0.form == Form::Centred;
     let parts = cols.parts.len() > 1;
     let unsure = |t: &widget_core::model::Table| t.rows().iter().any(|r| r.cells.iter().any(|c| c.value().is_some_and(|v| shown_of(v) != Shown::Exact)));
-    let header_h = if headers(model, body, body.y0, &columns, cx).is_some() { st.header_height } else { 0.0 };
+    let s = &model.spec.0;
+    let header_h = if !s.left.is_empty() || !s.right.is_empty() || s.unit.is_some() { st.header_height } else { 0.0 };
     let sizes = Sizes::of(cx, centred);
     let pass = |strip: f32| {
         let viewport = (body.y1 - (body.y0 + strip + header_h + st.body_gap) - sizes.top).max(0.0);
         let plan = fold(model, &cols, &reads, slots(viewport, cx));
         let now = read(&plan, model, &cols, &reads);
         let geo = geometry(&plan, &now, viewport, &sizes);
+        let columns = Columns::of_plan(body, centred, model, &cols, &plan, &now, cx);
         let next_geo = next.filter(|n| compatible(model, n, &plan, &cols)).map(|n| {
             let nc = Cols::of(n);
             let nix = Index::of(n, &nc);
@@ -721,11 +869,11 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         let entries = legend(model, &cols, &nodes, &links, cx);
         let note = (!plan.unsure.is_empty()).then(|| MEMBERSHIP.to_owned());
         let height = if entries.is_empty() && note.is_none() { 0.0 } else { widget_core::paint::legend_height(&entries, body.width(), body.height(), note.as_deref(), cx) };
-        (plan, geo, links, nodes, (entries, note), height)
+        (plan, geo, columns, links, nodes, (entries, note), height)
     };
     let guess = if parts || unsure(&model.nodes) || unsure(&model.edges) { cx.styles.legend.row_height } else { 0.0 };
     let first = pass(guess);
-    let (plan, geo, mut all_links, mut all_nodes, (entries, note), legend_h) = if first.5 == guess { first } else { pass(first.5) };
+    let (plan, geo, columns, mut all_links, mut all_nodes, (entries, note), legend_h) = if first.6 == guess { first } else { pass(first.6) };
     let header_top = body.y0 + legend_h;
     let content_top = header_top + header_h + st.body_gap;
     let viewport = (body.y1 - content_top).max(0.0);
