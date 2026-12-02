@@ -1,5 +1,4 @@
 use std::alloc::{GlobalAlloc, Layout};
-use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use app_harness::family_page::{Flags, JAN_1936};
@@ -70,17 +69,17 @@ fn thread_cpu_ns() -> u64 {
 
 struct Counted<'a> {
     text: &'a TextSystem,
-    calls: Cell<u64>,
+    calls: std::sync::atomic::AtomicU64,
 }
 
 impl TextMeasure for Counted<'_> {
     fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
-        self.calls.set(self.calls.get() + 1);
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.text.shape(text, style, max_width)
     }
 
     fn width(&self, text: &str, style: &TypeStyle) -> f32 {
-        self.calls.set(self.calls.get() + 1);
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.text.width(text, style)
     }
 }
@@ -138,7 +137,7 @@ impl Bench<'_> {
         let mut next = 64u64;
         for _ in 0..REPEATS {
             let mut counts = Counts::default();
-            let (a0, s0) = (ALLOCATIONS.load(Ordering::Relaxed), self.counted.calls.get());
+            let (a0, s0) = (ALLOCATIONS.load(Ordering::Relaxed), self.counted.calls.load(std::sync::atomic::Ordering::Relaxed));
             let t0 = thread_cpu_ns();
             let budget = (self.seconds * 1e9 / f64::from(REPEATS)) as u64;
             let mut iterations = 0u64;
@@ -151,7 +150,7 @@ impl Bench<'_> {
             }
             let cpu_ns = thread_cpu_ns() - t0;
             counts.allocations = ALLOCATIONS.load(Ordering::Relaxed) - a0;
-            counts.text = self.counted.calls.get() - s0;
+            counts.text = self.counted.calls.load(std::sync::atomic::Ordering::Relaxed) - s0;
             let run = Report { label, iterations, cpu_ns, counts };
             if best.as_ref().is_none_or(|b| run.cpu_ns * b.iterations < b.cpu_ns * run.iterations) {
                 best = Some(run);
@@ -244,7 +243,7 @@ fn main() {
     let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
     let system = TextSystem::bundled_only();
-    let counted = Counted { text: &system, calls: Cell::new(0) };
+    let counted = Counted { text: &system, calls: std::sync::atomic::AtomicU64::new(0) };
     let cx = Ctx::new(&tokens, &styles, &counted, app_harness::ctx_revision(Mode::Dark, 1.0)).with_art(&Flags);
     let bench = Bench { counted: &counted, seconds };
     let h0 = JAN_1936 + 24 * 40;
