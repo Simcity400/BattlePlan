@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, Registration, State};
+use dataset::{Arg, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NameSource, Names, Registration, State};
 use native_intelligence::agencies::{AGENCIES, DATASET};
 use native_intelligence::agency_comparison;
 use replay_data::rows::{AgencyUpgradeLevelRow, IntelligenceAgencyRow, TableId, TagHolderRow, TagNameRow};
@@ -82,6 +82,38 @@ fn capture(campaign: &Campaign) -> BTreeMap<i32, State> {
     CAPTURE.with(|slot| *slot.borrow_mut() = None);
     let rows = held.lock().unwrap().clone();
     rows.into_iter().collect()
+}
+
+struct AgencyNames;
+
+impl NameSource for AgencyNames {
+    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(match key {
+            "AGENCY_DEFENSE_LEVEL" => Some("Spy Shield: $LEVEL$".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn format(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Result<Option<String>, String> {
+        if key != "AGENCY_DEFENSE_LEVEL" {
+            return self.lookup(key);
+        }
+        let level = args.iter().find_map(|(k, v)| (*k == "LEVEL").then_some(*v));
+        Ok(match level {
+            Some(Arg::Text(marker)) => Some(format!("Spy Shield: {marker}")),
+            Some(Arg::Fixed5(raw)) => {
+                let sign = if raw < 0 { "-" } else { "" };
+                let abs = raw.unsigned_abs();
+                let tenths = (abs + 5_000) / 10_000;
+                Some(format!("Spy Shield: {sign}{}.{}", tenths / 10, tenths % 10))
+            }
+            _ => None,
+        })
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-intelligence-agencies-names-v2");
+    }
 }
 
 fn synthetic_identities() -> Identities {
@@ -206,7 +238,7 @@ fn synthetic_agencies_campaign() -> Campaign {
             snapshot(synthetic, TableId::AgencyUpgradeLevels, &upgrades);
         }
     });
-    let facts = Facts { identities: Arc::new(synthetic_identities()), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(synthetic_identities()), names: Arc::new(Names::with_source(Arc::new(AgencyNames))), ..Facts::default() };
     Campaign { facts, recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: BTreeMap::new() }
 }
 
@@ -225,12 +257,10 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
     assert_eq!(h0.population.unplaced, 1, "only created unplaced agency 777 is counted");
     assert!(h0.table.position(&RowKey::from("MNN#1")).is_none(), "uncreated agency has no row");
 
+    assert_eq!(&*h0.table.columns()[h0.table.column("defense").unwrap()].label, "Spy Shield");
     assert_eq!(cell(h0, "KRR#0", "agency"), &Cell::Text(TextValue::Known(Text::new("Silver Bureau").unwrap())));
     assert_eq!(cell(h0, "KRR#0", "upgrades"), &Cell::Value(Value::known(Fixed::from(5i64))));
-    assert!(
-        matches!(cell(h0, "KRR#0", "defense"), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("AGENCY_DEFENSE_LEVEL")),
-        "defense is withheld by name rather than showing defense_raw"
-    );
+    assert_eq!(cell(h0, "KRR#0", "defense"), &Cell::Text(TextValue::Known(Text::new("2.5").unwrap())));
     assert_eq!(cell(h0, "KRR#0", "active"), &Cell::Value(Value::known(Fixed::from(3i64))));
     assert_eq!(cell(h0, "KRR#0", "maximum"), &Cell::Value(Value::known(Fixed::from(5i64))));
 
@@ -263,6 +293,13 @@ fn intelligence_agencies_covers_created_upgrades_defense_withheld_names_refusals
     let h23 = &states[&23];
     assert_eq!(h23.missing, None);
     assert_eq!(cell(h23, "QRR#0", "maximum"), &Cell::Value(Value::known(Fixed::from(5i64))));
+
+    let mut bare = synthetic_agencies_campaign();
+    bare.facts.names = Arc::new(Names::default());
+    let bare_states = capture(&bare);
+    let bare_h0 = &bare_states[&0];
+    assert_eq!(&*bare_h0.table.columns()[bare_h0.table.column("defense").unwrap()].label, "Counter-intelligence");
+    assert!(matches!(cell(bare_h0, "KRR#0", "defense"), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("AGENCY_DEFENSE_LEVEL")));
 }
 
 #[test]
@@ -278,7 +315,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
         Column::new("tag", "tag"),
         Column::new("agency", "Agency"),
         Column::new("upgrades", "Upgrades").format(Format::Integer),
-        Column::new("defense", "Counter-intelligence").format(Format::Decimal1),
+        Column::new("defense", "Spy Shield"),
         Column::new("active", "Active operatives").format(Format::Integer),
         Column::new("maximum", "Maximum operatives").format(Format::Integer),
     ]);
@@ -292,7 +329,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 text("KRR"),
                 text("Silver Bureau"),
                 Cell::Value(Value::known(Fixed::from(5i64))),
-                Cell::Value(Value::NotRecorded(defense_why.clone())),
+                text("2.5"),
                 Cell::Value(Value::known(Fixed::from(3i64))),
                 Cell::Value(Value::known(Fixed::from(5i64))),
             ],
@@ -308,7 +345,7 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
                 text("VXX"),
                 text("Glass Watch"),
                 Cell::Value(Value::known(Fixed::from(2i64))),
-                Cell::Value(Value::NotRecorded(defense_why.clone())),
+                Cell::Text(TextValue::NotRecorded(defense_why.clone())),
                 Cell::Value(Value::known(Fixed::from(2i64))),
                 Cell::Value(Value::known(Fixed::from(4i64))),
             ],
@@ -321,11 +358,14 @@ fn agency_comparison_view_shows_columns_options_and_withheld_defense() {
     assert_eq!(keys[1..], ["country", "agency", "upgrades", "defense", "active", "maximum"]);
     let def_col = model.column("defense").unwrap();
     let max_col = model.column("maximum").unwrap();
+    assert_eq!(&*model.columns()[def_col].label, "Spy Shield");
     assert_eq!(model.spec().sort, Some((u16::try_from(def_col).unwrap(), Direction::Descending)));
     assert_eq!(model.spec().top, Some(10));
     let row_k = model.rows().position(&RowKey::from("KRR#0")).unwrap();
-    assert_eq!(model.rows().cell(row_k, def_col).value(), Some(&Value::NotRecorded(defense_why)));
+    assert!(matches!(model.rows().cell(row_k, def_col), widget_table::TableCell::Text(TextValue::Known(t), _) if t.as_str() == "2.5"));
     assert_eq!(model.rows().cell(row_k, max_col).value().and_then(Value::measured), Some(Fixed::integer(5)));
+    let row_v = model.rows().position(&RowKey::from("VXX#3")).unwrap();
+    assert!(matches!(model.rows().cell(row_v, def_col), widget_table::TableCell::Text(TextValue::NotRecorded(why), _) if why == &defense_why));
 
     let followed = view.options([("follow".to_owned(), OptionValue::Country(Some(Arc::from("VXX"))))]).unwrap();
     let model_f = program(&followed, &state, &Population::default(), &Beside::NONE, 10).unwrap();
@@ -351,7 +391,7 @@ fn intelligence_agencies_stored_bytes_and_version_pin() {
         registration,
         &instance,
         &[8, 17],
-        1,
-        "8029 bytes e897e3accdf87c9eb6a30ce9b11535d94f98886861b7ba16296d3252061b2eb0",
+        2,
+        "6723 bytes 1adaa4c025631cee600a9818fd2335d3c3aa81d1bd5a1083a7c51c67f3098d5b",
     );
 }
