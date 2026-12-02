@@ -3141,7 +3141,19 @@ fn site_problems(styles: &Value) -> Vec<String> {
     }
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut files: Vec<String> = std::fs::read_dir(root.join("src")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let mut files: Vec<String> = Vec::new();
+    let mut folders = vec![String::new()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(root.join("src").join(&folder)).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{folder}{}", entry.file_name().into_string().unwrap());
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(format!("{name}/"));
+            } else if name.ends_with(".rs") {
+                files.push(name);
+            }
+        }
+    }
     files.sort();
     for file in files {
         if ["components.rs", "style.rs"].contains(&file.as_str()) {

@@ -25,7 +25,7 @@ impl PixelClip {
         let y0 = self.y.max(other.y);
         let x1 = self.x.saturating_add(self.width).min(other.x.saturating_add(other.width));
         let y1 = self.y.saturating_add(self.height).min(other.y.saturating_add(other.height));
-        (x1 > x0 && y1 > y0).then_some(Self { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
+        (x1 > x0 && y1 > y0).then(|| Self { x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
     }
 
     pub fn intersect_target(self, target_size: [u32; 2]) -> Option<Self> {
