@@ -9,7 +9,7 @@ use replay_data::rows::{TableId, tables};
 use replay_frame::frame::DecodedFrame;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     io,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -133,37 +133,7 @@ pub struct MatrixContext {
     warnings: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Counter {
-    pub a: Identity,
-    pub b: Identity,
-    pub taken: Option<(i64, i64)>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PairSum {
-    pub dealt: Option<i128>,
-    pub incomplete: bool,
-}
-
-pub type Pairs = BTreeMap<(Identity, Identity), PairSum>;
-
-pub fn fold(counters: &[Counter], known: impl Fn(Identity) -> bool, partial: impl Fn(Identity) -> bool) -> Pairs {
-    let mut out: Pairs = BTreeMap::new();
-    for counter in counters {
-        if !known(counter.a) || !known(counter.b) || counter.a == counter.b {
-            continue;
-        }
-        let incomplete = partial(counter.a) || partial(counter.b);
-        let sides = [((counter.b, counter.a), counter.taken.map(|taken| taken.0)), ((counter.a, counter.b), counter.taken.map(|taken| taken.1))];
-        for (key, dealt) in sides {
-            let held = out.entry(key).or_insert(PairSum { dealt: Some(0), incomplete: false });
-            held.dealt = held.dealt.zip(dealt).map(|(sum, more)| sum + i128::from(more));
-            held.incomplete |= incomplete;
-        }
-    }
-    out
-}
+pub use game_model::casualties::{Counter, PairSum, Pairs, fold_pairs as fold};
 
 pub struct Shape<'a> {
     pub tags: &'a HashMap<Identity, String>,
@@ -556,6 +526,7 @@ impl AtHour for CasualtyMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     const GER: Identity = (1, 10);
     const ENG: Identity = (2, 20);

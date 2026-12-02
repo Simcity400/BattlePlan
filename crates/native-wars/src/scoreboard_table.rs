@@ -165,7 +165,15 @@ impl<'s> Joined<'s> {
         if let Some(why) = &state.missing {
             return Self::without(why.to_string(), keys);
         }
-        let rows = state.table.rows().iter().enumerate().map(|(at, row)| (row.key.as_str(), at)).collect();
+        let last_hour = state.table.column(casualty_totals::LAST_HOUR.key);
+        let rows = state
+            .table
+            .rows()
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| last_hour.is_none_or(|c| matches!(state.table.cell(at, c), Cell::Empty)))
+            .map(|(at, row)| (row.key.as_str(), at))
+            .collect();
         Joined { state: Some(state), why: None, rows, columns: keys.iter().map(|key| state.table.column(key)).collect() }
     }
 
