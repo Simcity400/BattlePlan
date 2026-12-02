@@ -72,7 +72,7 @@ pub fn offer(feed: &[u8], package: Package, current: &semver::Version, switching
         return Err(format!("release {version}’s {} declares no bytes", package.named()));
     }
     let sha256 = hex_digest(&asset.sha256).ok_or_else(|| format!("release {version}’s {} SHA-256 {:?} isn’t 64 hex digits", package.named(), asset.sha256))?;
-    Ok(Some(Offer { package, version, url: asset.url.clone(), bytes: asset.bytes, sha256, signature: asset.signature.clone() }))
+    Ok(Some(Offer { package, version, url: asset.url, bytes: asset.bytes, sha256, signature: asset.signature }))
 }
 
 fn hex_digest(text: &str) -> Option<[u8; 32]> {
