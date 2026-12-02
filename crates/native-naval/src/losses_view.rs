@@ -1,11 +1,15 @@
-use views::common::{COUNTRIES, FOLLOW, TOP};
+use std::sync::Arc;
+
+use views::common::{COUNTRIES, FOLLOW, TOP, countries};
 use views::series::{self, HOLDERS, Lines, Look};
-use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
+use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
+use widget_bars::{Bind, Parts};
 use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::TimeChartModel;
 
-use crate::losses::{ABSENT, BOTH, LOSSES, LOST, SUNK_BY, part};
+use crate::losses::{ABSENT, BOTH, LOSSES, LOST, PERIOD_PARAM, SUNK_BY, part};
+use crate::sunk_classes::{self, ATTRIBUTION_PARAM, SUNK_CLASSES};
 use game_model::naval_losses::{CONVOYS, SHIPS};
 
 pub const KIND: OptionSpec = OptionSpec {
@@ -20,8 +24,28 @@ pub const ATTRIBUTION: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("lost", "Lost"), ("sunkBy", "Sunk by")], default: "lost" },
 };
 
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION];
-const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[] }, HOLDERS];
+pub const PERIOD: OptionSpec = OptionSpec {
+    name: "period",
+    label: "Period",
+    kind: OptionKind::Choice { choices: &[("running", "Running total"), ("month", "Per month")], default: "running" },
+};
+
+pub const SPLIT: OptionSpec = OptionSpec {
+    name: "split",
+    label: "Split bars by kind",
+    kind: OptionKind::Toggle { default: false },
+};
+
+const LINES_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD];
+const RACE_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD, SPLIT];
+const MIX_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, KIND, ATTRIBUTION, PERIOD];
+
+const LINES_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(PERIOD_PARAM.name, Param::Option(PERIOD.name))] }, HOLDERS];
+const RACE_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(PERIOD_PARAM.name, Param::Option(PERIOD.name))] }];
+const MIX_READS: &[Read] = &[Read {
+    dataset: &SUNK_CLASSES,
+    params: &[(ATTRIBUTION_PARAM.name, Param::Option(ATTRIBUTION.name)), (PERIOD_PARAM.name, Param::Option(PERIOD.name))],
+}];
 
 const fn look(measure: &'static str) -> Look {
     Look { measure, format: Format::Integer, decimals: 0, step: true, absent: ABSENT }
@@ -31,6 +55,14 @@ static LOOKS: [[Look; 3]; 2] = [
     [look("Ships lost"), look("Convoys lost"), look("Ships and convoys lost")],
     [look("Ships sunk by"), look("Convoys sunk by"), look("Ships and convoys sunk by")],
 ];
+
+fn unit_of(kind: u8) -> &'static str {
+    match kind {
+        SHIPS => "ships",
+        CONVOYS => "convoys",
+        _ => "ships and convoys",
+    }
+}
 
 pub fn selected(options: &Options) -> (&'static Look, u32) {
     let attribution = if options.choice(ATTRIBUTION.name) == "sunkBy" { SUNK_BY } else { LOST };
@@ -52,6 +84,49 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
     series::step(look, &Lines::part(options, beside, part), slice, model, gains, hour)
 }
 
+fn race_bind(options: &Options) -> Bind {
+    let attribution = if options.choice(ATTRIBUTION.name) == "sunkBy" { SUNK_BY } else { LOST };
+    let kind = match options.choice(KIND.name) {
+        "ships" => SHIPS,
+        "convoys" => CONVOYS,
+        _ => BOTH,
+    };
+    let split = options.toggle(SPLIT.name);
+    let bind = match (attribution, kind, split) {
+        (LOST, BOTH, true) => Bind::race_with_parts("lost", Parts::Prefix(Arc::from("lost:"))),
+        (LOST, BOTH, false) => Bind::race("lost"),
+        (LOST, SHIPS, _) => Bind::race("lost:ships"),
+        (LOST, CONVOYS, _) => Bind::race("lost:convoys"),
+        (SUNK_BY, BOTH, true) => Bind::race_with_parts("sunk", Parts::Prefix(Arc::from("sunk:"))),
+        (SUNK_BY, BOTH, false) => Bind::race("sunk"),
+        (SUNK_BY, SHIPS, _) => Bind::race("sunk:ships"),
+        (SUNK_BY, CONVOYS, _) => Bind::race("sunk:convoys"),
+        _ => Bind::race("lost"),
+    };
+    let measure = LOOKS[usize::from(attribution)][usize::from(kind)].measure;
+    Bind {
+        ranks: true,
+        label: Some(Arc::from(measure)),
+        unit: Some(Arc::from(unit_of(kind))),
+        ..countries(bind, options)
+    }
+}
+
+fn mix_bind(options: &Options) -> Bind {
+    let attribution = if options.choice(ATTRIBUTION.name) == "sunkBy" { SUNK_BY } else { LOST };
+    let (kind, whole, parts) = match options.choice(KIND.name) {
+        "ships" => (SHIPS, sunk_classes::SHIPS_COL.key, Parts::Prefix(Arc::from(sunk_classes::SHIP_PART_PREFIX))),
+        "convoys" => (CONVOYS, sunk_classes::CONVOYS_COL.key, Parts::Columns(vec![Arc::from(sunk_classes::CONVOY_PART)])),
+        _ => (BOTH, sunk_classes::BOTH_COL.key, Parts::Prefix(Arc::from(dataset::catalogue::PART))),
+    };
+    let measure = LOOKS[usize::from(attribution)][usize::from(kind)].measure;
+    Bind {
+        label: Some(Arc::from(measure)),
+        unit: Some(Arc::from(unit_of(kind))),
+        ..countries(Bind::shares(whole, parts), options)
+    }
+}
+
 pub static LINES: View = View {
     kind: "naval-losses",
     view: "lines",
@@ -59,8 +134,34 @@ pub static LINES: View = View {
     group: "Navy",
     label: "Lines",
     family: Family::TimeChart,
-    reads: READS,
-    options: OPTIONS,
+    reads: LINES_READS,
+    options: LINES_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
+};
+
+pub static RACE: View = View {
+    kind: "naval-losses",
+    view: "race",
+    title: "Naval losses",
+    group: "Navy",
+    label: "Race",
+    family: Family::Bars,
+    reads: RACE_READS,
+    options: RACE_OPTIONS,
+    choose: None,
+    program: Program::Bars(race_bind),
+};
+
+pub static MIX: View = View {
+    kind: "naval-losses",
+    view: "mix",
+    title: "Naval losses",
+    group: "Navy",
+    label: "Mix",
+    family: Family::Bars,
+    reads: MIX_READS,
+    options: MIX_OPTIONS,
+    choose: None,
+    program: Program::Bars(mix_bind),
 };
