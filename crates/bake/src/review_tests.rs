@@ -378,7 +378,7 @@ fn item_r4_1_a_recording_at_any_derived_destination_is_refused_before_anything_i
     let span = Span::new(0, 47).unwrap();
     let recording = crate::open::recording(vec![9; 8], 1, &[(1, 0, 47)], None);
     let instances = vec![dataset::catalogue::FACTORIES.instance(dataset::catalogue::FACTORIES.defaults()), dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults())];
-    let plan = crate::Plan { instances, from: None, through: None, workers: 1, registered: crate::chains() };
+    let plan = crate::Plan { instances, from: None, through: None, workers: 1, registered: core_chains() };
     let published = dataset::Manifest { recording: recording.clone(), span };
     let manifest = dataset::manifest_path(&cache, &published);
     let timeline = cache.path(&dataset::cache_key(&recording, &plan.instances[1], span));
@@ -1146,4 +1146,8 @@ fn a_worker_paused_before_counting_cannot_count_after_withholding() {
     );
     assert!(seen.lock().unwrap().is_empty(), "a unit of an instance withheld before it was counted was reported: {:?}", seen.lock().unwrap());
     assert!(matches!(ended, Ended::Withheld(_)), "{ended:?}");
+}
+
+fn core_chains() -> Vec<dataset::Registration> {
+    vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(&dataset::factories::DATASET), dataset::Registration::Chain(&dataset::countries::DATASET)]
 }

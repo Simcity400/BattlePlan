@@ -22,7 +22,7 @@ use timeline::{Cache, Span};
 pub use meter::{Cost, Report};
 pub use open::{Content, Inputs, Opened, cli_inputs, facts_key, open, open_with};
 pub use pictures::{Pictures, verify_pictures};
-pub use plan::{Plan, Unit, chains, instances_of, requested, units, units_of};
+pub use plan::{Plan, Unit, instances_of, requested, units, units_of};
 pub use dataset::{stream_frontier, stream_keys};
 pub use verify::{ReadOnly, Verified, compare, fresh, other_cache_root, read_only, sample_hours, sampled, verify};
 
