@@ -508,6 +508,60 @@ fn the_baked_territory_share_counts_the_land_no_country_holds_against_the_world(
     assert_eq!(parts.last(), Some(&("K03#3".to_owned(), None)), "a country not recorded comes last, and no land is claimed unheld");
 }
 
+struct MixDefs;
+
+impl dataset::definitions::DefinitionSource for MixDefs {
+    fn idea(&self, _: &str) -> Result<Option<dataset::definitions::Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<dataset::definitions::Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<dataset::definitions::Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<dataset::definitions::LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<dataset::definitions::Operation>, String> {
+        Ok(None)
+    }
+
+    fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {
+        Ok(match archetype {
+            "zq_skyblade" => Some(0),
+            "zq_cloudram" => Some(1),
+            _ => None,
+        })
+    }
+
+    fn sub_unit(&self, token: &str) -> Result<Option<dataset::definitions::SubUnit>, String> {
+        Ok(match token {
+            "zq_skiff" => Some(dataset::definitions::SubUnit { group: None, order: 0, naval: Ok(true), naval_order: Some(0), requirements: Vec::new() }),
+            "zq_dreadhull" => Some(dataset::definitions::SubUnit { group: None, order: 1, naval: Ok(true), naval_order: Some(1), requirements: Vec::new() }),
+            _ => None,
+        })
+    }
+
+    fn digest(&self, _: &mut dataset::definitions::Hasher) {}
+}
+
 fn mix_names() -> dataset::Names {
     let mut names = dataset::Names::default();
     names.insert("zq_skyblade", "Skyblade");
@@ -594,7 +648,11 @@ fn air_mix_campaign(count: u32, hours: u32, variant: Variant, include_parts: boo
     });
     let last = i32::try_from(hours).unwrap() - 1;
     let stretches = if last >= 50 { vec![(0, 0, 44), (0, 50, last)] } else { vec![(0, 0, last)] };
-    let facts = dataset::Facts { names: Arc::new(mix_names()), ..dataset::Facts::default() };
+    let facts = dataset::Facts {
+        names: Arc::new(mix_names()),
+        definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(MixDefs))),
+        ..dataset::Facts::default()
+    };
     Campaign { facts, recording, stretches, span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
 }
 
@@ -607,6 +665,12 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     let at10 = &states[&10];
     assert_eq!(at10.missing, None);
     let col = |key: &str| at10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    let part_keys: Vec<&str> = at10.table.columns().iter().filter(|c| c.key.starts_with(dataset::catalogue::PART)).map(|c| &*c.key).collect();
+    assert_eq!(
+        part_keys,
+        ["part:zq_skyblade", "part:zq_cloudram", "part:zq_glider", "part::not-identified", "part::variant/999"],
+        "air parts follow sub-unit content order (skyblade before cloudram), then uncatalogued and unidentified last"
+    );
     assert_eq!(&*at10.table.columns()[col("part:zq_skyblade")].label, "Skyblade");
     assert_eq!(&*at10.table.columns()[col("part:zq_cloudram")].label, "Cloudram");
     assert_eq!(&*at10.table.columns()[col("part:zq_glider")].label, crate::air_force_parts::UNAVAILABLE);
@@ -656,7 +720,7 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "air.force-parts is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 1, "17941 bytes 631c87bdfba00c9aed0a3efbbeff06f0af6445f65badf9172056c4af602558de");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "PENDING");
 }
 
 #[test]
@@ -751,7 +815,11 @@ fn navy_mix_campaign(count: u32, hours: u32, variant: Variant, include_classes: 
     });
     let last = i32::try_from(hours).unwrap() - 1;
     let stretches = if last >= 50 { vec![(0, 0, 44), (0, 50, last)] } else { vec![(0, 0, last)] };
-    let facts = dataset::Facts { names: Arc::new(mix_names()), ..dataset::Facts::default() };
+    let facts = dataset::Facts {
+        names: Arc::new(mix_names()),
+        definitions: Arc::new(dataset::definitions::Definitions::with_source(Arc::new(MixDefs))),
+        ..dataset::Facts::default()
+    };
     Campaign { facts, recording, stretches, span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
 }
 
@@ -764,6 +832,12 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     let at10 = &states[&10];
     assert_eq!(at10.missing, None);
     let col = |key: &str| at10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    let part_keys: Vec<&str> = at10.table.columns().iter().filter(|c| c.key.starts_with(dataset::catalogue::PART)).map(|c| &*c.key).collect();
+    assert_eq!(
+        part_keys,
+        ["part:class:zq_skiff", "part:class:zq_dreadhull", "part:class:zq_ironbarge", "part::ship/999"],
+        "navy classes follow sub-unit content order (skiff before dreadhull), then uncatalogued and unresolved last"
+    );
     assert_eq!(&*at10.table.columns()[col("part:class:zq_skiff")].label, "Skiff");
     assert_eq!(&*at10.table.columns()[col("part:class:zq_dreadhull")].label, "Dreadhull");
     assert_eq!(&*at10.table.columns()[col("part:class:zq_ironbarge")].label, crate::navy_classes::UNAVAILABLE);
@@ -808,7 +882,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "naval.navy-classes is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 1, "16116 bytes 8c898648bccfce3afe8022123906aab3dfc6800b090cadfd8f4df0da9abe09e0");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "PENDING");
 }
 
 #[test]
