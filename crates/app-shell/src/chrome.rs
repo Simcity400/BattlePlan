@@ -43,6 +43,7 @@ pub struct FailureDetail {
 pub enum Act {
     App(Box<AppEvent>),
     RetryMap,
+    RetryBake,
     PickFolder(crate::settings_page::Folder),
     PickTheme,
     PickImage,
@@ -568,7 +569,19 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
     if let Some((recording, _)) = app.campaigns().shown() {
         lines.extend(recording.notices.iter().map(|notice| (notice_text(notice), Severity::Warning, None)));
     }
+    let bake_refused = app
+        .campaigns()
+        .shown_role()
+        .and_then(|role| match app.campaigns().slot(role).map(app_state::session::Slot::state) {
+            Some(Campaign::Open { recording, branch, joins, .. }) => app.bakes().of(&app_state::bake::Chain { revision: recording.revision.clone(), branch: *branch, joins: joins.clone() }),
+            _ => None,
+        })
+        .is_some_and(|launch| matches!(launch.child, app_state::bake::Child::Refused { .. }));
     for notice in app.notices().shown() {
+        if bake_refused && matches!(&notice.about, app_state::notice::About::Fact(about) if about == crate::shell::BAKE) {
+            lines.push((notice.text.clone(), Severity::Error, Some((TRY_AGAIN, Act::RetryBake))));
+            continue;
+        }
         let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| (DISMISS, Act::app(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone())))));
         lines.push((notice.text.clone(), Severity::Warning, dismiss));
     }

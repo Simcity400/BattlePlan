@@ -150,31 +150,24 @@ fn recorded_resources(frame: &DecodedFrame) -> io::Result<(Vec<(u32, String)>, u
     Ok((out, unnamed))
 }
 
-#[derive(Clone, Copy)]
-struct Bars {
-    supply: i128,
-    demand: i128,
-    net: i128,
-}
-
-impl Bars {
-    fn of(row: &replay_data::rows::CountryResourceRow) -> Self {
-        let (adjustment, after_projects) = (i128::from(row.adjustment), i128::from(row.special_total));
-        let production = -i128::from(row.production_demand);
-        Self {
-            supply: i128::from(row.produced) + adjustment.max(0) + i128::from(row.imported),
-            demand: i128::from(row.used) - after_projects + production + (-adjustment).max(0) + i128::from(row.to_export),
-            net: after_projects - production,
-        }
-    }
+fn bars_of(row: &replay_data::rows::CountryResourceRow) -> game_model::resources::Balance {
+    game_model::resources::balance(game_model::resources::ResourceRow {
+        produced: row.produced,
+        adjustment: row.adjustment,
+        imported: row.imported,
+        used: row.used,
+        special_total: row.special_total,
+        production_demand: row.production_demand,
+        to_export: row.to_export,
+    })
 }
 
 fn net_rows(frame: &DecodedFrame, owner: u32, resources: &[ResourceInfo], hide_empty: bool) -> (Vec<ResourceNet>, u32, u32) {
-    let mut held: Vec<(usize, u32, Result<Bars, String>)> = Vec::with_capacity(resources.len());
+    let mut held: Vec<(usize, u32, Result<game_model::resources::Balance, String>)> = Vec::with_capacity(resources.len());
     for (at, info) in resources.iter().enumerate() {
         let key = u128::from(owner) << 32 | u128::from(info.id);
         let bars = match dashboard_query::coverage::witnessed::<tables::CountryResources>(frame, key) {
-            dashboard_query::coverage::Witness::Row(row) => Ok(Bars::of(row)),
+            dashboard_query::coverage::Witness::Row(row) => Ok(bars_of(row)),
             dashboard_query::coverage::Witness::Absent => Err("No row of this resource was recorded for this country at this hour".to_owned()),
             dashboard_query::coverage::Witness::NotRecorded(reason) => Err(reason),
         };
@@ -183,12 +176,7 @@ fn net_rows(frame: &DecodedFrame, owner: u32, resources: &[ResourceInfo], hide_e
         }
         held.push((at, info.id, bars));
     }
-    held.sort_by_key(|(at, _, bars)| match bars {
-        Ok(bars) if bars.net < 0 => (0, bars.net, *at),
-        Ok(bars) if bars.net > 0 => (1, -bars.net, *at),
-        Ok(_) => (2, 0, *at),
-        Err(_) => (3, 0, *at),
-    });
+    held.sort_by_key(|(at, _, bars)| game_model::resources::balance_order(bars.as_ref().ok().map(|b| b.net), *at));
     let short = held.iter().filter(|(_, _, bars)| bars.as_ref().is_ok_and(|bars| bars.net < 0)).count();
     let unrecorded = held.iter().filter(|(_, _, bars)| bars.is_err()).count();
     let rows = held

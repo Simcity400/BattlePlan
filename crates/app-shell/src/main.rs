@@ -40,8 +40,10 @@ fn folders(args: &Args) -> Result<(Folders, app_state::settings::Folders), Strin
     let data = entered.cache().map_err(|error| error.to_string())?;
     let config = entered.config().map_err(|error| error.to_string())?;
     let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let baker = args.baker.clone().unwrap_or_else(|| app_shell::bake::beside(&exe));
+    let baker = match &args.baker {
+        Some(program) => app_shell::bake::Baker::program(program.clone()),
+        None => app_shell::bake::Baker::worker(std::env::current_exe().map_err(|error| error.to_string())?),
+    };
     let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
     Ok((Folders { data, content_cache, documents: app_shell::io::Documents::under(&config), baker, roots, explicit_data }, set_aside))
 }
@@ -80,8 +82,13 @@ fn run(args: Args) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    let mut raw = std::env::args().skip(1).peekable();
+    if raw.peek().is_some_and(|arg| arg == app_shell::bake::WORKER) {
+        raw.next();
+        return ExitCode::from(u8::try_from(bake::cli::run(raw)).unwrap_or(1));
+    }
     engine_heap::return_freed_memory_promptly();
-    let parsed = match args::parse(std::env::args().skip(1)) {
+    let parsed = match args::parse(raw) {
         Ok(parsed) => parsed,
         Err(why) => {
             eprintln!("battleplan: {why}");
