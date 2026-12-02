@@ -232,7 +232,8 @@ impl Stream for ResearchHistory {
         }
     }
 
-    fn gap(&mut self, reason: &str) {
+    fn gap(&mut self, hour: i32, reason: &str) {
+        self.out.begin(hour);
         self.dark(Dark::Gap(Arc::from(reason)));
     }
 
