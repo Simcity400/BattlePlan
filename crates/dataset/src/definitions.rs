@@ -70,6 +70,59 @@ pub struct Sprite {
     pub frames: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ideology {
+    pub name_key: String,
+    pub color: Result<[u8; 3], String>,
+    pub order: u32,
+}
+
+impl Ideology {
+    pub fn paint(&self) -> Option<widget_core::model::Paint> {
+        self.color.as_ref().ok().map(|&[r, g, b]| widget_core::model::Paint::Recorded(scene_marks::Color::rgba(r, g, b, 255)))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerBalanceRange {
+    pub id: String,
+    pub min: i64,
+    pub max: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerBalance {
+    pub left: Option<String>,
+    pub right: Option<String>,
+    pub ranges: Vec<PowerBalanceRange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubUnit {
+    pub group: Option<String>,
+    pub order: u32,
+    pub naval: Result<bool, String>,
+    pub naval_order: Option<u32>,
+    pub requirements: Vec<(String, i64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdeaName {
+    Key(String),
+    Generated(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdeaNameQuery<'a> {
+    pub token: &'a str,
+    pub tag: &'a str,
+    pub slot: u32,
+    pub cosmetic_tag: &'a str,
+    pub name_tag: &'a str,
+    pub original_or_own_tag: &'a str,
+    pub civil_war: Option<bool>,
+}
+
 pub type Hasher = blake3::Hasher;
 
 pub type TokenOf<'a> = dyn FnMut(&[u8]) -> Result<Option<u32>, String> + 'a;
@@ -124,6 +177,50 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn sprite(&self, _name: &str) -> Result<Option<Sprite>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn ideology(&self, _token: &str) -> Result<Option<Ideology>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn power_balance(&self, _token: &str) -> Result<Option<PowerBalance>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn sub_unit(&self, _token: &str) -> Result<Option<SubUnit>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_archetype(&self, _token: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn air_archetype_order(&self, _archetype: &str) -> Result<Option<u32>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn equipment_type_icon(&self, _archetype: &str, _tag: Option<&str>) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn gui_button_tooltip(&self, _window: &str, _button: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn idea_name(&self, _query: IdeaNameQuery<'_>) -> Result<Option<IdeaName>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn leader_trait_name_key(&self, _token: &str, _tag: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn decision_name_key(&self, _token: &str, _tag: &str, _cosmetic: &str, _ruling_group: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn faction_goal_icon(&self, _goal: &str) -> Result<Option<String>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -254,6 +351,50 @@ impl Definitions {
         self.source()?.sprite(name)
     }
 
+    pub fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
+        self.source()?.ideology(token)
+    }
+
+    pub fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
+        self.source()?.power_balance(token)
+    }
+
+    pub fn sub_unit(&self, token: &str) -> Result<Option<SubUnit>, String> {
+        self.source()?.sub_unit(token)
+    }
+
+    pub fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
+        self.source()?.equipment_archetype(token)
+    }
+
+    pub fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {
+        self.source()?.air_archetype_order(archetype)
+    }
+
+    pub fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
+        self.source()?.equipment_type_icon(archetype, tag)
+    }
+
+    pub fn gui_button_tooltip(&self, window: &str, button: &str) -> Result<Option<String>, String> {
+        self.source()?.gui_button_tooltip(window, button)
+    }
+
+    pub fn idea_name(&self, query: IdeaNameQuery<'_>) -> Result<Option<IdeaName>, String> {
+        self.source()?.idea_name(query)
+    }
+
+    pub fn leader_trait_name_key(&self, token: &str, tag: &str) -> Result<Option<String>, String> {
+        self.source()?.leader_trait_name_key(token, tag)
+    }
+
+    pub fn decision_name_key(&self, token: &str, tag: &str, cosmetic: &str, ruling_group: &str) -> Result<Option<String>, String> {
+        self.source()?.decision_name_key(token, tag, cosmetic, ruling_group)
+    }
+
+    pub fn faction_goal_icon(&self, goal: &str) -> Result<Option<String>, String> {
+        self.source()?.faction_goal_icon(goal)
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         match &self.backing {
             Backing::Unavailable(reason) => {
@@ -318,6 +459,46 @@ fn refusal(tokens: &In<'_>) -> String {
     format!("The lexer's tokens are not known at this hour: {}", tokens.refusal(TableId::LexicalTokens))
 }
 
+const STATE_NAME_NOT_TEXT: &str = "The state's recorded name is not text";
+
+fn partial_state_name(state: u32, why: &str) -> widget_core::TextValue {
+    match widget_core::Text::new(format!("State {state}")) {
+        Ok(text) => widget_core::TextValue::Partial {
+            text,
+            reason: crate::rows::reason(why),
+            bound: widget_core::Bound::Partial,
+        },
+        Err(_) => widget_core::TextValue::NotRecorded(crate::rows::reason(why)),
+    }
+}
+
+pub fn state_template_name(state: u32, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+    match definitions.state(state) {
+        Ok(Some(def)) => match def.name_key {
+            Ok(key) => match names.text(&key) {
+                widget_core::TextValue::Known(text) => widget_core::TextValue::Known(text),
+                widget_core::TextValue::Partial { reason, .. }
+                | widget_core::TextValue::NotRecorded(reason)
+                | widget_core::TextValue::NotApplicable(reason)
+                | widget_core::TextValue::Pending(reason) => partial_state_name(state, reason.as_str()),
+            },
+            Err(why) => partial_state_name(state, &why),
+        },
+        Ok(None) => partial_state_name(state, &format!("State {state} is absent from the recording's content definitions")),
+        Err(why) => partial_state_name(state, &why),
+    }
+}
+
+pub fn state_name(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &crate::Names, definitions: &Definitions) -> widget_core::TextValue {
+    match [custom, owner].into_iter().flatten().find(|name| !name.is_empty()) {
+        Some(name) => std::str::from_utf8(name)
+            .ok()
+            .and_then(|name| widget_core::Text::new(name).ok())
+            .map_or_else(|| partial_state_name(state, STATE_NAME_NOT_TEXT), widget_core::TextValue::Known),
+        None => state_template_name(state, names, definitions),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -368,5 +549,52 @@ mod tests {
         let unopened = Definitions::default();
         assert!(unopened.strategic_region(1).unwrap_err().contains("not opened"));
         assert!(unopened.define_i32("NOperatives", "ZZ_ABSENT").unwrap_err().contains("not opened"));
+        assert!(unopened.ideology("zz_solar").unwrap_err().contains("not opened"));
+        assert!(unopened.power_balance("zz_bop").unwrap_err().contains("not opened"));
+        assert!(unopened.sub_unit("zz_unit").unwrap_err().contains("not opened"));
+        assert!(unopened.equipment_archetype("zz_eq").unwrap_err().contains("not opened"));
+        assert!(unopened.air_archetype_order("zz_air").unwrap_err().contains("not opened"));
+        assert!(unopened.equipment_type_icon("zz_eq", None).unwrap_err().contains("not opened"));
+        assert!(unopened.gui_button_tooltip("zz_win", "zz_btn").unwrap_err().contains("not opened"));
+        assert!(unopened.leader_trait_name_key("zz_trait", "ZZA").unwrap_err().contains("not opened"));
+        assert!(unopened.decision_name_key("zz_dec", "ZZA", "", "").unwrap_err().contains("not opened"));
+        assert!(unopened.faction_goal_icon("zz_goal").unwrap_err().contains("not opened"));
+    }
+
+    #[test]
+    fn state_name_prefers_custom_then_owner_then_template_then_partial_id() {
+        struct StateStub;
+        impl DefinitionSource for StateStub {
+            fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+            fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+            fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+            fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+            fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+            fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+            fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+            fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+            fn state(&self, id: u32) -> Result<Option<State>, String> {
+                Ok(match id {
+                    10 => Some(State { name_key: Ok("ZZ_STATE_TEN".to_owned()) }),
+                    11 => Some(State { name_key: Ok("ZZ_UNLOCALISED".to_owned()) }),
+                    12 => Some(State { name_key: Err("state key refused".to_owned()) }),
+                    _ => None,
+                })
+            }
+            fn digest(&self, hash: &mut Hasher) {
+                hash.update(b"state-stub");
+            }
+        }
+        let defs = Definitions::with_source(Arc::new(StateStub));
+        let mut names = crate::Names::default();
+        names.insert("ZZ_STATE_TEN", "Zed Valley");
+        assert_eq!(state_name(10, Some(b"Custom Peak"), Some(b"Owner Vale"), &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("Custom Peak").unwrap()));
+        assert_eq!(state_name(10, Some(b""), Some(b"Owner Vale"), &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("Owner Vale").unwrap()));
+        assert_eq!(state_name(10, None, None, &names, &defs), widget_core::TextValue::Known(widget_core::Text::new("Zed Valley").unwrap()));
+        assert!(matches!(state_name(10, Some(b"\xff"), None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not text")));
+        assert!(matches!(state_name(11, None, None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 11" && reason.as_str().contains("ZZ_UNLOCALISED")));
+        assert!(matches!(state_name(12, None, None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 12" && reason.as_str().contains("state key refused")));
+        assert!(matches!(state_name(99, None, None, &names, &defs), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 99" && reason.as_str().contains("absent")));
+        assert!(matches!(state_template_name(10, &names, &Definitions::default()), widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "State 10" && reason.as_str().contains("not opened")));
     }
 }
