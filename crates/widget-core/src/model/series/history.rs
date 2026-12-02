@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::Key;
 
-use crate::fixed::MAX_SCALE;
+use crate::fixed::{MAX_SCALE, Scale};
 use crate::model::codec::{CodecError, Reader, Writer};
 use crate::value::Bound;
 
@@ -43,14 +43,14 @@ pub enum GapKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reading {
-    Value { units: i64, scale: u8, bound: Option<Bound>, reason: u32 },
+    Value { units: i128, scale: u8, bound: Option<Bound>, reason: u32 },
     Gap { kind: GapKind, reason: u32 },
 }
 
 impl Reading {
     pub fn drawn(&self) -> Option<f32> {
         match *self {
-            Reading::Value { units, scale, .. } => crate::fixed::Fixed::new(i128::from(units), scale).ok().map(crate::fixed::Fixed::plotted),
+            Reading::Value { units, scale, .. } => crate::fixed::Fixed::new(units, scale).ok().map(crate::fixed::Fixed::plotted),
             Reading::Gap { .. } => None,
         }
     }
@@ -206,7 +206,7 @@ const SCALE_BITS: u32 = u8::BITS - MAX_SCALE.leading_zeros();
 const TAG_BITS: u32 = u8::BITS - SCALE_BITS;
 const TAG_MASK: u8 = (1 << TAG_BITS) - 1;
 
-pub(crate) fn write_reading(w: &mut Writer, reading: &Reading, prev: &mut i64) {
+pub(crate) fn write_reading(w: &mut Writer, reading: &Reading, prev: &mut i128) {
     match *reading {
         Reading::Value { units, scale, bound, reason } => {
             let tag = match bound {
@@ -215,7 +215,7 @@ pub(crate) fn write_reading(w: &mut Writer, reading: &Reading, prev: &mut i64) {
                 Some(Bound::AtLeast) => Tag::AtLeast,
             };
             w.u8(tag as u8 | (scale << TAG_BITS));
-            w.i128(i128::from(units) - i128::from(*prev));
+            w.i128(units - *prev);
             *prev = units;
             if bound.is_some() {
                 w.u64(u64::from(reason));
@@ -233,7 +233,7 @@ pub(crate) fn write_reading(w: &mut Writer, reading: &Reading, prev: &mut i64) {
     }
 }
 
-pub(crate) fn read_reading(r: &mut Reader<'_>, prev: &mut i64, reasons: u32) -> Result<Reading, CodecError> {
+pub(crate) fn read_reading(r: &mut Reader<'_>, prev: &mut i128, reasons: u32) -> Result<Reading, CodecError> {
     let byte = r.u8()?;
     let tag = *TAGS.get(usize::from(byte & TAG_MASK)).ok_or(CodecError::BadTag(byte))?;
     let reason = |r: &mut Reader<'_>| -> Result<u32, CodecError> {
@@ -246,7 +246,7 @@ pub(crate) fn read_reading(r: &mut Reader<'_>, prev: &mut i64, reasons: u32) -> 
             if scale > MAX_SCALE {
                 return Err(CodecError::BadNumber);
             }
-            let units = i128::from(*prev).checked_add(r.i128()?).and_then(|u| i64::try_from(u).ok()).ok_or(CodecError::BadNumber)?;
+            let units = prev.checked_add(r.i128()?).ok_or(CodecError::BadNumber)?;
             *prev = units;
             let bound = match tag {
                 Tag::Partial => Some(Bound::Partial),
@@ -286,7 +286,7 @@ pub(crate) fn read_summary(r: &mut Reader<'_>) -> Result<Summary, CodecError> {
 pub(crate) fn write_points(w: &mut Writer, start: u32, points: &[Point]) {
     w.usize(points.len());
     let mut at = start;
-    let mut units = 0i64;
+    let mut units = 0i128;
     for p in points {
         w.u64(u64::from(p.at.wrapping_sub(at)));
         at = p.at;
@@ -301,7 +301,7 @@ pub(crate) fn read_points(r: &mut Reader<'_>, start: u32, reasons: u32, limit: u
     }
     let mut out = Vec::with_capacity(n.min(BLOCK_HOURS as usize));
     let mut at = start;
-    let mut units = 0i64;
+    let mut units = 0i128;
     for i in 0..n {
         let step = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
         if i > 0 && step == 0 {
@@ -506,12 +506,16 @@ pub enum PushError {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Exact {
-    pub scale: u8,
+    pub scale: Scale,
     pub units: Box<[(i64, i64)]>,
 }
 
 impl Exact {
     pub fn new(scale: u8, units: Vec<(i64, i64)>) -> Exact {
+        Exact { scale: Scale::Decimal(scale), units: units.into_boxed_slice() }
+    }
+
+    pub fn scaled(scale: Scale, units: Vec<(i64, i64)>) -> Exact {
         Exact { scale, units: units.into_boxed_slice() }
     }
 }
@@ -529,7 +533,7 @@ impl Prefix {
         let e = self.exact.as_ref()?;
         let (lo, hi) = *e.units.get(i)?;
         self.sums.get(i).filter(|s| s.has_value())?;
-        Some((crate::fixed::Fixed::from_i64(lo, e.scale).ok()?, crate::fixed::Fixed::from_i64(hi, e.scale).ok()?))
+        Some((e.scale.fixed(lo).ok()?, e.scale.fixed(hi).ok()?))
     }
 
     pub fn start(&self) -> u64 {

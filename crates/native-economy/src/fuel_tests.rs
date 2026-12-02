@@ -164,3 +164,179 @@ fn fuel_datasets_stored_bytes_and_version_pins() {
         bake::testing::assert_pin(&campaign, registration, &descriptor.instance(descriptor.defaults()), &[8, 17], 1, pin);
     }
 }
+
+const FUEL_GONE: u32 = 11;
+const STOCK_A: i64 = 50_000 * 32_768 + 1;
+const STOCK_B: i64 = 250_000 * 32_768 + 32_767;
+const STOCK_HUGE: i64 = 1_000_000 * 32_768 + 5;
+const CAP_A: i64 = 300_000 * 32_768 + 16_384;
+const CAP_B: i64 = i64::MAX;
+
+fn fuel_row(country: u32, current_raw: i64, maximum_raw: i64) -> replay_data::rows::CountryFuelRow {
+    replay_data::rows::CountryFuelRow { country, current_raw, maximum_raw, ..Default::default() }
+}
+
+fn fuel_stock_campaign() -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &tag_names());
+        snapshot(synthetic, TableId::TagHolders, &holders(hour));
+        if hour != FUEL_GONE {
+            let krr_fuel = if hour >= MOVED { STOCK_B } else { STOCK_A };
+            let krr_cap = if hour >= 23 { CAP_B } else { CAP_A };
+            snapshot(synthetic, TableId::CountryFuel, &[
+                fuel_row(KRR, krr_fuel, krr_cap),
+                fuel_row(MNN, 0, 100_000 * 32_768 + 7),
+                fuel_row(UNLINKED, STOCK_HUGE, CAP_A),
+            ]);
+        }
+    });
+    Campaign { facts: fuel_facts(), recording, stretches: vec![(0, 0, 19), (0, 23, 29)], span: Span::new(0, 29).unwrap(), witnessed: Default::default() }
+}
+
+#[test]
+fn fuel_dataset_carries_exact_binary_scaled_stock_and_capacity_above_the_old_overflow_point() {
+    use crate::fuel::{self, CAPACITY_PART, FUEL, FUEL_PART, FUEL_SCALE};
+
+    let campaign = fuel_stock_campaign();
+    let instance = FUEL.instance(FUEL.defaults());
+    let registration = Registration::Stream(&fuel::DATASET);
+    let series = bake::testing::series(&campaign, registration, &instance);
+
+    assert_eq!(series.at(0, part_key(0, FUEL_PART)), Held::Value(STOCK_A));
+    assert_eq!(series.at(0, part_key(0, CAPACITY_PART)), Held::Value(CAP_A));
+    assert_eq!(series.at(0, part_key(0, FUEL_PART)).scaled_by(FUEL_SCALE), Fixed::from_ratio(i128::from(STOCK_A), 32_768));
+    assert_eq!(series.at(0, part_key(0, CAPACITY_PART)).scaled_by(FUEL_SCALE), Fixed::from_ratio(i128::from(CAP_A), 32_768));
+    assert_eq!(series.at(0, part_key(1, FUEL_PART)), Held::Value(0));
+    assert_eq!(series.at(0, part_key(1, CAPACITY_PART)), Held::Value(100_000 * 32_768 + 7));
+    assert_eq!(series.keys(0).len(), 4, "the unheld country's fuel row is on no slot");
+
+    let moved = i32::try_from(MOVED).unwrap();
+    assert_eq!(series.at(moved, part_key(0, FUEL_PART)), Held::Value(STOCK_B));
+    assert_eq!(series.at(moved, part_key(0, FUEL_PART)).scaled_by(FUEL_SCALE), Fixed::from_ratio(i128::from(STOCK_B), 32_768));
+
+    assert!(matches!(series.dark(i32::try_from(FUEL_GONE).unwrap()), Some(Dark::Blind(why)) if why.contains("CountryFuel") || why.contains("not recorded")));
+    assert_eq!(series.at(i32::try_from(HANDOVER).unwrap(), part_key(1, FUEL_PART)), Held::Value(0));
+    assert!(matches!(series.dark(21), Some(Dark::Gap(_))));
+    assert_eq!(series.at(23, part_key(0, CAPACITY_PART)), Held::Value(CAP_B));
+    assert_eq!(series.at(23, part_key(0, CAPACITY_PART)).scaled_by(FUEL_SCALE), Fixed::from_ratio(i128::from(CAP_B), 32_768));
+}
+
+#[test]
+fn fuel_default_view_draws_exact_stock_with_capacity_ceiling_area_fill_options_and_coarse_zoom() {
+    use crate::fuel::{self, CAPACITY_PART, FUEL_PART};
+    use crate::fuel_view::{AREA, CAPACITY, DECIMALS, DEFAULT, PROMPT};
+    use views::OptionValue;
+    use widget_time_chart::{Answer, Interpolation, Role};
+
+    let campaign = fuel_stock_campaign();
+    let countries = baked_countries(&campaign);
+    DEFAULT.hosted().unwrap();
+    let Program::TimeChart(stepping) = DEFAULT.program else { panic!("fuel/default is a time chart") };
+    assert_eq!(DEFAULT.unbound(&country(&DEFAULT, None)).map(|choose| choose.prompt), Some(PROMPT));
+
+    let mut source = series_source(fuel::ABSENT, 35, |hour| {
+        let krr_fuel = match hour {
+            0..8 => STOCK_A,
+            8..32 => STOCK_B,
+            _ => STOCK_HUGE,
+        };
+        let krr_cap = if hour >= 32 { CAP_B } else { CAP_A };
+        vec![
+            (part_key(0, FUEL_PART), Reading::Value(krr_fuel)),
+            (part_key(0, CAPACITY_PART), Reading::Value(krr_cap)),
+            (part_key(1, FUEL_PART), Reading::Value(10_000 * 32_768 + 3)),
+            (part_key(1, CAPACITY_PART), Reading::Value(20_000 * 32_768)),
+        ]
+    });
+    let sides = [Side::Read(Arc::new(dataset::testing::holders_of(at(&countries, 0), 0)))];
+    let beside = Beside::new(DEFAULT.beside(), &sides);
+
+    let opts = country(&DEFAULT, Some("KRR"));
+    let mut read = dataset::chart_read::read(&mut source, None, 0, 31, 0).unwrap();
+    let window = views::Window::new(views::Base::Series(Box::new(read.clone())), 0, 31, Vec::new());
+    let slice_31 = views::Slice { window: Arc::clone(&window), through: 31 };
+    let mut model = (stepping.project)(&opts, &slice_31, &beside, 31).unwrap();
+    let keys: Vec<String> = model.keys().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(keys, ["part0", "part1"]);
+    assert_eq!(line_name(&model, "part0").as_deref(), Some("Fuel"));
+    assert_eq!(line_name(&model, "part1").as_deref(), Some("Capacity"));
+    assert_eq!(model.role(&RowKey::from("part0")), Role::Primary);
+    assert_eq!(model.role(&RowKey::from("part1")), Role::Ceiling);
+    assert!(model.spec().area);
+    assert_eq!(model.spec().interpolation, Interpolation::Linear);
+    assert_eq!(model.spec().axis.min, Some(Fixed::ZERO));
+    assert_eq!(line_value(&model, "part0", 0), Value::known(Fixed::from_ratio(i128::from(STOCK_A), 32_768).unwrap()));
+    assert_eq!(line_value(&model, "part0", 20), Value::known(Fixed::from_ratio(i128::from(STOCK_B), 32_768).unwrap()));
+    assert_eq!(line_value(&model, "part1", 20), Value::known(Fixed::from_ratio(i128::from(CAP_A), 32_768).unwrap()));
+
+    let appended = read.edge.append(&mut source, 35);
+    assert!(appended.failed.is_none());
+    let gains: Vec<(i32, views::Gain)> = appended
+        .gains
+        .into_iter()
+        .map(|g| {
+            let h = match &g {
+                dataset::chart_read::Gain::Hour { hour, .. } => *hour,
+                dataset::chart_read::Gain::Closed { bucket } => i32::try_from(dataset::level::bucket_start(bucket + 1, 0)).unwrap(),
+            };
+            (h, views::Gain::Series(g))
+        })
+        .collect();
+    assert!(window.extend(35, gains.clone()));
+    let slice_35 = views::Slice { window: Arc::clone(&window), through: 35 };
+    (stepping.step)(&opts, &slice_35, &beside, &mut model, &gains, 35).unwrap();
+    assert_eq!(line_value(&model, "part0", 35), Value::known(Fixed::from_ratio(i128::from(STOCK_HUGE), 32_768).unwrap()));
+    assert_eq!(line_value(&model, "part1", 35), Value::known(Fixed::from_ratio(i128::from(CAP_B), 32_768).unwrap()));
+
+    let no_cap_opts = DEFAULT
+        .options([
+            ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR")))),
+            (CAPACITY.name.to_owned(), OptionValue::Toggle(false)),
+            (AREA.name.to_owned(), OptionValue::Toggle(false)),
+            (DECIMALS.name.to_owned(), OptionValue::Count(Some(3))),
+        ])
+        .unwrap();
+    let no_cap = (stepping.project)(&no_cap_opts, &slice(&mut source, 35), &beside, 35).unwrap();
+    let no_cap_keys: Vec<String> = no_cap.keys().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(no_cap_keys, ["part0"]);
+    assert!(!no_cap.spec().area);
+    let fmt_dec = widget_core::format_value(&line_value(&no_cap, "part0", 0), &no_cap.spec().format, &widget_core::FormatOptions::default()).unwrap();
+    assert_eq!(fmt_dec.drawn, "50,000.000");
+    assert_eq!(fmt_dec.exact, "50,000.000030517578125");
+
+    let compare_opts = DEFAULT
+        .options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("MNN")]))])
+        .unwrap();
+    let compared = (stepping.project)(&compare_opts, &slice(&mut source, 35), &beside, 35).unwrap();
+    let compare_keys: Vec<String> = compared.keys().map(|k| k.as_str().to_owned()).collect();
+    assert_eq!(compare_keys, ["KRR~part0", "KRR~part1", "MNN~part0", "MNN~part1"]);
+
+    let coarse_read = dataset::chart_read::read(&mut source, None, 0, 35, 4).unwrap();
+    let coarse_slice = views::Slice { window: views::Window::new(views::Base::Series(Box::new(coarse_read)), 0, 35, Vec::new()), through: 35 };
+    let coarse = (stepping.project)(&opts, &coarse_slice, &beside, 35).unwrap();
+    match coarse.answer(&RowKey::from("part0"), 0) {
+        Some(Answer::Held { exact: Some((lo, hi)), .. }) => {
+            assert_eq!(lo, Fixed::from_ratio(i128::from(STOCK_A), 32_768).unwrap());
+            assert_eq!(hi, Fixed::from_ratio(i128::from(STOCK_B), 32_768).unwrap());
+            let fmt = &coarse.spec().format;
+            assert_eq!(widget_core::format_value(&Value::known(lo), fmt, &widget_core::FormatOptions::default()).unwrap().exact, "50,000.000030517578125");
+            assert_eq!(widget_core::format_value(&Value::known(hi), fmt, &widget_core::FormatOptions::default()).unwrap().exact, "250,000.999969482421875");
+        }
+        other => panic!("unexpected coarse fuel answer: {other:?}"),
+    }
+
+    assert_eq!((DEFAULT.kind, DEFAULT.view, DEFAULT.title, DEFAULT.group, DEFAULT.label), ("fuel", "default", "Fuel", "Economy", "Lines"));
+}
+
+#[test]
+fn fuel_stock_dataset_stored_bytes_and_version_pin() {
+    use crate::fuel::{self, FUEL};
+
+    let campaign = fuel_stock_campaign();
+    let registration = Registration::Stream(&fuel::DATASET);
+    let instance = FUEL.instance(FUEL.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
+    bake::carried::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
+    println!("{}: {}", FUEL.name, bake::testing::stored_digest(&campaign, registration, &instance, &[8, 17]));
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "2752 bytes 18a3ef8d6d858f6eb6b645bfb3152cfd8f71ce3294aaf6ef832ad05b99df515e");
+}

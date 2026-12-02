@@ -423,3 +423,93 @@ fn retrying_a_refused_optional_seed_preserves_the_builders_reason_table() {
     valid.u64(1);
     builder.hour(9, &valid.bytes).expect("a valid hour 9 that names the reason defined at hour 1 is accepted after the refusal, as by a clean builder");
 }
+
+#[test]
+fn a_binary_scaled_series_above_9223_round_trips_exactly_through_hours_every_level_and_chart_reads() {
+    use widget_core::{Fixed, Scale};
+
+    let scale = Scale::Binary(15);
+    let v_lo = -20_000 * 32_768 - 1;
+    let v_mid = 50_000 * 32_768 + 1;
+    let v_hi = 1_234_567 * 32_768 + 32_767;
+    let v_max = i64::MAX;
+    let last = 4_200;
+    let stream = emitted(0..last + 1, |hour, out| {
+        out.lit();
+        let val = match hour {
+            0 => v_mid,
+            10 => v_hi,
+            300 => v_lo,
+            4_100 => v_max,
+            _ => return,
+        };
+        out.set(7, Reading::Value(val));
+    });
+    let chunk = Span::new(0, last).unwrap();
+    let levels = level::build(chunk, &stream).unwrap();
+
+    let mut decoder = crate::stream::Decoder::default();
+    let mut pop = level::Population::default();
+    for (hour, bytes) in &stream {
+        let records = decoder.hour(*hour, bytes).unwrap();
+        pop.hour(*hour, &records);
+        let want = match *hour {
+            0..10 => v_mid,
+            10..300 => v_hi,
+            300..4_100 => v_lo,
+            _ => v_max,
+        };
+        assert_eq!(pop.state[&7].scaled_by(scale), Fixed::from_ratio(i128::from(want), 32_768), "hour {hour}");
+    }
+
+    let got = read(std::slice::from_ref(&levels)).unwrap();
+    let b_shift4 = &got[&(0, 0)][&7];
+    assert_eq!(b_shift4.sum.extent(), (v_mid, v_hi));
+    assert_eq!(b_shift4.sum.summary_at(scale).min, scale.plotted(v_mid));
+    assert_eq!(b_shift4.sum.summary_at(scale).max, scale.plotted(v_hi));
+    assert_eq!(b_shift4.end.scaled_by(scale), Fixed::from_ratio(i128::from(v_hi), 32_768));
+
+    let b_shift8 = &got[&(1, 1)][&7];
+    assert_eq!(b_shift8.sum.extent(), (v_lo, v_hi));
+    assert_eq!(b_shift8.end.scaled_by(scale), Fixed::from_ratio(i128::from(v_lo), 32_768));
+
+    let b_shift12 = &got[&(2, 0)][&7];
+    assert_eq!(b_shift12.sum.extent(), (v_lo, v_hi));
+    assert_eq!(b_shift12.sum.summary_at(scale).first, scale.plotted(v_mid));
+    assert_eq!(b_shift12.sum.summary_at(scale).last, scale.plotted(v_lo));
+
+    let b_shift12_tail = &got[&(2, 1)][&7];
+    assert_eq!(b_shift12_tail.sum.extent(), (v_lo, v_max));
+    assert_eq!(b_shift12_tail.end.scaled_by(scale), Fixed::from_ratio(i128::from(v_max), 32_768));
+
+    struct SliceSource {
+        chunks: Vec<Span>,
+        hours: Vec<(i32, Vec<u8>)>,
+        levels: [Vec<(i32, Vec<u8>)>; LEVELS.len()],
+    }
+    impl crate::chart_read::Source for SliceSource {
+        fn chunks(&self) -> &[Span] {
+            &self.chunks
+        }
+        fn hours(&mut self, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+            let shows = through.min(self.chunks[0].last());
+            self.hours.iter().filter(|(h, _)| (from..=shows).contains(h)).for_each(|(h, b)| each(*h, b));
+            Ok(shows)
+        }
+        fn level(&mut self, level: usize, _: usize, from: i32, through: i32, each: &mut dyn FnMut(i32, &[u8])) -> Result<i32, String> {
+            let span = level::level_span(self.chunks[0], LEVELS[level]);
+            let shows = through.min(span.last());
+            self.levels[level].iter().filter(|(b, _)| (from..=shows).contains(b)).for_each(|(b, bytes)| each(*b, bytes));
+            Ok(shows)
+        }
+    }
+
+    let mut source = SliceSource { chunks: vec![chunk], hours: stream, levels };
+    for shift in [0, 4, 8, 12] {
+        let read = crate::chart_read::read(&mut source, None, 0, last, shift).unwrap();
+        assert_eq!(read.edge.population.state[&7].scaled_by(scale), Fixed::from_ratio(i128::from(v_max), 32_768), "shift {shift} edge");
+        if shift == 12 {
+            assert_eq!(read.closed[0][&7].sum.extent(), (v_lo, v_hi));
+        }
+    }
+}
