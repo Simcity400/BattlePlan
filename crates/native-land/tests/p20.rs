@@ -487,6 +487,7 @@ fn land_battles_log_stored_bytes_and_version_pin() {
     let reg = Registration::Stream(&battles_log::DATASET);
     let instance = BATTLES_LOG.instance(BATTLES_LOG.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
+    bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 1, "PENDING");
 }
