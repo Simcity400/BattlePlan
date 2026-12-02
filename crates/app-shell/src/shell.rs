@@ -413,6 +413,8 @@ impl Shell {
         let text = Arc::new(TextSystem::new());
         let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).map_err(|error| error.to_string())?;
         let map_wake = Arc::clone(&wake);
+        let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
+        map.restyle(&styled.logical, &styled.logical_styles);
         let wake_pool = Arc::clone(&wake);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).max(1);
         let mut shell = Self {
@@ -427,7 +429,7 @@ impl Shell {
             styles,
             renderer,
             chrome,
-            map: crate::map::MapView::new(Arc::new(move |_: Duration| map_wake())),
+            map,
             dashboard: Dashboard::default(),
             pool: Pool::new(threads, wake_pool).map_err(|error| error.to_string())?,
             held: Vec::new(),
@@ -863,6 +865,7 @@ impl Shell {
         self.styles = styled.styles;
         self.revision = self.revision.wrapping_add(1);
         self.chrome.restyle(&styled.logical, &styled.logical_styles, crate::style::reduced(&settings));
+        self.map.restyle(&styled.logical, &styled.logical_styles);
         self.dress();
         self.redraw = true;
     }
