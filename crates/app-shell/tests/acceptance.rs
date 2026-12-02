@@ -1956,6 +1956,7 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
     let run = Run::new("drag");
     let recording = run.recording("campaign");
     fixture::install(&run);
+    prepared(&run, &recording);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
     let widget = probe["dashboard"]["widgets"].as_array().unwrap()[0].clone();
     let placement = widget["placement"].as_u64().unwrap();
