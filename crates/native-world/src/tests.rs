@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Registration, State};
-use replay_data::rows::{AirForcePartRow, AirForceTotalRow, CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyClassRow, NavyTotalRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
+use replay_data::rows::{AirForcePartRow, AirForceTotalRow, CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyClassRow, NavyTotalRow, NukeRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -835,6 +835,131 @@ fn navy_size_mix_projects_shares_from_baked_classes_and_matches_its_widget() {
     assert_eq!(integer(model.rows.cell(k00, dreadhull)), Some(6));
     let k05 = model.rows.position(&RowKey::from("K05#5")).unwrap();
     assert!(not_recorded(model.rows.cell(k05, skiff)).is_some_and(|why| why.contains("reconcile")));
+    let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K06")]))]).unwrap();
+    let model = widget_bars::project_population(&bind_fn(&only), &at10.table, &bars_pop, 10).unwrap();
+    assert_eq!(model.rows.len(), 1);
+    assert_eq!(model.rows.rows()[0].key.as_str(), "K06#6");
+}
+
+const ONE_NUKE: i64 = 100_000_000;
+
+fn nuclear_mix_campaign(count: u32, hours: u32, variant: Variant, include_tokens: bool) -> Campaign {
+    let id = move |slot: u32| variant.ids + slot;
+    let recording = recording(hours.div_ceil(720), |synthetic, h| {
+        let number = |slot: u32| if slot == 5 && h >= 60 { count } else { slot };
+        let holders: Vec<TagHolderRow> = (0..count).filter(|&slot| slot != 3 || !(30..50).contains(&h)).map(|slot| holder(&tag(number(slot)), number(slot), slot, id(slot))).collect();
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        let names: Vec<TagNameRow> = (0..=count).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
+        snapshot(synthetic, TableId::TagNames, &names);
+        if include_tokens {
+            let tokens = [
+                LexicalTokenRow { token: game_model::nukes::NUCLEAR_BOMB_TOKEN, literal: b"zq_flash_core".to_vec() },
+                LexicalTokenRow { token: game_model::nukes::THERMONUCLEAR_BOMB_TOKEN, literal: b"zq_sun_core".to_vec() },
+            ];
+            snapshot(synthetic, TableId::LexicalTokens, &tokens);
+        }
+        let step = i64::from(h / 30);
+        let mut nukes = Vec::new();
+        for slot in 0..count {
+            match slot {
+                0 => {
+                    nukes.push(NukeRow { country: id(slot), nuke_type: 0, amount_raw: (3 + step) * ONE_NUKE + ONE_NUKE / 2, ready: 1 });
+                    nukes.push(NukeRow { country: id(slot), nuke_type: 1, amount_raw: (2 + step) * ONE_NUKE, ready: 0 });
+                }
+                1 => {
+                    nukes.push(NukeRow { country: id(slot), nuke_type: 0, amount_raw: ONE_NUKE / 2, ready: 0 });
+                }
+                4 if h < 30 => {}
+                6 => {
+                    nukes.push(NukeRow { country: id(slot), nuke_type: 2, amount_raw: 4 * ONE_NUKE, ready: 0 });
+                }
+                _ => {
+                    nukes.push(NukeRow { country: id(slot), nuke_type: 0, amount_raw: (i64::from(slot) + 1 + step) * ONE_NUKE, ready: 0 });
+                }
+            }
+        }
+        if variant.stray {
+            nukes.push(NukeRow { country: id(STRAY), nuke_type: 0, amount_raw: 9 * ONE_NUKE, ready: 0 });
+        }
+        snapshot(synthetic, TableId::Nukes, &nukes);
+    });
+    let last = i32::try_from(hours).unwrap() - 1;
+    let stretches = if last >= 50 { vec![(0, 0, 44), (0, 50, last)] } else { vec![(0, 0, last)] };
+    let facts = dataset::Facts { names: Arc::new(mix_names()), ..dataset::Facts::default() };
+    Campaign { facts, recording, stretches, span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn nuclear_types_groups_by_ordinal_keys_by_holder_slot_and_is_pinned() {
+    let registration = Registration::Chain(&crate::nuclear_types::DATASET);
+    let instance = defaults(registration);
+    let ordinary = nuclear_mix_campaign(12, 120, ORDINARY, true);
+    let states = bake::testing::states(&ordinary, registration, &instance);
+    let at10 = &states[&10];
+    assert_eq!(at10.missing, None);
+    let col = |key: &str| at10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    assert_eq!(&*at10.table.columns()[col("part:0")].label, "Flash core");
+    assert_eq!(&*at10.table.columns()[col("part:1")].label, "Sun core");
+    assert_eq!(&*at10.table.columns()[col("part:2")].label, crate::nuclear_types::UNNAMED);
+    let row = |key: &str| at10.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key}"));
+    let k00 = row("K00#0");
+    assert_eq!(integer(at10.table.cell(k00, col("nukes"))), Some(5), "fractional amounts truncate to whole bombs and sum across types");
+    assert_eq!(integer(at10.table.cell(k00, col("part:0"))), Some(3));
+    assert_eq!(integer(at10.table.cell(k00, col("part:1"))), Some(2));
+    assert_eq!(at10.table.cell(k00, col("composition")), &Cell::Empty);
+    let k01 = row("K01#1");
+    assert_eq!(integer(at10.table.cell(k01, col("nukes"))), Some(0));
+    assert_eq!(integer(at10.table.cell(k01, col("part:0"))), Some(0));
+    assert!(at10.table.position(&RowKey::from("K04#4")).is_none(), "a country with no Nukes row before hour 30 has no row");
+    assert!(states[&35].table.position(&RowKey::from("K04#4")).is_some(), "slot 4 appears once Nukes holds a row");
+    let k06 = row("K06#6");
+    assert_eq!(integer(at10.table.cell(k06, col("part:2"))), Some(4));
+    assert_eq!(at10.population.unplaced, 1, "the stray id not held by any slot is counted unplaced");
+    assert!(states[&35].table.position(&RowKey::from("K03#3")).is_none());
+    assert_eq!(states[&35].population.unplaced, 2, "stray id plus unheld slot 3");
+    assert!(states[&47].missing.is_some());
+    assert!(states[&65].table.position(&RowKey::from("K12#5")).is_some());
+    let no_tokens = bake::testing::states(&nuclear_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
+    let unsplit = &no_tokens[&10];
+    assert_eq!(unsplit.missing, None);
+    assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str().contains("Lexical tokens not recorded")), "{:?}", unsplit.population.breakdown);
+    assert!(unsplit.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)));
+    let fixed = bake::testing::fixed_campaign();
+    let blind = bake::testing::states(&fixed, registration, &instance);
+    let recorded = &blind[&fixed.stretches[0].1];
+    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Nuclear stockpiles are not known at this hour")));
+    let rekeyed = bake::testing::stored_digest(&nuclear_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance, &[33, 70]);
+    let base = bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]);
+    assert_eq!(rekeyed, base, "world.nuclear-types is keyed by holder slot");
+    let no_stray = bake::testing::stored_digest(&nuclear_mix_campaign(12, 120, Variant { stray: false, ..ORDINARY }, true), registration, &instance, &[33, 70]);
+    assert_ne!(no_stray, base, "a stray country id changes Population.unplaced");
+    bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
+    bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 1, "12310 bytes f44420a0df5c0384b0ab0bf710e06a4717aa03717299e17a229200241224c4fa");
+}
+
+#[test]
+fn nuclear_arsenal_mix_projects_shares_from_baked_types_and_matches_its_widget() {
+    let view = &crate::nuclear_types::MIX;
+    let lines = &crate::lines::NUCLEAR_LINES;
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), (lines.kind, "mix", lines.title, "Mix", "Research", views::Family::Bars));
+    assert_eq!(view.hosted(), Ok(()));
+    let Program::Bars(bind_fn) = view.program else { panic!("nuclear-arsenal/mix is a bars view") };
+    let registration = Registration::Chain(&crate::nuclear_types::DATASET);
+    let states = bake::testing::states(&nuclear_mix_campaign(12, 120, ORDINARY, true), registration, &defaults(registration));
+    let at10 = &states[&10];
+    let pop = dataset::rows::population(at10);
+    let bars_pop = widget_bars::Population { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown };
+    let options = view.options([("top".to_owned(), OptionValue::Count(Some(12)))]).unwrap();
+    let model = widget_bars::project_population(&bind_fn(&options), &at10.table, &bars_pop, 10).unwrap();
+    assert_eq!(model.spec.0.form, widget_bars::Form::Shares);
+    let flash = model.rows.columns().iter().position(|c| &*c.label == "Flash core").expect("Flash core part column");
+    let sun = model.rows.columns().iter().position(|c| &*c.label == "Sun core").expect("Sun core part column");
+    let whole = model.rows.column(widget_bars::col::WHOLE).unwrap();
+    let k00 = model.rows.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!(integer(model.rows.cell(k00, whole)), Some(5));
+    assert_eq!(integer(model.rows.cell(k00, flash)), Some(3));
+    assert_eq!(integer(model.rows.cell(k00, sun)), Some(2));
     let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K06")]))]).unwrap();
     let model = widget_bars::project_population(&bind_fn(&only), &at10.table, &bars_pop, 10).unwrap();
     assert_eq!(model.rows.len(), 1);
