@@ -530,6 +530,73 @@ class ReleasePackWindowsTests(unittest.TestCase):
         self.assertEqual(manifest["entries"][8]["path"], "BattlePlan (Alpha).lnk")
         self.assertEqual(manifest["entries"][9]["path"], "BattlePlan Recorder (Alpha).lnk")
 
+    def test_real_setup_coordination_compiles_clean_with_zero_extra_plugins(self):
+        makensis = find_local_makensis()
+        seven_zip = rpw.find_seven_zip()
+        if makensis is None or seven_zip is None:
+            self.skipTest("makensis.exe or 7z.exe not present on this machine")
+
+        coord_path = ROOT / "packaging" / "windows" / "setup_coordination.nsh"
+        self.assertTrue(coord_path.is_file())
+        coord_text = coord_path.read_text(encoding="utf-8")
+        for hook in (
+            "BP_HOOK_INIT",
+            "BP_HOOK_GUIINIT",
+            "BP_HOOK_ABORT",
+            "BP_HOOK_PREINSTALL",
+            "BP_HOOK_POSTINSTALL",
+            "BP_HOOK_INSTFAILED",
+            "BP_HOOK_UN_INIT",
+            "BP_HOOK_PREUNINSTALL",
+            "BP_HOOK_POSTUNINSTALL",
+            "BP_HOOK_UNINSTFAILED",
+        ):
+            self.assertIn(f"!macro {hook}", coord_text)
+
+        prebuilt = create_synthetic_prebuilt(self.root / "bin-coord", "0.2.0-nightly.20261202.9", "Nightly")
+        dxc_zip = create_synthetic_dxc_zip(self.root / "dxc-coord.zip")
+        out_dir = self.root / "pack-coord"
+        manifest = rpw.pack_windows(
+            version="0.2.0-nightly.20261202.9",
+            out_dir=out_dir,
+            prebuilt_dir=prebuilt,
+            dxc_archive=dxc_zip,
+            makensis=makensis,
+            seven_zip=seven_zip,
+            allow_unpinned_fixtures=True,
+            coordination_include=coord_path,
+        )
+        internal_paths = sorted(item["path"] for item in manifest["nsis_internals"])
+        self.assertEqual(
+            internal_paths,
+            [
+                "$PLUGINSDIR/System.dll",
+                "$PLUGINSDIR/modern-wizard.bmp",
+                "$PLUGINSDIR/nsDialogs.dll",
+            ],
+        )
+        strict = subprocess.run(
+            [
+                str(makensis),
+                "/V2",
+                "/WX",
+                "/DBP_VERSION=0.2.0-nightly.20261202.9",
+                "/DBP_VI_VERSION=0.2.0.0",
+                "/DBP_CHANNEL_LABEL=Nightly",
+                "/DBP_OTHER_CHANNEL_LABEL=Alpha",
+                f"/DBP_STAGE_DIR={out_dir / 'stage'}",
+                f"/DBP_ICON={ROOT / 'packaging' / 'windows' / 'assets' / 'nightly.ico'}",
+                f"/DBP_OUT_FILE={self.root / 'strict-setup.exe'}",
+                f"/DBP_COORDINATION_INCLUDE={coord_path}",
+                str(ROOT / "packaging" / "windows" / "BattlePlan.nsi"),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(strict.returncode, 0, strict.stdout + strict.stderr)
+
     def test_refuses_writing_inside_user_battleplan_appdata(self):
         local = os.environ.get("LOCALAPPDATA")
         if not local:

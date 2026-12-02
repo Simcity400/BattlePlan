@@ -23,10 +23,10 @@ use windows_sys::Win32::{
 
 pub const CLOSE: u8 = b'C';
 pub const QUERY: u8 = b'Q';
-const CLOSING: u8 = b'Y';
-const REFUSED: u8 = b'N';
-const FREE: u8 = b'I';
-const BUSY: u8 = b'B';
+pub const CLOSING: u8 = b'Y';
+pub const REFUSED: u8 = b'N';
+pub const FREE: u8 = b'I';
+pub const BUSY: u8 = b'B';
 const WRITE_LIMIT: u32 = 2_000;
 const READ_BACK_LIMIT: u32 = 5_000;
 const RETRY_AFTER: u32 = 1_000;
@@ -36,13 +36,15 @@ fn close_reply(closing: Result<(), String>) -> (Vec<u8>, Option<Vec<u8>>) {
         Ok(()) => (vec![CLOSING], None),
         Err(reason) => (
             vec![REFUSED],
-            Some(reason.encode_utf16().flat_map(u16::to_le_bytes).collect()),
+            (!reason.is_empty())
+                .then(|| reason.encode_utf16().flat_map(u16::to_le_bytes).collect()),
         ),
     }
 }
 
 fn pipe_name(role: Role) -> io::Result<Vec<u16>> {
     let mut session = 0_u32;
+    // SAFETY: GetCurrentProcessId and ProcessIdToSessionId write into `session`.
     if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &raw mut session) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -58,7 +60,7 @@ struct Serving {
     finished: bool,
 }
 
-pub(crate) struct Server {
+pub struct Server {
     stop: HANDLE,
     serving: Mutex<Serving>,
     finished: Condvar,
@@ -85,7 +87,7 @@ impl Server {
         self.serving.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn stop(&self) {
+    pub fn stop(&self) {
         self.lock().stopping = true;
         // SAFETY: the event lives as long as the server.
         unsafe { SetEvent(self.stop) };
@@ -107,6 +109,11 @@ pub fn stop() {
     if let Some(server) = SERVED.get().and_then(Weak::upgrade) {
         server.stop();
     }
+}
+
+pub fn serve_pipe(name: &str, host: Arc<dyn Host>) -> io::Result<Arc<Server>> {
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    serve_on(&wide, host, |_| {})
 }
 
 enum Ended {
@@ -211,7 +218,7 @@ fn serve_on(name: &[u16], host: Arc<dyn Host>, publish: impl FnOnce(&Arc<Server>
             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
-            512,
+            2048,
             16,
             0,
             std::ptr::null(),
@@ -309,19 +316,12 @@ fn serve_until_stopped(pipe: &Pipe, server: &Server, host: &dyn Host) {
         }
     }
 }
-pub(crate) fn install_blocked(role: Role) -> Option<String> {
-    let name = match pipe_name(role) {
-        Ok(name) => name,
-        Err(error) => {
-            return Some(format!(
-                "{} isn’t responding, so the update can’t start yet. Try again in a moment: {error}",
-                role.app()
-            ));
-        }
-    };
+
+pub(crate) fn query_pipe(name: &[u16], app: &str) -> Option<String> {
     let mut reply = [0_u8; 512];
     let mut read = 0_u32;
     let request = QUERY;
+    // SAFETY: `name` is NUL-terminated UTF-16 and `reply` is a valid writable buffer for `CallNamedPipeW`.
     let answered = unsafe {
         CallNamedPipeW(
             name.as_ptr(),
@@ -334,30 +334,48 @@ pub(crate) fn install_blocked(role: Role) -> Option<String> {
         )
     } != 0;
     if !answered {
+        // SAFETY: reading last OS error right after a failed Win32 call.
         let error = unsafe { GetLastError() };
         if error == ERROR_FILE_NOT_FOUND {
             return None;
         }
         return Some(format!(
-            "{} isn’t responding, so the update can’t start yet. Try again in a moment: {}",
-            role.app(),
+            "{app} isn’t responding, so the update can’t start yet. Try again in a moment: {}",
             io::Error::from_raw_os_error(error as i32)
         ));
     }
     match reply[..read as usize].split_first() {
-        Some((&FREE, _)) => None,
-        Some((&BUSY, reason)) => Some(String::from_utf8_lossy(reason).into_owned()),
+        Some((&FREE, &[])) => None,
+        Some((&BUSY, reason)) if !reason.is_empty() => {
+            Some(String::from_utf8_lossy(reason).into_owned())
+        }
+        Some((&BUSY, _)) => Some(format!("{app} is busy, so the update can’t start yet.")),
         _ => Some(format!(
-            "{} gave an answer this version doesn’t understand.",
-            role.app()
+            "{app} gave an answer this version doesn’t understand."
         )),
     }
 }
 
+pub(crate) fn install_blocked(role: Role) -> Option<String> {
+    let name = match pipe_name(role) {
+        Ok(name) => name,
+        Err(error) => {
+            return Some(format!(
+                "{} isn’t responding, so the update can’t start yet. Try again in a moment: {error}",
+                role.app()
+            ));
+        }
+    };
+    query_pipe(&name, role.app())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CLOSE, serve_on};
-    use std::{ffi::c_void, sync::{Arc, Mutex, mpsc}};
+    use super::{BUSY, CLOSE, CLOSING, FREE, QUERY, REFUSED, query_pipe, serve_on};
+    use std::{
+        ffi::c_void,
+        sync::{Arc, Mutex, mpsc},
+    };
     use windows_sys::Win32::{
         Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
         Storage::FileSystem::{
@@ -372,15 +390,22 @@ mod tests {
 
     const REFUSAL: &str = "BattlePlan has unsaved changes. Save or discard them in BattlePlan, then restart to update.";
 
-    struct App(Result<(), String>);
+    struct App {
+        busy: Option<String>,
+        close: Result<(), String>,
+    }
 
     impl crate::Host for App {
+        fn busy(&self) -> Option<String> {
+            self.busy.clone()
+        }
+
         fn install(&self, _: crate::Launch) -> Result<(), String> {
             unreachable!("no install in these tests")
         }
 
         fn close_for_update(&self) -> Result<(), String> {
-            self.0.clone()
+            self.close.clone()
         }
 
         fn write_preference(&self, _: &std::path::Path, _: &[u8]) -> std::io::Result<Option<String>> {
@@ -416,10 +441,29 @@ mod tests {
             .collect()
     }
 
+    fn raw_call(name: &[u16], request: u8) -> Option<Vec<u8>> {
+        let mut reply = [0_u8; 512];
+        let mut read = 0_u32;
+        // SAFETY: `name` is NUL-terminated UTF-16 and `reply` is valid writable memory.
+        let answered = unsafe {
+            CallNamedPipeW(
+                name.as_ptr(),
+                (&raw const request).cast(),
+                1,
+                reply.as_mut_ptr().cast(),
+                reply.len() as u32,
+                &raw mut read,
+                NMPWAIT_WAIT_FOREVER,
+            )
+        } != 0;
+        answered.then(|| reply[..read as usize].to_vec())
+    }
+
     fn older_setup(name: &[u16]) -> Option<u8> {
         let mut reply = [0_u8; 4];
         let mut read = 0_u32;
         let request = CLOSE;
+        // SAFETY: `name` is NUL-terminated UTF-16 and `reply` is valid writable memory.
         let answered = unsafe {
             CallNamedPipeW(
                 name.as_ptr(),
@@ -435,9 +479,10 @@ mod tests {
     }
 
     fn setup(name: &[u16]) -> (u8, Option<String>) {
-        unsafe { WaitNamedPipeW(name.as_ptr(), NMPWAIT_WAIT_FOREVER) };
-        let pipe = unsafe {
-            CreateFileW(
+        // SAFETY: standard Win32 client sequence over the test pipe name.
+        unsafe {
+            WaitNamedPipeW(name.as_ptr(), NMPWAIT_WAIT_FOREVER);
+            let pipe = CreateFileW(
                 name.as_ptr(),
                 GENERIC_READ | GENERIC_WRITE,
                 0,
@@ -445,16 +490,14 @@ mod tests {
                 OPEN_EXISTING,
                 0,
                 std::ptr::null_mut(),
-            )
-        };
-        assert_ne!(pipe, INVALID_HANDLE_VALUE, "setup reaches the app’s pipe");
-        let mode = PIPE_READMODE_MESSAGE;
-        unsafe { SetNamedPipeHandleState(pipe, &raw const mode, std::ptr::null(), std::ptr::null()) };
-        let request = CLOSE;
-        let mut status = [0_u8; 4];
-        let mut read = 0_u32;
-        let answered = unsafe {
-            TransactNamedPipe(
+            );
+            assert_ne!(pipe, INVALID_HANDLE_VALUE, "setup reaches the app’s pipe");
+            let mode = PIPE_READMODE_MESSAGE;
+            SetNamedPipeHandleState(pipe, &raw const mode, std::ptr::null(), std::ptr::null());
+            let request = CLOSE;
+            let mut status = [0_u8; 4];
+            let mut read = 0_u32;
+            let answered = TransactNamedPipe(
                 pipe,
                 (&raw const request).cast::<c_void>(),
                 1,
@@ -462,26 +505,30 @@ mod tests {
                 4,
                 &raw mut read,
                 std::ptr::null_mut(),
-            )
-        } != 0;
-        assert!(answered && read == 1, "the first answer is one byte");
-        let mut reason = [0_u16; 1023];
-        let mut read = 0_u32;
-        let explained = status[0] == b'N'
-            && unsafe {
-                ReadFile(
+            ) != 0;
+            assert!(answered && read == 1, "the first answer is one byte");
+            let mut reason = [0_u16; 1023];
+            let mut read = 0_u32;
+            let explained = status[0] == REFUSED
+                && ReadFile(
                     pipe,
                     reason.as_mut_ptr().cast(),
                     2046,
                     &raw mut read,
                     std::ptr::null_mut(),
-                )
-            } != 0;
-        unsafe { CloseHandle(pipe) };
-        (status[0], explained.then(|| String::from_utf16_lossy(&reason[..read as usize / 2])))
+                ) != 0;
+            CloseHandle(pipe);
+            let text = explained.then(|| {
+                let units = &reason[..read as usize / 2];
+                assert_ne!(units.last().copied(), Some(0), "no NUL terminator on wire");
+                String::from_utf16_lossy(units)
+            });
+            (status[0], text)
+        }
     }
 
     fn older_app(name: &[u16], answer: u8) {
+        // SAFETY: creates a single-use test pipe served on a background thread.
         let pipe = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -500,6 +547,7 @@ mod tests {
             let pipe = pipe as *mut c_void;
             let mut request = [0_u8; 16];
             let (mut read, mut written) = (0_u32, 0_u32);
+            // SAFETY: owns `pipe` exclusively on this thread until closed below.
             unsafe {
                 ConnectNamedPipe(pipe, std::ptr::null_mut());
                 ReadFile(pipe, request.as_mut_ptr(), 16, &raw mut read, std::ptr::null_mut());
@@ -514,13 +562,47 @@ mod tests {
     #[test]
     fn an_older_setup_reads_the_one_byte_answer_and_this_setup_also_reads_the_refusal() {
         let name = pipe("refusing");
-        serve_on(&name, Arc::new(App(Err(REFUSAL.into()))), |_| {}).unwrap();
-        assert_eq!(older_setup(&name), Some(b'N'), "an older setup’s four-byte read takes the refusal");
-        assert_eq!(setup(&name), (b'N', Some(REFUSAL.to_owned())), "this setup reads the reason after it");
+        let server = serve_on(
+            &name,
+            Arc::new(App { busy: Some(REFUSAL.into()), close: Err(REFUSAL.into()) }),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(older_setup(&name), Some(REFUSED), "an older setup’s four-byte read takes the refusal");
+        assert_eq!(setup(&name), (REFUSED, Some(REFUSAL.to_owned())), "this setup reads the reason after it");
+        server.stop();
+
         let name = pipe("closing");
-        serve_on(&name, Arc::new(App(Ok(()))), |_| {}).unwrap();
-        assert_eq!(older_setup(&name), Some(b'Y'));
-        assert_eq!(setup(&name), (b'Y', None));
+        let server = serve_on(&name, Arc::new(App { busy: None, close: Ok(()) }), |_| {}).unwrap();
+        assert_eq!(older_setup(&name), Some(CLOSING));
+        assert_eq!(setup(&name), (CLOSING, None));
+        server.stop();
+    }
+
+    #[test]
+    fn query_returns_idle_or_busy_utf8_without_terminator_and_unknown_requests_receive_no_reply() {
+        let idle_name = pipe("query-idle");
+        let idle = serve_on(&idle_name, Arc::new(App { busy: None, close: Ok(()) }), |_| {}).unwrap();
+        assert_eq!(raw_call(&idle_name, QUERY), Some(vec![FREE]));
+        assert_eq!(query_pipe(&idle_name, "BattlePlan"), None);
+        assert_eq!(raw_call(&idle_name, b'?'), None, "unknown request receives no reply");
+        assert_eq!(raw_call(&idle_name, QUERY), Some(vec![FREE]), "server stays healthy after unknown byte");
+        idle.stop();
+
+        let busy_name = pipe("query-busy");
+        let busy = serve_on(
+            &busy_name,
+            Arc::new(App { busy: Some(REFUSAL.into()), close: Err(REFUSAL.into()) }),
+            |_| {},
+        )
+        .unwrap();
+        let bytes = raw_call(&busy_name, QUERY).unwrap();
+        assert_eq!(bytes[0], BUSY);
+        assert_ne!(bytes.last().copied(), Some(0), "UTF-8 busy reason carries no NUL terminator");
+        assert_eq!(&bytes[1..], REFUSAL.as_bytes());
+        assert_eq!(query_pipe(&busy_name, "BattlePlan").as_deref(), Some(REFUSAL));
+        assert_eq!(raw_call(&busy_name, b'Z'), None, "unknown request receives no reply");
+        busy.stop();
     }
 
     #[test]
@@ -538,7 +620,7 @@ mod tests {
             }
             assert!(!stopping.is_finished(), "stop waits for the transaction it can no longer refuse");
             release.send(()).unwrap();
-            assert_eq!(reader.join().unwrap(), (b'Y', None), "setup reads the Y its close was owed");
+            assert_eq!(reader.join().unwrap(), (CLOSING, None), "setup reads the Y its close was owed");
             stopping.join().unwrap();
         });
         assert_eq!(older_setup(&name), None, "nothing is accepted once the pipe has stopped");
@@ -547,7 +629,7 @@ mod tests {
     #[test]
     fn an_idle_pipe_stops_at_once_and_a_client_that_never_reads_doesnt_hold_it() {
         let name = pipe("idle");
-        let server = serve_on(&name, Arc::new(App(Ok(()))), |_| {}).unwrap();
+        let server = serve_on(&name, Arc::new(App { busy: None, close: Ok(()) }), |_| {}).unwrap();
         server.stop();
         assert_eq!(older_setup(&name), None);
     }
@@ -555,7 +637,7 @@ mod tests {
     #[test]
     fn this_setup_reads_an_older_apps_one_byte_refusal_and_names_its_own_reason() {
         let name = pipe("older-app");
-        older_app(&name, b'N');
-        assert_eq!(setup(&name), (b'N', None), "the older app sends no reason, and setup isn’t left waiting for one");
+        older_app(&name, REFUSED);
+        assert_eq!(setup(&name), (REFUSED, None), "the older app sends no reason, and setup isn’t left waiting for one");
     }
 }
