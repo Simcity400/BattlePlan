@@ -138,7 +138,7 @@ fn cases() -> u32 {
     std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48)
 }
 
-const SHARDS: usize = 8;
+const SHARDS: usize = 24;
 
 fn shard(of: usize) -> Vec<(Registration, Instance)> {
     all_units().into_iter().enumerate().filter(|(at, _)| at % SHARDS == of).map(|(_, unit)| unit).collect()
@@ -170,6 +170,22 @@ stored_state! {
     a_datasets_stored_state_is_a_function_of_the_recording_5: 5,
     a_datasets_stored_state_is_a_function_of_the_recording_6: 6,
     a_datasets_stored_state_is_a_function_of_the_recording_7: 7,
+    a_datasets_stored_state_is_a_function_of_the_recording_8: 8,
+    a_datasets_stored_state_is_a_function_of_the_recording_9: 9,
+    a_datasets_stored_state_is_a_function_of_the_recording_10: 10,
+    a_datasets_stored_state_is_a_function_of_the_recording_11: 11,
+    a_datasets_stored_state_is_a_function_of_the_recording_12: 12,
+    a_datasets_stored_state_is_a_function_of_the_recording_13: 13,
+    a_datasets_stored_state_is_a_function_of_the_recording_14: 14,
+    a_datasets_stored_state_is_a_function_of_the_recording_15: 15,
+    a_datasets_stored_state_is_a_function_of_the_recording_16: 16,
+    a_datasets_stored_state_is_a_function_of_the_recording_17: 17,
+    a_datasets_stored_state_is_a_function_of_the_recording_18: 18,
+    a_datasets_stored_state_is_a_function_of_the_recording_19: 19,
+    a_datasets_stored_state_is_a_function_of_the_recording_20: 20,
+    a_datasets_stored_state_is_a_function_of_the_recording_21: 21,
+    a_datasets_stored_state_is_a_function_of_the_recording_22: 22,
+    a_datasets_stored_state_is_a_function_of_the_recording_23: 23,
 }
 
 #[test]
@@ -609,14 +625,43 @@ fn running_units() -> Vec<(Registration, Instance)> {
         .collect()
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
-    #[test]
-    fn a_running_total_carried_from_chunk_to_chunk_stores_what_continuous_folding_shows(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), present in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12) {
-        let campaign = plan.write();
-        let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
-        crate::carried::check(&campaign, &running_units(), &Carrying { cuts: &cuts, present: &present, kill: kill.0.then_some((kill.1, kill.2)), commit }).map_err(TestCaseError::fail)?;
-    }
+const RUNNING_SHARDS: usize = 6;
+
+fn running_shard(of: usize) -> Vec<(Registration, Instance)> {
+    running_units().into_iter().enumerate().filter(|(at, _)| at % RUNNING_SHARDS == of).map(|(_, unit)| unit).collect()
+}
+
+macro_rules! running_total {
+    ($($name:ident: $of:expr),* $(,)?) => {
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
+            $(
+                #[test]
+                fn $name(plan in plans(), cuts in proptest::collection::vec(any::<u8>(), 0..4), present in proptest::collection::vec(any::<u8>(), 0..5), kill in (any::<bool>(), any::<u8>(), any::<u8>()), commit in 1u8..12) {
+                    let campaign = plan.write();
+                    let cuts: Vec<i32> = cuts.into_iter().map(i32::from).collect();
+                    crate::carried::check(&campaign, &running_shard($of), &Carrying { cuts: &cuts, present: &present, kill: kill.0.then_some((kill.1, kill.2)), commit }).map_err(TestCaseError::fail)?;
+                }
+            )*
+        }
+    };
+}
+
+running_total! {
+    a_running_total_carried_from_chunk_to_chunk_stores_what_continuous_folding_shows_0: 0,
+    a_running_total_carried_from_chunk_to_chunk_stores_what_continuous_folding_shows_1: 1,
+    a_running_total_carried_from_chunk_to_chunk_stores_what_continuous_folding_shows_2: 2,
+    a_running_total_carried_from_chunk_to_chunk_stores_what_continuous_folding_shows_3: 3,
+    a_running_total_carried_from_chunk_to_chunk_stores_what_continuous_folding_shows_4: 4,
+    a_running_total_carried_from_chunk_to_chunk_stores_what_continuous_folding_shows_5: 5,
+}
+
+#[test]
+fn every_running_unit_is_in_exactly_one_shard_of_the_running_total_property() {
+    let all = running_units().len();
+    let sharded: usize = (0..RUNNING_SHARDS).map(|of| running_shard(of).len()).sum();
+    assert_eq!(sharded, all, "the shards of the running-total property cover every running unit once");
+    assert!((0..RUNNING_SHARDS).all(|of| !running_shard(of).is_empty()), "no shard is empty: {all} units over {RUNNING_SHARDS} shards");
 }
 
 #[test]
