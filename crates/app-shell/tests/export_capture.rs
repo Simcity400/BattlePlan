@@ -297,7 +297,7 @@ fn composed_4k_target_matches_screen_graph_with_zero_differing_pixels_and_record
     let scene_mem = export_renderer.memory();
     ledger.gpu.sync_render_target("export-4k-target", Some(&export_target));
     ledger.gpu.sync_readback_slot("export-4k-staging", &slot);
-    ledger.gpu.record_scene_renderer("export-4k-scene", &scene_mem);
+    ledger.gpu.record_scene_renderer("export-4k-scene", &scene_mem.gpu);
     let render_sample = ledger.record_sample(
         ExportPhase::RenderEncode,
         "after-4k-draw-and-readback",
