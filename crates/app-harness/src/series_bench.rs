@@ -94,6 +94,7 @@ fn recording(lines: usize, hourly: bool, years: i32) -> (Memory, Span) {
 fn held_value(held: &Held) -> Value {
     match held {
         Held::Value(v) => Value::known(Fixed::integer(i128::from(*v))),
+        Held::AtLeast(v, why) => Value::partial(Fixed::integer(i128::from(*v)), Reason::new(why.as_ref()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed")), widget_core::Bound::AtLeast),
         Held::Missing(why) => Value::NotRecorded(Reason::new(why.as_ref()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed"))),
         Held::Dark(dark) => Value::NotRecorded(Reason::new(dark.reason().as_ref()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed"))),
         Held::Absent => Value::NotApplicable(Reason::new(ABSENT).expect("fixed")),

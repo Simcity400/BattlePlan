@@ -89,8 +89,8 @@ fn measure_a_five_year_stretch_baked_as_the_app_bakes_it() {
     let span = campaign.opened.span;
     let from = span.last() - 30 * 24;
     let (instances, registered) = defaults(|_| true);
-    let (without, kept) = defaults(|r| r.seed() != Seed::RunStart);
-    let running: Vec<String> = registered.iter().filter(|r| r.seed() == Seed::RunStart).map(|r| r.name().to_owned()).collect();
+    let (without, kept) = defaults(|r| r.seed() == Seed::HourBefore);
+    let running: Vec<String> = registered.iter().filter(|r| r.seed() != Seed::HourBefore).map(|r| r.name().to_owned()).collect();
     eprintln!("stretch {} hours, {} chunks, {} instances, {} of them seed from the run start: {running:?}", dataset::hours(span), dataset::chunks(span).len(), instances.len(), running.len());
     let per = |folded: u64, n: usize| folded as f64 / (dataset::hours(span) as f64 * n as f64);
     for (case, shown) in [("a page of factories and army shown", &["world.factories", "land.army"][..]), ("a page with power spending shown", &["world.factories", "politics.power-spending"][..])] {

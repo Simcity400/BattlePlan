@@ -223,6 +223,24 @@ fn command_power_view_shows_chosen_countrys_value_and_ceiling_roles_and_steps() 
         Some(Answer::Listed { value: widget_core::Value::NotRecorded(why), .. }) if why.as_str().contains("Maximum command power")
     ));
 
+    let compared = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("MNN")])), ("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
+    let comparison = (stepping.project)(&compared, &slice_full, &beside, 10).unwrap();
+    let drawn: Vec<(String, Option<String>, Role, Paint)> = comparison.keys().map(|k| (k.as_str().to_owned(), comparison.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), comparison.role(k), comparison.paint(k))).collect();
+    assert_eq!(
+        drawn,
+        [
+            ("KRR~part0".to_owned(), Some("Korr Republic · Command power".to_owned()), Role::Primary, Paint::Series(0)),
+            ("KRR~part1".to_owned(), Some("Korr Republic · Maximum".to_owned()), Role::Ceiling, Paint::Series(0)),
+            ("MNN~part0".to_owned(), Some("Menn Directorate · Command power".to_owned()), Role::Primary, Paint::Series(1)),
+            ("MNN~part1".to_owned(), Some("Menn Directorate · Maximum".to_owned()), Role::Ceiling, Paint::Series(1)),
+        ],
+        "chosen countries are compared, each with its command power and its ceiling in its own colour"
+    );
+    assert!(matches!(
+        comparison.answer(&RowKey::new("MNN~part0"), 10),
+        Some(Answer::At { value, .. }) if value.measured() == Some(Fixed::new(7_000_000, 5).unwrap())
+    ));
+
     let mut read_early = dataset::chart_read::read(&mut source, None, 0, 6, 0).unwrap();
     let early_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_early.gains)
         .into_iter()

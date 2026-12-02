@@ -155,6 +155,8 @@ pub(crate) struct Readers<'a> {
     tables: Vec<(TableId, Vec<usize>, bool)>,
     maps: Vec<Vec<usize>>,
     from_start: bool,
+    branch: bool,
+    fed: Option<i32>,
     held: Option<Held>,
     identities: std::sync::Arc<Identities>,
     holder_tables: Option<[usize; 2]>,
@@ -193,10 +195,11 @@ impl<'a> Readers<'a> {
         let holder_fields = dataset::fold::HOLDER_TABLES.iter().map(declared).collect();
         let declares = |d: &Registration, holder: &dataset::fold::Input| d.inputs().iter().any(|input| input.table == holder.table && (input.keyed || !holder.keyed) && holder.columns.iter().all(|column| input.columns.contains(column)));
         let lends: Vec<bool> = datasets.iter().map(|d| dataset::fold::HOLDER_TABLES.iter().all(|holder| declares(d, holder))).collect();
-        let from_start = datasets.iter().any(|d| d.seed() == Seed::RunStart);
+        let from_start = datasets.iter().any(|d| d.seed() != Seed::HourBefore);
+        let branch = datasets.iter().any(|d| d.seed() == Seed::BranchStart);
         let at = |table: TableId| tables.iter().position(|(t, ..)| *t == table);
         let holder_tables = at(TableId::TagHolders).zip(at(TableId::TagNames)).map(|(tags, names)| [tags, names]).filter(|_| lends.contains(&true));
-        Self { recording, stretches, tables, maps, from_start, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holder_fields, holders: Holders::default(), fields, lends, warmed: Vec::new() }
+        Self { recording, stretches, tables, maps, from_start, branch, fed: None, held: None, identities: std::sync::Arc::clone(&facts.identities), holder_tables, holder_fields, holders: Holders::default(), fields, lends, warmed: Vec::new() }
     }
 
     #[cfg(test)]
@@ -262,6 +265,32 @@ impl Feed for Readers<'_> {
     }
 
     fn hour(&mut self, hour: i32, folds: &mut [Folding], costs: &mut [Cost]) -> io::Result<()> {
+        if self.branch {
+            let from = match self.fed {
+                Some(fed) if fed >= hour => return Err(io::Error::other(format!("a fold seeded from its branch's start has folded through hour {fed} and cannot go back to hour {hour}"))),
+                Some(fed) => fed + 1,
+                None => self.stretches.first().map_or(hour, |&(_, first, _)| first.min(hour)),
+            };
+            let ahead = Span::new(hour, hour).ok_or_else(|| io::Error::other("an hour is a span of one hour"))?;
+            let mut outputs = Outputs::default();
+            for passed in from..hour {
+                self.fold_hour(passed, folds, costs)?;
+                for (index, fold) in folds.iter_mut().enumerate() {
+                    if let Err(fault) = fold.take_hour(ahead, passed, &mut outputs)
+                        && !self.warmed.iter().any(|(at, _)| *at == index)
+                    {
+                        self.warmed.push((index, fault.to_string()));
+                    }
+                }
+            }
+            self.fed = Some(hour);
+        }
+        self.fold_hour(hour, folds, costs)
+    }
+}
+
+impl Readers<'_> {
+    fn fold_hour(&mut self, hour: i32, folds: &mut [Folding], costs: &mut [Cost]) -> io::Result<()> {
         let at = self.stretches.partition_point(|&(_, _, last)| last < hour);
         let Some(&(run, first, _)) = self.stretches.get(at).filter(|&&(_, first, _)| first <= hour) else {
             self.held = None;
