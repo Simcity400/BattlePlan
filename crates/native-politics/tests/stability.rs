@@ -211,6 +211,24 @@ fn stability_view_shows_chosen_countrys_stability_and_war_support_in_percent_and
         Some(Answer::Listed { value: widget_core::Value::NotRecorded(why), .. }) if why.as_str().contains("Stability")
     ));
 
+    let axis = &model.spec().axis;
+    assert_eq!((axis.min.map(Fixed::approx_f64), axis.max.map(Fixed::approx_f64)), (Some(0.0), Some(100.0)), "stability and war support run 0 to 100%");
+    let compared = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("MNN")]))]).unwrap();
+    let comparison = (stepping.project)(&compared, &slice_full, &beside, 10).unwrap();
+    let drawn: Vec<(String, Option<String>, Role, Paint)> = comparison.keys().map(|k| (k.as_str().to_owned(), comparison.name(k).and_then(TextValue::text).map(|t| t.as_str().to_owned()), comparison.role(k), comparison.paint(k))).collect();
+    assert_eq!(
+        drawn,
+        [
+            ("KRR~part0".to_owned(), Some("Korr Republic · Stability".to_owned()), Role::Primary, Paint::Series(0)),
+            ("KRR~part1".to_owned(), Some("Korr Republic · War support".to_owned()), Role::Comparison, Paint::Series(0)),
+            ("MNN~part0".to_owned(), Some("Menn Directorate · Stability".to_owned()), Role::Primary, Paint::Series(1)),
+            ("MNN~part1".to_owned(), Some("Menn Directorate · War support".to_owned()), Role::Comparison, Paint::Series(1)),
+        ],
+        "chosen countries are compared, each with stability and war support in its own colour, war support drawn as its comparison"
+    );
+    let axis = &comparison.spec().axis;
+    assert_eq!((axis.min.map(Fixed::approx_f64), axis.max.map(Fixed::approx_f64)), (Some(0.0), Some(100.0)), "a comparison keeps the axis");
+
     let mut read_early = dataset::chart_read::read(&mut source, None, 0, 6, 0).unwrap();
     let early_gains: Vec<(i32, views::Gain)> = std::mem::take(&mut read_early.gains)
         .into_iter()

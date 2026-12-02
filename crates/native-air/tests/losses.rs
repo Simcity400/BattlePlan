@@ -135,7 +135,7 @@ fn losses_dataset_aggregates_totals_causes_unattributed_overflow_refusals_rekey_
     ));
     assert_eq!(cell(h3, "KRR#0", DEALT_COL.key), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
     assert_eq!(h3.population.refused.as_ref().map(|r| r.as_str()), Some(UNATTRIBUTED));
-    assert!(matches!(stream.at(3, part_key(0, TAKEN_PART)), Held::Missing(why) if why.as_ref() == UNATTRIBUTED));
+    assert!(matches!(stream.at(3, part_key(0, TAKEN_PART)), Held::AtLeast(700_000, why) if why.as_ref() == UNATTRIBUTED), "unattributed losses keep the line as at least, like the table, never a break: {:?}", stream.at(3, part_key(0, TAKEN_PART)));
     assert_eq!(stream.at(3, part_key(0, DEALT_PART)), Held::Value(200_000));
 
     let h4 = &by_hour[&4];
@@ -198,7 +198,8 @@ fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
     for hour in 0..=2 {
         out.begin(hour);
         out.lit();
-        out.set(part_key(0, TAKEN_PART), dataset::stream::Reading::Value(700_000 + i64::from(hour) * 100_000));
+        let taken = 700_000 + i64::from(hour) * 100_000;
+        out.set(part_key(0, TAKEN_PART), if hour == 1 { dataset::stream::Reading::AtLeast(taken, Arc::from(UNATTRIBUTED)) } else { dataset::stream::Reading::Value(taken) });
         out.set(part_key(0, DEALT_PART), dataset::stream::Reading::Value(200_000));
         out.set(part_key(1, TAKEN_PART), dataset::stream::Reading::Value(100_000));
         out.set(part_key(1, DEALT_PART), dataset::stream::Reading::Value(500_000));
@@ -229,6 +230,14 @@ fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
     assert_eq!(taken_model.spec.0.measure.as_ref(), "Own losses");
     let taken_keys: Vec<String> = taken_model.keys().map(|k| k.as_str().to_owned()).collect();
     assert_eq!(taken_keys, vec!["KRR".to_owned(), "MNN".to_owned()], "a line is a country through its slots");
+    match taken_model.answer(&RowKey::from("KRR"), 1) {
+        Some(widget_time_chart::Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
+            assert_eq!(value.measured(), Some(Fixed::new(800_000, 5).unwrap()));
+            let spoken = widget_core::fact::printed(&value, &taken_model.spec.0.format).spoken;
+            assert!(spoken.starts_with("at least 8") && spoken.ends_with(UNATTRIBUTED), "an hour with unattributed losses is spoken as at least, with the reason: {spoken}");
+        }
+        other => panic!("an hour with unattributed losses is drawn as at least, never as a break: {other:?}"),
+    }
 
     let dealt_opts = losses_view::LINES
         .options([("measure".to_owned(), OptionValue::Choice(Arc::from("dealt")))])
@@ -255,7 +264,7 @@ fn losses_dataset_is_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&losses::DATASET);
     let instance = LOSSES.instance(LOSSES.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 7], 1, "9089 bytes d369328644d1137bafa8bc2e84d5bef594103653b6a262e53db749df0972baf7");
+    assert_pin(&campaign, reg, &instance, &[3, 7], 2, "PENDING");
 }
 
 fn bar_cell<'m>(model: &'m widget_bars::BarsModel, key: &str, col: &str) -> &'m Cell {
