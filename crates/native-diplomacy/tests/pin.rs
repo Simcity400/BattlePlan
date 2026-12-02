@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Names};
-use replay_data::rows::{AutonomyRow, CountryLinkRow, CountryRow, CountryWargoalRow, LexicalTokenRow, RelationOpinionRow, SliceReadRow, StateRow, SubjectRow, TableId, TagNameRow, WarOwnedRelationRow, WargoalJustificationRow, WargoalTargetRow};
+use replay_data::rows::{AutonomyRow, CountryLinkRow, CountryRow, CountryWargoalRow, LexicalTokenRow, MilitaryAidRow, Recorded, RelationOpinionRow, SliceReadRow, StateRow, SubjectRow, TableId, TagHolderRow, TagNameRow, WarOwnedRelationRow, WargoalJustificationRow, WargoalTargetRow};
 use timeline::Span;
 
 #[test]
@@ -169,4 +169,40 @@ fn diplomacy_war_goals_stored_bytes_and_version_pin() {
     let instance = native_diplomacy::war_goals::WAR_GOALS.instance(native_diplomacy::war_goals::WAR_GOALS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "10689 bytes 5ac56756b64d7e80bc608434cc978150b12030beb1b68407d1c14822337a2518");
+}
+
+fn synthetic_volunteers_campaign(countries: u32, hours: u32) -> Campaign {
+    let rec = recording(hours, |s, h| {
+        let day = i64::from(h / 24);
+        let mut rows = Vec::new();
+        for sender in 0..countries {
+            let host = (sender + 1) % countries;
+            if sender % 2 == 0 {
+                rows.push(MilitaryAidRow { sender, host, channel: MilitaryAidRow::VOLUNTEERS, divisions: Recorded::Value(2 + day) });
+            }
+            if sender % 3 == 0 {
+                rows.push(MilitaryAidRow { sender, host, channel: MilitaryAidRow::EXPEDITIONARIES, divisions: Recorded::Value(1 + i64::from(sender % 4)) });
+            }
+            if sender == countries - 1 && h >= 36 {
+                rows.push(MilitaryAidRow { sender, host: TagHolderRow::NONE, channel: MilitaryAidRow::VOLUNTEERS, divisions: Recorded::NotRecorded });
+            }
+        }
+        snapshot(s, TableId::MilitaryAid, &rows);
+    });
+    Campaign {
+        facts: Facts::default(),
+        recording: rec,
+        stretches: vec![(0, 0, hours as i32 - 1)],
+        span: Span::new(0, hours as i32 - 1).unwrap(),
+        witnessed: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn diplomacy_volunteers_stored_bytes_and_version_pin() {
+    let campaign = synthetic_volunteers_campaign(12, 72);
+    let registration = dataset::Registration::Chain(&native_diplomacy::volunteers::DATASET);
+    let instance = native_diplomacy::volunteers::VOLUNTEERS.instance(native_diplomacy::volunteers::VOLUNTEERS.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1676 bytes 8ba10a136055f33fe2eef4d89dbb686fba11397b682d2c209699f129653d929c");
 }
