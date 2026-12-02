@@ -408,7 +408,7 @@ pub(crate) fn check(gate: &Gate) -> Result<GateReport, ThemeError> {
     let mut held = |name: &'static str, w: f64, floor: f64| -> Result<bool, ThemeError> {
         let Some(&(_, at)) = gate.pending.iter().find(|(n, _)| *n == name) else { return Ok(false) };
         if w < at {
-            return Err(ThemeError::PendingBelowRecord { name, ratio: w as f32, at: at as f32 });
+            return Err(ThemeError::PendingBelowRecord { name, ratio: w as f32, at: at as f32, min: floor as f32 });
         }
         pending.push(PendingFigure { name, worst: w as f32, min: floor as f32 });
         Ok(true)
