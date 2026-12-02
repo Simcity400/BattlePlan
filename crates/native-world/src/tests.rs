@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Registration, State};
-use replay_data::rows::{AirForceTotalRow, CountryGameScoreRow, CountryNukeTotalRow, CountryRow, NavyTotalRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow};
+use replay_data::rows::{AirForcePartRow, AirForceTotalRow, CountryGameScoreRow, CountryNukeTotalRow, CountryRow, LexicalTokenRow, NavyTotalRow, Recorded, TableId, TagHolderRow, TagNameRow, TerritoryTotalRow, VariantDefinitionRow};
 use timeline::Span;
 use views::{OptionValue, Program, View};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
@@ -506,4 +506,186 @@ fn the_baked_territory_share_counts_the_land_no_country_holds_against_the_world(
     assert_eq!(parts.last(), Some(&("unheld".to_owned(), Some(900 - held))), "the world less every country's count");
     let (_, parts) = shares(&states[&20]);
     assert_eq!(parts.last(), Some(&("K03#3".to_owned(), None)), "a country not recorded comes last, and no land is claimed unheld");
+}
+
+fn mix_names() -> dataset::Names {
+    let mut names = dataset::Names::default();
+    names.insert("zq_skyblade", "Skyblade");
+    names.insert("zq_cloudram", "Cloudram");
+    names.insert("zq_skiff", "Skiff");
+    names.insert("zq_dreadhull", "Dreadhull");
+    names.insert("zq_flash_core", "Flash core");
+    names.insert("zq_sun_core", "Sun core");
+    names
+}
+
+fn air_mix_campaign(count: u32, hours: u32, variant: Variant, include_parts: bool) -> Campaign {
+    let id = move |slot: u32| variant.ids + slot;
+    let recording = recording(hours.div_ceil(720), |synthetic, h| {
+        let number = |slot: u32| if slot == 5 && h >= 60 { count } else { slot };
+        let holders: Vec<TagHolderRow> = (0..count).filter(|&slot| slot != 3 || !(30..50).contains(&h)).map(|slot| holder(&tag(number(slot)), number(slot), slot, id(slot))).collect();
+        snapshot(synthetic, TableId::TagHolders, &holders);
+        let names: Vec<TagNameRow> = (0..=count).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
+        snapshot(synthetic, TableId::TagNames, &names);
+        let tokens = [
+            LexicalTokenRow { token: 10, literal: b"zq_skyblade".to_vec() },
+            LexicalTokenRow { token: 11, literal: b"zq_cloudram".to_vec() },
+            LexicalTokenRow { token: 12, literal: b"zq_glider".to_vec() },
+        ];
+        snapshot(synthetic, TableId::LexicalTokens, &tokens);
+        let defs = [
+            VariantDefinitionRow { id: 101, equipment_token: 10, archetype_token: 10, ..Default::default() },
+            VariantDefinitionRow { id: 102, equipment_token: 10, archetype_token: 10, ..Default::default() },
+            VariantDefinitionRow { id: 103, equipment_token: 11, archetype_token: 11, ..Default::default() },
+            VariantDefinitionRow { id: 104, equipment_token: 12, archetype_token: 12, ..Default::default() },
+        ];
+        snapshot(synthetic, TableId::VariantDefinitions, &defs);
+        let step = h / 20;
+        let mut air = Vec::new();
+        let mut parts = Vec::new();
+        for slot in 0..count {
+            let total = match slot {
+                0 => value(30 + step * 3),
+                1 => value(0),
+                2 if (h / 10) % 3 == 1 => Recorded::NotRecorded,
+                2 => value(18 + step),
+                4 => value(25),
+                5 => value(40),
+                6 => value(15),
+                7 => value(20),
+                8 => value(14),
+                _ => value(10 + slot + step),
+            };
+            air.push(AirForceTotalRow { slot, roster_planes: total, ..Default::default() });
+            match slot {
+                0 => {
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(101), planes: value(12 + step) });
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(102), planes: value(8 + step) });
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(103), planes: value(10 + step) });
+                    parts.push(AirForcePartRow { slot, ownership: 1, variant: Some(103), planes: value(99) });
+                }
+                1 | 4 => {}
+                2 => {
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(101), planes: value(18 + step) });
+                }
+                5 => {
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(101), planes: value(30) });
+                }
+                6 => {
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: None, planes: value(10) });
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(999), planes: value(5) });
+                }
+                7 => {
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(101), planes: value(10) });
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(103), planes: Recorded::NotRecorded });
+                }
+                8 => {
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(104), planes: value(14) });
+                }
+                _ => {
+                    parts.push(AirForcePartRow { slot, ownership: 0, variant: Some(101), planes: value(10 + slot + step) });
+                }
+            }
+        }
+        snapshot(synthetic, TableId::AirForceTotals, &air);
+        if include_parts {
+            snapshot(synthetic, TableId::AirForceParts, &parts);
+        }
+    });
+    let last = i32::try_from(hours).unwrap() - 1;
+    let stretches = if last >= 50 { vec![(0, 0, 44), (0, 50, last)] } else { vec![(0, 0, last)] };
+    let facts = dataset::Facts { names: Arc::new(mix_names()), ..dataset::Facts::default() };
+    Campaign { facts, recording, stretches, span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pinned() {
+    let registration = Registration::Chain(&crate::air_force_parts::DATASET);
+    let instance = defaults(registration);
+    let ordinary = air_mix_campaign(12, 120, ORDINARY, true);
+    let states = bake::testing::states(&ordinary, registration, &instance);
+    let at10 = &states[&10];
+    assert_eq!(at10.missing, None);
+    let col = |key: &str| at10.table.column(key).unwrap_or_else(|| panic!("missing column {key}"));
+    assert_eq!(&*at10.table.columns()[col("part:zq_skyblade")].label, "Skyblade");
+    assert_eq!(&*at10.table.columns()[col("part:zq_cloudram")].label, "Cloudram");
+    assert_eq!(&*at10.table.columns()[col("part:zq_glider")].label, crate::air_force_parts::UNAVAILABLE);
+    assert_eq!(&*at10.table.columns()[col("part::not-identified")].label, crate::air_force_parts::UNIDENTIFIED_LABEL);
+    assert_eq!(&*at10.table.columns()[col("part::variant/999")].label, crate::air_force_parts::UNAVAILABLE);
+    let row = |key: &str| at10.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key}"));
+    let k00 = row("K00#0");
+    assert_eq!(integer(at10.table.cell(k00, col("planes"))), Some(30));
+    assert_eq!(integer(at10.table.cell(k00, col("part:zq_skyblade"))), Some(20), "two variants sharing an archetype sum into one part column");
+    assert_eq!(integer(at10.table.cell(k00, col("part:zq_cloudram"))), Some(10), "effective-ownership rows are excluded from roster mix");
+    assert_eq!(at10.table.cell(k00, col("composition")), &Cell::Empty);
+    let k01 = row("K01#1");
+    assert_eq!(integer(at10.table.cell(k01, col("planes"))), Some(0));
+    assert_eq!(integer(at10.table.cell(k01, col("part:zq_skyblade"))), Some(0), "a zero total with no part rows is zero across parts, not missing");
+    assert_eq!(at10.table.cell(k01, col("composition")), &Cell::Empty);
+    let k04 = row("K04#4");
+    assert_eq!(integer(at10.table.cell(k04, col("planes"))), Some(25));
+    assert!(not_recorded(at10.table.cell(k04, col("part:zq_skyblade"))).is_some_and(|why| why.contains("not recorded")), "missing breakdown leaves parts not recorded");
+    assert!(matches!(at10.table.cell(k04, col("composition")), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == crate::air_force_parts::NOT_SPLIT));
+    let k05 = row("K05#5");
+    assert_eq!(integer(at10.table.cell(k05, col("planes"))), Some(40));
+    assert!(not_recorded(at10.table.cell(k05, col("part:zq_skyblade"))).is_some_and(|why| why.contains("reconcile")), "unreconciled breakdown withholds parts with reason");
+    assert!(matches!(at10.table.cell(k05, col("composition")), Cell::Text(TextValue::NotRecorded(why)) if why.as_str() == crate::air_force_parts::NOT_RECONCILED));
+    let k06 = row("K06#6");
+    assert_eq!(integer(at10.table.cell(k06, col("part::not-identified"))), Some(10));
+    assert_eq!(integer(at10.table.cell(k06, col("part::variant/999"))), Some(5));
+    let k07 = row("K07#7");
+    assert_eq!(integer(at10.table.cell(k07, col("part:zq_skyblade"))), Some(10));
+    assert!(not_recorded(at10.table.cell(k07, col("part:zq_cloudram"))).is_some_and(|why| why.contains("not recorded")));
+    let at15 = &states[&15];
+    let k02 = at15.table.position(&RowKey::from("K02#2")).unwrap();
+    assert!(not_recorded(at15.table.cell(k02, at15.table.column("planes").unwrap())).is_some());
+    assert!(states[&35].table.position(&RowKey::from("K03#3")).is_none(), "unheld slot is omitted and counted unplaced");
+    assert_eq!(states[&35].population.unplaced, 1);
+    assert!(states[&47].missing.is_some(), "gap hour is refused");
+    assert!(states[&65].table.position(&RowKey::from("K12#5")).is_some(), "tag change on slot 5 rekeys the row");
+    let no_parts = bake::testing::states(&air_mix_campaign(12, 24, ORDINARY, false), registration, &instance);
+    let unsplit = &no_parts[&10];
+    assert_eq!(unsplit.missing, None, "missing AirForceParts keeps the country totals");
+    assert!(unsplit.population.breakdown.as_ref().is_some_and(|why| why.as_str().contains("Air force parts not recorded")), "missing AirForceParts refuses the breakdown by name: {:?}", unsplit.population.breakdown);
+    assert!(unsplit.table.columns().iter().all(|c| !c.key.starts_with(dataset::catalogue::PART)), "refused breakdown emits no part columns");
+    let fixed = bake::testing::fixed_campaign();
+    let blind = bake::testing::states(&fixed, registration, &instance);
+    let recorded = &blind[&fixed.stretches[0].1];
+    assert!(recorded.missing.as_deref().is_some_and(|why| why.starts_with("Air force totals are not known at this hour")));
+    let rekeyed = bake::testing::stored_digest(&air_mix_campaign(12, 120, Variant { ids: 7000, ..ORDINARY }, true), registration, &instance, &[33, 70]);
+    assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "air.force-parts is keyed by holder slot");
+    bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
+    bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 1, "17941 bytes 631c87bdfba00c9aed0a3efbbeff06f0af6445f65badf9172056c4af602558de");
+}
+
+#[test]
+fn air_force_size_mix_projects_shares_from_baked_parts_and_matches_its_widget() {
+    let view = &crate::air_force_parts::MIX;
+    let lines = &crate::lines::AIR_FORCE_LINES;
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group, view.family), (lines.kind, "mix", lines.title, "Mix", "Air", views::Family::Bars));
+    assert_eq!(view.hosted(), Ok(()));
+    let Program::Bars(bind_fn) = view.program else { panic!("air-force-size/mix is a bars view") };
+    let registration = Registration::Chain(&crate::air_force_parts::DATASET);
+    let states = bake::testing::states(&air_mix_campaign(12, 120, ORDINARY, true), registration, &defaults(registration));
+    let at10 = &states[&10];
+    let pop = dataset::rows::population(at10);
+    let bars_pop = widget_bars::Population { refused: pop.refused, unplaced: pop.unplaced, breakdown: pop.breakdown };
+    let options = view.options([("top".to_owned(), OptionValue::Count(Some(12)))]).unwrap();
+    let model = widget_bars::project_population(&bind_fn(&options), &at10.table, &bars_pop, 10).unwrap();
+    assert_eq!(model.spec.0.form, widget_bars::Form::Shares);
+    let skyblade = model.rows.columns().iter().position(|c| &*c.label == "Skyblade").expect("Skyblade part column");
+    let cloudram = model.rows.columns().iter().position(|c| &*c.label == "Cloudram").expect("Cloudram part column");
+    let whole = model.rows.column(widget_bars::col::WHOLE).unwrap();
+    let k00 = model.rows.position(&RowKey::from("K00#0")).unwrap();
+    assert_eq!(integer(model.rows.cell(k00, whole)), Some(30));
+    assert_eq!(integer(model.rows.cell(k00, skyblade)), Some(20));
+    assert_eq!(integer(model.rows.cell(k00, cloudram)), Some(10));
+    let k05 = model.rows.position(&RowKey::from("K05#5")).unwrap();
+    assert_eq!(integer(model.rows.cell(k05, whole)), Some(40));
+    assert!(not_recorded(model.rows.cell(k05, skyblade)).is_some_and(|why| why.contains("reconcile")));
+    let only = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("K06")]))]).unwrap();
+    let model = widget_bars::project_population(&bind_fn(&only), &at10.table, &bars_pop, 10).unwrap();
+    assert_eq!(model.rows.len(), 1);
+    assert_eq!(model.rows.rows()[0].key.as_str(), "K06#6");
 }
