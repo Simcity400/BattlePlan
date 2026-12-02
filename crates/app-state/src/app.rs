@@ -7,11 +7,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::bake::{BakeEffect, BakeEvent, Bakes, Chain, Holding, Order, Part, Wants};
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
+use crate::details::{Details, DetailsEffect, DetailsEvent, Origin};
 use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
 use crate::export::{Export, ExportEffect, ExportEvent, Exporting, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent};
-use crate::input::{Input, InputEffect, InputEvent, Shortcut};
+use crate::input::{Input, InputEffect, InputEvent, Shortcut, Surface};
 use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
 use crate::library::{Library, LibraryEffect, LibraryEvent};
@@ -89,6 +90,7 @@ pub enum AppEvent {
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
     Input(InputEvent),
+    Details(DetailsEvent),
     Visible(bool),
     Width(u32),
     Tick(f64),
@@ -151,6 +153,7 @@ impl AppEvent {
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
             AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::Input(_) => "input",
+            AppEvent::Details(_) => "details",
             AppEvent::Visible(_) => "visibility",
             AppEvent::Width(_) => "width",
             AppEvent::Tick(_) => "tick",
@@ -182,6 +185,7 @@ pub struct App {
     session: Folders,
     theme: ThemeEditor,
     input: Input,
+    details: Details,
     width: u32,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
     maps: BTreeMap<MapSurface, Map>,
@@ -238,6 +242,7 @@ impl App {
             session,
             theme: ThemeEditor::Closed,
             input: Input::default(),
+            details: Details::default(),
             width: crate::layout::BREAKPOINTS[0].0,
             headers: BTreeMap::new(),
             maps: BTreeMap::new(),
@@ -359,6 +364,10 @@ impl App {
 
     pub fn input(&self) -> &Input {
         &self.input
+    }
+
+    pub fn details(&self) -> &Details {
+        &self.details
     }
 
     pub fn header(&self, role: Role) -> Option<&Header> {
@@ -494,6 +503,7 @@ impl App {
     fn settle(&mut self, shown: Shown, at: Option<(u64, i32)>, settings: &Settings, effects: &mut Vec<AppEffect>) {
         self.follow_settings(settings, effects);
         self.follow_shown(shown, effects);
+        self.follow_details(effects);
         self.follow_export(effects);
         loop {
             self.follow_layout_save(effects);
@@ -506,6 +516,59 @@ impl App {
         self.follow_header(at, effects);
         self.follow_maps(effects);
         self.follow_grab(effects);
+    }
+
+    fn follow_details(&mut self, effects: &mut Vec<AppEffect>) {
+        let shown = self.shown().map(|(recording, revision, branch)| crate::details::Shown { recording, revision, branch });
+        if self.details.shown() != shown.as_ref() {
+            let done = self.details.step(DetailsEvent::Shown(shown)).effects();
+            for effect in done {
+                self.detail_effect(effect, effects);
+            }
+        }
+    }
+
+    fn detailed(&mut self, event: DetailsEvent) -> Outcome<AppEffect> {
+        let done = match self.details.step(event).split() {
+            Ok(done) => done,
+            Err(outcome) => return outcome,
+        };
+        let mut out = Vec::new();
+        for effect in done {
+            self.detail_effect(effect, &mut out);
+        }
+        Outcome::Applied(out)
+    }
+
+    fn detail_effect(&mut self, effect: DetailsEffect, out: &mut Vec<AppEffect>) {
+        let focus = |app: &mut App, to: Surface, out: &mut Vec<AppEffect>| out.extend(app.input.step(InputEvent::Focus(to)).effects().into_iter().map(AppEffect::Input));
+        match effect {
+            DetailsEffect::Focus(id) => focus(self, Surface::Detail(id), out),
+            DetailsEffect::Closed { ids, back } => {
+                if let Surface::Detail(at) = self.input.focus()
+                    && ids.contains(&at)
+                {
+                    let to = self.returned(back);
+                    focus(self, to, out);
+                }
+            }
+            DetailsEffect::Pause => {
+                let _ = self.playback.step(PlaybackEvent::Pause);
+            }
+            DetailsEffect::Resume => {
+                let _ = self.playback.step(PlaybackEvent::Play);
+            }
+        }
+    }
+
+    fn returned(&self, back: Origin) -> Surface {
+        match back {
+            Origin::Widget { placement, .. } if self.pages.placement(placement).is_some() => Surface::Widget(placement),
+            Origin::Widget { .. } if self.location == Location::Analytics => Surface::Dashboard,
+            Origin::Detail { id, .. } if self.details.window(id).is_some() => Surface::Detail(id),
+            Origin::Map if self.location == Location::Map => Surface::Map(0),
+            Origin::Widget { .. } | Origin::Detail { .. } | Origin::Map | Origin::Chrome => Surface::Chrome,
+        }
     }
 
     fn map_shown(&self) -> bool {
@@ -754,7 +817,18 @@ impl App {
             AppEvent::LayoutsWrite(event) => self.layouts.step(event).map(AppEffect::Layouts),
             AppEvent::SettingsWrite(event) => self.settings.step(event).map(AppEffect::Settings),
             AppEvent::Playback(PlaybackEvent::Open { .. } | PlaybackEvent::Close) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Playback(event) => self.playback.step(event).map(|never| match never {}),
+            AppEvent::Playback(event) => {
+                if matches!(event, PlaybackEvent::Play | PlaybackEvent::Pause | PlaybackEvent::Toggle) {
+                    let _ = self.details.step(DetailsEvent::Transport);
+                }
+                self.playback.step(event).map(|never| match never {})
+            }
+            AppEvent::Details(DetailsEvent::Shown(_) | DetailsEvent::Transport) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Details(DetailsEvent::Open(mut opening)) => {
+                opening.playing = self.sample().is_some_and(|sample| sample.playing);
+                self.detailed(DetailsEvent::Open(opening))
+            }
+            AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Pages(PagesEvent::Edit | PagesEvent::Move(..) | PagesEvent::Resize(..)) if crate::layout::narrow(self.width) => Outcome::refuse(crate::layout::WIDEN_TO_EDIT),
             AppEvent::Pages(event) => self.paged(event),

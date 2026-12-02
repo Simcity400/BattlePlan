@@ -492,6 +492,34 @@ fn small_nodes_fold_into_others_which_says_how_many_and_stays_reachable() {
 }
 
 #[test]
+fn activating_others_opens_its_folded_members_with_the_diagrams_own_total() {
+    let kit = Kit::new();
+    let m = many(40, None);
+    let d = draw(&kit, &m, 846.0, 360.0);
+    let cx = kit.cx();
+    let others = FlowTarget::Node(End::Others(Side::Left));
+    let key = |nav| widget_core::Input::Key { nav, mods: widget_core::Mods::default(), time_ms: 0 };
+    let mut state = FlowState::default();
+    for _ in 0..d.layout.stops.len() {
+        if Flow::pointed(&m, &state, &d.layout).as_ref() == Some(&others) {
+            break;
+        }
+        state = Flow::reduce(&m, &d.layout, &state, &key(widget_core::Nav::Down), &cx).0;
+    }
+    assert_eq!(Flow::pointed(&m, &state, &d.layout), Some(others.clone()));
+    let (_, intents) = Flow::reduce(&m, &d.layout, &state, &key(widget_core::Nav::Activate), &cx);
+    let [widget_core::Intent::OpenDetail(open)] = intents.as_slice() else { panic!("Others opens one detail: {intents:?}") };
+    assert_eq!(&*open.endpoint.0, crate::family::OTHERS);
+    assert_eq!(open.subject.0, others.id());
+    let facts = open.facts.as_ref().expect("the folded members travel with the activation");
+    let drawn = Flow::tooltip(&m, &d.layout, &others, None).unwrap();
+    assert_eq!(**facts, drawn, "the window shows what the diagram folded, with its own total and precision");
+    let folded = d.layout.plan.entries.iter().find(|e| e.end == End::Others(Side::Left)).unwrap().members.len();
+    assert_eq!(facts.rows.iter().filter(|r| r.indent).count(), folded);
+    assert_eq!(open.source, Some(drawn.anchor));
+}
+
+#[test]
 fn an_unread_sender_is_never_folded_and_sits_after_others() {
     let kit = Kit::new();
     let m = many(40, Some(3));

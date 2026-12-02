@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub enum Layer {
     Page,
     Overlay,
+    Detached,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1075,21 +1076,7 @@ impl Renderer {
                 self.bind = None;
             }
         }
-        let uniforms = UniformGpu {
-            page: [target.size.0 as f32, target.size.1 as f32],
-            tier: match self.tier {
-                GlassTier::Full => 0,
-                GlassTier::Flat => 1,
-            },
-            live: u32::from(live.is_some()),
-            text_gamma: self.text_gamma,
-            pad: [0.0; 2],
-            live_rect: live.map_or([0.0; 4], |r| r.map(|v| v as f32)),
-        };
-        if self.sent_uniforms.is_none_or(|s| bytemuck::bytes_of(&s) != bytemuck::bytes_of(&uniforms)) {
-            self.write(queue, &self.uniforms.clone(), 0, bytemuck::bytes_of(&uniforms));
-            self.sent_uniforms = Some(uniforms);
-        }
+        self.send_uniforms(queue, target.size, live);
         let bind = self.bind_group(device);
         {
             let mut pass = begin(encoder, target.view, if target.backdrop { None } else { Some(()) });
@@ -1109,6 +1096,55 @@ impl Renderer {
             pass.set_pipeline(&self.marks);
             pass.set_bind_group(0, &bind, &[]);
             self.draw_layer(&mut pass, Layer::Overlay);
+        }
+    }
+
+    fn send_uniforms(&mut self, queue: &wgpu::Queue, size: (u32, u32), live: Option<[u32; 4]>) {
+        let uniforms = UniformGpu {
+            page: [size.0 as f32, size.1 as f32],
+            tier: match self.tier {
+                GlassTier::Full => 0,
+                GlassTier::Flat => 1,
+            },
+            live: u32::from(live.is_some()),
+            text_gamma: self.text_gamma,
+            pad: [0.0; 2],
+            live_rect: live.map_or([0.0; 4], |r| r.map(|v| v as f32)),
+        };
+        if self.sent_uniforms.is_none_or(|s| bytemuck::bytes_of(&s) != bytemuck::bytes_of(&uniforms)) {
+            self.write(queue, &self.uniforms.clone(), 0, bytemuck::bytes_of(&uniforms));
+            self.sent_uniforms = Some(uniforms);
+        }
+    }
+
+    pub fn render_widgets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>, widgets: &[WidgetId], scissor: Option<[u32; 4]>) {
+        let drawn: Vec<(u32, u32)> = widgets
+            .iter()
+            .filter_map(|id| self.live(*id).ok())
+            .filter_map(|i| self.widgets[i].widget.as_ref())
+            .filter(|w| !w.mirror.order.is_empty())
+            .map(|w| (w.order.base, w.mirror.order.len() as u32))
+            .collect();
+        if drawn.is_empty() {
+            return;
+        }
+        let same_page = self.sent_uniforms.is_some_and(|s| s.page == [target.size.0 as f32, target.size.1 as f32]);
+        if !same_page {
+            self.send_uniforms(queue, target.size, None);
+        }
+        let bind = self.bind_group(device);
+        let mut pass = begin(encoder, target.view, Some(()));
+        if let Some([x0, y0, x1, y1]) = scissor {
+            let (x1, y1) = (x1.min(target.size.0), y1.min(target.size.1));
+            if x1 <= x0 || y1 <= y0 {
+                return;
+            }
+            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+        }
+        pass.set_pipeline(&self.marks);
+        pass.set_bind_group(0, &bind, &[]);
+        for (base, len) in drawn {
+            pass.draw(0..4, base..base + len);
         }
     }
 }
