@@ -100,6 +100,8 @@ pub struct Placement {
     pub id: PlacementId,
     pub view: ViewRef,
     pub options: BTreeMap<String, OptionValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aside: BTreeMap<String, OptionValue>,
     pub cell: Cell,
     pub title: Option<String>,
     pub zoom: u16,
@@ -255,6 +257,7 @@ impl Catalogue {
             id,
             view: view.clone(),
             options: entry.options.iter().map(|option| (option.name.clone(), option.kind.default_value())).collect(),
+            aside: BTreeMap::new(),
             cell: cell.unwrap_or(Cell { x: 0, y: 0, w, h: entry.size.h.max(1) }),
             title: None,
             zoom: 100,
@@ -327,14 +330,23 @@ impl Catalogue {
         match change {
             Change::View(view) => {
                 let entry = self.view(&view).ok_or_else(|| Refusal(not_installed(&view.kind)))?;
-                next.options = entry
-                    .options
-                    .iter()
-                    .map(|option| {
-                        let kept = placement.options.get(&option.name).filter(|value| option.kind.holds(value));
-                        (option.name.clone(), kept.cloned().unwrap_or_else(|| option.kind.default_value()))
-                    })
-                    .collect();
+                let names: BTreeSet<&String> = placement.options.keys().chain(placement.aside.keys()).collect();
+                next.options = BTreeMap::new();
+                next.aside = BTreeMap::new();
+                for name in names {
+                    let held = [placement.options.get(name), placement.aside.get(name)];
+                    let offered = entry.options.iter().find(|option| option.name == *name);
+                    let shown = offered.and_then(|option| held.iter().position(|value| value.is_some_and(|value| option.kind.holds(value))));
+                    if let Some(value) = held.iter().enumerate().filter(|(at, _)| Some(*at) != shown).find_map(|(_, value)| *value) {
+                        next.aside.insert(name.clone(), value.clone());
+                    }
+                    if let Some(at) = shown {
+                        next.options.insert(name.clone(), held[at].cloned().expect("a shown value is held"));
+                    }
+                }
+                for option in &entry.options {
+                    next.options.entry(option.name.clone()).or_insert_with(|| option.kind.default_value());
+                }
                 if !entry.times.contains(&next.time.kind()) {
                     next.time = if entry.times.contains(&TimeKind::Follow) { TimeMode::Follow } else { TimeMode::Campaign };
                 }
@@ -372,6 +384,7 @@ impl Catalogue {
                         next = changed;
                     }
                 }
+                next.aside = settings.aside;
             }
         }
         Ok(next)

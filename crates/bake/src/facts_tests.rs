@@ -30,6 +30,7 @@ fn facts_with_no_folders_are_the_recordings_own() {
         groups: std::sync::Arc::new(dashboard_land::products::army::groups(source, &installed)),
         names: std::sync::Arc::new(dashboard_base::content::names(source, installed.content.as_ref())),
         definitions: std::sync::Arc::new(dashboard_base::content::definitions(source, installed.content.as_ref())),
+        ..dataset::Facts::default()
     });
     let language = dashboard_base::content::recorded_language(source.replay_ref());
     assert!(without.recording.content.is_some(), "a bake with no game folder keys the recording's facts");
@@ -148,4 +149,246 @@ fn names_fact_comes_only_from_the_recording_and_changes_the_content_digest() {
     assert!(matches!(&scripted, TextValue::Partial { text, reason, .. } if text.as_str() == "zz_scripted" && reason.as_str().contains("[Root.GetName]")), "{scripted:?}");
 
     assert_ne!(first.recording.content, second.recording.content, "changing a recorded name must change the bake content digest");
+}
+
+#[test]
+fn open_fills_commands_fact_and_measures_cost() {
+    use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
+    use dataset::commands::ActorCountry;
+    use replay_data::rows::TableId;
+    use replay_recording::cells::count_reads;
+    use replay_recording::command_packet::{Event, Origin};
+    use replay_recording::records::Records;
+
+    use crate::testing::{command_actor, command_packet, command_span};
+
+    dashboard_base::test_fixtures::game::enter();
+    let root = dir("commands-open");
+    let zza = NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
+    let zzc = NamedCountry { slot: 9, id: 901, tag: "ZZC", name_tag: "", colour: [0.1, 0.2, 0.3], group: "calm", military: 3 };
+    let frames = (100..=147).map(|hour| named_frame(hour, &[zza, zzc])).collect();
+    let (path, _) = recording_with_facts_frames(&root.0, &[NAMES], frames, true);
+
+    let initial = crate::open(&path, None, None).unwrap();
+    let session = initial.source.replay_ref().sessions[0].clone();
+    let freq = session.qpc_frequency;
+    assert!(freq > 0);
+    let spans: Vec<_> = (100..=147)
+        .map(|hour| {
+            let base = u64::try_from(hour - 100).unwrap() * 60 * freq;
+            command_span(base, base + 60 * freq, hour, hour % 4 == 0)
+        })
+        .collect();
+    let events: Vec<_> = (100..=147)
+        .map(|hour| Event {
+            qpc: u64::try_from(hour - 100).unwrap() * 60 * freq + 15 * freq,
+            hour,
+            actor: 1,
+            player: 1,
+            kind: 1,
+            command_country: Some(701),
+            origin: Origin::PlayerOrder,
+            sequence: u32::try_from(hour - 99).unwrap(),
+            paused: hour % 4 == 0,
+        })
+        .collect();
+    let added = Records {
+        controls: vec![command_packet(initial.branch, session.id, 1, 1, 0, spans, |batch| {
+            batch.actors = vec![
+                command_actor(1, 701, "ZZA", "Vexil", b"vex", 0),
+                command_actor(2, 9999, "ZZX", "Miral", b"mir", 0),
+                command_actor(3, 0, "", "Sable", b"sab", 0),
+            ];
+            batch.events = events;
+        })],
+        ..Default::default()
+    };
+    replay::campaign::writer::revise(
+        &path,
+        initial.source.replay_ref().recording(),
+        &replay::campaign::writer::Addition { records: Some(&added), facts: None },
+        true,
+        3,
+    )
+    .unwrap();
+    drop(initial);
+
+    let opened = crate::open(&path, None, None).unwrap();
+    let commands = &opened.facts.commands;
+    assert_eq!(commands.unavailable_reason(), None);
+    assert!(commands.recorded());
+    assert!(commands.observed(100));
+    assert!(commands.observed(147));
+    assert_eq!(commands.clock(101).len(), 1);
+    assert_eq!(commands.clock(101)[0].recorded_ticks, u128::from(60 * freq));
+    assert_eq!(commands.clock(101)[0].playing_ticks, Some(u128::from(60 * freq)));
+    assert_eq!(commands.clock(100)[0].playing_ticks, Some(0));
+
+    let actors = commands.actors(101);
+    assert_eq!(actors.len(), 3);
+    assert_eq!(actors[0].country, ActorCountry::Placed { slot: 7, tag: Some("ZZA") });
+    assert_eq!(actors[0].counts.orders, 1);
+    assert!(matches!(actors[1].country, ActorCountry::Unplaced { raw: 9999, tag: Some("ZZX"), reason } if reason.contains("9999")));
+    assert_eq!(actors[2].country, ActorCountry::Observer);
+
+    let (reloaded, reads) = count_reads(|| crate::commands::load(&opened.source, opened.branch, &opened.recording.segments));
+    assert_eq!(&reloaded, commands.as_ref());
+    let link_reads = reads.get(&TableId::CountryLinks).copied().unwrap_or_default();
+    assert_eq!(link_reads.opened, 1);
+    assert_eq!(link_reads.columns, 1);
+    assert_eq!(reads.len(), 1, "only CountryLinks is opened while filling Commands");
+
+    let rec = opened.source.replay_ref().recording();
+    let (records_stored, records_raw) = rec
+        .records_extents()
+        .iter()
+        .fold((0u64, 0u64), |(s, r), ext| (s + ext.stored, r + ext.raw));
+    let links_entry = rec.table_entry(0, 0, TableId::CountryLinks.index()).unwrap();
+    let restore_stored: u64 = links_entry
+        .unit
+        .first
+        .iter()
+        .chain(links_entry.unit.restore.iter())
+        .flat_map(|part| part.streams.iter().flat_map(|(_, chunks)| chunks.iter().map(|c| u64::from(c.frame.stored))))
+        .sum();
+    let parts_stored: u64 = links_entry
+        .unit
+        .parts
+        .iter()
+        .flat_map(|part| part.frames.iter().map(|frame| u64::from(frame.stored)))
+        .sum();
+    let links_stored = restore_stored + parts_stored;
+    assert!(records_stored > 0);
+    assert!(records_raw >= records_stored);
+    assert!(links_stored > 0);
+    assert!(commands.memory_bytes() > 0);
+}
+
+#[test]
+fn a_baked_unit_is_stale_when_control_records_change() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    use dashboard_base::test_fixtures::{NamedCountry, named_frame, recording_with_facts_frames};
+    use replay_recording::records::Records;
+    use widget_core::model::{Cell, RowKey};
+    use widget_core::{Fixed, TextValue, Value};
+
+    use crate::testing::{command_packet, command_span};
+
+    dashboard_base::test_fixtures::game::enter();
+    let root = dir("commands-staleness");
+    let zza = NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
+    let frames = (100..=105).map(|hour| named_frame(hour, &[zza])).collect();
+    let (path, _) = recording_with_facts_frames(&root.0, &[NAMES], frames, true);
+
+    let seed = crate::open(&path, None, None).unwrap();
+    let session = seed.source.replay_ref().sessions[0].clone();
+    let freq = session.qpc_frequency;
+    let first_spans: Vec<_> = (100..=102)
+        .map(|hour| {
+            let base = u64::try_from(hour - 100).unwrap() * 60 * freq;
+            command_span(base, base + 60 * freq, hour, false)
+        })
+        .collect();
+    let first_records = Records {
+        controls: vec![command_packet(seed.branch, session.id, 1, 1, 0, first_spans, |_| {})],
+        ..Default::default()
+    };
+    replay::campaign::writer::revise(
+        &path,
+        seed.source.replay_ref().recording(),
+        &replay::campaign::writer::Addition { records: Some(&first_records), facts: None },
+        true,
+        3,
+    )
+    .unwrap();
+    drop(seed);
+
+    let registration = catalogue::dataset("players.clock").expect("players.clock is catalogued");
+    let descriptor = registration.descriptor();
+    let instance = descriptor.instance(descriptor.defaults());
+    let plan = crate::Plan {
+        instances: vec![instance.clone()],
+        from: None,
+        through: None,
+        workers: 1,
+        registered: vec![registration],
+    };
+    let cache = timeline::Cache::new(root.0.join("cache"), u64::MAX).unwrap();
+
+    let bake_once = |opened: &crate::Opened| -> Vec<crate::Done> {
+        let seen = Mutex::new(Vec::new());
+        let baked = crate::bake(
+            opened,
+            &cache,
+            &plan,
+            &|p| seen.lock().unwrap().push(p.done),
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(baked.ended, crate::Ended::Complete), "{:?}", baked.ended);
+        seen.into_inner().unwrap()
+    };
+
+    let read_hour = |opened: &crate::Opened, hour: i32| {
+        let chunk = dataset::chunks(opened.span)[0];
+        let mut cursor = cache
+            .open(&dataset::cache_key(&opened.recording, &instance, chunk), chunk, dataset::StateCodec)
+            .unwrap()
+            .expect("players.clock unit is stored");
+        cursor.seek(hour).unwrap();
+        let state = cursor.state().unwrap();
+        let row = state.table.position(&RowKey::from("100")).unwrap_or_else(|| {
+            panic!(
+                "hour {hour}: row 100 missing; state.missing={:?}, rows={:?}",
+                state.missing,
+                state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()
+            )
+        });
+        let rec = state.table.cell(row, state.table.column("recorded").unwrap()).value().and_then(Value::measured).map(Fixed::trunc);
+        let cov = match state.table.cell(row, state.table.column("coverage").unwrap()) {
+            Cell::Text(TextValue::Known(t)) => (t.as_str().to_owned(), true),
+            Cell::Text(TextValue::Partial { text, .. }) => (text.as_str().to_owned(), false),
+            other => panic!("unexpected coverage cell: {other:?}"),
+        };
+        (rec, cov)
+    };
+
+    let before = crate::open(&path, None, None).unwrap();
+    assert_eq!(bake_once(&before), vec![crate::Done::Baked]);
+    assert_eq!(read_hour(&before, 105), (Some(180), ("Incomplete".to_owned(), false)));
+    assert_eq!(bake_once(&before), vec![crate::Done::Present], "unchanged recording serves cached bake");
+
+    let second_spans: Vec<_> = (103..=105)
+        .map(|hour| {
+            let base = u64::try_from(hour - 100).unwrap() * 60 * freq;
+            command_span(base, base + 60 * freq, hour, false)
+        })
+        .collect();
+    let second_records = Records {
+        controls: vec![command_packet(before.branch, session.id, 1, 1, 1, second_spans, |batch| batch.kinds.clear())],
+        ..Default::default()
+    };
+    replay::campaign::writer::revise(
+        &path,
+        before.source.replay_ref().recording(),
+        &replay::campaign::writer::Addition { records: Some(&second_records), facts: None },
+        true,
+        3,
+    )
+    .unwrap();
+
+    let after = crate::open(&path, None, None).unwrap();
+    let chunk = dataset::chunks(before.span)[0];
+    assert_eq!(after.branch, before.branch);
+    assert_eq!(after.recording.segments, before.recording.segments);
+    assert_ne!(after.recording.identity, before.recording.identity, "new control records change committed identity");
+    assert_ne!(
+        dataset::cache_key(&after.recording, &instance, chunk),
+        dataset::cache_key(&before.recording, &instance, chunk),
+        "new control records invalidate the bake cache key"
+    );
+
+    assert_eq!(bake_once(&after), vec![crate::Done::Baked], "unit baked before command arrived is baked again after");
+    assert_eq!(read_hour(&after, 105), (Some(360), ("Complete".to_owned(), true)));
 }

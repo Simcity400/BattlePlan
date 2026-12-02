@@ -1,7 +1,7 @@
 use dashboard_base::products::{LoadContext, Product, check_reply_budget};
 use dashboard_core::protocol::validate_tag;
 use dashboard_base::Source;
-use replay_capture_spool::commands::{self, Counts, Index, Timeline};
+use replay_capture_spool::commands::{self, Counts, Index};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -153,41 +153,9 @@ pub(super) fn index(
     }
     dashboard_text::metadata::check_cancel(cancelled)?;
     let replay = source.replay_ref();
-    let mut index: Option<Index> = None;
-    let pieces = replay.pieces(branch);
-    let hours = replay::campaign::timelines::command_hours(&pieces);
-    for (piece, (first, last)) in pieces.iter().zip(hours) {
-        let mut held = commands::index_with(
-            &replay.sessions,
-            &replay.controls,
-            piece.segment,
-            || dashboard_text::metadata::check_cancel(cancelled),
-        )?;
-        for timeline in &mut held.timelines {
-            timeline.hours = (first, last);
-            let kept = timeline.bounds(first, last);
-            timeline.actors.retain(|_, history| {
-                history.retain(|observation| kept.is_some_and(|(_, to)| observation.at_qpc <= to));
-                !history.is_empty()
-            });
-        }
-        match &mut index {
-            None => index = Some(held),
-            Some(index) => {
-                index.analysis.recorded |= held.analysis.recorded;
-                index.analysis.lost_observations += held.analysis.lost_observations;
-                index.analysis.unattributed_commands += held.analysis.unattributed_commands;
-                index.analysis.players.extend(held.analysis.players);
-                index.timelines.extend(held.timelines);
-            }
-        }
-    }
-    let index = Arc::new(match index {
-        Some(index) => index,
-        None => commands::index_with(&replay.sessions, &replay.controls, branch, || {
-            dashboard_text::metadata::check_cancel(cancelled)
-        })?,
-    });
+    let index = Arc::new(replay::campaign::commands::index_branch(&replay, branch, || {
+        dashboard_text::metadata::check_cancel(cancelled)
+    })?);
     dashboard_text::metadata::check_cancel(cancelled)?;
     state
         .lock()
@@ -197,30 +165,7 @@ pub(super) fn index(
     Ok(index)
 }
 
-fn player_id(timeline: &Timeline, actor: u64, history: &[replay_recording::command_packet::Actor]) -> String {
-    use std::fmt::Write;
-    let user = &history[0].user;
-    if user.is_empty() || history.iter().any(|observation| observation.user != *user) {
-        return format!(
-            "lifetime:{}:{}:{}:{actor}",
-            timeline.session, timeline.capture, timeline.world
-        );
-    }
-    let mut id = String::with_capacity(5 + 2 * user.len());
-    id.push_str("user:");
-    for byte in user {
-        write!(id, "{byte:02x}").unwrap();
-    }
-    id
-}
-
-pub(super) fn player_name(observation: &replay_recording::command_packet::Actor) -> Result<String, String> {
-    match std::str::from_utf8(&observation.name) {
-        Ok(name) if !name.trim().is_empty() => Ok(name.to_owned()),
-        Ok(_) => Err("Player name was not recorded.".into()),
-        Err(_) => Err("Player name is not valid UTF-8.".into()),
-    }
-}
+pub(super) use replay::campaign::commands::{player_id, player_name};
 
 fn tag(bytes: &[u8]) -> Option<&str> {
     let tag = std::str::from_utf8(bytes).ok()?;

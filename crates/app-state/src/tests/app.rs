@@ -1337,3 +1337,62 @@ fn picking_from_a_pending_list_validates_the_paused_hours_holder() {
     app.step(AppEvent::Header(role, HeaderEvent::Resolved { token, holder: Some("AAA".into()) }));
     assert_eq!(app.followed(role), Followed::Country { tag: "AAA", slot: 7 }, "a pick the shown hour's list holds is committed");
 }
+
+#[test]
+fn a_flip_of_views_keeps_the_options_the_shown_view_does_not_offer_and_reset_widget_clears_them() {
+    use crate::layout::{Cell, OptionEntry, OptionKind, OptionValue, PagesDocument, Size, TimeKind, ViewEntry, ViewRef};
+    use std::collections::BTreeMap;
+    let score = |name: &str| ViewRef { kind: "score".into(), view: name.into() };
+    let choice = |name: &str, choices: &[&str]| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Choice { choices: choices.iter().map(|c| (*c).to_owned()).collect(), default: choices[0].into() }, single_country: false };
+    let toggle = |name: &str| OptionEntry { name: name.into(), label: name.into(), kind: OptionKind::Toggle { default: false }, single_country: false };
+    let entry = |name: &str, options: Vec<OptionEntry>| ViewEntry { view: score(name), title: "Score".into(), category: "Army".into(), min: Size { w: 2, h: 2 }, size: Size { w: 4, h: 4 }, options, times: vec![TimeKind::Follow], map: false };
+    let mut catalogue = catalogue();
+    catalogue.views.push(entry("race", vec![toggle("split"), choice("mode", &["free", "total"])]));
+    catalogue.views.push(entry("lines", vec![toggle("log"), choice("mode", &["free", "built"])]));
+    catalogue.pages[0].views.push((score("race"), Cell { x: 0, y: 8, w: 4, h: 4 }));
+    let mut settings = Settings::default();
+    settings.folders.recordings = Some(PathBuf::from("/recordings"));
+    let (mut app, _) = App::new(Start { catalogue: catalogue.clone(), pages: Restored::Missing, settings: Restored::Read(settings), notes: Restored::Missing, updates_off: None, content_ready: true, launch: None, session: Default::default(), set_aside: Default::default(), built_in_themes: Vec::new(), paths: PathSyntax::Unix, grid: GRID });
+    let id = app.pages().placements().iter().find(|placement| placement.view == score("race")).expect("the score widget is placed").id;
+    let set = |app: &mut App, change: Change| {
+        let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Set(id, change))).effects());
+        app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    };
+    let options = |app: &App| app.pages().placements().iter().find(|placement| placement.id == id).unwrap().options.clone();
+    let held = |pairs: &[(&str, OptionValue)]| pairs.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect::<BTreeMap<_, _>>();
+    let on = |value: &str| OptionValue::Choice(value.into());
+
+    set(&mut app, Change::Option("split".into(), OptionValue::Toggle(true)));
+    set(&mut app, Change::Option("mode".into(), on("total")));
+    set(&mut app, Change::View(score("lines")));
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free"))]), "a shared option whose value the new view does not accept takes the new view's default");
+    set(&mut app, Change::Option("log".into(), OptionValue::Toggle(true)));
+    set(&mut app, Change::Option("mode".into(), on("built")));
+    set(&mut app, Change::View(score("race")));
+    assert_eq!(options(&app), held(&[("split", OptionValue::Toggle(true)), ("mode", on("total"))]), "the race view's own option comes back, and the shared option takes the value it set aside");
+    set(&mut app, Change::View(score("lines")));
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(true)), ("mode", on("built"))]), "the lines view's own option comes back across the race view");
+    set(&mut app, Change::Option("mode".into(), on("free")));
+    set(&mut app, Change::View(score("race")));
+    assert_eq!(options(&app)["mode"], on("free"), "a shared value the new view accepts is kept");
+
+    let saved: PagesDocument = serde_json::from_str(&serde_json::to_string(app.pages().document()).unwrap()).unwrap();
+    assert_eq!(&saved, app.pages().document(), "a saved layout carries the options set aside");
+    let restored = saved.shown().layout().placements.iter().find(|placement| placement.id == id).unwrap();
+    assert_eq!(catalogue.changed(restored, Change::View(score("lines"))).unwrap().options["log"], OptionValue::Toggle(true), "a restored layout flips back to the values it set aside");
+
+    let reset = |app: &mut App| {
+        let token = layout_write(&app.step(AppEvent::ResetWidget(id)).effects());
+        app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    };
+    let placed = |app: &App| app.pages().placements().iter().find(|placement| placement.id == id).unwrap().clone();
+    let before = placed(&app);
+    reset(&mut app);
+    assert!(placed(&app).aside.is_empty(), "Reset widget clears the options set aside");
+    let token = layout_write(&app.step(AppEvent::Frames(FramesEvent::Undo)).effects());
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    assert_eq!(placed(&app), before, "undoing the reset brings them back");
+    reset(&mut app);
+    set(&mut app, Change::View(score("lines")));
+    assert_eq!(options(&app), held(&[("log", OptionValue::Toggle(false)), ("mode", on("free"))]), "after a reset a flip shows the new view's defaults");
+}

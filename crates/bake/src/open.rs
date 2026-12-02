@@ -116,6 +116,7 @@ fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>
         groups: Arc::new(dashboard_land::products::army::groups(&source, &load)),
         names: Arc::new(dashboard_base::content::names(&source, load.content.as_ref())),
         definitions: Arc::new(dashboard_base::content::definitions(&source, load.content.as_ref())),
+        commands: Arc::new(crate::commands::load(&source, branch, &stretches)),
     };
     let content = content_key(&load, |options| resolved_key(&source, options, &facts))?;
     let recording = recording(identity, branch, &stretches, content);
