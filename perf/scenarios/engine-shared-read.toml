@@ -1,0 +1,40 @@
+schema = 1
+scenario = "engine-shared-read"
+tier = "intake"
+package = "app-harness"
+target = "performance"
+test = "perf_engine_shared_read"
+
+[fixture]
+generator = "bake::testing::countries_campaign"
+version = 1
+countries = 20
+hours = 720
+
+[[placement]]
+key = 0
+view = "army-size/race"
+width = 480
+height = 300
+
+[[placement]]
+key = 1
+view = "army-size/mix"
+width = 480
+height = 300
+
+[warm]
+hour = 240
+generation = 0
+
+[play]
+frames = 16
+speed = 1440
+frame_rate = 60
+offset = 0.5
+
+[[metric]]
+name = "scene_patch"
+unit = "bytes"
+phase = "play"
+reduction = "max-per-frame"
