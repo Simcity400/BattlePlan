@@ -136,10 +136,9 @@ pub struct Party {
 }
 
 impl Party {
-    fn unplaced(raw: u32, why: &str) -> Self {
+    fn unplaced(_raw: u32, why: &str) -> Self {
         let why = reason(why);
-        let name = Text::new(raw.to_string()).map_or_else(|_| TextValue::NotRecorded(why.clone()), |text| TextValue::Partial { text, reason: why.clone(), bound: Bound::Partial });
-        Party { name: Cell::Text(name), paint: Cell::Empty, art: Cell::Empty, tag: Cell::Text(TextValue::NotRecorded(why)) }
+        Party { name: Cell::Text(TextValue::NotRecorded(why.clone())), paint: Cell::Empty, art: Cell::Empty, tag: Cell::Text(TextValue::NotRecorded(why)) }
     }
 
     fn none() -> Self {

@@ -103,16 +103,22 @@ fn combine_section_title(folder: TextValue, grand: Option<TextValue>) -> TextVal
     let Some(grand) = grand else {
         return folder;
     };
-    let (Some(f_text), Some(g_text)) = (folder.text(), grand.text()) else {
-        return folder;
-    };
-    let joined = format!("{} \u{00b7} {}", f_text.as_str(), g_text.as_str());
-    let Ok(text) = Text::new(joined.as_str()) else {
-        return folder;
-    };
-    match (text_reason(&folder), text_reason(&grand)) {
-        (None, None) => TextValue::Known(text),
-        (Some(r), _) | (None, Some(r)) => TextValue::Partial { text, reason: r.clone(), bound: Bound::Partial },
+    match (folder.text(), grand.text()) {
+        (Some(f_text), Some(g_text)) => {
+            let joined = format!("{} \u{00b7} {}", f_text.as_str(), g_text.as_str());
+            let Ok(text) = Text::new(joined.as_str()) else {
+                return folder;
+            };
+            match (text_reason(&folder), text_reason(&grand)) {
+                (None, None) => TextValue::Known(text),
+                (Some(r), _) | (None, Some(r)) => TextValue::Partial { text, reason: r.clone(), bound: Bound::Partial },
+            }
+        }
+        (None, Some(g_text)) => match text_reason(&folder) {
+            Some(r) => TextValue::Partial { text: g_text.clone(), reason: r.clone(), bound: Bound::Partial },
+            None => grand,
+        },
+        _ => folder,
     }
 }
 

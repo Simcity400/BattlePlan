@@ -173,14 +173,6 @@ fn known_text(value: &str) -> TextValue {
     Text::new(value).map_or_else(|_| TextValue::NotRecorded(reason("The recording holds blank text here")), TextValue::Known)
 }
 
-fn partial_text(value: &str, why: &str) -> TextValue {
-    let r = reason(why);
-    match Text::new(value) {
-        Ok(text) => TextValue::Partial { text, reason: r, bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(r),
-    }
-}
-
 fn fixed5(raw: i128) -> Value {
     Fixed::new(raw, 5).map_or_else(|_| Value::NotRecorded(reason("The recorded power figure is out of range")), Value::known)
 }
@@ -723,17 +715,17 @@ impl PowerSpending {
             return TextValue::NotRecorded(reason(&links.refusal(TableId::CountryLinks)));
         }
         let Some(link_slot) = links.find(u128::from(raw_country)) else {
-            return partial_text(&raw_country.to_string(), "Target country link was not recorded");
+            return TextValue::NotRecorded(reason("Target country link was not recorded"));
         };
         let Some(canonical_slot) = links.number(self.fields.link, link_slot).map(|v| v as u32) else {
-            return partial_text(&raw_country.to_string(), "Target country slot was not recorded");
+            return TextValue::NotRecorded(reason("Target country slot was not recorded"));
         };
         match holders.country(canonical_slot) {
             Some(country) => match &country.cells[0] {
                 Cell::Text(text) => text.clone(),
-                _ => partial_text(&raw_country.to_string(), "Target country has no name at this hour"),
+                _ => TextValue::NotRecorded(reason("Target country has no name at this hour")),
             },
-            None => partial_text(&raw_country.to_string(), "Target country has no holder at this hour"),
+            None => TextValue::NotRecorded(reason("Target country has no holder at this hour")),
         }
     }
 
@@ -841,7 +833,7 @@ impl PowerSpending {
     }
 
     fn defined_name(&self, at: &Hour<'_>, holder: u32, cause: Option<PowerCause>, token: &str) -> Option<TextValue> {
-        let unnamed = |why: String| partial_text(token, &why);
+        let unnamed = |why: String| TextValue::NotRecorded(reason(&why));
         let holders = at.holders();
         let appearance = at.input(APPEARANCE);
         let parties = at.input(PARTIES);
@@ -985,7 +977,7 @@ impl PowerSpending {
             }
             None => (
                 format!("unknown-cause:{cause_raw}"),
-                partial_text(&format!("Cause {cause_raw}"), &format!("Power spending cause {cause_raw} is not recognised")),
+                TextValue::NotRecorded(reason("This power spending cause is not supported by this app.")),
                 None,
             ),
         };
@@ -1097,7 +1089,7 @@ impl PowerSpending {
                 if key.is_ascii() {
                     self.names.text(&key.to_ascii_uppercase())
                 } else {
-                    partial_text(key, "Scripted diplomatic action key is not ASCII")
+                    TextValue::NotRecorded(reason("Scripted diplomatic action key is not ASCII"))
                 }
             } else if charged && item_token == Some(IMPROVE_RELATIONS_TOKEN) {
                 self.names.text("DIPLOMACY_IMPROVERELATION")
