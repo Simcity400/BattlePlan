@@ -14,6 +14,7 @@ test-support = ["dep:engine-native-air", "collector-combat/test-support", "colle
 
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-air = { workspace = true, optional = true }
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true

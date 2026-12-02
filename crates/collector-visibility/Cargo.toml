@@ -16,6 +16,7 @@ country_input_changes = []
 visibility_changes = ["country_input_changes"]
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-native-naval.workspace = true

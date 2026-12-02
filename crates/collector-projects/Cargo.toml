@@ -16,6 +16,7 @@ naval_tree_changes = []
 raid_intel_changes = ["naval_tree_changes"]
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-native-politics.workspace = true

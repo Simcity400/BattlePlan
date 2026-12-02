@@ -1525,7 +1525,10 @@ fn run_economy_shared(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn run_for_test(job: &mut Job, memory: &impl engine_native_memory::Memory) -> Report {
+pub(crate) fn run_for_test(
+    job: &mut Job,
+    memory: &engine_native_memory::test_memory::TestMemory<'_>,
+) -> Report {
     if let Job::ObserverBoundary(request) = job {
         return Report::ObserverBoundary(request.capture());
     }
@@ -3130,7 +3133,8 @@ mod tests {
         self, Capture,
         fixtures::{ReadTrace, copies},
     };
-    use engine_native_memory::memory::{CountedMemory, ReadCounts};
+    use engine_native_memory::memory::ReadCounts;
+    use engine_native_memory::test_memory::TestMemory;
     use replay_data::rows::TableId;
 
     fn accounted_read(owner: TableId, len: usize) {
@@ -3235,10 +3239,11 @@ mod tests {
             crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
         let countries = empty_country_snapshot();
         let bytes = empty_memory();
-        let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+        let source = engine_native_memory::memory::SliceMemory {
             base: 0,
             bytes: &bytes,
-        });
+        };
+        let memory = TestMemory::counted(&source);
         let mut job = Job::Stability(captured.take_stability_request(
             &countries,
             0,
@@ -3296,10 +3301,11 @@ mod tests {
             crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
         let countries = empty_country_snapshot();
         let bytes = empty_memory();
-        let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+        let source = engine_native_memory::memory::SliceMemory {
             base: 0,
             bytes: &bytes,
-        });
+        };
+        let memory = TestMemory::counted(&source);
         let mut mio = Job::IndustrialOrganisations(
             captured.take_industrial_organisations_request(&countries, 0, 0x1000, 8, false),
         );
@@ -3353,10 +3359,11 @@ mod tests {
             crate::extended::Captured::with_capacities(&crate::extended::Capacities::default());
         let countries = empty_country_snapshot();
         let bytes = empty_memory();
-        let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+        let source = engine_native_memory::memory::SliceMemory {
             base: 0,
             bytes: &bytes,
-        });
+        };
+        let memory = TestMemory::counted(&source);
         let mut job =
             Job::WarOverview(captured.take_war_overview_request(&countries, 0, 0x1000, 1, true));
         assert_eq!(job.role(), Role::WarOverview);
@@ -3378,7 +3385,7 @@ mod tests {
 
     fn run_counted(
         job: &mut Job,
-        memory: &impl engine_native_memory::Memory,
+        memory: &TestMemory<'_>,
     ) -> (Report, read_accounting::TableCounts) {
         let reads = Capture::new();
         let report = run_for_test(job, memory);
@@ -3407,7 +3414,8 @@ mod tests {
         let bytes = kit::fixture();
         let run = |cells| {
             let countries = snapshot_at(&kit::memory(&bytes), cells, kit::BASE, kit::GAME_STATE);
-            let memory = CountedMemory::new(kit::memory(&bytes));
+            let source = kit::memory(&bytes);
+            let memory = TestMemory::counted(&source);
             let mut job = Job::AirBases(RawRequest {
                 countries,
                 context: AirBasesCopyContext {
@@ -3524,7 +3532,7 @@ mod tests {
                     None,
                 );
                 let mut job = Job::ScoresRails(request);
-                let (_, reads) = run_counted(&mut job, &CountedMemory::new(source()));
+                let (_, reads) = run_counted(&mut job, &TestMemory::counted(&source()));
                 let Job::ScoresRails(request) = job else {
                     unreachable!()
                 };
@@ -3555,10 +3563,11 @@ mod tests {
         assert_eq!(Role::Economy.read_anchor(), TableId::ProvinceSupply);
         assert_eq!(Role::World.read_anchor(), TableId::ProvinceSupply);
         let bytes = empty_memory();
-        let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+        let source = engine_native_memory::memory::SliceMemory {
             base: 0,
             bytes: &bytes,
-        });
+        };
+        let memory = TestMemory::counted(&source);
         let calibration = SharedCalibration::default();
         let mut economy = Job::Economy(economy_request());
         assert_eq!(economy.role(), Role::Economy);
@@ -3684,11 +3693,12 @@ mod tests {
                     &[kit::VIEWERS][..],
                     &[kit::DIVISION + cunit::HANDLE, kit::VIEWERS][..],
                 ] {
-                    let source = CountedMemory::new(Traced {
+                    let traced = Traced {
                         source: kit::memory(&bytes),
                         reads: &reads,
                         faults,
-                    });
+                    };
+                    let source = TestMemory::counted(&traced);
                     let mut previous = fog::IntelJob::new();
                     let capture = Capture::new();
                     let expected = fog::copy_intel_refresh_with_divisions(
@@ -3863,10 +3873,11 @@ mod tests {
         for workers in [0, 1] {
             let bytes = empty_memory();
             let mut direct = economy_request();
-            let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+            let source = engine_native_memory::memory::SliceMemory {
                 base: 0,
                 bytes: &bytes,
-            });
+            };
+            let memory = TestMemory::counted(&source);
             let reads = Capture::new();
             // SAFETY: Isolated unit test with synthetic memory and no live market hooks.
             let expected = unsafe {
@@ -3888,7 +3899,7 @@ mod tests {
                         runner_trace.record((), || {
                             run_economy_shared(
                                 request,
-                                &CountedMemory::new(engine_native_memory::memory::SliceMemory {
+                                &TestMemory::counted(&engine_native_memory::memory::SliceMemory {
                                     base: 0,
                                     bytes: &bytes,
                                 }),
@@ -3934,7 +3945,7 @@ mod tests {
                         runner_trace.record((), || {
                             run_world_shared(
                                 request,
-                                &CountedMemory::new(engine_native_memory::memory::SliceMemory {
+                                &TestMemory::counted(&engine_native_memory::memory::SliceMemory {
                                     base: 0,
                                     bytes: &bytes,
                                 }),
@@ -4073,10 +4084,11 @@ mod tests {
                         };
                         let key = request.payload.rows.as_ptr() as usize;
                         runner_trace.record(key, || {
-                            let memory = CountedMemory::new(engine_native_memory::memory::SliceMemory {
+                            let source = engine_native_memory::memory::SliceMemory {
                                 base: memory_base,
                                 bytes: &bytes,
-                            });
+                            };
+                            let memory = TestMemory::counted(&source);
                             run_for_test(job, &memory)
                         })
                     },
@@ -4367,7 +4379,7 @@ mod tests {
                 inputs.cloned(),
             ));
             assert_eq!(job.role(), Role::DivisionModelInputs);
-            let Report::DivisionModelInputs(_) = run_for_test(&mut job, &memory) else {
+            let Report::DivisionModelInputs(_) = run_for_test(&mut job, &TestMemory::new(&memory)) else {
                 unreachable!("model witness report type");
             };
             let Job::DivisionModelInputs(request) = job else {
