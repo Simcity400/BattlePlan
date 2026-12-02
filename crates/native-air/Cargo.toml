@@ -10,9 +10,17 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+content-reader-equipment-graphics.workspace = true
+content-reader-key-names.workspace = true
+content-reader-layers.workspace = true
+content-reader-localisation.workspace = true
+content-reader-mesh.workspace = true
+content-reader-parser.workspace = true
 dataset.workspace = true
 game-model.workspace = true
+replay-columnar.workspace = true
 replay-data.workspace = true
+replay-recording.workspace = true
 views.workspace = true
 widget-bars.workspace = true
 widget-breakdown.workspace = true
@@ -27,8 +35,12 @@ widget-timeline.workspace = true
 
 [dev-dependencies]
 bake = { workspace = true, features = ["test-support"] }
+content-reader-layers = { workspace = true, features = ["layer-fixtures"] }
+content-reader-script = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
+recorder-derive-framework.workspace = true
+replay-journal = { workspace = true, features = ["test-support"] }
 timeline.workspace = true
 
 [lints]
