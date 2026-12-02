@@ -543,7 +543,7 @@ fn production_produced_stored_bytes_and_version_pin() {
     let reg = Registration::Stream(&produced::DATASET);
     let inst = produced::PRODUCED.instance(produced::PRODUCED.defaults());
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "PENDING");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "2033 bytes e7238fb7c3072b760701f621df0ff420db420a2820d8734a4830686cfe430b5b");
 }
 
 #[test]
@@ -553,7 +553,7 @@ fn production_stockpile_stored_bytes_and_version_pin() {
     let reg = Registration::Chain(&stockpile::DATASET);
     let inst = stockpile::STOCKPILE.instance(stockpile::STOCKPILE.defaults());
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "PENDING");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "8164 bytes e4bc718637ab379ee52534d4b78eb99c0ff9e09ffb25d14d6c5d46f5ac778f39");
 }
 
 #[test]
@@ -564,7 +564,7 @@ fn production_losses_destruction_stored_bytes_and_version_pin() {
     let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "destruction")]).unwrap());
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
     bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "PENDING");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "15625 bytes 1197619539a82d5b3b89b5aa37dca1851fe154061c51a845df7a8acfce4b9307");
 }
 
 #[test]
@@ -575,5 +575,5 @@ fn production_losses_combat_log_stored_bytes_and_version_pin() {
     let inst = losses::LOSSES.instance(losses::LOSSES.params([("source", "combat-log")]).unwrap());
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
     bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "PENDING");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "12055 bytes 7c67b86ab7dc05d2126f57a99917848a8d0ccd038d645e34ca4df34077dbff18");
 }

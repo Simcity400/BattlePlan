@@ -229,7 +229,7 @@ fn research_slots_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::slots::DATASET);
     let instance = native_research::slots::SLOTS.instance(native_research::slots::SLOTS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "4066 bytes 81fffefbd9b6e726667f4b76b18555bfba07995fcf763d7c3e4f2dd89b22fe14");
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn research_history_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Stream(&native_research::history::DATASET);
     let instance = native_research::history::HISTORY.instance(native_research::history::HISTORY.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "769 bytes 7b3c2783ec7a4a2ed743d502c58915098fe36a55ad329b5774c0d6cf8e8fcf47");
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn research_technologies_stored_bytes_and_version_pin() {
     let instance = native_research::history::TECHNOLOGIES.instance(native_research::history::TECHNOLOGIES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1272 bytes 02833e8fc529a8f09da13e21e67c2062d5267f2189034cbc3f55dee4e022588d");
 }
 
 #[test]
@@ -257,7 +257,7 @@ fn research_doctrine_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::doctrine::DATASET);
     let instance = native_research::doctrine::DOCTRINE.instance(native_research::doctrine::DOCTRINE.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "6018 bytes 6b6a0a5cac81dd92dff4cfee6a9ca26843575e70be55e1a17582b02f653efb44");
 }
 
 fn synthetic_projects_campaign(countries: u32, hours: u32) -> Campaign {
@@ -375,7 +375,7 @@ fn research_projects_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_research::projects::DATASET);
     let instance = native_research::projects::PROJECTS.instance(native_research::projects::PROJECTS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "7193 bytes a502a48e1beafa7bb279ceabef3f3ed3cf139352cdd71bcc6aa6da6bf546e9ac");
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn research_project_history_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Stream(&native_research::projects::HISTORY_DATASET);
     let instance = native_research::projects::PROJECT_HISTORY.instance(native_research::projects::PROJECT_HISTORY.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "919 bytes b0e73ca02c29e2822ef8cf31d894fdc3ccc1bc58de791e5a85be393a349d4133");
 }
 
 #[test]
@@ -394,5 +394,5 @@ fn research_project_names_stored_bytes_and_version_pin() {
     let instance = native_research::projects::PROJECT_NAMES.instance(native_research::projects::PROJECT_NAMES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "790 bytes 6e6e3a1989df819e7ed9e31f09939d288e960dbf82801c94b66c9022d0d0e679");
 }

@@ -172,7 +172,7 @@ mod tests {
         );
         bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "PENDING");
+        bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "3460 bytes 6dd62e2f57914854933a6ffcaa43ba072365cadae00e204e5f352350466a9d05");
     }
 
     #[test]

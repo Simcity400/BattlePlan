@@ -321,10 +321,10 @@ fn resources_over_time_draw_one_line_per_resource_of_the_chosen_country() {
 fn trade_and_aid_datasets_stored_bytes_and_version_pins() {
     let campaign = campaign();
     let pins: [(Registration, &str); 4] = [
-        (Registration::Chain(&crate::lend_lease_balance::DATASET), "PENDING"),
-        (Registration::Chain(&crate::licences::DATASET), "PENDING"),
-        (Registration::Stream(&crate::resource_series::DATASET), "PENDING"),
-        (Registration::Chain(&crate::resource_names::DATASET), "PENDING"),
+        (Registration::Chain(&crate::lend_lease_balance::DATASET), "4298 bytes f7a85634c65fdbd93e2d73321d92f1c617519b2e37a3ed905508f694211ec227"),
+        (Registration::Chain(&crate::licences::DATASET), "1761 bytes 4ca86ac53ef83165e11a49dc181722b4783692e5aa07fa3772dd57c80d1ed020"),
+        (Registration::Stream(&crate::resource_series::DATASET), "2651 bytes 6ad26334507ff0ae62c18f348f0e585d3428e65cd58610cc89a050bccd94862f"),
+        (Registration::Chain(&crate::resource_names::DATASET), "2266 bytes 69717499a65906a23d74f34e6c0ce02ef824a3667fe18ec7a1bd3fc2df29b8c3"),
     ];
     for (registration, _) in pins {
         let descriptor = registration.descriptor();

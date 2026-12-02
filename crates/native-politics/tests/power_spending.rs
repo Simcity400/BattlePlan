@@ -717,7 +717,7 @@ fn politics_power_spending_political_stored_bytes_and_version_pin() {
         &instance,
         &[4, 11],
         3,
-        "PENDING",
+        "20184 bytes 5c56360f35fadcd2e05bcdd7b8ba0394e9ffe70f45bdcb79a3e46cd12e9c60e9",
     );
 }
 
@@ -788,7 +788,7 @@ fn politics_power_spending_command_stored_bytes_and_version_pin() {
         &instance,
         &[4, 11],
         3,
-        "PENDING",
+        "6340 bytes a833d92ab41ddce55a5e4054a53118b13cf1f42fb6c95f703bbb455d501d867b",
     );
 }
 

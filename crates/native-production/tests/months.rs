@@ -124,7 +124,7 @@ fn a_months_spending_runs_from_the_months_first_hour_by_purpose_and_names_what_i
 fn production_spending_months_holds_the_bakes_property_and_its_pins() {
     let campaign = campaign();
     let registration = Registration::Stream(&DATASET);
-    for (scope, digest) in [("dockyards", "PENDING"), ("air", "PENDING")] {
+    for (scope, digest) in [("dockyards", "6845 bytes ef2dc19639f8d09b896f0d9672161a14a77cb9f51905800d710e810bf6e71997"), ("air", "6098 bytes 38d936b821e7355a483a921e886b6daf7e0fae0a03e0597e087fe24f64509a2b")] {
         let instance = instance(scope);
         bake::testing::check_dataset(&campaign, registration, &instance, &CUTS).unwrap();
         bake::carried::check_dataset(&campaign, registration, &instance, &CUTS).unwrap();

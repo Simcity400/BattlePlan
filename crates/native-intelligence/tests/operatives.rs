@@ -421,7 +421,7 @@ fn operative_pairs_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&operative_pairs::DATASET);
     let instance = PAIRS.instance(PAIRS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 2, "11550 bytes f44e21e549b03c50e3e0e043fad7a06d4a95c6d059107f26a79075c2bc39f525");
 }
 
 #[test]

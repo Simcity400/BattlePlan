@@ -264,7 +264,7 @@ fn losses_dataset_is_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&losses::DATASET);
     let instance = LOSSES.instance(LOSSES.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 7], 2, "PENDING");
+    assert_pin(&campaign, reg, &instance, &[3, 7], 2, "9344 bytes eff447696eaf4c9bd7a9318899d07f51e926199ef75f25e5809c7c56439e10e4");
 }
 
 fn bar_cell<'m>(model: &'m widget_bars::BarsModel, key: &str, col: &str) -> &'m Cell {

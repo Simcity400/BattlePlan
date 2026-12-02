@@ -244,5 +244,5 @@ fn production_construction_log_holds_the_bakes_property_and_its_pin() {
     let registration = Registration::Stream(&DATASET);
     bake::testing::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance(), &[5, 12], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance(), &[5, 12], 1, "1523 bytes 5ea0d725b31bc844f4d482c93fe2b20a8d4afa924789dfd505f624545b3f2f77");
 }

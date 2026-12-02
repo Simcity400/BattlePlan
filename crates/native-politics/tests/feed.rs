@@ -317,5 +317,5 @@ fn politics_feed_holds_the_bakes_property_and_its_pin() {
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "7980 bytes 3f079fedb724ccfbc37dad490474951071055e392ebd645919536954432fefba");
 }

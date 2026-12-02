@@ -449,15 +449,15 @@ fn check_and_pin(dataset: &'static dataset::fold::Dataset, version: u32, digest:
 
 #[test]
 fn production_lines_stored_bytes_and_version_pin() {
-    check_and_pin(&lines::DATASET, 1, "PENDING");
+    check_and_pin(&lines::DATASET, 1, "12183 bytes 867d0fdba132f987540d09ae502846dfedfcabe807f81d99730234c2557f2abf");
 }
 
 #[test]
 fn production_designs_stored_bytes_and_version_pin() {
-    check_and_pin(&designs::DATASET, 1, "PENDING");
+    check_and_pin(&designs::DATASET, 1, "6793 bytes 5e3e9f293c68f870838495222a7ef9c7ad473c4500a9c0354d164b27466a03d0");
 }
 
 #[test]
 fn production_organisations_stored_bytes_and_version_pin() {
-    check_and_pin(&organisations::DATASET, 1, "PENDING");
+    check_and_pin(&organisations::DATASET, 1, "7849 bytes f9c66b563b2b4a6f74bb9d64158c0889be76deab0567f4f716be72ab2ae2a49e");
 }
