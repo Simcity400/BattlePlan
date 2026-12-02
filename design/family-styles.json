@@ -1739,7 +1739,7 @@
   },
   "warningMark": {
    "role": "warning",
-   "on": ["overlay", "backdrop+overlayPlate"]
+   "on": ["chrome", "overlay", "backdrop+overlayPlate"]
   },
   "warningInk": {
    "role": "text-warning",
@@ -1849,6 +1849,40 @@
   "catalogueDetailsBelow": 900,
   "tagHeight": 22,
   "tagPadX": 9,
-  "tagDotSize": 7
+  "tagDotSize": 7,
+  "headerFlagCompactWidth": 40,
+  "headerDateMediumWidth": 156,
+  "playRingWidth": 3,
+  "playPressScaleRatio": 0.96,
+  "playGlowOffsetY": 2,
+  "playGlowBlur": 8,
+  "playGlowOpacity": 0.7,
+  "speedTriggerMinWidth": 92,
+  "speedTriggerPadLeft": 11,
+  "speedTriggerPadRight": 9,
+  "speedValueFont": "type-figure",
+  "speedUnitFont": "type-data",
+  "timelineTrackHeight": 4,
+  "timelineTrackOpacity": 0.12,
+  "timelineTrackBand": {"role": "text-primary", "opacity": "timelineTrackOpacity"},
+  "timelineKnobSize": 14,
+  "timelineKnobRestScaleRatio": 0.85,
+  "timelineKnobActiveScaleRatio": 1.05,
+  "timelineKnobShadowOffsetY": 1,
+  "timelineKnobShadowBlur": 3,
+  "timelineKnobFocusShadowOffsetY": 2,
+  "timelineKnobFocusShadowBlur": 8,
+  "timelineKnobShadowOpacity": 0.4,
+  "timelineFocusRing": 5,
+  "timelineGapHeight": 8,
+  "timelineGapRadius": 2,
+  "timelineGapHalo": 2,
+  "timelineGapHaloOpacity": 0.8,
+  "timelinePreparedHeight": 2,
+  "timelinePreparedOffset": 5,
+  "timelinePreparedOpacity": 0.65,
+  "timelineHoverOffset": 12,
+  "timelineHoverFlip": 140,
+  "timelineHoverFont": "type-data"
  }
 }
