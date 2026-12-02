@@ -15,6 +15,7 @@ pub mod statistics;
 pub mod statistics_view;
 pub mod superiority_sides;
 pub mod superiority_timeline;
+pub mod aircraft_catalogue;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&aces::DATASET),
