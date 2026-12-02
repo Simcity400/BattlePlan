@@ -300,6 +300,10 @@ impl Labels {
         TextValue::NotRecorded(why)
     }
 
+    pub fn vacant(&self, slot: u64) -> bool {
+        matches!(self.kind, Kind::Countries | Kind::Holders) && self.why.is_none() && self.state.is_some() && !self.slots.contains_key(&slot) && !self.many.contains_key(&slot)
+    }
+
     pub fn who(&self, key: u64) -> (TextValue, Option<Paint>, Option<Art>) {
         if let Some(rows) = self.many.get(&key) {
             let tags: Vec<String> = rows.iter().map(|&row| self.tag_of(row)).collect();

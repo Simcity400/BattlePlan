@@ -99,6 +99,9 @@ fn sorting_puts_absent_values_last_in_both_directions_and_breaks_ties_by_name_th
         ("c1", "Bravo", known(10.0)),
         ("na", "Aardvark", Value::NotApplicable(reason("N/A"))),
         ("p", "Partial", partial(25.0, "Gaps")),
+        ("0", "", known(10.0)),
+        ("0z", "", Value::Zero),
+        ("zz", "Zulu", Value::Zero),
     ];
     let order = |direction| {
         let mut sorted: Vec<_> = rows.iter().collect();
@@ -107,12 +110,20 @@ fn sorting_puts_absent_values_last_in_both_directions_and_breaks_ties_by_name_th
     };
     assert_eq!(
         order(Direction::Descending),
-        ["p", "b", "c1", "c2", "a", "na", "z"]
+        ["p", "b", "c1", "c2", "0", "a", "zz", "0z", "na", "z"],
+        "a row whose name is not recorded never wins a tie"
     );
     assert_eq!(
         order(Direction::Ascending),
-        ["a", "b", "c1", "c2", "p", "na", "z"]
+        ["a", "zz", "0z", "b", "c1", "c2", "0", "p", "na", "z"]
     );
+    let values: Vec<&Value> = rows.iter().map(|row| &row.2).collect();
+    assert!(!ranks_zero(Direction::Descending, values.iter().copied()), "with nothing below zero, a zero is not ranked into a top");
+    assert!(ranks_zero(Direction::Ascending, values.iter().copied()));
+    let below = known(-1.0);
+    assert!(ranks_zero(Direction::Descending, values.iter().copied().chain([&below])), "a zero above a value below zero is a place");
+    assert!(Value::Zero.is_zero() && !known(0.5).is_zero() && !at_least(0.0, "Gaps").is_zero());
+    assert!(below.is_below_zero() && !Value::Zero.is_below_zero());
     let huge = Value::known(Fixed::integer(1 << 80));
     let huger = Value::known(Fixed::integer((1 << 80) + 1));
     assert_eq!(

@@ -378,6 +378,8 @@ pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Optio
         }
         root
     });
+    let key = |l: &Line| o.keys.get(l.row as usize).copied();
+    let zero_is_none = o.sort.is_some_and(|(_, d)| d == Direction::Descending) && !lines.iter().any(|l| l.is_row() && matches!(key(l), Some(Compact::Num(_, units, _)) if units < 0));
     let mut keep = vec![false; lines.len()];
     let (mut roots, mut ghost, mut root_kept, mut dropped) = (0u32, None, true, false);
     for (k, l) in lines.iter().enumerate() {
@@ -387,8 +389,9 @@ pub fn retained(model: &TableModel, o: &Ordered, range: Range<usize>, top: Optio
         let at = range.start + k;
         if l.level <= 1 {
             let total = model.rows.info(l.row as usize).total;
-            root_kept = total || roots < n || followed == Some(at);
-            if !total {
+            let none = zero_is_none && !total && followed != Some(at) && matches!(key(l), Some(Compact::Num(_, 0, _)));
+            root_kept = !none && (total || roots < n || followed == Some(at));
+            if !total && !none {
                 if !root_kept && ghost.is_none() {
                     ghost = Some(at);
                 }

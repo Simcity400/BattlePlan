@@ -107,6 +107,28 @@ fn top_keeps_the_leaders_and_a_followed_country_beyond_them() {
     assert_eq!(model.rows.cell(2, rank).int(), Some(2), "a followed row beyond the top keeps its true rank");
 }
 
+#[test]
+fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
+    let unnamed = Cell::Text(TextValue::NotRecorded(Reason::new("no localisation key names ZZD").unwrap()));
+    let table = |rows: &[(&str, Cell, i64)]| {
+        let mut t = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("battalions", "Battalions")]);
+        for (key, n, v) in rows {
+            t.push(RowKey::from(*key), vec![n.clone(), Cell::Paint(Paint::Series(0)), Cell::Empty, known(*v)]).unwrap();
+        }
+        t
+    };
+    let first_hour = table(&[("ZZD#1", unnamed.clone(), 0), ("KQA#2", name("Korr"), 0), ("KQB#3", name("Vexx"), 0), ("KQC#4", name("Qarr"), 5)]);
+    let mut bind = Bind { ranks: true, ..Bind::race("battalions") };
+    assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4", "KQA#2", "KQB#3", "ZZD#1"], "every row is listed without a top, and the nameless one loses the tie at zero");
+    bind.top = Some(3);
+    assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4"], "with nothing below zero, a zero is none and holds no place in a top");
+    bind.followed = Some(RowKey::from("KQB#3"));
+    assert_eq!(keys(&project(&bind, &first_hour, 1).unwrap()), ["KQC#4", "KQB#3"], "a followed country at zero is still shown");
+    bind.followed = None;
+    let signed = table(&[("ZZD#1", unnamed, 0), ("KQA#2", name("Korr"), 0), ("KQB#3", name("Vexx"), -2), ("KQC#4", name("Qarr"), 5)]);
+    assert_eq!(keys(&project(&bind, &signed, 1).unwrap()), ["KQC#4", "KQA#2", "ZZD#1"], "above a value below zero, zero is a place");
+}
+
 fn army_read() -> Table {
     let mut t = army();
     let (ita, total) = (t.position(&RowKey::from("ITA")).unwrap(), t.column("battalions").unwrap());

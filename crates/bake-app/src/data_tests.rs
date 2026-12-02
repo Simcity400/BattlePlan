@@ -135,7 +135,7 @@ fn labelled(store: &mut Store, instance: &Instance, hour: i32) -> (i32, Arc<data
     let (_, held) = reading(store, &super::holders(), hour);
     let reads = [views::Read { dataset: &dataset::holders::HOLDERS, params: &[] }];
     let sides = [views::Side::Read(held)];
-    (shows, views::series::label_state(&state, &views::Beside::new(&reads, &sides)))
+    (shows, views::series::label_every_row(&state, &views::Beside::new(&reads, &sides)))
 }
 
 fn check_tables(store: &mut Store, instance: &Instance, from: i32, to: i32, seen: &mut Vec<String>) {
