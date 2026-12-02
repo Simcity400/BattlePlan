@@ -15,6 +15,7 @@ use crate::ledger_view::{LEDGER_VIEW, ledger_table};
 
 const SALE: u64 = 0x30;
 const WANT: u64 = 0x31;
+const LATE: u64 = 0x32;
 
 fn event(id: u64, hour: i32, agreement: u64, country: u32, receiver: u32, kind: u8) -> MarketEventRow {
     MarketEventRow { id, occurrence: id, hour, agreement, country, receiver, kind, ..MarketEventRow::default() }
@@ -26,9 +27,13 @@ fn events(hour: u32) -> Vec<MarketEventRow> {
     match hour {
         1 => vec![event(1, h, WANT, MNN, 0, 10)],
         2 => vec![sale(2, 11)],
+        3 => vec![event(10, h, LATE, KRR, 0, 11)],
         4 => vec![MarketEventRow { variant: SUFFIXED, amount_raw: 100_000, ..sale(3, 20) }],
         5 => vec![MarketEventRow { amount_raw: 250_000, ..sale(4, 21) }],
-        6 => vec![MarketEventRow { variant: SUFFIXED, amount_raw: 200_000, total_raw: 300_000, flags: 0x80, ..sale(5, 20) }],
+        6 => vec![
+            MarketEventRow { variant: SUFFIXED, amount_raw: 200_000, total_raw: 300_000, flags: 0x80, ..sale(5, 20) },
+            MarketEventRow { variant: SUFFIXED, amount_raw: 40_000, ..event(11, h, LATE, KRR, MNN, 20) },
+        ],
         7 => vec![MarketEventRow { variant: SUFFIXED, mode: 20, ordinal: 2, ..sale(6, 34) }],
         8 => vec![MarketEventRow { flags: 1, ..sale(7, 12) }, MarketEventRow { variant: SUFFIXED, amount_raw: 50_000, ..sale(8, 20) }],
         13 => vec![MarketEventRow { variant: OWN_NAME, amount_raw: 70_000, ..sale(9, 20) }],
@@ -82,9 +87,9 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
     let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
 
     let early = baked.page(4, all());
-    assert_eq!(early.total, 2, "the request and the contract are each one occurrence");
-    let sale = &early.rows[0].occurrence;
-    assert_eq!((sale.born, early.rows[1].occurrence.born), (2, 1), "newest first");
+    assert_eq!(early.total, 3, "the request and both contracts are each one occurrence");
+    let sale = &early.rows[1].occurrence;
+    assert_eq!((early.rows[0].occurrence.born, sale.born, early.rows[2].occurrence.born), (3, 2, 1), "newest first");
     assert_eq!(sale.cells[ledger::SELLER], Cell::Int(0), "the seller by holder slot");
     assert_eq!(sale.cells[ledger::BUYER], Cell::Int(1));
     assert_eq!(value(&sale.cells[ledger::DELIVERED]), &amount(100_000), "the delivery witnessed by hour 4");
@@ -94,7 +99,7 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
     assert_eq!(named(&sale.cells[ledger::EQUIPMENT]), Some("Korr pattern rifle Mk 2"), "named through the recording's designs");
 
     let ended = baked.page(9, all());
-    let sale = &ended.rows[0].occurrence;
+    let sale = &ended.rows[1].occurrence;
     assert_eq!(sale.children.len(), 7, "every event a child: start, three deliveries, a payment, a refusal and the end");
     assert_eq!(named(&sale.cells[ledger::STATUS]), Some(ledger::CONTRACT_ENDED));
     assert_eq!(value(&sale.cells[ledger::PAID]), &amount(250_000));
@@ -105,25 +110,36 @@ fn the_market_ledger_logs_each_contract_once_with_its_dated_events_amended_throu
         }
         other => panic!("a refused delivery leaves a lower bound, got {other:?}"),
     }
-    assert_eq!(ended.rows[1].occurrence.born, 1, "the request keeps its place");
+    assert_eq!(ended.rows[2].occurrence.born, 1, "the request keeps its place");
 
     let gap = baked.page(11, all());
     assert_eq!(gap.gaps.len(), 1, "the hours no session recorded are one placed gap");
     assert_eq!((gap.gaps[0].first, gap.gaps[0].last), (10, 11));
     assert!(gap.bounded, "the count is a lower bound once events went unrecorded");
-    let request = &gap.rows[1].occurrence;
+    let request = &gap.rows[2].occurrence;
     assert_eq!(named(&request.cells[ledger::STATUS]), Some(ledger::REQUEST_POSTED), "a request open when its session ended keeps what it last was, beside the placed gap");
 
     let later = baked.page(13, all());
-    assert_eq!(later.total, 3, "a delivery in the next session begins its contract again");
+    assert_eq!(later.total, 4, "a delivery in the next session begins its contract again");
     let again = &later.rows[0].occurrence;
     assert!(matches!(value(&again.cells[ledger::DELIVERED]), Value::Partial { reason, .. } if reason.as_str() == ledger::START_UNSEEN), "and says it began before its first recorded event");
 
-    let mut filtered = |slot| baked.page(9, Ask { filter: Some(Filter { column: ledger::COUNTRY as u8, value: slot }), ..all() }).total;
-    assert_eq!((filtered(0), filtered(1), filtered(2)), (1, 2, 0), "the filter matches either party: the seller of one, a party to both, a party to none");
+    let before_buyer = baked.page(5, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 1)), ..all() });
+    assert_eq!(before_buyer.total, 2, "before hour 6, the contract whose buyer is not yet known is not in a buyer filter");
+    assert_eq!(before_buyer.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>(), vec![2, 1]);
+    let after_buyer = baked.page(6, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 1)), ..all() });
+    assert_eq!(after_buyer.total, 3, "from hour 6, when its buyer is learned, the buyer filter includes the contract once at its birth place");
+    assert_eq!(after_buyer.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>(), vec![3, 2, 1]);
 
-    let window = baked.page(9, Ask { offset: 1, limit: 1, filter: None });
-    assert_eq!((window.total, window.rows.len(), window.rows[0].occurrence.born), (2, 1, 1), "a window below the newest row");
+    let mut filtered = |slot| baked.page(9, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, slot)), ..all() }).total;
+    assert_eq!((filtered(0), filtered(1), filtered(2)), (2, 3, 0), "the filter matches either party from the hour each is known");
+
+    let union = baked.page(9, Ask { filter: Some(Filter::new(ledger::COUNTRY as u8, [0, 1])), ..all() });
+    assert_eq!(union.total, 3, "filtering on both seller and buyer counts each shared contract once");
+    assert_eq!(union.rows.iter().map(|r| r.occurrence.born).collect::<Vec<_>>(), vec![3, 2, 1]);
+
+    let window = baked.page(9, Ask { offset: 2, limit: 1, filter: None });
+    assert_eq!((window.total, window.rows.len(), window.rows[0].occurrence.born), (3, 1, 1), "a window below the newest row");
 }
 
 fn labels(campaign: &Campaign, hour: i32) -> State {
@@ -131,10 +147,10 @@ fn labels(campaign: &Campaign, hour: i32) -> State {
     bake::testing::states(campaign, Registration::Chain(&dataset::countries::DATASET), &countries)[&hour].clone()
 }
 
-fn table(page: &Page, labels: State, country: Option<&str>) -> widget_table::TableModel {
+fn table(page: &Page, labels: State, countries: &[&str]) -> widget_table::TableModel {
     let sides = [Side::Read(std::sync::Arc::new(labels))];
     let beside = Beside::new(LEDGER_VIEW.beside(), &sides);
-    let given = country.map(|c| ("country".to_owned(), views::OptionValue::Country(Some(c.into())))).into_iter();
+    let given = (!countries.is_empty()).then(|| ("countries".to_owned(), views::OptionValue::Countries(countries.iter().map(|&c| c.into()).collect()))).into_iter();
     let options = LEDGER_VIEW.options(given).unwrap();
     (*ledger_table(&options, page, &beside, page.hour).unwrap()).clone()
 }
@@ -142,10 +158,11 @@ fn table(page: &Page, labels: State, country: Option<&str>) -> widget_table::Tab
 #[test]
 fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gaps_and_a_count() {
     assert_eq!(LEDGER_VIEW.hosted(), Ok(()));
+    assert_eq!(LEDGER_VIEW.options, &[views::common::COUNTRIES], "the market ledger uses the standard multi-country option");
     let campaign = campaign();
     let mut baked = bake::testing::log(&campaign, Registration::Stream(&DATASET), &instance());
     let page = baked.page(11, all());
-    let model = table(&page, labels(&campaign, 9), None);
+    let model = table(&page, labels(&campaign, 9), &[]);
     let sale = model.rows().position(&RowKey::from("2-1")).expect("the contract's row, keyed by its birth hour and id");
     let request = model.rows().position(&RowKey::from("1-0")).expect("the request's row");
     assert_eq!(model.rows().position(&RowKey::from("2-1/0")).map(|_| ()), Some(()), "its events are child rows");
@@ -153,13 +170,32 @@ fn the_market_ledger_view_lists_contracts_newest_first_with_parties_children_gap
     let text = widget_table::exact_text(&model, sale, parties);
     assert!(text.contains("Korr Republic") && text.contains("Menn Directorate"), "both parties named through world.countries: {text}");
     assert_eq!(model.spec().gaps.len(), 1, "the gap is placed");
-    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 2 contracts")), "the count says it is a lower bound: {:?}", model.spec().end_note);
+    assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 3 contracts")), "the count says it is a lower bound: {:?}", model.spec().end_note);
     let _ = request;
 
-    let filtered = baked.page(11, Ask { filter: Some(Filter { column: ledger::COUNTRY as u8, value: 0 }), ..all() });
-    let model = table(&filtered, labels(&campaign, 9), Some("KRR#0"));
+    let filtered = baked.page(11, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 0)), ..all() });
+    let model = table(&filtered, labels(&campaign, 9), &["KRR#0"]);
     assert!(model.rows().position(&RowKey::from("1-0")).is_none(), "the request has no part of the chosen country");
-    assert_eq!(views::log::country(&LEDGER, "country", &LEDGER_VIEW.options([("country".to_owned(), views::OptionValue::Country(Some("KRR#0".into())))]).unwrap(), "country"), Some(Filter { column: ledger::COUNTRY as u8, value: 0 }), "the view's country option is the store's filter");
+    assert!(model.rows().position(&RowKey::from("3-2")).is_some(), "the contract whose seller is Korr appears");
+    let paid_col = model.column("paid").unwrap();
+    let sale_seller = model.rows().position(&RowKey::from("2-1")).unwrap();
+    assert_eq!(model.rows().cell(sale_seller, paid_col).value(), Some(&amount(250_000)), "paid is positive when the chosen country sold");
+
+    let buyer_only = baked.page(11, Ask { filter: Some(Filter::one(ledger::COUNTRY as u8, 1)), ..all() });
+    let buyer_model = table(&buyer_only, labels(&campaign, 9), &["MNN#1"]);
+    let sale_buyer = buyer_model.rows().position(&RowKey::from("2-1")).unwrap();
+    assert_eq!(buyer_model.rows().cell(sale_buyer, paid_col).value(), Some(&amount(-250_000)), "paid is negative when the chosen country bought");
+
+    let multi = baked.page(11, Ask { filter: Some(Filter::new(ledger::COUNTRY as u8, [0, 1])), ..all() });
+    let model = table(&multi, labels(&campaign, 9), &["KRR#0", "MNN#1"]);
+    assert!(model.rows().position(&RowKey::from("1-0")).is_some() && model.rows().position(&RowKey::from("2-1")).is_some() && model.rows().position(&RowKey::from("3-2")).is_some(), "selecting both countries shows every matching contract once");
+    let sale_both = model.rows().position(&RowKey::from("2-1")).unwrap();
+    assert_eq!(model.rows().cell(sale_both, paid_col).value(), Some(&amount(250_000)), "paid stays positive when both seller and buyer are in the chosen set");
+    assert_eq!(
+        views::log::countries(&LEDGER, "country", &LEDGER_VIEW.options([("countries".to_owned(), views::OptionValue::Countries(vec!["KRR#0".into(), "MNN#1".into()]))]).unwrap(), "countries"),
+        Some(Filter::new(ledger::COUNTRY as u8, [0, 1])),
+        "the view's countries option is the store's multi-value filter"
+    );
 }
 
 #[test]
@@ -168,5 +204,5 @@ fn economy_market_ledger_holds_the_bakes_property_and_its_pin() {
     let registration = Registration::Stream(&DATASET);
     bake::testing::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance(), &[5, 12], 1, "4390 bytes f781d144fc5f78ec520e3c2c007728bd6f68c785b169aaf069dad31da34ac0d6");
+    bake::testing::assert_pin(&campaign, registration, &instance(), &[5, 12], 2, "5408 bytes 5b1d1659a42d2ae8c5148c1565c3a0afe5f3bb9d280a960a60b5bede14528ec9");
 }

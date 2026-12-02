@@ -345,6 +345,9 @@ fn pages_against_the_hours(cache: &Cache, instance: &Instance, chunks: &[Span], 
     let mut replay = LogReplay::default();
     for (hour, bytes) in hours {
         replay.hour(*hour, &dataset::log::decode(*hour, bytes).map_err(|e| e.to_string())?);
+        if !replay.prior_mismatches.is_empty() {
+            return Err(format!("(i) the log of {instance} at hour {hour} holds an index-adding amendment whose prior values do not match: {:?}", replay.prior_mismatches));
+        }
         let ask = dataset::log_read::Ask { offset: 0, limit: 8, filter: None };
         let page = dataset::log_read::page(&mut source, *hour, ask)?;
         let want: Vec<_> = replay.occurrences.iter().rev().take(8).cloned().collect();
@@ -354,6 +357,30 @@ fn pages_against_the_hours(cache: &Cache, instance: &Instance, chunks: &[Span], 
         }
         if page.light != replay.light || page.bounded != !replay.dark.is_empty() {
             return Err(format!("(i) the log of {instance} read from the store at hour {hour}: light {:?} bounded {}, continuous light {:?} with {} dark runs", page.light, page.bounded, replay.light, replay.dark.len()));
+        }
+        let mut by_col: BTreeMap<u8, BTreeSet<u64>> = BTreeMap::new();
+        for occurrence in &replay.occurrences {
+            for &(column, value) in &occurrence.index {
+                by_col.entry(column).or_default().insert(value);
+            }
+        }
+        for (column, values) in by_col {
+            let mut picks: Vec<u64> = values.iter().copied().take(2).collect();
+            if let Some(&last) = values.iter().next_back()
+                && !picks.contains(&last)
+            {
+                picks.push(last);
+            }
+            for filter in [dataset::log::Filter::one(column, picks[0]), dataset::log::Filter::new(column, picks)] {
+                let ask = dataset::log_read::Ask { offset: 0, limit: 8, filter: Some(filter.clone()) };
+                let page = dataset::log_read::page(&mut source, *hour, ask)?;
+                let matching: Vec<_> = replay.occurrences.iter().filter(|o| o.matches(Some(&filter))).collect();
+                let want: Vec<_> = matching.iter().rev().take(8).map(|o| (*o).clone()).collect();
+                let got: Vec<_> = page.rows.iter().map(|row| row.occurrence.clone()).collect();
+                if page.total != matching.len() as u64 || got != want {
+                    return Err(format!("(i) the filtered log of {instance} at hour {hour} ({filter:?}): {} occurrences, newest {got:?}; continuous holds {}, newest {want:?}", page.total, matching.len()));
+                }
+            }
         }
     }
     Ok(())

@@ -33,11 +33,11 @@ fn state(hour: i32) -> Arc<State> {
 }
 
 fn exact(request: &Request) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
+    Delivery { request: request.clone(), found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state(request.hour)) } }
 }
 
 fn coarse(request: &Request, shows: i32) -> Delivery {
-    Delivery { request: *request, found: Found::Reading { shows, quality: Quality::Coarse, content: Content::Table(state(shows)) } }
+    Delivery { request: request.clone(), found: Found::Reading { shows, quality: Quality::Coarse, content: Content::Table(state(shows)) } }
 }
 
 struct Kit {
@@ -66,7 +66,7 @@ struct Scripted<F: FnMut(&Request) -> Found> {
 
 impl<F: FnMut(&Request) -> Found> Read for Scripted<F> {
     fn read(&mut self, _: &Instance, request: &Request) -> Delivery {
-        Delivery { request: *request, found: (self.answer)(request) }
+        Delivery { request: request.clone(), found: (self.answer)(request) }
     }
 
     fn progress(&mut self, _: &Instance) -> Progress {
@@ -84,12 +84,12 @@ fn item_3_coverage_that_grows_while_a_read_is_outstanding_retries_it_once() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
     let paused = clock(500.0, 0.0, false, 0);
-    let first = engine.frame(&paused).requests[0];
+    let first = engine.frame(&paused).requests.remove(0);
     engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 10, hours: 10, days_baked: 10, days: 10, revision: 0 });
     engine.deliver(Delivery { request: first, found: Found::Nothing });
     let again = engine.frame(&paused).requests;
     assert_eq!(again.len(), 1, "the answer predates the final coverage, so it is asked once more");
-    engine.deliver(Delivery { request: again[0], found: Found::Nothing });
+    engine.deliver(Delivery { request: again[0].clone(), found: Found::Nothing });
     assert!(engine.frame(&paused).requests.is_empty(), "the retry is once, not for ever");
 }
 
@@ -180,9 +180,9 @@ fn item_7_a_page_opened_on_a_branch_reads_its_last_hour_and_shows_it_as_current(
 fn item_8_outside_the_recording_stays_final_beside_an_older_held_reading() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
-    let first = engine.frame(&clock(700.0, 0.0, false, 0)).requests[0];
+    let first = engine.frame(&clock(700.0, 0.0, false, 0)).requests.remove(0);
     engine.deliver(exact(&first));
-    let outside = engine.frame(&clock(9_000.0, 0.0, false, 1)).requests[0];
+    let outside = engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.remove(0);
     engine.deliver(Delivery { request: outside, found: Found::Outside });
     assert!(engine.frame(&clock(9_000.0, 0.0, false, 1)).requests.is_empty(), "unchanged progress keeps the delivered outside verdict beside the older held reading");
     engine.set_progress(&engine.instance(source).clone(), Progress { hours_baked: 5, hours: 10, days_baked: 10, days: 10, revision: 0 });
