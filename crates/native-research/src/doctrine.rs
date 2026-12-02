@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::definitions::{LEXICON, Lexicon};
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::definitions::{Definitions, LEXICON, Lexicon, NOT_OPENED};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const COL_FOLDER_ORDINAL: &str = "folder-ordinal";
 pub const COL_FOLDER_ID: &str = "folder-id";
@@ -20,6 +20,13 @@ pub const COL_MASTERY: &str = "mastery";
 pub const COL_BANK: &str = "bank";
 pub const COL_DAILY: &str = "daily";
 pub const COL_EFFECTIVE_DAILY: &str = "effective-daily";
+pub const COL_TRACK_NAME: &str = "track-name";
+pub const COL_ART: &str = "art";
+pub const COL_MAX: &str = "max";
+pub const COL_REWARD_COUNT: &str = "reward-count";
+pub const COL_NEXT_REWARD: &str = "next-reward";
+pub const COL_REWARD_ORDINAL: &str = "reward-ordinal";
+pub const COL_ORDINAL: &str = "ordinal";
 
 pub const UNPLACED_WHY: &str = "Some doctrine folders belong to a slot no country holds at this hour";
 pub const TOKEN_NOT_RECORDED: &str = "The doctrine token is not recorded in LexicalTokens";
@@ -29,24 +36,47 @@ pub static DOCTRINE: Descriptor = Descriptor {
     version: 1,
     title: "Doctrine mastery",
     shape: Shape::Table,
-    key: "The country's TAG#slot, folder ordinal and track ordinal (TAG#slot/f/{folder}/t/{track}), or TAG#slot/f/{folder} for a folder with no tracks",
+    key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks",
     columns: &[
         ColumnSpec::new(COL_FOLDER_ORDINAL, CellKind::Value, "The zero-based ordinal of the doctrine folder").label("Folder ordinal"),
         ColumnSpec::new(COL_FOLDER_ID, CellKind::Text, "The lexical token spelling of the doctrine folder").label("Folder key"),
-        ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The doctrine folder's name from the recording's names fact, or partial with the token when unlocalised").label("Folder"),
-        ColumnSpec::new(COL_GRAND_NAME, CellKind::Text, "The chosen grand doctrine's name from the recording's names fact; empty when no grand doctrine is chosen").label("Grand doctrine"),
+        ColumnSpec::new(COL_FOLDER_NAME, CellKind::Text, "The doctrine folder's name from the recording's definitions and names, or partial with the token when unlocalised").label("Folder"),
+        ColumnSpec::new(COL_GRAND_NAME, CellKind::Text, "The chosen grand doctrine's name from the recording's definitions and names; empty when no grand doctrine is chosen").label("Grand doctrine"),
         ColumnSpec::new(COL_TRACK_ORDINAL, CellKind::Value, "The zero-based ordinal of the doctrine track; empty on a folder-only row").label("Track ordinal"),
-        ColumnSpec::new(COL_SUB_NAME, CellKind::Text, "The chosen subdoctrine's name from the recording's names fact; empty when no subdoctrine is chosen").label("Subdoctrine"),
+        ColumnSpec::new(COL_SUB_NAME, CellKind::Text, "The chosen subdoctrine's name on a track row, or the reward's name on a reward row; empty when no subdoctrine is chosen").label("Subdoctrine"),
         ColumnSpec::new(COL_UNLOCKED, CellKind::Value, "The recorded count of unlocked mastery reward steps on this track").label("Unlocked"),
-        ColumnSpec::new(COL_MASTERY, CellKind::Value, "Recorded mastery on this track (fixed5)").label("Mastery"),
+        ColumnSpec::new(COL_MASTERY, CellKind::Value, "Recorded mastery on this track (fixed5), or the cumulative reward threshold (fixed5) on a reward row").label("Mastery"),
         ColumnSpec::new(COL_BANK, CellKind::Value, "Recorded banked mastery on this track (fixed5)").label("Banked"),
         ColumnSpec::new(COL_DAILY, CellKind::Value, "Recorded units' daily mastery gain on this track (fixed5)").label("Units' daily gain"),
         ColumnSpec::new(COL_EFFECTIVE_DAILY, CellKind::Value, "Recorded effective daily mastery gain on this track (fixed5)").label("Daily gain"),
+        ColumnSpec::new(COL_TRACK_NAME, CellKind::Text, "The authored doctrine track's name from the recording's definitions, or partial with Track N when unavailable").label("Track"),
+        ColumnSpec::new(COL_ART, CellKind::Art, "The subdoctrine's sprite handle from the recording's content definitions; empty when undeclared"),
+        ColumnSpec::new(COL_MAX, CellKind::Value, "The full track mastery ceiling (final cumulative reward threshold, fixed5); not recorded when reward thresholds are unavailable").label("Full track"),
+        ColumnSpec::new(COL_REWARD_COUNT, CellKind::Value, "Total number of mastery reward steps in this subdoctrine; not recorded when rewards are unavailable").label("Steps"),
+        ColumnSpec::new(COL_NEXT_REWARD, CellKind::Text, "The name of the next mastery reward to unlock; empty when all steps are unlocked or no subdoctrine is chosen").label("Next reward"),
+        ColumnSpec::new(COL_REWARD_ORDINAL, CellKind::Value, "The zero-based reward step ordinal on a reward child row; empty on track and folder rows").label("Reward ordinal"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
     missing: "The hour is refused, naming why, while who holds each tag, DoctrineFolders or DoctrineTracks is not complete; missing LexicalTokens marks doctrine names not recorded while keeping mastery figures; doctrine folders whose slot no country holds are counted as not placed",
+};
+
+pub static DOCTRINE_FOLDERS: Descriptor = Descriptor {
+    name: "research.doctrine-folders",
+    version: 1,
+    title: "Doctrine folders",
+    shape: Shape::Table,
+    key: "The authored doctrine folder token from the recording's content",
+    columns: &[
+        NAME,
+        ART,
+        ColumnSpec::new(COL_ORDINAL, CellKind::Value, "Authored 0-based order of the doctrine folder").label("Order"),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read doctrine folders",
 };
 
 const FOLDER_FIELDS: [&str; 2] = ["folder", "grand_doctrine"];
@@ -64,7 +94,16 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Doctrine::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Doctrine::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+};
+
+pub static DOCTRINE_FOLDERS_DATASET: Dataset = Dataset {
+    descriptor: &DOCTRINE_FOLDERS,
+    inputs: &[],
+    stored: Stored::Chain,
+    seed: Seed::HourBefore,
+    series: false,
+    open: |_, facts| Box::new(DoctrineFolders::new(facts)),
 };
 
 pub fn table_columns() -> Vec<Column> {
@@ -72,8 +111,19 @@ pub fn table_columns() -> Vec<Column> {
         .columns
         .iter()
         .map(|c| match c.key {
-            COL_FOLDER_ORDINAL | COL_TRACK_ORDINAL | COL_UNLOCKED => Column::new(c.key, c.label).format(Format::Integer),
-            COL_MASTERY | COL_BANK | COL_DAILY | COL_EFFECTIVE_DAILY => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
+            COL_FOLDER_ORDINAL | COL_TRACK_ORDINAL | COL_UNLOCKED | COL_REWARD_COUNT | COL_REWARD_ORDINAL => Column::new(c.key, c.label).format(Format::Integer),
+            COL_MASTERY | COL_BANK | COL_DAILY | COL_EFFECTIVE_DAILY | COL_MAX => Column::new(c.key, c.label).format(Format::Number(NumberFormat::new(2))),
+            _ => Column::new(c.key, c.label),
+        })
+        .collect()
+}
+
+pub fn doctrine_folders_columns() -> Vec<Column> {
+    DOCTRINE_FOLDERS
+        .columns
+        .iter()
+        .map(|c| match c.key {
+            COL_ORDINAL => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         })
         .collect()
@@ -104,32 +154,55 @@ struct TrackRow {
 enum RowId {
     Folder(u32, u32),
     Track(u32, u32, u32),
+    Reward(u32, u32, u32, u32),
 }
 
 fn known_text(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
 
+fn partial_text(words: &str, why: &str) -> TextValue {
+    let r = reason(why);
+    match Text::new(words) {
+        Ok(text) => TextValue::Partial { text, reason: r, bound: Bound::Partial },
+        Err(_) => TextValue::NotRecorded(r),
+    }
+}
+
+fn short_of(token: &str, name: &TextValue) -> String {
+    name.text().map_or(token, |t| t.as_str()).chars().take(12).collect()
+}
+
 fn fixed5(raw: i64) -> Value {
     Fixed::from_i64(raw, 5).map_or_else(|_| Value::NotRecorded(reason("Doctrine figure overflowed fixed range")), Value::known)
 }
 
-fn spell_name(lexicon: &Lexicon, tokens: &In<'_>, names: &Names, token: u32) -> (TextValue, TextValue) {
+fn resolve_name_key(names: &Names, fallback_token: &str, key: Result<Option<String>, String>) -> TextValue {
+    match key {
+        Ok(Some(k)) => names.text(&k),
+        Ok(None) => names.text(fallback_token),
+        Err(why) => partial_text(fallback_token, &why),
+    }
+}
+
+fn resolve_art(icon: Result<Option<String>, String>, token: &str, name: &TextValue) -> Cell {
+    match icon {
+        Ok(Some(sprite)) => Cell::Art(dataset::art::sprite(&sprite, short_of(token, name))),
+        Ok(None) | Err(_) => Cell::Empty,
+    }
+}
+
+fn spell_token<'a>(lexicon: &Lexicon, tokens: &In<'a>, token: u32) -> Result<&'a str, String> {
     match lexicon.spelling(tokens, token) {
-        Ok(Some(spelling)) => (known_text(spelling), names.text(spelling)),
-        Ok(None) => {
-            let why = reason(&format!("{TOKEN_NOT_RECORDED} (token {token})"));
-            (TextValue::NotRecorded(why.clone()), TextValue::NotRecorded(why))
-        }
-        Err(why) => {
-            let r = reason(&why);
-            (TextValue::NotRecorded(r.clone()), TextValue::NotRecorded(r))
-        }
+        Ok(Some(spelling)) => Ok(spelling),
+        Ok(None) => Err(format!("{TOKEN_NOT_RECORDED} (token {token})")),
+        Err(why) => Err(why),
     }
 }
 
 pub struct Doctrine {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     shown: Shown<RowId>,
     lexicon: Lexicon,
     folder_cols: [usize; 2],
@@ -143,9 +216,10 @@ pub struct Doctrine {
 }
 
 impl Doctrine {
-    pub fn new(names: Arc<Names>) -> Self {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             names,
+            definitions,
             shown: Shown::new(table_columns()),
             lexicon: Lexicon::default(),
             folder_cols: FOLDER_FIELDS.map(|f| fold::column(TableId::DoctrineFolders, f)),
@@ -199,6 +273,44 @@ impl Doctrine {
         }
     }
 
+    fn folder_name_and_art(&self, spelling: &str) -> (TextValue, Cell) {
+        match self.definitions.doctrine_folder(spelling) {
+            Ok(Some(info)) => {
+                let name = resolve_name_key(&self.names, spelling, info.name_key);
+                let art = resolve_art(info.icon, spelling, &name);
+                (name, art)
+            }
+            Ok(None) => (self.names.text(spelling), Cell::Empty),
+            Err(why) if why == NOT_OPENED => (self.names.text(spelling), Cell::Empty),
+            Err(why) => (partial_text(spelling, &why), Cell::Empty),
+        }
+    }
+
+    fn grand_name_and_art(&self, spelling: &str) -> (TextValue, Cell) {
+        match self.definitions.doctrine_grand(spelling) {
+            Ok(Some(choice)) => {
+                let name = resolve_name_key(&self.names, spelling, choice.name_key);
+                let art = resolve_art(choice.icon, spelling, &name);
+                (name, art)
+            }
+            Ok(None) => (self.names.text(spelling), Cell::Empty),
+            Err(why) if why == NOT_OPENED => (self.names.text(spelling), Cell::Empty),
+            Err(why) => (partial_text(spelling, &why), Cell::Empty),
+        }
+    }
+
+    fn track_name(&self, grand_spelling: Option<&str>, track_ordinal: u32) -> TextValue {
+        let fallback = format!("Track {}", track_ordinal + 1);
+        let Some(grand) = grand_spelling else {
+            return partial_text(&fallback, "No grand doctrine is chosen on this folder");
+        };
+        match self.definitions.doctrine_track_name_key(grand, track_ordinal as usize) {
+            Ok(Some(key)) => self.names.text(&key),
+            Ok(None) => partial_text(&fallback, "Doctrine track name is absent from the recording's content"),
+            Err(why) => partial_text(&fallback, &why),
+        }
+    }
+
     fn rebuild_country(&mut self, slot: u32, holders: &Holders, tokens: &In<'_>) {
         self.remove_country(slot);
         let folders: Vec<FolderRow> = self.folders.range((slot, 0)..=(slot, u32::MAX)).map(|(_, &f)| f).collect();
@@ -213,16 +325,32 @@ impl Doctrine {
         self.unplaced_slots.remove(&slot);
         let mut keys = Vec::new();
         for folder in folders {
-            let (folder_id, folder_name) = spell_name(&self.lexicon, tokens, &self.names, folder.folder_token);
-            let grand_cell = match folder.grand_token {
-                Some(tok) => Cell::Text(spell_name(&self.lexicon, tokens, &self.names, tok).1),
-                None => Cell::Empty,
+            let (folder_id, folder_name, folder_art) = match spell_token(&self.lexicon, tokens, folder.folder_token) {
+                Ok(spelling) => {
+                    let (name, art) = self.folder_name_and_art(spelling);
+                    (known_text(spelling), name, art)
+                }
+                Err(why) => {
+                    let r = reason(&why);
+                    (TextValue::NotRecorded(r.clone()), TextValue::NotRecorded(r), Cell::Empty)
+                }
+            };
+            let (grand_spelling, grand_cell, grand_art) = match folder.grand_token {
+                Some(tok) => match spell_token(&self.lexicon, tokens, tok) {
+                    Ok(spelling) => {
+                        let (name, art) = self.grand_name_and_art(spelling);
+                        (Some(spelling), Cell::Text(name), art)
+                    }
+                    Err(why) => (None, Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty),
+                },
+                None => (None, Cell::Empty, Cell::Empty),
             };
             let folder_ord = Cell::Value(Value::known(Fixed::integer(i128::from(folder.ordinal))));
             let tracks: Vec<TrackRow> = self.tracks.range((slot, folder.ordinal, 0)..=(slot, folder.ordinal, u32::MAX)).map(|(_, &t)| t).collect();
             if tracks.is_empty() {
                 let id = RowId::Folder(slot, folder.ordinal);
                 let row_key = RowKey::new(format!("{}/f/{}", country.key.as_str(), folder.ordinal));
+                let art = if matches!(grand_art, Cell::Art(_)) { grand_art } else { folder_art };
                 self.shown.set(
                     id,
                     row_key,
@@ -238,15 +366,105 @@ impl Doctrine {
                         Cell::Empty,
                         Cell::Empty,
                         Cell::Empty,
+                        Cell::Empty,
+                        art,
+                        Cell::Empty,
+                        Cell::Empty,
+                        Cell::Empty,
+                        Cell::Empty,
                     ],
                 );
                 keys.push(id);
                 continue;
             }
             for track in tracks {
-                let sub_cell = match track.sub_token {
-                    Some(tok) => Cell::Text(spell_name(&self.lexicon, tokens, &self.names, tok).1),
-                    None => Cell::Empty,
+                let track_name = self.track_name(grand_spelling, track.ordinal);
+                let track_ord_cell = Cell::Value(Value::known(Fixed::integer(i128::from(track.ordinal))));
+                let mut reward_rows: Vec<(u32, TextValue, Value)> = Vec::new();
+                let (sub_cell, art_cell, max_cell, count_cell, next_cell) = match track.sub_token {
+                    None => (
+                        Cell::Empty,
+                        Cell::Empty,
+                        Cell::Value(Value::NotApplicable(reason("No subdoctrine chosen"))),
+                        Cell::Empty,
+                        Cell::Empty,
+                    ),
+                    Some(tok) => match spell_token(&self.lexicon, tokens, tok) {
+                        Err(why) => {
+                            let r = reason(&why);
+                            (
+                                Cell::Text(TextValue::NotRecorded(r.clone())),
+                                Cell::Empty,
+                                Cell::Value(Value::NotRecorded(r.clone())),
+                                Cell::Value(Value::NotRecorded(r.clone())),
+                                Cell::Text(TextValue::NotRecorded(r)),
+                            )
+                        }
+                        Ok(spelling) => match self.definitions.doctrine_sub(spelling) {
+                            Ok(Some(info)) => {
+                                let sub_name = resolve_name_key(&self.names, spelling, info.choice.name_key);
+                                let sub_art = resolve_art(info.choice.icon, spelling, &sub_name);
+                                let (max_c, count_c, next_c) = match info.rewards {
+                                    Ok(rewards) => {
+                                        let steps: Vec<Result<i64, String>> = rewards.iter().map(|r| r.threshold_fixed5.clone()).collect();
+                                        let total = rewards.len();
+                                        let next_c = if track.rewards >= 0 && (track.rewards as usize) < total {
+                                            Cell::Text(self.names.text(&rewards[track.rewards as usize].name_key))
+                                        } else {
+                                            Cell::Empty
+                                        };
+                                        let count_c = Cell::Value(Value::known(Fixed::integer(total as i128)));
+                                        match game_model::doctrines::cumulative_thresholds(&steps) {
+                                            Ok(cum) => {
+                                                for (ord, (rew, &at_val)) in rewards.iter().zip(&cum).enumerate() {
+                                                    reward_rows.push((ord as u32, self.names.text(&rew.name_key), fixed5(at_val)));
+                                                }
+                                                let max_v = match game_model::doctrines::track_ceiling(&cum) {
+                                                    Some(ceiling) => fixed5(ceiling),
+                                                    None => Value::NotApplicable(reason("This subdoctrine has no mastery reward thresholds")),
+                                                };
+                                                (Cell::Value(max_v), count_c, next_c)
+                                            }
+                                            Err(why) => {
+                                                let r = reason(&why);
+                                                (Cell::Value(Value::NotRecorded(r)), count_c, next_c)
+                                            }
+                                        }
+                                    }
+                                    Err(why) => {
+                                        let r = reason(&why);
+                                        (
+                                            Cell::Value(Value::NotRecorded(r.clone())),
+                                            Cell::Value(Value::NotRecorded(r.clone())),
+                                            Cell::Text(TextValue::NotRecorded(r)),
+                                        )
+                                    }
+                                };
+                                (Cell::Text(sub_name), sub_art, max_c, count_c, next_c)
+                            }
+                            Ok(None) => {
+                                let r = reason(&format!("Subdoctrine {spelling} is absent from the recording's content"));
+                                (
+                                    Cell::Text(self.names.text(spelling)),
+                                    Cell::Empty,
+                                    Cell::Value(Value::NotRecorded(r.clone())),
+                                    Cell::Value(Value::NotRecorded(r.clone())),
+                                    Cell::Text(TextValue::NotRecorded(r)),
+                                )
+                            }
+                            Err(why) => {
+                                let sub_name = if why == NOT_OPENED { self.names.text(spelling) } else { partial_text(spelling, &why) };
+                                let r = reason(&why);
+                                (
+                                    Cell::Text(sub_name),
+                                    Cell::Empty,
+                                    Cell::Value(Value::NotRecorded(r.clone())),
+                                    Cell::Value(Value::NotRecorded(r.clone())),
+                                    Cell::Text(TextValue::NotRecorded(r)),
+                                )
+                            }
+                        },
+                    },
                 };
                 let id = RowId::Track(slot, folder.ordinal, track.ordinal);
                 let row_key = RowKey::new(format!("{}/f/{}/t/{}", country.key.as_str(), folder.ordinal, track.ordinal));
@@ -258,16 +476,50 @@ impl Doctrine {
                         Cell::Text(folder_id.clone()),
                         Cell::Text(folder_name.clone()),
                         grand_cell.clone(),
-                        Cell::Value(Value::known(Fixed::integer(i128::from(track.ordinal)))),
+                        track_ord_cell.clone(),
                         sub_cell,
                         Cell::Value(Value::known(Fixed::integer(i128::from(track.rewards)))),
                         Cell::Value(fixed5(track.mastery)),
                         Cell::Value(fixed5(track.bank)),
                         Cell::Value(fixed5(track.daily)),
                         Cell::Value(fixed5(track.effective)),
+                        Cell::Text(track_name),
+                        art_cell,
+                        max_cell,
+                        count_cell,
+                        next_cell,
+                        Cell::Empty,
                     ],
                 );
                 keys.push(id);
+                for (r_ord, r_name, r_threshold) in reward_rows {
+                    let r_id = RowId::Reward(slot, folder.ordinal, track.ordinal, r_ord);
+                    let r_key = RowKey::new(format!("{}/f/{}/t/{}/r/{r_ord}", country.key.as_str(), folder.ordinal, track.ordinal));
+                    self.shown.set(
+                        r_id,
+                        r_key,
+                        vec![
+                            folder_ord.clone(),
+                            Cell::Text(folder_id.clone()),
+                            Cell::Empty,
+                            Cell::Empty,
+                            track_ord_cell.clone(),
+                            Cell::Text(r_name),
+                            Cell::Empty,
+                            Cell::Value(r_threshold),
+                            Cell::Empty,
+                            Cell::Empty,
+                            Cell::Empty,
+                            Cell::Empty,
+                            Cell::Empty,
+                            Cell::Empty,
+                            Cell::Empty,
+                            Cell::Empty,
+                            Cell::Value(Value::known(Fixed::integer(i128::from(r_ord)))),
+                        ],
+                    );
+                    keys.push(r_id);
+                }
             }
         }
         self.emitted.insert(slot, keys);
@@ -413,11 +665,98 @@ impl Fold for Doctrine {
     }
 }
 
+pub struct DoctrineFolders {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    shown: Shown<u32>,
+    populated: bool,
+}
+
+impl DoctrineFolders {
+    pub fn new(facts: &Facts) -> Self {
+        Self {
+            names: Arc::clone(&facts.names),
+            definitions: Arc::clone(&facts.definitions),
+            shown: Shown::new(doctrine_folders_columns()),
+            populated: false,
+        }
+    }
+}
+
+impl Fold for DoctrineFolders {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.shown.clear();
+            self.shown.refuse(None);
+            self.populated = false;
+        }
+        if self.populated {
+            return;
+        }
+        self.shown.refuse(None);
+        self.populated = true;
+        match self.definitions.doctrine_folders() {
+            Ok(list) => {
+                for (ord, token) in list.into_iter().enumerate() {
+                    let row_id = u32::try_from(ord).unwrap_or(u32::MAX);
+                    let (name, art) = match self.definitions.doctrine_folder(&token) {
+                        Ok(Some(info)) => {
+                            let name = resolve_name_key(&self.names, &token, info.name_key);
+                            let art = resolve_art(info.icon, &token, &name);
+                            (name, art)
+                        }
+                        Ok(None) => (self.names.text(&token), Cell::Empty),
+                        Err(why) => (partial_text(&token, &why), Cell::Empty),
+                    };
+                    self.shown.set(
+                        row_id,
+                        RowKey::new(token),
+                        vec![Cell::Text(name), art, Cell::Value(Value::known(Fixed::integer(ord as i128)))],
+                    );
+                }
+                self.shown.populate(Population::default());
+            }
+            Err(why) => {
+                self.shown.clear();
+                self.shown.populate(Population::default());
+                self.shown.refuse(Some(Arc::from(why)));
+            }
+        }
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.shown.clear();
+        self.populated = false;
+        self.shown.populate(Population::default());
+        self.shown.refuse(Some(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use dataset::definitions::{
+        Decision, DefinitionSource, Definitions, DoctrineChoice, DoctrineFolderInfo, DoctrineReward, DoctrineSubInfo, Focus, Goal, Hasher, Idea,
+        LeaderTrait, Operation, TokenOf,
+    };
     use dataset::testing::{Campaign, holder, recording, snapshot};
     use dataset::{Facts, Names};
     use replay_data::rows::{DoctrineFolderRow, DoctrineTrackRow, LexicalTokenRow, TableId, TagNameRow};
@@ -425,12 +764,86 @@ pub(crate) mod tests {
 
     use super::*;
 
+    struct DoctrineDefs;
+
+    impl DefinitionSource for DoctrineDefs {
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn doctrine_folders(&self) -> Result<Vec<String>, String> {
+            Ok(vec!["zz_land_manual".to_owned(), "zz_air_manual".to_owned()])
+        }
+        fn doctrine_folder(&self, token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
+            match token {
+                "zz_land_manual" => Ok(Some(DoctrineFolderInfo {
+                    name_key: Ok(Some("ZZ_LAND_MANUAL_TITLE".to_owned())),
+                    icon: Ok(Some("GFX_zz_land_tab".to_owned())),
+                })),
+                "zz_air_manual" => Ok(Some(DoctrineFolderInfo {
+                    name_key: Ok(Some("zz_air_manual".to_owned())),
+                    icon: Ok(None),
+                })),
+                _ => Ok(None),
+            }
+        }
+        fn doctrine_grand(&self, token: &str) -> Result<Option<DoctrineChoice>, String> {
+            match token {
+                "zz_grand_spear" => Ok(Some(DoctrineChoice {
+                    name_key: Ok(Some("ZZ_GRAND_SPEAR_TITLE".to_owned())),
+                    icon: Ok(Some("GFX_zz_grand_spear".to_owned())),
+                })),
+                _ => Ok(None),
+            }
+        }
+        fn doctrine_track_name_key(&self, grand_token: &str, track_ordinal: usize) -> Result<Option<String>, String> {
+            if grand_token != "zz_grand_spear" {
+                return Ok(None);
+            }
+            Ok(match track_ordinal {
+                0 => Some("ZZ_TRACK_VAN".to_owned()),
+                1 => Some("ZZ_TRACK_FLANK".to_owned()),
+                2 => Some("ZZ_TRACK_MOD".to_owned()),
+                _ => None,
+            })
+        }
+        fn doctrine_sub(&self, token: &str) -> Result<Option<DoctrineSubInfo>, String> {
+            match token {
+                "zz_sub_flank" => Ok(Some(DoctrineSubInfo {
+                    choice: DoctrineChoice {
+                        name_key: Ok(Some("ZZ_SUB_FLANK_TITLE".to_owned())),
+                        icon: Ok(Some("GFX_zz_sub_flank".to_owned())),
+                    },
+                    rewards: Ok(vec![
+                        DoctrineReward { token: "step_a".to_owned(), name_key: "zz_sub_flank_step_a".to_owned(), threshold_fixed5: Ok(10_000_000) },
+                        DoctrineReward { token: "step_b".to_owned(), name_key: "zz_sub_flank_step_b".to_owned(), threshold_fixed5: Ok(10_000_000) },
+                        DoctrineReward { token: "step_c".to_owned(), name_key: "zz_sub_flank_step_c".to_owned(), threshold_fixed5: Ok(15_000_000) },
+                    ]),
+                })),
+                _ => Ok(None),
+            }
+        }
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"syn-doctrine-defs");
+        }
+    }
+
     pub(crate) fn doctrine_campaign() -> Campaign {
         let mut names = Names::default();
-        names.insert("zz_land_manual", "Field Manual");
-        names.insert("zz_grand_spear", "Spearhead Line");
-        names.insert("zz_sub_flank", "Flank Drill");
+        names.insert("ZZ_LAND_MANUAL_TITLE", "Field Manual");
+        names.insert("ZZ_GRAND_SPEAR_TITLE", "Spearhead Line");
+        names.insert("ZZ_SUB_FLANK_TITLE", "Flank Drill");
         names.insert("zz_air_manual", "Sky Manual");
+        names.insert("ZZ_TRACK_VAN", "Vanguard Column");
+        names.insert("ZZ_TRACK_FLANK", "Flank Wing");
+        names.insert("ZZ_TRACK_MOD", "Reserve Column");
+        names.insert("zz_sub_flank_step_a", "Rapid Advance");
+        names.insert("zz_sub_flank_step_b", "Encirclement");
+        names.insert("zz_sub_flank_step_c", "Deep Pursuit");
         let rec = recording(36, |s, h| {
             snapshot(
                 s,
@@ -503,7 +916,11 @@ pub(crate) mod tests {
             );
         });
         Campaign {
-            facts: Facts { names: Arc::new(names), ..Facts::default() },
+            facts: Facts {
+                names: Arc::new(names),
+                definitions: Arc::new(Definitions::with_source(Arc::new(DoctrineDefs))),
+                ..Facts::default()
+            },
             recording: rec,
             stretches: vec![(0, 0, 35)],
             span: Span::new(0, 35).unwrap(),
@@ -523,10 +940,23 @@ pub(crate) mod tests {
         assert_eq!(s0.table.cell(t0, col(COL_FOLDER_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Field Manual"));
         assert_eq!(s0.table.cell(t0, col(COL_GRAND_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Spearhead Line"));
         assert_eq!(s0.table.cell(t0, col(COL_SUB_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Drill"));
+        assert_eq!(s0.table.cell(t0, col(COL_TRACK_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Vanguard Column"));
+        assert!(matches!(s0.table.cell(t0, col(COL_ART)), Cell::Art(a) if a.handle.contains("GFX_zz_sub_flank")));
         assert_eq!(s0.table.cell(t0, col(COL_MASTERY)).value().and_then(Value::measured), Fixed::from_i64(12_500_000, 5).ok());
+        assert_eq!(s0.table.cell(t0, col(COL_MAX)).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
+        assert_eq!(s0.table.cell(t0, col(COL_REWARD_COUNT)).value().and_then(Value::measured), Some(Fixed::integer(3)));
+        assert_eq!(s0.table.cell(t0, col(COL_NEXT_REWARD)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Deep Pursuit"));
+
+        let r2 = s0.table.position(&RowKey::from("KQA#0/f/0/t/0/r/2")).expect("reward 2 row");
+        assert_eq!(s0.table.cell(r2, col(COL_SUB_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Deep Pursuit"));
+        assert_eq!(s0.table.cell(r2, col(COL_MASTERY)).value().and_then(Value::measured), Fixed::from_i64(35_000_000, 5).ok());
+
+        let t1 = s0.table.position(&RowKey::from("KQA#0/f/0/t/1")).expect("unchosen track 1");
+        assert_eq!(s0.table.cell(t1, col(COL_TRACK_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
 
         let t2 = s0.table.position(&RowKey::from("KQA#0/f/0/t/2")).expect("unlocalised mod subdoctrine");
         assert!(matches!(s0.table.cell(t2, col(COL_SUB_NAME)), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "zz_mod_sub"));
+        assert!(matches!(s0.table.cell(t2, col(COL_MAX)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("absent")));
 
         assert!(s0.table.position(&RowKey::from("KQA#0/f/1")).is_some(), "folder with no tracks gets a folder-only row");
         assert!(states[&35].missing.as_deref().is_some_and(|m| m.contains("Doctrine folders")));

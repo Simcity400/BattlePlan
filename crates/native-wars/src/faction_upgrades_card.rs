@@ -1,20 +1,22 @@
 use dataset::rows::reason;
 use dataset::{NAME, State};
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, Options, Population, Program, Read, Side, View};
+use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_card::{CardBuilder, CardModel};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, RowKey, Valid};
 use widget_core::{Format, TextValue, Value};
 
+use crate::faction_goals_table::FACTION_OPTION;
+use crate::faction_pooled_strength::pick_faction;
 use crate::faction_rules::{FACTION_RULES, RULE_SECTION, RULES_STATUS_KEY, SECTION, SINCE, SUBTITLE, UPGRADE_SECTION, UPGRADES_STATUS_KEY};
-use crate::factions::{FACTION, FACTIONS, of_country};
+use crate::factions::{FACTION, FACTIONS};
 
 pub const CHOOSE: &str = "Choose a country to see its faction's rules";
-const NO_MEMBERS: &str = "This view reads who is in which faction (wars.factions), and it was not read";
 const NO_NAME: &str = "The recording holds no name for this entry";
 const NO_SINCE: &str = "When this rule or upgrade began was not recorded";
 const READS: &[Read] = &[Read { dataset: &FACTION_RULES, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
 fn text_cell(cell: &Cell, fallback: &str) -> TextValue {
     match cell {
@@ -54,13 +56,7 @@ fn status_reason(state: &State, key: &str, name_col: usize) -> Option<TextValue>
 }
 
 fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
-    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
-    let members = match beside.of(&FACTIONS) {
-        Some(Side::Read(state)) => state.as_ref(),
-        Some(Side::Without(why)) => return Err(why.to_string()),
-        None => return Err(NO_MEMBERS.to_owned()),
-    };
-    let faction = of_country(members, tag)?.ok_or_else(|| format!("{tag} is in no faction at this hour"))?;
+    let faction = pick_faction(options, beside)?;
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -74,7 +70,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let mut rules: Vec<(&str, &[Cell])> = Vec::new();
     let mut upgrades: Vec<(&str, &[Cell])> = Vec::new();
     for row in t.rows() {
-        if known_str(&row.cells[fac_col]) != Some(faction.faction.as_str()) {
+        if known_str(&row.cells[fac_col]) != Some(faction.key.as_str()) {
             continue;
         }
         match known_str(&row.cells[sec_col]) {
@@ -124,7 +120,7 @@ pub static DEFAULT: View = View {
     label: "Cards",
     family: Family::Card,
     reads: READS,
-    options: &[COUNTRY],
+    options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::Stamped(views::Stamped::Card(card)),
 };
@@ -134,6 +130,9 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use dataset::definitions::{
+        Decision, DefinitionSource, Definitions, DoctrineFolderInfo, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, SpecialProjectInfo, TokenOf,
+    };
     use dataset::fold::Facts;
     use dataset::testing::{Campaign, holder, recording, snapshot};
     use dataset::{Names, Registration};
@@ -149,6 +148,43 @@ mod tests {
 
     use super::*;
     use crate::faction_rules::{DATASET, SINCE_BEFORE, SINCE_UNRECORDED};
+
+    struct UpgradeDefs;
+
+    impl DefinitionSource for UpgradeDefs {
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn doctrine_folder(&self, token: &str) -> Result<Option<DoctrineFolderInfo>, String> {
+            Ok((token == "zz_doc_wave").then(|| DoctrineFolderInfo { name_key: Ok(Some("ZZ_DOC_WAVE_TITLE".to_owned())), icon: Ok(None) }))
+        }
+        fn special_project(&self, token: &str, tag: Option<&str>) -> Result<Option<SpecialProjectInfo>, String> {
+            Ok((token == "zz_proj_anvil").then(|| SpecialProjectInfo {
+                name_key: if tag == Some("U00") { "U00_ZZ_PROJ_ANVIL" } else { "zz_proj_anvil" }.to_owned(),
+                specialization: None,
+                specialization_key: Ok(None),
+                icon: Ok(None),
+            }))
+        }
+        fn faction_upgrade_name_key(&self, token: &str) -> Result<Option<String>, String> {
+            match token {
+                "zz_upg_steel" => Ok(Some("ZZ_UPG_STEEL_NAME".to_owned())),
+                "zz_upg_plate" => Ok(Some("ZZ_UPG_PLATE_NAME".to_owned())),
+                _ => Ok(None),
+            }
+        }
+        fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {
+            Ok((token == "zz_grp_armor").then(|| "ZZ_GRP_ARMOR_NAME".to_owned()))
+        }
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"syn-faction-upgrade-defs");
+        }
+    }
 
     const CINDER: u64 = 8_000_000_001;
     const HOURS: u32 = 80;
@@ -217,9 +253,13 @@ mod tests {
         let mut names = Names::default();
         names.insert("zz_rule_charter", "Iron Charter");
         names.insert("zz_rule_levy", "Joint Levy");
-        names.insert("zz_doc_wave", "Wave Doctrine");
+        names.insert("ZZ_DOC_WAVE_TITLE", "Wave Doctrine");
+        names.insert("U00_ZZ_PROJ_ANVIL", "Vanguard Anvil Initiative");
         names.insert("zz_proj_anvil", "Anvil Initiative");
-        let facts = Facts { names: Arc::new(names), ..Facts::default() };
+        names.insert("ZZ_UPG_STEEL_NAME", "Hardened Steel");
+        names.insert("ZZ_UPG_PLATE_NAME", "Composite Plate");
+        names.insert("ZZ_GRP_ARMOR_NAME", "Armor Corps");
+        let facts = Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs))), ..Facts::default() };
         Campaign { facts, recording, stretches: vec![(0, 0, 29), (0, 35, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
     }
 
@@ -247,7 +287,7 @@ mod tests {
         bake::testing::check_dataset(&camp, registration, &instance, &CUTS).unwrap();
         bake::carried::check_dataset(&camp, registration, &instance, &CUTS).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&camp, registration, &instance, &CUTS, 1, "10167 bytes f5d26fbb1429cfd60c4e65f073521a39e154f41427a6e11b8aedc0a83768a247");
+        bake::testing::assert_pin(&camp, registration, &instance, &CUTS, 1, "PENDING");
     }
 
     #[test]
@@ -275,10 +315,19 @@ mod tests {
         }
         assert_eq!(at(&m15, &format!("{fk}/rule#0"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Iron Charter"));
         assert_eq!(at(&m15, &format!("{fk}/rule#1"), col::FIGURE).text().and_then(TextValue::text).map(|t| t.as_str()), Some(format!("since {}", format_day(10)).as_str()));
+        assert_eq!(at(&m15, &format!("{fk}/doctrine#0"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Wave Doctrine"));
         assert_eq!(at(&m15, &format!("{fk}/doctrine#0"), col::SUB).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Shared doctrine"));
+        assert_eq!(at(&m15, &format!("{fk}/programme#0"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Vanguard Anvil Initiative"));
         assert_eq!(at(&m15, &format!("{fk}/programme#0"), col::SUB).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Shared programme"));
-        assert!(matches!(at(&m15, &format!("{fk}/minimum#104"), col::TITLE), Cell::Text(TextValue::Partial { .. })), "upgrade without Facts.definitions reader is marked partial");
-        assert!(m15.rows.position(&RowKey::from(format!("{fk}/member#55#1#104").as_str())).is_some(), "member upgrade is present");
+        assert_eq!(at(&m15, &format!("{fk}/minimum#104"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Hardened Steel"));
+        assert_eq!(at(&m15, &format!("{fk}/minimum#104"), col::SUB).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Faction minimum \u{00b7} Armor Corps"));
+        assert_eq!(at(&m15, &format!("{fk}/member#55#1#104"), col::TITLE).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Composite Plate"));
+
+        let sides15 = [Side::Read(Arc::new(fac_states[&15].clone()))];
+        let beside15 = Beside::new(DEFAULT.beside(), &sides15);
+        let direct_opts = DEFAULT.options(vec![("faction".into(), OptionValue::Row(Some(Arc::from(fk.as_str()))))]).unwrap();
+        assert!(DEFAULT.unbound(&direct_opts).is_none(), "direct faction picker needs no country");
+        assert!(card(&direct_opts, &rules_states[&15], &Population::default(), &beside15, 15).is_ok());
 
         let m61 = build(61, "U00").unwrap();
         assert!(m61.rows.position(&RowKey::from("__rules-unread")).is_some(), "unread rules shows named list row");

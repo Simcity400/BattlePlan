@@ -7,10 +7,11 @@ use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey, Table};
-use widget_core::{Bound, Text, TextValue};
+use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const FACTION: ColumnSpec = ColumnSpec::new("faction", CellKind::Text, "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key");
 pub const FACTION_NAME: ColumnSpec = ColumnSpec::new("faction-name", CellKind::Text, "The faction's name: the name the game stored for it, or else the name its template in the recording's content gives; a faction neither names is shown by its recorded id, marked as not named, with why").label("Faction");
+pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "On a faction's historical name-run row (faction#id/at/n), the game hour the name was first seen; empty on the faction's latest-name row").label("Since");
 
 pub static FACTIONS: Descriptor = Descriptor {
     name: "wars.factions",
@@ -280,4 +281,161 @@ pub fn labels(members: &State) -> Arc<State> {
         let _ = out.push(RowKey::new(key), vec![name]);
     }
     Arc::new(State::new(out))
+}
+
+pub static FACTION_NAMES: Descriptor = Descriptor {
+    name: "wars.faction-names",
+    version: 1,
+    title: "Faction names",
+    shape: Shape::Table,
+    key: "faction#id for every faction seen since the branch began (holding its latest name even after dissolution), and faction#id/at/n for its n-th distinct historical name run",
+    columns: &[NAME, FACTION, SINCE],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "A faction seen while Factions was complete keeps its latest name and every historical name run seen since the branch began; a faction whose name or template cannot be resolved is shown by its id, marked as not named, with why; hours where Factions is not complete keep previously known names unchanged",
+};
+
+pub static NAMES_DATASET: Dataset = Dataset {
+    descriptor: &FACTION_NAMES,
+    inputs: &[
+        Input { table: TableId::Factions, columns: &["name", "template_token"], keyed: true },
+        definitions::LEXICON,
+    ],
+    stored: Stored::Chain,
+    seed: Seed::BranchStart,
+    series: false,
+    open: |_, facts| Box::new(FactionNames::with(Arc::clone(&facts.definitions))),
+};
+
+fn names_columns() -> Vec<Column> {
+    FACTION_NAMES
+        .columns
+        .iter()
+        .map(|c| match c.key {
+            k if k == SINCE.key => Column::new(c.key, c.label).format(Format::Integer),
+            _ => Column::new(c.key, c.label),
+        })
+        .collect()
+}
+
+pub struct FactionNames {
+    shown: Shown<(u64, u32)>,
+    definitions: Arc<Definitions>,
+    lexicon: Lexicon,
+    runs: BTreeMap<u64, Vec<(i32, TextValue)>>,
+    name_col: usize,
+    template_col: usize,
+}
+
+impl FactionNames {
+    pub fn with(definitions: Arc<Definitions>) -> Self {
+        Self {
+            shown: Shown::new(names_columns()),
+            definitions,
+            lexicon: Lexicon::default(),
+            runs: BTreeMap::new(),
+            name_col: fold::column(TableId::Factions, "name"),
+            template_col: fold::column(TableId::Factions, "template_token"),
+        }
+    }
+
+    fn resolve(&mut self, factions: &In<'_>, tokens: &In<'_>, faction: u64, row: u32) -> TextValue {
+        let stored = factions.text(self.name_col, row);
+        let template = Some(match factions.number(self.template_col, row).and_then(|token| u32::try_from(token).ok()) {
+            None => Ok(None),
+            Some(token) => match self.lexicon.spelling(tokens, token) {
+                Ok(Some(spelling)) => match self.definitions.faction_template(spelling, &mut self.lexicon, tokens) {
+                    Ok(Some(name)) => Ok(Some(name)),
+                    Ok(None) => Err(format!("Faction template {spelling} is not in the recording's content, so it is shown by its id")),
+                    Err(why) => Err(why),
+                },
+                Ok(None) => Err(format!("Faction template token {token} has no recorded spelling, so it is shown by its id")),
+                Err(why) => Err(why),
+            },
+        });
+        faction_name(faction, stored, template)
+    }
+}
+
+impl Fold for FactionNames {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let (factions, tokens) = (at.input(0), at.input(1));
+        self.lexicon.hour(&tokens);
+        if !factions.complete() {
+            return;
+        }
+        if !at.fresh && factions.quiet() && !factions.moved && tokens.quiet() && !tokens.moved {
+            return;
+        }
+        for (row, raw_id) in factions.rows() {
+            let faction = raw_id as u64;
+            if faction == 0 {
+                continue;
+            }
+            let stored = factions.text(self.name_col, row);
+            if stored.is_none_or(|b| b.is_empty()) && !tokens.complete() && self.runs.contains_key(&faction) {
+                continue;
+            }
+            let name = self.resolve(&factions, &tokens, faction, row);
+            let history = self.runs.entry(faction).or_default();
+            if history.last().map(|(_, prev)| prev) == Some(&name) {
+                continue;
+            }
+            let ordinal = u32::try_from(history.len()).unwrap_or(u32::MAX);
+            history.push((at.hour, name.clone()));
+            let fk = key(faction);
+            self.shown.set((faction, 0), RowKey::new(fk.clone()), vec![Cell::Text(name.clone()), text(&fk), Cell::Empty]);
+            self.shown.set(
+                (faction, ordinal.saturating_add(1)),
+                RowKey::new(format!("{fk}/at/{ordinal}")),
+                vec![Cell::Text(name), text(&fk), Cell::Value(Value::known(Fixed::from(at.hour)))],
+            );
+        }
+    }
+
+    fn gap(&mut self, _why: &str) {
+        self.lexicon.forget();
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+pub fn name_runs(names: &State) -> BTreeMap<u64, Vec<(i32, TextValue)>> {
+    let mut raw: BTreeMap<u64, Vec<(i32, u32, TextValue)>> = BTreeMap::new();
+    if names.missing.is_some() {
+        return BTreeMap::new();
+    }
+    let t = &names.table;
+    let (Some(name_col), Some(since_col)) = (t.column(NAME.key), t.column(SINCE.key)) else {
+        return BTreeMap::new();
+    };
+    for row in t.rows() {
+        let Some((prefix, ord_str)) = row.key.as_str().split_once("/at/") else { continue };
+        let Some(id) = prefix.strip_prefix("faction#").and_then(|s| s.parse::<u64>().ok()) else { continue };
+        let Some(ordinal) = ord_str.parse::<u32>().ok() else { continue };
+        let Some(since) = row.cells[since_col].value().and_then(Value::measured).and_then(|f| i32::try_from(f.trunc()).ok()) else { continue };
+        let Some(name) = row.cells[name_col].text().cloned() else { continue };
+        raw.entry(id).or_default().push((since, ordinal, name));
+    }
+    raw.into_iter()
+        .map(|(id, mut list)| {
+            list.sort_by_key(|(since, ord, _)| (*since, *ord));
+            (id, list.into_iter().map(|(since, _, name)| (since, name)).collect())
+        })
+        .collect()
 }

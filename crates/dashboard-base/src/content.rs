@@ -172,6 +172,96 @@ struct RecordedDefinitions {
     division_names: Loaded<dashboard_text::unit_names::DivisionNameGroups>,
     medals: Loaded<content_reader_military::unit_medals::Medals>,
     continuous_focuses: Loaded<content_reader_focus::focus::Focuses>,
+    technologies: Loaded<TechnologyIndex>,
+    doctrines: Loaded<content_reader_military::doctrines::Database>,
+    special_projects: Loaded<content_reader_military::special_projects::Catalog>,
+    faction_upgrades: Loaded<Arc<content_reader_politics::faction_upgrades::Catalog>>,
+}
+
+struct TechnologyEntry {
+    database_index: Option<u32>,
+    presentation: Result<content_reader_military::technology::PresentationName, String>,
+    folders: Vec<String>,
+}
+
+struct TechnologyIndex {
+    entries: std::collections::BTreeMap<String, Vec<TechnologyEntry>>,
+    unread: std::collections::BTreeMap<String, String>,
+    stopped: Option<String>,
+    unplaced: Option<String>,
+    folders: Vec<dataset::definitions::ResearchFolder>,
+}
+
+impl TechnologyIndex {
+    fn get(&self, token: &str) -> Option<&Vec<TechnologyEntry>> {
+        self.entries.get(&token.to_ascii_lowercase())
+    }
+
+    fn unread(&self, token: &str) -> Option<&str> {
+        self.unread
+            .get(&token.to_ascii_lowercase())
+            .or(self.stopped.as_ref())
+            .map(String::as_str)
+    }
+
+    fn lookup(&self, token: &str, at: Option<u32>) -> Result<Option<&TechnologyEntry>, String> {
+        let definitions = self.get(token).map_or(&[][..], Vec::as_slice);
+        if let Some(at) = at {
+            if let Some(def) = definitions.iter().find(|def| def.database_index == Some(at)) {
+                return Ok(Some(def));
+            }
+            return match &self.unplaced {
+                Some(why) => Err(format!(
+                    "technology {token}: recorded template {at} is no definition of known place, and {why}, so which definition it is is unknown"
+                )),
+                None if definitions.is_empty() => Ok(None),
+                None => Err(format!(
+                    "technology {token}: recorded template {at} is none of its {} definitions",
+                    definitions.len()
+                )),
+            };
+        }
+        if let Some(why) = self.unread(token) {
+            return Err(format!(
+                "technology {token} may be defined in a file not read whole ({why}), and which definition it is was not recorded"
+            ));
+        }
+        let Some(first) = definitions.first() else {
+            return Ok(None);
+        };
+        if definitions[1..]
+            .iter()
+            .all(|other| other.presentation == first.presentation && other.folders == first.folders)
+        {
+            return Ok(Some(first));
+        }
+        Err(format!(
+            "technology {token} is defined {} times with different names or folders, and which definition it is was not recorded",
+            definitions.len()
+        ))
+    }
+
+    fn resolve_folder(&self, token: &str, folders: &[String]) -> Result<Option<String>, String> {
+        let mut undefined: Option<&str> = None;
+        for key in folders {
+            match self.folders.iter().find(|f| f.key == *key) {
+                Some(def) if def.available == Some(true) => return Ok(Some(def.key.clone())),
+                Some(def) if def.available == Some(false) => {}
+                Some(_) => {
+                    return Err(format!(
+                        "technology {token} is placed in research folder {key} whose availability cannot be decided from content before any available folder"
+                    ));
+                }
+                None => {
+                    undefined.get_or_insert(key.as_str());
+                }
+            }
+        }
+        if let Some(key) = undefined {
+            return Err(format!("research folder {key} is not defined in common/technology_tags"));
+        }
+        Ok(None)
+    }
 }
 
 fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
@@ -219,6 +309,10 @@ impl RecordedDefinitions {
             division_names: Default::default(),
             medals: Default::default(),
             continuous_focuses: Default::default(),
+            technologies: Default::default(),
+            doctrines: Default::default(),
+            special_projects: Default::default(),
+            faction_upgrades: Default::default(),
         }
     }
 
@@ -480,6 +574,119 @@ impl RecordedDefinitions {
                     .map(|(focuses, _)| focuses)
                     .map_err(|error| format!("The recording's national focuses are unreadable: {error}"))
             })
+        }
+    }
+
+    fn technologies(&self) -> Result<&TechnologyIndex, String> {
+        loaded(&self.technologies, || {
+            let layers = self.layers()?;
+            let db = self
+                .source
+                .in_scope(|| content_reader_military::technology::Database::read(layers))
+                .map_err(|error| format!("The recording's technology definitions are unreadable: {error}"))?;
+            let folder_defs = self
+                .source
+                .in_scope(|| content_reader_military::technology::read_folders(layers))
+                .map_err(|error| format!("The recording's research folders are unreadable: {error}"))?;
+            let world = self
+                .catalogue()
+                .ok()
+                .and_then(|cat| cat.scripted_content().and_then(|c| c.unrecorded_trigger_world()).ok());
+            let folders = folder_defs
+                .folders
+                .into_iter()
+                .map(|folder| {
+                    let available = match &folder.available {
+                        None => Some(true),
+                        Some(trigger) => world
+                            .as_ref()
+                            .and_then(|w| w.evaluate(trigger, crate::triggers::Scopes::empty()).decided().ok()),
+                    };
+                    dataset::definitions::ResearchFolder { key: folder.key, available }
+                })
+                .collect();
+            let mut entries: std::collections::BTreeMap<String, Vec<TechnologyEntry>> = std::collections::BTreeMap::new();
+            let mut unknown_place = None;
+            for def in db.definitions {
+                if def.database_index.is_none() && unknown_place.is_none() {
+                    unknown_place = Some(format!(
+                        "technology {} and every later definition have no known place in load order",
+                        def.token
+                    ));
+                }
+                entries
+                    .entry(def.token.to_ascii_lowercase())
+                    .or_default()
+                    .push(TechnologyEntry {
+                        database_index: def.database_index,
+                        presentation: def.presentation,
+                        folders: def.folders,
+                    });
+            }
+            let mut unread: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+            let mut stopped = None;
+            let mut unplaced = None;
+            for file in db.unread {
+                unplaced.get_or_insert_with(|| format!("{} is not read whole, so no later template has a known place", file.why));
+                match file.tokens {
+                    Some(tokens) => {
+                        for token in tokens {
+                            unread.entry(token).or_insert_with(|| file.why.clone());
+                        }
+                    }
+                    None => {
+                        stopped.get_or_insert(file.why);
+                    }
+                }
+            }
+            Ok(TechnologyIndex {
+                entries,
+                unread,
+                stopped,
+                unplaced: unplaced.or(unknown_place),
+                folders,
+            })
+        })
+    }
+
+    fn doctrines(&self) -> Result<&content_reader_military::doctrines::Database, String> {
+        loaded(&self.doctrines, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_military::doctrines::read(layers))
+                .map_err(|error| format!("The recording's doctrine definitions are unreadable: {error}"))
+        })
+    }
+
+    fn special_projects(&self) -> Result<&content_reader_military::special_projects::Catalog, String> {
+        loaded(&self.special_projects, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_military::special_projects::Catalog::read(layers))
+                .map_err(|error| format!("The recording's special project definitions are unreadable: {error}"))
+        })
+    }
+
+    fn faction_upgrades(&self) -> Result<&Arc<content_reader_politics::faction_upgrades::Catalog>, String> {
+        loaded(&self.faction_upgrades, || {
+            let layers = self.layers()?;
+            self.source
+                .in_scope(|| content_reader_politics::faction_upgrades::cached(layers))
+                .map_err(|error| format!("The recording's faction upgrade definitions are unreadable: {error}"))
+        })
+    }
+
+    fn doctrine_icon(&self, presentation: Result<Option<&content_reader_military::doctrines::Presentation>, String>, token: &str) -> Result<Option<String>, String> {
+        match presentation {
+            Ok(Some(pres)) if !pres.icon.is_empty() => {
+                let sprite = text_of(&pres.icon, "Doctrine sprite")?;
+                match self.sprites()?.find(&sprite)? {
+                    Some(_) => Ok(Some(sprite)),
+                    None => Err(format!("doctrine {token}: sprite {sprite} is not declared in the recording's content")),
+                }
+            }
+            Ok(_) => Ok(None),
+            Err(why) => Err(why),
         }
     }
 }
@@ -1246,6 +1453,278 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
             .map(|found| found.map(|role| dataset::definitions::AdvisorRole { character: role.character.clone(), slot: role.slot.clone() }))
     }
 
+    fn research_folders(&self) -> Result<Vec<dataset::definitions::ResearchFolder>, String> {
+        Ok(self.technologies()?.folders.clone())
+    }
+
+    fn technology_details(&self, token: &str, database_index: Option<u32>) -> Result<Option<dataset::definitions::TechnologyDetails>, String> {
+        let index = self.technologies()?;
+        let Some(entry) = index.lookup(token, database_index)? else {
+            return Ok(None);
+        };
+        let name_key = match &entry.presentation {
+            Err(why) => Err(why.clone()),
+            Ok(presentation) => {
+                let world = self
+                    .catalogue()
+                    .and_then(|cat| cat.scripted_content().and_then(|c| c.unrecorded_trigger_world()));
+                let equipment = self.equipment().ok();
+                let children = presentation.children(
+                    |body| {
+                        world
+                            .as_ref()
+                            .map_err(Clone::clone)?
+                            .evaluate(body, crate::triggers::Scopes::empty())
+                            .decided()
+                    },
+                    |child| {
+                        let database = equipment.ok_or_else(|| "native equipment database is unavailable".to_owned())?;
+                        let enabled = world
+                            .as_ref()
+                            .map(|w| {
+                                engine_dlc_features::dlc_feature_state::NAME_MASKS
+                                    .iter()
+                                    .any(|(name, mask)| mask & (1 << 7) != 0 && w.has_dlc(name))
+                            })
+                            .map_err(Clone::clone);
+                        database
+                            .technology_child(child, enabled)?
+                            .map(|eq| eq.name_str().map(str::to_owned).map_err(|e| e.to_string()))
+                            .transpose()
+                    },
+                );
+                children.map(|mut list| if list.len() == 1 { list.remove(0) } else { presentation.template.clone() })
+            }
+        };
+        let folder = index.resolve_folder(token, &entry.folders);
+        let sprite_name = format!("GFX_{token}_medium");
+        let icon = self.sprites().and_then(|sprites| sprites.find(&sprite_name)).map(|found| found.map(|_| sprite_name));
+        Ok(Some(dataset::definitions::TechnologyDetails { name_key, folder, icon }))
+    }
+
+    fn doctrine_folders(&self) -> Result<Vec<String>, String> {
+        let db = self.doctrines()?;
+        let _ = db.folder_presentation(b"")?;
+        let mut out = Vec::with_capacity(db.folder_order.len());
+        for token in &db.folder_order {
+            if let Some(pres) = db.folder_presentations.get(token) {
+                out.push(text_of(&pres.token, "Doctrine folder token")?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn doctrine_folder(&self, token: &str) -> Result<Option<dataset::definitions::DoctrineFolderInfo>, String> {
+        let db = self.doctrines()?;
+        let exact = db.folder_exact(token.as_bytes());
+        let presentation = db.folder_presentation(token.as_bytes());
+        if matches!((&exact, &presentation), (Ok(None), Ok(None))) {
+            return Ok(None);
+        }
+        let name_key = match exact {
+            Ok(Some(entry)) if !entry.name.is_empty() => text_of(&entry.name, "Doctrine folder name key").map(Some),
+            Ok(_) => Ok(None),
+            Err(why) => Err(why),
+        };
+        let icon = self.doctrine_icon(presentation, token);
+        Ok(Some(dataset::definitions::DoctrineFolderInfo { name_key, icon }))
+    }
+
+    fn doctrine_grand(&self, token: &str) -> Result<Option<dataset::definitions::DoctrineChoice>, String> {
+        let db = self.doctrines()?;
+        let name = db.name(0, token.as_bytes());
+        let presentation = db.presentation(0, token.as_bytes());
+        if matches!((&name, &presentation), (Ok(None), Ok(None))) {
+            return Ok(None);
+        }
+        let name_key = match name {
+            Ok(Some(entry)) if !entry.value.is_empty() => text_of(&entry.value, "Grand doctrine name key").map(Some),
+            Ok(_) => Ok(None),
+            Err(why) => Err(why),
+        };
+        let icon = self.doctrine_icon(presentation, token);
+        Ok(Some(dataset::definitions::DoctrineChoice { name_key, icon }))
+    }
+
+    fn doctrine_track_name_key(&self, grand_token: &str, track_ordinal: usize) -> Result<Option<String>, String> {
+        let db = self.doctrines()?;
+        let _ = db.presentation(0, grand_token.as_bytes())?;
+        let key = content_reader_parser::tokens::Token::c_str(grand_token.as_bytes());
+        let Some(grand) = db.tactic_sources.grand.get(&key) else {
+            return Ok(None);
+        };
+        let Some(track_token) = grand.tracks.get(track_ordinal) else {
+            return Ok(None);
+        };
+        let Some(name) = db.tracks.get(track_token) else {
+            return Ok(None);
+        };
+        if let Some(why) = &name.refusal {
+            return Err(why.clone());
+        }
+        if name.value.is_empty() {
+            return Ok(None);
+        }
+        text_of(&name.value, "Doctrine track name key").map(Some)
+    }
+
+    fn doctrine_sub(&self, token: &str) -> Result<Option<dataset::definitions::DoctrineSubInfo>, String> {
+        let db = self.doctrines()?;
+        let name = db.name(1, token.as_bytes());
+        let presentation = db.presentation(1, token.as_bytes());
+        let source = db.tactic_sources.sub.get(&content_reader_parser::tokens::Token::c_str(token.as_bytes()));
+        if matches!((&name, &presentation, source), (Ok(None), Ok(None), None)) {
+            return Ok(None);
+        }
+        let name_key = match name {
+            Ok(Some(entry)) if !entry.value.is_empty() => text_of(&entry.value, "Subdoctrine name key").map(Some),
+            Ok(_) => Ok(None),
+            Err(why) => Err(why),
+        };
+        let icon = self.doctrine_icon(presentation, token);
+        let rewards = match source {
+            None => Err("The subdoctrine's rewards are not in the content".to_owned()),
+            Some(source) => {
+                let default_reward = self
+                    .defines()
+                    .and_then(|d| d.fixed5("NDoctrines", "DEFAULT_REWARD_MASTERY").map_err(|error| error.to_string()));
+                let mut list = Vec::with_capacity(source.rewards.len());
+                for reward in &source.rewards {
+                    let reward_token = text_of(content_reader_parser::parser::c_string(&reward.token), "Doctrine reward token")?;
+                    let sub_clean = text_of(content_reader_parser::parser::c_string(token.as_bytes()), "Subdoctrine token")?;
+                    let reward_key = format!("{sub_clean}_{reward_token}");
+                    let threshold_fixed5 = if reward.mastery == 0 {
+                        default_reward.clone()
+                    } else {
+                        Ok(reward.mastery)
+                    };
+                    list.push(dataset::definitions::DoctrineReward {
+                        token: reward_token,
+                        name_key: reward_key,
+                        threshold_fixed5,
+                    });
+                }
+                Ok(list)
+            }
+        };
+        Ok(Some(dataset::definitions::DoctrineSubInfo {
+            choice: dataset::definitions::DoctrineChoice { name_key, icon },
+            rewards,
+        }))
+    }
+
+    fn special_project(&self, token: &str, tag: Option<&str>) -> Result<Option<dataset::definitions::SpecialProjectInfo>, String> {
+        const PLACEHOLDER_ICON: &str = "GFX_PLACEHOLDER_sp_project_icon";
+        let catalog = self.special_projects()?;
+        if let Some(why) = &catalog.unsettled {
+            return Err(why.clone());
+        }
+        let Some(definition) = catalog.projects.get(token) else {
+            return Ok(None);
+        };
+        if let Some(why) = &definition.refusal {
+            return Err(why.clone());
+        }
+        let localisation = self.localisation()?;
+        let tag = tag.filter(|t| !t.is_empty());
+        let country_key = |base: &str| -> String {
+            if let Some(tag) = tag {
+                let prefixed = format!("{tag}_{base}");
+                if localisation.get(&prefixed).is_some() {
+                    return prefixed;
+                }
+            }
+            base.to_owned()
+        };
+        let authored = definition.name.as_deref().filter(|s| !s.is_empty()).unwrap_or(token);
+        let name_key = country_key(authored);
+        let specialization = definition.specialization.clone();
+        let specialization_key = match &definition.specialization {
+            None => Ok(None),
+            Some(kind) if catalog.specializations.contains(kind) => Ok(Some(country_key(kind))),
+            Some(kind) => Err(format!("project {token}: specialization {kind} is absent from content")),
+        };
+        let icon = match self.sprites() {
+            Err(why) => Err(why),
+            Ok(sprites) => {
+                if let Some(custom) = definition.icon.as_deref().filter(|s| !s.is_empty()) {
+                    match sprites.find(custom) {
+                        Ok(Some(_)) => Ok(Some(custom.to_owned())),
+                        Ok(None) => Err(format!("project {token}: sprite {custom} is not declared in the recording's content")),
+                        Err(why) => Err(why),
+                    }
+                } else {
+                    let prefix = if token.starts_with("GFX_") { "" } else { "GFX_" };
+                    let mut chosen: Result<Option<String>, String> = Ok(None);
+                    if let Some(tag) = tag {
+                        let candidate = format!("{prefix}{tag}_{token}");
+                        match sprites.find(&candidate) {
+                            Ok(Some(_)) => chosen = Ok(Some(candidate)),
+                            Ok(None) => {}
+                            Err(why) => chosen = Err(why),
+                        }
+                    }
+                    if matches!(chosen, Ok(None)) {
+                        let generic = format!("{prefix}{token}");
+                        match sprites.find(&generic) {
+                            Ok(Some(_)) => chosen = Ok(Some(generic)),
+                            Ok(None) => match sprites.find(PLACEHOLDER_ICON) {
+                                Ok(Some(_)) => chosen = Ok(Some(PLACEHOLDER_ICON.to_owned())),
+                                Ok(None) => {}
+                                Err(why) => chosen = Err(why),
+                            },
+                            Err(why) => chosen = Err(why),
+                        }
+                    }
+                    chosen
+                }
+            }
+        };
+        Ok(Some(dataset::definitions::SpecialProjectInfo {
+            name_key,
+            specialization,
+            specialization_key,
+            icon,
+        }))
+    }
+
+    fn faction_goal_details(&self, goal: &str, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::FactionGoalDetails>, String> {
+        let goals = self.goals()?;
+        let Some(definition) = goals.get(goal)? else { return Ok(None) };
+        let name = self.bound(&definition.name, token_of).map_err(|why| format!("Faction goal {goal:?}: {why}"));
+        let description = if definition.description.is_empty() {
+            Ok(None)
+        } else {
+            self.bound(&definition.description, token_of)
+                .map(|text| (!text.is_empty()).then_some(text))
+                .map_err(|why| format!("Faction goal {goal:?} description: {why}"))
+        };
+        let term = definition.category.as_deref().map(|term| text_of(term, "The faction goal's term")).transpose()?;
+        let term_name = term.as_deref().and_then(|category| {
+            let key = category.to_ascii_uppercase();
+            let loc = self.localisation().ok()?;
+            loc.get(&key)?;
+            crate::catalogue::localised(loc, &key, crate::catalogue::View::Plain).ok().filter(|name| !name.is_empty())
+        });
+        Ok(Some(dataset::definitions::FactionGoalDetails { name, description, term, term_name }))
+    }
+
+    fn faction_upgrade_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        let catalog = self.faction_upgrades()?;
+        let def = catalog.upgrade(token.as_bytes())?;
+        match def.name.as_deref() {
+            Some(bytes) => text_of(bytes, "The faction upgrade's name key").map(Some),
+            None => Ok(Some(token.to_owned())),
+        }
+    }
+
+    fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {
+        let catalog = self.faction_upgrades()?;
+        let def = catalog.group(token.as_bytes())?;
+        let key = def.name.as_deref().ok_or_else(|| format!("Faction upgrade group {token}: authored name is unavailable"))?;
+        text_of(key, "The faction upgrade group's name key").map(Some)
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher) {
         let language = recorded_language(self.source.replay_ref());
         hash.update(b"recorded-definitions/v1");
@@ -1946,6 +2425,265 @@ mod tests {
             defs.advisor_character("zz_adv_kestrel").unwrap(),
             Some(dataset::definitions::AdvisorRole { character: "zz_char_kestrel".to_owned(), slot: "zz_advisor".to_owned() })
         );
+
+        drop(source);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recorded_research_doctrine_and_special_project_definitions_are_read_from_the_recordings_own_content() {
+        crate::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-defs-k18a-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (path, options) = crate::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                (
+                    "common/defines/zz_k18.lua",
+                    "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23},NDoctrines={DEFAULT_REWARD_MASTERY=37.5}}",
+                ),
+                (
+                    "common/terrain/zz_terrain.txt",
+                    "categories = {\n\
+                        zz_flat = { }\n\
+                    }\n",
+                ),
+                (
+                    "common/technology_tags/zz_tags.txt",
+                    "technology_folders = {\n\
+                        zz_optics_folder = { ledger = civilian }\n\
+                        zz_hidden_folder = { available = { always = no } }\n\
+                    }\n",
+                ),
+                (
+                    "common/units/equipment/zz_eq.txt",
+                    "equipments = {\n\
+                        zz_prism_eq = { is_archetype = yes type = infantry }\n\
+                        zz_prism_eq_1 = { archetype = zz_prism_eq }\n\
+                    }\n",
+                ),
+                (
+                    "common/technologies/zz_tech.txt",
+                    "technologies = {\n\
+                        zz_optic_relay = {\n\
+                            folder = { name = zz_optics_folder position = { x = 0 y = 0 } }\n\
+                        }\n\
+                        zz_prism_tech = {\n\
+                            enable_equipments = { zz_prism_eq_1 }\n\
+                            folder = { name = zz_hidden_folder position = { x = 0 y = 0 } }\n\
+                            folder = { name = zz_optics_folder position = { x = 1 y = 0 } }\n\
+                        }\n\
+                    }\n",
+                ),
+                (
+                    "common/doctrines/folders/zz.txt",
+                    "zz_land_folder = { name = ZZ_LAND_FOLDER_NAME tab_gfx = GFX_zz_land_tab }\n",
+                ),
+                (
+                    "common/doctrines/tracks/zz.txt",
+                    "zz_flank_track = { name = ZZ_FLANK_TRACK_NAME icon = GFX_zz_flank_track }\n",
+                ),
+                (
+                    "common/doctrines/grand_doctrines/zz.txt",
+                    "zz_grand_spear = {\n\
+                        name = ZZ_GRAND_SPEAR_NAME\n\
+                        icon = GFX_zz_grand_spear\n\
+                        folder = zz_land_folder\n\
+                        tracks = { zz_flank_track }\n\
+                    }\n",
+                ),
+                (
+                    "common/doctrines/subdoctrines/zz.txt",
+                    "zz_sub_flank = {\n\
+                        name = ZZ_SUB_FLANK_NAME\n\
+                        icon = GFX_zz_sub_flank\n\
+                        track = zz_flank_track\n\
+                        rewards = {\n\
+                            zz_step_one = { }\n\
+                            zz_step_two = { mastery = 150 }\n\
+                        }\n\
+                    }\n",
+                ),
+                (
+                    "common/special_projects/specialization/zz_spec.txt",
+                    "zz_spec_optics = { }\n",
+                ),
+                (
+                    "common/special_projects/projects/zz_proj.txt",
+                    "zz_sp_prism = {\n\
+                        specialization = zz_spec_optics\n\
+                        narrative = { name = ZZ_SP_PRISM_TITLE }\n\
+                        icon = GFX_zz_sp_custom\n\
+                    }\n\
+                    zz_sp_turbine = {\n\
+                        specialization = zz_spec_optics\n\
+                    }\n\
+                    zz_sp_bad_spec = {\n\
+                        specialization = zz_spec_missing\n\
+                    }\n",
+                ),
+                (
+                    "interface/zz_k18.gfx",
+                    "spriteTypes = {\n\
+                        spriteType = { name = \"GFX_zz_optic_relay_medium\" texturefile = \"gfx/zz/optic.dds\" }\n\
+                        spriteType = { name = \"GFX_zz_land_tab\" texturefile = \"gfx/zz/land_tab.dds\" }\n\
+                        spriteType = { name = \"GFX_zz_grand_spear\" texturefile = \"gfx/zz/grand.dds\" }\n\
+                        spriteType = { name = \"GFX_zz_sub_flank\" texturefile = \"gfx/zz/sub.dds\" }\n\
+                        spriteType = { name = \"GFX_zz_sp_custom\" texturefile = \"gfx/zz/sp_custom.dds\" }\n\
+                        spriteType = { name = \"GFX_KRR_zz_sp_turbine\" texturefile = \"gfx/zz/krr_turbine.dds\" }\n\
+                        spriteType = { name = \"GFX_PLACEHOLDER_sp_project_icon\" texturefile = \"gfx/zz/sp_ph.dds\" }\n\
+                    }\n",
+                ),
+                (
+                    "localisation/english/zz_k18_l_english.yml",
+                    "\u{feff}l_english:\n\
+                     KRR_ZZ_SP_PRISM_TITLE:0 \"Kestrel Prism Array\"\n\
+                     ZZ_SP_PRISM_TITLE:0 \"Prism Array\"\n\
+                     KRR_zz_spec_optics:0 \"Kestrel Optics\"\n\
+                     zz_spec_optics:0 \"Optics Lab\"\n",
+                ),
+            ],
+        );
+        let key = crate::SourceKey { source_id: "definitions-k18a-test".into(), revision: path.display().to_string() };
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let defs = super::definitions(&source, Some(&options));
+
+        let folders = defs.research_folders().unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].key, "zz_optics_folder");
+        assert_eq!(folders[0].available, Some(true));
+        assert_eq!(folders[1].key, "zz_hidden_folder");
+        assert_eq!(folders[1].available, Some(false));
+
+        let relay = defs.technology_details("zz_optic_relay", None).unwrap().unwrap();
+        assert_eq!(relay.name_key, Ok("zz_optic_relay".to_owned()));
+        assert_eq!(relay.folder, Ok(Some("zz_optics_folder".to_owned())));
+        assert_eq!(relay.icon, Ok(Some("GFX_zz_optic_relay_medium".to_owned())));
+
+        let prism = defs.technology_details("zz_prism_tech", None).unwrap().unwrap();
+        assert_eq!(prism.name_key, Ok("zz_prism_eq_1".to_owned()));
+        assert_eq!(prism.folder, Ok(Some("zz_optics_folder".to_owned())));
+        assert_eq!(prism.icon, Ok(None));
+
+        assert_eq!(defs.doctrine_folders().unwrap(), vec!["zz_land_folder".to_owned()]);
+        let df = defs.doctrine_folder("zz_land_folder").unwrap().unwrap();
+        assert_eq!(df.name_key, Ok(Some("ZZ_LAND_FOLDER_NAME".to_owned())));
+        assert_eq!(df.icon, Ok(Some("GFX_zz_land_tab".to_owned())));
+
+        let grand = defs.doctrine_grand("zz_grand_spear").unwrap().unwrap();
+        assert_eq!(grand.name_key, Ok(Some("ZZ_GRAND_SPEAR_NAME".to_owned())));
+        assert_eq!(grand.icon, Ok(Some("GFX_zz_grand_spear".to_owned())));
+
+        assert_eq!(defs.doctrine_track_name_key("zz_grand_spear", 0).unwrap().as_deref(), Some("ZZ_FLANK_TRACK_NAME"));
+        assert_eq!(defs.doctrine_track_name_key("zz_grand_spear", 1).unwrap(), None);
+
+        let sub = defs.doctrine_sub("zz_sub_flank").unwrap().unwrap();
+        assert_eq!(sub.choice.name_key, Ok(Some("ZZ_SUB_FLANK_NAME".to_owned())));
+        assert_eq!(sub.choice.icon, Ok(Some("GFX_zz_sub_flank".to_owned())));
+        let rewards = sub.rewards.unwrap();
+        assert_eq!(rewards.len(), 2);
+        assert_eq!(rewards[0].name_key, "zz_sub_flank_zz_step_one");
+        assert_eq!(rewards[0].threshold_fixed5, Ok(3_750_000));
+        assert_eq!(rewards[1].name_key, "zz_sub_flank_zz_step_two");
+        assert_eq!(rewards[1].threshold_fixed5, Ok(15_000_000));
+
+        let sp_krr = defs.special_project("zz_sp_prism", Some("KRR")).unwrap().unwrap();
+        assert_eq!(sp_krr.name_key, "KRR_ZZ_SP_PRISM_TITLE");
+        assert_eq!(sp_krr.specialization_key, Ok(Some("KRR_zz_spec_optics".to_owned())));
+        assert_eq!(sp_krr.icon, Ok(Some("GFX_zz_sp_custom".to_owned())));
+
+        let sp_generic = defs.special_project("zz_sp_prism", Some("MNN")).unwrap().unwrap();
+        assert_eq!(sp_generic.name_key, "ZZ_SP_PRISM_TITLE");
+        assert_eq!(sp_generic.specialization_key, Ok(Some("zz_spec_optics".to_owned())));
+
+        let sp_turbine = defs.special_project("zz_sp_turbine", Some("KRR")).unwrap().unwrap();
+        assert_eq!(sp_turbine.icon, Ok(Some("GFX_KRR_zz_sp_turbine".to_owned())));
+        let sp_turbine_other = defs.special_project("zz_sp_turbine", Some("MNN")).unwrap().unwrap();
+        assert_eq!(sp_turbine_other.icon, Ok(Some("GFX_PLACEHOLDER_sp_project_icon".to_owned())));
+
+        let sp_bad = defs.special_project("zz_sp_bad_spec", None).unwrap().unwrap();
+        assert!(sp_bad.specialization_key.unwrap_err().contains("absent from content"));
+        assert_eq!(defs.special_project("zz_sp_unknown", None).unwrap(), None);
+
+        drop(source);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recorded_faction_goal_and_upgrade_definitions_are_read_from_the_recordings_own_content() {
+        crate::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-defs-k18b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (path, options) = crate::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                (
+                    "common/factions/goals/zz_goals.txt",
+                    "zz_goal_unity = {\n\
+                        name = ZZ_GOAL_UNITY_NAME\n\
+                        description = ZZ_GOAL_UNITY_DESC\n\
+                        category = long_term\n\
+                        group = FOCUS_FILTER_ZZ_UNITY\n\
+                    }\n\
+                    zz_goal_scripted = {\n\
+                        name = ZZ_GOAL_SCRIPTED_NAME\n\
+                        description = ZZ_GOAL_SCRIPTED_DESC\n\
+                        category = short_term\n\
+                    }\n",
+                ),
+                (
+                    "common/factions/member_upgrades/zz_upg.txt",
+                    "zz_upg_steel = { name = ZZ_UPG_STEEL_KEY bonus = 0.1 }\n\
+                     zz_upg_bare = { bonus = 0.2 }\n",
+                ),
+                (
+                    "common/factions/member_upgrades/member_groups/zz_groups.txt",
+                    "zz_grp_armor = { name = ZZ_GRP_ARMOR_KEY upgrades = { zz_upg_steel } }\n\
+                     zz_grp_unnamed = { upgrades = { zz_upg_bare } }\n",
+                ),
+                (
+                    "interface/zz_k18b.gfx",
+                    "spriteTypes = {\n\
+                        spriteType = { name = \"GFX_FOCUS_FILTER_ZZ_UNITY\" texturefile = \"gfx/zz/unity.dds\" }\n\
+                    }\n",
+                ),
+                (
+                    "localisation/english/zz_k18b_l_english.yml",
+                    "\u{feff}l_english:\n\
+                     ZZ_GOAL_UNITY_NAME:0 \"Unity of the Pact\"\n\
+                     ZZ_GOAL_UNITY_DESC:0 \"Stand together across every front.\"\n\
+                     ZZ_GOAL_SCRIPTED_NAME:0 \"[Root.GetName] Pledge\"\n\
+                     ZZ_GOAL_SCRIPTED_DESC:0 \"Dynamic [Root.GetAdjective] text\"\n\
+                     LONG_TERM:0 \"Long Term\"\n\
+                     SHORT_TERM:0 \"Short Term\"\n",
+                ),
+            ],
+        );
+        let key = crate::SourceKey { source_id: "definitions-k18b-test".into(), revision: path.display().to_string() };
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let defs = super::definitions(&source, Some(&options));
+
+        use dataset::definitions::DefinitionSource as _;
+        let recorded = super::RecordedDefinitions::new(std::sync::Arc::clone(&source), options.clone());
+        let details = recorded.faction_goal_details("zz_goal_unity", &mut |_| Ok(None)).unwrap().unwrap();
+        assert_eq!(details.name, Ok("Unity of the Pact".to_owned()));
+        assert_eq!(details.description, Ok(Some("Stand together across every front.".to_owned())));
+        assert_eq!(details.term.as_deref(), Some("long_term"));
+        assert_eq!(details.term_name.as_deref(), Some("Long Term"));
+        assert_eq!(defs.faction_goal_icon("zz_goal_unity").unwrap().as_deref(), Some("GFX_FOCUS_FILTER_ZZ_UNITY"));
+
+        let scripted = recorded.faction_goal_details("zz_goal_scripted", &mut |_| Ok(None)).unwrap().unwrap();
+        assert!(scripted.name.unwrap_err().contains("[Root.GetName]"));
+        assert!(scripted.description.unwrap_err().contains("[Root.GetAdjective]"));
+        assert_eq!(scripted.term_name.as_deref(), Some("Short Term"));
+
+        assert_eq!(defs.faction_upgrade_name_key("zz_upg_steel").unwrap().as_deref(), Some("ZZ_UPG_STEEL_KEY"));
+        assert_eq!(defs.faction_upgrade_name_key("zz_upg_bare").unwrap().as_deref(), Some("zz_upg_bare"));
+        assert!(defs.faction_upgrade_name_key("zz_upg_missing").is_err());
+        assert_eq!(defs.faction_upgrade_group_name_key("zz_grp_armor").unwrap().as_deref(), Some("ZZ_GRP_ARMOR_KEY"));
+        assert!(defs.faction_upgrade_group_name_key("zz_grp_unnamed").unwrap_err().contains("authored name is unavailable"));
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);

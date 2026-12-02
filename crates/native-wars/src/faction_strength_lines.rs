@@ -5,14 +5,14 @@ use widget_core::model::Valid;
 use widget_time_chart::TimeChartModel;
 
 use crate::faction_strength::{ABSENT, FACTION_STRENGTH};
-use crate::factions::{FACTIONS, labels};
+use crate::factions::FACTION_NAMES;
 
 pub const LOOK: Look = Look { measure: "Available factories", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 
 fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
     let mut lines = Lines::of(options, beside);
-    if let Some(Side::Read(members)) = beside.of(&FACTIONS) {
-        lines.labels = Labels::read(&labels(members));
+    if let Some(Side::Read(names)) = beside.of(&FACTION_NAMES) {
+        lines.labels = Labels::read(names);
     }
     lines
 }
@@ -32,7 +32,7 @@ pub static LINES: View = View {
     group: "Diplomacy",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &FACTION_STRENGTH, params: &[] }, Read { dataset: &FACTIONS, params: &[] }],
+    reads: &[Read { dataset: &FACTION_STRENGTH, params: &[] }, Read { dataset: &FACTION_NAMES, params: &[] }],
     options: &[],
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),

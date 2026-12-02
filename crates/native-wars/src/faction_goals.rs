@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::definitions::{self, Definitions, Goal, Lexicon};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
+use dataset::definitions::{self, Definitions, FactionGoalDetails, Lexicon};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, RowKey};
 use widget_core::model::Column;
@@ -15,6 +15,8 @@ use crate::factions::{FACTION, key, text};
 pub const GOAL: ColumnSpec = ColumnSpec::new(dataset::NAME.key, CellKind::Text, "The goal's name, as its definition in the recording's content gives it; a goal the content does not define, or whose name its definition cannot give, is shown by its token, marked as not named, with why").label("Goal");
 pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "How far the held goal has come, in percent; the recording holds thousandths of a percent. A goal in the faction's completed or cancelled lists, or one with no progress measure, has none").label("Progress").unit("%").decimals(3);
 pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "The goal's state: in progress, completing, cancelling, completed or cancelled").label("State");
+pub const TERM: ColumnSpec = ColumnSpec::new("term", CellKind::Text, "The goal's term category (short, medium or long term), localised when the recording's content names it").label("Term");
+pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Text, "The goal's description from the recording's content, or why it is unavailable").label("Description");
 
 pub static FACTION_GOALS: Descriptor = Descriptor {
     name: "wars.faction-goals",
@@ -22,7 +24,7 @@ pub static FACTION_GOALS: Descriptor = Descriptor {
     title: "Faction goals",
     shape: Shape::Table,
     key: "faction#id/held#n for the faction's n-th held goal, faction#id/completed#n and faction#id/cancelled#n for the n-th goal of its completed and cancelled lists; one set of rows for every faction the recording holds goals for at the hour",
-    columns: &[FACTION, GOAL, PROGRESS, STATE],
+    columns: &[FACTION, GOAL, PROGRESS, STATE, ART, TERM, DESCRIPTION],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
@@ -76,11 +78,25 @@ pub fn progress(kind: u8, raw: Option<i64>) -> Value {
 
 const LISTS: [&str; 3] = ["held", "completed", "cancelled"];
 
+#[derive(Clone)]
+struct GoalCells {
+    name: TextValue,
+    art: Cell,
+    term: Cell,
+    description: Cell,
+}
+
+impl GoalCells {
+    fn missing(name: TextValue) -> Self {
+        Self { name, art: Cell::Empty, term: Cell::Empty, description: Cell::Empty }
+    }
+}
+
 pub struct FactionGoals {
     shown: Shown<u128>,
     definitions: Arc<Definitions>,
     lexicon: Lexicon,
-    named: HashMap<u32, TextValue>,
+    named: HashMap<u32, GoalCells>,
     token: usize,
     status: usize,
     progress: usize,
@@ -102,27 +118,46 @@ impl FactionGoals {
         }
     }
 
-    fn name(&mut self, tokens: &In<'_>, token: Option<i64>) -> TextValue {
+    fn details(&mut self, tokens: &In<'_>, token: Option<i64>) -> GoalCells {
         let Some(token) = token.and_then(|token| u32::try_from(token).ok()) else {
-            return TextValue::NotRecorded(reason(NO_TOKEN));
+            return GoalCells::missing(TextValue::NotRecorded(reason(NO_TOKEN)));
         };
-        if let Some(name) = self.named.get(&token) {
-            return name.clone();
+        if let Some(entry) = self.named.get(&token) {
+            return entry.clone();
         }
         let spelling = match self.lexicon.spelling(tokens, token) {
             Ok(Some(spelling)) => spelling,
-            Ok(None) => return TextValue::NotRecorded(reason(NO_SPELLING)),
-            Err(why) => return TextValue::NotRecorded(reason(&why)),
+            Ok(None) => return GoalCells::missing(TextValue::NotRecorded(reason(NO_SPELLING))),
+            Err(why) => return GoalCells::missing(TextValue::NotRecorded(reason(&why))),
         };
         let unnamed = |why: &str| Text::new(spelling).map_or_else(|_| TextValue::NotRecorded(reason(why)), |text| TextValue::Partial { text, reason: reason(why), bound: Bound::Partial });
-        let name = match self.definitions.faction_goal(spelling, &mut self.lexicon, tokens) {
-            Ok(Some(Goal { name: Ok(name), .. })) => Text::new(name).map_or_else(|_| unnamed(NO_NAME), TextValue::Known),
-            Ok(Some(Goal { name: Err(why), .. })) => unnamed(&why),
-            Ok(None) => unnamed(&format!("Faction goal {spelling} is not in the recording's content")),
-            Err(why) => unnamed(&why),
+        let (name, term, description) = match self.definitions.faction_goal_details(spelling, &mut self.lexicon, tokens) {
+            Ok(Some(FactionGoalDetails { name, description, term, term_name })) => {
+                let name = match name {
+                    Ok(name) => Text::new(name).map_or_else(|_| unnamed(NO_NAME), TextValue::Known),
+                    Err(why) => unnamed(&why),
+                };
+                let term = term_name.or(term).filter(|s| !s.is_empty()).map_or(Cell::Empty, |s| text(&s));
+                let description = match description {
+                    Ok(Some(desc)) => Text::new(desc).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t))),
+                    Ok(None) => Cell::Empty,
+                    Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
+                };
+                (name, term, description)
+            }
+            Ok(None) => (unnamed(&format!("Faction goal {spelling} is not in the recording's content")), Cell::Empty, Cell::Empty),
+            Err(why) => (unnamed(&why), Cell::Empty, Cell::Empty),
         };
-        self.named.insert(token, name.clone());
-        name
+        let art = match self.definitions.faction_goal_icon(spelling) {
+            Ok(Some(sprite)) => {
+                let short: String = name.text().map_or(spelling, Text::as_str).chars().take(12).collect();
+                Cell::Art(dataset::art::sprite(&sprite, short))
+            }
+            Ok(None) | Err(_) => Cell::Empty,
+        };
+        let entry = GoalCells { name, art, term, description };
+        self.named.insert(token, entry.clone());
+        entry
     }
 
     fn refuse(&mut self, why: &str) {
@@ -162,7 +197,16 @@ impl Fold for FactionGoals {
                 Ok(state) => text(state),
                 Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
             };
-            let cells = vec![text(&faction_key), Cell::Text(self.name(&tokens, goals.number(self.token, row))), Cell::Value(progress(kind, goals.number(self.progress, row))), state];
+            let goal = self.details(&tokens, goals.number(self.token, row));
+            let cells = vec![
+                text(&faction_key),
+                Cell::Text(goal.name),
+                Cell::Value(progress(kind, goals.number(self.progress, row))),
+                state,
+                goal.art,
+                goal.term,
+                goal.description,
+            ];
             rows.insert(entry, (RowKey::new(format!("{faction_key}/{list}#{ordinal}")), cells));
         }
         let gone: Vec<u128> = self.shown.ids().filter(|id| !rows.contains_key(id)).collect();

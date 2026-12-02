@@ -16,6 +16,8 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&projects::DATASET),
     dataset::Registration::Stream(&projects::HISTORY_DATASET),
     dataset::Registration::Chain(&projects::NAMES_DATASET),
+    dataset::Registration::Chain(&slots::FOLDERS_DATASET),
+    dataset::Registration::Chain(&doctrine::DOCTRINE_FOLDERS_DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
