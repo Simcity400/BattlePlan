@@ -95,6 +95,7 @@ pub enum EmptyReason {
 pub enum Choice {
     Country { prompt: Option<String> },
     Holder { tag: String },
+    Row { prompt: String, action: &'static str },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -622,6 +623,7 @@ pub enum Action {
     ChooseCountry,
     ChooseCountries,
     ChooseHolder,
+    Choose(&'static str),
 }
 
 impl Action {
@@ -633,6 +635,7 @@ impl Action {
             Action::ChooseCountry => "Choose country",
             Action::ChooseCountries => "Choose countries",
             Action::ChooseHolder => "Choose country",
+            Action::Choose(label) => label,
         }
     }
 
@@ -870,6 +873,11 @@ impl Body {
                         "{tag} named more than one country in this campaign. Which one?"
                     )),
                     actions: vec![Action::ChooseHolder],
+                    ..StateText::default()
+                },
+                Choice::Row { prompt, action } => StateText {
+                    title: Some(prompt.clone()),
+                    actions: vec![Action::Choose(action)],
                     ..StateText::default()
                 },
             },

@@ -5,7 +5,7 @@ use dataset::rows::Population;
 use scene_marks::{Fades, Key, Node, Patch, Point, Rect, Scene};
 use views::{Beside, Gain, Options, Program, Side, Slice, Stepping, View};
 use widget_bars::{Bars, BarsDelta, BarsModel, Bind};
-use widget_core::body::{Choice, Subject};
+use widget_core::body::Subject;
 use widget_core::model::Valid;
 use widget_core::{Body, CountryChip, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
 
@@ -366,8 +366,8 @@ impl<P: Projection> Widget<P> {
     }
 
     fn unbound(&self) -> Option<Body> {
-        let choose = self.placement.view.unbound(&self.placement.options)?;
-        Some(Body::Choose { choice: Choice::Country { prompt: Some(choose.prompt.to_owned()) } })
+        let choice = self.placement.view.prompt(&self.placement.options)?;
+        Some(Body::Choose { choice })
     }
 
     fn consistent(&self, hour: i32) -> bool {

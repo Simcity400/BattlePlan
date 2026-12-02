@@ -55,6 +55,21 @@ pub enum OptionValue {
     Count(Option<u32>),
     Country(Option<String>),
     Countries(Vec<String>),
+    Row(Option<String>),
+    Rows(Vec<String>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unset {
+    Follow,
+    Choose,
+    Every,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowChoice {
+    Unset(Unset),
+    Chosen { held: Vec<String>, gone: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +178,8 @@ pub enum OptionKind {
     Count { min: u32, max: u32, default: Option<u32> },
     Country,
     Countries,
+    Row { unset: Unset },
+    Rows { unset: Unset },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,6 +270,8 @@ impl OptionKind {
             OptionKind::Count { default, .. } => OptionValue::Count(*default),
             OptionKind::Country => OptionValue::Country(None),
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
+            OptionKind::Row { .. } => OptionValue::Row(None),
+            OptionKind::Rows { .. } => OptionValue::Rows(Vec::new()),
         }
     }
 
@@ -264,6 +283,8 @@ impl OptionKind {
             (OptionKind::Count { min, max, .. }, OptionValue::Count(count)) => count.is_none_or(|n| (*min..=*max).contains(&n)),
             (OptionKind::Country, OptionValue::Country(country)) => country.as_ref().is_none_or(tag),
             (OptionKind::Countries, OptionValue::Countries(countries)) => countries.iter().all(tag),
+            (OptionKind::Row { .. }, OptionValue::Row(key)) => key.as_ref().is_none_or(tag),
+            (OptionKind::Rows { .. }, OptionValue::Rows(keys)) => keys.iter().all(tag),
             _ => false,
         }
     }
@@ -326,8 +347,25 @@ impl Catalogue {
         let Some(entry) = self.view(&placement.view) else { return false };
         match change {
             Change::Option(name, OptionValue::Country(Some(_))) => entry.options.iter().any(|option| option.name == *name && option.single_country),
+            Change::Option(name, OptionValue::Row(Some(_))) => entry.options.iter().any(|option| option.name == *name && matches!(option.kind, OptionKind::Row { .. })),
             _ => false,
         }
+    }
+
+    pub fn row_choice(&self, placement: &Placement, option: &str, present: Option<&dyn Fn(&str) -> bool>) -> Option<RowChoice> {
+        let entry = self.view(&placement.view)?.options.iter().find(|entry| entry.name == option)?;
+        let saved: Vec<String> = match (&entry.kind, placement.options.get(option)) {
+            (OptionKind::Row { .. }, Some(OptionValue::Row(Some(key)))) => vec![key.clone()],
+            (OptionKind::Rows { .. }, Some(OptionValue::Rows(keys))) => keys.clone(),
+            (OptionKind::Row { .. } | OptionKind::Rows { .. }, _) => Vec::new(),
+            _ => return None,
+        };
+        if saved.is_empty() {
+            let (OptionKind::Row { unset } | OptionKind::Rows { unset }) = entry.kind else { return None };
+            return Some(RowChoice::Unset(unset));
+        }
+        let (held, gone) = saved.into_iter().partition(|key| present.is_none_or(|present| present(key.as_str())));
+        Some(RowChoice::Chosen { held, gone })
     }
 
     pub fn resolve_country(&self, placement: &Placement, header: crate::country::Followed<'_>, player: Option<&str>) -> Option<ResolvedCountry> {

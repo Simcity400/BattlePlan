@@ -709,6 +709,68 @@ fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
     assert_eq!(page.engine().sources(), 4, "the per-hour views share one table source, the timeline and the lanes share one history window, and the labels are one more table source");
 }
 
+static PICK_ROWS: views::Choices = views::Choices {
+    dataset: &dataset::countries::COUNTRIES,
+    key: "",
+    label: "name",
+    art: None,
+    group: None,
+    choose: "Choose a row",
+    find: "Find a row",
+    unset: views::Unset::Choose,
+};
+
+const PICK: views::OptionSpec = views::OptionSpec { name: "pick", label: "Row", kind: views::OptionKind::Row(&PICK_ROWS) };
+
+fn picked(options: &Options, state: &dataset::State, population: &dataset::rows::Population, beside: &views::Beside<'_>, hour: i32) -> Result<Valid<widget_meter::MeterModel>, String> {
+    views::choices::one(options, beside, &PICK)?;
+    meter(options, state, population, beside, hour)
+}
+
+static PICKED: View = View {
+    kind: "test",
+    view: "picked",
+    title: "Synthetic pick",
+    group: "Test",
+    label: "Meter",
+    family: Family::Meter,
+    reads: &[Reads { dataset: &dataset::catalogue::ARMY, params: &[] }, Reads { dataset: &dataset::countries::COUNTRIES, params: &[] }],
+    options: &[PICK],
+    program: Program::Meter(picked),
+    choose: Some(views::Choose { option: PICK.name, prompt: "Choose a row to see its meter" }),
+};
+
+#[test]
+fn a_choice_from_the_recording_reads_its_rows_beside_the_widget_at_the_playhead_chosen_or_not() {
+    let branch = Span::new(60_000, 60_000 + YEAR).unwrap();
+    let root = Root::new("choices", branch);
+    let mut both = Both { store: root.store() };
+    let kit = Kit::new();
+    let rect = Rect::new(0.0, 0.0, 520.0, 300.0);
+    let placed = |key: u64, chosen: Option<&str>| {
+        let given = chosen.map(|key| ("pick".to_owned(), views::OptionValue::Row(Some(Arc::from(key)))));
+        Placement { key, view: &PICKED, options: PICKED.options(given).unwrap(), rect }
+    };
+    assert_eq!(PICKED.hosted(), Ok(()));
+    let mut page = Page::new(vec![placed(0, None), placed(1, Some("BBB#1")), placed(2, Some("ZZZ#9"))], branch).unwrap();
+    let clock = Clock { position: f64::from(branch.first() + 3_000), speed: 0.0, frame_rate: 60.0, playing: false, generation: 0 };
+    for _ in 0..4 {
+        page.read(&mut both, &clock);
+        page.update(&kit.cx(), &clock, 1.0 / 60.0, Fades::NONE, |_, _| {});
+    }
+    assert_eq!(page.hosted(0).body(), &Body::Choose { choice: widget_core::body::Choice::Row { prompt: "Choose a row to see its meter".into(), action: "Choose a row" } }, "unset, a must-choose option asks for its row by name");
+    for widget in 0..3 {
+        let (side, hour) = page.beside_of(widget, &dataset::countries::COUNTRIES).expect("the choices are read beside every widget that offers them");
+        let views::Side::Read(rows) = side else { panic!("widget {widget}: the choices were read: {side:?}") };
+        assert_eq!(hour, Some(branch.first() + 3_000), "widget {widget}: the rows are the playhead hour's");
+        assert_eq!(views::choices::listed(&PICK_ROWS, rows).iter().map(|row| (row.key.as_str(), row.label.as_str())).collect::<Vec<_>>(), [("AAA#0", "Alpha"), ("BBB#1", "Beta")], "the chooser lists every row by its label");
+    }
+    assert_eq!(page.hosted(1).body(), &Body::Picture, "a chosen row present at the hour draws");
+    assert_eq!(page.hosted(2).body(), &Body::NotRecorded { reason: Some("Row ZZZ#9 is not in this recording at this hour, so this view draws nothing".into()), span: None }, "a chosen row absent at the hour is named with its key, never another row");
+    assert!(page.beside_of(0, &dataset::catalogue::ARMY).is_none(), "the primary read is not a choices side");
+    assert_eq!(page.engine().sources(), 2, "the three widgets share one primary source and one choices source");
+}
+
 fn scores_with_darkness(branch: Span, keys: u64, gaps: &[(i32, i32)], blind: &[(i32, i32)]) -> Vec<(i32, Vec<u8>)> {
     let mut out = SeriesOut::new(native_world::score::ABSENT);
     let mut hours = Vec::new();

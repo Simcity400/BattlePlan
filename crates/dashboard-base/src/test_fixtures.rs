@@ -301,14 +301,35 @@ pub fn recording_with_facts_sessions(
 }
 
 pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
-    bakeable_sessions(path, campaign, &[(0..hours, 0)]);
+    bakeable_sessions(path, campaign, &[(0..hours, 0)], &|_, _| {});
 }
 
 pub fn bakeable_forked_recording(path: &std::path::Path, campaign: &[u8], hours: i32, reload: i32, lift: i64) {
-    bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)]);
+    bakeable_sessions(path, campaign, &[(0..hours, 0), (reload..hours, lift)], &|_, _| {});
 }
 
-fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)]) {
+pub fn bakeable_faction_recording(path: &std::path::Path, campaign: &[u8], hours: i32, dissolves: i32) {
+    use replay_data::rows::{FactionGoalEntryRow, FactionMemberRow, FactionRow, LexicalTokenRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    bakeable_sessions(path, campaign, &[(0..hours, 0)], &|hour, frame| {
+        let standing = hour < dissolves;
+        let mut factions = vec![FactionRow { id: 1, name: b"Zenith Accord".to_vec(), ..Default::default() }];
+        let mut members = vec![FactionMemberRow { country: 701, faction: 1, ordinal: 0 }];
+        let goal = |faction, token, progress_raw| FactionGoalEntryRow { faction, kind: 0, ordinal: 0, token: Some(token), status: 0, progress_raw, active_sections: Vec::new(), date: 0, slots: 0 };
+        let mut goals = vec![goal(1, 20, 40_000)];
+        if standing {
+            factions.push(FactionRow { id: 2, name: b"Bexmark Compact".to_vec(), ..Default::default() });
+            members.push(FactionMemberRow { country: 801, faction: 2, ordinal: 0 });
+            goals.push(goal(2, 21, 65_000));
+        }
+        let tokens = vec![LexicalTokenRow { token: 10, literal: b"zz_walkers".to_vec() }, LexicalTokenRow { token: 20, literal: b"zz_goal_roads".to_vec() }, LexicalTokenRow { token: 21, literal: b"zz_goal_ports".to_vec() }];
+        for (table, rows) in [(TableId::Factions, TableRows::Factions(factions)), (TableId::FactionMembers, TableRows::FactionMembers(members)), (TableId::FactionGoalEntries, TableRows::FactionGoalEntries(goals)), (TableId::LexicalTokens, TableRows::LexicalTokens(tokens))] {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        }
+    });
+}
+
+fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], extra: &dyn Fn(i32, &mut DecodedFrame)) {
     use replay_data::rows::{
         AirBaseRegistrationRow, AirWingGameScoreStatsRow, CampaignRow, CountryFactoriesRow,
         CountryGameScoreInputRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow,
@@ -490,6 +511,7 @@ fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::
                     ..Default::default()
                 }]),
             );
+            extra(hour, &mut frame);
             frame
         })
         .collect() };

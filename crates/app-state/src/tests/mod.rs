@@ -14,6 +14,7 @@ mod settings;
 mod input;
 mod app;
 mod country;
+mod choices;
 mod script;
 mod audit;
 mod bake;

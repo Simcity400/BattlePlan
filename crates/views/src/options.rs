@@ -1,6 +1,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use dataset::{Descriptor, State};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionKind {
     Choice { choices: &'static [(&'static str, &'static str)], default: &'static str },
@@ -8,6 +10,46 @@ pub enum OptionKind {
     Count { min: u32, max: u32, default: Option<u32> },
     Country,
     Countries,
+    Row(&'static Choices),
+    Rows(&'static Choices),
+}
+
+pub type Follow = fn(&str, &State) -> Result<String, String>;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Unset {
+    Follow(Follow),
+    Choose,
+    Every,
+}
+
+#[derive(Debug)]
+pub struct Choices {
+    pub dataset: &'static Descriptor,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub art: Option<&'static str>,
+    pub group: Option<&'static str>,
+    pub choose: &'static str,
+    pub find: &'static str,
+    pub unset: Unset,
+}
+
+impl PartialEq for Choices {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for Choices {}
+
+impl OptionKind {
+    pub fn choices(&self) -> Option<&'static Choices> {
+        match self {
+            OptionKind::Row(choices) | OptionKind::Rows(choices) => Some(choices),
+            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Country | OptionKind::Countries => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +66,8 @@ pub enum OptionValue {
     Count(Option<u32>),
     Country(Option<Arc<str>>),
     Countries(Vec<Arc<str>>),
+    Row(Option<Arc<str>>),
+    Rows(Vec<Arc<str>>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +95,8 @@ impl OptionSpec {
             OptionKind::Count { default, .. } => OptionValue::Count(default),
             OptionKind::Country => OptionValue::Country(None),
             OptionKind::Countries => OptionValue::Countries(Vec::new()),
+            OptionKind::Row(_) => OptionValue::Row(None),
+            OptionKind::Rows(_) => OptionValue::Rows(Vec::new()),
         }
     }
 
@@ -66,6 +112,10 @@ impl OptionSpec {
             (OptionKind::Country, v @ OptionValue::Country(_)) => Ok(v),
             (OptionKind::Countries, OptionValue::Countries(tags)) if tags.iter().any(|t| t.trim().is_empty()) => Err(invalid("a country needs a tag")),
             (OptionKind::Countries, v @ OptionValue::Countries(_)) => Ok(v),
+            (OptionKind::Row(_), OptionValue::Row(Some(key))) if key.trim().is_empty() => Err(invalid("a choice needs its row's key")),
+            (OptionKind::Row(_), v @ OptionValue::Row(_)) => Ok(v),
+            (OptionKind::Rows(_), OptionValue::Rows(keys)) if keys.iter().any(|k| k.trim().is_empty()) => Err(invalid("a choice needs its row's key")),
+            (OptionKind::Rows(_), v @ OptionValue::Rows(_)) => Ok(v),
             _ => Err(invalid("a value of another kind")),
         }
     }
@@ -120,6 +170,20 @@ impl Options {
     pub fn countries(&self, name: &str) -> &[Arc<str>] {
         match self.get(name) {
             Some(OptionValue::Countries(tags)) => tags,
+            _ => &[],
+        }
+    }
+
+    pub fn row(&self, name: &str) -> Option<&str> {
+        match self.get(name) {
+            Some(OptionValue::Row(Some(key))) => Some(key),
+            _ => None,
+        }
+    }
+
+    pub fn rows(&self, name: &str) -> &[Arc<str>] {
+        match self.get(name) {
+            Some(OptionValue::Rows(keys)) => keys,
             _ => &[],
         }
     }
