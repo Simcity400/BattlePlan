@@ -1,0 +1,134 @@
+use dataset::log::Filter;
+use dataset::log_read::Page;
+use dataset::rows::reason;
+use views::common::COUNTRY as CHOSEN;
+use views::log::LogProgram;
+use views::series::{HOLDERS, Labels};
+use views::{Beside, Family, Options, Program, Read, View};
+use widget_core::model::{Cell, Valid};
+use widget_core::{Format, TextValue, Value};
+use widget_table::{Status, StatusMark, TableBuilder, TableModel, Tone, Who};
+
+use crate::battles_log::{self, BATTLES_LOG};
+
+const READS: &[Read] = &[Read { dataset: &BATTLES_LOG, params: &[] }, HOLDERS];
+
+pub const EMPTY: &str = "No recorded battles match these settings.";
+const MISSING_CELL: &str = "The battle log holds no reading here";
+
+fn filter(options: &Options) -> Option<Filter> {
+    views::log::country(&BATTLES_LOG, "country", options, CHOSEN.name)
+}
+
+fn value(cell: &Cell) -> Value {
+    match cell {
+        Cell::Value(v) => v.clone(),
+        Cell::Text(TextValue::NotRecorded(why)) => Value::NotRecorded(why.clone()),
+        _ => Value::NotRecorded(reason(MISSING_CELL)),
+    }
+}
+
+fn text(cell: &Cell) -> TextValue {
+    match cell {
+        Cell::Text(t) => t.clone(),
+        _ => TextValue::NotRecorded(reason(MISSING_CELL)),
+    }
+}
+
+fn side_flags(labels: &Labels, cell: &Cell, hour: i32) -> Vec<Who> {
+    let Cell::Text(tv) = cell else { return Vec::new() };
+    let Some(raw) = tv.text() else { return Vec::new() };
+    raw.as_str()
+        .split(',')
+        .filter_map(|part| part.parse::<u64>().ok())
+        .map(|slot| {
+            let (name, paint, art) = labels.who_at(slot, hour);
+            let who = Who::new(name);
+            let who = match paint {
+                Some(paint) => who.paint(paint),
+                None => who,
+            };
+            match art {
+                Some(art) => who.art(art),
+                None => who,
+            }
+        })
+        .collect()
+}
+
+fn status(cell: &Cell) -> (Status, bool) {
+    let word = text(cell);
+    let live = word.text().is_some_and(|t| t.as_str() == battles_log::ONGOING);
+    let (mark, tone) = match word.text().map(|t| t.as_str()) {
+        Some(battles_log::ONGOING) => (StatusMark::Dot, Tone::Accent),
+        Some(battles_log::ATTACKER_WON | battles_log::DEFENDER_WON) => (StatusMark::Fill, Tone::Positive),
+        _ => (StatusMark::Outline, Tone::Grey),
+    };
+    (Status { word, mark, tone }, live)
+}
+
+pub fn battles_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let labels = Labels::of(beside);
+    let mut t = TableBuilder::log(hour, None);
+    let date = t.date("date", "Date").id();
+    let battle = t.who("battle", "Battle").id();
+    let sides = t.flags("sides", "Sides").id();
+    let casualties = t.pair("casualties", "Casualties", Format::Integer, ("Attacker", "Defender")).id();
+    let ic = t.pair("ic", "IC lost", Format::Decimal1, ("Attacker", "Defender")).id();
+    let divisions = t.pair("divisions", "Divisions", Format::Integer, ("Attacker", "Defender")).id();
+    let result = t.status("result", "Result").id();
+    t.title(BATTLES_LOG.title);
+    for gap in &page.gaps {
+        t.gap(gap.first, gap.last, reason(gap.dark.reason()));
+    }
+    for row in page.rows.iter().rev() {
+        let o = &row.occurrence;
+        let key = format!("{}-{}", o.born, o.id);
+        let cells = &o.cells;
+        let when = match cells[battles_log::DATE] {
+            Cell::Int(at) => i32::try_from(at).unwrap_or(o.born),
+            _ => o.born,
+        };
+        let mut flags = side_flags(&labels, &cells[battles_log::ATTACKERS], o.born);
+        flags.extend(side_flags(&labels, &cells[battles_log::DEFENDERS], o.born));
+        let (st, live) = status(&cells[battles_log::RESULT]);
+        let item = Who::new(text(&cells[battles_log::PLACE])).art(dataset::art::sprite("GFX_landbattle_strip", "Battle"));
+        let r = t
+            .row(&key)
+            .hour(when)
+            .at(date, when)
+            .who(battle, item)
+            .flags(sides, flags)
+            .pair(casualties, value(&cells[battles_log::ATTACKER_CASUALTIES]), value(&cells[battles_log::DEFENDER_CASUALTIES]), Vec::new())
+            .pair(ic, value(&cells[battles_log::ATTACKER_IC]), value(&cells[battles_log::DEFENDER_IC]), Vec::new())
+            .pair(divisions, value(&cells[battles_log::ATTACKER_DIVISIONS]), value(&cells[battles_log::DEFENDER_DIVISIONS]), Vec::new())
+            .status(result, st);
+        if live {
+            r.live();
+        }
+    }
+    let shown = if page.bounded {
+        format!("At least {} land battles: some hours were not recorded", page.total)
+    } else {
+        format!("{} land battles", page.total)
+    };
+    t.end_note(&shown);
+    t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
+    if page.total == 0 {
+        t.empty(EMPTY, None);
+    }
+    t.build().map_err(|e| e.to_string())
+}
+
+pub static DEFAULT: View = View {
+    kind: "land-battles",
+    view: "default",
+    title: "Land battles",
+    group: "Army",
+    label: "Log",
+    family: Family::Table,
+    reads: READS,
+    options: &[CHOSEN],
+    choose: None,
+    program: Program::Log(LogProgram { project: battles_log_table, filter }),
+};
