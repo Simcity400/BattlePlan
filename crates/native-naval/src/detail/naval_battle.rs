@@ -1,0 +1,1695 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::chart_read::Source;
+use dataset::definitions::{Definitions, LEXICON, Lexicon};
+use dataset::fold::{self, Hour, In, Input, Seed};
+use dataset::log::{Amendment, Birth, Child, Filter, IndexAdd, LogOut, Occurrence};
+use dataset::log_read::{self, Ask, Page};
+use dataset::rows::reason;
+use dataset::stream::Dark;
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use game_model::battle_link::{HourSpan, NavalBattleKey, OccurrenceId};
+use game_model::naval_battle::{
+    FLEETS_NOT_RECORDED, LOCATION_NOT_RECORDED, NavalBattleDetail, NavalBattleStatus, NavalCourseRead, NavalFleetRead,
+    NavalFleetSide, NavalNamedShip, SinkingSummary, decode_country_side, decode_fleet_side, encode_country_side,
+    encode_fleet_side,
+};
+use replay_data::rows::{NavalCombatSideDetails, NavalResultObservationRow, Recorded, SunkShipEntry, TableId};
+use widget_core::model::{Cell, RowKey};
+use widget_core::{Bound, Text, TextValue};
+
+use crate::sinkings_log;
+
+pub const COL_KEY: usize = 0;
+pub const COL_COMBAT: usize = 1;
+pub const COL_RESULT: usize = 2;
+pub const COL_START: usize = 3;
+pub const COL_END: usize = 4;
+pub const COL_END_SEEN: usize = 5;
+pub const COL_PROVINCE: usize = 6;
+pub const COL_PORT_STRIKE: usize = 7;
+pub const COL_PLACE: usize = 8;
+pub const COL_STATUS: usize = 9;
+pub const COL_ATTACKERS: usize = 10;
+pub const COL_DEFENDERS: usize = 11;
+pub const COL_SHIP_READ: usize = 12;
+
+const CHILD_COURSE: &str = "course";
+const CHILD_WHO: &str = "who";
+const CHILD_FLEETS: &str = "fleets";
+const CHILD_SHIP: &str = "ship";
+
+const SUNK_FLAG: i64 = 0x20;
+const NO_PROVINCE_OR_ROSTER: &str = "Fleet identities not recorded";
+
+pub static BATTLE_DETAILS: Descriptor = Descriptor {
+    name: "naval.battle-details",
+    version: 1,
+    title: "Naval battle details",
+    shape: Shape::Log,
+    key: "One occurrence per live naval combat incarnation or standalone naval result per stretch, with dated course, country, fleet-roster and named-ship children",
+    columns: &[
+        ColumnSpec::new("key", CellKind::Text, "Canonical naval battle key (combat:<combat>:<first_hour> or result:<id>)"),
+        ColumnSpec::new("combat", CellKind::Value, "Naval combat handles belonging to this battle or its result sources, indexed for lookup").indexed(),
+        ColumnSpec::new("result", CellKind::Value, "Naval result id linked to this battle, indexed for lookup").indexed(),
+        ColumnSpec::new("start", CellKind::Value, "Battle first hour, or result hour for a standalone result"),
+        ColumnSpec::new("end", CellKind::Value, "Battle result hour when known; empty while ongoing or unknown"),
+        ColumnSpec::new("end_seen", CellKind::Value, "1 when disappearance or result was witnessed, 0 while ongoing"),
+        ColumnSpec::new("province", CellKind::Value, "Recorded sea province id when known"),
+        ColumnSpec::new("port_strike", CellKind::Value, "1 when flagged as a port strike, 0 otherwise"),
+        ColumnSpec::new("place", CellKind::Text, "Recorded sea zone name (with port-strike prefix when flagged) or partial fallback"),
+        ColumnSpec::new("status", CellKind::Text, "Battle status: Ongoing, Attacker won, Defender won, or Ended"),
+        ColumnSpec::new("attackers", CellKind::Text, "Encoded attacker canonical country slots and missing reason"),
+        ColumnSpec::new("defenders", CellKind::Text, "Encoded defender canonical country slots and missing reason"),
+        ColumnSpec::new("ship_read", CellKind::Value, "Latest hour at or after battle start where SunkShips was complete"),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "Hours where NavalBattles or NavalResults is incomplete, or recording gaps, are marked dark; missing ancillary tables withhold only the affected figures, fleets or named ships by name",
+};
+
+const BATTLES_AT: usize = 0;
+const RESULTS_AT: usize = 1;
+const COMBATS_AT: usize = 2;
+const PARTICIPANTS_AT: usize = 3;
+const COMBAT_SHIPS_AT: usize = 4;
+const VARIANT_STATS_AT: usize = 5;
+const OBSERVATIONS_AT: usize = 6;
+const RESULT_COUNTRIES_AT: usize = 7;
+const RESULT_SOURCES_AT: usize = 8;
+const LINKS_AT: usize = 9;
+const COMBAT_DETAILS_AT: usize = 10;
+const TASK_FORCES_AT: usize = 11;
+const FLEETS_AT: usize = 12;
+const SUNK_SHIPS_AT: usize = 13;
+const LEXICON_AT: usize = 14;
+
+const INPUTS: [Input; 15] = [
+    Input { table: TableId::NavalBattles, columns: &["first_hour", "attacker_sunk", "defender_sunk", "attacker_convoys_sunk", "defender_convoys_sunk"], keyed: false },
+    Input { table: TableId::NavalResults, columns: &["province", "result_hour", "flag_a", "winning_side"], keyed: false },
+    Input { table: TableId::NavalCombats, columns: &["province"], keyed: true },
+    Input { table: TableId::NavalCombatParticipants, columns: &["ship", "owner", "state"], keyed: false },
+    Input { table: TableId::NavalCombatShips, columns: &["variant"], keyed: true },
+    Input { table: TableId::VariantStats, columns: &["values[9]"], keyed: true },
+    Input {
+        table: TableId::NavalResultObservations,
+        columns: &[
+            "refusal",
+            "combat",
+            "first_hour",
+            "attacker_ships",
+            "attacker_convoys",
+            "attacker_sunk",
+            "attacker_convoys_sunk",
+            "defender_ships",
+            "defender_convoys",
+            "defender_sunk",
+            "defender_convoys_sunk",
+        ],
+        keyed: true,
+    },
+    Input { table: TableId::NavalResultCountries, columns: &["ordinal"], keyed: false },
+    Input { table: TableId::NavalResultSources, columns: &["result", "combat", "combat_created_hour"], keyed: false },
+    Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
+    Input { table: TableId::NavalCombatDetails, columns: &["sides"], keyed: true },
+    Input { table: TableId::TaskForces, columns: &["fleet"], keyed: true },
+    Input { table: TableId::Fleets, columns: &["name"], keyed: true },
+    Input { table: TableId::SunkShips, columns: &["entries"], keyed: false },
+    LEXICON,
+];
+
+pub static DATASET: StreamDataset = StreamDataset {
+    descriptor: &BATTLE_DETAILS,
+    inputs: &INPUTS,
+    kind: Kind::Log,
+    seed: Seed::RunStart,
+    open,
+};
+
+fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
+    Box::new(NavalBattleDetailsFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)))
+}
+
+struct Fields {
+    battle_first_hour: usize,
+    battle_atk_sunk: usize,
+    battle_def_sunk: usize,
+    battle_atk_conv_sunk: usize,
+    battle_def_conv_sunk: usize,
+    res_province: usize,
+    res_hour: usize,
+    res_flag_a: usize,
+    res_winner: usize,
+    combat_province: usize,
+    part_ship: usize,
+    part_owner: usize,
+    part_state: usize,
+    cship_variant: usize,
+    vstat_ic: usize,
+    obs_refusal: usize,
+    obs_combat: usize,
+    obs_first_hour: usize,
+    obs_atk_ships: usize,
+    obs_atk_convoys: usize,
+    obs_atk_sunk: usize,
+    obs_atk_conv_sunk: usize,
+    obs_def_ships: usize,
+    obs_def_convoys: usize,
+    obs_def_sunk: usize,
+    obs_def_conv_sunk: usize,
+    rc_ordinal: usize,
+    src_result: usize,
+    src_combat: usize,
+    src_created_hour: usize,
+    link_slot: usize,
+    detail_sides: usize,
+    tf_fleet: usize,
+    fleet_name: usize,
+    sunk_entries: usize,
+}
+
+impl Fields {
+    fn new() -> Self {
+        Self {
+            battle_first_hour: fold::column(TableId::NavalBattles, "first_hour"),
+            battle_atk_sunk: fold::column(TableId::NavalBattles, "attacker_sunk"),
+            battle_def_sunk: fold::column(TableId::NavalBattles, "defender_sunk"),
+            battle_atk_conv_sunk: fold::column(TableId::NavalBattles, "attacker_convoys_sunk"),
+            battle_def_conv_sunk: fold::column(TableId::NavalBattles, "defender_convoys_sunk"),
+            res_province: fold::column(TableId::NavalResults, "province"),
+            res_hour: fold::column(TableId::NavalResults, "result_hour"),
+            res_flag_a: fold::column(TableId::NavalResults, "flag_a"),
+            res_winner: fold::column(TableId::NavalResults, "winning_side"),
+            combat_province: fold::column(TableId::NavalCombats, "province"),
+            part_ship: fold::column(TableId::NavalCombatParticipants, "ship"),
+            part_owner: fold::column(TableId::NavalCombatParticipants, "owner"),
+            part_state: fold::column(TableId::NavalCombatParticipants, "state"),
+            cship_variant: fold::column(TableId::NavalCombatShips, "variant"),
+            vstat_ic: fold::column(TableId::VariantStats, "values[9]"),
+            obs_refusal: fold::column(TableId::NavalResultObservations, "refusal"),
+            obs_combat: fold::column(TableId::NavalResultObservations, "combat"),
+            obs_first_hour: fold::column(TableId::NavalResultObservations, "first_hour"),
+            obs_atk_ships: fold::column(TableId::NavalResultObservations, "attacker_ships"),
+            obs_atk_convoys: fold::column(TableId::NavalResultObservations, "attacker_convoys"),
+            obs_atk_sunk: fold::column(TableId::NavalResultObservations, "attacker_sunk"),
+            obs_atk_conv_sunk: fold::column(TableId::NavalResultObservations, "attacker_convoys_sunk"),
+            obs_def_ships: fold::column(TableId::NavalResultObservations, "defender_ships"),
+            obs_def_convoys: fold::column(TableId::NavalResultObservations, "defender_convoys"),
+            obs_def_sunk: fold::column(TableId::NavalResultObservations, "defender_sunk"),
+            obs_def_conv_sunk: fold::column(TableId::NavalResultObservations, "defender_convoys_sunk"),
+            rc_ordinal: fold::column(TableId::NavalResultCountries, "ordinal"),
+            src_result: fold::column(TableId::NavalResultSources, "result"),
+            src_combat: fold::column(TableId::NavalResultSources, "combat"),
+            src_created_hour: fold::column(TableId::NavalResultSources, "combat_created_hour"),
+            link_slot: fold::column(TableId::CountryLinks, "canonical_slot"),
+            detail_sides: fold::column(TableId::NavalCombatDetails, "sides"),
+            tf_fleet: fold::column(TableId::TaskForces, "fleet"),
+            fleet_name: fold::column(TableId::Fleets, "name"),
+            sunk_entries: fold::column(TableId::SunkShips, "entries"),
+        }
+    }
+}
+
+fn clean_text(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let raw = std::str::from_utf8(bytes).ok()?;
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            let _ = chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn stored_text(bytes: &[u8], names: &Names) -> Option<String> {
+    let raw = clean_text(bytes)?;
+    if let Ok(Some(localised)) = names.get(&raw)
+        && let Some(clean) = clean_text(localised.as_bytes())
+    {
+        return Some(clean);
+    }
+    Some(raw)
+}
+
+fn known_cell(s: &str) -> Cell {
+    match Text::new(s) {
+        Ok(t) => Cell::Text(TextValue::Known(t)),
+        Err(_) => Cell::Empty,
+    }
+}
+
+fn place_cell(province: Option<u32>, port_strike: bool, names: &Names, definitions: &Definitions) -> Cell {
+    let Some(province) = province.filter(|&p| p != 0) else {
+        return Cell::Text(TextValue::NotRecorded(reason(LOCATION_NOT_RECORDED)));
+    };
+    match dataset::definitions::province_region_name(province, names, definitions) {
+        Ok(region) => {
+            let label = if port_strike { format!("Port strike · {region}") } else { region };
+            match Text::new(label) {
+                Ok(text) => Cell::Text(TextValue::Known(text)),
+                Err(_) => Cell::Text(TextValue::NotRecorded(reason(LOCATION_NOT_RECORDED))),
+            }
+        }
+        Err(why) => {
+            let label = if port_strike { format!("Port strike · Sea zone {province}") } else { format!("Sea zone {province}") };
+            Cell::Text(TextValue::Partial {
+                text: Text::new(label).expect("province label non-empty"),
+                reason: reason(&why),
+                bound: Bound::Partial,
+            })
+        }
+    }
+}
+
+fn push_unique(list: &mut Vec<u32>, slot: u32) {
+    if !list.contains(&slot) {
+        list.push(slot);
+    }
+}
+
+fn u32_of(table: &In<'_>, col: usize, slot: u32) -> Option<u32> {
+    table.number(col, slot).and_then(|v| u32::try_from(v).ok())
+}
+
+fn compute_ic(lost: &BTreeMap<u128, Option<i64>>, sunk: [Option<u32>; 2]) -> [Option<i64>; 2] {
+    std::array::from_fn(|side| {
+        let (count, sum) = lost
+            .iter()
+            .filter(|(key, _)| ((*key >> 32) & 1) as usize == side)
+            .fold((0_u32, Some(0_i128)), |(count, sum), (_, cost)| {
+                (count + 1, sum.zip(*cost).map(|(sum, cost)| sum + i128::from(cost)))
+            });
+        (sunk[side] == Some(count)).then_some(sum).flatten().and_then(|sum| i64::try_from(sum).ok())
+    })
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct CourseSnapshot {
+    status: NavalBattleStatus,
+    resulted: bool,
+    ships: [Option<u32>; 2],
+    convoys: [Option<u32>; 2],
+    ships_sunk: [Option<u32>; 2],
+    convoys_sunk: [Option<u32>; 2],
+    ic: [Option<i64>; 2],
+}
+
+impl CourseSnapshot {
+    fn child(&self, hour: i32) -> Child {
+        let opt_u32 = |v: Option<u32>| v.map_or(Cell::Empty, |n| Cell::Int(i64::from(n)));
+        let opt_i64 = |v: Option<i64>| v.map_or(Cell::Empty, Cell::Int);
+        Child {
+            hour,
+            cells: vec![
+                Cell::Key(RowKey::new(CHILD_COURSE)),
+                known_cell(self.status.as_str()),
+                Cell::Int(i64::from(u8::from(self.resulted))),
+                opt_u32(self.ships[0]),
+                opt_u32(self.ships[1]),
+                opt_u32(self.convoys[0]),
+                opt_u32(self.convoys[1]),
+                opt_u32(self.ships_sunk[0]),
+                opt_u32(self.ships_sunk[1]),
+                opt_u32(self.convoys_sunk[0]),
+                opt_u32(self.convoys_sunk[1]),
+                opt_i64(self.ic[0]),
+                opt_i64(self.ic[1]),
+            ],
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct WhoSnapshot {
+    countries: [Vec<u32>; 2],
+    missing: [Option<String>; 2],
+}
+
+impl WhoSnapshot {
+    fn child(&self, hour: i32) -> Child {
+        let mut cells = vec![Cell::Empty; BATTLE_DETAILS.columns.len()];
+        cells[0] = Cell::Key(RowKey::new(CHILD_WHO));
+        cells[1] = known_cell(&encode_country_side(&self.countries[0], self.missing[0].as_deref()));
+        cells[2] = known_cell(&encode_country_side(&self.countries[1], self.missing[1].as_deref()));
+        Child { hour, cells }
+    }
+}
+
+fn fleets_child(hour: i32, sides: &[NavalFleetSide; 2]) -> Child {
+    let mut cells = vec![Cell::Empty; BATTLE_DETAILS.columns.len()];
+    cells[0] = Cell::Key(RowKey::new(CHILD_FLEETS));
+    cells[1] = known_cell(&encode_fleet_side(&sides[0]));
+    cells[2] = known_cell(&encode_fleet_side(&sides[1]));
+    Child { hour, cells }
+}
+
+fn ship_child(hour: i32, sink_hour: i32, name: Option<&str>, class_name: Option<&str>, cause: TextValue) -> Child {
+    let mut cells = vec![Cell::Empty; BATTLE_DETAILS.columns.len()];
+    cells[0] = Cell::Key(RowKey::new(CHILD_SHIP));
+    cells[1] = Cell::Int(i64::from(sink_hour));
+    cells[2] = name.map_or(Cell::Empty, known_cell);
+    cells[3] = class_name.map_or(Cell::Empty, known_cell);
+    cells[4] = Cell::Text(cause);
+    Child { hour, cells }
+}
+
+struct TrackedNaval {
+    key: NavalBattleKey,
+    born: i32,
+    id: u64,
+    start_hour: i32,
+    end_hour: Option<i32>,
+    end_seen: bool,
+    province: Option<u32>,
+    port_strike: bool,
+    status: NavalBattleStatus,
+    result_id: Option<u64>,
+    countries: [Vec<u32>; 2],
+    countries_missing: [Option<String>; 2],
+    ships: [Option<u32>; 2],
+    convoys: [Option<u32>; 2],
+    sunk: [Option<u32>; 2],
+    convoys_sunk: [Option<u32>; 2],
+    lost_members: BTreeMap<u128, Option<i64>>,
+    ic: [Option<i64>; 2],
+    ship_read: Option<i32>,
+    source_combats: BTreeMap<u64, (i32, i32)>,
+    desired_combats: BTreeSet<u64>,
+    desired_results: BTreeSet<u64>,
+    indexed_combats: BTreeSet<u64>,
+    indexed_results: BTreeSet<u64>,
+    last_course: Option<CourseSnapshot>,
+    last_who: Option<WhoSnapshot>,
+    last_fleets: Option<[NavalFleetSide; 2]>,
+    pending_children: Vec<Child>,
+    last_cells: Option<Vec<Cell>>,
+}
+
+impl TrackedNaval {
+    fn cells(&self, names: &Names, definitions: &Definitions) -> Vec<Cell> {
+        vec![
+            Cell::Key(RowKey::new(self.key.encode())),
+            Cell::Empty,
+            Cell::Empty,
+            Cell::Int(i64::from(self.start_hour)),
+            self.end_hour.map_or(Cell::Empty, |h| Cell::Int(i64::from(h))),
+            Cell::Int(i64::from(u8::from(self.end_seen))),
+            self.province.map_or(Cell::Empty, |p| Cell::Int(i64::from(p))),
+            Cell::Int(i64::from(u8::from(self.port_strike))),
+            place_cell(self.province, self.port_strike, names, definitions),
+            known_cell(self.status.as_str()),
+            known_cell(&encode_country_side(&self.countries[0], self.countries_missing[0].as_deref())),
+            known_cell(&encode_country_side(&self.countries[1], self.countries_missing[1].as_deref())),
+            self.ship_read.map_or(Cell::Empty, |h| Cell::Int(i64::from(h))),
+        ]
+    }
+}
+
+struct NavalBattleDetailsFold {
+    out: LogOut,
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    lexicon: Lexicon,
+    fields: Fields,
+    next_id: u64,
+    live_ids: HashMap<(u64, i32), u64>,
+    result_ids: HashMap<u64, u64>,
+    battles: BTreeMap<u64, TrackedNaval>,
+    active_live: BTreeSet<(u64, i32)>,
+    seen_sinkings: HashMap<i32, Vec<SunkShipEntry>>,
+    emitted_ships: BTreeSet<(u64, i32, Vec<u8>, u32, u64)>,
+}
+
+impl NavalBattleDetailsFold {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        Self {
+            out: LogOut::new(&BATTLE_DETAILS),
+            names,
+            definitions,
+            lexicon: Lexicon::default(),
+            fields: Fields::new(),
+            next_id: 0,
+            live_ids: HashMap::new(),
+            result_ids: HashMap::new(),
+            battles: BTreeMap::new(),
+            active_live: BTreeSet::new(),
+            seen_sinkings: HashMap::new(),
+            emitted_ships: BTreeSet::new(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.next_id = 0;
+        self.live_ids.clear();
+        self.result_ids.clear();
+        self.battles.clear();
+        self.active_live.clear();
+        self.seen_sinkings.clear();
+        self.emitted_ships.clear();
+        self.lexicon.forget();
+    }
+
+    fn resolve_slot(&self, links: &In<'_>, raw: u32) -> Result<u32, String> {
+        if !links.complete() {
+            return Err(links.refusal(TableId::CountryLinks));
+        }
+        let Some(row_slot) = links.find(u128::from(raw)) else {
+            return Err("A recorded owner has no country link".to_owned());
+        };
+        links
+            .number(self.fields.link_slot, row_slot)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| "A recorded owner has no canonical slot".to_owned())
+    }
+
+    fn lookup_ic(&self, combat_ships: &In<'_>, variant_stats: &In<'_>, member_key: u128) -> Option<i64> {
+        if !combat_ships.complete() || !variant_stats.complete() {
+            return None;
+        }
+        let ship_slot = combat_ships.find(member_key)?;
+        let variant = combat_ships.number(self.fields.cship_variant, ship_slot).and_then(|v| u64::try_from(v).ok())?;
+        if variant == 0 {
+            return None;
+        }
+        let stat_slot = variant_stats.find(u128::from(variant))?;
+        variant_stats.number(self.fields.vstat_ic, stat_slot)
+    }
+
+    fn read_fleets(
+        &self,
+        combat: u64,
+        details: &In<'_>,
+        task_forces: &In<'_>,
+        fleets: &In<'_>,
+    ) -> [NavalFleetSide; 2] {
+        let unknown = |why: &str| [NavalFleetSide::unknown(why), NavalFleetSide::unknown(why)];
+        if !details.complete() || !task_forces.complete() || !fleets.complete() {
+            return unknown(NO_PROVINCE_OR_ROSTER);
+        }
+        let Some(detail_slot) = details.find(u128::from(combat)) else {
+            return unknown(NO_PROVINCE_OR_ROSTER);
+        };
+        let Some(Ok(sides)) = details.opaque::<[NavalCombatSideDetails; 2]>(self.fields.detail_sides, detail_slot) else {
+            return unknown(NO_PROVINCE_OR_ROSTER);
+        };
+        std::array::from_fn(|side_idx| {
+            let mut names = Vec::new();
+            let mut seen = BTreeSet::new();
+            let mut missing = 0usize;
+            for &unit in &sides[side_idx].units {
+                let Some(tf_slot) = task_forces.find(u128::from(unit)) else {
+                    missing += 1;
+                    continue;
+                };
+                let Some(fleet_id) = task_forces.number(self.fields.tf_fleet, tf_slot).and_then(|v| u64::try_from(v).ok()) else {
+                    missing += 1;
+                    continue;
+                };
+                if !seen.insert(fleet_id) {
+                    continue;
+                }
+                let Some(fleet_slot) = fleets.find(u128::from(fleet_id)) else {
+                    missing += 1;
+                    continue;
+                };
+                match fleets.opaque::<Recorded<Option<Vec<u8>>>>(self.fields.fleet_name, fleet_slot) {
+                    Some(Ok(Recorded::Value(Some(bytes)))) => match stored_text(&bytes, &self.names) {
+                        Some(name) => names.push(name),
+                        None => missing += 1,
+                    },
+                    _ => missing += 1,
+                }
+            }
+            let unknown_note = (missing != 0).then(|| format!("{missing} fleet names not recorded"));
+            NavalFleetSide { names, unknown: unknown_note }
+        })
+    }
+
+    fn resolve_class_label(&self, tokens: &In<'_>, token: u32, recorded_bytes: &[u8]) -> Option<String> {
+        let recorded = clean_text(recorded_bytes);
+        if token == 0 {
+            return recorded;
+        }
+        if let Ok(Some(spelling)) = self.lexicon.spelling(tokens, token)
+            && !spelling.is_empty()
+        {
+            if let Ok(Some(localised)) = self.names.get(spelling)
+                && let Some(clean) = clean_text(localised.as_bytes())
+            {
+                return Some(clean);
+            }
+            return recorded.or_else(|| Some(spelling.to_owned()));
+        }
+        recorded
+    }
+
+    fn resolve_cause(&self, tokens: &In<'_>, entry: &SunkShipEntry) -> TextValue {
+        let attr_text = stored_text(&entry.attribution_name, &self.names);
+        if entry.cause_record != 0 {
+            return match attr_text.and_then(|t| Text::new(t).ok()) {
+                Some(t) => TextValue::Known(t),
+                None => TextValue::NotRecorded(reason(sinkings_log::CAUSE_MISSING)),
+            };
+        }
+        let killer_class = if entry.attribution_class_present != 0 {
+            self.resolve_class_label(tokens, entry.attribution_class_token, &entry.attribution_class_name)
+        } else {
+            None
+        };
+        let label = if entry.damage_source_reference != 0 {
+            match (attr_text, killer_class) {
+                (Some(carrier), Some(class)) => Some(format!("Aircraft from {carrier} ({class})")),
+                (Some(carrier), None) => Some(format!("Aircraft from {carrier}")),
+                (None, _) => Some("Air attack".to_owned()),
+            }
+        } else {
+            attr_text.map(|ship| match killer_class {
+                Some(class) => format!("Sunk by {ship} ({class})"),
+                None => format!("Sunk by {ship}"),
+            })
+        };
+        match label.and_then(|t| Text::new(t).ok()) {
+            Some(t) => TextValue::Known(t),
+            None => TextValue::NotRecorded(reason(sinkings_log::CAUSE_MISSING)),
+        }
+    }
+
+    fn publish(&mut self, id: u64) {
+        let Some(state) = self.battles.get_mut(&id) else { return };
+        let cells = state.cells(&self.names, &self.definitions);
+        let children = std::mem::take(&mut state.pending_children);
+        let new_combats: Vec<u64> = state.desired_combats.difference(&state.indexed_combats).copied().collect();
+        let new_results: Vec<u64> = state.desired_results.difference(&state.indexed_results).copied().collect();
+
+        if state.last_cells.is_none() {
+            let mut index = Vec::with_capacity(new_combats.len() + new_results.len());
+            for c in &new_combats {
+                index.push((COL_COMBAT as u8, *c));
+                state.indexed_combats.insert(*c);
+            }
+            for r in &new_results {
+                index.push((COL_RESULT as u8, *r));
+                state.indexed_results.insert(*r);
+            }
+            state.last_cells = Some(cells.clone());
+            self.out.born(Birth { id, index, cells, children });
+            return;
+        }
+
+        let changed = state.last_cells.as_ref() != Some(&cells);
+        if !changed && children.is_empty() && new_combats.is_empty() && new_results.is_empty() {
+            return;
+        }
+        let mut index = Vec::with_capacity(new_combats.len() + new_results.len());
+        for c in &new_combats {
+            index.push(IndexAdd { column: COL_COMBAT as u8, value: *c });
+            state.indexed_combats.insert(*c);
+        }
+        for r in &new_results {
+            index.push(IndexAdd { column: COL_RESULT as u8, value: *r });
+            state.indexed_results.insert(*r);
+        }
+        state.last_cells = Some(cells.clone());
+        self.out.amend(Amendment { index, born: state.born, id, cells, children });
+    }
+}
+
+impl Stream for NavalBattleDetailsFold {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        if at.fresh {
+            self.reset();
+        }
+        let battles_in = at.input(BATTLES_AT);
+        let results_in = at.input(RESULTS_AT);
+        if !battles_in.complete() || !results_in.complete() {
+            let why = if !battles_in.complete() {
+                format!("Naval battles are not known at this hour: {}", battles_in.refusal(TableId::NavalBattles))
+            } else {
+                format!("Naval results are not known at this hour: {}", results_in.refusal(TableId::NavalResults))
+            };
+            self.out.dark(Dark::Blind(Arc::from(why)));
+            return;
+        }
+        self.out.lit();
+
+        let combats_in = at.input(COMBATS_AT);
+        let participants_in = at.input(PARTICIPANTS_AT);
+        let combat_ships_in = at.input(COMBAT_SHIPS_AT);
+        let variant_stats_in = at.input(VARIANT_STATS_AT);
+        let observations_in = at.input(OBSERVATIONS_AT);
+        let res_countries_in = at.input(RESULT_COUNTRIES_AT);
+        let res_sources_in = at.input(RESULT_SOURCES_AT);
+        let links_in = at.input(LINKS_AT);
+        let details_in = at.input(COMBAT_DETAILS_AT);
+        let task_forces_in = at.input(TASK_FORCES_AT);
+        let fleets_in = at.input(FLEETS_AT);
+        let sunk_in = at.input(SUNK_SHIPS_AT);
+        let tokens_in = at.input(LEXICON_AT);
+        self.lexicon.hour(&tokens_in);
+
+        let mut parts_by_combat: HashMap<u64, Vec<(u128, u32)>> = HashMap::new();
+        if participants_in.complete() {
+            let mut rows = participants_in.rows();
+            rows.sort_unstable_by_key(|&(_, key)| key);
+            for (row_slot, key) in rows {
+                let combat = (key >> 33) as u64;
+                parts_by_combat.entry(combat).or_default().push((key, row_slot));
+            }
+        }
+
+        let mut current_live = BTreeSet::new();
+        let mut live_rows = battles_in.rows();
+        live_rows.sort_unstable_by_key(|&(_, key)| key);
+        let mut touched_ids = BTreeSet::new();
+
+        for (row_slot, key) in live_rows {
+            let combat = key as u64;
+            let Some(first_hour) = battles_in.number(self.fields.battle_first_hour, row_slot).and_then(|v| i32::try_from(v).ok()) else {
+                continue;
+            };
+            let live_key = (combat, first_hour);
+            current_live.insert(live_key);
+
+            let id = match self.live_ids.get(&live_key).copied() {
+                Some(id) => id,
+                None => {
+                    let id = self.next_id;
+                    self.next_id += 1;
+                    self.live_ids.insert(live_key, id);
+                    let mut desired_combats = BTreeSet::new();
+                    desired_combats.insert(combat);
+                    self.battles.insert(
+                        id,
+                        TrackedNaval {
+                            key: NavalBattleKey::Live { combat, first_hour },
+                            born: at.hour,
+                            id,
+                            start_hour: first_hour,
+                            end_hour: None,
+                            end_seen: false,
+                            province: None,
+                            port_strike: false,
+                            status: NavalBattleStatus::Ongoing,
+                            result_id: None,
+                            countries: [Vec::new(), Vec::new()],
+                            countries_missing: [None, None],
+                            ships: [None, None],
+                            convoys: [None, None],
+                            sunk: [None, None],
+                            convoys_sunk: [None, None],
+                            lost_members: BTreeMap::new(),
+                            ic: [None, None],
+                            ship_read: None,
+                            source_combats: BTreeMap::new(),
+                            desired_combats,
+                            desired_results: BTreeSet::new(),
+                            indexed_combats: BTreeSet::new(),
+                            indexed_results: BTreeSet::new(),
+                            last_course: None,
+                            last_who: None,
+                            last_fleets: None,
+                            pending_children: Vec::new(),
+                            last_cells: None,
+                        },
+                    );
+                    id
+                }
+            };
+
+            if self.battles.get(&id).is_some_and(|b| b.result_id.is_some()) {
+                continue;
+            }
+
+            let province = if combats_in.complete() {
+                combats_in.find(u128::from(combat)).and_then(|s| u32_of(&combats_in, self.fields.combat_province, s))
+            } else {
+                None
+            };
+            let sunk = [
+                u32_of(&battles_in, self.fields.battle_atk_sunk, row_slot),
+                u32_of(&battles_in, self.fields.battle_def_sunk, row_slot),
+            ];
+            let convoys_sunk = [
+                u32_of(&battles_in, self.fields.battle_atk_conv_sunk, row_slot),
+                u32_of(&battles_in, self.fields.battle_def_conv_sunk, row_slot),
+            ];
+
+            let (ships, convoys, countries, countries_missing, newly_sunk) = if participants_in.complete() {
+                let mut ships = [Some(0_u32); 2];
+                let mut convoys = [Some(0_u32); 2];
+                let mut countries = [Vec::new(), Vec::new()];
+                let mut missing = [None, None];
+                let mut sunk_costs = Vec::new();
+                if let Some(roster) = parts_by_combat.get(&combat) {
+                    for &(member_key, p_slot) in roster {
+                        let side = ((member_key >> 32) & 1) as usize;
+                        match participants_in.number(self.fields.part_ship, p_slot) {
+                            Some(0) => {
+                                if let Some(n) = &mut convoys[side] {
+                                    *n += 1;
+                                }
+                            }
+                            Some(_) => {
+                                if let Some(n) = &mut ships[side] {
+                                    *n += 1;
+                                }
+                                if participants_in.number(self.fields.part_state, p_slot).is_some_and(|st| st & SUNK_FLAG != 0) {
+                                    sunk_costs.push((member_key, self.lookup_ic(&combat_ships_in, &variant_stats_in, member_key)));
+                                }
+                            }
+                            None => {
+                                ships[side] = None;
+                                convoys[side] = None;
+                            }
+                        }
+                        match u32_of(&participants_in, self.fields.part_owner, p_slot) {
+                            Some(owner) => match self.resolve_slot(&links_in, owner) {
+                                Ok(slot) => push_unique(&mut countries[side], slot),
+                                Err(why) => {
+                                    if missing[side].is_none() {
+                                        missing[side] = Some(why);
+                                    }
+                                }
+                            },
+                            None => {
+                                if missing[side].is_none() {
+                                    missing[side] = Some("Participant owner was not recorded".to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+                (ships, convoys, countries, missing, sunk_costs)
+            } else {
+                let why = participants_in.refusal(TableId::NavalCombatParticipants);
+                ([None, None], [None, None], [Vec::new(), Vec::new()], [Some(why.clone()), Some(why)], Vec::new())
+            };
+
+            let fleet_sides = self.read_fleets(combat, &details_in, &task_forces_in, &fleets_in);
+
+            if let Some(state) = self.battles.get_mut(&id) {
+                if province.is_some() {
+                    state.province = province;
+                }
+                state.ships = ships;
+                state.convoys = convoys;
+                state.sunk = sunk;
+                state.convoys_sunk = convoys_sunk;
+                for (side, (side_countries, side_missing)) in countries.into_iter().zip(countries_missing).enumerate() {
+                    if !side_countries.is_empty() || state.countries[side].is_empty() {
+                        state.countries[side] = side_countries;
+                        state.countries_missing[side] = side_missing;
+                    }
+                }
+                for (member_key, cost) in newly_sunk {
+                    state.lost_members.entry(member_key).or_insert(cost);
+                }
+                state.ic = compute_ic(&state.lost_members, state.sunk);
+                state.status = NavalBattleStatus::Ongoing;
+
+                let course = CourseSnapshot {
+                    status: state.status,
+                    resulted: false,
+                    ships: state.ships,
+                    convoys: state.convoys,
+                    ships_sunk: state.sunk,
+                    convoys_sunk: state.convoys_sunk,
+                    ic: state.ic,
+                };
+                if state.last_course.as_ref() != Some(&course) {
+                    state.pending_children.push(course.child(at.hour));
+                    state.last_course = Some(course);
+                }
+                let who = WhoSnapshot {
+                    countries: state.countries.clone(),
+                    missing: state.countries_missing.clone(),
+                };
+                if state.last_who.as_ref() != Some(&who) {
+                    state.pending_children.push(who.child(at.hour));
+                    state.last_who = Some(who);
+                }
+                if state.last_fleets.as_ref() != Some(&fleet_sides) {
+                    state.pending_children.push(fleets_child(at.hour, &fleet_sides));
+                    state.last_fleets = Some(fleet_sides);
+                }
+                touched_ids.insert(id);
+            }
+        }
+
+        let ended_live: Vec<(u64, i32)> = self.active_live.difference(&current_live).copied().collect();
+        for live_key in ended_live {
+            if let Some(&id) = self.live_ids.get(&live_key)
+                && let Some(state) = self.battles.get_mut(&id)
+                && state.status == NavalBattleStatus::Ongoing
+                && state.result_id.is_none()
+            {
+                state.status = NavalBattleStatus::Unknown;
+                state.end_seen = true;
+                let course = CourseSnapshot {
+                    status: state.status,
+                    resulted: false,
+                    ships: state.ships,
+                    convoys: state.convoys,
+                    ships_sunk: state.sunk,
+                    convoys_sunk: state.convoys_sunk,
+                    ic: state.ic,
+                };
+                if state.last_course.as_ref() != Some(&course) {
+                    state.pending_children.push(course.child(at.hour));
+                    state.last_course = Some(course);
+                }
+                touched_ids.insert(id);
+            }
+        }
+        self.active_live = current_live;
+
+        let mut rc_by_result: HashMap<u64, Vec<(u8, u32, u32)>> = HashMap::new();
+        if res_countries_in.complete() {
+            for (r_slot, key) in res_countries_in.rows() {
+                let result = (key >> 40) as u64;
+                let list = (key >> 32) as u8;
+                let country = key as u32;
+                let ordinal = u32_of(&res_countries_in, self.fields.rc_ordinal, r_slot).unwrap_or(u32::MAX);
+                rc_by_result.entry(result).or_default().push((list, ordinal, country));
+            }
+            for list in rc_by_result.values_mut() {
+                list.sort_unstable_by_key(|&(side, ord, raw)| (side, ord, raw));
+            }
+        }
+
+        let mut sources_by_result: HashMap<u64, Vec<(u64, i32)>> = HashMap::new();
+        if res_sources_in.complete() {
+            for (s_slot, _) in res_sources_in.rows() {
+                let Some(result) = res_sources_in.number(self.fields.src_result, s_slot).and_then(|v| u64::try_from(v).ok()) else {
+                    continue;
+                };
+                let Some(combat) = res_sources_in.number(self.fields.src_combat, s_slot).and_then(|v| u64::try_from(v).ok()) else {
+                    continue;
+                };
+                let created = res_sources_in
+                    .number(self.fields.src_created_hour, s_slot)
+                    .and_then(|v| i32::try_from(v).ok())
+                    .unwrap_or(at.hour);
+                sources_by_result.entry(result).or_default().push((combat, created));
+            }
+        }
+
+        let mut result_rows = results_in.rows();
+        result_rows.sort_unstable_by_key(|&(_, key)| key);
+        for (r_slot, key) in result_rows {
+            let result_id = key as u64;
+            let Some(result_hour) = results_in.number(self.fields.res_hour, r_slot).and_then(|v| i32::try_from(v).ok()) else {
+                continue;
+            };
+            let province = u32_of(&results_in, self.fields.res_province, r_slot);
+            let port_strike = results_in.number(self.fields.res_flag_a, r_slot).is_some_and(|f| f != 0);
+            let status = match results_in.number(self.fields.res_winner, r_slot) {
+                Some(1) => NavalBattleStatus::AttackerWon,
+                Some(2) => NavalBattleStatus::DefenderWon,
+                _ => NavalBattleStatus::Unknown,
+            };
+
+            let obs_slot = if observations_in.complete() {
+                observations_in.find(u128::from(result_id)).filter(|&s| {
+                    observations_in.number(self.fields.obs_refusal, s) == Some(i64::from(NavalResultObservationRow::OBSERVED))
+                })
+            } else {
+                None
+            };
+
+            let linked_live = obs_slot.and_then(|s| {
+                let combat = observations_in.number(self.fields.obs_combat, s).and_then(|v| u64::try_from(v).ok())?;
+                let first_hour = observations_in.number(self.fields.obs_first_hour, s).and_then(|v| i32::try_from(v).ok())?;
+                self.live_ids.get(&(combat, first_hour)).copied()
+            });
+
+            let id = if let Some(existing) = self.result_ids.get(&result_id).copied() {
+                existing
+            } else if let Some(live_id) = linked_live {
+                self.result_ids.insert(result_id, live_id);
+                live_id
+            } else {
+                let id = self.next_id;
+                self.next_id += 1;
+                self.result_ids.insert(result_id, id);
+                let mut desired_results = BTreeSet::new();
+                desired_results.insert(result_id);
+                self.battles.insert(
+                    id,
+                    TrackedNaval {
+                        key: NavalBattleKey::Result { id: result_id },
+                        born: at.hour,
+                        id,
+                        start_hour: result_hour,
+                        end_hour: Some(result_hour),
+                        end_seen: true,
+                        province,
+                        port_strike,
+                        status,
+                        result_id: Some(result_id),
+                        countries: [Vec::new(), Vec::new()],
+                        countries_missing: [None, None],
+                        ships: [None, None],
+                        convoys: [None, None],
+                        sunk: [None, None],
+                        convoys_sunk: [None, None],
+                        lost_members: BTreeMap::new(),
+                        ic: [None, None],
+                        ship_read: None,
+                        source_combats: BTreeMap::new(),
+                        desired_combats: BTreeSet::new(),
+                        desired_results,
+                        indexed_combats: BTreeSet::new(),
+                        indexed_results: BTreeSet::new(),
+                        last_course: None,
+                        last_who: None,
+                        last_fleets: None,
+                        pending_children: Vec::new(),
+                        last_cells: None,
+                    },
+                );
+                id
+            };
+
+            let (res_countries, res_missing) = if res_countries_in.complete() {
+                let mut countries = [Vec::new(), Vec::new()];
+                let mut missing = [None, None];
+                if let Some(entries) = rc_by_result.get(&result_id) {
+                    for &(list, _, raw) in entries {
+                        let side = match list {
+                            0 => 0,
+                            1 => 1,
+                            _ => continue,
+                        };
+                        match self.resolve_slot(&links_in, raw) {
+                            Ok(slot) => push_unique(&mut countries[side], slot),
+                            Err(why) => {
+                                if missing[side].is_none() {
+                                    missing[side] = Some(why);
+                                }
+                            }
+                        }
+                    }
+                }
+                (countries, missing)
+            } else {
+                let why = res_countries_in.refusal(TableId::NavalResultCountries);
+                ([Vec::new(), Vec::new()], [Some(why.clone()), Some(why)])
+            };
+
+            let obs_counts = obs_slot.map(|s| {
+                (
+                    [u32_of(&observations_in, self.fields.obs_atk_ships, s), u32_of(&observations_in, self.fields.obs_def_ships, s)],
+                    [u32_of(&observations_in, self.fields.obs_atk_convoys, s), u32_of(&observations_in, self.fields.obs_def_convoys, s)],
+                    [u32_of(&observations_in, self.fields.obs_atk_sunk, s), u32_of(&observations_in, self.fields.obs_def_sunk, s)],
+                    [u32_of(&observations_in, self.fields.obs_atk_conv_sunk, s), u32_of(&observations_in, self.fields.obs_def_conv_sunk, s)],
+                )
+            });
+
+            if let Some(state) = self.battles.get_mut(&id) {
+                state.desired_results.insert(result_id);
+                state.result_id = Some(result_id);
+                state.end_hour = Some(result_hour);
+                state.end_seen = true;
+                if province.is_some() {
+                    state.province = province;
+                }
+                state.port_strike |= port_strike;
+                state.status = status;
+                if let Some(srcs) = sources_by_result.get(&result_id) {
+                    for &(combat, created) in srcs {
+                        state.desired_combats.insert(combat);
+                        state.source_combats.entry(combat).and_modify(|(s, e)| {
+                            *s = (*s).min(created);
+                            *e = (*e).max(result_hour);
+                        }).or_insert((created, result_hour));
+                    }
+                }
+                if let Some((ships, convoys, sunk, convoys_sunk)) = obs_counts {
+                    state.ships = ships;
+                    state.convoys = convoys;
+                    state.sunk = sunk;
+                    state.convoys_sunk = convoys_sunk;
+                    state.ic = compute_ic(&state.lost_members, state.sunk);
+                }
+                for (side, (side_countries, side_missing)) in res_countries.into_iter().zip(res_missing).enumerate() {
+                    if !side_countries.is_empty() || state.countries[side].is_empty() {
+                        state.countries[side] = side_countries;
+                        state.countries_missing[side] = side_missing;
+                    }
+                }
+                let course = CourseSnapshot {
+                    status: state.status,
+                    resulted: true,
+                    ships: state.ships,
+                    convoys: state.convoys,
+                    ships_sunk: state.sunk,
+                    convoys_sunk: state.convoys_sunk,
+                    ic: state.ic,
+                };
+                if state.last_course.as_ref() != Some(&course) {
+                    state.pending_children.push(course.child(at.hour));
+                    state.last_course = Some(course);
+                }
+                let who = WhoSnapshot {
+                    countries: state.countries.clone(),
+                    missing: state.countries_missing.clone(),
+                };
+                if state.last_who.as_ref() != Some(&who) {
+                    state.pending_children.push(who.child(at.hour));
+                    state.last_who = Some(who);
+                }
+                touched_ids.insert(id);
+            }
+        }
+
+        if sunk_in.complete() {
+            let entries = match sunk_in.rows().first() {
+                None => Vec::new(),
+                Some(&(slot, _)) => match sunk_in.opaque::<Vec<SunkShipEntry>>(self.fields.sunk_entries, slot) {
+                    Some(Ok(list)) => list,
+                    _ => Vec::new(),
+                },
+            };
+            let mut newly_seen = Vec::new();
+            for entry in entries {
+                let bucket = self.seen_sinkings.entry(entry.sink_hour).or_default();
+                if !bucket.contains(&entry) {
+                    bucket.push(entry.clone());
+                    newly_seen.push(entry);
+                }
+            }
+            for (&id, state) in &mut self.battles {
+                if state.start_hour <= at.hour && state.ship_read.is_none_or(|prev| at.hour > prev) {
+                    state.ship_read = Some(at.hour);
+                    touched_ids.insert(id);
+                }
+            }
+            for entry in &newly_seen {
+                if entry.battle == 0 {
+                    continue;
+                }
+                let ship_name = stored_text(&entry.ship_name, &self.names);
+                let class_name = self.resolve_class_label(&tokens_in, entry.class_token, &entry.class_name);
+                let cause = self.resolve_cause(&tokens_in, entry);
+                for (&id, state) in &mut self.battles {
+                    let matches = match state.key {
+                        NavalBattleKey::Live { combat, first_hour } => {
+                            combat == entry.battle
+                                && entry.sink_hour >= first_hour
+                                && state.end_hour.is_none_or(|end| entry.sink_hour <= end)
+                        }
+                        NavalBattleKey::Result { .. } => state
+                            .source_combats
+                            .get(&entry.battle)
+                            .is_some_and(|&(s, e)| entry.sink_hour >= s && entry.sink_hour <= e),
+                    };
+                    if matches {
+                        let dedup = (id, entry.sink_hour, entry.ship_name.clone(), entry.victim_country, entry.battle);
+                        if self.emitted_ships.insert(dedup) {
+                            state.pending_children.push(ship_child(
+                                at.hour,
+                                entry.sink_hour,
+                                ship_name.as_deref(),
+                                class_name.as_deref(),
+                                cause.clone(),
+                            ));
+                            touched_ids.insert(id);
+                        }
+                    }
+                }
+            }
+        }
+
+        for id in touched_ids {
+            self.publish(id);
+        }
+    }
+
+    fn gap(&mut self, hour: i32, why: &str) {
+        self.out.begin(hour);
+        self.reset();
+        self.out.dark(Dark::Gap(Arc::from(why)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+}
+
+fn dark_runs_of(page: &Page) -> Vec<HourSpan> {
+    page.gaps.iter().filter_map(|run| HourSpan::new(run.first, run.last)).collect()
+}
+
+fn split_text_cell(cell: &Cell) -> (Option<String>, Option<String>) {
+    match cell {
+        Cell::Text(TextValue::Known(t)) => (Some(t.as_str().to_owned()), None),
+        Cell::Text(TextValue::Partial { text, reason, .. }) => (Some(text.as_str().to_owned()), Some(reason.as_str().to_owned())),
+        Cell::Text(TextValue::NotRecorded(why)) | Cell::Text(TextValue::NotApplicable(why)) | Cell::Text(TextValue::Pending(why)) => {
+            (None, Some(why.as_str().to_owned()))
+        }
+        _ => (None, None),
+    }
+}
+
+fn cell_str(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Text(t) => t.text().map(|s| s.as_str()),
+        Cell::Key(k) => Some(k.as_str()),
+        _ => None,
+    }
+}
+
+fn cell_u32(cell: &Cell) -> Option<u32> {
+    match cell {
+        Cell::Int(n) => u32::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+fn cell_i64(cell: &Cell) -> Option<i64> {
+    match cell {
+        Cell::Int(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn decode_detail(occurrences: &[Occurrence], key: NavalBattleKey, as_of_hour: i32, dark_runs: &[HourSpan]) -> Option<NavalBattleDetail> {
+    let last = occurrences.last()?;
+    let cells = &last.cells;
+    let start_hour = match cells.get(COL_START) {
+        Some(Cell::Int(h)) => i32::try_from(*h).unwrap_or(as_of_hour),
+        _ => as_of_hour,
+    };
+    let end_hour = match cells.get(COL_END) {
+        Some(Cell::Int(h)) => i32::try_from(*h).ok(),
+        _ => None,
+    };
+    let end_seen = matches!(cells.get(COL_END_SEEN), Some(Cell::Int(1)));
+    let province = occurrences.iter().rev().find_map(|o| match o.cells.get(COL_PROVINCE) {
+        Some(Cell::Int(p)) => u32::try_from(*p).ok().filter(|&p| p != 0),
+        _ => None,
+    });
+    let port_strike = matches!(cells.get(COL_PORT_STRIKE), Some(Cell::Int(1)));
+    let (place, place_missing) = split_text_cell(cells.get(COL_PLACE).unwrap_or(&Cell::Empty));
+    let status = cell_str(cells.get(COL_STATUS).unwrap_or(&Cell::Empty))
+        .map(NavalBattleStatus::parse)
+        .unwrap_or(NavalBattleStatus::Unknown);
+    let (att_slots, att_miss) = cell_str(cells.get(COL_ATTACKERS).unwrap_or(&Cell::Empty))
+        .and_then(decode_country_side)
+        .unwrap_or_else(|| (Vec::new(), None));
+    let (def_slots, def_miss) = cell_str(cells.get(COL_DEFENDERS).unwrap_or(&Cell::Empty))
+        .and_then(decode_country_side)
+        .unwrap_or_else(|| (Vec::new(), None));
+    let ship_read = occurrences.iter().rev().find_map(|o| match o.cells.get(COL_SHIP_READ) {
+        Some(Cell::Int(h)) => i32::try_from(*h).ok().filter(|&h| h <= as_of_hour),
+        _ => None,
+    });
+
+    let mut reads: Vec<NavalCourseRead> = Vec::new();
+    let mut fleet_reads: Vec<NavalFleetRead> = Vec::new();
+    let mut named_ships: Vec<NavalNamedShip> = Vec::new();
+    let mut cur_countries = [att_slots.clone(), def_slots.clone()];
+    let mut cur_missing = [att_miss.clone(), def_miss.clone()];
+
+    for occ in occurrences {
+        for child in &occ.children {
+            if child.hour > as_of_hour {
+                continue;
+            }
+            let Some(tag) = child.cells.first().and_then(Cell::key).map(|k| k.as_str()) else {
+                continue;
+            };
+            match tag {
+                CHILD_WHO => {
+                    if let Some((a, am)) = cell_str(child.cells.get(1).unwrap_or(&Cell::Empty)).and_then(decode_country_side) {
+                        cur_countries[0] = a;
+                        cur_missing[0] = am;
+                    }
+                    if let Some((d, dm)) = cell_str(child.cells.get(2).unwrap_or(&Cell::Empty)).and_then(decode_country_side) {
+                        cur_countries[1] = d;
+                        cur_missing[1] = dm;
+                    }
+                    if let Some(last_read) = reads.last_mut()
+                        && last_read.hour == child.hour
+                    {
+                        last_read.countries = cur_countries.clone();
+                        last_read.countries_missing = cur_missing.clone();
+                    }
+                }
+                CHILD_COURSE => {
+                    let st = cell_str(child.cells.get(1).unwrap_or(&Cell::Empty))
+                        .map(NavalBattleStatus::parse)
+                        .unwrap_or(NavalBattleStatus::Unknown);
+                    let resulted = matches!(child.cells.get(2), Some(Cell::Int(1)));
+                    reads.push(NavalCourseRead {
+                        hour: child.hour,
+                        status: st,
+                        resulted,
+                        ships: [
+                            cell_u32(child.cells.get(3).unwrap_or(&Cell::Empty)),
+                            cell_u32(child.cells.get(4).unwrap_or(&Cell::Empty)),
+                        ],
+                        convoys: [
+                            cell_u32(child.cells.get(5).unwrap_or(&Cell::Empty)),
+                            cell_u32(child.cells.get(6).unwrap_or(&Cell::Empty)),
+                        ],
+                        ships_sunk: [
+                            cell_u32(child.cells.get(7).unwrap_or(&Cell::Empty)),
+                            cell_u32(child.cells.get(8).unwrap_or(&Cell::Empty)),
+                        ],
+                        convoys_sunk: [
+                            cell_u32(child.cells.get(9).unwrap_or(&Cell::Empty)),
+                            cell_u32(child.cells.get(10).unwrap_or(&Cell::Empty)),
+                        ],
+                        ic_fixed5: [
+                            cell_i64(child.cells.get(11).unwrap_or(&Cell::Empty)),
+                            cell_i64(child.cells.get(12).unwrap_or(&Cell::Empty)),
+                        ],
+                        countries: cur_countries.clone(),
+                        countries_missing: cur_missing.clone(),
+                    });
+                }
+                CHILD_FLEETS => {
+                    let a = cell_str(child.cells.get(1).unwrap_or(&Cell::Empty))
+                        .and_then(decode_fleet_side)
+                        .unwrap_or_else(|| NavalFleetSide::unknown(FLEETS_NOT_RECORDED));
+                    let d = cell_str(child.cells.get(2).unwrap_or(&Cell::Empty))
+                        .and_then(decode_fleet_side)
+                        .unwrap_or_else(|| NavalFleetSide::unknown(FLEETS_NOT_RECORDED));
+                    fleet_reads.push(NavalFleetRead { hour: child.hour, sides: [a, d] });
+                }
+                CHILD_SHIP => {
+                    let sink_hour = match child.cells.get(1) {
+                        Some(Cell::Int(h)) => i32::try_from(*h).unwrap_or(child.hour),
+                        _ => child.hour,
+                    };
+                    let name = cell_str(child.cells.get(2).unwrap_or(&Cell::Empty)).map(str::to_owned);
+                    let class_name = cell_str(child.cells.get(3).unwrap_or(&Cell::Empty)).map(str::to_owned);
+                    let (cause, cause_missing) = split_text_cell(child.cells.get(4).unwrap_or(&Cell::Empty));
+                    named_ships.push(NavalNamedShip {
+                        sink_hour,
+                        known_at: child.hour,
+                        name,
+                        class_name,
+                        cause,
+                        cause_missing,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    reads.sort_by_key(|r| (r.hour, r.resulted));
+    fleet_reads.sort_by_key(|r| r.hour);
+    named_ships.sort_by(|a, b| a.sink_hour.cmp(&b.sink_hour).then_with(|| a.name.cmp(&b.name)));
+
+    let course_end = end_hour.unwrap_or(as_of_hour).min(as_of_hour);
+    let gaps = dark_runs
+        .iter()
+        .filter_map(|g| HourSpan::new(g.first.max(start_hour), g.last.min(course_end)))
+        .collect();
+    let result_hour = reads.iter().rev().find(|r| r.resulted).map(|r| r.hour).or(end_hour);
+
+    Some(NavalBattleDetail {
+        key,
+        start_hour,
+        end_hour,
+        end_seen,
+        province,
+        port_strike,
+        place,
+        place_missing,
+        status,
+        result_hour,
+        final_countries: [att_slots, def_slots],
+        final_countries_missing: [att_miss, def_miss],
+        reads,
+        fleet_reads,
+        named_ships,
+        ship_read,
+        gaps,
+        unavailable: None,
+    })
+}
+
+pub fn read_detail_with<F>(read: &mut F, key: NavalBattleKey, as_of_hour: i32) -> Result<Option<NavalBattleDetail>, String>
+where
+    F: FnMut(i32, Ask) -> Result<Page, String>,
+{
+    let filter = match key {
+        NavalBattleKey::Live { combat, .. } => Filter::one(COL_COMBAT as u8, combat),
+        NavalBattleKey::Result { id } => Filter::one(COL_RESULT as u8, id),
+    };
+    let page = read(as_of_hour, Ask { offset: 0, limit: u32::MAX, filter: Some(filter) })?;
+    let dark_runs = dark_runs_of(&page);
+    let want = key.encode();
+    let mut matched: Vec<Occurrence> = page
+        .rows
+        .into_iter()
+        .map(|row| row.occurrence)
+        .filter(|occ| match key {
+            NavalBattleKey::Live { .. } => occ.cells.get(COL_KEY).and_then(Cell::key).is_some_and(|k| k.as_str() == want),
+            NavalBattleKey::Result { .. } => true,
+        })
+        .collect();
+    matched.sort_by_key(|occ| (occ.born, occ.id));
+    Ok(decode_detail(&matched, key, as_of_hour, &dark_runs))
+}
+
+pub fn read_detail(source: &mut dyn Source, key: NavalBattleKey, as_of_hour: i32) -> Result<Option<NavalBattleDetail>, String> {
+    read_detail_with(&mut |hour, ask| log_read::page(source, hour, ask), key, as_of_hour)
+}
+
+pub fn summary_from_sinking(occ: &Occurrence) -> SinkingSummary {
+    let sink_hour = sinkings_log::sink_hour(occ).unwrap_or(occ.born);
+    let (ship, ship_missing) = split_text_cell(occ.cells.get(sinkings_log::COL_SHIP).unwrap_or(&Cell::Empty));
+    let (class_name, class_missing) = split_text_cell(occ.cells.get(sinkings_log::COL_CLASS).unwrap_or(&Cell::Empty));
+    let (victim_slot, victim_missing) = match occ.cells.get(sinkings_log::COL_VICTIM) {
+        Some(Cell::Int(slot)) => (u32::try_from(*slot).ok(), None),
+        Some(other) => (None, split_text_cell(other).1),
+        None => (None, None),
+    };
+    let (killer_slot, killer_missing) = match occ.cells.get(sinkings_log::COL_ATTACKER) {
+        Some(Cell::Int(slot)) => (u32::try_from(*slot).ok(), None),
+        Some(other) => (None, split_text_cell(other).1),
+        None => (None, None),
+    };
+    let (sea_zone, sea_zone_missing) = split_text_cell(occ.cells.get(sinkings_log::COL_SEA_ZONE).unwrap_or(&Cell::Empty));
+    let (cause, cause_missing) = split_text_cell(occ.cells.get(sinkings_log::COL_CAUSE).unwrap_or(&Cell::Empty));
+    let (combat_ref, battle_missing) = match sinkings_log::combat_ref(occ) {
+        Ok(r) => (Some(r.0), None),
+        Err(why) => (None, Some(why)),
+    };
+    SinkingSummary {
+        occurrence: OccurrenceId { born: occ.born, id: occ.id },
+        sink_hour,
+        ship,
+        ship_missing,
+        class_name,
+        class_missing,
+        victim_slot,
+        victim_missing,
+        killer_slot,
+        killer_missing,
+        sea_zone,
+        sea_zone_missing,
+        cause,
+        cause_missing,
+        combat_ref,
+        battle_missing,
+    }
+}
+
+pub fn read_sinking_summary_with<F>(
+    read: &mut F,
+    occurrence: OccurrenceId,
+    as_of_hour: i32,
+) -> Result<Option<(SinkingSummary, Occurrence)>, String>
+where
+    F: FnMut(i32, Ask) -> Result<Page, String>,
+{
+    if occurrence.born > as_of_hour {
+        return Ok(None);
+    }
+    let page = read(occurrence.born, Ask { offset: 0, limit: 512, filter: None })?;
+    for row in page.rows {
+        if row.occurrence.born == occurrence.born && row.occurrence.id == occurrence.id {
+            let summary = summary_from_sinking(&row.occurrence);
+            return Ok(Some((summary, row.occurrence)));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use dataset::Registration;
+    use dataset::testing::{Campaign, recording, snapshot};
+    use game_model::land_battle::Figure;
+    use replay_data::rows::{
+        CountryLinkRow, FleetRow, LexicalTokenRow, NavalBattleRow, NavalCombatDetailsRow, NavalCombatParticipantRow,
+        NavalCombatRow, NavalCombatShipRow, NavalCombatSideDetails, NavalResultCountryRow, NavalResultObservationRow,
+        NavalResultRow, NavalResultSourceRow, Recorded, SunkShipEntry, SunkShipsRow, TableId, TaskForceRow, VariantStatsRow,
+    };
+    use timeline::Span;
+
+    use super::*;
+
+    fn battle_campaign() -> Campaign {
+        let sunk_entry = SunkShipEntry {
+            ship_name: b"BNS Valkor".to_vec(),
+            attribution_name: b"ANS Spear".to_vec(),
+            class_name: b"Destroyer".to_vec(),
+            victim_country: 200,
+            attacker_country: 100,
+            sink_hour: 1,
+            province: 500,
+            province_present: 1,
+            battle: 77,
+            ..Default::default()
+        };
+        let rec = recording(1, move |s, h| {
+            if h > 3 {
+                return;
+            }
+            snapshot(
+                s,
+                TableId::CountryLinks,
+                &[CountryLinkRow { id: 100, canonical_slot: 1 }, CountryLinkRow { id: 200, canonical_slot: 2 }],
+            );
+            let mut stats = VariantStatsRow { variant: 50, ..Default::default() };
+            stats.values[VariantStatsRow::BUILD_COST_IC] = Some(350_000);
+            snapshot(s, TableId::VariantStats, &[stats]);
+            snapshot(
+                s,
+                TableId::Fleets,
+                &[
+                    FleetRow {
+                        id: 901,
+                        owner: 100,
+                        home_base: 1,
+                        name: Recorded::Value(Some(b"First Battle Fleet".to_vec())),
+                        leader: Recorded::Value(None),
+                    },
+                    FleetRow {
+                        id: 902,
+                        owner: 200,
+                        home_base: 2,
+                        name: Recorded::Value(Some(b"Home Defence Squadron".to_vec())),
+                        leader: Recorded::Value(None),
+                    },
+                ],
+            );
+            snapshot(
+                s,
+                TableId::TaskForces,
+                &[
+                    TaskForceRow {
+                        id: 801,
+                        fleet: 901,
+                        roster_owner: 100,
+                        logical_owner: 100,
+                        expeditionary_owner: 0,
+                        province: 500,
+                        mission: 0,
+                        route_count: 0,
+                        combat_references: 1,
+                    },
+                    TaskForceRow {
+                        id: 802,
+                        fleet: 902,
+                        roster_owner: 200,
+                        logical_owner: 200,
+                        expeditionary_owner: 0,
+                        province: 500,
+                        mission: 0,
+                        route_count: 0,
+                        combat_references: 1,
+                    },
+                ],
+            );
+            snapshot::<LexicalTokenRow>(s, TableId::LexicalTokens, &[]);
+
+            match h {
+                0 => {
+                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
+                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
+                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
+                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
+                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
+                    snapshot::<NavalCombatDetailsRow>(s, TableId::NavalCombatDetails, &[]);
+                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
+                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
+                    snapshot::<NavalResultSourceRow>(s, TableId::NavalResultSources, &[]);
+                    snapshot(s, TableId::SunkShips, &[SunkShipsRow { entries: vec![] }]);
+                }
+                1 => {
+                    let mut side_a = NavalCombatSideDetails::default();
+                    side_a.units = vec![801];
+                    let mut side_d = NavalCombatSideDetails::default();
+                    side_d.units = vec![802];
+                    snapshot(
+                        s,
+                        TableId::NavalBattles,
+                        &[NavalBattleRow {
+                            combat: 77,
+                            first_hour: 1,
+                            attacker_sunk: Recorded::Value(0),
+                            defender_sunk: Recorded::Value(1),
+                            attacker_convoys_sunk: Recorded::Value(0),
+                            defender_convoys_sunk: Recorded::Value(0),
+                            ..Default::default()
+                        }],
+                    );
+                    snapshot::<NavalResultRow>(s, TableId::NavalResults, &[]);
+                    snapshot(s, TableId::NavalCombats, &[NavalCombatRow { id: 77, province: 500, ..Default::default() }]);
+                    snapshot(
+                        s,
+                        TableId::NavalCombatParticipants,
+                        &[
+                            NavalCombatParticipantRow { combat: 77, side: 0, battle_slot: 0, ship: 501, owner: 100, state: 0 },
+                            NavalCombatParticipantRow { combat: 77, side: 1, battle_slot: 0, ship: 601, owner: 200, state: SUNK_FLAG as u32 },
+                        ],
+                    );
+                    snapshot(
+                        s,
+                        TableId::NavalCombatShips,
+                        &[NavalCombatShipRow {
+                            combat: 77,
+                            side: 1,
+                            battle_slot: 0,
+                            ship: 601,
+                            owner: 200,
+                            state: SUNK_FLAG as u32,
+                            variant: 50,
+                            ..Default::default()
+                        }],
+                    );
+                    snapshot(
+                        s,
+                        TableId::NavalCombatDetails,
+                        &[NavalCombatDetailsRow {
+                            combat: 77,
+                            province: 500,
+                            day: 1,
+                            duration: 1,
+                            progress: 0,
+                            sides: [side_a, side_d],
+                            custom_sea: None,
+                            custom_sea_error: 0,
+                        }],
+                    );
+                    snapshot::<NavalResultObservationRow>(s, TableId::NavalResultObservations, &[]);
+                    snapshot::<NavalResultCountryRow>(s, TableId::NavalResultCountries, &[]);
+                    snapshot::<NavalResultSourceRow>(s, TableId::NavalResultSources, &[]);
+                    snapshot(s, TableId::SunkShips, &[SunkShipsRow { entries: vec![sunk_entry.clone()] }]);
+                }
+                _ => {
+                    snapshot::<NavalBattleRow>(s, TableId::NavalBattles, &[]);
+                    snapshot(
+                        s,
+                        TableId::NavalResults,
+                        &[NavalResultRow { id: 900, province: 500, result_hour: 2, winning_side: 1, ..Default::default() }],
+                    );
+                    snapshot::<NavalCombatRow>(s, TableId::NavalCombats, &[]);
+                    snapshot::<NavalCombatParticipantRow>(s, TableId::NavalCombatParticipants, &[]);
+                    snapshot::<NavalCombatShipRow>(s, TableId::NavalCombatShips, &[]);
+                    snapshot::<NavalCombatDetailsRow>(s, TableId::NavalCombatDetails, &[]);
+                    snapshot(
+                        s,
+                        TableId::NavalResultObservations,
+                        &[NavalResultObservationRow {
+                            result: 900,
+                            refusal: NavalResultObservationRow::OBSERVED,
+                            combat: 77,
+                            first_hour: Recorded::Value(1),
+                            attacker_ships: Recorded::Value(1),
+                            attacker_convoys: Recorded::Value(0),
+                            attacker_sunk: Recorded::Value(0),
+                            attacker_convoys_sunk: Recorded::Value(0),
+                            defender_ships: Recorded::Value(1),
+                            defender_convoys: Recorded::Value(2),
+                            defender_sunk: Recorded::Value(1),
+                            defender_convoys_sunk: Recorded::Value(1),
+                            ..Default::default()
+                        }],
+                    );
+                    snapshot(
+                        s,
+                        TableId::NavalResultCountries,
+                        &[
+                            NavalResultCountryRow { result: 900, list: 0, country: 100, ordinal: 0 },
+                            NavalResultCountryRow { result: 900, list: 1, country: 200, ordinal: 0 },
+                        ],
+                    );
+                    snapshot::<NavalResultSourceRow>(s, TableId::NavalResultSources, &[]);
+                    snapshot(s, TableId::SunkShips, &[SunkShipsRow { entries: vec![sunk_entry.clone()] }]);
+                }
+            }
+        });
+        Campaign {
+            facts: Facts::default(),
+            recording: rec,
+            stretches: vec![(0, 0, 3)],
+            span: Span::new(0, 3).unwrap(),
+            witnessed: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn naval_battle_details_records_course_fleets_named_ships_and_sinking_summary() {
+        let campaign = battle_campaign();
+        let reg = Registration::Stream(&DATASET);
+        let instance = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
+        let mut baked = bake::testing::log(&campaign, reg, &instance);
+
+        let key = NavalBattleKey::Live { combat: 77, first_hour: 1 };
+        let detail = read_detail_with(&mut |hour, ask| Ok(baked.page(hour, ask)), key, 3)
+            .expect("read")
+            .expect("detail present");
+        assert_eq!(detail.status, NavalBattleStatus::AttackerWon);
+        assert_eq!(detail.end_hour, Some(2));
+        let (_, fleets) = detail.fleets_at(1, false, 3);
+        assert_eq!(fleets[0].names, vec!["First Battle Fleet".to_owned()]);
+        assert_eq!(fleets[1].names, vec!["Home Defence Squadron".to_owned()]);
+        let (_, ships) = detail.named_ships_at(3, true, 3);
+        assert_eq!(ships.len(), 1);
+        assert_eq!(ships[0].name.as_deref(), Some("BNS Valkor"));
+        let figs = detail.figures_at(3, true, 3);
+        assert_eq!(figs[1].ships_sunk, Figure::Known { value: 1, so_far: false });
+        assert_eq!(figs[1].convoys_sunk, Figure::Known { value: 1, so_far: false });
+        assert_eq!(figs[1].ic_fixed5, Figure::Known { value: 350_000, so_far: false });
+
+        let sunk_inst = sinkings_log::SINKINGS_LOG.instance(sinkings_log::SINKINGS_LOG.defaults());
+        let mut sunk_baked = bake::testing::log(&campaign, Registration::Stream(&sinkings_log::DATASET), &sunk_inst);
+        let (summary, _) = read_sinking_summary_with(&mut |hour, ask| Ok(sunk_baked.page(hour, ask)), OccurrenceId { born: 1, id: 0 }, 3)
+            .expect("sinking read")
+            .expect("sinking present");
+        assert_eq!(summary.ship.as_deref(), Some("BNS Valkor"));
+        assert_eq!(summary.combat_ref, Some(77));
+        assert_eq!(summary.sink_hour, 1);
+    }
+
+    #[test]
+    fn naval_battle_details_satisfies_stream_and_carry_invariants() {
+        let campaign = battle_campaign();
+        let reg = Registration::Stream(&DATASET);
+        let instance = BATTLE_DETAILS.instance(BATTLE_DETAILS.defaults());
+        bake::testing::check_dataset(&campaign, reg, &instance, &[2]).unwrap();
+        bake::carried::check_dataset(&campaign, reg, &instance, &[2]).unwrap();
+    }
+}

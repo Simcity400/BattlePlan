@@ -1,15 +1,19 @@
 use std::sync::Arc;
 
-use app_shell::details::battle::{self, Battles, Hit, Tab};
-use app_shell::details::land_battle;
-use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Shown};
+use app_shell::details::battle::{self, Battles, Hit, SinkingResolution, Tab};
+use app_shell::details::{land_battle, naval_battle};
+use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Owner, Read, ReadKey, Reads, Shown};
 use app_state::layout::PlacementId;
 use app_state::session::RecordingId;
 use app_state::Machine;
 use dataset::log::Occurrence;
 use dataset::log_read::{Ask, Page, Row};
-use game_model::battle_link::{BattleKind, HourSpan, LandBattleKey, OccurrenceId, Scope, encode_spans};
+use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, NavalBattleKey, OccurrenceId, Scope, encode_spans};
 use game_model::land_battle::{BattleResult, CourseRun, EquipmentEntry, LOSSES_SO_FAR, LandBattleCourse, LossRead};
+use game_model::naval_battle::{
+    CONVOYS_NOT_RECORDED, NavalBattleDetail, NavalBattleStatus, NavalCourseRead, NavalFleetRead, NavalFleetSide,
+    NavalNamedShip, RESULT_NOT_RECORDED, SinkingSummary, encode_sinking_subject,
+};
 use scene_marks::Rect;
 use scene_render::{Renderer, RendererOptions};
 use scene_style::{Mode, Scale, Theme, Tokens};
@@ -271,4 +275,239 @@ fn land_battle_details_failed_read_exposes_a_clickable_retry_that_requeues_the_c
     assert!(bench.battles.get_mut(id).unwrap().press(Hit::Retry));
     let requeued = bench.battles.follow_courses(&bench.details);
     assert!(requeued.iter().any(|w| w.id == id && w.kind == BattleKind::Land), "pressing Try again re-requests the course");
+}
+
+fn sample_naval_detail(long_ships: bool, status: NavalBattleStatus) -> NavalBattleDetail {
+    let ships = if long_ships {
+        (0..40)
+            .map(|i| NavalNamedShip {
+                sink_hour: 102 + (i % 10),
+                known_at: 102 + (i % 10),
+                name: Some(format!("BNS Ship {i:02}")),
+                class_name: Some("Destroyer".into()),
+                cause: Some("Sunk by ANS Spear".into()),
+                cause_missing: None,
+            })
+            .collect()
+    } else {
+        vec![NavalNamedShip {
+            sink_hour: 105,
+            known_at: 105,
+            name: Some("BNS Valkor".into()),
+            class_name: Some("Destroyer".into()),
+            cause: Some("Sunk by ANS Spear".into()),
+            cause_missing: None,
+        }]
+    };
+    NavalBattleDetail {
+        key: NavalBattleKey::Live { combat: 77, first_hour: 100 },
+        start_hour: 100,
+        end_hour: (status != NavalBattleStatus::Ongoing).then_some(120),
+        end_seen: status != NavalBattleStatus::Ongoing,
+        province: Some(500),
+        port_strike: false,
+        place: Some("North Strait".into()),
+        place_missing: None,
+        status,
+        result_hour: matches!(status, NavalBattleStatus::AttackerWon | NavalBattleStatus::DefenderWon).then_some(120),
+        final_countries: [vec![3], vec![4]],
+        final_countries_missing: [None, None],
+        reads: vec![
+            NavalCourseRead {
+                hour: 100,
+                status: NavalBattleStatus::Ongoing,
+                resulted: false,
+                ships: [Some(12), Some(8)],
+                convoys: [Some(0), None],
+                ships_sunk: [Some(0), Some(1)],
+                convoys_sunk: [Some(0), None],
+                ic_fixed5: [Some(0), Some(350_000)],
+                countries: [vec![3], vec![4]],
+                countries_missing: [None, None],
+            },
+            NavalCourseRead {
+                hour: 120,
+                status,
+                resulted: matches!(status, NavalBattleStatus::AttackerWon | NavalBattleStatus::DefenderWon),
+                ships: [Some(12), Some(8)],
+                convoys: [Some(0), Some(4)],
+                ships_sunk: [Some(1), Some(3)],
+                convoys_sunk: [Some(0), Some(2)],
+                ic_fixed5: [Some(150_000), Some(1_050_000)],
+                countries: [vec![3], vec![4]],
+                countries_missing: [None, None],
+            },
+        ],
+        fleet_reads: vec![NavalFleetRead {
+            hour: 100,
+            sides: [
+                NavalFleetSide { names: vec!["First Battle Fleet".into()], unknown: None },
+                NavalFleetSide { names: vec!["Home Defence Squadron".into()], unknown: None },
+            ],
+        }],
+        named_ships: ships,
+        ship_read: Some(120),
+        gaps: Vec::new(),
+        unavailable: None,
+    }
+}
+
+fn naval_selection(initial_hour: i32) -> BattleSelection {
+    BattleSelection {
+        scope: Scope::new("r1", 1),
+        occurrence: OccurrenceId { born: 100, id: 0 },
+        kind: BattleKind::Naval,
+        combat: Some(77),
+        live_spans: vec![HourSpan { first: 100, last: 119 }],
+        province: Some(500),
+        lead_slot: Some(3),
+        lead_tag: Some("ATT".into()),
+        lead_missing: None,
+        result: None,
+        start_hour: 100,
+        end_hour: Some(120),
+        end_seen: true,
+        as_of_hour: 200,
+        playback_span: HourSpan::new(100, 120),
+        initial_hour,
+    }
+}
+
+fn sample_sinking(combat_ref: Option<u64>) -> SinkingSummary {
+    SinkingSummary {
+        occurrence: OccurrenceId { born: 105, id: 0 },
+        sink_hour: 105,
+        ship: Some("BNS Valkor".into()),
+        ship_missing: None,
+        class_name: Some("Destroyer".into()),
+        class_missing: None,
+        victim_slot: Some(4),
+        victim_missing: None,
+        killer_slot: Some(3),
+        killer_missing: None,
+        sea_zone: Some("North Strait".into()),
+        sea_zone_missing: None,
+        cause: Some("Sunk by ANS Spear".into()),
+        cause_missing: None,
+        combat_ref,
+        battle_missing: combat_ref.is_none().then(|| game_model::battle_link::NO_BATTLE_FOR_SINKING.to_owned()),
+    }
+}
+
+#[test]
+fn naval_battle_keeps_hulls_and_convoys_separate_reports_unknown_result_and_scrolls_long_ship_lists() {
+    let mut bench = Bench::new();
+    let subject = battle::subject("combat:77:100", OccurrenceId { born: 100, id: 0 });
+    bench.details.step(DetailsEvent::Open(opening(battle::NAVAL, &subject, battle::NAVAL_TITLE, 200)));
+    let id = bench.details.top().unwrap().id;
+    let wanted = bench.battles.follow(&bench.details, &mut bench.renderer);
+    assert!(wanted.iter().any(|w| w.id == id && w.kind == BattleKind::Naval && !w.sinking));
+    bench.battles.linked(id, Ok(naval_selection(100)));
+    let courses = bench.battles.follow_courses(&bench.details);
+    assert!(courses.iter().any(|c| c.id == id && c.kind == BattleKind::Naval));
+    bench.battles.naval_detail_loaded(id, Ok(Some(sample_naval_detail(true, NavalBattleStatus::Unknown))));
+    bench.battles.get_mut(id).unwrap().press(Hit::Tab(Tab::Details));
+    bench.sync();
+
+    let access = bench.battles.access(&bench.details, 1.0);
+    let nodes = &access[0].nodes;
+    let def = nodes.iter().find(|n| n.name == naval_battle::DEFENDER_ROLE).expect("defender card");
+    let def_val = def.value.as_deref().unwrap_or_default();
+    assert!(def_val.contains("Ships: 8"), "ships remain known when convoys are missing: {def_val}");
+    assert!(def_val.contains(CONVOYS_NOT_RECORDED), "missing convoys name their refusal: {def_val}");
+    assert!(nodes.iter().any(|n| n.name == "First Battle Fleet"));
+    assert!(nodes.iter().any(|n| n.name == "BNS Ship 39"), "all 40 named ships are listed");
+    assert!(bench.battles.get(id).unwrap().max_scroll() > 0.0, "long named-ship list scrolls");
+
+    bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(120.0);
+    bench.sync();
+    let access = bench.battles.access(&bench.details, 1.0);
+    assert!(
+        access[0]
+            .nodes
+            .iter()
+            .any(|n| n.name == naval_battle::RESULT_LABEL && n.value.as_deref().is_some_and(|v| v.contains(RESULT_NOT_RECORDED))),
+        "unknown naval result reports Result not recorded honestly"
+    );
+}
+
+#[test]
+fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_unlinked() {
+    let mut bench = Bench::new();
+
+    let linked_subject = encode_sinking_subject(105, OccurrenceId { born: 105, id: 0 });
+    bench.details.step(DetailsEvent::Open(opening(battle::SINKING, &linked_subject, battle::SINKING_TITLE, 200)));
+    let linked_id = bench.details.top().unwrap().id;
+    let wanted = bench.battles.follow(&bench.details, &mut bench.renderer);
+    assert!(wanted.iter().any(|w| w.id == linked_id && w.sinking));
+    bench.battles.sinking_resolved(
+        linked_id,
+        Ok(SinkingResolution {
+            summary: Some(sample_sinking(Some(77))),
+            linked: Ok((naval_selection(105), NavalBattleKey::Live { combat: 77, first_hour: 100 })),
+            retryable: false,
+        }),
+    );
+    assert_eq!(bench.battles.get(linked_id).unwrap().clock.as_ref().unwrap().hour(), 105, "linked sinking starts at the sinking hour, not battle start");
+    let courses = bench.battles.follow_courses(&bench.details);
+    assert!(courses.iter().any(|c| c.id == linked_id && c.kind == BattleKind::Naval));
+    bench.battles.naval_detail_loaded(linked_id, Ok(Some(sample_naval_detail(false, NavalBattleStatus::AttackerWon))));
+    bench.battles.get_mut(linked_id).unwrap().press(Hit::Tab(Tab::Details));
+    bench.sync();
+    let access = bench.battles.access(&bench.details, 1.0);
+    assert!(access[0].nodes.iter().any(|n| n.name == "BNS Valkor · North Strait"));
+    assert!(access[0].nodes.iter().any(|n| n.name == naval_battle::SINKING_HEADING));
+
+    let unlinked_subject = encode_sinking_subject(105, OccurrenceId { born: 105, id: 1 });
+    bench.details.step(DetailsEvent::Open(opening(battle::SINKING, &unlinked_subject, battle::SINKING_TITLE, 200)));
+    let unlinked_id = bench.details.top().unwrap().id;
+    let _ = bench.battles.follow(&bench.details, &mut bench.renderer);
+    bench.battles.sinking_resolved(
+        unlinked_id,
+        Ok(SinkingResolution {
+            summary: Some(sample_sinking(None)),
+            linked: Err(game_model::battle_link::NO_BATTLE_FOR_SINKING.to_owned()),
+            retryable: false,
+        }),
+    );
+    assert!(!bench.battles.get(unlinked_id).unwrap().wants_view(), "unlinked sinking asks for no battle viewer");
+    bench.sync();
+    let access = bench.battles.access(&bench.details, 1.0);
+    let win = access.iter().find(|w| w.id == unlinked_id).expect("unlinked window");
+    assert!(
+        win.nodes.iter().any(|n| n.name == naval_battle::BATTLE_NOT_AVAILABLE
+            && n.value.as_deref() == Some(game_model::battle_link::NO_BATTLE_FOR_SINKING)),
+        "unlinked sinking names why no battle is available"
+    );
+    assert!(win.nodes.iter().any(|n| n.name == "Ship" && n.value.as_deref() == Some("BNS Valkor")), "sinking keeps its own facts");
+    assert!(win.nodes.iter().any(|n| n.name == "Victim" && n.value.as_deref() == Some("Southern Union")));
+}
+
+#[test]
+fn naval_hover_read_enriches_tooltip_and_rejects_late_replies_after_hover_moves() {
+    let mut reads: Reads<NavalBattleDetail> = Reads::default();
+    let owner_a = Owner::Hover { placement: PlacementId(9), key: 1 };
+    let owner_b = Owner::Hover { placement: PlacementId(9), key: 2 };
+    let key_a = ReadKey { owner: owner_a.clone(), descriptor: "naval.battle-details".into(), parameters: "combat:77:100@100.0".into(), hours: (200, 200) };
+    let key_b = ReadKey { owner: owner_b.clone(), descriptor: "naval.battle-details".into(), parameters: "combat:88:110@110.0".into(), hours: (200, 200) };
+
+    reads.hover(Some(&owner_a));
+    let ticket_a = reads.want(key_a.clone()).expect("first hover asks once");
+    assert!(reads.want(key_a.clone()).is_none(), "in-flight hover does not duplicate requests");
+    let loading_rows = naval_battle::hover_tooltip_rows(reads.get(&key_a).unwrap(), 200);
+    assert_eq!(loading_rows[0].label, "Loading battle details…");
+
+    reads.hover(Some(&owner_b));
+    let ticket_b = reads.want(key_b.clone()).expect("moving hover asks for the new row");
+    assert!(!reads.arrived(ticket_a, Read::Ready(Arc::new(sample_naval_detail(false, NavalBattleStatus::AttackerWon)))), "late reply for the left row is dropped");
+
+    assert!(reads.arrived(ticket_b, Read::Ready(Arc::new(sample_naval_detail(false, NavalBattleStatus::AttackerWon)))));
+    let rows = naval_battle::hover_tooltip_rows(reads.get(&key_b).unwrap(), 200);
+    assert!(rows.iter().any(|r| r.label == naval_battle::ATTACKING_FLEETS));
+    assert!(rows.iter().any(|r| r.label == "First Battle Fleet"));
+    assert!(rows.iter().any(|r| r.label == naval_battle::NAMED_SHIPS_LOST));
+    assert!(rows.iter().any(|r| r.label == "BNS Valkor"));
+
+    reads.hover(None);
+    assert_eq!(reads.held(), 0, "leaving hover frees held naval detail reads");
 }
