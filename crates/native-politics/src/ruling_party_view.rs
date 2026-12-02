@@ -1,5 +1,5 @@
 use views::common::COUNTRY;
-use views::series::{self, LABELS, Lines, Look, Names, PART_OPTIONS, Parts};
+use views::series::{self, HOLDERS, Lines, Look, Names, PART_OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
@@ -13,7 +13,7 @@ const PARTS: Parts = Parts { names: Names::Labels(&PARTIES), form: Form::Share, 
 
 const READS: &[Read] = &[
     Read { dataset: &PARTIES, params: &[] },
-    LABELS,
+    HOLDERS,
     Read { dataset: &PARTIES, params: &[] },
 ];
 

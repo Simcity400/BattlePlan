@@ -1,5 +1,5 @@
 use views::common::COUNTRY;
-use views::series::{self, LABELS, Lines, Look, Names, PART_OPTIONS, Parts};
+use views::series::{self, HOLDERS, Lines, Look, Names, PART_OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
@@ -26,7 +26,7 @@ pub static DEFAULT: View = View {
     group: "Politics",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &STABILITY, params: &[] }, LABELS],
+    reads: &[Read { dataset: &STABILITY, params: &[] }, HOLDERS],
     options: PART_OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its stability and war support." }),
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),

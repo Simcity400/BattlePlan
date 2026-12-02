@@ -1,5 +1,5 @@
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::series::{self, LABELS, Lines, Look};
+use views::series::{self, HOLDERS, Lines, Look};
 use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
@@ -10,7 +10,7 @@ use crate::raids::{ABSENT, RAIDS};
 pub const COUNT: OptionSpec = OptionSpec { name: "count", label: "Count", kind: OptionKind::Choice { choices: &[("launched", "Launched"), ("succeeded", "Succeeded")], default: "launched" } };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, COUNT];
-const READS: &[Read] = &[Read { dataset: &RAIDS, params: &[("count", Param::Option("count"))] }, LABELS];
+const READS: &[Read] = &[Read { dataset: &RAIDS, params: &[("count", Param::Option("count"))] }, HOLDERS];
 
 const LAUNCHED: Look = Look { measure: "Raids launched", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 const SUCCEEDED: Look = Look { measure: "Raids succeeded", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };

@@ -5,7 +5,7 @@ use dataset::stream::Dark;
 use dataset::stream_replay::{HistoryEvent, HistoryReplay, Run};
 use game_model::civil_wars::{Listing, episode_id, group_episodes, side_order, side_spans};
 use views::common::COUNTRIES;
-use views::series::{LABELS, Labels};
+use views::series::{HOLDERS, Holding, Labels};
 use views::{Base, Beside, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Side, Slice, Stepping, View};
 use widget_core::model::{Darkness, Paint, Valid};
 use widget_core::value::Reason;
@@ -18,7 +18,7 @@ pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Ended civil wa
 pub const OUTCOME_NOT_RECORDED: &str = "Civil war outcome is not recorded: annexation events are not read by this history stream yet";
 
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, ENDED];
-const READS: &[Read] = &[Read { dataset: &CIVIL_WARS, params: &[] }, LABELS];
+const READS: &[Read] = &[Read { dataset: &CIVIL_WARS, params: &[] }, HOLDERS];
 const NOT_HISTORY: &str = "This timeline reads a history window, and its source answered another kind";
 const UNREASONED: &str = "The recording gives no reason.";
 
@@ -106,16 +106,17 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     }
     let countries = Labels::of(beside);
     let selected = options.countries(COUNTRIES.name);
-    let filter_slots: Option<BTreeSet<u32>> = if selected.is_empty() {
+    let filter_countries: Option<BTreeSet<usize>> = if selected.is_empty() {
         None
     } else {
-        match beside.of(LABELS.dataset) {
-            None => return Err("This timeline reads no country names (world.countries), so it cannot filter by country.".to_owned()),
+        match beside.of(HOLDERS.dataset) {
+            None => return Err("This timeline reads no holder history (world.holders), so it cannot filter by country.".to_owned()),
             Some(Side::Without(why)) => return Err(why.to_string()),
             Some(Side::Read(state)) if state.missing.is_some() => return Err(state.missing.as_deref().unwrap_or(UNREASONED).to_owned()),
             Some(Side::Read(_)) => {}
         }
-        Some(selected.iter().flat_map(|tag| countries.slots(tag)).filter_map(|s| u32::try_from(s).ok()).collect())
+        let tenancy = countries.tenancy().ok_or("This timeline reads no holder history (world.holders), so it cannot filter by country.")?;
+        Some(selected.iter().flat_map(|tag| tenancy.countries(tag).iter().copied()).collect())
     };
 
     let include_ended = options.toggle(ENDED.name);
@@ -142,10 +143,11 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     for group in group_episodes(listings) {
         let spans = side_spans(&group);
         let order = side_order(&spans);
-        if let Some(allowed) = &filter_slots
-            && !order.iter().any(|slot| allowed.contains(slot))
-        {
-            continue;
+        if let Some(allowed) = &filter_countries {
+            let held = |slot: u32| countries.tenancy().is_some_and(|t| matches!(t.at(u64::from(slot), spans[&slot].0), Holding::One(c) if allowed.contains(&c)));
+            if !order.iter().any(|&slot| held(slot)) {
+                continue;
+            }
         }
         let war_first = group.iter().map(|l| l.first).min().unwrap_or(first);
         let war_last = group.iter().map(|l| l.last).max().unwrap_or(war_first);
@@ -176,7 +178,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 
     let mut b = TimelineBuilder::new(hour, first);
     if episodes.is_empty() {
-        let empty = if filter_slots.is_some() && matched_total == 0 {
+        let empty = if filter_countries.is_some() && matched_total == 0 {
             "No civil wars for these countries."
         } else if matched_total > 0 {
             "No ongoing civil wars."
@@ -192,7 +194,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
     for episode in episodes {
         let war_key = format!("cw:{}", episode.id);
         let lead = episode.order.first().copied().unwrap_or(0);
-        let (lead_name, lead_paint, lead_art) = countries.who(u64::from(lead));
+        let (lead_name, lead_paint, lead_art) = countries.who_at(u64::from(lead), episode.first);
         let lead_paint = data_paint(lead_paint);
         let title = war_title(lead_name);
         let sub = if episode.ongoing {
@@ -214,7 +216,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
             group = group.flag(art);
         }
         if let Some(&second) = episode.order.get(1) {
-            let (second_name, _, second_art) = countries.who(u64::from(second));
+            let (second_name, _, second_art) = countries.who_at(u64::from(second), episode.first);
             group.pair(second_name, second_art);
         }
 
@@ -234,7 +236,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 
         for side in episode.sides {
             let side_key = format!("{war_key}:s:{}", side.slot);
-            let (side_name, side_paint, side_art) = countries.who(u64::from(side.slot));
+            let (side_name, side_paint, side_art) = countries.who_at(u64::from(side.slot), side.first);
             let side_paint = data_paint(side_paint);
             let mut lane = b.lane(&side_key, side_name.clone()).within(&war_key);
             if let Some(paint) = side_paint {
@@ -356,7 +358,8 @@ mod tests {
         countries.push(RowKey::from("KQB#2"), vec![known("Bexmark"), Cell::Paint(Paint::Series(2)), Cell::Art(Art::new("flag/KQB", "KQB")), known("KQB")]).unwrap();
         countries.push(RowKey::from("KQC#3"), vec![known("Zedland"), Cell::Paint(Paint::Series(3)), Cell::Art(Art::new("flag/KQC", "KQC")), known("KQC")]).unwrap();
         countries.push(RowKey::from("KQD#4"), vec![known("Vexia"), Cell::Paint(Paint::Series(4)), Cell::Art(Art::new("flag/KQD", "KQD")), known("KQD")]).unwrap();
-        let sides = [Side::Read(Arc::new(State::new(countries)))];
+        let countries = State::new(countries);
+        let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&countries, 0)))];
         let beside = Beside::new(DEFAULT.beside(), &sides);
 
         let opts = DEFAULT.options(Vec::new()).unwrap();
@@ -377,7 +380,28 @@ mod tests {
         assert!(model.lanes.position(&RowKey::from("cw:1:1:s:3")).is_some());
         assert!(model.runs.row(&run_key("cw:1:1", "war")).is_some());
         let missing_side = model.lanes.position(&RowKey::from("cw:4:4:s:9")).expect("side 9 lane");
-        assert!(matches!(model.lanes.cell(missing_side, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("world.countries holds no country")));
+        assert!(matches!(model.lanes.cell(missing_side, L::Name.at()), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("No country held slot 9")));
+
+        let mut moved = (*Arc::new(dataset::testing::holders_of(&countries, 0))).clone();
+        let mut table = Table::new(moved.table.columns().to_vec());
+        let n = |v: i64| Cell::Value(widget_core::Value::known(widget_core::Fixed::from(v)));
+        for row in moved.table.rows() {
+            let mut cells = row.cells.clone();
+            if row.key.as_str() == "KQA#1@0" {
+                cells[5] = n(3);
+                table.push(RowKey::from("KQA#1@3"), cells).unwrap();
+            } else {
+                table.push(row.key.clone(), cells).unwrap();
+            }
+        }
+        table.push(RowKey::from("KQZ#1@0"), vec![known("Ortavia"), Cell::Paint(Paint::Series(5)), Cell::Empty, known("KQZ"), n(1), n(0), n(2)]).unwrap();
+        moved.table = table;
+        let held = [Side::Read(Arc::new(moved))];
+        let earlier = project(&opts, &Slice { window: Arc::clone(&window), through: 6 }, &Beside::new(DEFAULT.beside(), &held), 6).unwrap();
+        let at = earlier.lanes.position(&RowKey::from("cw:1:1")).expect("war A");
+        assert_eq!(earlier.lanes.cell(at, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Civil war in Ortavia"), "a war begun while KQZ held slot 1 is named for KQZ, not for KQA who took the slot later");
+        let side = earlier.lanes.position(&RowKey::from("cw:1:1:s:1")).expect("side 1");
+        assert_eq!(earlier.lanes.cell(side, L::Name.at()).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ortavia"));
 
         let ongoing_only = DEFAULT.options(vec![("ended".into(), OptionValue::Toggle(false))]).unwrap();
         let filtered = project(&ongoing_only, &Slice { window: Arc::clone(&window), through: 6 }, &beside, 6).unwrap();

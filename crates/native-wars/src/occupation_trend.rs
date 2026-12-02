@@ -1,5 +1,5 @@
 use views::common::COUNTRY;
-use views::series::{self, LABELS, Lines, Look, Names, OPTIONS, Parts};
+use views::series::{self, HOLDERS, Lines, Look, Names, OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
@@ -25,7 +25,7 @@ pub static LINES: View = View {
     group: "Occupation",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS],
+    reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
     options: OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
@@ -61,7 +61,7 @@ pub static MIX: View = View {
     group: "Occupation",
     label: "Mix",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS],
+    reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
     options: &[COUNTRY, MEASURE],
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its occupation trend" }),
     program: Program::TimeChart(Stepping { project: mix, step: mix_step, trailing: |_| None }),

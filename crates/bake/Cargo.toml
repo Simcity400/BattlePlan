@@ -68,6 +68,9 @@ native-diplomacy.workspace = true
 native-world.workspace = true
 proptest.workspace = true
 replay-frame.workspace = true
+widget-heat.workspace = true
+widget-time-chart.workspace = true
+widget-timeline.workspace = true
 
 [lints]
 workspace = true

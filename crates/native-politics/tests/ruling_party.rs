@@ -148,7 +148,8 @@ fn country_labels() -> Arc<State> {
 }
 
 fn line(slot: u64, part: u32) -> String {
-    views::series::line_key(views::series::part_key(slot, part))
+    let _ = slot;
+    format!("part{part}")
 }
 
 #[test]
@@ -255,7 +256,7 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
     labels_table.push(RowKey::new(format!("#{kral}")), vec![Cell::Text(known("Kral Front")), Cell::Empty, Cell::Empty, Cell::Text(known("kral_party"))]).unwrap();
     let party_labels = Arc::new(State::new(labels_table));
 
-    let sides = [Side::Read(country_labels()), Side::Read(party_labels)];
+    let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Read(party_labels)];
     let beside = Beside::new(view.beside(), &sides);
 
     let mut read_full = dataset::chart_read::read(&mut source, None, 0, 10, 0).unwrap();

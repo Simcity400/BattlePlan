@@ -6,10 +6,10 @@ use dataset::chart_read::{self, Read};
 use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use widget_core::model::series::flag;
 use widget_core::model::{LogDelta, Row, RowKey, Valid};
-use widget_core::{Fixed, Format, Value};
+use widget_core::{Bound, Fixed, Format, Value};
 use widget_heat::{Category, LaneHead, LanesBuilder, LanesDelta, LanesModel, Run, Scale, Tile};
 
-use crate::series::{self, Labels, VARIES};
+use crate::series::{self, Holding, Labels, Tenancy, VARIES};
 use crate::window::{Base, Gain, Slice};
 use crate::Beside;
 
@@ -66,8 +66,41 @@ fn tile(look: &LanesLook, held: &Held) -> Option<Tile> {
     }
 }
 
+pub fn mixed(bucket: &Bucket) -> Option<String> {
+    let sum = &bucket.sum;
+    if !sum.has_value() || sum.flags & (flag::MISSING | flag::ABSENT) == 0 {
+        return None;
+    }
+    let at = match (sum.flags & flag::BREAK_BEFORE != 0, sum.flags & flag::BREAK_AFTER != 0) {
+        (true, true) => "at its start and at its end",
+        (true, false) => "at its start",
+        (false, true) => "at its end",
+        (false, false) => "between its recorded hours",
+    };
+    let why = match &bucket.reason {
+        _ if sum.varied() => VARIES,
+        Some(why) => why,
+        None if sum.flags & flag::MISSING == 0 => "the recording holds no reading for those hours",
+        None => UNREASONED,
+    };
+    Some(format!("Recorded for only part of these hours, and not recorded {at}: {why} The value shown is the last one recorded in them; a finer zoom shows each hour."))
+}
+
 fn summarised(look: &LanesLook, bucket: &Bucket) -> Option<Tile> {
     let sum = &bucket.sum;
+    if let Some(why) = mixed(bucket) {
+        return Some(match known(look, sum.last) {
+            Tile::Level(Value::Known(n)) => Tile::Level(Value::partial(n.get(), reason(&why), Bound::Partial)),
+            Tile::Category(code) => {
+                let label = match look.tiles {
+                    Tiles::Category(codes) => codes.iter().find(|c| *c.key == *code).map_or("a recorded code", |c| c.label),
+                    Tiles::Level(_) => "a recorded code",
+                };
+                Tile::Level(Value::NotRecorded(reason(&format!("{label} at its last recorded hour. {why}"))))
+            }
+            other => other,
+        });
+    }
     if sum.has_value() {
         return Some(known(look, sum.last));
     }
@@ -142,6 +175,10 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32) ->
         }
     }
     keys.remove(&RECORDED);
+    let names = Labels::from(beside, look.names);
+    if let Some(tenancy) = names.tenancy() {
+        return held_lanes(look, &names, tenancy, read, &keys, &gains, &bands, first, hour, slice.through);
+    }
     for &key in &keys {
         let lane = lanes.entry(key).or_default();
         for (i, bucket) in read.closed.iter().enumerate() {
@@ -159,7 +196,6 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32) ->
             }
         }
     }
-    let names = Labels::from(beside, look.names);
     let mut b = LanesBuilder::new(hour, (first, slice.through.max(hour)), scale(look));
     if let Tiles::Category(codes) = look.tiles {
         for code in codes {
@@ -187,9 +223,110 @@ pub fn lanes(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, hour: i32) ->
     b.build().map_err(|e| e.to_string())
 }
 
+const UNHELD: &str = "No single country held this slot at these hours, so these readings are not given to a country.";
+const REHELD: &str = "A slot changes holder at this hour, so the lanes are projected again";
+
+#[expect(clippy::too_many_arguments, reason = "one lanes picture: its look, names, holders, window read, keys, gains, gaps and hours")]
+fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, keys: &BTreeSet<u64>, gains: &[(i32, Gain)], bands: &[(i32, Option<i32>, widget_time_chart::Darkness, Arc<str>)], first: i32, hour: i32, through: i32) -> Result<Valid<LanesModel>, String> {
+    let shift = read.shift;
+    let mut segs: BTreeMap<String, (u64, Vec<(u64, i32, i32)>)> = BTreeMap::new();
+    for &key in keys {
+        for (a, z, held) in tenancy.timeline(key, first, hour) {
+            let (id, seed) = match held {
+                Holding::One(country) => (tenancy.id(country).to_string(), tenancy.seed(country)),
+                Holding::Nobody | Holding::Many => (lane_key(key), key),
+            };
+            segs.entry(id).or_insert_with(|| (seed, Vec::new())).1.push((key, a, z));
+        }
+    }
+    let edge = i32::try_from(bucket_start(read.first + read.closed.len() as i64, shift)).unwrap_or(i32::MAX).max(first);
+    let mut order: Vec<(u64, String)> = segs.iter().map(|(id, (seed, _))| (*seed, id.clone())).collect();
+    order.sort();
+    let mut b = LanesBuilder::new(hour, (first, through.max(hour)), scale(look));
+    if let Tiles::Category(codes) = look.tiles {
+        for code in codes {
+            b.category(Category::new(code.key, code.label, None));
+        }
+    }
+    for (start, last, _, why) in bands.iter().filter(|band| band.0 <= hour) {
+        b.gap(*start, last.map_or(hour, |l| l.min(hour)), reason(why));
+    }
+    let mut runs: Vec<(i32, String, Option<i32>, Tile)> = Vec::new();
+    for (_, id) in order {
+        let held = &segs[&id].1;
+        let mut lane = Lane::default();
+        let within = |at: i32| held.iter().find(|(_, a, z)| *a <= at && at <= *z).map(|(key, ..)| *key);
+        for (i, bucket) in read.closed.iter().enumerate() {
+            let at = read.first + i as i64;
+            let start = i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first);
+            let end = i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX);
+            let tile = match held.iter().find(|(_, a, z)| *a <= start && *z >= end) {
+                Some((key, ..)) => bucket.get(key).and_then(|b| summarised(look, b)),
+                None if held.iter().any(|(_, a, z)| *a <= end && *z >= start) => Some(Tile::Level(Value::NotRecorded(reason("A slot changed holder within these hours; a finer zoom shows whose each reading is.")))),
+                None => None,
+            };
+            lane.at(start, tile);
+        }
+        let mut now: BTreeMap<u64, Option<Tile>> = held.iter().map(|(key, ..)| (*key, read.entered.get(key).and_then(|h| tile(look, h)))).collect();
+        let shown = |at: i32, now: &BTreeMap<u64, Option<Tile>>| within(at).and_then(|key| now.get(&key).cloned().flatten());
+        lane.at(edge, shown(edge, &now));
+        let mut cuts: BTreeSet<i32> = held.iter().flat_map(|(_, a, z)| [*a, z.saturating_add(1)]).filter(|at| *at > edge && *at <= hour).collect();
+        for (_, gain) in gains {
+            let Gain::Series(chart_read::Gain::Hour { hour: at, changes }) = gain else { continue };
+            if *at > hour {
+                continue;
+            }
+            for cut in cuts.iter().copied().filter(|c| *c < *at).collect::<Vec<i32>>() {
+                cuts.remove(&cut);
+                lane.at(cut, shown(cut, &now));
+            }
+            for (key, h) in changes {
+                if let Some(held) = now.get_mut(key) {
+                    *held = tile(look, h);
+                }
+            }
+            cuts.remove(at);
+            lane.at(*at, shown(*at, &now));
+        }
+        for cut in cuts {
+            lane.at(cut, shown(cut, &now));
+        }
+        lane.end(hour);
+        let (name, art) = match tenancy.country(&id) {
+            Some(country) => {
+                let (name, _, art) = names.country_who(country);
+                (name, art)
+            }
+            None => (widget_core::TextValue::NotRecorded(reason(UNHELD)), None),
+        };
+        let head = LaneHead::new(name);
+        b.lane(&id, match art {
+            Some(art) => head.art(art),
+            None => head,
+        });
+        runs.extend(lane.runs.drain(..).map(|(start, end, tile)| (start, id.clone(), end, tile)));
+    }
+    runs.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    for (start, id, end, tile) in runs {
+        b.run(&id, start, end, tile);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
 enum Open {
     Held(RowKey, Run),
     Added(usize),
+}
+
+pub fn step_beside(look: &LanesLook, beside: &Beside<'_>, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    let names = Labels::from(beside, look.names);
+    if let Some(tenancy) = names.tenancy() {
+        let base = model.hour;
+        if tenancy.changes_in(base, hour) || gains.iter().any(|(at, g)| *at > base && *at <= hour && matches!(g, Gain::Series(chart_read::Gain::Hour { .. }))) {
+            return Err(REHELD.to_owned());
+        }
+    }
+    step(look, slice, model, gains, hour)
 }
 
 pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
