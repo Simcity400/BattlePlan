@@ -1,0 +1,463 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, Sprite, TokenOf};
+use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::{ART, Facts, Identities, Identity, NAME, Names, Registration, State};
+use game_model::industrial_organisations::State as OrgState;
+use native_production::{designs, designs_view, lines, lines_view, organisations, organisations_view};
+use replay_data::rows::{
+    CountryAppearanceRow, CountryLinkRow, IndustrialOrganisationDetailsRow, IndustrialOrganisationRow, LexicalTokenRow, ProductionLineOutputRow, ProductionLineRow, TableId, TagHolderRow, TagNameRow,
+    VariantDefinitionRow,
+};
+use timeline::Span;
+use views::{Beside, OptionValue, Population, Program, View};
+use widget_core::model::{Cell, Paint, RowKey, Valid};
+use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_table::TableModel;
+
+const KQA: u32 = 200;
+const KQB: u32 = 201;
+const STRAY: u32 = 299;
+
+const CARBINE: u64 = 5001;
+const CANNON: u64 = 5002;
+const GENERIC: u64 = 5003;
+const NO_TOKEN_VAR: u64 = 5004;
+const UNPLACED_VAR: u64 = 5005;
+
+const FOUNDRY: u64 = 7001;
+const DOCKYARD_GUILD: u64 = 7002;
+const MISSING_DETAILS_ORG: u64 = 7003;
+const UNPLACED_ORG: u64 = 7004;
+
+const LINE_A: u64 = 9001;
+const LINE_B: u64 = 9002;
+const LINE_ZERO_COST: u64 = 9003;
+const LINE_UNPLACED: u64 = 9004;
+
+const UNSELECTED_POLICY: u32 = 0x4c17;
+const BASE_HOUR: i32 = 0;
+
+fn identities() -> Identities {
+    let mut ids = Identities::default();
+    ids.known(0, BASE_HOUR + 200);
+    for (tag, name, index) in [("KQA", "Keqqa Federation", 0), ("KQB", "Keqqb League", 1)] {
+        ids.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+    }
+    ids
+}
+
+struct SpriteDefs;
+
+impl DefinitionSource for SpriteDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> {
+        Ok(None)
+    }
+
+    fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
+        match name {
+            "GFX_zq_foundry_explicit" | "GFX_KQA_zq_dockyard_guild" => Ok(Some(Sprite { texture: "gfx/interface/zq_test.dds".to_owned(), frames: 1 })),
+            _ => Ok(None),
+        }
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(b"native-production-rosters-sprites-v1");
+    }
+}
+
+fn names() -> Names {
+    let mut names = Names::default();
+    names.insert("zq_carbine_kit", "Zeqq carbine");
+    names.insert("KQA_zq_carbine_kit", "Keqqa pattern carbine");
+    names.insert("zq_field_cannon", "Zeqq field cannon");
+    names.insert("zq_foundry_works", "Zeqq Iron Foundry");
+    names.insert("KQA_zq_dockyard_guild", "Keqqa Marine Guild");
+    names.insert("zq_dockyard_guild", "Generic Marine Guild");
+    names.insert("zq_mass_tooling", "Mass Tooling Policy");
+    names.insert("zq_orphan_org", "Orphan Works");
+    names
+}
+
+fn campaign() -> Campaign {
+    let tags = [TagNameRow { number: 0, tag: b"KQA".to_vec() }, TagNameRow { number: 1, tag: b"KQB".to_vec() }];
+    let links = [CountryLinkRow { id: KQA, canonical_slot: 0 }, CountryLinkRow { id: KQB, canonical_slot: 1 }];
+    let appearance = [CountryAppearanceRow { country: KQA, ..Default::default() }, CountryAppearanceRow { country: KQB, ..Default::default() }];
+    let lexical = [
+        LexicalTokenRow { token: 11, literal: b"zq_carbine_kit".to_vec() },
+        LexicalTokenRow { token: 12, literal: b"zq_field_cannon".to_vec() },
+        LexicalTokenRow { token: 21, literal: b"zq_foundry_works".to_vec() },
+        LexicalTokenRow { token: 22, literal: b"zq_dockyard_guild".to_vec() },
+        LexicalTokenRow { token: 23, literal: b"zq_orphan_org".to_vec() },
+        LexicalTokenRow { token: 31, literal: b"zq_mass_tooling".to_vec() },
+    ];
+    let holders_at = |hour: u32| -> Vec<TagHolderRow> {
+        if hour >= 26 {
+            vec![holder("KQA", 0, 1, KQA), holder("KQB", 1, 0, KQB)]
+        } else {
+            vec![holder("KQA", 0, 0, KQA), holder("KQB", 1, 1, KQB)]
+        }
+    };
+    let links_at = |hour: u32| -> Vec<CountryLinkRow> {
+        if hour >= 26 {
+            vec![CountryLinkRow { id: KQA, canonical_slot: 1 }, CountryLinkRow { id: KQB, canonical_slot: 0 }]
+        } else {
+            links.to_vec()
+        }
+    };
+    let recording = recording(1, |synthetic, h| {
+        snapshot(synthetic, TableId::TagNames, &tags);
+        snapshot(synthetic, TableId::TagHolders, &holders_at(h));
+        snapshot(synthetic, TableId::CountryLinks, &links_at(h));
+        snapshot(synthetic, TableId::CountryAppearance, &appearance);
+        snapshot(synthetic, TableId::LexicalTokens, &lexical);
+
+        let obsolete_cannon = u8::from(h >= 2);
+        let variants = [
+            VariantDefinitionRow {
+                id: CARBINE,
+                equipment_token: 11,
+                archetype_token: 11,
+                creator_link: KQA,
+                append_variant_name: 1,
+                variant_name: b"Mk 2".to_vec(),
+                icon_active: 1,
+                icon_kind: 0,
+                icon: b"GFX_zq_carbine".to_vec(),
+                ..Default::default()
+            },
+            VariantDefinitionRow {
+                id: CANNON,
+                equipment_token: 12,
+                archetype_token: 12,
+                creator_link: KQA,
+                obsolete: obsolete_cannon,
+                display_name: b"Thunderer".to_vec(),
+                icon_active: 1,
+                icon_kind: 0,
+                icon: b"GFX_zq_cannon".to_vec(),
+                ..Default::default()
+            },
+            VariantDefinitionRow { id: GENERIC, equipment_token: 11, archetype_token: 11, creator_link: 0, ..Default::default() },
+            VariantDefinitionRow { id: NO_TOKEN_VAR, equipment_token: 99, archetype_token: 99, creator_link: KQB, display_name: b"Nameless Type".to_vec(), ..Default::default() },
+            VariantDefinitionRow { id: UNPLACED_VAR, equipment_token: 11, archetype_token: 11, creator_link: STRAY, display_name: b"Stray Gun".to_vec(), ..Default::default() },
+        ];
+        if h != 3 {
+            snapshot(synthetic, TableId::VariantDefinitions, &variants);
+        }
+
+        let org_rows = [
+            IndustrialOrganisationRow { organisation: FOUNDRY, country: KQA, owner: KQA, token: 21, name: Vec::new(), icon: b"GFX_zq_foundry_explicit".to_vec(), ..Default::default() },
+            IndustrialOrganisationRow { organisation: DOCKYARD_GUILD, country: KQA, owner: KQA, token: 22, name: Vec::new(), icon: Vec::new(), ..Default::default() },
+            IndustrialOrganisationRow { organisation: MISSING_DETAILS_ORG, country: KQB, owner: KQB, token: 23, name: Vec::new(), icon: Vec::new(), ..Default::default() },
+            IndustrialOrganisationRow { organisation: UNPLACED_ORG, country: STRAY, owner: STRAY, token: 21, name: Vec::new(), icon: Vec::new(), ..Default::default() },
+        ];
+        if h != 4 {
+            snapshot(synthetic, TableId::IndustrialOrganisations, &org_rows);
+        }
+        let detail_rows = [
+            IndustrialOrganisationDetailsRow {
+                organisation: FOUNDRY,
+                country: KQA,
+                state: OrgState { size: 7, funds_raw: 123_450_000, points: 2, policy: 31, cooldown_hour: Some(BASE_HOUR + 72), ..Default::default() },
+                unlocked: vec![1, 2, 3],
+                ..Default::default()
+            },
+            IndustrialOrganisationDetailsRow {
+                organisation: DOCKYARD_GUILD,
+                country: KQA,
+                state: OrgState { size: 4, funds_raw: 50_000, points: 0, policy: UNSELECTED_POLICY, cooldown_hour: None, ..Default::default() },
+                unlocked: vec![1],
+                ..Default::default()
+            },
+        ];
+        if h != 5 {
+            snapshot(synthetic, TableId::IndustrialOrganisationDetails, &detail_rows);
+        }
+
+        let line_rows = [
+            ProductionLineRow {
+                handle: LINE_A,
+                country: KQA,
+                kind: 0,
+                variant: CARBINE,
+                mio: FOUNDRY,
+                active_factories: 12,
+                requested_factories: 15,
+                max_factories: 20,
+                cost_raw: 200_000,
+                speed_raw: 400_000,
+                priority: 0,
+                efficiency_raw: 1_638_400,
+                ..Default::default()
+            },
+            ProductionLineRow {
+                handle: LINE_B,
+                country: KQA,
+                kind: 0,
+                variant: CANNON,
+                mio: 0,
+                active_factories: 5,
+                requested_factories: 5,
+                max_factories: 10,
+                cost_raw: 500_000,
+                speed_raw: 250_000,
+                priority: 2,
+                efficiency_raw: 3_276_800,
+                ..Default::default()
+            },
+            ProductionLineRow {
+                handle: LINE_ZERO_COST,
+                country: KQB,
+                kind: 0,
+                variant: NO_TOKEN_VAR,
+                mio: DOCKYARD_GUILD,
+                active_factories: 3,
+                requested_factories: 4,
+                max_factories: 5,
+                cost_raw: 0,
+                speed_raw: 100_000,
+                priority: 1,
+                efficiency_raw: 32_768,
+                ..Default::default()
+            },
+            ProductionLineRow {
+                handle: LINE_UNPLACED,
+                country: STRAY,
+                kind: 0,
+                variant: CARBINE,
+                mio: 0,
+                active_factories: 1,
+                requested_factories: 1,
+                max_factories: 1,
+                cost_raw: 100_000,
+                speed_raw: 100_000,
+                priority: 0,
+                efficiency_raw: 32_768,
+                ..Default::default()
+            },
+        ];
+        if h != 4 {
+            snapshot(synthetic, TableId::ProductionLines, &line_rows);
+        }
+        let out_rows = [
+            ProductionLineOutputRow { line: LINE_A, ordinal: 0, country: KQA, variant: CARBINE, mio: FOUNDRY, units: 300, since_hour: BASE_HOUR, observed_since_creation: true, ended: false, exact: true, ..Default::default() },
+            ProductionLineOutputRow { line: LINE_A, ordinal: 1, country: KQA, variant: CARBINE, mio: FOUNDRY, units: 150, since_hour: BASE_HOUR + 1, observed_since_creation: true, ended: false, exact: true, ..Default::default() },
+            ProductionLineOutputRow { line: LINE_A, ordinal: 2, country: KQA, variant: CARBINE, mio: FOUNDRY, units: 999, since_hour: BASE_HOUR, observed_since_creation: true, ended: true, exact: true, ..Default::default() },
+            ProductionLineOutputRow {
+                line: LINE_B,
+                ordinal: 0,
+                country: KQA,
+                variant: CANNON,
+                mio: 0,
+                units: 80,
+                since_hour: game_model::calendar::HOUR_EPOCH + 24 * 10,
+                observed_since_creation: false,
+                ended: false,
+                exact: true,
+                ..Default::default()
+            },
+            ProductionLineOutputRow { line: LINE_ZERO_COST, ordinal: 0, country: KQB, variant: NO_TOKEN_VAR, mio: 0, units: 10, since_hour: BASE_HOUR, observed_since_creation: true, ended: false, exact: false, ..Default::default() },
+        ];
+        if h != 5 {
+            snapshot(synthetic, TableId::ProductionLineOutput, &out_rows);
+        }
+    });
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(SpriteDefs))), ..Facts::default() };
+    Campaign { recording, stretches: vec![(0, 0, 6), (0, 24, 27)], span: Span::new(0, 27).unwrap(), facts, witnessed: BTreeMap::new() }
+}
+
+fn states(campaign: &Campaign, dataset: &'static dataset::fold::Dataset) -> BTreeMap<i32, State> {
+    let instance = dataset.descriptor.instance(dataset.descriptor.params([]).unwrap());
+    bake::testing::states(campaign, Registration::Chain(dataset), &instance)
+}
+
+fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
+    let row = state.table.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing row {key}; rows: {:?}", state.table.rows().iter().map(|r| r.key.as_str()).collect::<Vec<_>>()));
+    let at = state.table.column(col).unwrap_or_else(|| panic!("missing column {col}"));
+    state.table.cell(row, at)
+}
+
+fn project(view: &'static View, tag: Option<&str>, state: &State, hour: i32) -> Result<Valid<TableModel>, String> {
+    let given: Vec<(String, OptionValue)> = tag.into_iter().map(|t| ("country".to_owned(), OptionValue::Country(Some(Arc::from(t))))).collect();
+    let options = view.options(given).unwrap();
+    let Program::Table(f) = view.program else { panic!("expected table view") };
+    f(&options, state, &Population::default(), &Beside::NONE, hour)
+}
+
+#[test]
+fn production_lines_dataset_and_view_compute_rates_outputs_mios_refusals_and_rekey() {
+    let campaign = campaign();
+    let by_hour = states(&campaign, &lines::DATASET);
+
+    let h0 = &by_hour[&BASE_HOUR];
+    assert_eq!(h0.population.unplaced, 1, "stray country line is counted unplaced");
+    let row_a = format!("KQA#0/{LINE_A}");
+    assert_eq!(cell(h0, &row_a, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa pattern carbine Mk 2").unwrap())));
+    assert_eq!(cell(h0, &row_a, ART.key), &Cell::Art(dataset::art::equipment(dataset::art::EquipmentIcon::Sprite("GFX_zq_carbine"), "Keqqa pattern carbine Mk 2")));
+    assert_eq!(cell(h0, &row_a, lines::ACTIVE.key), &Cell::Value(Value::known(Fixed::from(12))));
+    assert_eq!(cell(h0, &row_a, lines::MAX.key), &Cell::Value(Value::known(Fixed::from(20))));
+    assert_eq!(cell(h0, &row_a, lines::REQUESTED.key), &Cell::Value(Value::known(Fixed::from(15))));
+    assert_eq!(cell(h0, &row_a, lines::EFFICIENCY.key), &Cell::Value(Value::known(Fixed::from(50))));
+    assert_eq!(cell(h0, &row_a, lines::OUTPUT.key), &Cell::Value(Value::known(Fixed::new(1_400_000, 5).unwrap())));
+    assert_eq!(cell(h0, &row_a, lines::PRODUCED.key), &Cell::Value(Value::known(Fixed::from(450))), "sums active output rows and skips ended rows");
+    assert_eq!(cell(h0, &row_a, lines::PRIORITY.key), &Cell::Value(Value::known(Fixed::from(1))));
+    assert_eq!(cell(h0, &row_a, lines::COST.key), &Cell::Value(Value::known(Fixed::new(200_000, 5).unwrap())));
+    assert_eq!(cell(h0, &row_a, lines::MIO.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Iron Foundry").unwrap())));
+    assert_eq!(cell(h0, &row_a, lines::MIO_ART.key), &Cell::Art(dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry")));
+
+    let row_b = format!("KQA#0/{LINE_B}");
+    assert_eq!(cell(h0, &row_b, lines::EFFICIENCY.key), &Cell::Value(Value::known(Fixed::from(100))));
+    assert_eq!(cell(h0, &row_b, lines::OUTPUT.key), &Cell::Value(Value::known(Fixed::new(350_000, 5).unwrap())));
+    assert!(matches!(cell(h0, &row_b, lines::PRODUCED.key), Cell::Value(Value::Partial { value, reason, bound: Bound::Partial }) if *value == Fixed::from(80) && reason.as_str().contains("Counted since")));
+    assert!(matches!(cell(h0, &row_b, lines::MIO.key), Cell::Text(TextValue::NotApplicable(_))));
+
+    let row_zero = format!("KQB#1/{LINE_ZERO_COST}");
+    assert!(matches!(cell(h0, &row_zero, lines::OUTPUT.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("not positive")));
+    assert!(matches!(cell(h0, &row_zero, lines::PRODUCED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Inexact")));
+
+    let h4 = &by_hour[&(BASE_HOUR + 4)];
+    assert!(h4.missing.as_deref().is_some_and(|m| m.contains("Production lines")), "missing ProductionLines refuses the hour");
+    let h5 = &by_hour[&(BASE_HOUR + 5)];
+    assert!(h5.missing.is_none(), "missing ProductionLineOutput keeps line rows and marks Produced not recorded");
+    assert!(matches!(cell(h5, &row_a, lines::PRODUCED.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Units made")));
+
+    let h26 = &by_hour[&(BASE_HOUR + 26)];
+    assert!(h26.table.position(&RowKey::new(format!("KQA#1/{LINE_A}"))).is_some(), "re-keys line row when KQA moves to slot 1");
+
+    let view = &lines_view::DEFAULT;
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("production-lines", "default", "Production lines", "Economy", "Table"));
+    assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
+    let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
+    let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, [row_a.as_str(), row_b.as_str()], "sorted descending by active factories");
+}
+
+#[test]
+fn equipment_designs_dataset_and_view_track_obsolete_state_types_and_refusals() {
+    let campaign = campaign();
+    let by_hour = states(&campaign, &designs::DATASET);
+
+    let h0 = &by_hour[&BASE_HOUR];
+    assert_eq!(h0.population.unplaced, 1, "stray creator design is unplaced");
+    assert!(h0.table.rows().iter().all(|r| !r.key.as_str().ends_with(&format!("/{GENERIC}"))), "generic template with creator_link == 0 is omitted");
+    let carbine_key = format!("KQA#0/{CARBINE}");
+    let cannon_key = format!("KQA#0/{CANNON}");
+    let unknown_key = format!("KQB#1/{NO_TOKEN_VAR}");
+    assert_eq!(cell(h0, &carbine_key, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa pattern carbine Mk 2").unwrap())));
+    assert_eq!(cell(h0, &carbine_key, designs::EQUIPMENT.key), &Cell::Text(TextValue::Known(Text::new("Zeqq carbine").unwrap())));
+    assert_eq!(cell(h0, &carbine_key, designs::STATE.key), &Cell::Text(TextValue::Known(Text::new("Current").unwrap())));
+    assert_eq!(cell(h0, &cannon_key, designs::STATE.key), &Cell::Text(TextValue::Known(Text::new("Current").unwrap())));
+    assert!(matches!(cell(h0, &unknown_key, designs::EQUIPMENT.key), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("token 99")));
+
+    let h2 = &by_hour[&(BASE_HOUR + 2)];
+    assert_eq!(cell(h2, &cannon_key, designs::STATE.key), &Cell::Text(TextValue::Known(Text::new("Obsolete").unwrap())));
+
+    let h3 = &by_hour[&(BASE_HOUR + 3)];
+    assert!(h3.missing.as_deref().is_some_and(|m| m.contains("Variant definitions")));
+
+    let view = &designs_view::DEFAULT;
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("equipment-designs", "default", "Equipment designs", "Economy", "Table"));
+    assert!(project(view, None, h2, BASE_HOUR + 2).unwrap_err().contains("Choose a country"));
+    let model = project(view, Some("KQA"), h2, BASE_HOUR + 2).unwrap();
+    let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, [carbine_key.as_str(), cannon_key.as_str()], "Current sorts before Obsolete");
+}
+
+#[test]
+fn industrial_organisations_dataset_and_view_track_details_policies_cooldowns_and_sprites() {
+    let campaign = campaign();
+    let by_hour = states(&campaign, &organisations::DATASET);
+
+    let h0 = &by_hour[&BASE_HOUR];
+    assert_eq!(h0.population.unplaced, 1, "stray org is unplaced");
+    let foundry_key = format!("KQA#0/{FOUNDRY}");
+    let guild_key = format!("KQA#0/{DOCKYARD_GUILD}");
+    let orphan_key = format!("KQB#1/{MISSING_DETAILS_ORG}");
+
+    assert_eq!(cell(h0, &foundry_key, NAME.key), &Cell::Text(TextValue::Known(Text::new("Zeqq Iron Foundry").unwrap())));
+    assert_eq!(cell(h0, &foundry_key, ART.key), &Cell::Art(dataset::art::sprite("GFX_zq_foundry_explicit", "Zeqq Iron Foundry")));
+    assert_eq!(cell(h0, &foundry_key, organisations::SIZE.key), &Cell::Value(Value::known(Fixed::from(7))));
+    assert_eq!(cell(h0, &foundry_key, organisations::FUNDS.key), &Cell::Value(Value::known(Fixed::from(1_234))));
+    assert_eq!(cell(h0, &foundry_key, organisations::TRAITS.key), &Cell::Value(Value::known(Fixed::from(3))));
+    assert_eq!(cell(h0, &foundry_key, organisations::POLICY.key), &Cell::Text(TextValue::Known(Text::new("Mass Tooling Policy").unwrap())));
+    assert_eq!(cell(h0, &foundry_key, organisations::POINTS.key), &Cell::Value(Value::known(Fixed::from(2))));
+    assert_eq!(cell(h0, &foundry_key, organisations::COOLDOWN.key), &Cell::Value(Value::known(Fixed::from(3))));
+
+    assert_eq!(cell(h0, &guild_key, NAME.key), &Cell::Text(TextValue::Known(Text::new("Keqqa Marine Guild").unwrap())), "owner tag localisation takes precedence");
+    assert_eq!(cell(h0, &guild_key, ART.key), &Cell::Art(dataset::art::sprite("GFX_KQA_zq_dockyard_guild", "Keqqa Marine Guild")));
+    assert_eq!(cell(h0, &guild_key, organisations::FUNDS.key), &Cell::Value(Value::known(Fixed::ZERO)));
+    assert_eq!(cell(h0, &guild_key, organisations::POLICY.key), &Cell::Text(TextValue::Known(Text::new("None").unwrap())));
+    assert!(matches!(cell(h0, &guild_key, organisations::COOLDOWN.key), Cell::Value(Value::NotApplicable(_))));
+
+    assert!(matches!(cell(h0, &orphan_key, organisations::SIZE.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("not recorded")));
+
+    let h24 = &by_hour[&(BASE_HOUR + 24)];
+    assert_eq!(cell(h24, &foundry_key, organisations::COOLDOWN.key), &Cell::Value(Value::known(Fixed::from(2))), "cooldown counts down by one day after 24 hours");
+
+    let h4 = &by_hour[&(BASE_HOUR + 4)];
+    assert!(h4.missing.as_deref().is_some_and(|m| m.contains("Industrial organisations")));
+    let h5 = &by_hour[&(BASE_HOUR + 5)];
+    assert!(h5.missing.is_none());
+    assert!(matches!(cell(h5, &foundry_key, organisations::SIZE.key), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains("Industrial organisation details")));
+
+    let view = &organisations_view::DEFAULT;
+    assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("industrial-organisations", "default", "Industrial organisations", "Economy", "Table"));
+    assert!(project(view, None, h0, BASE_HOUR).unwrap_err().contains("Choose a country"));
+    let model = project(view, Some("KQA"), h0, BASE_HOUR).unwrap();
+    let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, [foundry_key.as_str(), guild_key.as_str()], "sorted descending by size");
+}
+
+fn check_and_pin(dataset: &'static dataset::fold::Dataset, version: u32, digest: &str) {
+    let campaign = campaign();
+    let cuts = [BASE_HOUR + 3, BASE_HOUR + 25];
+    let descriptor = dataset.descriptor;
+    let instance = descriptor.instance(descriptor.params([]).unwrap());
+    bake::testing::check_dataset(&campaign, Registration::Chain(dataset), &instance, &cuts).unwrap();
+    bake::testing::assert_pin(&campaign, Registration::Chain(dataset), &instance, &cuts, version, digest);
+}
+
+#[test]
+fn production_lines_stored_bytes_and_version_pin() {
+    check_and_pin(&lines::DATASET, 1, "PENDING");
+}
+
+#[test]
+fn production_designs_stored_bytes_and_version_pin() {
+    check_and_pin(&designs::DATASET, 1, "PENDING");
+}
+
+#[test]
+fn production_organisations_stored_bytes_and_version_pin() {
+    check_and_pin(&organisations::DATASET, 1, "PENDING");
+}

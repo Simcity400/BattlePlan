@@ -1,0 +1,49 @@
+use dataset::State;
+use views::common::COUNTRY;
+use views::table::{Shown, TableLook, table};
+use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
+use widget_core::Direction;
+use widget_core::model::Valid;
+use widget_table::TableModel;
+
+use crate::organisations::{COOLDOWN, FUNDS, ORGANISATIONS, POINTS, POLICY, SIZE, TRAITS, filter_country_rows};
+
+const OPTIONS: &[OptionSpec] = &[COUNTRY];
+const READS: &[Read] = &[Read { dataset: &ORGANISATIONS, params: &[] }];
+const CHOOSE: &str = "Choose a country to see its organisations.";
+
+const LOOK: TableLook = TableLook {
+    who: "Organisation",
+    countries: false,
+    shown: &[
+        Shown::Figure(SIZE.key),
+        Shown::Figure(FUNDS.key),
+        Shown::Figure(TRAITS.key),
+        Shown::Text(POLICY.key),
+        Shown::Figure(POINTS.key),
+        Shown::Figure(COOLDOWN.key),
+    ],
+    sort: Some((SIZE.key, Direction::Descending)),
+    ranked: false,
+    absent: "The recording holds no reading for this organisation at this hour.",
+    missing: "The dataset holds no industrial organisation readings",
+};
+
+fn organisations_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+    let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
+    let filtered = filter_country_rows(state, tag)?;
+    table(&LOOK, options, &filtered, &Population::default(), hour)
+}
+
+pub static DEFAULT: View = View {
+    kind: "industrial-organisations",
+    view: "default",
+    title: "Industrial organisations",
+    group: "Economy",
+    label: "Table",
+    family: Family::Table,
+    reads: READS,
+    options: OPTIONS,
+    choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
+    program: Program::Table(organisations_table),
+};
