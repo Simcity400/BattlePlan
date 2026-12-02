@@ -215,7 +215,7 @@ pub fn render(
         .branch_id
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
-    let frame = service.frame_at(source, &request, admitted_gen, branch_id, REQUIRED_TABLES)?;
+    let frame = service.frame_at(source.replay_ref(), &request, admitted_gen, branch_id, REQUIRED_TABLES)?;
     let load = LoadContext { content: source.admit_resolved(Work::Ahead) };
     let content = agency_content::content(source, &load);
     match &content {
