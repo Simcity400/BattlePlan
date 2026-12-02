@@ -401,9 +401,9 @@ fn division_equipment_lists_each_type_the_divisions_hold_or_need_with_its_design
     assert_eq!(keys, ["s0/unclassified", "s0/unclassified/vnone", "s0/t7", "s0/t7/v1001", "s0/t7/v1002", "s0/t8", "s1/t7"], "owner-side rows only, each design under its type");
     assert_eq!(text(cell(h1, "s0/t7", "name")).as_deref(), Some("Zeqq rifle kit"));
     assert_eq!(text(cell(h1, "s0/t7", "country")).as_deref(), Some("KRR"));
-    assert!(matches!(cell(h1, "s0/t7", "art"), Cell::Art(art) if &*art.handle == "equipment/1/s/GFX_KRR_zq_rifle_kit_medium"), "country-specific equipment type icon: {:?}", cell(h1, "s0/t7", "art"));
-    assert!(matches!(cell(h1, "s1/t7", "art"), Cell::Art(art) if &*art.handle == "equipment/1/s/GFX_zq_rifle_kit_medium"), "generic equipment type icon fallback: {:?}", cell(h1, "s1/t7", "art"));
-    assert!(matches!(cell(h1, "s0/t8", "art"), Cell::Art(art) if art.handle.starts_with("equipment/1/u/")), "absent equipment type icon carries a named unresolved handle: {:?}", cell(h1, "s0/t8", "art"));
+    assert!(matches!(cell(h1, "s0/t7", "art"), Cell::Art(art) if &*art.handle == "equipment/1/sprite/GFX_KRR_zq_rifle_kit_medium"), "country-specific equipment type icon: {:?}", cell(h1, "s0/t7", "art"));
+    assert!(matches!(cell(h1, "s1/t7", "art"), Cell::Art(art) if &*art.handle == "equipment/1/sprite/GFX_zq_rifle_kit_medium"), "generic equipment type icon fallback: {:?}", cell(h1, "s1/t7", "art"));
+    assert!(matches!(cell(h1, "s0/t8", "art"), Cell::Art(art) if art.handle.starts_with("equipment/1/unresolved/")), "absent equipment type icon carries a named unresolved handle: {:?}", cell(h1, "s0/t8", "art"));
     assert_eq!(cell(h1, "s0/unclassified", "art"), &Cell::Empty);
     assert_eq!(value(cell(h1, "s0/t7", "held")), &whole(12_345), "whole items, the fraction cut off");
     assert_eq!(value(cell(h1, "s0/t7", "needed")), &whole(15_000));
@@ -472,7 +472,7 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     assert_eq!(model.spec().sort, Some((u16::try_from(missing).unwrap(), widget_core::Direction::Descending)), "the largest shortfall first");
     let row = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7").unwrap();
     let who_col = model.column("type").unwrap();
-    assert!(matches!(model.rows().cell(row, who_col), widget_table::TableCell::Who(who) if who.art.as_ref().is_some_and(|art| &*art.handle == "equipment/1/s/GFX_KRR_zq_rifle_kit_medium")));
+    assert!(matches!(model.rows().cell(row, who_col), widget_table::TableCell::Who(who) if who.art.as_ref().is_some_and(|art| &*art.handle == "equipment/1/sprite/GFX_KRR_zq_rifle_kit_medium")));
     assert!(matches!(model.rows().cell(row, missing), widget_table::TableCell::Figure(f) if f.value == whole(-3_000) && f.alert), "a shortfall shows as a negative count, marked");
     let design = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7/v1001").unwrap();
     assert_eq!(model.rows().info(design).parent.as_ref().map(RowKey::as_str), Some("s0/t7"));
