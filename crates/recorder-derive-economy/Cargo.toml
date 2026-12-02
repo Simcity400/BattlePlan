@@ -42,6 +42,7 @@ engine-native-air = { workspace = true, features = ["layout-fixtures", "test-sup
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
@@ -56,4 +57,5 @@ engine-native-air = { workspace = true, features = ["layout-fixtures", "test-sup
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-smallvec = { workspace = true }
