@@ -3,9 +3,9 @@ use std::sync::Arc;
 use dataset::log::Filter;
 use dataset::log_read::Ask;
 use dataset::testing::{holder, snapshot};
-use dataset::{Facts, Registration};
+use dataset::{Facts, Identities, Identity, Registration};
 use replay_data::rows::{PeaceSettlementRow, SettledPeaceAction, SettledPeaceSubject, SettledPeaceTransfer, StateRow, TableId, TagNameRow};
-use widget_core::TextValue;
+use widget_core::{Text, TextValue};
 use widget_core::model::{Cell, RowKey};
 
 use crate::peace_deals_view::{DEFAULT, peace_table};
@@ -43,7 +43,12 @@ fn settlements(hour: u32) -> Vec<PeaceSettlementRow> {
 }
 
 fn campaign() -> dataset::testing::Campaign {
-    let facts = Facts { names: crate::test_content::names(&[("SYN_STATE_12", "Lowfen")]), definitions: crate::test_content::states(&[(12, "SYN_STATE_12")]), ..Facts::default() };
+    let mut identities = Identities::default();
+    identities.known(0, 1_000);
+    for (tag, name, index) in [("KQA", "Qarn Union", 0), ("KQB", "Bexmark", 1), ("KQC", "Zedland", 2), ("KQD", "Dovrin Isles", 3)] {
+        identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: widget_core::model::Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+    }
+    let facts = Facts { names: crate::test_content::names(&[("SYN_STATE_12", "Lowfen")]), definitions: crate::test_content::states(&[(12, "SYN_STATE_12")]), identities: Arc::new(identities), ..Facts::default() };
     crate::make_campaign!(facts, 10, vec![(0, 0, 5), (0, 7, 9)], |s, h| {
         let tags = ["KQA", "KQB", "KQC", "KQD"];
         snapshot(s, TableId::TagNames, &tags.iter().zip(1..).map(|(t, n)| TagNameRow { number: n, tag: t.as_bytes().to_vec() }).collect::<Vec<_>>());
@@ -86,17 +91,17 @@ fn the_peace_log_holds_each_captured_settlement_once_with_its_terms_named_and_it
     let first = &page.rows[3].occurrence;
     assert_eq!(first.cells[DATE], Cell::Int(1));
     assert_eq!(shown(&first.cells[KIND]), Some(PEACE));
-    assert_eq!((shown(&first.cells[WINNER]), shown(&first.cells[LOSER])), (Some("KQA"), Some("KQB")), "the sides are named as the countries holding them at the hour");
+    assert_eq!((shown(&first.cells[WINNER]), shown(&first.cells[LOSER])), (Some("Qarn Union"), Some("Bexmark")), "the sides are named as the countries holding them at the hour");
     assert!(matches!(first.cells[WINNER_ART], Cell::Art(_)), "a held winner has its flag");
     assert_eq!(shown(&first.cells[TERMS]), Some("2 states · 1 puppet · 1 release"), "an action already counted as a transfer, and one that hands nothing over, are not terms");
     assert_eq!(first.index, [(COUNTRY as u8, 1), (COUNTRY as u8, 2)], "every side is indexed by its holder slot");
     let children: Vec<(Option<&str>, Option<&str>, Option<&str>)> = first.children.iter().map(|c| (shown(&c.cells[KIND]), shown(&c.cells[WINNER]), shown(&c.cells[TERMS]))).collect();
     assert_eq!(
         children,
-        [(Some("State"), Some("KQA"), Some("Upper Varn")), (Some("State"), Some("KQC"), Some("Lowfen")), (Some("Puppet"), Some("KQA"), Some("KQB")), (Some("Release"), Some("KQA"), Some("KQD"))],
+        [(Some("State"), Some("Qarn Union"), Some("Upper Varn")), (Some("State"), Some("Zedland"), Some("Lowfen")), (Some("Puppet"), Some("Qarn Union"), Some("Bexmark")), (Some("Release"), Some("Qarn Union"), Some("Dovrin Isles"))],
         "a state by its custom name, else through the recording's content and names"
     );
-    assert_eq!(shown(&first.children[0].cells[LOSER]), Some("KQB"), "the state's one giver gave it up");
+    assert_eq!(shown(&first.children[0].cells[LOSER]), Some("Bexmark"), "the state's one giver gave it up");
     assert_eq!(why(&first.children[1].cells[LOSER]), NO_GIVER, "an automatic transfer names no giver");
 
     assert_eq!(shown(&page.rows[2].occurrence.cells[KIND]), Some(WHITE_PEACE));
@@ -123,9 +128,12 @@ fn the_peace_deals_view_lists_settlements_newest_first_with_their_sides_terms_ga
     let model = peace_table(&options, &page, &views::Beside::NONE, 9).unwrap();
     let first = model.rows().position(&RowKey::from("1-1")).expect("a settlement's row keyed by its birth hour and id");
     assert!(model.rows().position(&RowKey::from("1-1/3")).is_some(), "its terms are child rows");
-    assert!(model.rows().position(&RowKey::from("8-4")).is_some_and(|newest| newest < first), "the newest settlement is at the top");
+    let drawn = widget_table::sorted_keys(&model, &widget_table::TableState::default());
+    let at = |key: &str| drawn.iter().position(|k| k == &RowKey::from(key));
+    assert_eq!(at("8-4"), Some(0), "the newest settlement is at the top: {drawn:?}");
+    assert!(at("1-1") > at("2-2"), "an older settlement is drawn below a newer one: {drawn:?}");
     let sides = widget_table::exact_text(&model, first, model.column("sides").unwrap());
-    assert!(sides.contains("KQA") && sides.contains("KQB"), "both sides named: {sides}");
+    assert!(sides.contains("Qarn Union") && sides.contains("Bexmark"), "both sides named: {sides}");
     assert_eq!(model.spec().gaps.len(), 2);
     assert!(model.spec().end_note.as_deref().is_some_and(|n| n.starts_with("At least 4 peace deals")), "{:?}", model.spec().end_note);
     let chosen = DEFAULT.options([("country".to_owned(), views::OptionValue::Country(Some(Arc::from("KQC#3"))))]).unwrap();
