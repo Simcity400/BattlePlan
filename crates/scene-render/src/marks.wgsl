@@ -4,7 +4,7 @@ struct U {
     pad0: u32,
     text_gamma: vec2f,
     saturation: f32,
-    pad1: f32,
+    clock: f32,
 };
 
 struct Band {
@@ -41,9 +41,9 @@ struct Slot {
     t: vec2f,
     s: vec2f,
     opacity: f32,
+    low: f32,
+    period: f32,
     pad0: f32,
-    pad1: f32,
-    pad2: f32,
 };
 
 struct Glyph {
@@ -111,6 +111,14 @@ fn xf(s: Slot, p: vec2f) -> vec2f {
     return p * s.s + s.t;
 }
 
+fn waved(s: Slot) -> f32 {
+    if (!(s.period > 0.0)) {
+        return s.opacity;
+    }
+    let dip = sin(fract(u.clock / s.period) * 3.1415927);
+    return s.opacity * (1.0 - (1.0 - s.low) * dip * dip);
+}
+
 fn sort_rect(a: vec2f, b: vec2f) -> vec4f {
     return vec4f(min(a, b), max(a, b));
 }
@@ -173,7 +181,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     o.c0 = unpack(r.color);
     o.c1 = unpack(r.color2);
     o.info = vec4u(kind, flags, r.color, r.color2);
-    let opacity = s.opacity * w.opacity;
+    let opacity = waved(s) * w.opacity;
     switch kind {
         case 1u: {
             let c = r.color;

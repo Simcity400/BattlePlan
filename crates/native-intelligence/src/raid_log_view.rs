@@ -148,5 +148,5 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: &[CHOSEN],
     choose: None,
-    program: Program::Log(LogProgram { project: raid_log_table, filter }),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: raid_log_table, filter })),
 };

@@ -83,6 +83,7 @@ fn drawn(program: &Program) -> Family {
         Program::Stamped(Stamped::Card(_)) => Family::Card,
         Program::Stamped(Stamped::Flow(_)) => Family::Flow,
         Program::Stamped(Stamped::HeatMatrix(_)) => Family::HeatMatrix,
+        Program::Stamped(Stamped::Log(_)) => Family::Table,
     }
 }
 

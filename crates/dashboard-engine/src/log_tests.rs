@@ -439,6 +439,89 @@ fn a_played_log_steps_by_the_hours_it_gained_not_by_every_hour_since_its_window_
     assert_eq!(model, &listed(&options, &whole, &views::Beside::NONE, shown).unwrap(), "the stepped log is the log projected from its whole window");
 }
 
+static DECLARED_DIARY: views::View = views::View {
+    kind: "test",
+    view: "declared-diary",
+    title: "Synthetic diary",
+    group: "Test",
+    label: "Diary",
+    family: views::Family::Table,
+    reads: &[views::Read { dataset: &DIARY, params: &[] }],
+    options: &[],
+    program: views::Program::Stamped(views::Stamped::Log(views::log::LogProgram { project: listed, filter: |_| None })),
+    choose: None,
+};
+
+static HOURLY_DIARY: views::View = views::View {
+    kind: "test",
+    view: "hourly-diary",
+    title: "Synthetic diary",
+    group: "Test",
+    label: "Diary",
+    family: views::Family::Table,
+    reads: &[views::Read { dataset: &DIARY, params: &[] }],
+    options: &[],
+    program: views::Program::Log(views::log::LogProgram { project: listed, filter: |_| None }),
+    choose: None,
+};
+
+#[test]
+fn a_declared_log_on_an_hour_with_no_entry_moves_only_its_stamp_and_an_undeclared_log_projects_again() {
+    let branch = Span::new(0, 199).unwrap();
+    let mut out = LogOut::new(&DIARY);
+    let hours: Vec<(i32, Vec<u8>)> = branch_hours(branch)
+        .map(|hour| {
+            out.begin(hour);
+            out.lit();
+            if hour % 10 == 0 {
+                out.born(Birth { id: u64::try_from(hour).unwrap(), index: vec![(1, 7)], cells: vec![Cell::Int(i64::from(hour)), Cell::Empty], children: Vec::new() });
+            }
+            let mut bytes = Vec::new();
+            if hour == branch.first() {
+                out.take(&mut Vec::new());
+                out.seed(&mut bytes);
+            } else {
+                out.take(&mut bytes);
+            }
+            (hour, bytes)
+        })
+        .collect();
+    let root = Root::new("diary-quiet", branch);
+    store_log(&root, &hours, branch.last());
+    let mut store = root.store();
+    let rect = scene_marks::Rect::new(0.0, 0.0, 480.0, 300.0);
+    let placements = [&DECLARED_DIARY, &HOURLY_DIARY].into_iter().enumerate().map(|(i, view)| crate::page::Placement { key: i as u64, view, options: view.options(Vec::new()).unwrap(), rect }).collect();
+    let mut page = crate::page::Page::new(placements, branch).unwrap();
+    let kit = crate::stream_tests::Kit::new();
+    let at = |hour: i32, playing: bool| crate::cadence::Clock { position: f64::from(hour), speed: if playing { 60.0 } else { 0.0 }, frame_rate: 60.0, playing, generation: 0 };
+    for _ in 0..6 {
+        page.read(&mut store, &at(40, false));
+        page.update(&kit.cx(), &at(40, false), 1.0 / 60.0, scene_marks::Fades::NONE, |_, _| {});
+    }
+    let mut frames = Vec::new();
+    for hour in 41..=63 {
+        page.read(&mut store, &at(hour, true));
+        let before = [page.hosted(0).work(), page.hosted(1).work()];
+        let mut patched = [0usize; 2];
+        page.update(&kit.cx(), &at(hour, true), 1.0 / 60.0, scene_marks::Fades::NONE, |i, p| patched[i] += p.bytes());
+        frames.push((hour, [page.hosted(0).work().delta(before[0]), page.hosted(1).work().delta(before[1])], patched));
+    }
+    let quiet: Vec<_> = frames.iter().filter(|(hour, ..)| hour % 10 != 0 && *hour != 41).collect();
+    assert!(quiet.len() > 15);
+    for (hour, [declared, hourly], [declared_bytes, _]) in quiet {
+        assert_eq!((declared.rows_visited(), declared.rebuilt, declared.applied, *declared_bytes), (0, 0, 0, 0), "hour {hour}: a declared log with no entry visits no row, rebuilds nothing and patches nothing");
+        assert_eq!(declared.retimed, 1, "hour {hour}: it moves only its stamp");
+        assert!(hourly.rows_visited() > 0, "hour {hour}: an undeclared log projects its page again, the safe default");
+    }
+    for entry in [50, 60] {
+        let (_, [declared, _], _) = frames.iter().find(|(hour, ..)| *hour == entry).expect("an hour with an entry");
+        assert!(declared.rows_visited() > 0 && declared.rebuilt == 1, "hour {entry}: an hour with an entry steps the declared log and draws it again");
+    }
+    let model = |at: usize| page.panel_of::<widget_table::TableFamily>(at).and_then(|p| p.model()).cloned().expect("a drawn log");
+    assert_eq!(model(0).hour(), 63, "the declared log is stamped with the hour it shows");
+    assert_eq!(model(0), model(1), "three quiet hours after its last entry, the declared log is the log the undeclared one projects at that hour");
+}
+
 #[test]
 fn same_hour_seek_reuses_log_window() {
     let branch = Span::new(0, 2_000).unwrap();

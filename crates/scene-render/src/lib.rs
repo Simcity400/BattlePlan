@@ -268,6 +268,7 @@ struct Widget {
     dirty: Dirty,
     drawn: Vec<u32>,
     held: Vec<Option<InkedGlyph>>,
+    waves: u64,
 }
 
 struct Entry {
@@ -317,6 +318,8 @@ pub struct Renderer {
     page_uniform: wgpu::Buffer,
     bands: [Band; 3],
     gens: [u64; BANDS],
+    waves: [u64; BANDS],
+    clock: f64,
     external_still: bool,
     last_size: (u32, u32),
     tier: GlassTier,
@@ -586,6 +589,8 @@ impl Renderer {
             page_uniform,
             bands,
             gens: [0; BANDS],
+            waves: [0; BANDS],
+            clock: 0.0,
             external_still: false,
             last_size: (0, 0),
             marks,
@@ -638,6 +643,7 @@ impl Renderer {
             dirty: Dirty { full: true, ..Dirty::default() },
             drawn: Vec::new(),
             held: Vec::new(),
+            waves: 0,
         };
         let index = match self.widgets.iter().position(|e| e.widget.is_none() && !e.retired) {
             Some(i) => i,
@@ -684,12 +690,34 @@ impl Renderer {
         self.external_still = true;
     }
 
+    pub fn set_clock(&mut self, seconds: f64) {
+        if self.clock.to_bits() == seconds.to_bits() {
+            return;
+        }
+        self.clock = seconds;
+        for (generation, waves) in self.gens.iter_mut().zip(self.waves) {
+            if waves > 0 {
+                *generation += 1;
+            }
+        }
+    }
+
+    pub fn clock(&self) -> f64 {
+        self.clock
+    }
+
+    pub fn waving(&self) -> bool {
+        self.waves.iter().any(|&n| n > 0)
+    }
+
     pub fn set_placement(&mut self, id: WidgetId, placement: Placement) -> Result<(), RenderError> {
         let i = self.live(id)?;
         let w = self.widgets[i].widget.as_mut().expect("live widget");
         if w.placement != placement {
             self.gens[w.placement.layer.band()] += 1;
             self.gens[placement.layer.band()] += 1;
+            self.waves[w.placement.layer.band()] -= w.waves;
+            self.waves[placement.layer.band()] += w.waves;
             w.placement = placement;
             self.table_dirty = true;
         }
@@ -714,6 +742,7 @@ impl Renderer {
         self.paint.retain(|&p| p != id.index);
         self.table_dirty = true;
         self.gens[w.placement.layer.band()] += 1;
+        self.waves[w.placement.layer.band()] -= w.waves;
         Ok(())
     }
 
@@ -802,6 +831,10 @@ impl Renderer {
         }
         let (touched, outgoing, incoming) = (&mut self.touched, &mut self.outgoing, &mut self.incoming);
         let lens = apply::commit(&mut w.mirror, &mut w.drawn, touched, patch);
+        let band = w.placement.layer.band();
+        let waves = w.waves.saturating_add_signed(lens.waved);
+        self.waves[band] = self.waves[band] - w.waves + waves;
+        w.waves = waves;
         let pool = lens.pool.1;
         if pool < w.held.len() {
             outgoing.extend(w.held.drain(pool..).flatten());
@@ -1316,7 +1349,7 @@ impl Renderer {
             pad0: 0,
             text_gamma: self.text_gamma,
             saturation: self.backdrop.saturation(),
-            pad1: 0.0,
+            clock: if self.waving() { self.clock as f32 } else { 0.0 },
         };
         if self.sent_uniforms.is_none_or(|s| bytemuck::bytes_of(&s) != bytemuck::bytes_of(&uniforms)) {
             self.write(queue, &self.uniforms.clone(), 0, bytemuck::bytes_of(&uniforms));
