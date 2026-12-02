@@ -5,7 +5,10 @@ use crate::{
 };
 use replay_data::{
     format::FormatVersion,
-    rows::{ChangedRows, Field, List, Opaque, RowCodec, RowsPairVisit, RowsVisit, TABLE_COUNT, TableId, TableRows},
+    rows::{
+        ChangedRows, Field, List, Opaque, TABLE_COUNT, TableId, TableRows,
+        capture::{CaptureRows, Merged, Slices},
+    },
     scope::{self, CaptureMode},
 };
 use replay_frame::frame::{
@@ -63,6 +66,7 @@ impl Lanes for OneThread {
 
 struct Lane {
     cells: RowCells,
+    keys: Vec<u128>,
     removed: Vec<u128>,
     pairs: Vec<Pair>,
 }
@@ -137,39 +141,15 @@ impl Owners {
     }
 
     fn from_rows(id: TableId, rows: &TableRows) -> io::Result<Self> {
-        struct Extract(TableId);
-        impl RowsVisit for Extract {
-            type Output = io::Result<Owners>;
-
-            fn rows<R: RowCodec>(self, rows: &[R]) -> Self::Output {
-                Owners::from_keys(self.0, rows.len(), rows.iter().map(RowCodec::key))
-            }
-        }
-        rows.visit(Extract(id))
+        rows.capture(|rows| Owners::from_keys(id, rows.len(), (0..rows.len()).map(|at| rows.key(at))))
     }
 
     fn from_owner_rows(id: TableId, rows: &TableRows, slice_owners: &[u32]) -> io::Result<Self> {
-        struct Extract<'a>(TableId, &'a [u32]);
-        impl RowsVisit for Extract<'_> {
-            type Output = io::Result<Owners>;
-
-            fn rows<R: RowCodec>(self, rows: &[R]) -> Self::Output {
-                let id = self.0;
-                let owners = self.1;
-                let count = rows
-                    .iter()
-                    .filter(|row| owners.binary_search(&owner_of(id, row.key())).is_ok())
-                    .count();
-                Owners::from_keys(
-                    id,
-                    count,
-                    rows.iter()
-                        .map(RowCodec::key)
-                        .filter(|&key| owners.binary_search(&owner_of(id, key)).is_ok()),
-                )
-            }
-        }
-        rows.visit(Extract(id, slice_owners))
+        rows.capture(|rows| {
+            let owned = |key: &u128| slice_owners.binary_search(&owner_of(id, *key)).is_ok();
+            let keys = || (0..rows.len()).map(|at| rows.key(at));
+            Owners::from_keys(id, keys().filter(owned).count(), keys().filter(owned))
+        })
     }
 
     fn sort_unstable(&mut self) {
@@ -292,6 +272,7 @@ impl FrameWriter {
         engine_allocation::reserve(&mut lanes, 1)?;
         lanes.push(Lane {
             cells: RowCells::default(),
+            keys: Vec::new(),
             removed: Vec::new(),
             pairs: Vec::new(),
         });
@@ -615,6 +596,7 @@ impl FrameWriter {
             let staging = self.lanes[0].cells.staging();
             self.lanes.push(Lane {
                 cells: RowCells::new(staging),
+                keys: Vec::new(),
                 removed: Vec::new(),
                 pairs: Vec::new(),
             });
@@ -741,6 +723,10 @@ impl FrameWriter {
         self.pending = false;
         for lane in &mut self.lanes {
             lane.cells.release_scratch();
+            lane.keys.clear();
+            if lane.keys.capacity().saturating_mul(size_of::<u128>()) > 1024 * 1024 {
+                lane.keys = Vec::new();
+            }
             lane.removed.clear();
             if lane.removed.capacity().saturating_mul(size_of::<u128>()) > 1024 * 1024 {
                 lane.removed = Vec::new();
@@ -1044,7 +1030,14 @@ impl Part<'_> {
             && written.is_none()
             && (previous.is_none() || !update.kept_masks.is_empty())
         {
-            let check = removed(id, writer, update, self.owners[index].as_ref(), &mut lane.removed)?;
+            let check = removed(
+                id,
+                writer,
+                update,
+                self.owners[index].as_ref(),
+                &mut lane.keys,
+                &mut lane.removed,
+            )?;
             *slice_same = if known {
                 check
             } else {
@@ -1083,7 +1076,7 @@ impl Part<'_> {
             if delta.keys.is_empty() && delta.removed.is_empty() {
                 return held.same();
             }
-            return rows.visit(held.with(Form::Keyed(delta)));
+            return held.table(rows, Form::Keyed(delta));
         }
         if let TableInput::Sampled(TableView::Complete(rows)) = input
             && let Some(last) = previous
@@ -1113,27 +1106,20 @@ impl Part<'_> {
                     Some(last) => {
                         self.diff(index, rows, last, held, &mut lane.pairs, &mut lane.removed)
                     }
-                    None => rows.visit(held.with(Form::Complete)),
+                    None => held.table(rows, Form::Complete),
                 }
             }
             TableInput::ComparedChanges { rows, indices, .. } => match previous {
-                Some(last) => match rows.visit_pair(
-                    last,
-                    Compared {
-                        held,
-                        indices,
-                        pairs: &mut lane.pairs,
-                    },
-                ) {
-                    Ok(hour) => hour,
-                    Err(Compared { held, .. }) => rows.visit(held.with(Form::Changes(&[]))),
-                },
-                None => rows.visit(held.with(Form::Changes(&[]))),
+                Some(last) if rows.table() == last.table() => {
+                    paired(rows, last, |rows| compared(held, rows, indices, &mut lane.pairs))
+                }
+                _ => held.table(rows, Form::Changes(&[])),
             },
             TableInput::SliceUpdate { update, .. } => {
                 if !update.kept_masks.is_empty() {
-                    update.rows.visit(
-                        held.with(Form::ChangesMasked(&lane.removed, &update.kept_masks)),
+                    held.table(
+                        &update.rows,
+                        Form::ChangesMasked(&lane.removed, &update.kept_masks),
                     )
                 } else {
                     match (previous, written) {
@@ -1141,7 +1127,6 @@ impl Part<'_> {
                             Self::written(&update.rows, last, held, written, &mut lane.pairs)
                         }
                         (Some(last), None) => Self::slice_diff(
-                            id,
                             update,
                             last,
                             held,
@@ -1149,7 +1134,7 @@ impl Part<'_> {
                             &mut lane.removed,
                             None,
                         ),
-                        (None, _) => update.rows.visit(held.with(Form::Changes(&lane.removed))),
+                        (None, _) => held.table(&update.rows, Form::Changes(&lane.removed)),
                     }
                 }
             }
@@ -1160,7 +1145,6 @@ impl Part<'_> {
                 ..
             } => match previous {
                 Some(last) => Self::slice_diff(
-                    id,
                     update,
                     last,
                     held,
@@ -1188,10 +1172,20 @@ impl Part<'_> {
         written: &ChangedRows,
         pairs: &mut Vec<Pair>,
     ) -> io::Result<TableHour> {
-        match rows.visit_pair(last, Written { held, written, pairs }) {
-            Ok(hour) => hour,
-            Err(Written { held, .. }) => rows.visit(held.with(Form::Complete)),
+        if rows.table() != last.table() {
+            return held.table(rows, Form::Complete);
         }
+        paired(rows, last, |rows| {
+            pairs.clear();
+            engine_allocation::reserve(pairs, written.pairs.len())?;
+            pairs.extend(
+                written
+                    .pairs
+                    .iter()
+                    .map(|&(row, previous)| Pair::new(row, previous)),
+            );
+            held.paired(rows, pairs, &written.removed, None)
+        })
     }
 
     fn changes_uniform(
@@ -1201,11 +1195,13 @@ impl Part<'_> {
         removed: &[u128],
         uniform: (usize, Option<i32>),
     ) -> io::Result<TableHour> {
-        rows.visit(ChangesUniform {
-            held,
-            pairs,
-            removed,
-            uniform,
+        rows.capture(|rows| {
+            pairs.clear();
+            engine_allocation::reserve(pairs, rows.len())?;
+            for at in 0..rows.len() {
+                pairs.push(Pair::new(index(at)?, None));
+            }
+            held.paired(rows, pairs, removed, Some(uniform))
         })
     }
 
@@ -1218,21 +1214,35 @@ impl Part<'_> {
         pairs: &mut Vec<Pair>,
         removed: &mut Vec<u128>,
     ) -> io::Result<TableHour> {
-        let diff = Diff {
-            held,
-            hour: self.input.hour,
-            dense: &self.dense[index],
-            pairs,
-            removed,
-        };
-        match rows.visit_pair(last, diff) {
-            Ok(hour) => hour,
-            Err(Diff { held, .. }) => rows.visit(held.with(Form::Complete)),
+        if rows.table() != last.table() {
+            return held.table(rows, Form::Complete);
         }
+        let (hour, dense) = (self.input.hour, &self.dense[index]);
+        paired(rows, last, |rows| {
+            let dense_rows = |held: Visit<'_>| {
+                if rows.aligned() {
+                    held.aligned(rows)
+                } else {
+                    held.with(Form::Complete).rows(rows)
+                }
+            };
+            if hour < dense.load(Ordering::Relaxed) {
+                return dense_rows(held);
+            }
+            let narrow = held.writer.kinds().len() <= 64;
+            let limit = rows.len().max(rows.previous_len()) / 4 * 3;
+            match rows.merge(narrow, limit, pairs, removed)? {
+                Merged::Unordered => held.with(Form::Complete).rows(rows),
+                Merged::Dense => {
+                    dense.store(hour.saturating_add(DENSE_HOURS), Ordering::Relaxed);
+                    dense_rows(held)
+                }
+                Merged::Paired => held.paired(rows, pairs, removed, None),
+            }
+        })
     }
 
     fn slice_diff(
-        id: TableId,
         update: &SliceUpdate,
         last: &TableRows,
         held: Visit<'_>,
@@ -1240,19 +1250,52 @@ impl Part<'_> {
         removed: &mut Vec<u128>,
         uniform_optional_i32: Option<(usize, Option<i32>)>,
     ) -> io::Result<TableHour> {
-        let diff = SliceDiff {
-            id,
-            update,
-            held,
-            pairs,
-            removed,
-            uniform_optional_i32,
+        let slices = Slices {
+            ranges: &update.ranges,
+            owners: &update.owners,
+            keys: &update.keys,
         };
-        match update.rows.visit_pair(last, diff) {
-            Ok(hour) => hour,
-            Err(_) => Err(invalid("slice update rows differ from baseline type")),
-        }
+        update
+            .rows
+            .capture_pair(last, |rows| {
+                let narrow = held.writer.kinds().len() <= 64;
+                rows.merge_slices(slices, narrow, pairs, removed)?;
+                held.paired(rows, pairs, removed, uniform_optional_i32)
+            })
+            .unwrap_or_else(|| Err(invalid("slice update rows differ from baseline type")))
     }
+}
+
+fn paired(
+    rows: &TableRows,
+    last: &TableRows,
+    visit: impl FnOnce(&dyn CaptureRows) -> io::Result<TableHour>,
+) -> io::Result<TableHour> {
+    rows.capture_pair(last, visit)
+        .unwrap_or_else(|| Err(invalid("A baseline holds another table's rows")))
+}
+
+fn compared(
+    held: Visit<'_>,
+    rows: &dyn CaptureRows,
+    indices: &[usize],
+    pairs: &mut Vec<Pair>,
+) -> io::Result<TableHour> {
+    if indices.len() != rows.len() || indices.iter().any(|&before| before >= rows.previous_len()) {
+        return Err(invalid("A compared change names no baseline row"));
+    }
+    pairs.clear();
+    engine_allocation::reserve(pairs, rows.len())?;
+    for (at, &before) in indices.iter().enumerate() {
+        pairs.push(Pair::new(index(at)?, Some(index(before)?)));
+    }
+    held.paired(rows, pairs, &[], None)
+}
+
+fn row_keys<'k>(rows: &TableRows, keys: &'k mut Vec<u128>) -> io::Result<&'k [u128]> {
+    keys.clear();
+    rows.capture(|rows| rows.keys(keys))?;
+    Ok(keys)
 }
 
 struct Disjoint<'a, T> {
@@ -1360,44 +1403,31 @@ fn keyed_delta(
     writer: &TableWriter,
     update: &SliceUpdate,
 ) -> io::Result<(Owners, Owners)> {
-    struct Delta<'a> {
-        id: TableId,
-        table: &'a replay_columnar::state::Table,
-        keys: &'a [u128],
-    }
-    impl RowsVisit for Delta<'_> {
-        type Output = io::Result<(Owners, Owners)>;
-
-        fn rows<R: RowCodec>(self, rows: &[R]) -> Self::Output {
-            let mut added_keys = Vec::new();
-            let mut removed_keys = Vec::new();
-            let mut ri = 0_usize;
-            for &key in self.keys {
-                while ri < rows.len() && rows[ri].key() < key {
-                    ri += 1;
-                }
-                let present = rows.get(ri).is_some_and(|row| row.key() == key);
-                if present {
-                    ri += 1;
-                }
-                let existed = self.table.slot(key).is_some();
-                if present && !existed {
-                    engine_allocation::reserve(&mut added_keys, 1)?;
-                    added_keys.push(key);
-                } else if !present && existed {
-                    engine_allocation::reserve(&mut removed_keys, 1)?;
-                    removed_keys.push(key);
-                }
+    let table = writer.table();
+    update.rows.capture(|rows| {
+        let mut added_keys = Vec::new();
+        let mut removed_keys = Vec::new();
+        let mut ri = 0_usize;
+        for &key in &update.keys {
+            while ri < rows.len() && rows.key(ri) < key {
+                ri += 1;
             }
-            let added = Owners::from_keys(self.id, added_keys.len(), added_keys.into_iter())?;
-            let removed = Owners::from_keys(self.id, removed_keys.len(), removed_keys.into_iter())?;
-            Ok((added, removed))
+            let present = ri < rows.len() && rows.key(ri) == key;
+            if present {
+                ri += 1;
+            }
+            let existed = table.slot(key).is_some();
+            if present && !existed {
+                engine_allocation::reserve(&mut added_keys, 1)?;
+                added_keys.push(key);
+            } else if !present && existed {
+                engine_allocation::reserve(&mut removed_keys, 1)?;
+                removed_keys.push(key);
+            }
         }
-    }
-    update.rows.visit(Delta {
-        id,
-        table: writer.table(),
-        keys: &update.keys,
+        let added = Owners::from_keys(id, added_keys.len(), added_keys.into_iter())?;
+        let removed = Owners::from_keys(id, removed_keys.len(), removed_keys.into_iter())?;
+        Ok((added, removed))
     })
 }
 
@@ -1594,14 +1624,14 @@ fn hold_ranged(
     }
 }
 
-fn scan_ranged_removed<T: Copy, R: RowCodec>(
+fn scan_ranged_removed<T: Copy>(
     old_keys: &[T],
     ranges: &[std::ops::Range<u128>],
-    rows: &[R],
+    rows: &[u128],
     widen: impl Fn(T) -> u128,
     out: &mut Vec<u128>,
 ) -> io::Result<Option<bool>> {
-    if !rows.windows(2).all(|pair| pair[0].key() < pair[1].key()) {
+    if !rows.windows(2).all(|pair| pair[0] < pair[1]) {
         return Ok(None);
     }
     let mut same_keys = true;
@@ -1612,11 +1642,11 @@ fn scan_ranged_removed<T: Copy, R: RowCodec>(
         let start = old_keys[old_at..].partition_point(|&key| widen(key) < range.start) + old_at;
         let end = old_keys[start..].partition_point(|&key| widen(key) < range.end) + start;
         old_at = end;
-        while new_at < rows.len() && rows[new_at].key() < range.start {
+        while new_at < rows.len() && rows[new_at] < range.start {
             new_at += 1;
         }
         let new_start = new_at;
-        while new_at < rows.len() && rows[new_at].key() < range.end {
+        while new_at < rows.len() && rows[new_at] < range.end {
             new_at += 1;
         }
         matched_rows += new_at - new_start;
@@ -1625,7 +1655,7 @@ fn scan_ranged_removed<T: Copy, R: RowCodec>(
         let (mut oi, mut ni) = (0usize, 0usize);
         while oi < old_slice.len() && ni < new_slice.len() {
             let ok = widen(old_slice[oi]);
-            let nk = new_slice[ni].key();
+            let nk = new_slice[ni];
             if ok == nk {
                 oi += 1;
                 ni += 1;
@@ -1688,11 +1718,11 @@ fn hold_slice(
     clippy::too_many_arguments,
     reason = "owner-slice removal scan compares old keys, target owners, incoming rows and expected row count in one pass"
 )]
-fn scan_owner_removed<T: Copy, R: RowCodec>(
+fn scan_owner_removed<T: Copy>(
     id: TableId,
     old_keys: &[T],
     slice_owners: &[u32],
-    rows: &[R],
+    rows: &[u128],
     expected_owner_rows: usize,
     owner_of_old: impl Fn(T) -> u32,
     widen: impl Fn(T) -> u128,
@@ -1706,11 +1736,11 @@ fn scan_owner_removed<T: Copy, R: RowCodec>(
         let start = old_keys[old_at..].partition_point(|&key| owner_of_old(key) < owner) + old_at;
         let end = old_keys[start..].partition_point(|&key| owner_of_old(key) <= owner) + start;
         old_at = end;
-        while new_at < rows.len() && owner_of(id, rows[new_at].key()) < owner {
+        while new_at < rows.len() && owner_of(id, rows[new_at]) < owner {
             new_at += 1;
         }
         let new_start = new_at;
-        while new_at < rows.len() && owner_of(id, rows[new_at].key()) == owner {
+        while new_at < rows.len() && owner_of(id, rows[new_at]) == owner {
             new_at += 1;
         }
         matched_rows += new_at - new_start;
@@ -1719,7 +1749,7 @@ fn scan_owner_removed<T: Copy, R: RowCodec>(
         let (mut oi, mut ni) = (0usize, 0usize);
         while oi < old_slice.len() && ni < new_slice.len() {
             let ok = widen(old_slice[oi]);
-            let nk = new_slice[ni].key();
+            let nk = new_slice[ni];
             if ok == nk {
                 oi += 1;
                 ni += 1;
@@ -1747,11 +1777,47 @@ fn scan_owner_removed<T: Copy, R: RowCodec>(
     Ok((same_keys && all_matched, all_matched))
 }
 
+fn owner_removed(
+    id: TableId,
+    owners: &Owners,
+    slice_owners: &[u32],
+    rows: &[u128],
+    expected_owner_rows: usize,
+    out: &mut Vec<u128>,
+) -> io::Result<Option<(bool, bool)>> {
+    if !rows.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Ok(None);
+    }
+    Ok(Some(match owners {
+        Owners::U64(keys) => scan_owner_removed(
+            id,
+            keys,
+            slice_owners,
+            rows,
+            expected_owner_rows,
+            |key| owner_of_u64(id, key),
+            u128::from,
+            out,
+        )?,
+        Owners::U128(keys) => scan_owner_removed(
+            id,
+            keys,
+            slice_owners,
+            rows,
+            expected_owner_rows,
+            |key| owner_of(id, key),
+            |key| key,
+            out,
+        )?,
+    }))
+}
+
 fn removed(
     id: TableId,
     writer: &TableWriter,
     update: &SliceUpdate,
     owners: Option<&Owners>,
+    keys: &mut Vec<u128>,
     out: &mut Vec<u128>,
 ) -> io::Result<SliceCheck> {
     out.clear();
@@ -1766,54 +1832,36 @@ fn removed(
     if !update.keys.is_empty() && update.owners.is_empty() && update.ranges.is_empty() {
         let table = writer.table();
         let keys_asc = update.keys.windows(2).all(|pair| pair[0] < pair[1]);
-        struct KeyedRemoved<'a> {
-            table: &'a replay_columnar::state::Table,
-            keys: &'a [u128],
-            out: &'a mut Vec<u128>,
-        }
-        impl RowsVisit for KeyedRemoved<'_> {
-            type Output = io::Result<Option<(bool, usize)>>;
-
-            fn rows<R: RowCodec>(self, rows: &[R]) -> Self::Output {
-                if !rows.windows(2).all(|pair| pair[0].key() < pair[1].key()) {
-                    return Ok(None);
-                }
+        if keys_asc {
+            let rows = row_keys(&update.rows, keys)?;
+            if rows.windows(2).all(|pair| pair[0] < pair[1]) {
                 let mut keys_same = true;
                 let mut matched_present = 0_usize;
                 let mut ri = 0_usize;
-                for &key in self.keys {
-                    while ri < rows.len() && rows[ri].key() < key {
+                for &key in &update.keys {
+                    while ri < rows.len() && rows[ri] < key {
                         ri += 1;
                     }
-                    let present = rows.get(ri).is_some_and(|row| row.key() == key);
+                    let present = rows.get(ri).is_some_and(|&row| row == key);
                     if present {
                         ri += 1;
                     }
-                    let existed = self.table.slot(key).is_some();
+                    let existed = table.slot(key).is_some();
                     if !present && existed {
-                        engine_allocation::reserve(self.out, 1)?;
-                        self.out.push(key);
+                        engine_allocation::reserve(out, 1)?;
+                        out.push(key);
                     }
                     matched_present += usize::from(present);
                     keys_same &= present == existed;
                 }
-                Ok(Some((keys_same, matched_present)))
+                let valid = matched_present == update.rows.len();
+                let unchanged = valid && keys_same;
+                return Ok(SliceCheck {
+                    same: unchanged,
+                    keys_unchanged: unchanged,
+                    keys_valid: valid,
+                });
             }
-        }
-        if keys_asc
-            && let Some((keys_same, matched_present)) = update.rows.visit(KeyedRemoved {
-                table,
-                keys: &update.keys,
-                out,
-            })?
-        {
-            let valid = matched_present == update.rows.len();
-            let unchanged = valid && keys_same;
-            return Ok(SliceCheck {
-                same: unchanged,
-                keys_unchanged: unchanged,
-                keys_valid: valid,
-            });
         }
         out.clear();
         let mut keys_same = true;
@@ -1861,53 +1909,15 @@ fn removed(
                 keyed_present += usize::from(present);
                 keys_same &= present == existed;
             }
-            struct MixedOwnerRemoved<'a> {
-                id: TableId,
-                owners: &'a Owners,
-                slice_owners: &'a [u32],
-                expected_owner_rows: usize,
-                out: &'a mut Vec<u128>,
-            }
-            impl RowsVisit for MixedOwnerRemoved<'_> {
-                type Output = io::Result<Option<(bool, bool)>>;
-
-                fn rows<R: RowCodec>(self, rows: &[R]) -> Self::Output {
-                    if !rows.windows(2).all(|pair| pair[0].key() < pair[1].key()) {
-                        return Ok(None);
-                    }
-                    let result = match self.owners {
-                        Owners::U64(keys) => scan_owner_removed(
-                            self.id,
-                            keys,
-                            self.slice_owners,
-                            rows,
-                            self.expected_owner_rows,
-                            |key| owner_of_u64(self.id, key),
-                            u128::from,
-                            self.out,
-                        )?,
-                        Owners::U128(keys) => scan_owner_removed(
-                            self.id,
-                            keys,
-                            self.slice_owners,
-                            rows,
-                            self.expected_owner_rows,
-                            |key| owner_of(self.id, key),
-                            |key| key,
-                            self.out,
-                        )?,
-                    };
-                    Ok(Some(result))
-                }
-            }
             if let Some(expected_owner_rows) = update.rows.len().checked_sub(keyed_present)
-                && let Some((owners_same, all_matched)) = update.rows.visit(MixedOwnerRemoved {
+                && let Some((owners_same, all_matched)) = owner_removed(
                     id,
                     owners,
                     slice_owners,
+                    row_keys(&update.rows, keys)?,
                     expected_owner_rows,
                     out,
-                })?
+                )?
             {
                 if out.len() > 1 {
                     out.sort_unstable();
@@ -1924,50 +1934,8 @@ fn removed(
     if let Some(owners) = owners.filter(|_| owner_slice(update)) {
         let slice_owners = update.owners();
         if slice_owners.windows(2).all(|pair| pair[0] < pair[1]) {
-            struct OwnerRemoved<'a> {
-                id: TableId,
-                owners: &'a Owners,
-                slice_owners: &'a [u32],
-                out: &'a mut Vec<u128>,
-            }
-            impl RowsVisit for OwnerRemoved<'_> {
-                type Output = io::Result<Option<bool>>;
-
-                fn rows<R: RowCodec>(self, rows: &[R]) -> Self::Output {
-                    if !rows.windows(2).all(|pair| pair[0].key() < pair[1].key()) {
-                        return Ok(None);
-                    }
-                    let (same, _) = match self.owners {
-                        Owners::U64(keys) => scan_owner_removed(
-                            self.id,
-                            keys,
-                            self.slice_owners,
-                            rows,
-                            rows.len(),
-                            |key| owner_of_u64(self.id, key),
-                            u128::from,
-                            self.out,
-                        )?,
-                        Owners::U128(keys) => scan_owner_removed(
-                            self.id,
-                            keys,
-                            self.slice_owners,
-                            rows,
-                            rows.len(),
-                            |key| owner_of(self.id, key),
-                            |key| key,
-                            self.out,
-                        )?,
-                    };
-                    Ok(Some(same))
-                }
-            }
-            if let Some(same) = update.rows.visit(OwnerRemoved {
-                id,
-                owners,
-                slice_owners,
-                out,
-            })? {
+            let rows = row_keys(&update.rows, keys)?;
+            if let Some((same, _)) = owner_removed(id, owners, slice_owners, rows, rows.len(), out)? {
                 return Ok(SliceCheck {
                     same,
                     keys_unchanged: true,
@@ -2023,30 +1991,12 @@ fn removed(
             .windows(2)
             .all(|pair| pair[0].end <= pair[1].start)
     {
-        struct RangedRemoved<'a> {
-            owners: &'a Owners,
-            ranges: &'a [std::ops::Range<u128>],
-            out: &'a mut Vec<u128>,
-        }
-        impl RowsVisit for RangedRemoved<'_> {
-            type Output = io::Result<Option<bool>>;
-
-            fn rows<R: RowCodec>(self, rows: &[R]) -> Self::Output {
-                match self.owners {
-                    Owners::U64(keys) => {
-                        scan_ranged_removed(keys, self.ranges, rows, u128::from, self.out)
-                    }
-                    Owners::U128(keys) => {
-                        scan_ranged_removed(keys, self.ranges, rows, |key| key, self.out)
-                    }
-                }
-            }
-        }
-        if let Some(same) = update.rows.visit(RangedRemoved {
-            owners,
-            ranges: &update.ranges,
-            out,
-        })? {
+        let rows = row_keys(&update.rows, keys)?;
+        let same = match owners {
+            Owners::U64(keys) => scan_ranged_removed(keys, &update.ranges, rows, u128::from, out)?,
+            Owners::U128(keys) => scan_ranged_removed(keys, &update.ranges, rows, |key| key, out)?,
+        };
+        if let Some(same) = same {
             return Ok(SliceCheck {
                 same,
                 keys_unchanged: true,
@@ -2093,7 +2043,7 @@ struct Visit<'a> {
 impl<'a> Visit<'a> {
     fn same(self) -> io::Result<TableHour> {
         let read = self.read;
-        self.write::<Never>(Native::Same {
+        self.write(Native::Same {
             read,
             sample: Sample::FromReadBit,
         })
@@ -2101,7 +2051,7 @@ impl<'a> Visit<'a> {
 
     fn unavailable(self, reason: &str) -> io::Result<TableHour> {
         let read = self.read;
-        self.write::<Never>(Native::Unavailable {
+        self.write(Native::Unavailable {
             reason,
             read,
             sample: Sample::Reset,
@@ -2110,7 +2060,7 @@ impl<'a> Visit<'a> {
 
     fn not_recorded(self) -> io::Result<TableHour> {
         let read = self.read;
-        self.write::<Never>(Native::NotRecorded {
+        self.write(Native::NotRecorded {
             read,
             sample: Sample::Reset,
         })
@@ -2118,7 +2068,7 @@ impl<'a> Visit<'a> {
 
     fn view(self, view: &TableView) -> io::Result<TableHour> {
         match view {
-            TableView::Complete(rows) => rows.visit(self.with(Form::Complete)),
+            TableView::Complete(rows) => self.table(rows, Form::Complete),
             TableView::Truncated { missing, .. } if self.keyframe => {
                 let mut reason = [0_u8; 64];
                 let left = {
@@ -2131,7 +2081,7 @@ impl<'a> Visit<'a> {
                     .map_err(|_| invalid("A refusal reason is not text"))?;
                 self.unavailable(reason)
             }
-            TableView::Truncated { rows, missing } => rows.visit(self.with(Form::Truncated(*missing))),
+            TableView::Truncated { rows, missing } => self.table(rows, Form::Truncated(*missing)),
             TableView::Unavailable { reason } => self.unavailable(reason),
             TableView::NotRecorded { .. } => self.not_recorded(),
         }
@@ -2141,20 +2091,22 @@ impl<'a> Visit<'a> {
         Rows { visit: self, form }
     }
 
-    fn aligned<R: RowCodec>(self, rows: &[R], previous: &[R]) -> io::Result<TableHour> {
+    fn table(self, rows: &TableRows, form: Form<'_>) -> io::Result<TableHour> {
+        rows.capture(|rows| self.with(form).rows(rows))
+    }
+
+    fn aligned(self, rows: &dyn CaptureRows) -> io::Result<TableHour> {
         let read = self.read;
         self.write(Native::Aligned {
             rows,
-            previous,
             read,
             sample: Sample::FromReadBit,
         })
     }
 
-    fn paired<R: RowCodec>(
+    fn paired(
         self,
-        rows: &[R],
-        previous: &[R],
+        rows: &dyn CaptureRows,
         pairs: &[Pair],
         removed: &[u128],
         uniform_optional_i32: Option<(usize, Option<i32>)>,
@@ -2162,7 +2114,6 @@ impl<'a> Visit<'a> {
         let read = self.read;
         self.write(Native::Paired {
             rows,
-            previous,
             pairs,
             removed,
             uniform_optional_i32,
@@ -2171,7 +2122,7 @@ impl<'a> Visit<'a> {
         })
     }
 
-    fn write<R: RowCodec>(self, input: Native<'_, R>) -> io::Result<TableHour> {
+    fn write(self, input: Native<'_>) -> io::Result<TableHour> {
         native_columns::table_hour(self.writer, self.strings, self.cells, input)
     }
 }
@@ -2181,10 +2132,8 @@ struct Rows<'a, 'f> {
     form: Form<'f>,
 }
 
-impl RowsVisit for Rows<'_, '_> {
-    type Output = io::Result<TableHour>;
-
-    fn rows<R: RowCodec>(self, rows: &[R]) -> io::Result<TableHour> {
+impl Rows<'_, '_> {
+    fn rows(self, rows: &dyn CaptureRows) -> io::Result<TableHour> {
         let (read, sample) = (self.visit.read, Sample::FromReadBit);
         self.visit.write(match self.form {
             Form::Complete => Native::Snapshot {
@@ -2223,380 +2172,9 @@ impl RowsVisit for Rows<'_, '_> {
     }
 }
 
-#[inline]
-fn row_diff<R: RowCodec>(row: &R, previous: &R, narrow: bool) -> Option<u64> {
-    if narrow {
-        let diff = row.differing_fields(previous);
-        (diff != 0).then_some(diff)
-    } else {
-        (row != previous).then_some(u64::MAX)
-    }
-}
-
-struct ChangesUniform<'a> {
-    held: Visit<'a>,
-    pairs: &'a mut Vec<Pair>,
-    removed: &'a [u128],
-    uniform: (usize, Option<i32>),
-}
-
-impl RowsVisit for ChangesUniform<'_> {
-    type Output = io::Result<TableHour>;
-
-    fn rows<R: RowCodec>(self, rows: &[R]) -> io::Result<TableHour> {
-        let Self {
-            held,
-            pairs,
-            removed,
-            uniform,
-        } = self;
-        pairs.clear();
-        engine_allocation::reserve(pairs, rows.len())?;
-        for at in 0..rows.len() {
-            pairs.push(Pair::new(index(at)?, None));
-        }
-        held.paired(rows, &[], pairs, removed, Some(uniform))
-    }
-}
-
-struct Diff<'a> {
-    held: Visit<'a>,
-    hour: i32,
-    dense: &'a AtomicI32,
-    pairs: &'a mut Vec<Pair>,
-    removed: &'a mut Vec<u128>,
-}
-
-impl RowsPairVisit for Diff<'_> {
-    type Output = io::Result<TableHour>;
-
-    fn rows<R: RowCodec>(self, rows: &[R], last: &[R]) -> io::Result<TableHour> {
-        let Self {
-            held,
-            hour,
-            dense,
-            pairs,
-            removed,
-        } = self;
-        let aligned = || {
-            rows.len() == last.len()
-                && rows.iter().zip(last).all(|(row, last)| row.key() == last.key())
-        };
-        let dense_rows = |held: Visit<'_>| {
-            if aligned() {
-                held.aligned(rows, last)
-            } else {
-                held.with(Form::Complete).rows(rows)
-            }
-        };
-        if hour < dense.load(Ordering::Relaxed) {
-            return dense_rows(held);
-        }
-        let narrow = held.writer.kinds().len() <= 64;
-        let limit = rows.len().max(last.len()) / 4 * 3;
-        pairs.clear();
-        removed.clear();
-        let (mut at, mut before) = (0, 0);
-        let (mut newest, mut oldest) = (None, None);
-        loop {
-            let (key, old) = (rows.get(at).map(R::key), last.get(before).map(R::key));
-            let (current, held_key) = match (key, old) {
-                (None, None) => break,
-                (Some(key), Some(old)) => (
-                    Some(key).filter(|&key| key <= old),
-                    Some(old).filter(|&old| old <= key),
-                ),
-                (key, old) => (key, old),
-            };
-            if let Some(key) = current {
-                if newest.is_some_and(|newest| newest >= key) {
-                    return held.with(Form::Complete).rows(rows);
-                }
-                newest = Some(key);
-            }
-            if let Some(old) = held_key {
-                if oldest.is_some_and(|oldest| oldest >= old) {
-                    return held.with(Form::Complete).rows(rows);
-                }
-                oldest = Some(old);
-            }
-            let (row, previous) = (index(at)?, index(before)?);
-            match (current, held_key) {
-                (Some(_), Some(_)) => {
-                    if let Some(diff) = row_diff(&rows[at], &last[before], narrow) {
-                        push_item(
-                            pairs,
-                            Pair {
-                                row,
-                                previous: Some(previous),
-                                diff,
-                            },
-                        )?;
-                    }
-                    at += 1;
-                    before += 1;
-                }
-                (Some(_), None) => {
-                    push_item(pairs, Pair::new(row, None))?;
-                    at += 1;
-                }
-                (None, Some(old)) => {
-                    push_item(removed, old)?;
-                    before += 1;
-                }
-                (None, None) => unreachable!("one side has a row"),
-            }
-            if pairs.len() + removed.len() > limit {
-                dense.store(hour.saturating_add(DENSE_HOURS), Ordering::Relaxed);
-                return dense_rows(held);
-            }
-        }
-        held.paired(rows, last, pairs, removed, None)
-    }
-}
-
-struct Written<'a> {
-    held: Visit<'a>,
-    written: &'a ChangedRows,
-    pairs: &'a mut Vec<Pair>,
-}
-
-impl RowsPairVisit for Written<'_> {
-    type Output = io::Result<TableHour>;
-
-    fn rows<R: RowCodec>(self, rows: &[R], last: &[R]) -> io::Result<TableHour> {
-        let Self {
-            held,
-            written,
-            pairs,
-        } = self;
-        pairs.clear();
-        engine_allocation::reserve(pairs, written.pairs.len())?;
-        pairs.extend(
-            written
-                .pairs
-                .iter()
-                .map(|&(row, previous)| Pair::new(row, previous)),
-        );
-        held.paired(rows, last, pairs, &written.removed, None)
-    }
-}
-
-#[inline]
-fn push_item<T>(values: &mut Vec<T>, value: T) -> io::Result<()> {
-    if values.len() == values.capacity() {
-        engine_allocation::reserve(values, 1)?;
-    }
-    values.push(value);
-    Ok(())
-}
-
-fn gallop<R>(rows: &[R], holds: impl Fn(&R) -> bool) -> usize {
-    let mut low = 0;
-    let mut high = 1;
-    while high <= rows.len() && holds(&rows[high - 1]) {
-        low = high;
-        high = high.saturating_mul(2);
-    }
-    low + rows[low..high.min(rows.len())].partition_point(holds)
-}
-
-fn merge_slice_diff<R: RowCodec>(
-    rows: &[R],
-    new_span: std::ops::Range<usize>,
-    last: &[R],
-    old_span: std::ops::Range<usize>,
-    narrow: bool,
-    pairs: &mut Vec<Pair>,
-    removed: &mut Vec<u128>,
-) -> io::Result<()> {
-    let mut at = new_span.start;
-    let mut before = old_span.start;
-    while at < new_span.end && before < old_span.end {
-        match rows[at].key().cmp(&last[before].key()) {
-            std::cmp::Ordering::Equal => {
-                if let Some(diff) = row_diff(&rows[at], &last[before], narrow) {
-                    push_item(
-                        pairs,
-                        Pair {
-                            row: index(at)?,
-                            previous: Some(index(before)?),
-                            diff,
-                        },
-                    )?;
-                }
-                at += 1;
-                before += 1;
-            }
-            std::cmp::Ordering::Less => {
-                push_item(pairs, Pair::new(index(at)?, None))?;
-                at += 1;
-            }
-            std::cmp::Ordering::Greater => {
-                push_item(removed, last[before].key())?;
-                before += 1;
-            }
-        }
-    }
-    while at < new_span.end {
-        push_item(pairs, Pair::new(index(at)?, None))?;
-        at += 1;
-    }
-    while before < old_span.end {
-        push_item(removed, last[before].key())?;
-        before += 1;
-    }
-    Ok(())
-}
-
-struct SliceDiff<'a> {
-    id: TableId,
-    update: &'a SliceUpdate,
-    held: Visit<'a>,
-    pairs: &'a mut Vec<Pair>,
-    removed: &'a mut Vec<u128>,
-    uniform_optional_i32: Option<(usize, Option<i32>)>,
-}
-
-impl RowsPairVisit for SliceDiff<'_> {
-    type Output = io::Result<TableHour>;
-
-    fn rows<R: RowCodec>(self, rows: &[R], last: &[R]) -> io::Result<TableHour> {
-        let Self {
-            id,
-            update,
-            held,
-            pairs,
-            removed,
-            uniform_optional_i32,
-        } = self;
-        let narrow = held.writer.kinds().len() <= 64;
-        pairs.clear();
-        removed.clear();
-        if !update.ranges.is_empty() {
-            let (mut old_cursor, mut new_cursor) = (0, 0);
-            for range in &update.ranges {
-                let old_start =
-                    old_cursor + gallop(&last[old_cursor..], |row| row.key() < range.start);
-                let old_end = old_start + gallop(&last[old_start..], |row| row.key() < range.end);
-                old_cursor = old_end;
-                let new_start =
-                    new_cursor + gallop(&rows[new_cursor..], |row| row.key() < range.start);
-                let new_end = new_start + gallop(&rows[new_start..], |row| row.key() < range.end);
-                new_cursor = new_end;
-                merge_slice_diff(
-                    rows,
-                    new_start..new_end,
-                    last,
-                    old_start..old_end,
-                    narrow,
-                    pairs,
-                    removed,
-                )?;
-            }
-        } else if !update.keys.is_empty() || !update.owners.is_empty() {
-            let (mut old_cursor, mut new_cursor) = (0, 0);
-            let (mut owner_at, mut key_at) = (0, 0);
-            loop {
-                let next_owner = update.owners.get(owner_at).copied();
-                let next_key = update.keys.get(key_at).copied();
-                let take_owner = match (next_owner, next_key) {
-                    (None, None) => break,
-                    (Some(_), None) => true,
-                    (None, Some(_)) => false,
-                    (Some(owner), Some(key)) => owner < owner_of(id, key),
-                };
-                if take_owner {
-                    let owner = update.owners[owner_at];
-                    owner_at += 1;
-                    let old_start = old_cursor
-                        + gallop(&last[old_cursor..], |row| owner_of(id, row.key()) < owner);
-                    let old_end = old_start
-                        + gallop(&last[old_start..], |row| owner_of(id, row.key()) <= owner);
-                    old_cursor = old_end;
-                    let new_start = new_cursor
-                        + gallop(&rows[new_cursor..], |row| owner_of(id, row.key()) < owner);
-                    let new_end = new_start
-                        + gallop(&rows[new_start..], |row| owner_of(id, row.key()) <= owner);
-                    new_cursor = new_end;
-                    merge_slice_diff(
-                        rows,
-                        new_start..new_end,
-                        last,
-                        old_start..old_end,
-                        narrow,
-                        pairs,
-                        removed,
-                    )?;
-                } else {
-                    let key = update.keys[key_at];
-                    key_at += 1;
-                    old_cursor += gallop(&last[old_cursor..], |row| row.key() < key);
-                    let before = (old_cursor < last.len() && last[old_cursor].key() == key)
-                        .then_some(old_cursor);
-                    new_cursor += gallop(&rows[new_cursor..], |row| row.key() < key);
-                    let at = (new_cursor < rows.len() && rows[new_cursor].key() == key)
-                        .then_some(new_cursor);
-                    match (at, before) {
-                        (Some(at), Some(before)) => {
-                            if let Some(diff) = row_diff(&rows[at], &last[before], narrow) {
-                                push_item(
-                                    pairs,
-                                    Pair {
-                                        row: index(at)?,
-                                        previous: Some(index(before)?),
-                                        diff,
-                                    },
-                                )?;
-                            }
-                        }
-                        (Some(at), None) => {
-                            push_item(pairs, Pair::new(index(at)?, None))?;
-                        }
-                        (None, Some(_)) => {
-                            push_item(removed, key)?;
-                        }
-                        (None, None) => {}
-                    }
-                }
-            }
-        }
-        held.paired(rows, last, pairs, removed, uniform_optional_i32)
-    }
-}
-
 fn index(at: usize) -> io::Result<u32> {
     u32::try_from(at).map_err(|_| invalid("A table holds more than 2^32 rows"))
 }
-
-struct Compared<'a> {
-    held: Visit<'a>,
-    indices: &'a [usize],
-    pairs: &'a mut Vec<Pair>,
-}
-
-impl RowsPairVisit for Compared<'_> {
-    type Output = io::Result<TableHour>;
-
-    fn rows<R: RowCodec>(self, rows: &[R], last: &[R]) -> io::Result<TableHour> {
-        let Self {
-            held,
-            indices,
-            pairs,
-        } = self;
-        if indices.len() != rows.len() || indices.iter().any(|&before| before >= last.len()) {
-            return Err(invalid("A compared change names no baseline row"));
-        }
-        pairs.clear();
-        engine_allocation::reserve(pairs, rows.len())?;
-        for (at, &before) in indices.iter().enumerate() {
-            pairs.push(Pair::new(index(at)?, Some(index(before)?)));
-        }
-        held.paired(rows, last, pairs, &[], None)
-    }
-}
-
-type Never = replay_data::rows::ClockRow;
 
 fn invalid(what: &'static str) -> io::Error {
     if engine_allocation::capture_active() {
