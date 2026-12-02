@@ -15,6 +15,7 @@ default = ["local_subunit_changes"]
 local_subunit_changes = []
 
 [dependencies]
+engine-native-intelligence.workspace = true
 engine-native-memory.workspace = true
 engine-allocation.workspace = true
 engine-deployment.workspace = true

@@ -3339,7 +3339,7 @@ impl Captured {
     #[cfg(test)]
     pub(crate) fn capture_tables_all(
         &mut self,
-        memory: &impl Memory,
+        memory: &engine_native_memory::test_memory::TestMemory<'_>,
         base: usize,
         game_state: usize,
         current_hour: i32,
@@ -3434,7 +3434,7 @@ impl Captured {
     #[cfg(test)]
     pub(crate) fn capture(
         &mut self,
-        memory: &impl Memory,
+        memory: &engine_native_memory::test_memory::TestMemory<'_>,
         base: usize,
         game_state: usize,
         current_hour: i32,

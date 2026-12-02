@@ -695,6 +695,7 @@ mod fanout_tests {
 mod overlap_tests {
     use super::*;
     use std::sync::{atomic::AtomicUsize, mpsc};
+    use engine_native_memory::test_memory::TestMemory;
     struct NoReads;
     impl engine_native_memory::Memory for NoReads {
         fn copy(&self, _: usize, _: &mut [u8]) -> bool {
@@ -728,7 +729,7 @@ mod overlap_tests {
             dispatch.arm(&pool);
             let calls = Arc::new(AtomicUsize::new(0));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                dispatch.during(Work::Probe(Arc::clone(&calls)), &NoReads, 0, &mut || {
+                dispatch.during(Work::Probe(Arc::clone(&calls)), &TestMemory::new(&NoReads), 0, &mut || {
                     start
                         .recv_timeout(collector_test_support::TEST_HANG_GUARD)
                         .unwrap();
@@ -771,7 +772,7 @@ mod overlap_tests {
         let mut parent = 0;
         let returned = dispatch.beside(
             Work::Probe(Arc::clone(&calls)),
-            &NoReads,
+            &TestMemory::new(&NoReads),
             0,
             collector_workers::hour_stages::Part::ProjectsRestWait,
             &mut || {
@@ -793,7 +794,7 @@ mod overlap_tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let returned = alone.beside(
             Work::Probe(Arc::clone(&calls)),
-            &NoReads,
+            &TestMemory::new(&NoReads),
             0,
             collector_workers::hour_stages::Part::ProjectsRestWait,
             &mut || assert_eq!(calls.load(Ordering::Acquire), 1),
@@ -808,7 +809,7 @@ mod overlap_tests {
         dispatch.arm(&pool);
         let calls = Arc::new(AtomicUsize::new(0));
         collector_test_support::with_allocations_denied(|| {
-            dispatch.during(Work::Probe(Arc::clone(&calls)), &NoReads, 0, &mut || {
+            dispatch.during(Work::Probe(Arc::clone(&calls)), &TestMemory::new(&NoReads), 0, &mut || {
                 assert_eq!(calls.load(Ordering::Acquire), 1);
             });
         });
