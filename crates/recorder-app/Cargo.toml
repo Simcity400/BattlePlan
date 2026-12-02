@@ -116,3 +116,4 @@ test-unify = { workspace = true }
 unify-getrandom = { workspace = true }
 unify-mio = { workspace = true }
 unify-naga = { workspace = true }
+unify-x11rb = { workspace = true }
