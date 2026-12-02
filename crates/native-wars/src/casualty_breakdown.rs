@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -328,9 +329,9 @@ impl CasualtyBreakdownFold {
                 }
             }
             for (key, (taken_a, taken_b)) in present {
-                if !self.lives.contains_key(&key) {
+                if let Entry::Vacant(slot) = self.lives.entry(key) {
                     let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
-                    self.lives.insert(key, LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false });
+                    slot.insert(LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false });
                     changed = true;
                 }
             }
