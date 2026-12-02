@@ -71,7 +71,6 @@ pub const UNSUPPORTED_CAUSE: &str = "Some of this country's building damage has 
 pub const UNATTRIBUTED_TAKEN: &str = "Some bombing damage had no resolved victim";
 pub const UNATTRIBUTED_DEALT: &str = "Some bombing damage had no recorded attacker";
 pub const BUILDING_UNSPELLED: &str = "Building type is not spelled by the recorded lexical dictionary";
-const STATE_NOT_TEXT: &str = "State name is not valid UTF-8 text";
 const DAMAGE_OUT_OF_RANGE: &str = "Bombing damage could not be represented as a fixed-point number";
 
 fn state_columns() -> Vec<Column> {
@@ -106,34 +105,7 @@ fn fixed7(raw: i128, partial: Option<&str>) -> Value {
     }
 }
 
-pub fn state_template_name(state: u32, names: &Names, definitions: &Definitions) -> TextValue {
-    let fallback = |why: &str| partial_text(&format!("State {state}"), why);
-    match definitions.state(state) {
-        Ok(Some(def)) => match def.name_key {
-            Ok(key) => match names.text(&key) {
-                TextValue::Known(text) => TextValue::Known(text),
-                TextValue::Partial { reason, .. }
-                | TextValue::NotRecorded(reason)
-                | TextValue::NotApplicable(reason)
-                | TextValue::Pending(reason) => fallback(reason.as_str()),
-            },
-            Err(why) => fallback(&why),
-        },
-        Ok(None) => fallback(&format!("State {state} is absent from the recording's content definitions")),
-        Err(why) => fallback(&why),
-    }
-}
-
-pub fn state_name(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &Names, definitions: &Definitions) -> TextValue {
-    match [custom, owner].into_iter().flatten().find(|name| !name.is_empty()) {
-        Some(name) => std::str::from_utf8(name)
-            .ok()
-            .filter(|text| !text.chars().any(char::is_control))
-            .and_then(|text| Text::new(text.trim()).ok())
-            .map_or_else(|| partial_text(&format!("State {state}"), STATE_NOT_TEXT), TextValue::Known),
-        None => state_template_name(state, names, definitions),
-    }
-}
+pub use dataset::definitions::{state_name, state_template_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum RowId {

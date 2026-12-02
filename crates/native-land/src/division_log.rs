@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use dataset::definitions::Definitions;
-use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::definitions::{Definitions, ProvinceNameQuery};
+use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
 use dataset::log::{Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use replay_data::rows::{DivisionDeletionDisposition as Disposition, DivisionEventRow, EquipmentDestructionCause as Cause, NameOperands, TableId, TagHolderRow};
 use widget_core::model::Cell;
-use widget_core::{Bound, Text, TextValue, Value};
+use widget_core::{TextValue, Value};
 
 use crate::division_name;
 use crate::template;
@@ -68,7 +68,7 @@ const INPUTS: [Input; 7] = [
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
     Input { table: TableId::Provinces, columns: &["state"], keyed: true },
     Input { table: TableId::ProvinceNames, columns: &["name"], keyed: true },
-    Input { table: TableId::States, columns: &["custom_name", "owner_name"], keyed: true },
+    Input { table: TableId::States, columns: &["owner", "custom_name", "owner_name"], keyed: true },
     Input { table: TableId::DivisionEvents, columns: &EVENT_FIELDS, keyed: false },
 ];
 
@@ -124,87 +124,82 @@ pub fn event_status(kind: u8, disposition: Option<i64>, cause: Option<i64>) -> T
     }
 }
 
-pub fn resolve_place(
-    province: Option<u32>,
-    provinces: &In<'_>,
-    province_state_col: usize,
-    province_names: &In<'_>,
-    province_name_col: usize,
-    states: &In<'_>,
-    state_custom_col: usize,
-    state_owner_col: usize,
-    names: &Names,
-    definitions: &Definitions,
-) -> TextValue {
-    let Some(province) = province else {
+pub struct PlaceTables<'a> {
+    pub holding: &'a Holding,
+    pub links: &'a In<'a>,
+    pub link_col: usize,
+    pub provinces: &'a In<'a>,
+    pub province_state_col: usize,
+    pub province_names: &'a In<'a>,
+    pub province_name_col: usize,
+    pub states: &'a In<'a>,
+    pub state_owner_country_col: usize,
+    pub state_custom_col: usize,
+    pub state_owner_col: usize,
+}
+
+pub fn resolve_place(province: Option<u32>, tables: &PlaceTables<'_>, names: &Names, definitions: &Definitions) -> TextValue {
+    let Some(province) = province.filter(|&p| p != 0) else {
         return TextValue::NotRecorded(reason(NO_PLACE));
     };
-    if province_names.complete()
-        && let Some(row) = province_names.find(u128::from(province))
-        && let Some(raw) = province_names.text(province_name_col, row)
-        && !raw.is_empty()
-        && let Ok(text) = std::str::from_utf8(raw)
-        && let Ok(valid) = Text::new(text)
+    let rename = tables
+        .province_names
+        .complete()
+        .then(|| tables.province_names.find(u128::from(province)).and_then(|row| tables.province_names.text(tables.province_name_col, row)))
+        .flatten();
+    let state = tables
+        .provinces
+        .complete()
+        .then(|| {
+            tables
+                .provinces
+                .find(u128::from(province))
+                .and_then(|row| tables.provinces.number(tables.province_state_col, row))
+                .and_then(|s| u32::try_from(s).ok())
+                .filter(|&s| s != 0)
+        })
+        .flatten();
+    let (state_custom, state_owner, vp_tag) = if let Some(state_id) = state
+        && tables.states.complete()
+        && let Some(row) = tables.states.find(u128::from(state_id))
     {
-        return TextValue::Known(valid);
-    }
-    let state_id = if provinces.complete() {
-        provinces
-            .find(u128::from(province))
-            .and_then(|row| provinces.number(province_state_col, row))
-            .and_then(|s| u32::try_from(s).ok())
-            .filter(|&s| s != 0)
+        let custom = tables.states.text(tables.state_custom_col, row);
+        let owner_name = tables.states.text(tables.state_owner_col, row);
+        let vp_tag = tables
+            .states
+            .number(tables.state_owner_country_col, row)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&id| id != 0)
+            .and_then(|id| {
+                tables
+                    .links
+                    .complete()
+                    .then(|| tables.links.find(u128::from(id)).and_then(|lr| tables.links.number(tables.link_col, lr)).and_then(|s| u32::try_from(s).ok()))
+                    .flatten()
+                    .or_else(|| tables.holding.slots_of_id(id).find(|&s| tables.holding.held(s)))
+            })
+            .and_then(|slot| match tables.holding.holder(slot)? {
+                Holder::One { tag, .. } => Some(tag),
+                Holder::Many(_) => None,
+            });
+        (custom, owner_name, vp_tag)
     } else {
-        None
+        (None, None, None)
     };
-    if let Some(state) = state_id {
-        if states.complete()
-            && let Some(row) = states.find(u128::from(state))
-        {
-            for col in [state_custom_col, state_owner_col] {
-                if let Some(raw) = states.text(col, row)
-                    && !raw.is_empty()
-                    && let Ok(text) = std::str::from_utf8(raw)
-                    && let Ok(valid) = Text::new(text)
-                {
-                    return TextValue::Known(valid);
-                }
-            }
-        }
-        if let Ok(Some(def)) = definitions.state(state)
-            && let Ok(key) = def.name_key
-            && let TextValue::Known(valid) = names.text(&key)
-        {
-            return TextValue::Known(valid);
-        }
-        let why = match definitions.state(state) {
-            Ok(Some(def)) => match def.name_key {
-                Ok(key) => match names.text(&key) {
-                    TextValue::Partial { reason, .. }
-                    | TextValue::NotRecorded(reason)
-                    | TextValue::NotApplicable(reason)
-                    | TextValue::Pending(reason) => reason.as_str().to_owned(),
-                    TextValue::Known(_) => String::new(),
-                },
-                Err(why) => why,
-            },
-            Ok(None) => format!("State {state} is absent from the recording's content definitions"),
-            Err(why) => why,
-        };
-        return match Text::new(format!("Province {province}")) {
-            Ok(text) => TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
-            Err(_) => TextValue::NotRecorded(reason(&why)),
-        };
-    }
-    let why = if !provinces.complete() {
-        provinces.refusal(TableId::Provinces)
-    } else {
-        format!("Province {province} has no recorded state name")
-    };
-    match Text::new(format!("Province {province}")) {
-        Ok(text) => TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason(&why)),
-    }
+    let provinces_refusal = (!tables.provinces.complete()).then(|| tables.provinces.refusal(TableId::Provinces));
+    dataset::definitions::province_name(
+        ProvinceNameQuery {
+            province,
+            rename,
+            vp_tag,
+            state,
+            state_custom,
+            state_owner,
+            provinces_refusal: provinces_refusal.as_deref(),
+        },
+        names,
+        definitions,
+    )
 }
 
 fn division_name(
@@ -227,6 +222,7 @@ struct Fields {
     link: usize,
     province_state: usize,
     province_name: usize,
+    state_owner_country: usize,
     state_custom: usize,
     state_owner: usize,
     disposition: usize,
@@ -252,6 +248,7 @@ impl Fields {
             link: fold::column(TableId::CountryLinks, "canonical_slot"),
             province_state: fold::column(TableId::Provinces, "state"),
             province_name: fold::column(TableId::ProvinceNames, "name"),
+            state_owner_country: fold::column(TableId::States, "owner"),
             state_custom: fold::column(TableId::States, "custom_name"),
             state_owner: fold::column(TableId::States, "owner_name"),
             disposition: fold::column(TableId::DivisionEvents, "disposition"),
@@ -367,18 +364,20 @@ impl Stream for DivisionLog {
                 events.number(self.fields.icon_custom, row).unwrap_or(-1),
             );
             let province = events.number(self.fields.province, row).and_then(|v| u32::try_from(v).ok());
-            let place = resolve_place(
-                province,
-                &provinces,
-                self.fields.province_state,
-                &province_names,
-                self.fields.province_name,
-                &states,
-                self.fields.state_custom,
-                self.fields.state_owner,
-                &self.names,
-                &self.definitions,
-            );
+            let place_tables = PlaceTables {
+                holding: &self.holding,
+                links: &links,
+                link_col: self.fields.link,
+                provinces: &provinces,
+                province_state_col: self.fields.province_state,
+                province_names: &province_names,
+                province_name_col: self.fields.province_name,
+                states: &states,
+                state_owner_country_col: self.fields.state_owner_country,
+                state_custom_col: self.fields.state_custom,
+                state_owner_col: self.fields.state_owner,
+            };
+            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
             let status = event_status(kind, events.number(self.fields.disposition, row), events.number(self.fields.cause, row));
             let killer_slot = events.number(self.fields.killer_slot, row).and_then(|v| u32::try_from(v).ok()).filter(|&s| s != TagHolderRow::NONE);
             let matched = events.number(self.fields.matched_deaths, row).and_then(|v| u32::try_from(v).ok());

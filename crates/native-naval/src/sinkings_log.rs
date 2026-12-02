@@ -45,7 +45,6 @@ pub const VICTIM_MISSING: &str = "Victim country was not recorded";
 pub const ATTACKER_MISSING: &str = "Killer country was not recorded";
 pub const SEA_ZONE_MISSING: &str = "Sea zone was not recorded";
 pub const CAUSE_MISSING: &str = "Sinking cause was not recorded";
-pub const PROVINCE_REGION_MISSING: &str = "Recorded definitions do not map provinces to strategic regions yet";
 pub const SUB_UNIT_FALLBACK: &str = "Recorded definitions do not carry sub-unit canonicalisation yet; showing recorded class name";
 
 pub static SINKINGS_LOG: Descriptor = Descriptor {
@@ -61,7 +60,7 @@ pub static SINKINGS_LOG: Descriptor = Descriptor {
         ColumnSpec::new("art", CellKind::Art, "The ship class icon sprite handle (GFX_unit_<class>_icon_medium) when present in the recording's sprite catalogue").label("Class icon"),
         ColumnSpec::new("victim", CellKind::Value, "The victim country's canonical holder slot at the hour the sinking was witnessed; not recorded with the reason when unlinked").label("Victim"),
         ColumnSpec::new("attacker", CellKind::Value, "The credited killer country's canonical holder slot at the hour the sinking was witnessed; empty on non-country causes, or not recorded when unlinked").label("Killer"),
-        ColumnSpec::new("sea_zone", CellKind::Text, "Sea zone where the ship sank; partial with the recorded province id until recorded definitions map provinces to strategic regions").label("Sea zone"),
+        ColumnSpec::new("sea_zone", CellKind::Text, "Sea zone where the ship sank, resolved from the recording's strategic regions and localisation; partial with the recorded province id and reason when unavailable").label("Sea zone"),
         ColumnSpec::new("cause", CellKind::Text, "What sank the ship: named killer ship, aircraft/carrier, or recorded cause text; not recorded when absent").label("Cause"),
         ColumnSpec::new(KEY_COUNTRY, CellKind::Value, "Every country involved in the sinking (victim and killer) by canonical holder slot: the column a view filters on").indexed(),
         ColumnSpec::new("battle", CellKind::Text, "Recorded naval combat handle from SunkShips.battle when non-zero; not recorded with its reason when the recording names no battle for this sinking"),
@@ -69,7 +68,7 @@ pub static SINKINGS_LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose SunkShips table is not complete or fails to decode is marked dark and placed as a gap; missing CountryLinks or LexicalTokens withhold affected country slots or class names by name while keeping the sinking; province-to-strategic-region mapping and sub-unit canonicalisation fall back honestly as partial with their reasons; session gaps reset the witnessed set and emit darkness",
+    missing: "An hour whose SunkShips table is not complete or fails to decode is marked dark and placed as a gap; missing CountryLinks or LexicalTokens withhold affected country slots or class names by name while keeping the sinking; unmapped sea zones and sub-unit canonicalisation fall back honestly as partial with their reasons; session gaps reset the witnessed set and emit darkness",
 };
 
 const SUNK_AT: usize = 0;
@@ -284,7 +283,7 @@ impl SinkingsFold {
             self.resolve_country(links, entry.attacker_country, ATTACKER_MISSING)
         };
         let sea_zone = if entry.province_present != 0 {
-            partial_text(&format!("Sea zone {}", entry.province), PROVINCE_REGION_MISSING)
+            dataset::definitions::sea_zone_name(entry.province, &self.names, &self.definitions)
         } else {
             TextValue::NotRecorded(reason(SEA_ZONE_MISSING))
         };
@@ -404,7 +403,7 @@ impl Stream for SinkingsFold {
 mod tests {
     use std::collections::BTreeMap;
 
-    use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
+    use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, StrategicRegion, TokenOf};
     use dataset::log::Filter;
     use dataset::log_read::Ask;
     use dataset::testing::{Campaign, recording, snapshot};
@@ -430,6 +429,14 @@ mod tests {
             Ok((name == "GFX_unit_zz_corveta_icon_medium").then(|| Sprite { texture: Some("zz_corveta.dds".to_owned()), frames: 1 }))
         }
 
+        fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+            Ok((id == 1).then(|| StrategicRegion { name_key: "ZZ_SEA_SOLVIK".to_owned(), sea: Ok(true), naval_terrain: None }))
+        }
+
+        fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
+            Ok((province == 42).then_some(1))
+        }
+
         fn digest(&self, hash: &mut Hasher) {
             hash.update(b"naval-sinkings-test-defs/v1");
         }
@@ -439,6 +446,7 @@ mod tests {
         let mut names = Names::default();
         names.insert("zz_corveta", "Corveta");
         names.insert("zz_mine_hit", "Naval mine");
+        names.insert("ZZ_SEA_SOLVIK", "Solvik Sound");
         Facts {
             names: Arc::new(names),
             definitions: Arc::new(Definitions::with_source(Arc::new(ShipDefs))),
@@ -525,6 +533,7 @@ mod tests {
         assert_eq!(combat_ref(newest), Err(NO_BATTLE_FOR_SINKING.to_owned()));
         assert_eq!(oldest.cells[COL_SHIP], Cell::Text(TextValue::Known(Text::new("KNS Solvik").unwrap())));
         assert_eq!(oldest.cells[COL_CLASS], Cell::Text(TextValue::Known(Text::new("Corveta").unwrap())));
+        assert_eq!(oldest.cells[COL_SEA_ZONE], Cell::Text(TextValue::Known(Text::new("Solvik Sound").unwrap())));
         assert!(matches!(&oldest.cells[COL_ART], Cell::Art(_)));
         assert_eq!(oldest.cells[COL_CAUSE], Cell::Text(TextValue::Known(Text::new("Sunk by BNS Valkor").unwrap())));
 
@@ -535,6 +544,10 @@ mod tests {
 
         let at9 = baked.page(9, Ask { offset: 0, limit: 10, filter: None });
         assert_eq!(at9.total, 3);
+        assert!(matches!(
+            &at9.rows[0].occurrence.cells[COL_SEA_ZONE],
+            Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Sea zone 45" && reason.as_str().contains("absent")
+        ));
         assert_eq!(at9.rows[0].occurrence.cells[COL_CAUSE], Cell::Text(TextValue::Known(Text::new("Aircraft from BNS Dreadwing").unwrap())));
         assert_eq!(combat_ref(&at9.rows[0].occurrence), Ok(NavalCombatRef(77)));
     }
@@ -546,6 +559,6 @@ mod tests {
         let instance = SINKINGS_LOG.instance(SINKINGS_LOG.defaults());
         bake::testing::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &instance, &[3, 7]).unwrap();
-        bake::testing::assert_pin(&campaign, reg, &instance, &[3, 7], 1, "1404 bytes 9ead8e0fdab33b307c3b17862b31ccbf43433ad178b474d612916d64c9d21de4");
+        bake::testing::assert_pin(&campaign, reg, &instance, &[3, 7], 1, "1266 bytes b3a75939cf34f639833c0c4a1876ddcaac92a6e3312edeb8f03463cbd2fb8e9b");
     }
 }

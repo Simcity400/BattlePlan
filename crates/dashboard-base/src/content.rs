@@ -171,6 +171,8 @@ struct RecordedDefinitions {
     catalogue: Loaded<Arc<crate::catalogue::Catalogue>>,
     division_names: Loaded<dashboard_text::unit_names::DivisionNameGroups>,
     medals: Loaded<content_reader_military::unit_medals::Medals>,
+    province_regions: Loaded<std::collections::BTreeMap<u32, Result<u32, String>>>,
+    province_states: Loaded<std::collections::BTreeMap<u32, Result<u32, String>>>,
 }
 
 fn loaded<T>(held: &Loaded<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
@@ -217,6 +219,8 @@ impl RecordedDefinitions {
             catalogue: Default::default(),
             division_names: Default::default(),
             medals: Default::default(),
+            province_regions: Default::default(),
+            province_states: Default::default(),
         }
     }
 
@@ -458,6 +462,53 @@ impl RecordedDefinitions {
             self.source
                 .in_scope(|| content_reader_military::unit_medals::Medals::load(layers, &|_| Some(true)))
                 .map_err(|error| format!("The recording's medal definitions are unreadable: {error}"))
+        })
+    }
+
+    fn province_regions(&self) -> Result<&std::collections::BTreeMap<u32, Result<u32, String>>, String> {
+        loaded(&self.province_regions, || {
+            let regions = loaded(&self.regions, || {
+                let layers = self.layers()?;
+                self.source
+                    .in_scope(|| strategic_regions(layers))
+                    .map_err(|error| format!("The recording's strategic regions are unreadable: {error}"))
+            })?;
+            let mut by_province = std::collections::BTreeMap::new();
+            for (&id, region) in &regions.regions {
+                for province in region.native_provinces(|_| true) {
+                    if by_province.insert(province, Ok(id)).is_some() {
+                        by_province.insert(province, Err(format!("Province {province} belongs to multiple content strategic regions")));
+                    }
+                }
+            }
+            Ok(by_province)
+        })
+    }
+
+    fn province_states(&self) -> Result<&std::collections::BTreeMap<u32, Result<u32, String>>, String> {
+        loaded(&self.province_states, || {
+            let states = loaded(&self.states, || {
+                let layers = self.layers()?;
+                let defines = self.defines()?;
+                let provinces = self.provinces()?;
+                self.source
+                    .in_scope(|| content_reader_states::states::read(layers, defines, provinces))
+                    .map(|(states, _)| states)
+                    .map_err(|error| format!("The recording's state definitions are unreadable: {error}"))
+            })?;
+            let mut by_province = std::collections::BTreeMap::new();
+            for (&id, state) in states.definitions() {
+                let mut seen = std::collections::BTreeSet::new();
+                for &province in &state.provinces {
+                    if !seen.insert(province) {
+                        continue;
+                    }
+                    if by_province.insert(province, Ok(id)).is_some() {
+                        by_province.insert(province, Err(format!("Province {province} belongs to multiple content states")));
+                    }
+                }
+            }
+            Ok(by_province)
         })
     }
 }
@@ -1011,6 +1062,14 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
 
     fn define_fixed5_array(&self, section: &str, name: &str) -> Result<Vec<i64>, String> {
         self.defines()?.fixed5_array(section, name).map_err(|error| error.to_string())
+    }
+
+    fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
+        self.province_regions()?.get(&province).cloned().transpose()
+    }
+
+    fn province_state(&self, province: u32) -> Result<Option<u32>, String> {
+        self.province_states()?.get(&province).cloned().transpose()
     }
 
     fn digest(&self, hash: &mut blake3::Hasher) {
@@ -1579,6 +1638,70 @@ mod tests {
 
         assert_eq!(defs.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS"), Ok(vec![10_000, 30_000, 75_000, 90_000]));
         assert!(defs.define_fixed5_array("NMilitary", "ZZ_ABSENT_ARRAY").is_err());
+
+        drop(source);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recorded_province_region_and_state_definitions_are_read_from_the_recordings_own_content() {
+        crate::test_fixtures::game::enter();
+        let root = std::env::temp_dir().join(format!("bp-defs-k15-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (path, options) = crate::test_fixtures::recording_with_facts(
+            &root,
+            &[
+                ("common/defines/zz.lua", "NDefines={NBuildings={MAX_BUILDING_LEVELS=19}}"),
+                ("map/default.map", "definitions = \"definition.csv\"\nprovinces = \"provinces.bmp\"\nterrain = \"terrain.bmp\"\nrivers = \"rivers.bmp\"\nheightmap = \"heightmap.bmp\"\ntree_definition = \"trees.bmp\"\n"),
+                ("map/definition.csv", "0;0;0;0;land;false;unknown;0\n1;10;0;0;sea;false;ocean;0\n2;20;0;0;land;true;plains;1\n3;30;0;0;sea;false;ocean;0\n4;40;0;0;land;false;plains;1\n"),
+                (
+                    "map/strategicregions/01_zz.txt",
+                    "strategic_region={ id=1 name=\"ZZ_SEA_ONE\" provinces={ 1 3 } }\n\
+                     strategic_region={ id=2 name=\"ZZ_LAND_TWO\" provinces={ 2 3 } }\n",
+                ),
+                ("history/states/10-zz.txt", "state={ id=10 name=\"ZZ_STATE_TEN\" provinces={ 2 } }\n"),
+                (
+                    "localisation/english/zz_l_english.yml",
+                    "\u{feff}l_english:\n\
+                     ZZ_SEA_ONE:0 \"Solvik Sound\"\n\
+                     ZZ_STATE_TEN:0 \"Zed Valley\"\n\
+                     KQA_VICTORY_POINTS_2:0 \"Korr Citadel\"\n\
+                     VICTORY_POINTS_2:0 \"Plain Citadel\"\n",
+                ),
+            ],
+        );
+        let key = crate::SourceKey { source_id: "definitions-k15-test".into(), revision: path.display().to_string() };
+        let source = std::sync::Arc::new(crate::Source::open_choosing(key, path, &std::collections::BTreeMap::new(), &std::sync::atomic::AtomicBool::new(false)).unwrap());
+        let defs = super::definitions(&source, Some(&options));
+        let names = super::names(&source, Some(&options));
+
+        assert_eq!(defs.province_strategic_region(1), Ok(Some(1)));
+        assert_eq!(defs.province_strategic_region(2), Ok(Some(2)));
+        assert!(defs.province_strategic_region(3).unwrap_err().contains("multiple content strategic regions"));
+        assert_eq!(defs.province_strategic_region(4), Ok(None));
+
+        assert_eq!(defs.province_state(2), Ok(Some(10)));
+        assert_eq!(defs.province_state(1), Ok(None));
+        assert_eq!(defs.province_state(4), Ok(None));
+
+        assert_eq!(dataset::definitions::sea_zone_name(1, &names, &defs).text().map(|t| t.as_str()), Some("Solvik Sound"));
+        assert!(matches!(
+            dataset::definitions::sea_zone_name(3, &names, &defs),
+            widget_core::TextValue::Partial { text, reason, .. } if text.as_str() == "Sea zone 3" && reason.as_str().contains("multiple")
+        ));
+        assert_eq!(
+            dataset::definitions::province_name(dataset::definitions::ProvinceNameQuery { province: 2, vp_tag: Some("KQA"), ..Default::default() }, &names, &defs)
+                .text()
+                .map(|t| t.as_str()),
+            Some("Korr Citadel")
+        );
+        assert_eq!(
+            dataset::definitions::province_name(dataset::definitions::ProvinceNameQuery { province: 1, ..Default::default() }, &names, &defs)
+                .text()
+                .map(|t| t.as_str()),
+            Some("Solvik Sound")
+        );
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
