@@ -131,6 +131,9 @@ fn run_chrome(
         announcement: None,
         map_access: None,
         aircraft: Some(picker.view(status, flags)),
+        icon_menu: None,
+        pointer: None,
+        details: &[],
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
