@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
+
 pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
@@ -438,6 +440,16 @@ impl Map {
         for id in held.textures.0.free.drain() {
             renderer.free_texture(&id);
         }
+    }
+
+    pub fn battle(&self, battle: crate::battle::Battle, target_format: wgpu::TextureFormat, wake: impl Fn() + Send + Sync + 'static) -> Result<crate::battle::View, String> {
+        let held = self.0.as_ref().expect("held until dropped");
+        let (content, replay) = held.viewer.battle_source().ok_or(BATTLE_WAITS)?;
+        Ok(crate::battle::View::open(content, replay, battle, (held.state.device.clone(), held.state.queue.clone()), target_format, Arc::new(wake)))
+    }
+
+    pub fn holds(&self, battle: &crate::battle::View) -> bool {
+        self.0.as_ref().and_then(|held| held.viewer.battle_source()).is_some_and(|(content, _)| battle.same_content(&content))
     }
 
     pub fn sound(&mut self, on: bool) {

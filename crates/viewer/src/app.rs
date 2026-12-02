@@ -2661,6 +2661,10 @@ impl Viewer {
         Some((continuity, restart))
     }
 
+    pub(crate) fn battle_source(&self) -> Option<(Arc<crate::document::Content>, Arc<replay::campaign::Replay>)> {
+        self.document.as_ref().map(|document| (Arc::clone(&document.content), document.playback.replay_handle()))
+    }
+
     pub(crate) fn reported_error(&self) -> Option<&str> {
         self.error
             .as_deref()

@@ -22,6 +22,7 @@ mod counter_integration_tests;
 use viewer_playback::document;
 mod dump_head;
 use viewer_runtime::errors::invalid;
+pub mod battle;
 pub mod embed;
 pub mod follow;
 use viewer_playback::engaged_index;
