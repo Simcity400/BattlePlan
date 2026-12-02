@@ -18,7 +18,7 @@ test-support = ["batch-fallback-test-counts", "engine-allocation/test-support"]
 [dependencies]
 engine-allocation.workspace = true
 engine-sites.workspace = true
-game-model.workspace = true
+game-base.workspace = true
 
 [dev-dependencies]
 engine-allocation = { workspace = true, features = ["test-support"] }

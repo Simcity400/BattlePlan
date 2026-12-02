@@ -57,7 +57,7 @@ pub struct Row {
     pub efficiency_raw: i64,
 }
 
-pub use game_model::production::efficiency_average;
+pub use game_base::production::efficiency_average;
 
 #[derive(Debug, Default)]
 pub struct Defines(Option<[i32; 6]>);

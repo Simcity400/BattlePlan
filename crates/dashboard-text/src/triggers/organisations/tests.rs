@@ -12,8 +12,8 @@ use replay_data::rows::{
 const RECURSIVE: u64 = 10 << 32 | 79;
 const GUARDED: u64 = 11 << 32 | 79;
 const UNSELECTED: u32 = 0x4c17;
-const NOW: i32 = game_model::calendar::HOUR_EPOCH + 1003 * 24 + 1;
-const SET: i32 = game_model::calendar::HOUR_EPOCH + 1000 * 24 + 5;
+const NOW: i32 = game_base::calendar::HOUR_EPOCH + 1003 * 24 + 1;
+const SET: i32 = game_base::calendar::HOUR_EPOCH + 1000 * 24 + 5;
 
 const TOKENS: [(u32, &str); 13] = [
     (10, "synthetic_project"),

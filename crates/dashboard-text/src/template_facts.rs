@@ -40,7 +40,7 @@ impl TemplateNaming {
         match self {
             Self::Text(text) => Ok(text.clone()),
             Self::Localised { tag, key } => {
-                let chosen = game_model::country_keys::chosen(tag, key, |qualified| loc.get(qualified).is_some());
+                let chosen = game_base::country_keys::chosen(tag, key, |qualified| loc.get(qualified).is_some());
                 loc.localise_with(chosen.as_bytes(), &[]).map_err(|e| e.to_string())
             }
         }

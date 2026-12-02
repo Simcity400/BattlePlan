@@ -46,7 +46,7 @@ impl<'a> Snapshot<'a> {
 }
 
 pub fn share(friendly: i64, enemy: i64) -> Fact<i64> {
-    game_model::naval_supremacy::share(friendly, enemy).map_err(str::to_owned)
+    game_base::naval_supremacy::share(friendly, enemy).map_err(str::to_owned)
 }
 
 pub fn regional_rows(frame: &DecodedFrame, region: u32) -> Fact<Vec<&NavalSupremacyRow>> {
@@ -338,11 +338,11 @@ pub fn raw_roster(frame: &DecodedFrame, viewer: u32, kind: u8) -> Fact<Vec<u32>>
 }
 
 pub fn quotient(numerator: i64, denominator: i64) -> Fact<i64> {
-    game_model::naval_supremacy::quotient(numerator, denominator).map_err(str::to_owned)
+    game_base::naval_supremacy::quotient(numerator, denominator).map_err(str::to_owned)
 }
 
 pub fn control(friendly: i64, enemy: i64, minimum: i64, ratio: i64) -> Fact<u8> {
-    game_model::naval_supremacy::control(friendly, enemy, minimum, ratio).map_err(str::to_owned)
+    game_base::naval_supremacy::control(friendly, enemy, minimum, ratio).map_err(str::to_owned)
 }
 
 fn family(

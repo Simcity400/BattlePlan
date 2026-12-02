@@ -28,7 +28,7 @@ content-reader-image.workspace = true
 app-state.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
-game-model.workspace = true
+game-base.workspace = true
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "clipboard"] }
 platform.workspace = true
 pollster.workspace = true

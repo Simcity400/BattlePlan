@@ -85,8 +85,8 @@ typed_codec!(WarParticipationRow, 96, |row| (row.war_first as u128) << 64 | (row
  |row| if row.direction > 1 { Err(invalid("war participation direction outside 0/1")) } else { Ok(()) });
 
 impl WarParticipationRow {
-    pub fn scores(&self) -> game_model::war_participation::Scores {
-        game_model::war_participation::Scores {
+    pub fn scores(&self) -> game_base::war_participation::Scores {
+        game_base::war_participation::Scores {
             first: self.first_country,
             second: self.second_country,
             equipment_damage: self.equipment_damage,

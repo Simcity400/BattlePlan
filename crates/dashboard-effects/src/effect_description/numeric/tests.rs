@@ -261,7 +261,7 @@ fn intel_nonowning_target_requires_its_original_tag_bucket() {
 fn truce_rounds_days_from_current_midnight_and_uses_date_text() {
     game::enter();
     let mut fixture = fixture();
-    fixture.frame.hour = game_model::calendar::HOUR_EPOCH + 1936 * 8760 + 23;
+    fixture.frame.hour = game_base::calendar::HOUR_EPOCH + 1936 * 8760 + 23;
     fixture.catalogue.localisation = std::sync::Arc::new(
         fixture
             .catalogue

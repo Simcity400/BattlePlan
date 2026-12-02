@@ -1,4 +1,4 @@
-use game_model::calendar::{GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_NAMES, engine_hour, game_date};
+use game_base::calendar::{GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_NAMES, engine_hour, game_date};
 use scene_marks::motion::{Decimal, nice_step, ticks};
 use scene_style::TimeChartStyle;
 use widget_core::date::{day_tick, month_tick, year_tick};

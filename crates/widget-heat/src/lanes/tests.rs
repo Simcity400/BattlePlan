@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use game_model::calendar::first_hour_of_month;
+use game_base::calendar::first_hour_of_month;
 use proptest::prelude::*;
 use scene_marks::{Fades, Point, Rect, Role};
 use widget_core::model::{Codec, Model, Paint, RowKey, Valid};
@@ -907,10 +907,10 @@ fn moving_within_a_visible_target_has_bounded_work_and_no_allocations() {
 #[test]
 fn playhead_and_hover_date_chips_clear_axis_ticks_and_parts_readout_splits_share_and_side() {
     let kit = Kit::new();
-    let s = game_model::calendar::first_hour_of_month(1939, 1).unwrap();
-    let e = game_model::calendar::first_hour_of_month(1940, 1).unwrap();
-    let gap_a = game_model::calendar::first_hour_of_month(1939, 5).unwrap();
-    let gap_b = game_model::calendar::first_hour_of_month(1939, 6).unwrap();
+    let s = game_base::calendar::first_hour_of_month(1939, 1).unwrap();
+    let e = game_base::calendar::first_hour_of_month(1940, 1).unwrap();
+    let gap_a = game_base::calendar::first_hour_of_month(1939, 5).unwrap();
+    let gap_b = game_base::calendar::first_hour_of_month(1939, 6).unwrap();
     let mut b = LanesBuilder::new(e, (s, e), Scale::sequential(Format::Integer));
     b.category(Category::new("blue", "Side A", Some(Paint::Series(0))))
         .category(Category::new("red", "Side B", Some(Paint::Series(1))));

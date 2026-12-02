@@ -334,6 +334,7 @@ engine-native-intelligence = { path = "crates/engine-native-intelligence" }
 engine-native-land = { path = "crates/engine-native-land" }
 engine-native-parts = { path = "crates/engine-native-parts" }
 engine-native-memory = { path = "crates/engine-native-memory" }
+game-base = { path = "crates/game-base" }
 game-model = { path = "crates/game-model" }
 widget-bars = { path = "crates/widget-bars" }
 widget-breakdown = { path = "crates/widget-breakdown" }

@@ -1,11 +1,11 @@
 use crate::value::value_struct;
 
-pub use game_model::equipment::{
+pub use game_base::equipment::{
     VariantBonusSource, VariantMissionStats, VariantModuleMissionExclusion, VariantNamedBonus,
     VariantStatEntry,
 };
-pub type VariantDesignState = game_model::equipment::VariantDesignState<u64>;
-type NativeVariantDesignState = game_model::equipment::VariantDesignState;
+pub type VariantDesignState = game_base::equipment::VariantDesignState<u64>;
+type NativeVariantDesignState = game_base::equipment::VariantDesignState;
 value_struct!(VariantStatEntry {
     index: u32,
     value: i64

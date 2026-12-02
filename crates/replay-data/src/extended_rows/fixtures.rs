@@ -2147,7 +2147,7 @@ impl Fixture for IndustrialOrganisationDetailsRow {
                     value_raw: i64::sample(tick),
                 }],
             },
-            flags: vec![game_model::script_flag::Row {
+            flags: vec![game_base::script_flag::Row {
                 token: u32::sample(tick),
                 set_hour: i32::sample(tick),
                 value: i16::sample(tick),

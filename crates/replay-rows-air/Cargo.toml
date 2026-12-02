@@ -14,7 +14,7 @@ test-support = ["replay-rows/test-support"]
 
 [dependencies]
 engine-reference-values.workspace = true
-game-model.workspace = true
+game-base.workspace = true
 replay-rows.workspace = true
 replay-spool.workspace = true
 engine-allocation.workspace = true

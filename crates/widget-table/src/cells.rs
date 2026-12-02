@@ -14,7 +14,7 @@ use crate::model::{Kind, Mark as MarkCell, Segment, StatusMark, StockForm, Table
 use crate::order;
 
 pub fn hours_per_day() -> i32 {
-    game_model::calendar::HOURS_PER_DAY
+    game_base::calendar::HOURS_PER_DAY
 }
 
 pub fn formatted(v: &Value, format: &Format) -> Formatted {

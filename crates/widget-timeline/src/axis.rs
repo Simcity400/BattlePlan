@@ -1,4 +1,4 @@
-use game_model::calendar::{DAYS_PER_YEAR, HOURS_PER_DAY, MONTH_NAMES, first_hour_of_month, game_date};
+use game_base::calendar::{DAYS_PER_YEAR, HOURS_PER_DAY, MONTH_NAMES, first_hour_of_month, game_date};
 use widget_core::Ctx;
 use widget_core::date::{short_month, year_tick};
 

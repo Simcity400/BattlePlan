@@ -971,7 +971,7 @@ pub fn compare_camouflage(
         },
     };
     let expected = saved.and_then(|saved| {
-        game_model::acclimatization::camouflage(
+        game_base::acclimatization::camouflage(
             saved
                 .entries
                 .iter()
