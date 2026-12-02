@@ -669,11 +669,13 @@ fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
     let recording = run.recording("campaign");
     fixture::install(&run);
     let (_, x, y) = widget_centres(&run, &recording)[0];
-    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "click": { "x": x, "y": y } }), frames(1), json!({ "key": { "name": "ArrowDown" } }), frames(1)]]);
+    let steps = script([opened(&recording), vec![frames(2), json!("wait-bakes"), json!("settle"), frames(2), json!({ "click": { "x": x, "y": y } }), frames(1), json!({ "key": { "name": "ArrowDown" } }), frames(1)]]);
     let end = run.play(steps, &[]);
     let hovered = end["hovered"].as_str().unwrap_or("");
     assert!(hovered.starts_with("Widget"), "the pointer is over a widget surface: {hovered}");
     assert!(end["app"]["input"]["focus"].to_string().contains("Widget"), "the press gave the widget the keyboard: {:#}", end["app"]["input"]);
+    let said = end["accessibility"].as_array().unwrap().iter().find(|node| node["role"] == "Status").and_then(|node| node["label"].as_str()).unwrap_or_default();
+    assert!(!said.is_empty(), "the key on the baked line was announced: {:#}", end["accessibility"]);
 }
 
 fn pages_file(run: &Run, document: &app_state::layout::PagesDocument) {
