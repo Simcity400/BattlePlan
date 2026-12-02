@@ -250,5 +250,5 @@ fn naval_losses_are_a_function_of_the_recording_and_pinned() {
     let reg = Registration::Chain(&losses::DATASET);
     let instance = LOSSES.instance(LOSSES.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 9]).unwrap();
-    assert_pin(&campaign, reg, &instance, &[3, 9], 1, "PENDING");
+    assert_pin(&campaign, reg, &instance, &[3, 9], 1, "13093 bytes 0a7b44a008574cb3131864b1edd219a33fbefe3995a6467fd0895c50aff938f5");
 }

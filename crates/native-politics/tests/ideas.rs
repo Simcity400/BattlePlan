@@ -387,7 +387,7 @@ fn politics_ideas_holds_the_bakes_property_and_its_pin() {
     let campaign = campaign();
     let instance = IDEAS.instance(IDEAS.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "958 bytes 5eb1e97c967cba80f03dd3b3b6ae85d46c55e042d5a5ca15a7265a9d31e4499f");
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn politics_idea_names_holds_the_bakes_property_and_its_pin() {
     let instance = NAMES.instance(NAMES.defaults());
     bake::testing::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "9042 bytes d395f961282710472592091e0642b71922c4c358cdca2a594ecb50ca061e35a8");
 }
 
 #[test]

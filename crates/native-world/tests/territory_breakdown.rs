@@ -271,5 +271,5 @@ fn territory_regions_stored_bytes_and_version_pin() {
     let reg_ds = Registration::Chain(&territory_breakdown::DATASET);
     let inst = territory_breakdown::TERRITORY_REGIONS.instance(territory_breakdown::TERRITORY_REGIONS.defaults());
     bake::testing::check_dataset(&campaign, reg_ds, &inst, &[2, 6]).unwrap();
-    bake::testing::assert_pin(&campaign, reg_ds, &inst, &[2, 6], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, reg_ds, &inst, &[2, 6], 1, "4982 bytes 5dd6eb7172a37ca583d2f3df381956c88c7660f847d2633da1abc3df076033ca");
 }

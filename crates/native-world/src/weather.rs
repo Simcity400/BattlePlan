@@ -515,6 +515,6 @@ mod tests {
         let inst = instance();
         bake::testing::check_dataset(&camp, reg, &inst, &[5, 11, 18]).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "PENDING");
+        bake::testing::assert_pin(&camp, reg, &inst, &[5, 11, 18], 1, "4171 bytes 116715d58f7b29d677d124f41a777760fd999c38a1558e2c9a48322c685c03ca");
     }
 }

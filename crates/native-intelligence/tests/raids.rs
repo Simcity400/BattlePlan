@@ -195,7 +195,7 @@ fn raid_tally_lines_read_the_chosen_count() {
 fn raids_are_a_function_of_the_recording_and_pinned() {
     let campaign = campaign();
     let registration = Registration::Stream(&raids::DATASET);
-    for (count, digest) in [("launched", "PENDING"), ("succeeded", "PENDING")] {
+    for (count, digest) in [("launched", "4211 bytes 3b6024ccd22689300c34858875d8455207d4215a532981e2cd234d726d38240a"), ("succeeded", "4029 bytes a2ed39efd80141e572df04c7188d3235747ece8b1c387f38b9537214a19d734b")] {
         let instance = RAIDS.instance(RAIDS.params([("count", count)]).unwrap());
         bake::testing::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();
         bake::carried::check_dataset(&campaign, registration, &instance, &[6, 11, 20]).unwrap();

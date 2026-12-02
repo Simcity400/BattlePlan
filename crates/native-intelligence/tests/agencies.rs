@@ -416,6 +416,6 @@ fn intelligence_agencies_stored_bytes_and_version_pin() {
         &instance,
         &[8, 17],
         3,
-        "PENDING",
+        "7194 bytes 906cf454a748796047c70a1e1c9bda697501ba2f3ae055e8b7d5dbb05a11bcb2",
     );
 }

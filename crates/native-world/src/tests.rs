@@ -720,7 +720,7 @@ fn air_force_parts_groups_variants_by_archetype_checks_reconciliation_and_is_pin
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "air.force-parts is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "PENDING");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "17941 bytes a8ed0c64d2e52afd392e895372cf4469c0b49ec83edcd5e562991dd1bb1ed1d3");
 }
 
 #[test]
@@ -882,7 +882,7 @@ fn navy_classes_names_ship_classes_checks_reconciliation_and_is_pinned() {
     assert_eq!(rekeyed, bake::testing::stored_digest(&ordinary, registration, &instance, &[33, 70]), "naval.navy-classes is keyed by holder slot");
     bake::testing::check_dataset(&ordinary, registration, &instance, &[33, 70]).unwrap();
     bake::testing::check_dataset(&fixed, registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "PENDING");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &[33, 70], 2, "16116 bytes da3d80a0065c94c5d022a356180aedd0e31113541a3eccf8bb0e6d516bc06198");
 }
 
 #[test]

@@ -222,7 +222,7 @@ fn politics_power_balance_stored_bytes_and_version_pin() {
         &instance,
         &CUTS,
         2,
-        "PENDING",
+        "9093 bytes 2f1fffcf0e56ffd6dddb77836a85e663be98a42a8b63a03fd563f4522b39e2f2",
     );
 }
 

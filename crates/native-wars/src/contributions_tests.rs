@@ -243,7 +243,7 @@ fn war_contributions_are_keyed_by_war_and_slot_a_function_of_the_recording_and_p
     bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "PENDING");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "9417 bytes c39ac71fa68cfed3f3db57a1d7a43c026b6539a730be021e23bd938643957fe1");
 }
 
 #[test]

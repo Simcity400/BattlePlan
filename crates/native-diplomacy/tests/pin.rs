@@ -168,7 +168,7 @@ fn diplomacy_war_goals_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Chain(&native_diplomacy::war_goals::DATASET);
     let instance = native_diplomacy::war_goals::WAR_GOALS.instance(native_diplomacy::war_goals::WAR_GOALS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 2, "10383 bytes b922bc21f9e624e8569d59a1b4aa502f09ac529660e539d384022f5ee92cab2c");
 }
 
 fn synthetic_volunteers_campaign(countries: u32, hours: u32) -> Campaign {
@@ -312,7 +312,7 @@ fn diplomacy_autonomy_series_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Stream(&native_diplomacy::autonomy_series::DATASET);
     let instance = native_diplomacy::autonomy_series::AUTONOMY.instance(native_diplomacy::autonomy_series::AUTONOMY.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1660 bytes 299c5b1567658add1fd40df44f824ab9311cd3ff1e62167fd5be5516d6de5292");
 }
 
 fn synthetic_peace_campaign(countries: u32, hours: u32) -> Campaign {
@@ -356,5 +356,5 @@ fn diplomacy_peace_log_stored_bytes_and_version_pin() {
     let registration = dataset::Registration::Stream(&native_diplomacy::peace_log::DATASET);
     let instance = native_diplomacy::peace_log::PEACE_LOG.instance(native_diplomacy::peace_log::PEACE_LOG.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "6136 bytes 7b19e7d1c0b4f6f6f0a9571a5c99b73c41f6b77151ccee6334e3eb32882c1c1c");
 }
