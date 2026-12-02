@@ -93,6 +93,7 @@ fn players_clock_matches_old_campaign_clock_to_the_second_across_every_hour() {
     let campaign = command_campaign(&stretches, |_| Some(vec![(300, 5)]), &sessions, &controls, 4);
     let inst = instance();
     check_dataset(&campaign, Registration::Chain(&DATASET), &inst, &[2, 5, 8]).unwrap();
+    bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &inst, &[2, 5, 8]).unwrap();
 
     let decoded = states(&campaign, Registration::Chain(&DATASET), &inst);
 
