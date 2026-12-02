@@ -174,6 +174,7 @@ fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     assert_eq!(number(cell(at4, "MNN#1/current", focus::ROLE_AT)), Some(focus::CONTINUOUS));
     assert_eq!(why(cell(at4, "MNN#1/current", focus::LISTED_AT)).as_deref(), Some(focus::INCOMPLETE), "a list shorter than its count is not given");
     assert!(at4.table.position(&RowKey::from("MNN#1/done/0")).is_none());
+    assert_eq!(states[&10].missing, None, "the first recorded hour after a session gap is not refused");
     assert_eq!(why(cell(&states[&10], "KRR#0/done/1", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "a new stretch does not carry dates across the session gap");
 }
 
@@ -218,5 +219,5 @@ fn politics_focus_holds_the_bakes_property_and_its_pin() {
     let instance = FOCUS.instance(FOCUS.defaults());
     bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11], 1, "PENDING");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11], 1, "5418 bytes 8e38d29a9dc15553ec6b028b53fa5e149cbb1f588b8254d029b7ee7d4b0a324d");
 }

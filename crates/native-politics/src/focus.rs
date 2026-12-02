@@ -142,6 +142,7 @@ impl Focuses {
 
     fn reset(&mut self) {
         self.shown.clear();
+        self.shown.refuse(None);
         self.rows.clear();
         self.done.clear();
         self.dated.clear();
