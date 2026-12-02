@@ -3096,6 +3096,15 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("settings_page.rs", "appearance", PAGE, &[]),
     ("settings_page.rs", "map", PAGE, &[]),
     ("settings_page.rs", "prompt", PLATE, &[]),
+    ("details/aircraft.rs", "trigger", CHROME, &[]),
+    ("details/aircraft.rs", "popover", PLATE, &[]),
+    ("details/aircraft.rs", "icon_button", PLATE, &[]),
+    ("details/aircraft.rs", "header_bar", PLATE, &[]),
+    ("details/aircraft.rs", "origin_tab", PLATE, &[]),
+    ("details/aircraft.rs", "status_strip", PLATE, &[]),
+    ("details/aircraft.rs", "failure_banner", PLATE, &[]),
+    ("details/aircraft.rs", "catalogue_list", PLATE, &[]),
+    ("details/aircraft.rs", "aircraft_row", PLATE, &[]),
 ];
 
 fn functions(source: &str) -> Vec<(String, String)> {

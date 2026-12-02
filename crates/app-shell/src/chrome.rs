@@ -122,6 +122,7 @@ pub enum Act {
     StaleActivation,
     FocusWidget { placement: app_state::layout::PlacementId },
     MapAccess(egui::accesskit::ActionRequest),
+    Aircraft(crate::details::aircraft::Action),
 }
 
 impl Act {
@@ -150,6 +151,7 @@ pub struct Shown<'a> {
     pub detail: Option<&'a FailureDetail>,
     pub announcement: Option<&'a str>,
     pub map_access: Option<crate::access::MapTree<'a>>,
+    pub aircraft: Option<crate::details::aircraft::View<'a>>,
 }
 
 #[derive(Clone, Debug)]
@@ -376,6 +378,14 @@ impl Chrome {
                     }
                 }
             }
+            if let Some(aircraft) = &shown.aircraft
+                && aircraft.open
+                && shown.app.location() == Location::Map
+                && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
+                && camera.mode == app_state::map::CameraMode::Fly
+            {
+                crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, &mut acts);
+            }
             if let Some(detail) = shown.detail {
                 detail_modal(&ctx, &kit, detail, &mut acts);
             }
@@ -515,6 +525,11 @@ fn title(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, height: f32, acts: &mu
             {
                 ui.separator();
                 crate::map_controls::camera(ui, kit, camera, acts);
+                if camera.mode == app_state::map::CameraMode::Fly
+                    && let Some(aircraft) = &shown.aircraft
+                {
+                    crate::details::aircraft::trigger(ui, kit, camera, aircraft, acts);
+                }
             }
         });
     });
