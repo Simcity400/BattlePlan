@@ -590,7 +590,7 @@ impl ReadbackSlot {
         if mapped_bytes > self.byte_capacity {
             return Err(CaptureError::StagingTooSmall { required: mapped_bytes, capacity: self.byte_capacity });
         }
-        let buffer = self.ensure_idle()?;
+        let buffer = self.ensure_idle()?.clone();
         self.next_token = self.next_token.saturating_add(1);
         let token = CaptureToken(self.next_token);
         let inbox = Arc::clone(&self.inbox);

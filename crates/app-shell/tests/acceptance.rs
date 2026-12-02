@@ -4428,11 +4428,11 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     instances.push(dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
     let registered = instances.iter().map(|instance| catalogue::dataset(instance.name()).unwrap_or_else(|| panic!("{} is registered", instance.name()))).collect();
     let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
-    let opened = bake::open(Path::new(&recording), None, None).unwrap();
+    let store = bake::open(Path::new(&recording), None, None).unwrap();
     let plan = bake::Plan { instances, from: None, through: None, workers: 1, registered };
-    let baked = bake::bake(&opened, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
+    let baked = bake::bake(&store, &cache, &plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false));
     assert!(matches!(baked.ended, bake::Ended::Complete), "the bake of the faction campaign failed: {:?}", baked.ended);
-    drop(opened);
+    drop(store);
     pages_file(&run, &custom_page(vec![place_view("faction-goals", "default", 1, Cell { x: 0, y: 0, w: 8, h: 10 })]));
     let at = |hour: i32| vec![app(json!({ "Playback": { "Seek": hour } })), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
     let names = |snapshot: &Value| -> Vec<String> { widget(snapshot, 1)["semantics"].as_array().unwrap().iter().filter_map(|node| node["name"].as_str().map(str::to_owned)).collect() };
