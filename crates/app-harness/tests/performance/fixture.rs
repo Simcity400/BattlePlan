@@ -403,8 +403,11 @@ fn generic_table_state(descriptor: &Descriptor, cfg: &FixtureConfig, hour: i32, 
         let slot = i % countries;
         let other = (i + 1) % countries;
         let commander = descriptor.name == "land.leader-choices" || descriptor.name == "land.leader-career";
+        let division = descriptor.name == "land.division-choices";
         let key = if commander {
             RowKey::new((1_000 + u64::from(i)).to_string())
+        } else if division {
+            RowKey::new(u64::from(i).to_string())
         } else if descriptor.name == "land.army" || descriptor.name == "world.factories" || descriptor.name == "wars.factions" {
             RowKey::new(format!("{}#{slot}", tag_for(slot)))
         } else if has_from_to || has_subject_overlord {
@@ -423,7 +426,8 @@ fn generic_table_state(descriptor: &Descriptor, cfg: &FixtureConfig, hour: i32, 
             .columns
             .iter()
             .map(|spec| match spec.key {
-                "kind" | "serving" if commander => known_val(1, spec.decimals),
+                "kind" if commander => known_val(1, spec.decimals),
+                "serving" if commander || division => known_val(1, spec.decimals),
                 _ => cell_for_column(spec, i, row_hour, cfg, 100 + delta_seed),
             })
             .collect();
@@ -686,7 +690,10 @@ pub fn default_options(view: &'static View, country: &str) -> Options {
             match spec.kind {
                 OptionKind::Country => given.push((spec.name.to_owned(), OptionValue::Country(Some(Arc::from(country))))),
                 OptionKind::Countries => given.push((spec.name.to_owned(), OptionValue::Countries(vec![Arc::from(country)]))),
-                OptionKind::Row(_) => given.push((spec.name.to_owned(), OptionValue::Row(Some(Arc::from("faction#0"))))),
+                OptionKind::Row(choices) => {
+                    let key = if choices.dataset.name == "land.division-choices" { "0" } else { "faction#0" };
+                    given.push((spec.name.to_owned(), OptionValue::Row(Some(Arc::from(key)))));
+                }
                 OptionKind::Rows(_) => given.push((spec.name.to_owned(), OptionValue::Rows(vec![Arc::from("faction#0")]))),
                 _ => {}
             }
