@@ -112,7 +112,7 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
             Cell::Art(art) => Who::new(text(&cells[ledger::EQUIPMENT])).art(art.clone()),
             _ => Who::new(text(&cells[ledger::EQUIPMENT])),
         };
-        let mut r = t
+        let r = t
             .row(&key)
             .hour(when(&cells[ledger::DATE]))
             .at(date, when(&cells[ledger::DATE]))
@@ -122,9 +122,8 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
             .figure(paid, Figure::of(signed(value(&cells[ledger::PAID]), bought)))
             .status(state, status(&cells[ledger::STATUS]));
         if !o.children.is_empty() {
-            r = r.branch();
+            r.branch();
         }
-        drop(r);
         for (n, child) in o.children.iter().enumerate() {
             let cells = &child.cells;
             let item = match &cells[ledger::ART] {
