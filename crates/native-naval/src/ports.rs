@@ -136,7 +136,8 @@ impl Places {
             Ok(Some(definition)) => match definition.name_key {
                 Ok(key) => match self.names.text(&key) {
                     TextValue::Known(name) => TextValue::Known(name),
-                    TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => TextValue::NotRecorded(reason),
+                    TextValue::Pending(reason) => TextValue::Pending(reason),
+                    TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => TextValue::NotRecorded(reason),
                 },
                 Err(why) => not_recorded(&why),
             },

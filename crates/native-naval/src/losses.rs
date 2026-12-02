@@ -35,7 +35,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a total the recording could not keep is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound in the table and not recorded in the series (which has no lower-bound reading yet); countries with no naval loss rows are absent, never zero",
+    missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a total the recording could not keep is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound, at least that many, in the table and in the series; countries with no naval loss rows are absent, never zero",
 };
 
 const FIELDS: [&str; 5] = ["total", "unknown", "counted_from", "known", "lost_from"];
@@ -111,7 +111,8 @@ impl Count {
 
     fn reading(&self) -> Reading {
         match self {
-            Count::Missing(why) | Count::Known(_, Some(why)) => Reading::Missing(Arc::from(why.as_str())),
+            Count::Missing(why) => Reading::Missing(Arc::from(why.as_str())),
+            Count::Known(n, Some(why)) => Reading::AtLeast(*n, Arc::from(why.as_str())),
             Count::Known(n, None) => Reading::Value(*n),
         }
     }

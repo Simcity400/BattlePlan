@@ -90,7 +90,8 @@ impl Look {
         };
         let name = own.unwrap_or_else(|| match design.as_ref().map(|design| &design.name) {
             Some(TextValue::Known(text) | TextValue::Partial { text, .. }) => TextValue::Partial { text: text.clone(), reason: reason(NAME_NOT_RECORDED), bound: Bound::Partial },
-            _ => TextValue::NotRecorded(reason(NAME_NOT_RECORDED)),
+            Some(TextValue::Pending(why)) => TextValue::Pending(why.clone()),
+            Some(TextValue::NotRecorded(_) | TextValue::NotApplicable(_)) | None => TextValue::NotRecorded(reason(NAME_NOT_RECORDED)),
         });
         let maximum = match model.map(|model| models.opaque::<Option<ShipCounterInputs>>(self.counter, model)) {
             Some(Some(Ok(Some(counter)))) => Some(ship_maximum(counter.maximum_strength)),
