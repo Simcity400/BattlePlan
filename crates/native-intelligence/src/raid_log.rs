@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
-use dataset::log::{Amendment, Birth, LogOut};
+use dataset::log::{Amendment, Birth, IndexAdd, LogOut};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape};
@@ -163,6 +163,7 @@ struct RaidEpisode {
     place_known: bool,
     preparation: Cell,
     status: Cell,
+    indexed: Vec<u64>,
     last_cells: Vec<Cell>,
 }
 
@@ -302,7 +303,8 @@ impl RaidLog {
             Ok(Some(def)) => match def.name_key {
                 Ok(key) => match self.names.text(&key) {
                     TextValue::Known(t) => TextValue::Known(t),
-                    TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => {
+                    TextValue::Pending(why) => TextValue::Pending(why),
+                    TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => {
                         partial_state(state_id, reason.as_str())
                     }
                 },
@@ -344,7 +346,8 @@ impl RaidLog {
                         let key_name = format!("raid_type_{spelling}");
                         match self.names.text(&key_name) {
                             TextValue::Known(t) => Cell::Text(TextValue::Known(t)),
-                            TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => match Text::new(spelling) {
+                            TextValue::Pending(why) => Cell::Text(TextValue::Pending(why)),
+                            TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) => match Text::new(spelling) {
                                 Ok(text) => Cell::Text(TextValue::Partial { text, reason, bound: Bound::Partial }),
                                 Err(_) => Cell::Text(TextValue::NotRecorded(reason)),
                             },
@@ -479,11 +482,11 @@ impl RaidLog {
         }
     }
 
-    fn emit_if_changed(out: &mut LogOut, ep: &mut RaidEpisode) {
+    fn emit_if_changed(out: &mut LogOut, ep: &mut RaidEpisode, index: Vec<IndexAdd>) {
         let cells = ep.cells();
-        if cells != ep.last_cells {
+        if cells != ep.last_cells || !index.is_empty() {
             ep.last_cells.clone_from(&cells);
-            out.amend(Amendment { index: Vec::new(), born: ep.born, id: ep.log_id, cells, children: Vec::new() });
+            out.amend(Amendment { index, born: ep.born, id: ep.log_id, cells, children: Vec::new() });
         }
     }
 }
@@ -517,7 +520,7 @@ impl Stream for RaidLog {
                 {
                     ep.went_blind = true;
                     ep.status = Cell::Text(TextValue::NotRecorded(reason(&why)));
-                    Self::emit_if_changed(&mut self.out, ep);
+                    Self::emit_if_changed(&mut self.out, ep, Vec::new());
                 }
             }
             return;
@@ -535,7 +538,7 @@ impl Stream for RaidLog {
                     old.date = at.hour;
                     old.status = Cell::Text(TextValue::NotRecorded(reason(OUTCOME_NOT_RECORDED)));
                     old.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
-                    Self::emit_if_changed(&mut self.out, &mut old);
+                    Self::emit_if_changed(&mut self.out, &mut old, Vec::new());
                 }
             }
 
@@ -565,8 +568,17 @@ impl Stream for RaidLog {
                 if !matches!(raid_type_cell, Cell::Text(TextValue::NotRecorded(_))) {
                     ep.raid_type = raid_type_cell;
                 }
+                let mut added_index = Vec::new();
                 if victim_slot.is_some() || (ended && raw.completion_recorded & RaidRow::COMPLETION_COUNTRY_RECORDED != 0) {
                     ep.victim = victim_cell;
+                    if let Some(vslot) = victim_slot
+                        && let Some(gain) = IndexAdd::of(COUNTRY as u8, &ep.indexed, &[vslot])
+                    {
+                        ep.indexed.extend(&gain.added);
+                        ep.indexed.sort_unstable();
+                        ep.indexed.dedup();
+                        added_index.push(gain);
+                    }
                 }
                 if place_known && !ep.place_known {
                     ep.place = place_cell;
@@ -574,7 +586,7 @@ impl Stream for RaidLog {
                 }
                 ep.preparation = prep_cell;
                 ep.status = status_cell;
-                Self::emit_if_changed(&mut self.out, ep);
+                Self::emit_if_changed(&mut self.out, ep, added_index);
             } else {
                 let date = if ended && raw.completion_recorded & RaidRow::END_HOUR_RECORDED != 0 {
                     raw.end_hour.unwrap_or(at.hour)
@@ -583,10 +595,13 @@ impl Stream for RaidLog {
                 };
                 let log_id = self.next_id;
                 self.next_id += 1;
-                let mut index = vec![(COUNTRY as u8, u64::from(raw.raider))];
+                let mut indexed = vec![u64::from(raw.raider)];
                 if let Some(vslot) = victim_slot {
-                    index.push((COUNTRY as u8, vslot));
+                    indexed.push(vslot);
                 }
+                indexed.sort_unstable();
+                indexed.dedup();
+                let index: Vec<(u8, u64)> = indexed.iter().map(|&s| (COUNTRY as u8, s)).collect();
                 let mut ep = RaidEpisode {
                     born: at.hour,
                     log_id,
@@ -601,6 +616,7 @@ impl Stream for RaidLog {
                     place_known,
                     preparation: prep_cell,
                     status: status_cell,
+                    indexed,
                     last_cells: Vec::new(),
                 };
                 let cells = ep.cells();
@@ -620,7 +636,7 @@ impl Stream for RaidLog {
             ep.date = at.hour;
             ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
             ep.status = Cell::Text(TextValue::NotRecorded(reason(if ep.went_blind { BLIND_ENDED } else { OUTCOME_NOT_RECORDED })));
-            Self::emit_if_changed(&mut self.out, &mut ep);
+            Self::emit_if_changed(&mut self.out, &mut ep, Vec::new());
         }
     }
 
