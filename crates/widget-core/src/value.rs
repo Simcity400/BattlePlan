@@ -605,7 +605,7 @@ pub fn compare_tie<K: Ord>(name_a: &str, key_a: &K, name_b: &str, key_b: &K) -> 
 }
 
 pub fn ranks_zero<'a, T: Scalar + 'a>(direction: Direction, values: impl IntoIterator<Item = &'a Value<T>>) -> bool {
-    direction != Direction::Descending || values.into_iter().any(Value::is_below_zero)
+    direction != Direction::Descending || values.into_iter().any(|value| value.is_below_zero())
 }
 
 pub fn compare_rows<T: Scalar, K: Ord>(
