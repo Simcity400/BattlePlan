@@ -486,6 +486,7 @@ impl RecordedDefinitions {
             })
         }
     }
+
     fn province_regions(&self) -> Result<&std::collections::BTreeMap<u32, Result<u32, String>>, String> {
         loaded(&self.province_regions, || {
             let regions = loaded(&self.regions, || {
@@ -533,7 +534,6 @@ impl RecordedDefinitions {
         })
     }
 }
-}
 
 fn idea_category_of(category: &content_reader_politics::ideas::IdeaCategory) -> dataset::definitions::IdeaCategory {
     let mut slots: Vec<dataset::definitions::IdeaSlot> = category
@@ -554,7 +554,7 @@ fn idea_category_of(category: &content_reader_politics::ideas::IdeaCategory) -> 
         politics_tab: category.politics_tab,
         slots,
     }
-
+}
 
 struct LookChain<'a>(&'a [dataset::definitions::NamingLook]);
 
