@@ -3054,8 +3054,6 @@ const NATIVE: [&str; 5] = ["egui::Slider", ".checkbox(", "egui::ComboBox", "menu
 const VISUALS: [&str; 2] = ["button_ink", "quiet_ink"];
 const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "run", PLATE, &[]),
-    ("chrome.rs", "header_country", CHROME, &["button_ink", "quiet_ink"]),
-    ("chrome.rs", "header_country", CHROME_MENU, &[]),
     ("chrome.rs", "title", CHROME, &[]),
     ("chrome.rs", "sidebar", CHROME, &[]),
     ("chrome.rs", "campaigns", CHROME, &[]),
@@ -3096,10 +3094,17 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("popovers.rs", "choice_option", PLATE, &[]),
     ("popovers.rs", "toggle_option", PLATE, &[]),
     ("popovers.rs", "count_option", PLATE, &[]),
-    ("popovers.rs", "country_row", PLATE, &[]),
-    ("popovers.rs", "choose", PLATE, &[]),
+    ("popovers.rs", "mode_tab", PLATE, &[]),
+    ("popovers.rs", "multi_countries", PLATE, &[]),
     ("popovers.rs", "countries", PLATE, &[]),
     ("popovers.rs", "time", PLATE, &[]),
+    ("components/picker.rs", "flag_tile", CHROME, &[]),
+    ("components/picker.rs", "flag_tile", PLATE, &[]),
+    ("components/picker.rs", "header_trigger", CHROME, &[]),
+    ("components/picker.rs", "search_field", PLATE, &[]),
+    ("components/picker.rs", "picker_row", PLATE, &[]),
+    ("components/picker.rs", "picker", PLATE, &[]),
+    ("components/picker.rs", "chosen_row", PLATE, &[]),
     ("settings_page.rs", "nav", CHROME, &[]),
     ("settings_page.rs", "page", PAGE, &[]),
     ("settings_page.rs", "folders", PAGE, &[]),
@@ -3205,7 +3210,7 @@ fn site_problems(styles: &Value) -> Vec<String> {
     }
     let inks: BTreeSet<String> = declared.keys().cloned().collect();
     let read = |file: &str| std::fs::read_to_string(root.join("src").join(file)).unwrap();
-    let components = functions(&read("components.rs"));
+    let components = functions(&read("components/mod.rs"));
     let mut drawn_by: BTreeMap<String, BTreeSet<String>> = components.iter().map(|(name, body)| (name.clone(), named_inks(body, &inks))).collect();
     if let Some(field) = drawn_by.get_mut("field") {
         field.extend(VISUALS.map(str::to_owned));
@@ -3233,7 +3238,7 @@ fn site_problems(styles: &Value) -> Vec<String> {
     }
     files.sort();
     for file in files {
-        if ["components.rs", "style.rs"].contains(&file.as_str()) {
+        if ["components/mod.rs", "style.rs"].contains(&file.as_str()) {
             continue;
         }
         for (name, body) in functions(&read(&file)) {
@@ -4566,4 +4571,99 @@ fn a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the
     assert_eq!(widget(&restarted, 1)["body"], "picture", "after a restart the choice is kept: {:#}", widget(&restarted, 1));
     assert!(shows(&restarted, "zz_goal_ports"), "and draws the chosen faction's goals: {:?}", names(&restarted));
     assert!(spoken(&restarted, "Bexmark Compact") && find(&restarted, "Change faction…").is_some(), "the tile's option editor lists the faction like any other option: {:?}", labels(&restarted));
+}
+
+#[test]
+fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_country() {
+    use app_shell::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER};
+    let run = Run::new("header-country-picker");
+    let recording = run.recording("campaign");
+    prepared_cache(&run, &recording);
+    let steps = script([
+        opened(&recording),
+        vec![
+            frames(2), json!("settle"), frames(2),
+            json!({ "press": format!("{HEADER}: {PLAYER}") }), frames(2),
+            json!({ "snapshot": run.path("opened.json") }),
+            json!({ "text": "Ze" }), frames(2),
+            json!({ "snapshot": run.path("searched.json") }),
+            json!({ "key": { "name": "ArrowDown" } }), frames(2),
+            json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("picked.json") }),
+            json!({ "press": format!("{HEADER}: Zedland (ZZA)") }), frames(2),
+            json!({ "key": { "name": "Escape" } }), frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    let opened_snap = run.snapshot("opened.json");
+    assert!(find(&opened_snap, FIND_COUNTRY).is_some(), "opening header country focuses its search field");
+    assert!(find(&opened_snap, FOLLOW_PLAYER).is_some(), "Follow the player is offered as the first row");
+    assert!(find(&opened_snap, "Zedland (ZZA)").is_some() && find(&opened_snap, "Bexmark (ZZB)").is_some(), "countries at the hour are listed");
+
+    let searched = run.snapshot("searched.json");
+    assert!(find(&searched, "Zedland (ZZA)").is_some() && find(&searched, "Bexmark (ZZB)").is_none(), "search filters by country name");
+
+    let picked = run.snapshot("picked.json");
+    assert!(find(&picked, &format!("{HEADER}: Zedland (ZZA)")).is_some(), "ArrowDown + Enter chooses Zedland in the header");
+    assert!(find(&picked, FIND_COUNTRY).is_none(), "choosing closes the header country popover");
+
+    assert!(find(&end, &format!("{HEADER}: Zedland (ZZA)")).is_some(), "Escape keeps the picked country");
+    assert!(find(&end, FIND_COUNTRY).is_none(), "Escape closes the header country popover");
+}
+
+#[test]
+fn a_multi_country_widget_picker_shows_chosen_list_plus_n_chip_and_stays_open() {
+    use app_state::layout::Cell;
+    let run = Run::new("multi-country-picker");
+    let recording = run.recording("campaign");
+    prepared_cache(&run, &recording);
+    pages_file(&run, &custom_page(vec![place_view("factories", "lines", 1, Cell { x: 0, y: 0, w: 8, h: 10 })]));
+
+    let chip_value = |snap: &Value| -> Option<String> {
+        widget(snap, 1)["semantics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["role"] == "Button" && n["name"].as_str().is_some_and(|name| name.ends_with(": choose countries")))
+            .and_then(|n| n["value"].as_str().map(str::to_owned))
+    };
+
+    let steps = script([
+        opened(&recording),
+        vec![
+            frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("initial.json") }),
+            app(json!({ "Frames": { "Open": [1, "Countries"] } })), frames(2),
+            json!({ "snapshot": run.path("opened.json") }),
+            json!({ "press": "Zedland (ZZA)" }), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("one.json") }),
+            json!({ "press": "Bexmark (ZZB)" }), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("two.json") }),
+            json!({ "press": "Remove Zedland" }), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("removed.json") }),
+            json!({ "press": "All" }), frames(2), json!("settle"), frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    assert_eq!(chip_value(&run.snapshot("initial.json")).as_deref(), Some("Top 10"));
+
+    let opened_snap = run.snapshot("opened.json");
+    assert_eq!(opened_snap["popover"].as_u64(), Some(1));
+    assert!(find(&opened_snap, "Countries").is_some() && find(&opened_snap, "All").is_some());
+
+    let one = run.snapshot("one.json");
+    assert_eq!(one["popover"].as_u64(), Some(1), "multi-country popover stays open after picking one country");
+    assert!(find(&one, "Remove Zedland").is_some(), "chosen country appears in the chosen list with a remove button");
+    assert_eq!(chip_value(&one).as_deref(), Some("Zedland"));
+
+    let two = run.snapshot("two.json");
+    assert_eq!(two["popover"].as_u64(), Some(1), "multi-country popover stays open after picking a second country");
+    assert!(find(&two, "Remove Zedland").is_some() && find(&two, "Remove Bexmark").is_some());
+    assert_eq!(chip_value(&two).as_deref(), Some("Zedland +1"), "several countries show the +N chip form");
+
+    let removed = run.snapshot("removed.json");
+    assert!(find(&removed, "Remove Zedland").is_none() && find(&removed, "Remove Bexmark").is_some());
+    assert_eq!(chip_value(&removed).as_deref(), Some("Bexmark"));
+
+    assert_eq!(chip_value(&end).as_deref(), Some("Top 10"), "switching to All clears the chosen countries");
 }
