@@ -378,14 +378,13 @@ impl Stream for SinkingsFold {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::Arc;
 
-    use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
+    use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
     use dataset::log::Filter;
     use dataset::log_read::Ask;
     use dataset::testing::{Campaign, recording, snapshot};
-    use dataset::{Facts, Names, Registration};
-    use replay_data::rows::{CountryLinkRow, LexicalTokenRow, SunkShipEntry, SunkShipsRow, TableId};
+    use dataset::Registration;
+    use replay_data::rows::{CountryLinkRow, LexicalTokenRow, SunkShipsRow};
     use timeline::Span;
 
     use super::*;
@@ -453,7 +452,10 @@ mod tests {
             province_present: 1,
             ..Default::default()
         };
-        let rec = recording(10, move |s, h| {
+        let rec = recording(1, move |s, h| {
+            if h > 9 {
+                return;
+            }
             let links = [CountryLinkRow { id: 100, canonical_slot: 1 }, CountryLinkRow { id: 200, canonical_slot: 2 }];
             let tokens = [LexicalTokenRow { token: 7, literal: b"zz_corveta".to_vec() }];
             snapshot(s, TableId::CountryLinks, &links);
@@ -496,7 +498,7 @@ mod tests {
         assert_eq!(newest.cells[COL_ATTACKER], Cell::Empty);
         assert_eq!(oldest.cells[COL_SHIP], Cell::Text(TextValue::Known(Text::new("KNS Solvik").unwrap())));
         assert_eq!(oldest.cells[COL_CLASS], Cell::Text(TextValue::Known(Text::new("Corveta").unwrap())));
-        assert!(matches!(oldest.cells[COL_ART], Cell::Art(_)));
+        assert!(matches!(&oldest.cells[COL_ART], Cell::Art(_)));
         assert_eq!(oldest.cells[COL_CAUSE], Cell::Text(TextValue::Known(Text::new("Sunk by BNS Valkor").unwrap())));
 
         let slot1 = baked.page(5, Ask { offset: 0, limit: 10, filter: Some(Filter::one(COL_COUNTRY as u8, 1)) });

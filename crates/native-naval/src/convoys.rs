@@ -572,7 +572,7 @@ impl ConvoyFold {
             self.shown.set(key, row_key(slot, region), cells);
         }
 
-        let mut want_series: BTreeMap<u64, Reading> = live.iter().filter(|(&k, _)| k != RECORDED).map(|(&k, r)| (k, eff_reading(r))).collect();
+        let mut want_series: BTreeMap<u64, Reading> = live.iter().filter(|&(&k, _)| k != RECORDED).map(|(&k, r)| (k, eff_reading(r))).collect();
         if let Some(why) = world_traffic_err {
             want_series.insert(WORLD_TRAFFIC_UNKNOWN_KEY, Reading::Missing(Arc::from(why)));
         } else {
@@ -684,14 +684,11 @@ impl Fold for ConvoyFold {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
+    use dataset::definitions::{Decision, DefinitionSource, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, StrategicRegion, TokenOf};
     use dataset::level::Held;
     use dataset::testing::{Campaign, recording, snapshot};
-    use dataset::{Facts, Names, Registration};
-    use replay_data::rows::{ConvoyClientRow, CountryLinkRow, RegionalConvoyEfficiencyRow, ResourceOriginRow, TableId, TradeRouteRow};
+    use dataset::Registration;
+    use replay_data::rows::{ConvoyClientRow, CountryLinkRow, RegionalConvoyEfficiencyRow, ResourceOriginRow, TradeRouteRow};
     use timeline::Span;
 
     use super::*;
@@ -735,7 +732,7 @@ mod tests {
 
     #[test]
     fn convoys_fold_combines_explicit_efficiency_proven_traffic_unknown_routes_and_gaps() {
-        let rec = recording(7, |s, h| {
+        let rec = recording(1, |s, h| {
             let links = [CountryLinkRow { id: 100, canonical_slot: 1 }, CountryLinkRow { id: 200, canonical_slot: 2 }];
             match h {
                 0 => {
@@ -789,7 +786,7 @@ mod tests {
                     snapshot(s, TableId::TradeRoutes, &[]);
                 }
                 5 => {}
-                _ => {
+                6 => {
                     snapshot(s, TableId::CountryLinks, &links);
                     snapshot(s, TableId::RegionalConvoyEfficiency, &[
                         RegionalConvoyEfficiencyRow { country: 100, region: 10, efficiency: 50_000 },
@@ -798,6 +795,7 @@ mod tests {
                     snapshot(s, TableId::ResourceOrigins, &[]);
                     snapshot(s, TableId::TradeRoutes, &[]);
                 }
+                _ => {}
             }
         });
         let campaign = Campaign {
@@ -837,7 +835,10 @@ mod tests {
 
     #[test]
     fn naval_convoys_stored_bytes_and_version_pin() {
-        let rec = recording(72, |s, h| {
+        let rec = recording(1, |s, h| {
+            if h >= 72 {
+                return;
+            }
             let links: Vec<CountryLinkRow> = (0_u32..4).map(|i| CountryLinkRow { id: 1000 + i, canonical_slot: i }).collect();
             let day = i64::from(h / 24);
             let mut effs = Vec::new();

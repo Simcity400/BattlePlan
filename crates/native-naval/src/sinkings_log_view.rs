@@ -120,8 +120,8 @@ mod tests {
     use dataset::log::{Birth, Occurrence};
     use dataset::log_read::{Ask, Cost, Page, Row as LogRow};
     use views::{OptionValue, Side};
-    use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-    use widget_core::{Text, TextValue};
+    use widget_core::model::{Column, Paint, RowKey, Table};
+    use widget_core::Text;
 
     use super::*;
 
