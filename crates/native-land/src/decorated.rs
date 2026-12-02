@@ -6,9 +6,11 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use replay_data::rows::{DivisionHistoryRow, TableId};
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Art, Fixed, Format, TextValue, Value};
+use widget_core::{Fixed, Format, TextValue, Value};
 
-pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The name of the division's template, from the recording; its localisation key with the reason when the recording holds no name").label("Division");
+use crate::template::{self, NO_TEMPLATE};
+
+pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The name of the division's template, from the recording, or else its localisation key named through the recording's localisation (the owner's own key first, as the game does); the key with the reason when the recording holds neither").label("Division");
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "The division's counter: its template's custom icon, or else its priority unit's icon, drawn from the installed game; empty when the recording names neither");
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that owns the division (its expeditionary owner when lent), as world.countries shows it").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country that owns the division").label("Flag");
@@ -20,7 +22,7 @@ pub const COLUMNS: [ColumnSpec; 7] = [NAME, COUNTER, COUNTRY, FLAG, MEDALS, KILL
 
 pub static DECORATED: Descriptor = Descriptor {
     name: "land.decorated-divisions",
-    version: 1,
+    version: 2,
     title: "Decorated divisions",
     shape: Shape::Table,
     key: "The division's recorded id; one row for every division shown on the map whose recorded history holds at least one medal and whose country a slot holds",
@@ -57,8 +59,6 @@ pub static DATASET: Dataset = Dataset {
 pub const UNPLACED: &str = "Some divisions are not ranked: the game refused their history, or no slot holds their country, at this hour";
 pub const KILLS_UNKNOWN: &str = "A battle exit's losses or pending damage was not recorded, so this division's kills are not known from then on";
 const CASUALTIES_MISSING: &str = "The division's casualties taken were not recorded at this hour";
-const NO_TEMPLATE: &str = "The division's template is not recorded at this hour";
-const UNNAMED: &str = "The recording holds no name for this division's template";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Medals {
@@ -80,26 +80,6 @@ pub fn killed(row: Option<(Option<i64>, Option<i64>)>) -> Value {
         None => Value::known(Fixed::integer(0)),
         Some((_, Some(_))) => Value::NotRecorded(reason(KILLS_UNKNOWN)),
         Some((raw, None)) => Value::known(Fixed::integer(i128::from(men(raw.unwrap_or(0))))),
-    }
-}
-
-pub fn counter(priority_unit: i64, unit: &[u8], custom: i64) -> Option<Art> {
-    if priority_unit == 0 {
-        return None;
-    }
-    let unit = std::str::from_utf8(unit).ok().filter(|u| !u.is_empty());
-    if custom >= 0 {
-        return Some(dataset::art::sprite(&format!("GFX_div_templ_{custom}_large"), unit.unwrap_or("custom")));
-    }
-    unit.map(|unit| dataset::art::unit(unit, unit))
-}
-
-pub fn template_name(names: &Names, name: Option<&[u8]>, key: Option<&[u8]>) -> TextValue {
-    let text = |bytes: &[u8]| std::str::from_utf8(bytes).ok().filter(|t| !t.is_empty()).map(str::to_owned);
-    match (name.and_then(text), key.and_then(text)) {
-        (Some(name), _) => TextValue::from_option(Some(&name), reason(UNNAMED)),
-        (None, Some(key)) => names.text(&key),
-        (None, None) => TextValue::NotRecorded(reason(UNNAMED)),
     }
 }
 
@@ -199,7 +179,7 @@ impl Decorated {
         let expeditionary = number(1);
         let owner = u32::try_from(if i32::try_from(expeditionary).unwrap_or(0) > 0 { expeditionary } else { number(0) }).unwrap_or(0);
         let holding = held.holding();
-        let Some(country) = holding.slots_of_id(owner).filter(|&slot| holding.held(slot)).find_map(|slot| held.country(slot)) else {
+        let Some((owner, country)) = holding.slots_of_id(owner).filter(|&slot| holding.held(slot)).find_map(|slot| Some((slot, held.country(slot)?))) else {
             self.unplaced.insert(division);
             self.index(division, None);
             return self.shown.remove(division);
@@ -209,11 +189,11 @@ impl Decorated {
         self.index(division, Some(template));
         let (templates, icons, status, kills) = (at.input(6), at.input(7), at.input(4), at.input(5));
         let name = match templates.find(u128::from(template)) {
-            Some(slot) => template_name(&self.names, templates.text(self.template[0], slot), templates.text(self.template[1], slot)),
+            Some(slot) => template::name(&self.names, template::tag(held, owner), templates.text(self.template[0], slot), templates.text(self.template[1], slot)),
             None if templates.complete() => TextValue::NotRecorded(reason(NO_TEMPLATE)),
             None => TextValue::NotRecorded(reason(&format!("The division's template is not known at this hour: {}", templates.refusal(TableId::DivisionTemplates)))),
         };
-        let art = icons.find(u128::from(template)).and_then(|slot| counter(icons.number(self.icon[0], slot).unwrap_or(0), icons.text(self.icon[1], slot).unwrap_or_default(), icons.number(self.icon[2], slot).unwrap_or(-1)));
+        let art = icons.find(u128::from(template)).and_then(|slot| template::counter(icons.number(self.icon[0], slot).unwrap_or(0), icons.text(self.icon[1], slot).unwrap_or_default(), icons.number(self.icon[2], slot).unwrap_or(-1)));
         let casualties = match status.find(u128::from(division)) {
             Some(slot) if status.witnessed(slot) => status.number(self.casualties, slot).map_or_else(|| Value::NotRecorded(reason(CASUALTIES_MISSING)), |n| Value::known(Fixed::integer(i128::from(n)))),
             _ if status.complete() => Value::NotRecorded(reason(CASUALTIES_MISSING)),

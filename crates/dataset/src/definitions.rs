@@ -40,6 +40,36 @@ pub struct Operation {
     pub icon: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StrategicRegion {
+    pub name_key: String,
+    pub sea: Result<bool, String>,
+    pub naval_terrain: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Terrain {
+    pub minimum_seazone_dominance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    pub name_key: Result<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Building {
+    pub name_key: String,
+    pub icon_frame: Option<u32>,
+    pub special_icon: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sprite {
+    pub texture: Option<String>,
+    pub frames: u32,
+}
+
 pub type Hasher = blake3::Hasher;
 
 pub type TokenOf<'a> = dyn FnMut(&[u8]) -> Result<Option<u32>, String> + 'a;
@@ -60,6 +90,42 @@ pub trait DefinitionSource: Send + Sync {
     fn leader_trait(&self, ordinal: u32) -> Result<Option<LeaderTrait>, String>;
 
     fn operation(&self, token: &str) -> Result<Option<Operation>, String>;
+
+    fn strategic_region(&self, _id: u32) -> Result<Option<StrategicRegion>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn terrain(&self, _name: &str) -> Result<Option<Terrain>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn state(&self, _id: u32) -> Result<Option<State>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn building(&self, _token: &str) -> Result<Option<Building>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn rocket_building(&self) -> Result<Option<Building>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn define_fixed5(&self, _section: &str, _name: &str) -> Result<i64, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn define_i32(&self, _section: &str, _name: &str) -> Result<i32, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn leader_skill_cost(&self, _skill: i32, _category: i32) -> Result<Option<i32>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn sprite(&self, _name: &str) -> Result<Option<Sprite>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
 
     fn digest(&self, hash: &mut Hasher);
 }
@@ -140,6 +206,54 @@ impl Definitions {
         self.source()?.operation(token)
     }
 
+    pub fn strategic_region(&self, id: u32) -> Result<Option<StrategicRegion>, String> {
+        self.source()?.strategic_region(id)
+    }
+
+    pub fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {
+        self.source()?.terrain(name)
+    }
+
+    pub fn naval_terrain_minimum(&self, naval_terrain: Option<&str>) -> Result<i64, String> {
+        if let Some(name) = naval_terrain
+            && let Some(terrain) = self.terrain(name)?
+        {
+            return Ok(terrain.minimum_seazone_dominance);
+        }
+        match self.terrain("ocean")? {
+            Some(terrain) => Ok(terrain.minimum_seazone_dominance),
+            None => Err("Naval terrain and ocean fallback are absent from recorded content".to_owned()),
+        }
+    }
+
+    pub fn state(&self, id: u32) -> Result<Option<State>, String> {
+        self.source()?.state(id)
+    }
+
+    pub fn building(&self, token: &str) -> Result<Option<Building>, String> {
+        self.source()?.building(token)
+    }
+
+    pub fn rocket_building(&self) -> Result<Option<Building>, String> {
+        self.source()?.rocket_building()
+    }
+
+    pub fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
+        self.source()?.define_fixed5(section, name)
+    }
+
+    pub fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
+        self.source()?.define_i32(section, name)
+    }
+
+    pub fn leader_skill_cost(&self, skill: i32, category: i32) -> Result<Option<i32>, String> {
+        self.source()?.leader_skill_cost(skill, category)
+    }
+
+    pub fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
+        self.source()?.sprite(name)
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         match &self.backing {
             Backing::Unavailable(reason) => {
@@ -202,4 +316,57 @@ impl Lexicon {
 
 fn refusal(tokens: &In<'_>) -> String {
     format!("The lexer's tokens are not known at this hour: {}", tokens.refusal(TableId::LexicalTokens))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use super::*;
+
+    struct Stub {
+        terrains: BTreeMap<String, Terrain>,
+    }
+
+    impl DefinitionSource for Stub {
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn terrain(&self, name: &str) -> Result<Option<Terrain>, String> {
+            Ok(self.terrains.get(&name.to_ascii_lowercase()).cloned())
+        }
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"stub");
+        }
+    }
+
+    #[test]
+    fn naval_terrain_minimum_uses_named_terrain_then_ocean_then_refuses_by_name() {
+        let with_ocean = Definitions::with_source(Arc::new(Stub {
+            terrains: BTreeMap::from([
+                ("zz_shoals".to_owned(), Terrain { minimum_seazone_dominance: 25_000 }),
+                ("ocean".to_owned(), Terrain { minimum_seazone_dominance: 100_000 }),
+            ]),
+        }));
+        assert_eq!(with_ocean.naval_terrain_minimum(Some("ZZ_SHOALS")), Ok(25_000));
+        assert_eq!(with_ocean.naval_terrain_minimum(Some("zz_unknown")), Ok(100_000));
+        assert_eq!(with_ocean.naval_terrain_minimum(None), Ok(100_000));
+
+        let without_ocean = Definitions::with_source(Arc::new(Stub {
+            terrains: BTreeMap::from([("zz_shoals".to_owned(), Terrain { minimum_seazone_dominance: 25_000 })]),
+        }));
+        assert_eq!(without_ocean.naval_terrain_minimum(Some("zz_shoals")), Ok(25_000));
+        let err = without_ocean.naval_terrain_minimum(None).unwrap_err();
+        assert!(err.contains("ocean"), "{err}");
+
+        let unopened = Definitions::default();
+        assert!(unopened.strategic_region(1).unwrap_err().contains("not opened"));
+        assert!(unopened.define_i32("NOperatives", "ZZ_ABSENT").unwrap_err().contains("not opened"));
+    }
 }

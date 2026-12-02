@@ -17,7 +17,7 @@ const TABLE_LOOK: TableLook = TableLook {
     shown: &[
         Shown::Text("agency"),
         Shown::Figure("upgrades"),
-        Shown::Figure("defense"),
+        Shown::Text("defense"),
         Shown::Figure("active"),
         Shown::Figure("maximum"),
     ],
