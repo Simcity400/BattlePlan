@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_state::Token;
-use app_state::map::{Camera, CameraMode, MapSurface};
+use app_state::map::{AircraftState, AircraftStatus, Camera, CameraMode, MapModeChoice, MapSetting, MapSurface, ObservedCountry, ViewerChange, ViewerOptions};
 use app_state::session::RecordingId;
 use viewer::embed;
 
@@ -20,12 +20,28 @@ pub struct Folders {
 
 struct Held {
     token: Token,
+    generation: u64,
     recording: RecordingId,
     map: Box<embed::Map>,
     camera: Camera,
     shown: Option<embed::Shown>,
     followed: bool,
     fog: Option<bool>,
+    missed: Option<String>,
+    access: Option<(egui::accesskit::TreeUpdate, f32)>,
+}
+
+#[derive(Default)]
+pub struct Frame {
+    pub failed: Option<(Token, String)>,
+    pub repaint: Option<Duration>,
+    pub token: Option<Token>,
+    pub generation: u64,
+    pub changes: Vec<ViewerChange>,
+    pub grab: Option<bool>,
+    pub close: bool,
+    pub missed: Option<String>,
+    pub cursor: egui::CursorIcon,
 }
 
 pub struct Given {
@@ -78,7 +94,7 @@ impl MapView {
     }
 
     #[expect(clippy::too_many_arguments, reason = "one map's whole making: what it shows, from what, on which device")]
-    pub fn create(&mut self, surface: MapSurface, token: Token, camera: Camera, showing: &app_state::map::Showing, source: Option<(Arc<replay::campaign::Replay>, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
+    pub fn create(&mut self, surface: MapSurface, (token, generation): (Token, u64), camera: Camera, showing: &app_state::map::Showing, source: Option<(Arc<replay::campaign::Replay>, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
         if surface != MapSurface::Page {
             return Err(NOT_BUILT.into());
         }
@@ -92,15 +108,17 @@ impl MapView {
             map.restyle(tokens, styles);
         }
         apply(&mut map, &camera);
+        map.context().enable_accesskit();
         self.opened += 1;
-        self.page = Some(Held { token, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None });
+        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None, missed: None, access: None });
         Ok(())
     }
 
-    pub fn configure(&mut self, token: Token, camera: Camera) {
+    pub fn configure(&mut self, token: Token, generation: u64, camera: Camera) {
         if let Some(held) = self.page.as_mut().filter(|held| held.token == token) {
             apply(&mut held.map, &camera);
             held.camera = camera;
+            held.generation = generation;
         }
     }
 
@@ -133,19 +151,30 @@ impl MapView {
         }
     }
 
-    pub fn frame(&mut self, view: embed::View) -> (Option<(Token, String)>, Option<Duration>) {
-        let Some(held) = self.page.as_mut() else { return (None, None) };
-        let output = held.map.frame(view);
-        let repaint = output.repaint;
+    pub fn frame(&mut self, view: embed::View) -> Frame {
+        let Some(held) = self.page.as_mut() else { return Frame::default() };
+        let mut output = held.map.frame(view);
         held.followed |= view.sample.is_some();
         if output.shown.is_some() {
             held.shown = output.shown;
         }
+        if let Some(tree) = output.platform.accesskit_update.take() {
+            held.access = Some((tree, view.pixels_per_point));
+        }
+        let missed = (output.focus_missed != held.missed).then(|| output.focus_missed.clone()).flatten();
+        held.missed = output.focus_missed;
+        let changes = output.changes.into_iter().map(change).chain(output.aircraft.map(aircraft)).collect();
+        let mut frame = Frame { repaint: output.repaint, token: Some(held.token), generation: held.generation, changes, grab: output.grab, close: output.close, missed, cursor: output.platform.cursor_icon, ..Frame::default() };
         self.refused = output.clock_refused;
-        let Some(why) = held.map.failure() else { return (None, repaint) };
+        let Some(why) = held.map.failure() else { return frame };
         let (token, ever) = (held.token, held.shown.is_some());
         self.drop_page();
-        (Some((token, if ever { format!("{STOPPED}: {why}") } else { why })), repaint)
+        frame.failed = Some((token, if ever { format!("{STOPPED}: {why}") } else { why }));
+        frame
+    }
+
+    pub fn access(&self) -> Option<(&egui::accesskit::TreeUpdate, f32)> {
+        self.page.as_ref().and_then(|held| held.access.as_ref()).map(|(tree, ppp)| (tree, *ppp))
     }
 
     pub fn prepare(&mut self, encoder: &mut wgpu::CommandEncoder, size: [u32; 2]) -> Vec<wgpu::CommandBuffer> {
@@ -170,6 +199,41 @@ impl MapView {
     pub fn is_open(&self) -> bool {
         self.page.is_some()
     }
+}
+
+fn change(change: embed::Change) -> ViewerChange {
+    use dashboard_core::protocol::MapSetting as Setting;
+    match change {
+        embed::Change::Options(options) => ViewerChange::Options(ViewerOptions {
+            country: options.country,
+            country_slot: options.country_slot,
+            country_pinned: options.country_pinned,
+            fog: options.fog,
+            map_mode: options.map_mode,
+            map_mode_slots: options.map_mode_slots,
+            picker_hidden: options.picker_hidden,
+            observed: options.observed,
+        }),
+        embed::Change::Toggle(toggle) => ViewerChange::Toggle(match toggle.setting {
+            Setting::DayNight => MapSetting::DayNight,
+            Setting::AlliedPlans => MapSetting::AlliedPlans,
+            Setting::Fog => MapSetting::Fog,
+        }),
+        embed::Change::Modes(modes) => ViewerChange::Modes(modes.into_iter().map(|mode| MapModeChoice { token: mode.token, label: mode.label, unavailable: mode.unavailable }).collect()),
+        embed::Change::Observe(country) => ViewerChange::Observe(ObservedCountry { slot: country.slot, tag: country.tag, sequence: country.sequence }),
+    }
+}
+
+fn aircraft(status: dashboard_core::protocol::FlyAircraftStatus) -> ViewerChange {
+    use dashboard_core::protocol::FlyAircraftState as State;
+    ViewerChange::Aircraft(AircraftStatus {
+        aircraft: status.aircraft,
+        state: match status.state {
+            State::Loading => AircraftState::Loading,
+            State::Ready => AircraftState::Ready,
+            State::Refused { reason } => AircraftState::Refused(reason),
+        },
+    })
 }
 
 fn apply(map: &mut embed::Map, camera: &Camera) {

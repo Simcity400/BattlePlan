@@ -94,6 +94,7 @@ fn every_sendable_event() -> Vec<AppEvent> {
                 MapEvent::Created { token: token(3) },
                 MapEvent::NotCreated { token: token(3), why: "No adapter.".into() },
                 MapEvent::Stopped { token: token(3), why: "The device was lost.".into() },
+                MapEvent::Changed { token: token(3), generation: 1, change: crate::map::ViewerChange::Toggle(crate::map::MapSetting::Fog) },
             ]
             .map(|event| AppEvent::Map(surface, event)),
         );
@@ -304,6 +305,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
             InputEvent::Paste("GER".into()),
             InputEvent::Compose("ü".into()),
             InputEvent::FocusLost,
+            InputEvent::Grab { surface: Surface::Map(0), on: true },
+            InputEvent::Grab { surface: Surface::Map(0), on: false },
             InputEvent::PointerCancel { pointer },
         ]
         .map(AppEvent::Input),

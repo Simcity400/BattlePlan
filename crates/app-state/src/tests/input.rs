@@ -23,13 +23,14 @@ fn input_routing_keeps_every_capture_owned_and_never_sticks() {
         seed: 0x1a9b_7000,
         cases: 768,
         start: Input::default,
-        decode: |_, choice, pick| {
+        decode: |input, choice, pick| {
             let pointer = PointerId(u64::from(pick % 2));
             let button = [Button::Primary, Button::Secondary, Button::Middle][pick as usize / 2 % 3];
             let key = [Key::Char('b'), Key::Char('/'), Key::F(3), Key::Char('x'), Key::Escape][pick as usize / 6 % 5];
             let mods = Mods { ctrl: pick % 2 == 0, ..Mods::default() };
-            match choice % 14 {
+            match choice % 16 {
                 13 => InputEvent::PointerCancel { pointer },
+                14 | 15 => InputEvent::Grab { surface: if pick % 3 == 0 { surface(pick / 13) } else { input.focus() }, on: pick % 4 != 0 },
                 0 | 1 => InputEvent::PointerDown { pointer, button, over: surface(pick / 7) },
                 2 | 3 => InputEvent::PointerUp { pointer, button },
                 4 => InputEvent::PointerMove { pointer, over: (pick % 5 != 0).then(|| surface(pick / 5)) },
@@ -46,6 +47,8 @@ fn input_routing_keeps_every_capture_owned_and_never_sticks() {
             for pointer in [PointerId(0), PointerId(1)] {
                 assert!(input.holder(pointer).is_none() || input.kind().ends_with("holding"), "{input:?}");
             }
+            assert!(input.grab().is_none() || input.kind().ends_with("holding"), "{input:?}");
+            assert!(input.grab().is_none_or(|holder| holder == input.focus()), "grab only stays on the focused surface: {input:?}");
             assert_eq!(input.typing(), input.kind().starts_with("typing"));
         },
     }
@@ -115,5 +118,28 @@ fn losing_focus_releases_exactly_the_buttons_held() {
     input.step(InputEvent::PointerDown { pointer: MOUSE, button: Button::Middle, over: Surface::Dashboard });
     assert_eq!(input.step(InputEvent::PointerCancel { pointer: MOUSE }).effects(), [InputEffect::Released { pointers: vec![(Surface::Dashboard, MOUSE, vec![Button::Middle])], keys: Vec::new() }], "and so does the pointer leaving, a hidden window or a lost device");
     assert_eq!(input.step(InputEvent::PointerCancel { pointer: MOUSE }), Outcome::Ignored(Ignored::NotNow));
+    assert_eq!(input.kind(), "idle");
+}
+
+#[test]
+fn the_cursor_grab_needs_the_focused_map_and_ends_when_a_popover_takes_focus_or_the_window_loses_it() {
+    let mut input = Input::default();
+    assert_eq!(input.step(InputEvent::Grab { surface: Surface::Map(0), on: true }), Outcome::Ignored(Ignored::NotNow));
+    assert!(input.grab().is_none());
+
+    input.step(InputEvent::Focus(Surface::Map(0)));
+    assert_eq!(input.step(InputEvent::Grab { surface: Surface::Map(0), on: true }).effects(), [InputEffect::Grab(true)]);
+    assert_eq!(input.grab(), Some(Surface::Map(0)));
+    assert_eq!(input.kind(), "holding");
+
+    assert_eq!(input.step(InputEvent::Grab { surface: Surface::Chrome, on: true }), Outcome::Ignored(Ignored::NotNow), "only a map takes the cursor");
+    assert_eq!(input.step(InputEvent::Focus(Surface::Chrome)).effects(), [InputEffect::Grab(false)], "a popover opening moves focus to the chrome");
+    assert!(input.grab().is_none());
+    assert_eq!(input.kind(), "idle");
+
+    input.step(InputEvent::Focus(Surface::Map(0)));
+    input.step(InputEvent::Grab { surface: Surface::Map(0), on: true });
+    assert_eq!(input.step(InputEvent::FocusLost).effects(), [InputEffect::Grab(false)]);
+    assert!(input.grab().is_none());
     assert_eq!(input.kind(), "idle");
 }

@@ -583,19 +583,27 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
-        let Some(target) = self.out.picture().target(key) else { return Vec::new() };
-        match target {
-            Target::Frame(FrameControl::View(i)) => vec![Intent::SetView(i)],
-            Target::Frame(other) => vec![Intent::Control(other)],
-            Target::Action(action) => vec![Intent::State(action)],
-            Target::Body(_) => {
-                let Some(rect) = self.scene.extent(key) else { return Vec::new() };
-                let at = rect.centre();
-                let mut intents = self.press(cx, at, Button::Primary);
-                intents.extend(self.release(cx, at, Button::Primary));
-                intents
-            }
+        if let Some(target) = self.out.picture().target(key) {
+            return match target {
+                Target::Frame(FrameControl::View(i)) => vec![Intent::SetView(i)],
+                Target::Frame(other) => vec![Intent::Control(other)],
+                Target::Action(action) => vec![Intent::State(action)],
+                Target::Body(_) => {
+                    let Some(rect) = self.scene.extent(key) else { return Vec::new() };
+                    self.click_at(cx, rect.centre())
+                }
+            };
         }
+        let Some(rect) = self.scene.semantics().into_iter().find(|node| node.key == key && !node.bounds.is_empty()).map(|node| node.bounds) else {
+            return Vec::new();
+        };
+        self.click_at(cx, rect.centre())
+    }
+
+    fn click_at(&mut self, cx: &Ctx<'_>, at: Point) -> Vec<Intent> {
+        let mut intents = self.press(cx, at, Button::Primary);
+        intents.extend(self.release(cx, at, Button::Primary));
+        intents
     }
 
     pub fn focus(&mut self, cx: &Ctx<'_>, on: bool) -> Vec<Intent> {

@@ -65,6 +65,7 @@ pub struct Input {
     focus: Surface,
     pointers: BTreeMap<PointerId, (Surface, BTreeSet<Button>)>,
     keys: BTreeMap<u32, Holder>,
+    grab: Option<Surface>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +82,7 @@ pub enum InputEvent {
     Compose(String),
     Focus(Surface),
     FocusLost,
+    Grab { surface: Surface, on: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +103,7 @@ pub enum InputEffect {
     Deliver { to: Surface, input: Delivery },
     Released { pointers: Vec<(Surface, PointerId, Vec<Button>)>, keys: Vec<(Surface, u32)> },
     Shortcut(Shortcut),
+    Grab(bool),
 }
 
 impl Kind for InputEvent {
@@ -119,6 +122,7 @@ impl Kind for InputEvent {
             InputEvent::Compose(_) => "compose",
             InputEvent::Focus(_) => "focus",
             InputEvent::FocusLost => "focus-lost",
+            InputEvent::Grab { .. } => "grab",
         }
     }
 }
@@ -131,13 +135,14 @@ impl Kind for InputEffect {
             InputEffect::Deliver { .. } => "deliver",
             InputEffect::Released { .. } => "released",
             InputEffect::Shortcut(_) => "shortcut",
+            InputEffect::Grab(_) => "grab",
         }
     }
 }
 
 impl Default for Input {
     fn default() -> Self {
-        Input { focus: Surface::Chrome, pointers: BTreeMap::new(), keys: BTreeMap::new() }
+        Input { focus: Surface::Chrome, pointers: BTreeMap::new(), keys: BTreeMap::new(), grab: None }
     }
 }
 
@@ -162,6 +167,10 @@ impl Input {
 
     pub fn typing(&self) -> bool {
         matches!(self.focus, Surface::Text(_))
+    }
+
+    pub fn grab(&self) -> Option<Surface> {
+        self.grab
     }
 
     fn deliver(to: Surface, input: Delivery) -> Outcome<InputEffect> {
@@ -211,10 +220,15 @@ impl Machine for Input {
             InputEvent::KeyDown { code, key, mods, repeat: false } => match shortcut(key, mods).filter(|_| !self.typing()) {
                 Some(found) => {
                     self.keys.insert(code, Holder::Shortcut);
+                    let mut out = Vec::new();
                     if found == Shortcut::FindCampaign {
                         self.focus = Surface::Text(Field::Search);
+                        if self.grab.take().is_some() {
+                            out.push(InputEffect::Grab(false));
+                        }
                     }
-                    Outcome::one(InputEffect::Shortcut(found))
+                    out.push(InputEffect::Shortcut(found));
+                    Outcome::Applied(out)
                 }
                 None => {
                     self.keys.insert(code, Holder::Surface(self.focus));
@@ -235,27 +249,56 @@ impl Machine for Input {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
                 self.focus = surface;
+                if self.grab.is_some_and(|holder| holder != surface) {
+                    self.grab = None;
+                    return Outcome::one(InputEffect::Grab(false));
+                }
                 Outcome::none()
             }
             InputEvent::FocusLost => {
-                if self.pointers.is_empty() && self.keys.is_empty() {
+                let released_grab = self.grab.take().is_some();
+                if self.pointers.is_empty() && self.keys.is_empty() && !released_grab {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
-                let pointers = std::mem::take(&mut self.pointers).into_iter().map(|(pointer, (owner, buttons))| (owner, pointer, buttons.into_iter().collect())).collect();
-                let keys = std::mem::take(&mut self.keys)
-                    .into_iter()
-                    .filter_map(|(code, holder)| match holder {
-                        Holder::Surface(owner) => Some((owner, code)),
-                        Holder::Shortcut => None,
-                    })
-                    .collect();
-                Outcome::one(InputEffect::Released { pointers, keys })
+                let mut out = Vec::new();
+                if released_grab {
+                    out.push(InputEffect::Grab(false));
+                }
+                if !self.pointers.is_empty() || !self.keys.is_empty() {
+                    let pointers = std::mem::take(&mut self.pointers).into_iter().map(|(pointer, (owner, buttons))| (owner, pointer, buttons.into_iter().collect())).collect();
+                    let keys = std::mem::take(&mut self.keys)
+                        .into_iter()
+                        .filter_map(|(code, holder)| match holder {
+                            Holder::Surface(owner) => Some((owner, code)),
+                            Holder::Shortcut => None,
+                        })
+                        .collect();
+                    out.push(InputEffect::Released { pointers, keys });
+                }
+                Outcome::Applied(out)
+            }
+            InputEvent::Grab { surface, on: true } => {
+                if self.focus != surface || !matches!(surface, Surface::Map(_)) {
+                    return Outcome::Ignored(Ignored::NotNow);
+                }
+                if self.grab == Some(surface) {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.grab = Some(surface);
+                Outcome::one(InputEffect::Grab(true))
+            }
+            InputEvent::Grab { surface, on: false } => {
+                if self.grab != Some(surface) {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.grab = None;
+                Outcome::one(InputEffect::Grab(false))
             }
         }
     }
 
     fn kind(&self) -> &'static str {
-        match (self.typing(), self.pointers.is_empty() && self.keys.is_empty()) {
+        match (self.typing(), self.pointers.is_empty() && self.keys.is_empty() && self.grab.is_none()) {
             (false, true) => "idle",
             (false, false) => "holding",
             (true, true) => "typing",
@@ -271,10 +314,19 @@ impl Machine for Input {
 const INPUT_TABLE: &[Transition] = table! {
     "holding", "compose" => "holding" ["deliver"];
     "holding", "focus" => "holding";
+    "holding", "focus" => "holding" ["grab"];
+    "holding", "focus" => "idle" ["grab"];
+    "holding", "focus" => "typing" ["grab"];
     "holding", "focus" => "typing-holding";
+    "holding", "focus" => "typing-holding" ["grab"];
+    "holding", "focus-lost" => "idle" ["grab"];
+    "holding", "focus-lost" => "idle" ["grab", "released"];
     "holding", "focus-lost" => "idle" ["released"];
+    "holding", "grab" => "holding" ["grab"];
+    "holding", "grab" => "idle" ["grab"];
     "holding", "key-down" => "holding" ["deliver"];
     "holding", "key-down" => "holding" ["shortcut"];
+    "holding", "key-down" => "typing-holding" ["grab", "shortcut"];
     "holding", "key-down" => "typing-holding" ["shortcut"];
     "holding", "key-repeat" => "holding" ["deliver"];
     "holding", "key-up" => "holding" ["deliver"];
@@ -293,6 +345,7 @@ const INPUT_TABLE: &[Transition] = table! {
     "idle", "compose" => "idle" ["deliver"];
     "idle", "focus" => "idle";
     "idle", "focus" => "typing";
+    "idle", "grab" => "holding" ["grab"];
     "idle", "key-down" => "holding" ["deliver"];
     "idle", "key-down" => "holding" ["shortcut"];
     "idle", "key-down" => "typing-holding" ["shortcut"];
