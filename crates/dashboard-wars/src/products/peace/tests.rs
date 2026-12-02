@@ -133,13 +133,13 @@ fn a_conference_listed_again_is_a_second_card_and_its_finalizer_joins_the_listin
     let first = span(7, None);
     let moved = PeaceConferenceSpanRow { hour: 90, last_observed_hour: 90, ..span(7, None) };
     let again = PeaceConferenceSpanRow { hour: 310, first_observed_hour: 300, last_observed_hour: 310, first_finalized_hour: Some(310), first_absent_hour: Some(311), ..span(7, None) };
-    let spans = listings(vec![moved, again.clone(), first.clone()]);
-    assert_eq!(spans, vec![first, again], "the newest row of each listing, one per first observed hour");
+    let spans = game_model::peace::listings([moved, again.clone(), first.clone()].iter().map(plain_span));
+    assert_eq!(spans, vec![plain_span(&first), plain_span(&again)], "the newest row of each listing, one per first observed hour");
     let settled = [Settled {
         publication_hour: 311,
         row: PeaceSettlementRow { sequence: 5, conference: Some(7), hour: Some(310), winners: vec![22], losers: vec![11], ..Default::default() },
     }];
-    let (deals, warnings) = fold(&spans, &[], &settled, &joins());
+    let (deals, warnings) = fold(&[first, again], &[], &settled, &joins());
     assert!(warnings.is_empty(), "{warnings:?}");
     let mut ids: Vec<&str> = deals.iter().map(|deal| deal.id.as_str()).collect();
     ids.sort_unstable();

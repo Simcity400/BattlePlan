@@ -138,7 +138,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
     let missing = missing.unwrap_or_else(|| NO_SHARE.to_owned());
     let caption = if participation { format!("{label} · Each country's share of its side's participation") } else { format!("{label} · Each country's share of all {} in this war", label.to_lowercase()) };
     let mut b = BarsBuilder::race(hour, label, Format::Share);
-    if let Ok(text) = Text::new(&caption) {
+    if let Ok(text) = Text::new(caption.as_str()) {
         b.caption(TextValue::Known(text), None);
     }
     for (index, side) in grouped.sides.iter().enumerate() {
