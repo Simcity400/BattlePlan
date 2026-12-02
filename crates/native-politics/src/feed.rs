@@ -899,21 +899,20 @@ impl Feed {
 
     fn incomplete(&self, events: &In<'_>, at: u32) -> Option<String> {
         let f = &self.feed;
-        let read = events.number(f.read, at).unwrap_or_default();
         let coverage = events.number(f.coverage, at);
         let refused = events.number(f.refusals, at).and_then(|bits| u8::try_from(bits).ok()).unwrap_or(0);
-        let failure = events.text(f.failure, at).and_then(utf8).map(str::to_owned);
+        let failure = events.text(f.failure, at).and_then(utf8).filter(|failure| !failure.trim().is_empty());
         let mut parts = Vec::new();
         if coverage != Some(i64::from(EventFeedCoverage::Complete as u32)) {
-            let how = if coverage == Some(i64::from(EventFeedCoverage::Partial as u32)) { "read in part" } else { "unavailable" };
-            parts.push(match &failure {
-                Some(failure) => format!("Feed events {how} at read {read}: {failure}; missing rows do not prove no event occurred"),
-                None => format!("Feed events {how} at read {read}; missing rows do not prove no event occurred"),
+            let how = if coverage == Some(i64::from(EventFeedCoverage::Partial as u32)) { "were watched only in part" } else { "were not watched" };
+            parts.push(match failure {
+                Some(failure) => format!("The game's events {how} in this hour (the recorder says: {failure}), so some events of this hour may be missing"),
+                None => format!("The game's events {how} in this hour, so some events of this hour may be missing"),
             });
         }
         for (family, name) in SCRIPT_FAMILY_NAMES {
             if refused & family as u8 != 0 {
-                parts.push(format!("{name}: the interval ending at read {read} has unobserved writers"));
+                parts.push(format!("Changes to {name} were not all watched in this hour, so some may be missing"));
             }
         }
         (!parts.is_empty()).then(|| parts.join("; "))
@@ -1358,7 +1357,7 @@ impl Feed {
             let occurrence = match kind {
                 FeedEventRow::WINDOWS_UNRECORDED => {
                     let failure = events.text(f.failure, at).and_then(utf8).unwrap_or("no reason recorded");
-                    dark.push(format!("Event windows were not recorded from read {read}: {failure}"));
+                    dark.push(format!("Event windows were not recorded from this hour on: {failure}"));
                     continue;
                 }
                 0..=7 => {

@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use widget_core::model::{Cell, Codec, CodecError, Column, DeltaError, Model, Paint, Reader, Refusal, Row, RowKey, Spec, Table, TableDelta, TableError, Valid, Writer};
-use widget_core::value::{Direction, Reason, Text, compare_rows};
+use widget_core::value::{Direction, Reason, Text, compare_rows, ranks_zero};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -693,6 +693,17 @@ impl BarsBuilder {
                 let (va, vb) = (a.cells[v].value().unwrap_or(&empty), b.cells[v].value().unwrap_or(&empty));
                 ga.cmp(&gb).then(hb.cmp(&ha)).then_with(|| compare_rows((va, &name(a), &a.key), (vb, &name(b), &b.key), direction))
             });
+            let data = |r: &Row| matches!(r.cells[section], Cell::Empty);
+            if self.spec.top.is_some() && !ranks_zero(direction, self.table.rows().iter().filter(|&r| data(r)).filter_map(|r| r.cells[v].value())) {
+                let mut kept = Table::new(self.table.columns().to_vec());
+                for r in self.table.rows() {
+                    if data(r) && self.spec.followed.as_ref() != Some(&r.key) && r.cells[v].value().is_some_and(Value::is_zero) {
+                        continue;
+                    }
+                    kept.push(r.key.clone(), r.cells.clone()).map_err(|_| BuildError::DuplicateKey(r.key.clone()))?;
+                }
+                self.table = kept;
+            }
             let unread = (0..self.table.len()).filter(|&i| matches!(self.table.cell(i, section), Cell::Empty) && self.table.cell(i, v).value().is_some_and(|x| matches!(x, Value::NotRecorded(_) | Value::Pending(_)))).count();
             if self.spec.unranked.is_none() && unread > 0 {
                 self.spec.unranked = Some(incomplete(unread, "not recorded").into());

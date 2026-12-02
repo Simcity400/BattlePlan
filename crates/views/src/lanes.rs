@@ -240,7 +240,8 @@ fn held_lanes(look: &LanesLook, names: &Labels, tenancy: &Tenancy, read: &Read, 
         for (a, z, held) in tenancy.timeline(key, first, hour) {
             let (id, seed) = match held {
                 Holding::One(country) => (tenancy.id(country).to_string(), tenancy.seed(country)),
-                Holding::Nobody | Holding::Many => (lane_key(key), key),
+                Holding::Many => (lane_key(key), key),
+                Holding::Nobody => continue,
             };
             segs.entry(id).or_insert_with(|| (seed, Vec::new())).1.push((key, a, z));
         }

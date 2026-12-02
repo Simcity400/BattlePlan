@@ -497,7 +497,7 @@ pub fn table_at(store: &mut Store, instance: &Instance, hour: i32) -> Result<Tab
         Found::Failed(why) | Found::Damaged { why, .. } => Side::Without(Arc::from(why)),
         Found::Outside | Found::Reading { .. } => Side::Without(Arc::from("world.holders gave no table at this hour.")),
     };
-    let named = views::series::label_state(&state, &Beside::new(std::slice::from_ref(&HOLDERS_READ), std::slice::from_ref(&side)));
+    let named = views::series::label_every_row(&state, &Beside::new(std::slice::from_ref(&HOLDERS_READ), std::slice::from_ref(&side)));
     Ok(TableReading { shows, quality, state: named })
 }
 

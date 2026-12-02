@@ -9,7 +9,7 @@ use views::{Options, Population};
 use widget_bars::{BarsBuilder, BarsModel, Readout, Who};
 use widget_core::fact::printed;
 use widget_core::model::{Cell, RowKey, Table, Valid};
-use widget_core::value::{Direction, compare_rows};
+use widget_core::value::{Direction, compare_rows, ranks_zero};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value, ValueKind};
 
 const NOT_A_VALUE: &str = "The dataset holds no value for this row.";
@@ -167,6 +167,9 @@ fn order(options: &Options, table: &Table, rank_col: usize, name: Option<usize>,
     };
     let Chosen { mut picks, followed } = chosen;
     let top = if options.countries(COUNTRIES.name).is_empty() { options.count(TOP.name) } else { None };
+    if top.is_some() && !ranks_zero(Direction::Descending, picks.iter().map(|p| measure_of(table, rank_col, &fallback, p))) {
+        picks.retain(|p| followed.as_ref() == Some(key_of(table, p)) || !measure_of(table, rank_col, &fallback, p).is_zero());
+    }
     let Some(top) = top.map(|t| t as usize).filter(|&t| t > 0 && t < picks.len()) else {
         picks.sort_by(cmp);
         return picks;

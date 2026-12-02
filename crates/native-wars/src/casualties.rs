@@ -8,7 +8,7 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program
 use widget_bars::{BarsBuilder, BarsModel, Who};
 use widget_core::date::format_day;
 use widget_core::model::{Cell, Paint, RowKey, Table, Valid};
-use widget_core::value::{Direction, compare_rows};
+use widget_core::value::{Direction, compare_rows, ranks_zero};
 use widget_core::{Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{CASUALTY_TOTALS, DEALT, LAST_HOUR, NOT_SUMMED, TAKEN, UNKNOWN, UNKNOWN_NOT_RECORDED};
@@ -251,6 +251,10 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         let name_b = base_name_str(&b.base_name, &b.key);
         compare_rows((&a.rank, &name_a, &a.key), (&b.rank, &name_b, &b.key), Direction::Descending)
     });
+
+    if chosen.is_empty() && options.count(TOP.name).is_some() && !ranks_zero(Direction::Descending, selected.iter().map(|e| &e.rank)) {
+        selected.retain(|e| followed_key.as_ref() == Some(&e.key) || !e.rank.is_zero());
+    }
 
     if chosen.is_empty()
         && let Some(limit) = options.count(TOP.name).map(|n| n as usize)
