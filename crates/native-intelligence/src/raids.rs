@@ -8,18 +8,19 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape};
 use game_model::raids::{launched, succeeded};
 use replay_data::rows::TableId;
 
-pub const ABSENT: &str = "The country has no raid counted since raids were last read without a break";
+pub const ABSENT: &str = "The country has no raid counted in this branch of the recording";
+pub const SINCE_BREAK: &str = "Raids in hours the recording did not read are not counted, so this is the least the country raided";
 
 pub static RAIDS: Descriptor = Descriptor {
     name: "intelligence.raids",
-    version: 1,
+    version: 2,
     title: "Raid tally by country",
     shape: Shape::Series,
     key: "The raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag)",
     columns: &[ColumnSpec::new(
         "raids",
         CellKind::Value,
-        "Raids the country launched (or, with count=succeeded, that ended in success or critical success), counted from the start of the recording's current stretch; the count starts again after a gap or an hour Raids is not complete, since raids in a stretch the recording did not see cannot be counted",
+        "Raids the country launched (or, with count=succeeded, that ended in success or critical success), counted from the start of the recording's branch; after a gap or an hour Raids is not complete the count carries on as a lower bound naming that break, since raids in hours the recording did not see cannot be counted",
     )
     .label("Raids")],
     cadence: Cadence::Hourly,
@@ -30,7 +31,7 @@ pub static RAIDS: Descriptor = Descriptor {
         default: "launched",
         meaning: "launched counts each raid once when it is first seen under way or travelling; succeeded counts each raid once when it is first seen ended in success or critical success (limited success is not success)",
     }],
-    missing: "The hour is dark while Raids is not complete, and the counts start again after it; a country with no counted raid is absent, never zero; a raid whose phase or outcome is not recorded at an hour is not counted at that hour",
+    missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it and every later count is at least its value, with the break as the reason; a raid seen on both sides of a break is counted once; a country with no counted raid is absent, never zero; a raid whose phase or outcome is not recorded at an hour is not counted at that hour",
 };
 
 const RAID_FIELDS: [&str; 4] = ["parent_slot", "phase", "outcome", "travelled"];
@@ -39,7 +40,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &RAIDS,
     inputs: &[Input { table: TableId::Raids, columns: &RAID_FIELDS, keyed: false }],
     kind: Kind::Series,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open: |instance, _| Box::new(Raids::new(instance.params.get("count") == Some("succeeded"))),
 };
 
@@ -55,21 +56,26 @@ pub struct Raids {
     out: SeriesOut,
     episodes: HashMap<u128, Episode>,
     counts: BTreeMap<u32, i64>,
+    broken: Option<Arc<str>>,
     fields: [usize; 4],
 }
 
 impl Raids {
     pub fn new(succeeded: bool) -> Self {
-        Self { succeeded, out: SeriesOut::new(ABSENT), episodes: HashMap::new(), counts: BTreeMap::new(), fields: RAID_FIELDS.map(|f| fold::column(TableId::Raids, f)) }
+        Self { succeeded, out: SeriesOut::new(ABSENT), episodes: HashMap::new(), counts: BTreeMap::new(), broken: None, fields: RAID_FIELDS.map(|f| fold::column(TableId::Raids, f)) }
     }
 
-    fn restart(&mut self) {
-        self.episodes.clear();
-        let keys: Vec<u64> = self.out.keys().collect();
-        for key in keys {
-            self.out.gone(key);
+    fn broke(&mut self, why: &str) {
+        if self.broken.is_none() {
+            self.broken = Some(Arc::from(format!("{SINCE_BREAK}. The first break: {why}")));
         }
-        self.counts.clear();
+    }
+
+    fn reading(&self, count: i64) -> Reading {
+        match &self.broken {
+            Some(why) => Reading::AtLeast(count, Arc::clone(why)),
+            None => Reading::Value(count),
+        }
     }
 
     fn see(&mut self, rows: &In<'_>, slot: u32, key: u128, changed: &mut BTreeSet<u32>) {
@@ -94,13 +100,11 @@ impl Raids {
 impl Stream for Raids {
     fn hour(&mut self, at: &Hour<'_>) {
         self.out.begin(at.hour);
-        if at.fresh {
-            self.restart();
-        }
         let rows = at.input(0);
         if !rows.complete() {
-            self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::Raids))));
-            self.restart();
+            let why = rows.refusal(TableId::Raids);
+            self.out.dark(Dark::Blind(Arc::from(why.as_str())));
+            self.broke(&why);
             return;
         }
         let mut changed: BTreeSet<u32> = BTreeSet::new();
@@ -122,14 +126,15 @@ impl Stream for Raids {
         let relist = self.out.lit();
         let shown: Vec<(u32, i64)> = if relist { self.counts.iter().map(|(&k, &v)| (k, v)).collect() } else { changed.iter().map(|k| (*k, self.counts[k])).collect() };
         for (raider, count) in shown {
-            self.out.set(u64::from(raider), Reading::Value(count));
+            let reading = self.reading(count);
+            self.out.set(u64::from(raider), reading);
         }
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
         self.out.begin(hour);
         self.out.dark(Dark::Gap(Arc::from(reason)));
-        self.restart();
+        self.broke(reason);
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {

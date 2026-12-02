@@ -82,6 +82,7 @@ fn region_names(beside: &Beside<'_>) -> (HashMap<u32, TextValue>, String) {
 fn held_tile(held: &Held) -> Option<Tile> {
     match held {
         Held::Value(v) => Some(known_tile(*v)),
+        Held::AtLeast(..) => Some(Tile::Level(Value::NotRecorded(reason("The recording holds only a lower bound here, and a lower bound names no control state.")))),
         Held::Missing(why) => Some(Tile::Level(Value::NotRecorded(reason(why)))),
         Held::Dark(_) | Held::Absent => None,
     }

@@ -602,7 +602,7 @@ fn running_units() -> Vec<(Registration, Instance)> {
     let running = &crate::test_fold::RUNNING;
     all_units()
         .into_iter()
-        .filter(|(registration, _)| registration.seed() == dataset::Seed::RunStart)
+        .filter(|(registration, _)| registration.seed() != dataset::Seed::HourBefore)
         .chain(std::iter::once((Registration::Chain(running), running.descriptor.instance(running.descriptor.defaults()))))
         .collect()
 }

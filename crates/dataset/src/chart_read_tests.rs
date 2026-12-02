@@ -514,3 +514,38 @@ fn a_valid_edge_retry_uses_the_reason_from_before_two_refusals() {
         .collect();
     assert!(changes.contains(&(1, Held::Missing(std::sync::Arc::from("the total was not recorded")))), "the retry reads the reason defined before both refusals: {changes:?}");
 }
+
+#[test]
+fn a_lower_bound_is_stored_summarised_across_buckets_and_read_back_at_every_zoom() {
+    let lit = |ops: Vec<Op>| Hour::Lit { fresh: false, ops };
+    let mut plan: Vec<Hour> = (0..64).map(|_| lit(Vec::new())).collect();
+    plan[0] = lit(vec![Op::Set(1, 4), Op::Set(2, 3)]);
+    plan[10] = lit(vec![Op::AtLeast(1, 2, 0)]);
+    plan[20] = lit(vec![Op::AtLeast(1, 3, 0)]);
+    plan[40] = lit(vec![Op::Set(1, 4)]);
+    plan[50] = lit(vec![Op::Missing(1, 0)]);
+    let (mut source, stream) = memory(0, &plan, &[16, 33]);
+    let states = crate::testing::hour_states(&stream).unwrap();
+    let bound = |v: i64| Held::AtLeast(v, std::sync::Arc::from("some losses have no recorded country"));
+    assert_eq!(states[25].1.get(&1), Some(&bound(3)), "the hour stream stores the lower bound with its reason");
+    assert_eq!(states[25].1.get(&2), Some(&Held::Value(3)), "beside an exact neighbour");
+    let read = chart_read::read(&mut source, None, 0, 63, 4).unwrap();
+    let sum = |bucket: usize| read.closed[bucket][&1].sum;
+    assert!(sum(0).is_exact() && sum(0).is_partial(), "an exact hour then a bound: {:?}", sum(0));
+    assert_eq!((sum(0).min, sum(0).max, sum(0).partial_min, sum(0).partial_max, sum(0).extent()), (4, 4, 2, 2, (2, 4)), "exact and bound extents are kept apart, and drawn together");
+    assert!(sum(1).is_partial() && !sum(1).is_exact() && sum(1).flags & (flag::MISSING | flag::BREAK_BEFORE | flag::BREAK_AFTER) == 0, "a bucket of bounds only is partial and unbroken: {:?}", sum(1));
+    assert_eq!((sum(1).first, sum(1).last, sum(1).extent()), (2, 3, (2, 3)));
+    assert_eq!(read.closed[1][&1].reason, None, "a lower bound is a value, not a missing reading");
+    assert_eq!(read.closed[1][&1].end, bound(3), "the bucket ends on the bound");
+    assert!(sum(2).is_exact() && sum(2).is_partial(), "a bound then an exact hour again: {:?}", sum(2));
+    assert!(!read.closed[0][&2].sum.is_partial(), "an exact neighbour is untouched");
+    let summary = sum(1).summary();
+    assert!(summary.is_partial() && !summary.is_exact() && (summary.drawn_min(), summary.drawn_max()) == (2.0, 3.0), "the chart's summary carries the bound: {summary:?}");
+    for shift in [0, 4, 8, 12] {
+        for (a, b) in [(0, 63), (12, 45), (25, 25)] {
+            check(0, &plan, &[16, 33], a, b, shift).unwrap_or_else(|e| panic!("shift {shift}, window {a}..{b}: {e}"));
+        }
+    }
+    let hourly = chart_read::read(&mut source, None, 0, 63, 0).unwrap().hourly().unwrap();
+    assert_eq!(hourly[&1].iter().filter(|(_, h)| matches!(h, Held::AtLeast(..))).map(|(at, _)| *at).collect::<Vec<_>>(), [10, 20], "an hourly read gives each bound at its hour");
+}

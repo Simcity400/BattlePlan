@@ -185,7 +185,7 @@ pub(crate) fn plan_units(cache: &Cache, opened: &Opened, plan: &Plan, published:
             }
         }
     }
-    let running = |unit: &Unit| registration_of(&plan.registered, &plan.instances[unit.instance]).is_ok_and(|r| r.seed() == dataset::Seed::RunStart);
+    let running = |unit: &Unit| registration_of(&plan.registered, &plan.instances[unit.instance]).is_ok_and(|r| r.seed() != dataset::Seed::HourBefore);
     (decided.into_iter().chain(jobs(&folded, running).into_iter().map(Planned::Fold)).collect(), scans)
 }
 

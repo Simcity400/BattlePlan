@@ -45,7 +45,7 @@ pub const CAUSE_COL: ColumnSpec = ColumnSpec::new(
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
-    version: 1,
+    version: 2,
     title: "Air kills & losses by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row per country with recorded air losses at the hour; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)",
@@ -53,7 +53,7 @@ pub static LOSSES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as not recorded in the series (which has no lower-bound reading yet); an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero",
+    missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete; unattributed losses (slot = u32::MAX) mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; countries with no air loss rows are absent, never zero",
 };
 
 const FIELDS: [&str; 4] = ["dealt_known", "dealt_unknown", "taken_known", "taken_unknown"];
@@ -116,13 +116,11 @@ fn fixed5(raw: i128, missing: u32, unattributed: bool) -> Value {
 }
 
 fn series_reading(raw: i128, missing: u32, unattributed: bool) -> Reading {
-    if unattributed {
-        return Reading::Missing(Arc::from(UNATTRIBUTED));
-    }
     if missing > 0 {
         return Reading::Missing(Arc::from(OVERFLOW_WHY));
     }
     match i64::try_from(raw) {
+        Ok(value) if unattributed => Reading::AtLeast(value, Arc::from(UNATTRIBUTED)),
         Ok(value) => Reading::Value(value),
         Err(_) => Reading::Missing(Arc::from(OVERFLOW_WHY)),
     }

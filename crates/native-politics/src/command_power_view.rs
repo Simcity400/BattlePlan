@@ -1,5 +1,5 @@
 use views::common::COUNTRY;
-use views::series::{self, HOLDERS, Lines, Look, Names, PART_OPTIONS, Parts};
+use views::series::{self, EACH_OPTIONS, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, Options, Program, Read, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
@@ -15,11 +15,11 @@ const PARTS: Parts = Parts {
 };
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)
+    series::chart(&LOOK, &Lines::each(options, beside, &PARTS), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LOOK, &Lines::parts(options, beside, &PARTS), slice, model, gains, hour)
+    series::step(&LOOK, &Lines::each(options, beside, &PARTS), slice, model, gains, hour)
 }
 
 pub static DEFAULT: View = View {
@@ -30,7 +30,7 @@ pub static DEFAULT: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &COMMAND_POWER, params: &[] }, HOLDERS],
-    options: PART_OPTIONS,
+    options: EACH_OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its command power." }),
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
 };

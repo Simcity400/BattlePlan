@@ -58,9 +58,15 @@ fn known(look: &LanesLook, v: i64) -> Tile {
     }
 }
 
+const BOUND_CODE: &str = "The recording holds only a lower bound here, and a lower bound names no code.";
+
 fn tile(look: &LanesLook, held: &Held) -> Option<Tile> {
     match held {
         Held::Value(v) => Some(known(look, *v)),
+        Held::AtLeast(v, why) => Some(Tile::Level(match look.tiles {
+            Tiles::Level(_) => Fixed::new(i128::from(*v), look.decimals).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
+            Tiles::Category(_) => Value::NotRecorded(reason(BOUND_CODE)),
+        })),
         Held::Missing(why) => Some(Tile::Level(Value::NotRecorded(reason(why)))),
         Held::Dark(_) | Held::Absent => None,
     }
