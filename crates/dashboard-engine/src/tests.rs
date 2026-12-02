@@ -1397,7 +1397,7 @@ fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_n
     let initial = range_engine.frame(&clock(200.0, 24.0, true, 1));
     assert_eq!(initial.requests.len(), 1);
     assert_eq!(initial.requests[0].hour, 400);
-    assert_eq!(initial.requests[0].scope, Some(range_scope));
+    assert_eq!(initial.requests[0].window, Some(range_scope));
     range_engine.deliver(exact(&initial.requests[0]));
     for play_hour in [224, 248, 300, 500] {
         let playing = range_engine.frame(&clock(f64::from(play_hour), 24.0, true, 2));

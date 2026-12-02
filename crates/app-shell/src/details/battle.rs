@@ -965,7 +965,7 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
         b.text(key(Hit::Body), Point::new(body.x0 + (body.width() - shaped.width) / 2.0, widget_core::ctx::baseline(body.y0, body.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
     hits.push((body, Hit::Body));
-    nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note.clone(), bounds: body });
+    nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: body });
     if let (Some(hover), true) = (&held.hover, look.picture) {
         let tip = [hover.label.as_deref(), hover.detail.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" — ");
         let shaped = text.shape(&tip, &label_style, Some((w - 2.0 * pad).max(0.0)));
@@ -1069,7 +1069,7 @@ mod tests {
         let made = request(&chosen, &clock, None).unwrap();
         assert_eq!((made.lead_slot, made.lead_tag.as_str()), (3, "ATT"), "a header country outside the battle never becomes the window's perspective");
         assert_eq!(chosen.observer(), Ok(Observer { slot: 3, tag: "ATT".into() }));
-        let mut unnamed = chosen.clone();
+        let mut unnamed = chosen;
         unnamed.lead_tag = None;
         assert_eq!(request(&unnamed, &clock, None).unwrap_err(), game_model::battle_link::LEAD_TAG_NOT_RECORDED);
     }
@@ -1078,7 +1078,7 @@ mod tests {
     fn a_seek_into_a_gap_names_the_missing_hour_and_asks_the_window_for_nothing() {
         let chosen = selection(BattleKind::Land);
         let mut held = Held::new(BattleKind::Land, "land:42:100@100.7".into());
-        held.linked(Ok(chosen.clone()));
+        held.linked(Ok(chosen));
         assert_eq!(held.gaps, vec![HourSpan { first: 111, last: 115 }, HourSpan { first: 131, last: 131 }]);
         held.clock.as_mut().unwrap().seek(113.0);
         assert!(in_gap(&held.gaps, 113));

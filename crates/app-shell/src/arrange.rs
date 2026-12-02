@@ -7,7 +7,7 @@ use app_state::pages::{Edit, PagesEvent, Panel};
 use egui::{Id, Order, Ui, Vec2};
 
 use crate::chrome::Act;
-use crate::components::{self as kit_ui, Kind, Kit, Size};
+use crate::components::{self as kit_ui, Kit};
 use crate::icons::Icon;
 
 pub use crate::popovers::{NO_COUNTRY_CHOICE, drafted, keep, matches, option_control, picker_groups, popover_name};
