@@ -760,12 +760,36 @@ def run_all(runner, decisions):
     return results
 
 
+DIAGNOSTIC = re.compile(r"^(?:error|warning)(?:\[[A-Z]\d+\])?: ")
+CARGO_STATUS = re.compile(r"^\s+[A-Z][a-z]+ \S")
+
+
+def compile_errors(lines):
+    """Every compiler error of a log, each with its whole message, once: a build that keeps
+    going past a failed crate prints far more than a log's tail holds."""
+    found, at = {}, 0
+    while at < len(lines):
+        if not (lines[at].startswith("error") and DIAGNOSTIC.match(lines[at])):
+            at += 1
+            continue
+        end = at + 1
+        while end < len(lines) and not DIAGNOSTIC.match(lines[end]) and not CARGO_STATUS.match(lines[end]):
+            end += 1
+        found.setdefault("\n".join(lines[at:end]).rstrip(), None)
+        at = end
+    return list(found)
+
+
 def report(outcomes, title):
-    """Prints each failed job's log tail and test failures, then one line per job; the verdict."""
+    """Prints each failed job's compiler errors, log tail and test failures, then one line per
+    job; the verdict."""
     ordered = sorted(outcomes, key=lambda outcome: (ORDER.index(outcome.state), outcome.name))
     for outcome in ordered:
         if outcome.state in ("fail", "not run") and outcome.log:
             lines = Path(outcome.log).read_text(encoding="utf-8", errors="replace").splitlines()
+            errors = compile_errors(lines)
+            if errors:
+                print(f"\n== {outcome.name}: {len(errors)} compiler error(s)\n" + "\n\n".join(errors), flush=True)
             print(f"\n== {outcome.name} ({outcome.log})\n" + "\n".join(lines[-200:]), flush=True)
     for outcome in ordered:
         failures = Path(outcome.log).with_suffix(".failures.txt") if outcome.log else None
