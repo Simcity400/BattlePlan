@@ -263,7 +263,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
 
         for member in entry.members {
             let lane_key = format!("{fac_key}:{}", member.key);
-            let mut lane = b.lane(&lane_key, member.name.clone()).within(&fac_key);
+            let mut lane = b.lane(&lane_key, member.name).within(&fac_key);
             if let Some(paint) = member.paint {
                 lane = lane.swatch(paint);
             }

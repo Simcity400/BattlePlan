@@ -48,7 +48,7 @@ fn who(state: &State, row: usize) -> Who {
 fn pool_refusal(state: &State, status_key: &str, amount_col: Option<usize>) -> Option<String> {
     let pos = state.table.position(&RowKey::from(status_key))?;
     match amount_col.map(|c| state.table.cell(pos, c)) {
-        Some(Cell::Value(Value::NotRecorded(why) | Value::NotApplicable(why))) => Some(why.as_str().to_owned()),
+        Some(Cell::Value(Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why))) => Some(why.as_str().to_owned()),
         _ => None,
     }
 }
@@ -89,7 +89,7 @@ fn research(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     let mut b = BarsBuilder::race(hour, "Scientist base", Format::Number(NumberFormat::new(2)));
     b.axis(AxisChoice::Off);
     let summary = format!("{} sharing", members.len());
-    b.caption(faction.name.clone(), Some(&summary));
+    b.caption(faction.name, Some(&summary));
     b.section("sec:base", "Research pool");
     b.row(&header_key, Who::unpainted(known_text("Scientist base")), base_val);
     if !members.is_empty() {
@@ -124,7 +124,7 @@ fn doctrine(options: &Options, state: &State, _: &Population, beside: &Beside<'_
     let mut b = BarsBuilder::race(hour, "Shared doctrines", Format::Integer);
     b.axis(AxisChoice::Off);
     let summary = format!("{} {}", doctrines.len(), if doctrines.len() == 1 { "doctrine" } else { "doctrines" });
-    b.caption(faction.name.clone(), Some(&summary));
+    b.caption(faction.name, Some(&summary));
     for (key, doc_who) in doctrines {
         b.row(key, doc_who, Value::NotApplicable(reason(DOCTRINE_NO_VALUE))).readout(Readout::of(known_text("Shared")));
     }
