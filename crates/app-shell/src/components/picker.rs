@@ -11,32 +11,6 @@ use crate::components::{self as kit_ui, Kit, PopoverScope};
 use crate::header::NAME_NOT_RECORDED;
 use crate::icons::{self, Icon};
 
-pub const HEADER_PICKER_WIDTH: f32 = 320.0;
-pub const WIDGET_PICKER_WIDTH: f32 = 300.0;
-pub const PICKER_PAD: f32 = 8.0;
-pub const LIST_MAX_HEIGHT: f32 = 340.0;
-pub const ROW_HEIGHT: f32 = 36.0;
-pub const ROW_FLAG_SIZE: Vec2 = Vec2::new(25.0, 16.0);
-pub const CHOSEN_ROW_HEIGHT: f32 = 30.0;
-pub const CHOSEN_FLAG_SIZE: Vec2 = Vec2::new(24.0, 15.0);
-pub const FLAG_RADIUS: u8 = 2;
-pub const HEADER_FLAG_FULL: Vec2 = Vec2::new(82.0, 52.0);
-pub const HEADER_FLAG_COMPACT: Vec2 = Vec2::new(40.0, 26.0);
-pub const HEADER_TRIGGER_HEIGHT: f32 = 58.0;
-pub const HEADER_COMPACT_BELOW: f32 = 760.0;
-
-const OVERSCAN: usize = 6;
-const SEARCH_HEIGHT: f32 = 32.0;
-const SEARCH_ICON_SIZE: f32 = 15.0;
-const SEARCH_ICON_LEFT: f32 = 12.0;
-const SEARCH_TEXT_LEFT: f32 = 32.0;
-const SEARCH_CLEAR_SIZE: f32 = 22.0;
-const ROW_PAD_X: f32 = 8.0;
-const ROW_GAP: f32 = 10.0;
-const CHECK_SIZE: f32 = 15.0;
-const TAG_TRACKING: f32 = 0.48;
-const HATCH_PITCH: f32 = 5.0;
-const HATCH_STROKE: f32 = 1.2;
 const WANTED_ART_KEY: &str = "battleplan picker wanted art";
 const FLAG_REASONS_KEY: &str = "battleplan picker flag reasons";
 const COUNTRIES_STATUS_KEY: &str = "battleplan picker countries status";
@@ -191,31 +165,31 @@ pub fn flag_tile(ui: &mut Ui, kit: &Kit, rect: Rect, radius: CornerRadius, look:
         FlagLook::Loaded(texture) => {
             ui.painter().add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0))));
             if highlight {
-                ui.painter().rect_filled(rect, radius, kit.faded(ColourRole::FillInkLight, 0.08));
+                ui.painter().rect_filled(rect, radius, kit.faded(ColourRole::FillInkLight, c.flag_highlight_opacity));
             }
-            ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.faded(c.overlay_ink, 0.12)), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.faded(c.overlay_ink, c.flag_border_opacity)), StrokeKind::Inside);
         }
         FlagLook::Pending => {
-            ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.faded(c.overlay_ink, 0.08)), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.faded(c.overlay_ink, c.flag_highlight_opacity)), StrokeKind::Inside);
         }
         FlagLook::Missing { tag, reason } => {
             ui.painter().rect_filled(rect, radius, kit.ink(ColourRole::MissingFill));
             let clipped = ui.painter().with_clip_rect(rect);
-            let hatch = Stroke::new(HATCH_STROKE, kit.ink(ColourRole::MissingHatch));
+            let hatch = Stroke::new(c.picker_hatch_stroke, kit.ink(ColourRole::MissingHatch));
             let span = rect.width() + rect.height();
             let mut offset = -rect.height();
             while offset <= span {
                 let p0 = egui::pos2(rect.left() + offset, rect.top());
                 let p1 = egui::pos2(rect.left() + offset + rect.height(), rect.bottom());
                 clipped.line_segment([p0, p1], hatch);
-                offset += HATCH_PITCH;
+                offset += c.picker_hatch_pitch;
             }
             if !tag.is_empty() {
-                let role = if rect.height() > 24.0 { TypeRole::LabelStrong } else { TypeRole::Micro };
+                let role = if rect.height() > c.flag_large_tag_min_height { TypeRole::LabelStrong } else { TypeRole::Micro };
                 let tag_ink = kit.ink(c.group_ink);
                 let mut format = crate::style::text_format(&kit.tokens, role, tag_ink);
-                if rect.height() > 24.0 {
-                    format.extra_letter_spacing = TAG_TRACKING;
+                if rect.height() > c.flag_large_tag_min_height {
+                    format.extra_letter_spacing = c.picker_tag_tracking;
                 }
                 let galley = ui.painter().layout_job(egui::text::LayoutJob::single_section(tag.to_owned(), format));
                 if galley.size().x <= rect.width() && galley.size().y <= rect.height() {
@@ -223,7 +197,7 @@ pub fn flag_tile(ui: &mut Ui, kit: &Kit, rect: Rect, radius: CornerRadius, look:
                 }
             }
             if highlight {
-                ui.painter().rect_filled(rect, radius, kit.faded(ColourRole::FillInkLight, 0.08));
+                ui.painter().rect_filled(rect, radius, kit.faded(ColourRole::FillInkLight, c.flag_highlight_opacity));
             }
             ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.control_line)), StrokeKind::Inside);
             if let Some(why) = reason
@@ -251,7 +225,7 @@ pub fn paint_rotated_chevron(painter: &egui::Painter, rect: Rect, open_t: f32, c
     };
     for part in Icon::ChevronDown.parts() {
         if let Part::Polyline(pts) = part
-            && pts.len() >= 2
+            && matches!(pts.as_slice(), [_, _, ..])
         {
             let mapped: Vec<Pos2> = pts.iter().map(|&(x, y)| rotate(x, y)).collect();
             painter.add(Shape::line(mapped, stroke));
@@ -261,25 +235,26 @@ pub fn paint_rotated_chevron(painter: &egui::Painter, rect: Rect, open_t: f32, c
 
 pub fn header_trigger(ui: &mut Ui, kit: &Kit, trigger: HeaderTrigger<'_>) -> Response {
     let c = &kit.c;
-    let full_bar = c.header_flag_width > HEADER_FLAG_COMPACT.x;
-    let compact = trigger.container_width <= HEADER_COMPACT_BELOW && trigger.flag.is_some();
+    let compact_flag = Vec2::new(c.header_flag_compact_width, c.header_flag_compact_height);
+    let full_bar = c.header_flag_width > compact_flag.x;
+    let compact = trigger.container_width <= c.header_narrow_below && trigger.flag.is_some();
     let flag_size = if compact && full_bar {
-        HEADER_FLAG_COMPACT
+        compact_flag
     } else {
         Vec2::new(c.header_flag_width, c.header_flag_height)
     };
     let show_text = !(compact && full_bar);
     let show_chevron = show_text && !trigger.disabled;
     let height = if full_bar {
-        HEADER_TRIGGER_HEIGHT
+        c.header_trigger_height
     } else {
-        (flag_size.y + 8.0).max(c.button_small_height)
+        (flag_size.y + c.header_trigger_compact_pad_y).max(c.button_small_height)
     };
     let title_role = if full_bar { TypeRole::Title } else { c.button_font };
-    let pad_left = 6.0;
-    let pad_right = if compact && full_bar { 6.0 } else { 12.0 };
-    let gap = if full_bar { 12.0 } else { 8.0 };
-    let chevron_size = 14.0;
+    let pad_left = c.header_trigger_pad_left;
+    let pad_right = if compact && full_bar { c.header_trigger_pad_left } else { c.header_trigger_pad_right };
+    let gap = if full_bar { c.header_trigger_gap } else { c.header_gap };
+    let chevron_size = c.header_trigger_chevron_size;
     let title_ink = kit.ink(c.overlay_ink);
     let quiet_ink = kit.ink(c.quiet_ink);
     let title_galley = show_text.then(|| ui.painter().layout_job(egui::text::LayoutJob::single_section(trigger.title.to_owned(), crate::style::text_format(&kit.tokens, title_role, title_ink))));
@@ -291,7 +266,7 @@ pub fn header_trigger(ui: &mut Ui, kit: &Kit, trigger: HeaderTrigger<'_>) -> Res
     let lead_w = if trigger.flag.is_some() {
         flag_size.x
     } else if trigger.leading_icon.is_some() {
-        16.0
+        c.menu_icon_size
     } else {
         0.0
     };
@@ -302,7 +277,7 @@ pub fn header_trigger(ui: &mut Ui, kit: &Kit, trigger: HeaderTrigger<'_>) -> Res
         }
         width += galley.size().x;
         if let Some(note) = &note_galley {
-            width += 8.0 + note.size().x;
+            width += c.header_gap + note.size().x;
         }
     }
     if show_chevron {
@@ -328,41 +303,46 @@ pub fn header_trigger(ui: &mut Ui, kit: &Kit, trigger: HeaderTrigger<'_>) -> Res
     }
     let mut x = rect.left() + pad_left;
     if let Some(look) = trigger.flag {
-        let flag_rect = Rect::from_min_size(egui::pos2(x, rect.center().y - flag_size.y * 0.5), flag_size);
-        let flag_radius = if full_bar { kit.radius(c.chip_radius) } else { CornerRadius::same(FLAG_RADIUS) };
+        let flag_rect = Rect::from_min_size(egui::pos2(x, rect.center().y - f32::midpoint(flag_size.y, 0.0)), flag_size);
+        let flag_radius = if full_bar { kit.radius(c.chip_radius) } else { Kit::corner(c.flag_radius) };
         flag_tile(ui, kit, flag_rect, flag_radius, look, lit);
         x = flag_rect.right() + gap;
     } else if let Some(icon) = trigger.leading_icon {
-        let icon_rect = Rect::from_center_size(egui::pos2(x + 8.0, rect.center().y), Vec2::splat(16.0));
+        let icon_size = c.menu_icon_size;
+        let icon_rect = Rect::from_center_size(egui::pos2(x + f32::midpoint(icon_size, 0.0), rect.center().y), Vec2::splat(icon_size));
         icons::paint(ui.painter(), icon_rect, icon, quiet_ink);
         x = icon_rect.right() + gap;
     }
-    let text_center_y = if full_bar { rect.center().y - 6.5 } else { rect.center().y };
+    let text_center_y = if full_bar { rect.center().y - c.header_trigger_text_lift } else { rect.center().y };
     if show_text {
         let right_reserve = pad_right + if show_chevron { gap + chevron_size } else { 0.0 };
-        let avail_text = (rect.right() - right_reserve - x).max(20.0);
-        let note_w = note_galley.as_ref().map_or(0.0, |g| 8.0 + g.size().x);
-        let title_max = (avail_text - note_w).max(20.0);
+        let avail_text = (rect.right() - right_reserve - x).max(c.picker_text_min_width);
+        let note_w = note_galley.as_ref().map_or(0.0, |g| c.header_gap + g.size().x);
+        let title_max = (avail_text - note_w).max(c.picker_text_min_width);
         let mut job = egui::text::LayoutJob::single_section(trigger.title.to_owned(), crate::style::text_format(&kit.tokens, title_role, title_ink));
         job.wrap.max_width = title_max;
         job.wrap.max_rows = 1;
         job.wrap.overflow_character = Some('…');
         let galley = ui.painter().layout_job(job);
         let drawn_w = galley.size().x;
-        let title_pos = egui::pos2(x, text_center_y - galley.size().y * 0.5);
+        let title_pos = egui::pos2(x, text_center_y - f32::midpoint(galley.size().y, 0.0));
         ui.painter().galley(title_pos, galley, title_ink);
         x += drawn_w;
         if let Some(note) = note_galley
-            && x + 8.0 + note.size().x <= rect.right() - right_reserve + 1.0
+            && x + c.header_gap + note.size().x <= rect.right() - right_reserve + 1.0
         {
-            x += 8.0;
-            ui.painter().galley(egui::pos2(x, text_center_y - note.size().y * 0.5), note, quiet_ink);
+            x += c.header_gap;
+            ui.painter().galley(egui::pos2(x, text_center_y - f32::midpoint(note.size().y, 0.0)), note, quiet_ink);
         }
     }
     if show_chevron {
-        let duration = if kit.reduced { 0.0 } else { 0.18 };
+        let duration = if kit.reduced {
+            0.0
+        } else {
+            scene_style::Motion { duration_ms: c.header_chevron_ms, easing: scene_style::Easing::None }.seconds()
+        };
         let open_t = ui.ctx().animate_bool_with_time(trigger.id.with("chevron"), trigger.open, duration);
-        let chevron_rect = Rect::from_center_size(egui::pos2(rect.right() - pad_right - chevron_size * 0.5, text_center_y), Vec2::splat(chevron_size));
+        let chevron_rect = Rect::from_center_size(egui::pos2(rect.right() - pad_right - f32::midpoint(chevron_size, 0.0), text_center_y), Vec2::splat(chevron_size));
         paint_rotated_chevron(ui.painter(), chevron_rect, open_t, quiet_ink);
     }
     if let Some(tip) = trigger.tooltip.filter(|t| !t.is_empty()) {
@@ -395,9 +375,9 @@ pub fn move_index(key: egui::Key, current: Option<usize>, count: usize, page: us
     }
 }
 
-pub fn reveal_scroll(index: usize, scroll_top: f32, viewport_height: f32) -> f32 {
-    let top = index as f32 * ROW_HEIGHT;
-    let bottom = top + ROW_HEIGHT;
+pub fn reveal_scroll(index: usize, scroll_top: f32, viewport_height: f32, row_height: f32) -> f32 {
+    let top = index as f32 * row_height;
+    let bottom = top + row_height;
     if top < scroll_top {
         top
     } else if bottom > scroll_top + viewport_height {
@@ -409,7 +389,7 @@ pub fn reveal_scroll(index: usize, scroll_top: f32, viewport_height: f32) -> f32
 
 fn search_field(ui: &mut Ui, kit: &Kit, query: &mut String, placeholder: &str, label: &str, id: Id) -> (Response, bool) {
     let c = &kit.c;
-    let width = ui.available_width().max(80.0);
+    let width = ui.available_width().max(c.picker_search_min_width);
     let focused = ui.memory(|memory| memory.has_focus(id));
     let mut cleared = false;
     let stroke = if focused {
@@ -419,17 +399,20 @@ fn search_field(ui: &mut Ui, kit: &Kit, query: &mut String, placeholder: &str, l
     };
     let radius = kit.radius(c.chip_radius);
     let response = egui::Frame::new()
-        .inner_margin(egui::Margin { left: 2, right: 2, top: 2, bottom: 8 })
+        .inner_margin(Kit::insets(c.picker_search_inset, c.picker_search_inset, c.picker_search_inset, c.picker_search_margin_bottom))
         .show(ui, |ui| {
-            let box_w = (width - 4.0).max(80.0);
-            let (outer_rect, _) = ui.allocate_exact_size(Vec2::new(box_w, SEARCH_HEIGHT), Sense::hover());
+            let box_w = (width - c.picker_search_inset - c.picker_search_inset).max(c.picker_search_min_width);
+            let (outer_rect, _) = ui.allocate_exact_size(Vec2::new(box_w, c.picker_search_height), Sense::hover());
             ui.painter().rect_filled(outer_rect, radius, kit.ink(c.button_band));
             ui.painter().rect_stroke(outer_rect, radius, stroke, StrokeKind::Inside);
-            let icon_rect = Rect::from_center_size(egui::pos2(outer_rect.left() + SEARCH_ICON_LEFT + SEARCH_ICON_SIZE * 0.5, outer_rect.center().y), Vec2::splat(SEARCH_ICON_SIZE));
+            let icon_rect = Rect::from_center_size(egui::pos2(outer_rect.left() + c.picker_search_icon_inset + f32::midpoint(c.picker_icon_size, 0.0), outer_rect.center().y), Vec2::splat(c.picker_icon_size));
             icons::paint(ui.painter(), icon_rect, Icon::Search, kit.ink(c.overlay_quiet_ink));
             let has_text = !query.is_empty();
-            let right_pad = if has_text { SEARCH_CLEAR_SIZE + 8.0 } else { 8.0 };
-            let edit_rect = Rect::from_min_max(egui::pos2(outer_rect.left() + SEARCH_TEXT_LEFT, outer_rect.top()), egui::pos2((outer_rect.right() - right_pad).max(outer_rect.left() + SEARCH_TEXT_LEFT + 20.0), outer_rect.bottom()));
+            let right_pad = if has_text { c.picker_clear_size + c.picker_pad } else { c.picker_pad };
+            let edit_rect = Rect::from_min_max(
+                egui::pos2(outer_rect.left() + c.picker_search_text_inset, outer_rect.top()),
+                egui::pos2((outer_rect.right() - right_pad).max(outer_rect.left() + c.picker_search_text_inset + c.picker_text_min_width), outer_rect.bottom()),
+            );
             let resp = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                     ui.add_sized(
@@ -446,14 +429,14 @@ fn search_field(ui: &mut Ui, kit: &Kit, query: &mut String, placeholder: &str, l
                 .inner;
             resp.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, label));
             if has_text {
-                let clear_rect = Rect::from_center_size(egui::pos2(outer_rect.right() - 4.0 - SEARCH_CLEAR_SIZE * 0.5, outer_rect.center().y), Vec2::splat(SEARCH_CLEAR_SIZE));
+                let clear_rect = Rect::from_center_size(egui::pos2(outer_rect.right() - c.popover_compact_pad - f32::midpoint(c.picker_clear_size, 0.0), outer_rect.center().y), Vec2::splat(c.picker_clear_size));
                 let clear_resp = ui.interact(clear_rect, id.with("clear"), Sense::click());
                 clear_resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Clear search"));
                 if clear_resp.hovered() {
                     ui.painter().rect_filled(clear_rect, radius, kit.ink(c.row_hover_band));
                 }
                 let x_ink = if clear_resp.hovered() { kit.ink(c.overlay_ink) } else { kit.ink(c.overlay_quiet_ink) };
-                icons::paint(ui.painter(), Rect::from_center_size(clear_rect.center(), Vec2::splat(13.0)), Icon::Close, x_ink);
+                icons::paint(ui.painter(), Rect::from_center_size(clear_rect.center(), Vec2::splat(c.popover_small_icon_size)), Icon::Close, x_ink);
                 if clear_resp.clicked() {
                     query.clear();
                     resp.request_focus();
@@ -468,8 +451,8 @@ fn search_field(ui: &mut Ui, kit: &Kit, query: &mut String, placeholder: &str, l
 
 fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, flags: &BTreeMap<Arc<str>, egui::TextureId>, active: bool, sole: bool) -> Response {
     let c = &kit.c;
-    let width = ui.available_width().max(120.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
+    let width = ui.available_width().max(c.popover_min_size);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, c.picker_row_height), Sense::hover());
     let row_id = Id::new(("picker row", picker_id, entry.key));
     let response = ui.interact(rect, row_id, Sense::click());
     response.widget_info(|| {
@@ -497,40 +480,41 @@ fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, fl
         ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.guide_line)), StrokeKind::Inside);
     }
 
-    let mut left = rect.left() + ROW_PAD_X;
+    let mut left = rect.left() + c.picker_row_pad_x;
+    let flag_size = Vec2::new(c.picker_row_flag_width, c.picker_row_flag_height);
     let show_flag = entry.tag.is_some() || entry.art.is_some();
     if show_flag {
-        let flag_rect = Rect::from_min_size(egui::pos2(left, rect.center().y - ROW_FLAG_SIZE.y * 0.5), ROW_FLAG_SIZE);
+        let flag_rect = Rect::from_min_size(egui::pos2(left, rect.center().y - f32::midpoint(flag_size.y, 0.0)), flag_size);
         let mut reason_buf = None;
         let look = resolve_flag(ui.ctx(), entry.art, entry.tag.unwrap_or(""), flags, &mut reason_buf);
-        flag_tile(ui, kit, flag_rect, CornerRadius::same(FLAG_RADIUS), look, false);
-        left = flag_rect.right() + ROW_GAP;
+        flag_tile(ui, kit, flag_rect, Kit::corner(c.flag_radius), look, false);
+        left = flag_rect.right() + c.picker_row_gap;
     } else if let Some(icon) = entry.leading_icon {
-        let slot_center = egui::pos2(left + ROW_FLAG_SIZE.x * 0.5, rect.center().y);
-        let icon_rect = Rect::from_center_size(slot_center, Vec2::splat(15.0));
+        let slot_center = egui::pos2(left + f32::midpoint(flag_size.x, 0.0), rect.center().y);
+        let icon_rect = Rect::from_center_size(slot_center, Vec2::splat(c.picker_icon_size));
         let icon_ink = if entry.selected || highlighted { kit.ink(c.overlay_ink) } else { kit.ink(c.overlay_quiet_ink) };
         icons::paint(ui.painter(), icon_rect, icon, icon_ink);
-        left += ROW_FLAG_SIZE.x + ROW_GAP;
+        left += flag_size.x + c.picker_row_gap;
     }
 
-    let mut right = rect.right() - ROW_PAD_X;
+    let mut right = rect.right() - c.picker_row_pad_x;
     if entry.selected {
-        let check_rect = Rect::from_center_size(egui::pos2(right - CHECK_SIZE * 0.5, rect.center().y), Vec2::splat(CHECK_SIZE));
+        let check_rect = Rect::from_center_size(egui::pos2(right - f32::midpoint(c.picker_icon_size, 0.0), rect.center().y), Vec2::splat(c.picker_icon_size));
         icons::paint(ui.painter(), check_rect, Icon::Check, kit.ink(c.primary_band));
-        right = check_rect.left() - ROW_GAP;
+        right = check_rect.left() - c.picker_row_gap;
     }
 
     let tag_ink = if entry.selected || highlighted { kit.ink(c.overlay_ink) } else { kit.ink(c.overlay_quiet_ink) };
     if let (Some(_), Some(tag)) = (entry.name, entry.tag) {
         let mut tag_format = crate::style::text_format(&kit.tokens, TypeRole::LabelStrong, tag_ink);
-        tag_format.extra_letter_spacing = TAG_TRACKING;
+        tag_format.extra_letter_spacing = c.picker_tag_tracking;
         let tag_galley = ui.painter().layout_job(egui::text::LayoutJob::single_section(tag.to_owned(), tag_format));
         let tag_x = right - tag_galley.size().x;
-        ui.painter().galley(egui::pos2(tag_x, rect.center().y - tag_galley.size().y * 0.5), tag_galley, tag_ink);
-        right = tag_x - ROW_GAP;
+        ui.painter().galley(egui::pos2(tag_x, rect.center().y - f32::midpoint(tag_galley.size().y, 0.0)), tag_galley, tag_ink);
+        right = tag_x - c.picker_row_gap;
     }
 
-    let text_max = (right - left).max(20.0);
+    let text_max = (right - left).max(c.picker_text_min_width);
     let primary_ink = kit.ink(c.row_ink);
     match entry.name {
         Some(name) => {
@@ -540,7 +524,7 @@ fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, fl
             job.wrap.overflow_character = Some('…');
             let galley = ui.painter().layout_job(job);
             let truncated = galley.text().ends_with('…');
-            ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y * 0.5), galley, primary_ink);
+            ui.painter().galley(egui::pos2(left, rect.center().y - f32::midpoint(galley.size().y, 0.0)), galley, primary_ink);
             if let Some(why) = entry.name_missing {
                 kit_ui::on_hover_tooltip(response, kit, why, false)
             } else if truncated {
@@ -553,17 +537,17 @@ fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, fl
             let fallback = entry.tag.unwrap_or(entry.key);
             let code_galley = ui.painter().layout_no_wrap(fallback.to_owned(), kit.font(TypeRole::BodyStrong), primary_ink);
             let code_w = code_galley.size().x;
-            ui.painter().galley(egui::pos2(left, rect.center().y - code_galley.size().y * 0.5), code_galley, primary_ink);
-            let note_x = left + code_w + 8.0;
+            ui.painter().galley(egui::pos2(left, rect.center().y - f32::midpoint(code_galley.size().y, 0.0)), code_galley, primary_ink);
+            let note_x = left + code_w + c.picker_row_pad_x;
             let note_avail = (right - note_x).max(0.0);
-            if note_avail > 24.0 {
+            if note_avail > c.picker_note_min_width {
                 let note_ink = kit.ink(c.overlay_quiet_ink);
                 let mut job = egui::text::LayoutJob::single_section(NAME_NOT_RECORDED.to_owned(), crate::style::text_format(&kit.tokens, TypeRole::Label, note_ink));
                 job.wrap.max_width = note_avail;
                 job.wrap.max_rows = 1;
                 job.wrap.overflow_character = Some('…');
                 let note_galley = ui.painter().layout_job(job);
-                ui.painter().galley(egui::pos2(note_x, rect.center().y - note_galley.size().y * 0.5), note_galley, note_ink);
+                ui.painter().galley(egui::pos2(note_x, rect.center().y - f32::midpoint(note_galley.size().y, 0.0)), note_galley, note_ink);
             }
             if let Some(why) = entry.name_missing {
                 kit_ui::on_hover_tooltip(response, kit, why, false)
@@ -576,6 +560,7 @@ fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, fl
 
 pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerConfig<'_>, entries: &[PickerEntry<'_>], flags: &BTreeMap<Arc<str>, egui::TextureId>) -> Option<PickerAction> {
     let c = &kit.c;
+    let row_height = c.picker_row_height;
     let frame_nr = ui.ctx().cumulative_frame_nr();
     let session_key = config.id.with("picker session");
     let search_id = config.id.with("search");
@@ -617,7 +602,7 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
     if state.reveal_selected && needle.is_empty() && !filtered.is_empty() {
         state.reveal_selected = false;
         if let Some(at) = filtered.iter().position(|entry| entry.selected) {
-            let offset = (at as f32 * ROW_HEIGHT - (config.max_height - ROW_HEIGHT) * 0.5).max(0.0);
+            let offset = (at as f32 * row_height - f32::midpoint(config.max_height - row_height, 0.0)).max(0.0);
             state.scroll_target = Some(offset);
         }
     }
@@ -643,7 +628,7 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
         if !filtered.is_empty() && ui.input(|input| input.key_pressed(egui::Key::ArrowDown)) {
             state.list_focused = true;
             state.active = Some(0);
-            state.scroll_target = Some(reveal_scroll(0, state.scroll_top, config.max_height));
+            state.scroll_target = Some(reveal_scroll(0, state.scroll_top, config.max_height, row_height));
             let first_row_id = Id::new(("picker row", config.id, filtered[0].key));
             ui.memory_mut(|memory| {
                 memory.request_focus(first_row_id);
@@ -664,7 +649,7 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
         if state.list_focused {
             let lock_id = focused_id.unwrap_or(list_id);
             ui.memory_mut(|memory| memory.set_focus_lock_filter(lock_id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
-            let page_step = (config.max_height / ROW_HEIGHT).floor().max(1.0) as usize;
+            let page_step = (config.max_height / row_height).floor().max(1.0) as usize;
             let nav_key = ui.input(|input| {
                 [egui::Key::ArrowDown, egui::Key::ArrowUp, egui::Key::Home, egui::Key::End, egui::Key::PageDown, egui::Key::PageUp]
                     .into_iter()
@@ -674,7 +659,7 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
                 && let Some(next) = move_index(key, state.active, filtered.len(), page_step)
             {
                 state.active = Some(next);
-                state.scroll_target = Some(reveal_scroll(next, state.scroll_top, config.max_height));
+                state.scroll_target = Some(reveal_scroll(next, state.scroll_top, config.max_height, row_height));
                 let next_id = Id::new(("picker row", config.id, filtered[next].key));
                 ui.memory_mut(|memory| {
                     memory.request_focus(next_id);
@@ -692,31 +677,32 @@ pub fn picker(ui: &mut Ui, kit: &Kit, scope: &mut PopoverScope, config: PickerCo
         ui.add(egui::Label::new(kit.text(note, TypeRole::Label, c.overlay_quiet_ink)).wrap());
     }
     if let Some(why) = config.error {
-        ui.add_space(4.0);
+        ui.add_space(c.popover_compact_pad);
         ui.add(egui::Label::new(kit.text(why, TypeRole::Label, c.negative_ink)).wrap());
     }
     if config.loading {
-        ui.add_space(12.0);
+        ui.add_space(c.picker_empty_pad_y);
         ui.vertical_centered(|ui| {
             ui.label(kit.text(crate::header::LOADING_COUNTRIES, TypeRole::Label, c.overlay_quiet_ink));
         });
-        ui.add_space(12.0);
+        ui.add_space(c.picker_empty_pad_y);
     } else if filtered.is_empty() && config.error.is_none() {
-        ui.add_space(12.0);
+        ui.add_space(c.picker_empty_pad_y);
         let msg = if state.query.trim().is_empty() { config.empty_message.to_owned() } else { (config.no_match)(state.query.trim()) };
         ui.vertical_centered(|ui| {
             ui.add(egui::Label::new(kit.text(msg, TypeRole::Label, c.overlay_quiet_ink)).wrap());
         });
-        ui.add_space(12.0);
+        ui.add_space(c.picker_empty_pad_y);
     } else if !filtered.is_empty() {
         let mut scroll = egui::ScrollArea::vertical().id_salt(list_id).max_height(config.max_height).auto_shrink([false, true]);
         if let Some(target) = state.scroll_target.take() {
             scroll = scroll.vertical_scroll_offset(target);
         }
-        let scroll_out = scroll.show_rows(ui, ROW_HEIGHT, filtered.len(), |ui, range| {
+        let overscan = c.picker_overscan_rows_count as usize;
+        let scroll_out = scroll.show_rows(ui, row_height, filtered.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let overscan_start = range.start.saturating_sub(OVERSCAN);
-            let overscan_end = (range.end + OVERSCAN).min(filtered.len());
+            let overscan_start = range.start.saturating_sub(overscan);
+            let overscan_end = (range.end + overscan).min(filtered.len());
             record_wanted_art(ui.ctx(), filtered[overscan_start..overscan_end].iter().filter_map(|entry| entry.art.cloned()));
             for idx in range {
                 let entry = filtered[idx];
@@ -741,7 +727,7 @@ pub fn chosen_list(ui: &mut Ui, kit: &Kit, salt: Id, chosen: &[ChosenCountry<'_>
     }
     record_wanted_art(ui.ctx(), chosen.iter().filter_map(|item| item.art.cloned()));
     let mut removed = None;
-    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().item_spacing.y = kit.c.menu_item_gap;
     for item in chosen {
         if chosen_row(ui, kit, salt, item, flags) {
             removed = Some(item.tag.to_owned());
@@ -752,23 +738,24 @@ pub fn chosen_list(ui: &mut Ui, kit: &Kit, salt: Id, chosen: &[ChosenCountry<'_>
 
 fn chosen_row(ui: &mut Ui, kit: &Kit, salt: Id, item: &ChosenCountry<'_>, flags: &BTreeMap<Arc<str>, egui::TextureId>) -> bool {
     let c = &kit.c;
-    let width = ui.available_width().max(120.0);
-    let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(width, CHOSEN_ROW_HEIGHT), Sense::hover());
+    let width = ui.available_width().max(c.popover_min_size);
+    let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(width, c.picker_chosen_row_height), Sense::hover());
     let radius = kit.radius(c.chip_radius);
     if row_resp.hovered() {
         ui.painter().rect_filled(rect, radius, kit.ink(c.row_hover_band));
     }
-    let flag_rect = Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.center().y - CHOSEN_FLAG_SIZE.y * 0.5), CHOSEN_FLAG_SIZE);
+    let flag_size = Vec2::new(c.picker_chosen_flag_width, c.picker_chosen_flag_height);
+    let flag_rect = Rect::from_min_size(egui::pos2(rect.left() + c.picker_chosen_pad_x, rect.center().y - f32::midpoint(flag_size.y, 0.0)), flag_size);
     let mut reason_buf = None;
     let look = if item.present {
         resolve_flag(ui.ctx(), item.art, item.tag, flags, &mut reason_buf)
     } else {
         FlagLook::Missing { tag: item.tag, reason: item.subtitle }
     };
-    flag_tile(ui, kit, flag_rect, CornerRadius::same(FLAG_RADIUS), look, false);
+    flag_tile(ui, kit, flag_rect, Kit::corner(c.flag_radius), look, false);
 
-    let remove_size = 24.0;
-    let remove_rect = Rect::from_center_size(egui::pos2(rect.right() - 2.0 - remove_size * 0.5, rect.center().y), Vec2::splat(remove_size));
+    let remove_size = c.picker_remove_size;
+    let remove_rect = Rect::from_center_size(egui::pos2(rect.right() - c.menu_item_gap - f32::midpoint(remove_size, 0.0), rect.center().y), Vec2::splat(remove_size));
     let remove_id = Id::new(("chosen remove", salt, item.tag));
     let remove_resp = ui.interact(remove_rect, remove_id, Sense::click());
     let shown_name = item.name.unwrap_or(item.tag);
@@ -780,10 +767,10 @@ fn chosen_row(ui: &mut Ui, kit: &Kit, salt: Id, item: &ChosenCountry<'_>, flags:
         ui.painter().rect_stroke(remove_rect, radius, Stroke::new(c.focus_stroke, kit.ink(c.focus_line)), StrokeKind::Outside);
     }
     let close_ink = if remove_resp.hovered() || remove_resp.has_focus() { kit.ink(c.overlay_ink) } else { kit.ink(c.overlay_quiet_ink) };
-    icons::paint(ui.painter(), Rect::from_center_size(remove_rect.center(), Vec2::splat(13.0)), Icon::Close, close_ink);
+    icons::paint(ui.painter(), Rect::from_center_size(remove_rect.center(), Vec2::splat(c.popover_small_icon_size)), Icon::Close, close_ink);
 
-    let text_left = flag_rect.right() + 8.0;
-    let text_max = (remove_rect.left() - 6.0 - text_left).max(20.0);
+    let text_left = flag_rect.right() + c.picker_chosen_gap;
+    let text_max = (remove_rect.left() - c.picker_chosen_pad_x - text_left).max(c.picker_text_min_width);
     let primary_ink = kit.ink(c.row_ink);
     let sub_ink = kit.ink(c.overlay_quiet_ink);
     let mut name_job = egui::text::LayoutJob::single_section(shown_name.to_owned(), crate::style::text_format(&kit.tokens, TypeRole::Body, primary_ink));
@@ -798,7 +785,7 @@ fn chosen_row(ui: &mut Ui, kit: &Kit, salt: Id, item: &ChosenCountry<'_>, flags:
     sub_job.wrap.overflow_character = Some('…');
     let sub_galley = ui.painter().layout_job(sub_job);
     let total_h = name_galley.size().y + sub_galley.size().y;
-    let y = rect.center().y - total_h * 0.5;
+    let y = rect.center().y - f32::midpoint(total_h, 0.0);
     let name_h = name_galley.size().y;
     ui.painter().galley(egui::pos2(text_left, y), name_galley, primary_ink);
     ui.painter().galley(egui::pos2(text_left, y + name_h), sub_galley, sub_ink);
@@ -865,9 +852,10 @@ mod tests {
         assert_eq!(move_index(egui::Key::PageUp, Some(5), 20, 9), Some(0));
         assert_eq!(move_index(egui::Key::ArrowDown, Some(0), 0, 9), None);
 
-        assert_eq!(reveal_scroll(0, 100.0, 340.0), 0.0);
-        assert_eq!(reveal_scroll(12, 0.0, 340.0), 12.0 * ROW_HEIGHT + ROW_HEIGHT - 340.0);
-        assert_eq!(reveal_scroll(3, 0.0, 340.0), 0.0);
+        let row_height = test_kit().c.picker_row_height;
+        assert_eq!(reveal_scroll(0, 100.0, 340.0, row_height), 0.0);
+        assert_eq!(reveal_scroll(12, 0.0, 340.0, row_height), 12.0 * row_height + row_height - 340.0);
+        assert_eq!(reveal_scroll(3, 0.0, 340.0, row_height), 0.0);
     }
 
     #[test]
@@ -893,7 +881,7 @@ mod tests {
         let run_frame = |input: egui::RawInput| -> Option<PickerAction> {
             let mut chosen = None;
             let mut out = ctx.run_ui(input, |ui| {
-                let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose country").width(HEADER_PICKER_WIDTH);
+                let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose country").width(kit.c.header_picker_width);
                 let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope| {
                     chosen = picker(
                         ui,
@@ -903,7 +891,7 @@ mod tests {
                             id: pop_id.with("body"),
                             search_label: crate::header::FIND_COUNTRY,
                             search_placeholder: crate::header::SEARCH_COUNTRIES,
-                            max_height: LIST_MAX_HEIGHT,
+                            max_height: kit.c.picker_list_max_height,
                             multi: false,
                             loading: false,
                             error: None,
@@ -940,9 +928,9 @@ mod tests {
 
     #[test]
     fn header_trigger_uses_full_and_compact_flag_geometry() {
-        let mut kit = test_kit();
-        kit.c.header_flag_width = HEADER_FLAG_FULL.x;
-        kit.c.header_flag_height = HEADER_FLAG_FULL.y;
+        let kit = test_kit();
+        let flag_full = Vec2::new(kit.c.header_flag_width, kit.c.header_flag_height);
+        let flag_compact = Vec2::new(kit.c.header_flag_compact_width, kit.c.header_flag_compact_height);
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::style::fonts());
         let flag_id = egui::TextureId::Managed(7);
@@ -984,12 +972,12 @@ mod tests {
             (btn_rect, flag_rect, text_count)
         };
         let (wide_btn, wide_flag, wide_text) = run(1048.0);
-        assert_eq!(wide_btn.height(), HEADER_TRIGGER_HEIGHT);
-        assert_eq!(wide_flag.unwrap().size(), HEADER_FLAG_FULL);
+        assert_eq!(wide_btn.height(), kit.c.header_trigger_height);
+        assert_eq!(wide_flag.unwrap().size(), flag_full);
         assert!(wide_text > 0);
 
         let (_, narrow_flag, narrow_text) = run(600.0);
-        assert_eq!(narrow_flag.unwrap().size(), HEADER_FLAG_COMPACT);
+        assert_eq!(narrow_flag.unwrap().size(), flag_compact);
         assert_eq!(narrow_text, 0);
     }
 
@@ -1021,7 +1009,7 @@ mod tests {
         };
         let run_frame = |input: egui::RawInput| {
             let mut out = ctx.run_ui(input, |ui| {
-                let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose country").width(HEADER_PICKER_WIDTH);
+                let config = kit_ui::PopoverConfig::new(pop_id, anchor, "Choose country").width(kit.c.header_picker_width);
                 let _ = kit_ui::popover(ui.ctx(), &kit, config, |ui, scope| {
                     let _ = picker(
                         ui,
@@ -1031,7 +1019,7 @@ mod tests {
                             id: pop_id.with("body"),
                             search_label: crate::header::FIND_COUNTRY,
                             search_placeholder: crate::header::SEARCH_COUNTRIES,
-                            max_height: LIST_MAX_HEIGHT,
+                            max_height: kit.c.picker_list_max_height,
                             multi: false,
                             loading: false,
                             error: None,

@@ -10,7 +10,7 @@ use app_state::Machine;
 use egui::accesskit::{Action, ActionRequest, NodeId, TreeId, TreeUpdate};
 use scene_marks::Rect;
 use scene_render::{Renderer, RendererOptions};
-use scene_style::{Mode, Scale, Theme, Tokens};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 
@@ -47,6 +47,7 @@ struct Bench {
     gpu: app_shell::shell::Gpu,
     renderer: Renderer,
     tokens: Tokens,
+    styles: FamilyStyles,
     text: Arc<TextSystem>,
     details: Details,
     host: Host,
@@ -58,11 +59,13 @@ impl Bench {
         let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
         let text = Arc::new(TextSystem::bundled_only());
         let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).expect("renderer");
-        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), Scale::new(ppp).expect("scale"));
+        let scale = Scale::new(ppp).expect("scale");
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let styles = FamilyStyles::at(scale);
         let mut details = Details::default();
         details.step(DetailsEvent::Shown(Some(shown())));
         details.step(DetailsEvent::Viewport(viewport));
-        Bench { gpu, renderer, tokens, text, details, host: Host::default(), ppp }
+        Bench { gpu, renderer, tokens, styles, text, details, host: Host::default(), ppp }
     }
 
     fn open(&mut self, subject: &str, source: Area, members: usize) -> DetailId {
@@ -75,7 +78,7 @@ impl Bench {
     fn sync(&mut self) {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
-        self.host.sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, self.ppp, 1).expect("windows draw");
+        self.host.sync(&self.details, px, &mut self.renderer, &self.tokens, &self.styles.chrome, &*self.text, self.ppp, 1).expect("windows draw");
     }
 
     fn at(&self, x: f32, y: f32) -> Option<(DetailId, Part)> {

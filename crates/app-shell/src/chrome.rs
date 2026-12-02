@@ -504,7 +504,7 @@ impl Chrome {
 
 pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags: &BTreeMap<Arc<str>, egui::TextureId>, container_width: f32, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
-    use crate::components::picker::{self, FlagLook, HEADER_PICKER_WIDTH, HeaderTrigger, LIST_MAX_HEIGHT, PICKER_PAD, PickerAction, PickerConfig};
+    use crate::components::picker::{self, FlagLook, HeaderTrigger, PickerAction, PickerConfig};
     use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, NAME_NOT_RECORDED, PLAYER, SEARCH_COUNTRIES};
     use crate::icons::Icon;
 
@@ -569,8 +569,8 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
         };
         let config = kit_ui::PopoverConfig::new(pop_id, kit_ui::AnchorRect::of(trigger.rect), "Choose country")
             .align(kit_ui::PopoverAlign::Start)
-            .width(HEADER_PICKER_WIDTH)
-            .padding(egui::Vec2::splat(PICKER_PAD))
+            .width(kit.c.header_picker_width)
+            .padding(egui::Vec2::splat(kit.c.picker_pad))
             .opener(kit_ui::popover_opener(ui.ctx(), pop_id));
         let out = kit_ui::popover(ui.ctx(), kit, config, |ui, scope| {
             let picked = picker::picker(
@@ -581,7 +581,7 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
                     id: pop_id.with("list"),
                     search_label: FIND_COUNTRY,
                     search_placeholder: SEARCH_COUNTRIES,
-                    max_height: LIST_MAX_HEIGHT,
+                    max_height: kit.c.picker_list_max_height,
                     multi: false,
                     loading: header.pending && header.list.is_empty(),
                     error: header.error.as_deref(),
