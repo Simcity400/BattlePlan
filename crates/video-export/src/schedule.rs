@@ -1,3 +1,5 @@
+pub mod frame_plan;
+
 use crate::AUDIO_SAMPLE_RATE;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -493,6 +495,71 @@ impl FrameSchedule {
         next
     }
 
+    pub(crate) fn frame_index_for_position(&self, hour: i32, fraction: f64) -> u64 {
+        if self.single_fraction.is_some() {
+            return 0;
+        }
+        let step_hours = self.hours_per_second / f64::from(self.fps.max(1));
+        let target_pos = f64::from(hour) + fraction.clamp(0.0, 1.0 - f64::EPSILON);
+        let select_pos = |first: i32, last: i32| -> u64 {
+            let clamped = target_pos.clamp(f64::from(first), f64::from(last));
+            let span = f64::from(last) - f64::from(first);
+            if span <= 0.0 || step_hours <= 0.0 {
+                return 0;
+            }
+            let total = span_frame_count(first, last, step_hours).unwrap_or(1);
+            let k_floor = ((clamped - f64::from(first)) / step_hours)
+                .floor()
+                .clamp(0.0, total.saturating_sub(1) as f64) as u64;
+            let eval_pos = |k: u64| -> f64 {
+                let (w, f) = eval_span_step(first, last, k, step_hours);
+                f64::from(w) + f
+            };
+            let mut best_k = k_floor;
+            let mut best_diff = (eval_pos(k_floor) - clamped).abs();
+            for cand in [
+                k_floor.saturating_sub(1),
+                (k_floor + 1).min(total.saturating_sub(1)),
+            ] {
+                let diff = (eval_pos(cand) - clamped).abs();
+                if diff < best_diff - 1e-12
+                    || ((diff - best_diff).abs() <= 1e-12 && cand < best_k)
+                {
+                    best_k = cand;
+                    best_diff = diff;
+                }
+            }
+            best_k
+        };
+        if self.skip_gaps {
+            let mut base_index = 0u64;
+            for (idx, stretch) in self.stretches.iter().enumerate() {
+                if idx > 0 {
+                    let prev = &self.stretches[idx - 1];
+                    let gap_first = i64::from(prev.last) + 1;
+                    let gap_last = i64::from(stretch.first) - 1;
+                    if gap_first <= gap_last
+                        && target_pos > f64::from(prev.last)
+                        && target_pos < f64::from(stretch.first)
+                    {
+                        return base_index;
+                    }
+                    if gap_first <= gap_last {
+                        base_index = base_index.saturating_add(u64::from(self.cut_frames));
+                    }
+                }
+                let span_total =
+                    span_frame_count(stretch.first, stretch.last, step_hours).unwrap_or(1);
+                if target_pos <= f64::from(stretch.last) || idx + 1 == self.stretches.len() {
+                    return base_index.saturating_add(select_pos(stretch.first, stretch.last));
+                }
+                base_index = base_index.saturating_add(span_total);
+            }
+            return 0;
+        }
+        select_pos(self.summary.from_hour, self.summary.to_hour)
+    }
+
     #[cfg(test)]
     pub fn collect_frames(&self) -> Vec<ScheduledFrame> {
         self.cursor().collect()
@@ -885,11 +952,47 @@ fn span_frame_count(first: i32, last: i32, step_hours: f64) -> io::Result<u64> {
 }
 
 pub fn audio_frames_for_index(frame_index: u64, fps: u32) -> usize {
-    let fps = u64::from(fps.max(1));
-    let rate = u64::from(AUDIO_SAMPLE_RATE);
-    let prev = frame_index.saturating_mul(rate) / fps;
-    let next = frame_index.saturating_add(1).saturating_mul(rate) / fps;
+    let fps = u128::from(fps.max(1));
+    let rate = u128::from(AUDIO_SAMPLE_RATE);
+    let idx = u128::from(frame_index);
+    let prev = (idx * rate) / fps;
+    let next = ((idx + 1) * rate) / fps;
     (next - prev) as usize
+}
+
+pub fn fold_shared_loads(stretches: &[RecordedStretch]) -> Vec<RecordedStretch> {
+    let mut ordered: Vec<RecordedStretch> = stretches
+        .iter()
+        .copied()
+        .filter(|s| s.first <= s.last)
+        .collect();
+    ordered.sort_by_key(|s| s.first);
+    let mut folded: Vec<RecordedStretch> = Vec::with_capacity(ordered.len());
+    for stretch in ordered {
+        while let Some(prev) = folded.last_mut() {
+            if stretch.first > prev.last {
+                break;
+            }
+            match stretch.first.checked_sub(1) {
+                Some(new_last) if new_last >= prev.first => {
+                    prev.last = new_last;
+                    break;
+                }
+                _ => {
+                    folded.pop();
+                }
+            }
+        }
+        if let Some(prev) = folded.last_mut()
+            && stretch.join == StretchJoin::Start
+            && i64::from(prev.last) + 1 == i64::from(stretch.first)
+        {
+            prev.last = stretch.last;
+            continue;
+        }
+        folded.push(stretch);
+    }
+    folded
 }
 
 pub fn cadence_info(hours_per_second: f64, fps: u32) -> CadenceInfo {
@@ -1056,7 +1159,14 @@ pub fn build_schedule(
             "Export speed must be a finite positive number of hours per second",
         ));
     }
-    let clipped_stretches: Vec<RecordedStretch> = stretches
+    if !request.cut_card_seconds.is_finite() || request.cut_card_seconds < 0.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Export cut card duration must be a finite nonnegative number of seconds",
+        ));
+    }
+    let folded_stretches = fold_shared_loads(stretches);
+    let clipped_stretches: Vec<RecordedStretch> = folded_stretches
         .iter()
         .filter(|s| s.last >= request.from_hour && s.first <= request.to_hour)
         .map(|s| RecordedStretch {
@@ -1089,8 +1199,15 @@ pub fn build_schedule(
 
     let fps_f = f64::from(request.fps);
     let step_hours = request.hours_per_second / fps_f;
-    let cut_frames = if request.cut_card_seconds.is_finite() && request.cut_card_seconds > 0.0 {
-        (request.cut_card_seconds * fps_f).round().max(1.0) as u32
+    let cut_frames = if request.cut_card_seconds > 0.0 {
+        let raw = (request.cut_card_seconds * fps_f).round().max(1.0);
+        if !raw.is_finite() || raw > f64::from(u32::MAX) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Export cut card frame count overflowed",
+            ));
+        }
+        raw as u32
     } else {
         0
     };
@@ -1929,5 +2046,89 @@ mod tests {
         .unwrap();
         let cut_preview = rank_with_cut.preview_frame_with_history(48, true);
         assert_eq!(first_seed_hour(&cut_preview), Some(30));
+    }
+
+    #[test]
+    fn shared_load_hour_folds_to_later_stretch_and_resets() {
+        let stretches = vec![
+            RecordedStretch { first: 10, last: 12, join: StretchJoin::Start },
+            RecordedStretch { first: 12, last: 14, join: StretchJoin::Load },
+        ];
+        let linear = build_schedule(
+            &stretches,
+            &[],
+            &ScheduleRequest {
+                from_hour: 10,
+                to_hour: 14,
+                fps: 30,
+                hours_per_second: 30.0,
+                skip_gaps: false,
+                cut_card_seconds: 0.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(linear.summary.recorded_hours, 5);
+        assert_eq!(linear.summary.total_frames, 5);
+        let frames = linear.collect_frames();
+        assert_eq!(frames.len(), 5);
+        assert!(matches!(
+            frames[2].kind,
+            FrameKind::Recorded { hour: 12, reset_continuity: true, .. }
+        ));
+        assert!(matches!(
+            frames[3].kind,
+            FrameKind::Recorded { hour: 13, reset_continuity: false, .. }
+        ));
+
+        let skip = build_schedule(
+            &stretches,
+            &[],
+            &ScheduleRequest {
+                from_hour: 10,
+                to_hour: 14,
+                fps: 30,
+                hours_per_second: 30.0,
+                skip_gaps: true,
+                cut_card_seconds: 0.25,
+            },
+        )
+        .unwrap();
+        assert_eq!(skip.summary.recorded_hours, 5);
+        assert_eq!(skip.summary.total_frames, 5);
+        let skip_frames = skip.collect_frames();
+        assert_eq!(skip_frames.len(), 5);
+        assert!(matches!(
+            skip_frames[2].kind,
+            FrameKind::Recorded { hour: 12, reset_continuity: true, .. }
+        ));
+    }
+
+    #[test]
+    fn build_schedule_rejects_invalid_cut_card_durations() {
+        let stretches = vec![RecordedStretch { first: 10, last: 12, join: StretchJoin::Start }];
+        for bad in [-0.25, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e12] {
+            let err = build_schedule(
+                &stretches,
+                &[],
+                &ScheduleRequest {
+                    from_hour: 10,
+                    to_hour: 12,
+                    fps: 30,
+                    hours_per_second: 30.0,
+                    skip_gaps: true,
+                    cut_card_seconds: bad,
+                },
+            );
+            assert!(err.is_err(), "expected error for cut_card_seconds={bad}");
+        }
+    }
+
+    #[test]
+    fn audio_frames_wide_intermediate_avoids_u64_overflow() {
+        let high_base = (u64::MAX / u64::from(AUDIO_SAMPLE_RATE)) + 1000;
+        let total30: usize = (0..30).map(|offset| audio_frames_for_index(high_base + offset, 30)).sum();
+        assert_eq!(total30, 44_100);
+        let total60: usize = (0..60).map(|offset| audio_frames_for_index(high_base + offset, 60)).sum();
+        assert_eq!(total60, 44_100);
     }
 }
