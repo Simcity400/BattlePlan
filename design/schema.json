@@ -474,6 +474,7 @@
    "dayStepRatios",
    "yearStepRatios",
    "historyChunkCount",
+   "sparsePointCount",
    "wheelZoomRatio",
    "minZoomCount",
    "dimOpacity",

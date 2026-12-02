@@ -98,7 +98,6 @@ pub struct Spoken {
     pub shown: Option<Shown>,
 }
 
-pub(crate) const SPARSE_LIMIT: u64 = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tail {
@@ -705,7 +704,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
             let now = model.answer(key, model.hour());
             let trace = model.trace(key);
             let points = trace.map_or(0, |t| t.count());
-            let sparse = spec.form == Form::Lines && !area && trace.is_some_and(|t| t.prefix_end() == 0 && t.count() <= SPARSE_LIMIT);
+            let sparse = spec.form == Form::Lines && !area && trace.is_some_and(|t| t.prefix_end() == 0 && t.count() <= u64::from(cx.styles.time_chart.sparse_point_count));
             let tail = if spec.form == Form::Lines && !area && window.1 > window.0 && last_gap_end < model.covered() {
                 head_val.filter(|h| h.now == h.next).and_then(|h| {
                     if sparse {

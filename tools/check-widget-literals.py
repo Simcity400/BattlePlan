@@ -60,6 +60,7 @@ NON_VISUAL = {
     "crates/widget-core/src/body.rs": "the body-state decision table and its sentences; drawing them is states.rs",
     "crates/widget-core/src/date.rs": "calendar arithmetic and date text",
     "crates/widget-core/src/fixed.rs": "fixed-point decimal arithmetic",
+    "crates/widget-core/src/model/series/mod.rs": "the series reading: its value range, scale and wire encoding",
     "crates/widget-core/src/format.rs": "number and text formatting rules: digits, rounding, separators, suffixes",
     "crates/widget-core/src/value.rs": "value semantics: known, partial, missing and their comparisons",
 }
