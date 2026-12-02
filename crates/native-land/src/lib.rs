@@ -27,6 +27,7 @@ pub mod leader_choices;
 pub mod leader_career;
 pub mod leader_commands;
 pub mod career_views;
+pub mod battle_link;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&leaders::DATASET),
@@ -45,6 +46,7 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&leader_career::DATASET),
     dataset::Registration::Stream(&leader_commands::DATASET),
     dataset::Registration::Chain(&leader_commands::NAMES_DATASET),
+    dataset::Registration::Stream(&battle_link::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[

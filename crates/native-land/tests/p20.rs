@@ -489,7 +489,7 @@ fn land_battles_log_stored_bytes_and_version_pin() {
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
     bake::carried::check_dataset(&ordinary, reg, &instance, &CUTS_BATTLES).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 1, "3498 bytes 7331c2c45248b166505ce7d31740af97361502d524e345f5694dcc41e4769264");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS_BATTLES, 1, "3573 bytes 50874ee11120515353d6da45ba57e7fbe43252d1e28b37e06e4dd2687aae27e1");
 }
 
 #[test]
