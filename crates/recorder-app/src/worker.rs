@@ -1,5 +1,6 @@
 use crate::{
     flags::{BackgroundPriority, FlagContent, FlagImage},
+    host::{AppEvent, Host},
     panel,
     snapshot::{self, OmissionReason, OmittedLoads, Phase, Problem, Snapshot},
     targets, tray,
@@ -24,22 +25,13 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Emitter, Manager};
 
-pub const STATUS_EVENT: &str = "recorder-status";
-pub const SETTINGS_EVENT: &str = "recorder-settings";
-pub const RECORDINGS_EVENT: &str = "recorder-recordings";
-
-pub fn recordings_changed(app: &AppHandle) {
-    if let Err(error) = app.emit(RECORDINGS_EVENT, ()) {
-        eprintln!("Recordings could not reach the panel: {error}");
-    }
+pub fn recordings_changed(host: &Host) {
+    host.send(AppEvent::Recordings);
 }
 
-fn settings_used(app: &AppHandle) {
-    if let Err(error) = app.emit(SETTINGS_EVENT, ()) {
-        eprintln!("Recorder settings could not reach the panel: {error}");
-    }
+fn settings_used(host: &Host) {
+    host.send(AppEvent::Settings);
 }
 
 #[derive(Default)]
@@ -87,11 +79,11 @@ impl Default for Coordinator {
     }
 }
 
-pub struct SessionEnding(pub AppHandle, pub &'static app_update::session::Done);
+pub struct SessionEnding(pub Host, pub &'static app_update::session::Done);
 
 impl app_update::session::Ending for SessionEnding {
     fn commit(&self) {
-        self.0.state::<Arc<Recorder>>().exit_requested(&self.0);
+        self.0.recorder().exit_requested(&self.0);
     }
 
     fn done(&self) -> &app_update::session::Done {
@@ -99,8 +91,7 @@ impl app_update::session::Ending for SessionEnding {
     }
 
     fn saving(&self) -> Option<&'static str> {
-        let recorder = self.0.state::<Arc<Recorder>>();
-        let inner = recorder.lock();
+        let inner = self.0.recorder().lock();
         inner.live_session().map(|_| RECORDING).or_else(|| inner.exit.0.held().map(saving))
     }
 }
@@ -298,7 +289,7 @@ struct FlagAsk {
     keys: Vec<String>,
 }
 
-fn request_flag(app: &AppHandle, (game_dir, user_dir): (PathBuf, PathBuf), ask: FlagAsk) {
+fn request_flag(app: &Host, (game_dir, user_dir): (PathBuf, PathBuf), ask: FlagAsk) {
     let worker_app = app.clone();
     let worker_ask = ask.clone();
     let spawned = std::thread::Builder::new()
@@ -306,7 +297,7 @@ fn request_flag(app: &AppHandle, (game_dir, user_dir): (PathBuf, PathBuf), ask: 
         .spawn(move || {
             let app = worker_app;
             let ask = worker_ask;
-            let recorder = Arc::clone(app.state::<Arc<Recorder>>().inner());
+            let recorder = Arc::clone(app.recorder());
             let _priority = BackgroundPriority::enter();
             let flag = recorder
                 .flag_content(&ask.session, game_dir, user_dir)
@@ -321,8 +312,7 @@ fn request_flag(app: &AppHandle, (game_dir, user_dir): (PathBuf, PathBuf), ask: 
             recorder.update(&app, |inner| flag_found(inner, &ask, flag));
         });
     if let Err(error) = spawned {
-        let recorder = app.state::<Arc<Recorder>>();
-        recorder.update(app, |inner| {
+        app.recorder().update(app, |inner| {
             if inner.flag_keys.as_ref() == Some(&ask) {
                 inner.flag_keys = None;
             }
@@ -604,7 +594,7 @@ impl Recorder {
         self.recordings.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    fn update(&self, app: &AppHandle, change: impl FnOnce(&mut Inner)) {
+    fn update(&self, app: &Host, change: impl FnOnce(&mut Inner)) {
         let (published, shown) = {
             let mut inner = self.lock();
             let before = inner.snapshot.clone();
@@ -628,15 +618,13 @@ impl Recorder {
             (published, shown)
         };
         self.wake.notify_all();
-        if let Some(snapshot) = &published
-            && let Err(error) = app.emit(STATUS_EVENT, snapshot)
-        {
-            eprintln!("Recorder status could not reach the panel: {error}");
+        if let Some(snapshot) = &published {
+            app.status(snapshot);
         }
         tray::show(app, shown);
     }
 
-    pub fn exit_requested(&self, app: &AppHandle) {
+    pub fn exit_requested(&self, app: &Host) {
         self.update(app, Inner::exit);
     }
 
@@ -698,7 +686,7 @@ impl Recorder {
         running && self.control.set_aside(campaign.to_owned(), discard)
     }
 
-    pub fn start(self: &Arc<Self>, app: AppHandle) -> std::io::Result<()> {
+    pub fn start(self: &Arc<Self>, app: Host) -> std::io::Result<()> {
         let recorder = Arc::clone(self);
         std::thread::Builder::new()
             .name("recorder".into())
@@ -713,7 +701,7 @@ impl Recorder {
         self.wake.notify_all();
     }
 
-    pub fn stop(&self, app: &AppHandle, discard: bool, session: u64) -> Result<(), String> {
+    pub fn stop(&self, app: &Host, discard: bool, session: u64) -> Result<(), String> {
         let mut accepted = Ok(false);
         self.update(app, |inner| {
             accepted = accept_stop(inner, &self.control, discard, session);
@@ -724,7 +712,7 @@ impl Recorder {
         Ok(())
     }
 
-    pub fn save(&self, app: &AppHandle) {
+    pub fn save(&self, app: &Host) {
         let session = self.lock().live_session();
         if let Some(session) = session
             && let Err(error) = self.stop(app, false, session)
@@ -733,7 +721,7 @@ impl Recorder {
         }
     }
 
-    pub fn ask_discard(&self, app: &AppHandle) {
+    pub fn ask_discard(&self, app: &Host) {
         let mut prompted = false;
         self.update(app, |inner| {
             if let Some(session) = inner.live_session() {
@@ -742,26 +730,26 @@ impl Recorder {
             }
         });
         if prompted {
-            panel::open(app, None, true);
+            app.open_panel(true);
         }
     }
 
-    pub fn quit(&self, app: &AppHandle) {
+    pub fn quit(&self, app: &Host) {
         let mut prompted = false;
         self.update(app, |inner| prompted = inner.quit());
         if prompted {
-            panel::open(app, None, true);
+            app.open_panel(true);
         } else {
             self.wake.notify_all();
         }
     }
 
-    pub fn cancel_prompt(&self, app: &AppHandle, through: u64) {
+    pub fn cancel_prompt(&self, app: &Host, through: u64) {
         let stopping = self.control.stopping();
         self.update(app, |inner| cancelled(inner, through, stopping));
     }
 
-    pub fn panel_opened(&self, app: &AppHandle) {
+    pub fn panel_opened(&self, app: &Host) {
         self.update(app, |inner| inner.panel_open = true);
     }
 
@@ -777,13 +765,13 @@ impl Recorder {
         self.lock().dismissal_failed(panel);
     }
 
-    pub fn panel_closed(&self, app: &AppHandle, panel: u64, dismissed: bool) {
+    pub fn panel_closed(&self, app: &Host, panel: u64, dismissed: bool) {
         let stopping = self.control.stopping();
         let mut unseen = false;
         self.update(app, |inner| unseen = inner.panel_gone(panel, stopping, dismissed));
         self.wake.notify_all();
         if unseen {
-            panel::open(app, None, true);
+            app.open_panel(true);
         }
     }
 
@@ -856,7 +844,7 @@ impl Recorder {
             .unwrap_or_else(|error| error.into_inner());
     }
 
-    fn run(&self, app: &AppHandle) {
+    fn run(&self, app: &Host) {
         let mut held: Option<Held> = None;
         let mut game: Option<GameProbe> = None;
         let mut rerouted = false;
@@ -1000,7 +988,7 @@ impl Recorder {
         Some(receipt.carry(pass))
     }
 
-    fn end_abandoned(&self, app: &AppHandle, settings: &RecorderSettings) -> Option<bool> {
+    fn end_abandoned(&self, app: &Host, settings: &RecorderSettings) -> Option<bool> {
         let retry = self.abandoned_pass(|| {
             let mut retry = false;
             for root in settings.session_roots() {
@@ -1019,7 +1007,7 @@ impl Recorder {
 
     fn idle(
         &self,
-        app: &AppHandle,
+        app: &Host,
         settings: &RecorderSettings,
         game_running: bool,
         loaded: Option<&LoadedCampaign>,
@@ -1078,7 +1066,7 @@ impl Recorder {
 
     fn capture(
         &self,
-        app: &AppHandle,
+        app: &Host,
         selected: GameProcess,
         settings: &RecorderSettings,
         manual: bool,
@@ -1103,7 +1091,7 @@ impl Recorder {
 
     fn capture_admitted(
         &self,
-        app: &AppHandle,
+        app: &Host,
         game: controller::OpenedGame,
         settings: &RecorderSettings,
         manual: bool,
@@ -1297,7 +1285,7 @@ impl Recorder {
         ended
     }
 
-    fn set_aside_changed(&self, app: &AppHandle, waiting: Option<&[Waiting]>, done: &[SetAside]) {
+    fn set_aside_changed(&self, app: &Host, waiting: Option<&[Waiting]>, done: &[SetAside]) {
         let failure = done.iter().find_map(|done| match done {
             SetAside::Failed(campaign, error) => Some(format!("Campaign {campaign}: {error}")),
             _ => None,
@@ -1305,7 +1293,7 @@ impl Recorder {
         if let Some(error) = &failure {
             eprintln!("Recording: {error}");
         }
-        let jobs = app.state::<Arc<crate::compress::Jobs>>();
+        let jobs = app.jobs();
         for done in done {
             if let SetAside::Saved(_, Some(path)) = done {
                 jobs.saved(path);
@@ -1326,7 +1314,7 @@ impl Recorder {
 
     fn live(
         &self,
-        app: &AppHandle,
+        app: &Host,
         target: &Path,
         session: &Path,
         status: Option<&Value>,
@@ -1385,7 +1373,7 @@ impl Recorder {
 
     fn finish(
         &self,
-        app: &AppHandle,
+        app: &Host,
         result: Result<&CaptureOutcome, &str>,
         started: bool,
     ) -> Ended {
@@ -1413,7 +1401,7 @@ impl Recorder {
             });
             return ended;
         }
-        let jobs = app.state::<Arc<crate::compress::Jobs>>();
+        let jobs = app.jobs();
         for path in &outcome.replays {
             if path.parent().and_then(Path::file_name).is_none_or(|folder| folder != ".unsaved") {
                 jobs.saved(path);
@@ -1506,10 +1494,10 @@ impl Recorder {
         ended
     }
 
-    fn observe_unload(&self, app: &AppHandle, observation: controller::UnloadObservation) {
+    fn observe_unload(&self, app: &Host, observation: controller::UnloadObservation) {
         self.update(app, |inner| inner.unloading = true);
         let app_copy = app.clone();
-        let recorder = Arc::clone(app.state::<Arc<Recorder>>().inner());
+        let recorder = Arc::clone(app.recorder());
         let carried = replay_settings::exit::Carry::current();
         let spawned = std::thread::Builder::new()
             .name("recorder-unload".into())
@@ -1527,7 +1515,7 @@ impl Recorder {
         }
     }
 
-    fn fail(&self, app: &AppHandle, error: String, started: bool) {
+    fn fail(&self, app: &Host, error: String, started: bool) {
         eprintln!("Recording: {error}");
         let problem = Problem::failure(controller::problem_text(&error, started), error);
         recordings_changed(app);

@@ -1,6 +1,5 @@
 use replay_settings::{compression::Compression, recorder_settings::RecorderSettings};
 use replay_files::recompress;
-use serde::Serialize;
 use std::{
     collections::{HashMap, VecDeque},
     ffi::OsString,
@@ -30,8 +29,7 @@ pub fn auto(settings: &RecorderSettings) -> bool {
     settings.compression == Compression::Low && settings.auto_compress
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
     Queued,
     Compressing { units: u64, total: u64 },
