@@ -1327,3 +1327,40 @@ fn a_floored_colour_reference_follows_its_referent_and_solves_its_floor() {
     let lifted = dim.derive(dim.reference).expect("floored reference lifts a dim referent to pass the floor");
     assert_ne!(lifted.colour().get(ColourRole::TextWarning).srgb, Srgb8::from_hex("#7a4a00").unwrap());
 }
+
+#[test]
+fn custom_dark_canvas_sweep_preserves_legibility_and_refuses_only_genuinely_unreadable_canvases() {
+    let required_text: Vec<&'static str> = GATE
+        .pairings
+        .iter()
+        .filter(|p| p.text && !GATE.pending.iter().any(|&(name, _)| name == p.name))
+        .map(|p| p.name)
+        .collect();
+    assert!(!required_text.is_empty());
+    for canvas in ["#050505", "#08090b", "#0a0a0a"] {
+        for contrast in [100.0, least_contrast()] {
+            let inputs = ThemeInputs { canvas: hex(canvas), contrast, ..ThemeInputs::DARK };
+            let theme = Theme::custom(inputs).unwrap_or_else(|e| panic!("{canvas} at contrast {contrast} must be accepted: {e}"));
+            let report = theme.gate_report();
+            for &name in &required_text {
+                let ink = report.text.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("{canvas} missing {name}"));
+                assert!(f64::from(ink.worst) >= GATE.text, "{canvas} {name} = {}", ink.worst);
+            }
+        }
+    }
+    let refused = ["#000000", "#040404", "#0f172a", "#101820", "#18181b", "#1e1e2e", "#202020", "#303030", "#ffffff"];
+    for canvas in refused {
+        let inputs = ThemeInputs { canvas: hex(canvas), ..ThemeInputs::DARK };
+        let err = Theme::custom(inputs).expect_err(&format!("{canvas} should be refused"));
+        assert!(!matches!(err, ThemeError::TextBelowGate { .. }), "{canvas} must not fail on text legibility: {err}");
+        match canvas {
+            "#000000" | "#040404" => assert!(matches!(err, ThemeError::PendingBelowRecord { .. }), "{canvas}: {err}"),
+            "#0f172a" | "#101820" | "#18181b" => assert!(matches!(err, ThemeError::MarkRoleBelowGate { .. }), "{canvas}: {err}"),
+            "#1e1e2e" | "#202020" | "#ffffff" => assert!(matches!(err, ThemeError::MarkBelowGate { .. }), "{canvas}: {err}"),
+            "#303030" => assert!(matches!(err, ThemeError::FloorUnreachable { .. }), "{canvas}: {err}"),
+            _ => unreachable!(),
+        }
+        let msg = err.to_string();
+        assert!(msg.contains(":1"), "{canvas}: refusal names its floor: {msg:?}");
+    }
+}
