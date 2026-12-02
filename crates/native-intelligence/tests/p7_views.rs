@@ -1,0 +1,456 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, TokenOf};
+use dataset::rows::count;
+use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::{Facts, Identities, Identity, Registration, State};
+use native_intelligence::coverage::{self, COVERAGE};
+use native_intelligence::coverage_view;
+use native_intelligence::decryption::{self, CipherDefines, DECRYPTION, STATUS_BROKEN, STATUS_DECRYPTING, STATUS_PAUSED, fully_decrypted, progress_percent, threshold};
+use native_intelligence::decryption_views;
+use native_intelligence::operative_pairs::{self, PAIRS};
+use native_intelligence::raid_tally_race;
+use native_intelligence::raids::{self, RAIDS};
+use native_intelligence::who_spies_on_whom_matrix;
+use replay_data::rows::{
+    CountryLinkRow, CryptologyRow, IntelNetworkSummaryRow, OperativeMembershipRow, RaidIntelInputRow, RaidRow, Recorded, TableId, TagNameRow,
+};
+use timeline::Span;
+use views::{Beside, OptionValue, Population, Program, Side};
+use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
+use widget_heat::{Entry, MatrixModel};
+use widget_meter::col as mcol;
+
+fn identities() -> Identities {
+    let mut identities = Identities::default();
+    identities.known(0, 1_000);
+    for (tag, name, index) in [("KRR", "Korr Republic", 0), ("QRR", "Qorr Commonwealth", 1), ("MNN", "Menn Directorate", 2), ("PQQ", "Peqq Freeholds", 3)] {
+        identities.push(tag, 0, Identity { name: TextValue::Known(Text::new(name).unwrap()), paint: Paint::Series(index), art: Some(dataset::art::flag([tag], tag)) });
+    }
+    identities
+}
+
+struct CryptoDefs {
+    present: bool,
+}
+
+impl DefinitionSource for CryptoDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> {
+        Ok(None)
+    }
+
+    fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
+        if !self.present {
+            return Err(format!("Define {section}.{name} absent from test definitions"));
+        }
+        match (section, name) {
+            ("NOperatives", "CRYPTO_BASE_CRYPTO_LEVEL") => Ok(210_000),
+            ("NOperatives", "CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE") => Ok(330_000),
+            _ => Err(format!("Define {section}.{name} absent")),
+        }
+    }
+
+    fn digest(&self, hash: &mut dataset::definitions::Hasher) {
+        hash.update(if self.present { b"p7-crypto-defs-present-v1" } else { b"p7-crypto-defs-absent-v1" });
+    }
+}
+
+fn known_text(s: &str) -> Cell {
+    Cell::Text(TextValue::Known(Text::new(s).unwrap()))
+}
+
+fn countries_state(entries: &[(u32, &str, &str, Paint)]) -> Arc<State> {
+    let mut table = Table::new(dataset::countries::COUNTRIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    for &(slot, tag, name, paint) in entries {
+        let art = Cell::Art(dataset::art::flag([tag], tag));
+        table.push(RowKey::new(format!("{tag}#{slot}")), vec![known_text(name), Cell::Paint(paint), art, known_text(tag)]).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+fn factories_state(entries: &[(u32, &str, i64)]) -> Arc<State> {
+    let mut table = Table::new(vec![
+        Column::new(dataset::NAME.key, dataset::NAME.label),
+        Column::new("all.built", "Factories").format(Format::Integer),
+    ]);
+    for &(slot, tag, built) in entries {
+        table.push(RowKey::new(format!("{tag}#{slot}")), vec![known_text(tag), count(Some(built), None, None)]).unwrap();
+    }
+    Arc::new(State::new(table))
+}
+
+fn entry_at<'a>(model: &'a MatrixModel, row: &str, col: &str) -> &'a Entry {
+    let r = model.rows.position(&RowKey::from(row)).unwrap_or_else(|| panic!("missing matrix row {row}"));
+    let cells_col = model.rows.column("cells").unwrap();
+    let absent_col = model.rows.column("absent").unwrap();
+    let entries = model.rows.get(r, cells_col).unwrap().entries();
+    if let Ok(i) = entries.binary_search_by(|(k, _)| (**k).cmp(col)) {
+        return &entries[i].1;
+    }
+    model.rows.get(r, absent_col).unwrap().entry().unwrap()
+}
+
+fn cell<'a>(state: &'a State, key: &str, col: &str) -> &'a Cell {
+    let row = state.table.position(&RowKey::from(key)).unwrap_or_else(|| panic!("missing row {key}"));
+    state.table.cell(row, state.table.column(col).unwrap())
+}
+
+#[test]
+fn who_spies_on_whom_matrix_shows_operative_pairs_unknown_targets_and_unheld_tags() {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[
+            TagNameRow { number: 0, tag: b"KRR".to_vec() },
+            TagNameRow { number: 1, tag: b"MNN".to_vec() },
+            TagNameRow { number: 2, tag: b"PQQ".to_vec() },
+        ]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("PQQ", 2, 2, 102)]);
+        let mut rows = vec![
+            OperativeMembershipRow { id: 1, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), ..Default::default() },
+            OperativeMembershipRow { id: 2, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(101)), ..Default::default() },
+            OperativeMembershipRow { id: 3, owner_country: 100, roster_country: 100, roster_kind: 0, assignment: 3, action_variant: Some(1), target_country: Recorded::Value(Some(102)), ..Default::default() },
+            OperativeMembershipRow { id: 4, owner_country: 101, roster_country: 101, roster_kind: 0, assignment: 3, action_variant: Some(2), target_country: Recorded::NotRecorded, ..Default::default() },
+        ];
+        rows.sort_by_key(|r| (u128::from(r.id) << 40) | (u128::from(r.roster_country) << 8) | u128::from(r.roster_kind));
+        if hour != 4 {
+            snapshot(synthetic, TableId::OperativeMemberships, &rows);
+        }
+    });
+    let campaign = Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 7)], span: Span::new(0, 7).unwrap(), witnessed: BTreeMap::new() };
+    let pair_states = bake::testing::states(&campaign, Registration::Chain(&operative_pairs::DATASET), &PAIRS.instance(PAIRS.defaults()));
+    let country_states = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+
+    let view = &who_spies_on_whom_matrix::MATRIX_VIEW;
+    assert_eq!(view.hosted(), Ok(()));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("who-spies-on-whom", "matrix", "Who spies on whom", "Matrix", "Intelligence"));
+    let Program::HeatMatrix(project) = view.program else { panic!("matrix view is HeatMatrix") };
+    let sides = [Side::Read(Arc::new(country_states[&0].clone()))];
+    let beside = Beside::new(view.beside(), &sides);
+    let opts = view.options([]).unwrap();
+    let model = project(&opts, &pair_states[&0], &Population::default(), &beside, 0).unwrap();
+
+    assert_eq!(entry_at(&model, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
+    assert_eq!(entry_at(&model, "KRR#0", "PQQ#2"), &Entry::Value(Value::known(Fixed::from(1))));
+    assert!(matches!(entry_at(&model, "PQQ#2", "KRR#0"), Entry::Value(Value::NotApplicable(_))));
+    assert!(matches!(entry_at(&model, "MNN#1", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("not recorded")), "a spy with unknown-target operatives is not known to have none elsewhere");
+    assert!(matches!(entry_at(&model, "MNN#1", "unknown"), Entry::Value(Value::Partial { value, bound: Bound::Partial, .. }) if *value == Fixed::from(1)));
+
+    let top2 = view.options([("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let top_model = project(&top2, &pair_states[&0], &Population::default(), &beside, 0).unwrap();
+    let keys: Vec<&str> = top_model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["KRR#0", "MNN#1"], "top 2 by operatives sent and received");
+
+    let with_unheld = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
+    let unheld_model = project(&with_unheld, &pair_states[&0], &Population::default(), &beside, 0).unwrap();
+    assert!(matches!(entry_at(&unheld_model, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
+    assert!(project(&opts, &pair_states[&4], &Population::default(), &beside, 4).unwrap_err().contains("Operatives are not known"));
+}
+
+#[test]
+fn raid_tally_race_ranks_countries_by_chosen_count_from_the_raids_series() {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
+        snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101)]);
+        let rows = match hour {
+            0 => vec![RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: 4, outcome: 0, ..Default::default() }],
+            1 => vec![
+                RaidRow { reference_type: 1, id: 1, parent_slot: 0, phase: 5, outcome: 3, travelled: Some(5), ..Default::default() },
+                RaidRow { reference_type: 1, id: 2, parent_slot: 1, phase: 4, outcome: 0, ..Default::default() },
+            ],
+            2 => vec![
+                RaidRow { reference_type: 1, id: 2, parent_slot: 1, phase: 5, outcome: 2, travelled: Some(5), ..Default::default() },
+                RaidRow { reference_type: 1, id: 3, parent_slot: 1, phase: 4, outcome: 0, ..Default::default() },
+            ],
+            _ => Vec::new(),
+        };
+        if hour != 4 {
+            snapshot(synthetic, TableId::Raids, &rows);
+        }
+    });
+    let campaign = Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 5)], span: Span::new(0, 5).unwrap(), witnessed: BTreeMap::new() };
+    let countries = bake::testing::states(&campaign, Registration::Chain(&dataset::countries::DATASET), &dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()));
+    let view = &raid_tally_race::RACE;
+    assert_eq!(view.hosted(), Ok(()));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("raid-tally", "race", "Raid tally", "Race", "Intelligence"));
+    let Program::Bars(bind) = view.program else { panic!("raid-tally/race is Bars") };
+
+    let launched_inst = RAIDS.instance(RAIDS.params([("count", "launched")]).unwrap());
+    let launched_series = bake::testing::series(&campaign, Registration::Stream(&raids::DATASET), &launched_inst);
+    let mut held_h2 = BTreeMap::new();
+    for slot in [0u64, 1] {
+        held_h2.insert(slot, launched_series.at(2, slot));
+    }
+    let raw_state = views::series::state(&RAIDS, &held_h2);
+    let sides = [Side::Read(Arc::new(countries[&2].clone()))];
+    let beside = Beside::new(view.beside(), &sides);
+    let labelled = views::series::label_state(&raw_state, &beside);
+    let opts = view.options([]).unwrap();
+    let model = widget_bars::project_population(&bind(&opts), &labelled.table, &widget_bars::Population::default(), 2).unwrap();
+    let order: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(order, ["MNN#1", "KRR#0"], "Menn launched 2 raids vs Korr's 1");
+
+    let succ_opts = view.options([("count".to_owned(), OptionValue::Choice("succeeded".into()))]).unwrap();
+    let sources = view.sources(&succ_opts).unwrap();
+    assert_eq!(sources[0].params.get("count"), Some("succeeded"));
+}
+
+fn decryption_campaign(defs_present: bool) -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[
+            TagNameRow { number: 0, tag: b"KRR".to_vec() },
+            TagNameRow { number: 1, tag: b"MNN".to_vec() },
+            TagNameRow { number: 2, tag: b"PQQ".to_vec() },
+            TagNameRow { number: 3, tag: b"QRR".to_vec() },
+        ]);
+        if hour != 12 {
+            let slot0 = if hour >= 15 { holder("QRR", 3, 0, 100) } else { holder("KRR", 0, 0, 100) };
+            snapshot(synthetic, TableId::TagHolders, &[slot0, holder("MNN", 1, 1, 101), holder("PQQ", 2, 2, 102)]);
+        }
+        snapshot(synthetic, TableId::CountryLinks, &[
+            CountryLinkRow { id: 100, canonical_slot: 0 },
+            CountryLinkRow { id: 101, canonical_slot: 1 },
+            CountryLinkRow { id: 102, canonical_slot: 2 },
+            CountryLinkRow { id: 201, canonical_slot: 1 },
+        ]);
+        if hour != 10 {
+            let mut rows = vec![
+                CryptologyRow { owner_country: 100, target_country: 201, amount_raw: if hour >= 6 { 540_000 } else { 270_000 }, bonus_days: 0, bonus_active: 0, decrypting: 1, ordinal: Recorded::Value(0) },
+                CryptologyRow { owner_country: 101, target_country: 100, amount_raw: 100_000, bonus_days: 0, bonus_active: 0, decrypting: 0, ordinal: Recorded::Value(1) },
+                CryptologyRow { owner_country: 100, target_country: 102, amount_raw: 900_000, bonus_days: 14, bonus_active: 1, decrypting: 0, ordinal: Recorded::Value(2) },
+                CryptologyRow { owner_country: 102, target_country: 100, amount_raw: 0, bonus_days: 0, bonus_active: 0, decrypting: 0, ordinal: Recorded::Value(3) },
+                CryptologyRow { owner_country: 777, target_country: 100, amount_raw: 50_000, bonus_days: 0, bonus_active: 0, decrypting: 1, ordinal: Recorded::Value(4) },
+            ];
+            rows.sort_by_key(|r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country));
+            snapshot(synthetic, TableId::Cryptology, &rows);
+        }
+        if hour != 5 {
+            let mut inputs = vec![
+                RaidIntelInputRow { country: 100, crypto_strength: Some(100_000), ..Default::default() },
+                RaidIntelInputRow { country: 201, crypto_strength: Some(100_000), ..Default::default() },
+                RaidIntelInputRow { country: 102, crypto_strength: None, ..Default::default() },
+            ];
+            inputs.sort_by_key(|r| r.country);
+            snapshot(synthetic, TableId::RaidIntelInputs, &inputs);
+        }
+    });
+    let facts = Facts { identities: Arc::new(identities()), definitions: Arc::new(Definitions::with_source(Arc::new(CryptoDefs { present: defs_present }))), ..Facts::default() };
+    Campaign { facts, recording, stretches: vec![(0, 0, 18), (0, 21, 25)], span: Span::new(0, 25).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn decryption_math_matches_cryptology_rules_and_dataset_tracks_ciphers_honestly() {
+    let d = CipherDefines { base: 200_000, upgrade: 300_000 };
+    assert_eq!(threshold(149_999, d), 500_000);
+    assert_eq!(threshold(150_000, d), 800_000);
+    assert_eq!(threshold(-150_000, d), -400_000);
+    assert_eq!(fully_decrypted(799_999, 0, Some(800_000)), Some(false));
+    assert_eq!(fully_decrypted(800_000, 0, Some(800_000)), Some(true));
+    assert_eq!(fully_decrypted(-1, 7, None), Some(true));
+    assert_eq!(fully_decrypted(0, 0, None), None);
+    assert_eq!(progress_percent(270_000, 0, 540_000), Some(50));
+    assert_eq!(progress_percent(1, 0, 540_000), Some(1));
+    assert_eq!(progress_percent(0, 1, 540_000), Some(100));
+
+    let states = bake::testing::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    let h0 = &states[&0];
+    assert_eq!(h0.missing, None);
+    assert_eq!(h0.population.unplaced, 1, "unheld owner 777 is counted as not placed");
+    assert_eq!(cell(h0, "0>1", "progress"), &Cell::Value(Value::known(Fixed::integer(50))));
+    assert_eq!(cell(h0, "0>1", "status"), &known_text(STATUS_DECRYPTING));
+    assert_eq!(cell(h0, "1>0", "status"), &known_text(STATUS_PAUSED));
+    assert_eq!(cell(h0, "0>2", "status"), &known_text(STATUS_BROKEN), "active bonus short-circuits even without target strength");
+    assert!(matches!(cell(h0, "0>2", "progress"), Cell::Value(Value::Partial { value, bound: Bound::Partial, .. }) if *value == Fixed::integer(100)));
+    assert_eq!(cell(h0, "0>2", "bonus-days"), &Cell::Value(Value::known(Fixed::integer(14))));
+    assert!(h0.table.position(&RowKey::from("2>0")).is_none(), "idle zero-amount pair is not shown");
+
+    let h5 = &states[&5];
+    assert_eq!(h5.missing, None, "missing RaidIntelInputs does not refuse the hour");
+    assert!(matches!(cell(h5, "0>1", "progress"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("not recorded")));
+    assert!(matches!(cell(h5, "0>1", "status"), Cell::Text(TextValue::NotRecorded(_))));
+    assert_eq!(cell(h5, "0>2", "status"), &known_text(STATUS_BROKEN));
+
+    let h6 = &states[&6];
+    assert_eq!(cell(h6, "0>1", "progress"), &Cell::Value(Value::known(Fixed::integer(100))));
+    assert_eq!(cell(h6, "0>1", "status"), &known_text(STATUS_BROKEN));
+
+    assert!(states[&10].missing.as_deref().is_some_and(|w| w.contains("Ciphers are not known")));
+    assert!(states[&12].missing.is_some());
+    assert!(states[&19].missing.is_some());
+    assert_eq!(cell(&states[&21], "0>1", "status"), &known_text(STATUS_BROKEN));
+
+    let no_defs = bake::testing::states(&decryption_campaign(false), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    assert!(matches!(cell(&no_defs[&0], "0>1", "threshold"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Cipher defines unknown")));
+    assert_eq!(cell(&no_defs[&0], "0>2", "status"), &known_text(STATUS_BROKEN));
+}
+
+#[test]
+fn decryption_ciphers_and_matrix_project_sections_progress_and_unheld_tags() {
+    let states = bake::testing::states(&decryption_campaign(true), Registration::Chain(&decryption::DATASET), &DECRYPTION.instance(DECRYPTION.defaults()));
+    let countries = countries_state(&[
+        (0, "KRR", "Korr Republic", Paint::Series(0)),
+        (1, "MNN", "Menn Directorate", Paint::Series(1)),
+        (2, "PQQ", "Peqq Freeholds", Paint::Series(2)),
+    ]);
+
+    let ciphers = &decryption_views::CIPHERS;
+    assert_eq!(ciphers.hosted(), Ok(()));
+    assert_eq!((ciphers.kind, ciphers.view, ciphers.title, ciphers.label, ciphers.group), ("decryption", "ciphers", "Decryption", "Ciphers", "Intelligence"));
+    let Program::Meter(project_ciphers) = ciphers.program else { panic!("ciphers is Meter") };
+    let sides = [Side::Read(Arc::clone(&countries))];
+    let beside = Beside::new(ciphers.beside(), &sides);
+    let opts = ciphers.options([]).unwrap();
+    let model = project_ciphers(&opts, &states[&0], &Population::default(), &beside, 0).unwrap();
+    let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["decrypting", "0>1", "paused", "1>0", "broken", "0>2"]);
+    let note_col = model.rows.column(mcol::NOTE).unwrap();
+    assert_eq!(model.rows.cell(5, note_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("14 bonus days"));
+
+    let filtered = ciphers.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("PQQ")]))]).unwrap();
+    let fmodel = project_ciphers(&filtered, &states[&0], &Population::default(), &beside, 0).unwrap();
+    let fkeys: Vec<&str> = fmodel.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(fkeys, ["broken", "0>2"]);
+
+    let matrix_view = &decryption_views::MATRIX;
+    assert_eq!(matrix_view.hosted(), Ok(()));
+    assert_eq!((matrix_view.kind, matrix_view.view, matrix_view.title, matrix_view.label, matrix_view.group), ("decryption", "matrix", "Decryption", "Who reads whom", "Intelligence"));
+    let Program::HeatMatrix(project_matrix) = matrix_view.program else { panic!("matrix is HeatMatrix") };
+    let m_beside = Beside::new(matrix_view.beside(), &sides);
+    let m_opts = matrix_view.options([]).unwrap();
+    let mmodel = project_matrix(&m_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
+    assert_eq!(entry_at(&mmodel, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::integer(50))));
+    assert!(matches!(entry_at(&mmodel, "PQQ#2", "KRR#0"), Entry::Value(Value::NotApplicable(_))));
+    assert!(matches!(entry_at(&mmodel, "KRR#0", "PQQ#2"), Entry::Value(Value::Partial { value, .. }) if *value == Fixed::integer(100)));
+
+    let unheld_opts = matrix_view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
+    let umodel = project_matrix(&unheld_opts, &states[&0], &Population::default(), &m_beside, 0).unwrap();
+    assert!(matches!(entry_at(&umodel, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
+}
+
+#[test]
+fn decryption_is_a_function_of_the_recording_and_pinned() {
+    let campaign = decryption_campaign(true);
+    let registration = Registration::Chain(&decryption::DATASET);
+    let instance = DECRYPTION.instance(DECRYPTION.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[8, 16]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 16], 1, "5600 bytes 4551daf2d03587b67334ebd256d2d7d01451475624b88afb7831175cacee88f7");
+}
+
+fn coverage_campaign() -> Campaign {
+    let recording = recording(1, |synthetic, hour| {
+        snapshot(synthetic, TableId::TagNames, &[
+            TagNameRow { number: 0, tag: b"KRR".to_vec() },
+            TagNameRow { number: 1, tag: b"MNN".to_vec() },
+            TagNameRow { number: 2, tag: b"PQQ".to_vec() },
+        ]);
+        if hour != 12 {
+            snapshot(synthetic, TableId::TagHolders, &[holder("KRR", 0, 0, 100), holder("MNN", 1, 1, 101), holder("PQQ", 2, 2, 102)]);
+        }
+        snapshot(synthetic, TableId::CountryLinks, &[
+            CountryLinkRow { id: 100, canonical_slot: 0 },
+            CountryLinkRow { id: 101, canonical_slot: 1 },
+            CountryLinkRow { id: 102, canonical_slot: 2 },
+            CountryLinkRow { id: 201, canonical_slot: 0 },
+        ]);
+        let mut rows = vec![
+            IntelNetworkSummaryRow { owner_country: 201, target_country: 101, ordinal: 0, covered_core_states: 2, covered_controlled_states: 4, covered_worth: 0, controlled_strength_sum: 250_000, core_strength_sum: 180_000, max_state_strength: 100_000 },
+            IntelNetworkSummaryRow { owner_country: 101, target_country: 102, ordinal: 1, covered_core_states: 1, covered_controlled_states: if hour >= 6 { 3 } else { 1 }, covered_worth: 0, controlled_strength_sum: 90_000, core_strength_sum: 75_000, max_state_strength: 60_000 },
+            IntelNetworkSummaryRow { owner_country: 102, target_country: 100, ordinal: 2, covered_core_states: -1, covered_controlled_states: 0, covered_worth: 0, controlled_strength_sum: 0, core_strength_sum: 0, max_state_strength: 0 },
+            IntelNetworkSummaryRow { owner_country: 777, target_country: 100, ordinal: 3, covered_core_states: 1, covered_controlled_states: 1, covered_worth: 0, controlled_strength_sum: 50_000, core_strength_sum: 50_000, max_state_strength: 50_000 },
+        ];
+        rows.sort_by_key(|r| (u128::from(r.owner_country) << 32) | u128::from(r.target_country));
+        if hour != 10 {
+            snapshot(synthetic, TableId::IntelNetworkSummaries, &rows);
+        }
+    });
+    Campaign { facts: Facts { identities: Arc::new(identities()), ..Facts::default() }, recording, stretches: vec![(0, 0, 15), (0, 18, 22)], span: Span::new(0, 22).unwrap(), witnessed: BTreeMap::new() }
+}
+
+#[test]
+fn coverage_dataset_and_matrix_handle_all_measures_bases_refusals_and_ranking() {
+    let states = bake::testing::states(&coverage_campaign(), Registration::Chain(&coverage::DATASET), &COVERAGE.instance(COVERAGE.defaults()));
+    let h0 = &states[&0];
+    assert_eq!(h0.missing, None);
+    assert_eq!(h0.population.unplaced, 1);
+    assert_eq!(cell(h0, "0>1", "covered-controlled"), &Cell::Value(Value::known(Fixed::from(4))));
+    assert_eq!(cell(h0, "0>1", "covered-core"), &Cell::Value(Value::known(Fixed::from(2))));
+    assert_eq!(cell(h0, "0>1", "strength-controlled"), &Cell::Value(Value::known(Fixed::from_i64(250_000, 3).unwrap())));
+    assert_eq!(cell(h0, "0>1", "strength-core"), &Cell::Value(Value::known(Fixed::from_i64(180_000, 3).unwrap())));
+    assert_eq!(cell(h0, "0>1", "strongest"), &Cell::Value(Value::known(Fixed::from_i64(100_000, 3).unwrap())));
+    assert!(matches!(cell(h0, "2>0", "covered-core"), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("Negative")));
+    assert!(matches!(cell(h0, "0", "covered-controlled"), Cell::Value(Value::NotApplicable(_))));
+
+    assert_eq!(cell(&states[&6], "1>2", "covered-controlled"), &Cell::Value(Value::known(Fixed::from(3))));
+    assert!(states[&10].missing.as_deref().is_some_and(|w| w.contains("Intel networks are not known")));
+    assert!(states[&12].missing.is_some());
+    assert!(states[&16].missing.is_some());
+
+    let countries = countries_state(&[
+        (0, "KRR", "Korr Republic", Paint::Series(0)),
+        (1, "MNN", "Menn Directorate", Paint::Series(1)),
+        (2, "PQQ", "Peqq Freeholds", Paint::Series(2)),
+    ]);
+    let factories = factories_state(&[(0, "KRR", 50), (1, "MNN", 30), (2, "PQQ", 10)]);
+    let view = &coverage_view::DEFAULT;
+    assert_eq!(view.hosted(), Ok(()));
+    assert_eq!((view.kind, view.view, view.title, view.label, view.group), ("intel-network-coverage", "default", "Intel network coverage", "Matrix", "Intelligence"));
+    let Program::HeatMatrix(project) = view.program else { panic!("coverage is HeatMatrix") };
+    let sides = [Side::Read(countries), Side::Read(factories)];
+    let beside = Beside::new(view.beside(), &sides);
+
+    let covered_core = view.options([("basis".to_owned(), OptionValue::Choice("core".into()))]).unwrap();
+    let m1 = project(&covered_core, h0, &Population::default(), &beside, 0).unwrap();
+    assert_eq!(entry_at(&m1, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from(2))));
+    assert!(matches!(entry_at(&m1, "PQQ#2", "KRR#0"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("Negative")));
+
+    let strength = view.options([("measure".to_owned(), OptionValue::Choice("strength".into())), ("basis".to_owned(), OptionValue::Choice("controlled".into()))]).unwrap();
+    let m2 = project(&strength, h0, &Population::default(), &beside, 0).unwrap();
+    assert_eq!(entry_at(&m2, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(250_000, 3).unwrap())));
+
+    let strongest = view.options([("measure".to_owned(), OptionValue::Choice("strongest".into())), ("top".to_owned(), OptionValue::Count(Some(2)))]).unwrap();
+    let m3 = project(&strongest, h0, &Population::default(), &beside, 0).unwrap();
+    let keys: Vec<&str> = m3.rows.rows().iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["KRR#0", "MNN#1"]);
+    assert_eq!(entry_at(&m3, "KRR#0", "MNN#1"), &Entry::Value(Value::known(Fixed::from_i64(100_000, 3).unwrap())));
+
+    let unheld = view.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("KRR"), Arc::from("VZZ")]))]).unwrap();
+    let m4 = project(&unheld, h0, &Population::default(), &beside, 0).unwrap();
+    assert!(matches!(entry_at(&m4, "KRR#0", "unheld:VZZ"), Entry::Value(Value::NotRecorded(r)) if r.as_str().contains("No country holds")));
+}
+
+#[test]
+fn coverage_is_a_function_of_the_recording_and_pinned() {
+    let campaign = coverage_campaign();
+    let registration = Registration::Chain(&coverage::DATASET);
+    let instance = COVERAGE.instance(COVERAGE.defaults());
+    bake::testing::check_dataset(&campaign, registration, &instance, &[7, 13]).unwrap();
+    bake::testing::assert_pin(&campaign, registration, &instance, &[7, 13], 1, "3874 bytes 5a54ee6621a746afaab4f8862468358cd241b024887dfb8e1cd866d47b2049e6");
+}
