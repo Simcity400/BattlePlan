@@ -145,6 +145,7 @@ impl ThreatEvents {
     }
 
     fn reset(&mut self) {
+        self.holding = Holding::default();
         self.open.clear();
         self.next_id = 0;
         self.blind_since = None;
@@ -313,7 +314,6 @@ impl Stream for ThreatEvents {
 
     fn gap(&mut self, hour: i32, why: &str) {
         self.out.begin(hour);
-        self.holding.gap();
         self.reset();
         self.out.dark(Dark::Gap(why.into()));
     }
@@ -485,10 +485,10 @@ mod tests {
             if (2..8).contains(&h) {
                 rows.push(source(1, 101, 2, -250_000, b"Treaty of Dren"));
             }
-            if h >= 3 && h < 15 {
+            if (3..15).contains(&h) {
                 rows.push(source(2, 0, 3, 100_000, b"Global crisis"));
             }
-            if h >= 5 && h < 14 {
+            if (5..14).contains(&h) {
                 rows.push(source(3, 999, 5, 200_000, b"Unheld claim"));
             }
             if h >= 13 {
