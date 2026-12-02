@@ -29,6 +29,7 @@ pub mod revision;
 pub mod script;
 pub mod settings_page;
 pub mod shell;
+pub mod shield_flag;
 pub mod snapshot;
 pub mod style;
 pub mod theme_file;

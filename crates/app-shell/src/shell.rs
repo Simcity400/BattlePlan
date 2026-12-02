@@ -169,6 +169,7 @@ pub enum Done {
     Moved { role: Role, event: CampaignEvent },
     FoldersChecked { token: Token, refused: Option<String> },
     ChromeArt { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
+    HeaderShield { source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String> },
     Aircraft(crate::details::aircraft::JobResult),
     BattleLinked { id: app_state::details::DetailId, result: Result<Result<game_model::battle_link::BattleSelection, String>, String> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
@@ -303,6 +304,7 @@ pub struct Shell {
     watch_failed: Option<PathBuf>,
     pub(crate) countries_requests: u64,
     chrome_art: BTreeMap<(u64, Arc<str>), Option<Result<egui::TextureHandle, String>>>,
+    pub(crate) header_shield: crate::shield_flag::HeaderShield,
     pub(crate) releases: Vec<u32>,
     pub(crate) presses: Vec<u32>,
     pub(crate) paged: Vec<String>,
@@ -522,6 +524,7 @@ impl Shell {
             watch_failed: None,
             countries_requests: 0,
             chrome_art: BTreeMap::new(),
+            header_shield: crate::shield_flag::HeaderShield::default(),
             releases: Vec::new(),
             presses: Vec::new(),
             paged: Vec::new(),
@@ -1309,13 +1312,43 @@ impl Shell {
         }
         .map(|(tag, slot)| list.iter().find(|country| country.tag == tag).cloned().unwrap_or(crate::header::Country { tag, slot, name: None, name_missing: None, art: None }));
         let shown_art = chosen.as_ref().or(player.as_ref()).filter(|_| !pending).map(|country| country.art.clone());
+        let shield = match &shown_art {
+            Some(Some(art)) => self.header_shield(art),
+            None if pending => None,
+            None | Some(None) => {
+                self.header_shield.clear();
+                None
+            }
+        };
         let flag = match shown_art {
             None => None,
             Some(Some(art)) => self.chrome_texture(&art),
             Some(None) if self.art.loader().is_none() => Some(Err(crate::art::NO_GAME_FOLDER.to_owned())),
             Some(None) => Some(Err(crate::header::NO_FLAG.to_owned())),
         };
-        Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, flag_reasons: BTreeMap::new(), list })
+        Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, shield, flag_reasons: BTreeMap::new(), list })
+    }
+
+    fn header_shield(&mut self, art: &Arc<str>) -> Option<crate::shield_flag::Shield> {
+        let source = self.art.token();
+        if self.header_shield.want(source, art) {
+            match self.art.loader() {
+                Some(loader) => {
+                    let (art, failed) = (Arc::clone(art), Arc::clone(art));
+                    self.pool.run(move || Done::HeaderShield { source, result: loader.shield(&art).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderShield { source, art: failed, result: Err(why) });
+                }
+                None if self.art.without_folders() => self.header_shield_done(source, Arc::clone(art), Err(crate::art::NO_GAME_FOLDER.to_owned())),
+                None => self.header_shield.clear(),
+            }
+        }
+        self.header_shield.shown()
+    }
+
+    fn header_shield_done(&mut self, source: u64, art: Arc<str>, result: Result<dashboard_base::flags::Image, String>) {
+        if let Some(why) = self.header_shield.finish(self.chrome.context(), source, &art, result) {
+            *self.art.reasons.entry(why).or_default() += 1;
+        }
+        self.redraw = true;
     }
 
     fn chrome_texture(&mut self, art: &Arc<str>) -> Option<Result<egui::TextureId, String>> {
@@ -3430,6 +3463,7 @@ impl Shell {
                 self.redraw = true;
             }
             Done::ChromeArt { source, .. } if source != self.art.token() => {}
+            Done::HeaderShield { source, art, result } => self.header_shield_done(source, art, result),
             Done::ChromeArt { source, art, result } => {
                 let shown = result.map(|image| self.chrome.context().load_texture(format!("flag {source} {art}"), egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &image.rgba), egui::TextureOptions::LINEAR));
                 self.chrome_art.insert((source, art), Some(shown));
