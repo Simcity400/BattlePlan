@@ -905,8 +905,8 @@ mod tests {
     #[test]
     fn the_latest_listing_of_a_conference_span_wins() {
         let first = ConferenceSpan { conference: 1, hour: 10, first_observed_hour: 5, ..ConferenceSpan::default() };
-        let later = ConferenceSpan { hour: 12, ..first.clone() };
-        let other = ConferenceSpan { first_observed_hour: 30, hour: 31, ..first.clone() };
+        let later = ConferenceSpan { hour: 12, ..first };
+        let other = ConferenceSpan { first_observed_hour: 30, hour: 31, ..first };
         assert_eq!(listings([later.clone(), first, other.clone()]), [later, other]);
     }
 
