@@ -13,6 +13,11 @@ pub mod faction_strength_race;
 pub mod occupation_reserve;
 pub mod occupation_reserve_views;
 pub mod occupation_trend_race;
+pub mod faction_history;
+pub mod faction_pooled_strength_extra;
+pub mod faction_rules;
+pub mod faction_timeline;
+pub mod faction_upgrades_card;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&occupiers::DATASET),
@@ -22,6 +27,8 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&faction_goals::DATASET),
     dataset::Registration::Stream(&faction_strength::DATASET),
     dataset::Registration::Stream(&occupation_reserve::DATASET),
+    dataset::Registration::Chain(&faction_rules::DATASET),
+    dataset::Registration::Stream(&faction_history::DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -36,6 +43,10 @@ pub static VIEWS: &[&views::View] = &[
     &faction_strength_race::RACE,
     &occupation_reserve_views::BREAKDOWN,
     &occupation_reserve_views::MAIN,
+    &faction_pooled_strength_extra::RESEARCH_VIEW,
+    &faction_pooled_strength_extra::DOCTRINE_VIEW,
+    &faction_upgrades_card::DEFAULT,
+    &faction_timeline::DEFAULT,
 ];
 
 #[cfg(test)]
