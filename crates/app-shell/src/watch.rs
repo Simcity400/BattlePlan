@@ -83,6 +83,13 @@ pub fn watch(folder: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Watcher
 mod tests {
     use std::sync::mpsc;
 
+    fn arrives(watcher: &super::Watcher, what: &str) {
+        let bound = std::time::Duration::from_secs(120);
+        if watcher.changes.recv_timeout(bound).is_err() {
+            panic!("no change was reported for {what} within {bound:?}");
+        }
+    }
+
     #[test]
     fn reading_an_unchanged_linux_library_returns_to_idle() {
         use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind, RenameMode};
@@ -139,7 +146,7 @@ mod tests {
         std::fs::create_dir_all(folder.join("nested")).unwrap();
         let watcher = super::watch(&folder, std::sync::Arc::new(|| {})).unwrap();
         std::fs::write(folder.join("nested").join("new.battleplan"), b"x").unwrap();
-        watcher.changes.recv().unwrap();
+        arrives(&watcher, "a recording written into a watched subfolder");
         drop(watcher);
         std::fs::remove_dir_all(&folder).unwrap();
     }
@@ -151,10 +158,12 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let watcher = super::watch(&folder, std::sync::Arc::new(|| {})).unwrap();
         std::fs::create_dir_all(folder.join("later")).unwrap();
-        watcher.changes.recv().unwrap();
+        arrives(&watcher, "the creation of the subfolder");
+        std::fs::write(folder.join("marker"), b"x").unwrap();
+        arrives(&watcher, "a marker written beside the subfolder after its creation was reported");
         while watcher.changes.try_recv().is_ok() {}
         std::fs::write(folder.join("later").join("new.battleplan"), b"x").unwrap();
-        watcher.changes.recv().unwrap();
+        arrives(&watcher, "a recording written into the subfolder once it was watched");
         drop(watcher);
         std::fs::remove_dir_all(&folder).unwrap();
     }

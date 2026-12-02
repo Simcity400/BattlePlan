@@ -576,7 +576,10 @@ fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
     let mut document = fixture::document();
     document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: 0, y: at * 10, w: 12, h: 10 })).collect();
     pages_file(&run, &document);
-    let steps = script([opened(&recording), vec![json!({ "snapshot": run.path("top.json") }), json!({ "wheel": { "x": 700.0, "y": 300.0, "dy": -400.0 } }), frames(3)]]);
+    let probe = prepared(&run, &recording);
+    let r: Vec<f64> = probe["dashboard"]["widgets"][0]["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let header = json!({ "wheel": { "x": (r[0] + r[2]) / 2.0, "y": r[1] + 4.0, "dy": -400.0 } });
+    let steps = script([opened(&recording), vec![json!("wait-bakes"), json!("settle"), frames(2), json!({ "snapshot": run.path("top.json") }), header, frames(3)]]);
     let end = run.play(steps, &[]);
     let top = run.snapshot("top.json");
     assert_eq!(top["dashboard"]["widgets"].as_array().unwrap().len(), 12);
@@ -811,7 +814,8 @@ fn a_page_switch_arranges_by_placement_and_a_shared_source_keeps_its_readings() 
     second.layouts[0].placements = vec![shared.clone(), other];
     document.pages = vec![first, second];
     pages_file(&run, &document);
-    let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!("settle"), frames(2)]]);
+    prepared(&run, &recording);
+    let steps = script([opened(&recording), vec![frames(2), json!("wait-bakes"), json!("settle"), frames(2), json!({ "snapshot": run.path("before.json") }), app(json!({ "Pages": { "Show": "second" } })), frames(2), json!("settle"), frames(2)]]);
     let end = run.play(steps, &[]);
     let before = run.snapshot("before.json");
     assert_eq!(end["app"]["page"]["id"], "second");
@@ -870,6 +874,14 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
     assert!(!tip["rows"].as_array().unwrap().is_empty(), "with its rows: {tip:#}");
 }
 
+fn through_rebake_retries() -> Vec<Value> {
+    (0..app_state::bake::BUSY_TRIES).flat_map(|tried| [json!({ "frames": { "count": 1, "dt": app_state::bake::BUSY_FIRST_WAIT * f64::from(1u32 << tried) } }), json!("settle"), json!("wait-bakes"), json!("settle"), frames(1)]).collect()
+}
+
+fn rebuilt(end: &Value) {
+    assert!(end["rebakes"]["done"].as_u64().unwrap() >= 1 && end["rebakes"]["owed"] == 0, "the damaged unit was discarded, a held try retried until it was, and nothing is owed: {:#} {:?}", end["rebakes"], notices(end));
+}
+
 #[test]
 fn a_bake_child_exit_refreshes_the_store_then_the_page() {
     let run = Run::new("damage");
@@ -896,10 +908,11 @@ fn a_bake_child_exit_refreshes_the_store_then_the_page() {
             frames(2),
             json!({ "shot": run.path("repaired.png") }),
         ],
+        through_rebake_retries(),
     ]);
     let end = run.play(steps, &[]);
     assert!(end["failedSeen"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().contains("damaged")), "the damage was named: {:#}", end["failedSeen"]);
-    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "the damaged unit was discarded: {:#} {:?}", end["rebakes"], notices(&end));
+    rebuilt(&end);
     assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the ordinary bake child wrote it again and its end was delivered: {:#}", end["rebakes"]);
     let bodies: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().map(|w| &w["body"]).collect();
     assert!(bodies.iter().all(|b| *b == "picture" || *b == "choose"), "every widget comes back with no user action once the child has baked: {bodies:?} {} {:?}", end["rebakes"], notices(&end));
@@ -916,12 +929,12 @@ fn a_damaged_unit_of_a_domain_stream_is_discarded_rebuilt_and_shown_again() {
     let descriptor = catalogue::dataset("world.nuclear-arsenal").unwrap().descriptor();
     app_shell::io::damage(&guard, &cache, Path::new(&recording), &descriptor.instance(descriptor.defaults())).unwrap();
     let settle = || vec![json!("settle"), frames(1)];
-    let steps = script([opened(&recording), settle(), vec![json!("wait-bakes")], settle(), settle(), settle(), vec![json!("wait-bakes")], settle(), vec![json!("settle"), frames(2)]]);
+    let steps = script([opened(&recording), settle(), vec![json!("wait-bakes")], settle(), settle(), settle(), vec![json!("wait-bakes")], settle(), vec![json!("settle"), frames(2)], through_rebake_retries()]);
     let end = run.play(steps, &[]);
     let failed: Vec<&str> = end["failedSeen"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(failed.iter().any(|f| f.contains("world.nuclear-arsenal") && f.contains("damaged")), "the damage was named: {failed:?}");
     assert!(!notices(&end).iter().any(|n| n.contains("No dataset is named")), "repair knows every registered dataset: {:?}", notices(&end));
-    assert!(end["rebakes"]["asked"].as_u64().unwrap() >= 1 && end["rebakes"]["done"] == end["rebakes"]["asked"], "the damaged unit was discarded: {:#} {:?}", end["rebakes"], notices(&end));
+    rebuilt(&end);
     assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "and baked again: {:#}", end["rebakes"]);
     let shown = widget(&end, 1);
     assert!((shown["body"] == "picture" || shown["body"] == "not-recorded") && !shown["reason"].as_str().unwrap_or_default().contains("damaged"), "the widget shows its reading of the recording again: {shown:#} {:?}", notices(&end));
