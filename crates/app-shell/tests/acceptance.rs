@@ -908,14 +908,14 @@ fn a_damaged_unit_of_a_domain_stream_is_discarded_rebuilt_and_shown_again() {
     let run = Run::new("stream-damage");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::of(&[("nuclear-arsenal", "race")]));
-    let Some(baker) = real_baker().filter(|_| run.baked(&recording)) else { return };
+    run.baked(&recording);
     let guard = app_shell::io::Guard(app_shell::publish::Protection::default());
     let cache = run.data().join(platform::Layout::CURRENT.app_folder());
     let descriptor = catalogue::dataset("world.nuclear-arsenal").unwrap().descriptor();
     app_shell::io::damage(&guard, &cache, Path::new(&recording), &descriptor.instance(descriptor.defaults())).unwrap();
     let settle = || vec![json!("settle"), frames(1)];
     let steps = script([opened(&recording), settle(), vec![json!("wait-bakes")], settle(), settle(), settle(), vec![json!("wait-bakes")], settle(), vec![json!("settle"), frames(2)]]);
-    let end = run.play(steps, &["--baker", &baker]);
+    let end = run.play(steps, &[]);
     let failed: Vec<&str> = end["failedSeen"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(failed.iter().any(|f| f.contains("world.nuclear-arsenal") && f.contains("damaged")), "the damage was named: {failed:?}");
     assert!(!notices(&end).iter().any(|n| n.contains("No dataset is named")), "repair knows every registered dataset: {:?}", notices(&end));
@@ -3808,7 +3808,7 @@ fn bake_in_process(run: &Run, recording: &str, mut instances: Vec<dataset::Insta
     }
     let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
     let opened = bake::open(Path::new(recording), None, None).unwrap();
-    let plan = bake::Plan { instances, from: None, through: None, workers: 1, registered: bake::chains() };
+    let plan = bake::Plan { instances, from: None, through: None, workers: 1, registered: vec![dataset::Registration::Chain(&dataset::army::DATASET), dataset::Registration::Chain(&dataset::factories::DATASET), dataset::Registration::Chain(&dataset::countries::DATASET)] };
     let stop = std::sync::atomic::AtomicBool::new(false);
     let baked = bake::bake(&opened, &cache, &plan, &|_| {}, &stop);
     assert!(matches!(baked.ended, bake::Ended::Complete), "in-process bake failed: {:?}", baked.ended);
@@ -4246,7 +4246,6 @@ fn copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples(
         assert!(!copied_text.contains(forbidden), "Copy Diagnostics must not leak {forbidden}");
     }
 }
-}
 
 fn forked(path: &Path) {
     dashboard_base::test_fixtures::bakeable_forked_recording(path, b"campaign-forked", 48, 24, 10);
@@ -4271,7 +4270,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     forked(&path);
     let recording = path.to_string_lossy().into_owned();
     fixture::install(&run);
-    let baked = run.baked(&recording);
+    run.baked(&recording);
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let held = branches(&probe);
     assert_eq!(held.len(), 2, "a reload to an earlier hour forks the recording: {held:#?}");
@@ -4288,10 +4287,9 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let left_row = app_shell::chrome::history_row(listed.iter().find(|branch| branch.id == left_id).unwrap(), &rows);
     let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
     let choose = vec![json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2)];
-    let bakes = if baked { vec![json!("wait-bakes"), json!("settle"), frames(2), json!("wait-bakes"), json!("settle"), frames(2)] } else { Vec::new() };
+    let bakes = vec![json!("wait-bakes"), json!("settle"), frames(2), json!("wait-bakes"), json!("settle"), frames(2)];
     let steps = script([opened(&recording), hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("main.json") })], choose, hour_30, bakes.clone(), vec![json!({ "snapshot": run.path("chosen.json") }), app(json!({ "Leave": "Close" })), frames(2), json!("settle"), frames(2)]]);
-    let baker = real_baker();
-    let extra: Vec<&str> = baker.as_deref().map(|baker| vec!["--baker", baker]).unwrap_or_default();
+    let extra: Vec<&str> = Vec::new();
     run.play(steps, &extra);
     let chosen = run.snapshot("chosen.json");
     assert_eq!(shown_branch(&chosen), Some(left_id), "the history chosen in the transport is shown: {:#}", chosen["app"]["shown"]);
@@ -4299,7 +4297,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let given = &chosen["map"]["given"];
     assert_eq!(given["branch"].as_u64(), Some(left_id), "the map is given the same selection: {given:#}");
     assert_eq!(given["pieces"], json!([[1, 0, 47]]), "and the history it holds is the one left behind, hour 30 from the first play: {given:#}");
-    if baked {
+    {
         assert_eq!(military_at(&run.snapshot("main.json"), "Zedland", 30), Some(16), "before the choice the dashboard reads the main history, reloaded at hour 24");
         assert_eq!(military_at(&chosen, "Zedland", 30), Some(6), "the dashboard reads the value unique to the left-behind history at hour 30: {:#}", chosen["dashboard"]["widgets"]);
     }
@@ -4309,7 +4307,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     assert_eq!(again["app"]["playback"]["hour"].as_i64(), Some(30), "at the hour it was left at");
     assert_eq!(again["app"]["playback"]["playing"], false, "paused");
     assert_eq!(again["map"]["given"]["pieces"], json!([[1, 0, 47]]), "and the map holds that history again");
-    if baked {
+    {
         assert_eq!(military_at(&again, "Zedland", 30), Some(6), "and the dashboard reads it again");
     }
 }
