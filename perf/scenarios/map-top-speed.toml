@@ -3,6 +3,10 @@ scenario = "map-top-speed"
 tier = "core"
 owner_package = 3
 status = "standalone-seam-ready"
+package = "viewer"
+target = "lib"
+test = "playback_cost::fixed_turn::tests::map_top_speed_repeated_trace_is_identical_and_within_24h_ceiling"
+placement = []
 
 [fixture]
 generator_version = "viewer-fixed-turn-v1"
@@ -21,6 +25,17 @@ map_width = 32
 map_height = 32
 viewport = [1920, 1080]
 actor_targets = 64
+
+[warm]
+hour = 240
+generation = 1
+
+[play]
+frames = 48
+speed = 1440
+frame_rate = 60
+stride_hours = 24
+paused = false
 
 [schedule]
 turns = 48
@@ -58,6 +73,30 @@ reject_cross_branch = true
 reject_stale_generation = true
 reject_future_only = true
 reject_carried_layer = true
+
+[[metric]]
+name = "total_draws"
+unit = "draws"
+phase = "play"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "total_upload_bytes"
+unit = "bytes"
+phase = "play"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "worst_layer_lag_hours"
+unit = "hours"
+phase = "play"
+reduction = "max-per-frame"
+
+[[metric]]
+name = "worst_overlay_lag_hours"
+unit = "hours"
+phase = "play"
+reduction = "max-per-frame"
 
 [metrics]
 primary_work = "total_draws"
