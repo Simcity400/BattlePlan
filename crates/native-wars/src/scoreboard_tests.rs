@@ -99,7 +99,7 @@ fn the_scoreboard_is_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let ordinary = campaign(ORDINARY);
     bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "PENDING");
+    bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "11901 bytes 0a0b8510a49964aefc1fbe19378df25896df7f8d3d3de34eb69feabbd219ca01");
 }
 
 fn figure(model: &widget_table::TableModel, row: &str, column: &str) -> Option<Value> {

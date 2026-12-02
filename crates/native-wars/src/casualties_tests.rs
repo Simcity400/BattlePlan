@@ -182,7 +182,7 @@ fn casualty_totals_show_each_countrys_current_identity_hour_by_hour() {
 fn casualty_totals_are_keyed_by_slot_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&casualty_totals::DATASET);
     assert_eq!(stored(registration, Variant { ids: 9000 }), stored(registration, ORDINARY), "totals are named through their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 1, "PENDING");
+    pinned(registration, 1, "32469 bytes 6e869698a663f42f0710746debfe6f75d9b7097ba6b4347fc6100fa54426e6d0");
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn casualty_pairs_are_a_running_total_a_function_of_the_recording_and_pinned() {
     assert_eq!(stored(registration, Variant { ids: 9000 }), stored(registration, ORDINARY), "pairs are keyed by slot, so other ids on the same slots store the same bytes");
     let ordinary = campaign(ORDINARY);
     bake::carried::check_dataset(&ordinary, registration, &defaults(registration), &CUTS).unwrap();
-    pinned(registration, 1, "PENDING");
+    pinned(registration, 1, "15226 bytes bf47ffb60ac33f52f5cca10e44c22db1e1a8ed5422b2185087789f78ccd67a22");
 }
 
 fn countries(h: i32) -> Arc<State> {
