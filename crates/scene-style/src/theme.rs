@@ -119,7 +119,7 @@ pub enum ThemeError {
     MarkBelowGate { slot: usize, ratio: f32, min: f32 },
     MarkRoleBelowGate { name: &'static str, ratio: f32, min: f32 },
     FillBelowGate { ratio: f32, min: f32 },
-    PendingBelowRecord { name: &'static str, ratio: f32, at: f32 },
+    PendingBelowRecord { name: &'static str, ratio: f32, at: f32, min: f32 },
     CanvasTranslucent { alpha: f32 },
     AlphaOutOfRange { colour: String, alpha: f32 },
     FloorOnTranslucent { role: ColourRole, on: ColourRole, alpha: f32 },
@@ -151,8 +151,8 @@ impl fmt::Display for ThemeError {
             Self::MarkRoleBelowGate { name, ratio, min } => {
                 write!(f, "{name} is {ratio:.2}:1 at its worst where it is drawn, below {min}:1 for a mark")
             }
-            Self::PendingBelowRecord { name, ratio, at } => {
-                write!(f, "{name} is pending at {at}, now {ratio:.2}:1; a pending pairing may not get worse")
+            Self::PendingBelowRecord { name, ratio, at, min } => {
+                write!(f, "{name} is {ratio:.2}:1 at its worst where it is drawn, below {min}:1; it is held at {at}:1 until it reaches that and may not get worse")
             }
             Self::FillBelowGate { ratio, min } => {
                 write!(f, "the fill is {ratio:.2}:1 at its worst on glass, below {min}:1 for a mark")
