@@ -402,7 +402,10 @@ fn generic_table_state(descriptor: &Descriptor, cfg: &FixtureConfig, hour: i32, 
     for i in 0..row_count {
         let slot = i % countries;
         let other = (i + 1) % countries;
-        let key = if descriptor.name == "land.army" || descriptor.name == "world.factories" || descriptor.name == "wars.factions" {
+        let commander = descriptor.name == "land.leader-choices" || descriptor.name == "land.leader-career";
+        let key = if commander {
+            RowKey::new((1_000 + u64::from(i)).to_string())
+        } else if descriptor.name == "land.army" || descriptor.name == "world.factories" || descriptor.name == "wars.factions" {
             RowKey::new(format!("{}#{slot}", tag_for(slot)))
         } else if has_from_to || has_subject_overlord {
             RowKey::new(format!("{slot}>{other}"))
@@ -416,7 +419,14 @@ fn generic_table_state(descriptor: &Descriptor, cfg: &FixtureConfig, hour: i32, 
             ChangeKind::Sparse if i >= 8 => 0,
             _ => hour,
         };
-        let cells: Vec<Cell> = descriptor.columns.iter().map(|spec| cell_for_column(spec, i, row_hour, cfg, 100 + delta_seed)).collect();
+        let cells: Vec<Cell> = descriptor
+            .columns
+            .iter()
+            .map(|spec| match spec.key {
+                "kind" | "serving" if commander => known_val(1, spec.decimals),
+                _ => cell_for_column(spec, i, row_hour, cfg, 100 + delta_seed),
+            })
+            .collect();
         let _ = table.push(key, cells);
     }
     State::new(table)
