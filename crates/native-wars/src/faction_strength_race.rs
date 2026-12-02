@@ -1,0 +1,128 @@
+use std::sync::Arc;
+
+use dataset::rows::reason;
+use dataset::{NAME, State};
+use views::series::{KEY, Labels};
+use views::{Beside, Family, Options, Population, Program, Read, Side, View};
+use widget_bars::{BarsBuilder, BarsModel, Who};
+use widget_core::model::{Cell, Column, Paint, Table, Valid};
+use widget_core::{Direction, Format, Value};
+
+use crate::faction_strength::{FACTORIES, FACTION_STRENGTH};
+use crate::factions::{FACTIONS, labels};
+
+const NO_FACTIONS: &str = "This view reads faction names (wars.factions), and it was not read";
+const NO_VALUE: &str = "The dataset holds no factory count for this faction at this hour";
+const READS: &[Read] = &[Read { dataset: &FACTION_STRENGTH, params: &[] }, Read { dataset: &FACTIONS, params: &[] }];
+
+fn faction_labels(beside: &Beside<'_>) -> Labels {
+    match beside.of(&FACTIONS) {
+        Some(Side::Read(members)) => Labels::read(&labels(members)),
+        Some(Side::Without(why)) => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::clone(why)))),
+        None => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::from(NO_FACTIONS)))),
+    }
+}
+
+fn race(_: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    if let Some(why) = &state.missing {
+        return Err(why.to_string());
+    }
+    let table = &state.table;
+    let key_col = table.column(KEY).ok_or("wars.faction-strength holds no series key column")?;
+    let val_col = table.column(FACTORIES.key).ok_or("wars.faction-strength holds no factories column")?;
+    let names = faction_labels(beside);
+    let mut b = BarsBuilder::race(hour, FACTORIES.label, Format::Integer);
+    b.unit("factories").sorted(Direction::Descending).ranked();
+    for row in table.rows() {
+        let Some(faction_id) = row.cells[key_col].int().map(|k| k as u64) else { continue };
+        let (name, paint, _) = names.who(faction_id);
+        let paint = match paint {
+            Some(Paint::Role(_)) | None => Paint::Series((faction_id % 20) as u8),
+            Some(other) => other,
+        };
+        let value = match &row.cells[val_col] {
+            Cell::Value(v) => v.clone(),
+            _ => Value::NotRecorded(reason(NO_VALUE)),
+        };
+        b.row(&faction_id.to_string(), Who::new(name, paint), value);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+pub static RACE: View = View {
+    kind: "faction-strength",
+    view: "race",
+    title: "Faction strength",
+    group: "Diplomacy",
+    label: "Race",
+    family: Family::Bars,
+    reads: READS,
+    options: &[],
+    choose: None,
+    program: Program::BarsAt(race),
+};
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use dataset::Registration;
+    use dataset::level::{Held, RECORDED};
+    use views::series::{label_state, state as series_state};
+    use views::Beside;
+    use widget_bars::col;
+    use widget_core::model::Cell;
+    use widget_core::{Fixed, TextValue, Value};
+
+    use super::*;
+    use crate::faction_tests::{BOUND_TOKEN, EMBER, GREY, ORDINARY, built, campaign, defaults, members_side, tag};
+
+    #[test]
+    fn faction_strength_race_ranks_factions_by_available_factories_and_names_them() {
+        assert_eq!(RACE.hosted(), Ok(()));
+        assert_eq!((RACE.kind, RACE.view, RACE.title, RACE.group, RACE.label), ("faction-strength", "race", "Faction strength", "Diplomacy", "Race"));
+        let Program::BarsAt(project) = RACE.program else { panic!("faction strength race is BarsAt") };
+
+        let registration = Registration::Stream(&crate::faction_strength::DATASET);
+        let read = bake::testing::series(&campaign(ORDINARY), registration, &defaults(registration));
+
+        let at_hour = |h: i32| {
+            let mut held = BTreeMap::new();
+            if let Some(dark) = read.dark(h) {
+                held.insert(RECORDED, Held::Dark(dark.clone()));
+            } else {
+                for id in [EMBER, GREY] {
+                    let v = read.at(h, id);
+                    if v != Held::Absent {
+                        held.insert(id, v);
+                    }
+                }
+            }
+            let sides = [members_side(h)];
+            let beside = Beside::new(RACE.beside(), &sides);
+            let raw = series_state(&FACTION_STRENGTH, &held);
+            let labeled = label_state(&raw, &beside);
+            let pop = dataset::rows::population(&labeled);
+            project(&RACE.options(Vec::new()).unwrap(), &labeled, &pop, &beside, h)
+        };
+
+        let m10 = at_hour(10).unwrap();
+        let keys: Vec<&str> = m10.rows.rows().iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, [GREY.to_string(), EMBER.to_string()], "Grey Accord (110) ranks ahead of Ember Pact (60) at hour 10");
+        let name_col = m10.rows.column(col::NAME).unwrap();
+        let val_col = m10.rows.column(col::VALUE).unwrap();
+        assert_eq!(m10.rows.cell(0, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(format!("Grey Accord {BOUND_TOKEN}").as_str()));
+        assert_eq!(m10.rows.cell(0, val_col).value(), Some(&Value::known(Fixed::from(built(4) + built(5)))));
+        assert_eq!(m10.rows.cell(1, name_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Ember Pact"));
+        assert_eq!(m10.rows.cell(1, val_col).value(), Some(&Value::known(Fixed::from(built(0) + built(1) + built(2)))));
+        assert!(m10.spec.0.ranks);
+
+        let m85 = at_hour(85).unwrap();
+        let ember_row = m85.rows.position(&widget_core::model::RowKey::from(EMBER.to_string().as_str())).unwrap();
+        let grey_row = m85.rows.position(&widget_core::model::RowKey::from(GREY.to_string().as_str())).unwrap();
+        assert_eq!(ember_row, 0, "known faction ranks before missing faction");
+        assert!(matches!(m85.rows.cell(grey_row, val_col), Cell::Value(Value::NotRecorded(why)) if why.as_str().contains(&tag(5))));
+
+        assert!(at_hour(101).unwrap_err().contains("action members"), "blind hour refuses with the table's reason");
+    }
+}
