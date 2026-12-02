@@ -1,0 +1,1295 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use dataset::definitions::{Definitions, LEXICON, Lexicon};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
+use dataset::rows::{Population, reason};
+use dataset::stream::{Dark, Kind, Stream, StreamDataset};
+use dataset::stream_out::HistoryOut;
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
+use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
+use widget_core::model::{Cell, Column, Paint, RowKey};
+use widget_core::{Fixed, Format, Text, TextValue, Value};
+
+pub const COL_OWNER: &str = "owner";
+pub const COL_LOCAL: &str = "local";
+pub const COL_DEFINITION: &str = "definition";
+pub const COL_STATE: &str = "state";
+pub const COL_NAME: &str = "name";
+pub const COL_ART: &str = "art";
+pub const COL_PROGRESS: &str = "progress";
+pub const COL_SCIENTIST: &str = "scientist";
+pub const COL_SCIENTIST_ART: &str = "scientist-art";
+pub const COL_COMPLETED_AT: &str = "completed-at";
+
+pub const STATE_RUNNING: &str = "Running";
+pub const STATE_PAUSED: &str = "Paused";
+pub const STATE_COMPLETED: &str = "Completed";
+pub const STATE_CANCELLED: &str = "Cancelled";
+pub const STATE_UNKNOWN: &str = "Unknown";
+
+pub const NOT_RECORDED_AT_DATE: &str = "Special projects were not recorded at this date.";
+pub const COMPLETION_DATE_MISSING: &str = "The completion date was not recorded";
+pub const NO_SCIENTIST: &str = "No scientist";
+pub const AUTHORED_SCIENTIST_UNAVAILABLE: &str = "The scientist's authored name comes from character definitions, which the bake definitions do not read yet";
+pub const UNKNOWN_PROGRAM_REF: &str = "The project program reference has an unknown native type";
+pub const UNKNOWN_SCIENTIST_REF: &str = "The scientist reference has an unknown native type";
+
+const PHASE_ACTIVE: u32 = 0x18;
+const PHASE_COMPLETED: u32 = 0xe8;
+const PHASE_PAUSED: u32 = 0x168;
+const PHASE_CANCELLED: u32 = 0x1e8;
+const COMPLETION_MARKER: u32 = 0x4c17;
+const PROGRAM_REFERENCE: u32 = 83;
+const CHARACTER_REFERENCE: u32 = 73;
+const SCIENTIST_PORTRAIT_ROLE: u32 = 4;
+const PLACEHOLDER_ICON: &str = "GFX_PLACEHOLDER_sp_project_icon";
+
+const PROJECTS_TABLE: u32 = TableId::Projects.index() as u32;
+const HISTORY_TABLE: u32 = TableId::ProjectHistory.index() as u32;
+
+pub static PROJECTS: Descriptor = Descriptor {
+    name: "research.projects",
+    version: 1,
+    title: "Special projects",
+    shape: Shape::Table,
+    key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour",
+    columns: &[
+        ColumnSpec::new(COL_OWNER, CellKind::Value, "The project's raw owner country id; empty on a country-level refusal row").label("Owner"),
+        ColumnSpec::new(COL_LOCAL, CellKind::Value, "The project's local id within its owner; empty on a country-level refusal row").label("Project id"),
+        ColumnSpec::new(COL_DEFINITION, CellKind::Value, "The project's lexical definition token id").label("Definition"),
+        ColumnSpec::new(COL_STATE, CellKind::Text, "Running, Paused, Completed, Cancelled, Unknown, or not recorded when projects were not read at this date").label("State"),
+        ColumnSpec::new(COL_NAME, CellKind::Text, "The project's name from the recording's names fact, trying TAG_token then token, or partial/not recorded naming why").label("Project"),
+        ColumnSpec::new(COL_ART, CellKind::Art, "The project's sprite handle from the recorded sprite catalogue; empty when undeclared"),
+        ColumnSpec::new(COL_PROGRESS, CellKind::Value, "Prototype progress percentage clamped to -100..=100, or 100 when completed").label("Progress"),
+        ColumnSpec::new(COL_SCIENTIST, CellKind::Text, "The assigned scientist's name, not applicable when unassigned, or not recorded naming why").label("Scientist"),
+        ColumnSpec::new(COL_SCIENTIST_ART, CellKind::Art, "The assigned scientist's large portrait handle; empty when unassigned or unavailable"),
+        ColumnSpec::new(COL_COMPLETED_AT, CellKind::Value, "The completion game hour from ProjectHistory for completed projects; not recorded when undated; empty otherwise").label("Completed"),
+    ],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "The hour is refused, naming why, while who holds each tag, CountryLinks, SliceReads or Projects is not complete; a country with no Projects slice read by this hour carries a country-level refusal row; missing ProjectPrograms, Characters, CharacterPortraits, ProjectHistory or LexicalTokens withholds only the fields they supply",
+};
+
+pub static PROJECT_HISTORY: Descriptor = Descriptor {
+    name: "research.project-history",
+    version: 1,
+    title: "Special project history",
+    shape: Shape::History,
+    key: "Active or paused special project keyed by (owner << 32 | local_id), lane (holder_slot << 32 | local_id), run id definition_id",
+    columns: &[],
+    cadence: Cadence::Hourly,
+    content: false,
+    params: &[],
+    missing: "An hour the recording does not cover, or covers with Projects, CountryLinks, SliceReads or who holds each tag not complete, ends every run unseen and is a gap in the history",
+};
+
+pub static PROJECT_NAMES: Descriptor = Descriptor {
+    name: "research.project-names",
+    version: 1,
+    title: "Special project names",
+    shape: Shape::Table,
+    key: "#{definition_id} for every special project definition seen in Projects from the stretch's first hour through the hour",
+    columns: &[NAME, PAINT, ART],
+    cadence: Cadence::Hourly,
+    content: true,
+    params: &[],
+    missing: "The hour is refused while Projects is not complete; definitions whose token is absent from LexicalTokens or unlocalised in the recording's names carry their reason",
+};
+
+const LINK_FIELDS: [&str; 1] = ["canonical_slot"];
+const SLICE_FIELDS: [&str; 1] = ["sample_hour"];
+const PROJECT_FIELDS: [&str; 6] = [
+    "definition_id",
+    "program_reference",
+    "started",
+    "state.current_offset",
+    "state.not_completed",
+    "state.prototype_progress",
+];
+const HISTORY_ENTRY_FIELDS: [&str; 3] = ["prototype_reward_handle", "option_handle", "date"];
+const PROGRAM_FIELDS: [&str; 1] = ["scientist"];
+const CHARACTER_FIELDS: [&str; 1] = ["token"];
+const PORTRAIT_FIELDS: [&str; 1] = ["portraits"];
+
+pub static DATASET: Dataset = Dataset {
+    descriptor: &PROJECTS,
+    inputs: &[
+        HOLDER_TABLES[0],
+        HOLDER_TABLES[1],
+        Input { table: TableId::CountryLinks, columns: &LINK_FIELDS, keyed: false },
+        Input { table: TableId::SliceReads, columns: &SLICE_FIELDS, keyed: true },
+        Input { table: TableId::Projects, columns: &PROJECT_FIELDS, keyed: false },
+        Input { table: TableId::ProjectHistory, columns: &HISTORY_ENTRY_FIELDS, keyed: false },
+        Input { table: TableId::ProjectPrograms, columns: &PROGRAM_FIELDS, keyed: true },
+        Input { table: TableId::Characters, columns: &CHARACTER_FIELDS, keyed: true },
+        Input { table: TableId::CharacterPortraits, columns: &PORTRAIT_FIELDS, keyed: true },
+        LEXICON,
+    ],
+    stored: Stored::Chain,
+    seed: Seed::HourBefore,
+    series: false,
+    open: |_, facts| fold::lent(Projects::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+};
+
+const HISTORY_STREAM_INPUTS: [Input; 5] = [
+    HOLDER_TABLES[0],
+    HOLDER_TABLES[1],
+    Input { table: TableId::CountryLinks, columns: &LINK_FIELDS, keyed: false },
+    Input { table: TableId::SliceReads, columns: &SLICE_FIELDS, keyed: true },
+    Input { table: TableId::Projects, columns: &PROJECT_FIELDS, keyed: false },
+];
+
+pub static HISTORY_DATASET: StreamDataset = StreamDataset {
+    descriptor: &PROJECT_HISTORY,
+    inputs: &HISTORY_STREAM_INPUTS,
+    kind: Kind::History,
+    seed: Seed::HourBefore,
+    open: open_history,
+};
+
+const NAMES_INPUTS: [Input; 2] = [
+    Input { table: TableId::Projects, columns: &["definition_id"], keyed: false },
+    LEXICON,
+];
+
+pub static NAMES_DATASET: Dataset = Dataset {
+    descriptor: &PROJECT_NAMES,
+    inputs: &NAMES_INPUTS,
+    stored: Stored::Chain,
+    seed: Seed::RunStart,
+    series: false,
+    open: |_, facts| Box::new(ProjectNames::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
+};
+
+fn open_history(_: &Instance, _: &Facts) -> Box<dyn Stream> {
+    Box::new(ProjectHistoryStream::default())
+}
+
+pub fn table_columns() -> Vec<Column> {
+    PROJECTS
+        .columns
+        .iter()
+        .map(|c| match c.key {
+            COL_OWNER | COL_LOCAL | COL_DEFINITION | COL_COMPLETED_AT => Column::new(c.key, c.label).format(Format::Integer),
+            COL_PROGRESS => Column::new(c.key, c.label).format(Format::RecordedPercent),
+            _ => Column::new(c.key, c.label),
+        })
+        .collect()
+}
+
+pub fn names_columns() -> Vec<Column> {
+    PROJECT_NAMES.columns.iter().map(|c| Column::new(c.key, c.label)).collect()
+}
+
+pub const fn project_stream_key(owner: u32, local: u32) -> u64 {
+    ((owner as u64) << 32) | (local as u64)
+}
+
+pub const fn project_stream_lane(holder_slot: u32, local: u32) -> u64 {
+    ((holder_slot as u64) << 32) | (local as u64)
+}
+
+pub const fn project_lane_slot(lane: u64) -> u32 {
+    (lane >> 32) as u32
+}
+
+pub const fn project_lane_local(lane: u64) -> u32 {
+    lane as u32
+}
+
+pub const fn project_key_owner(key: u64) -> u32 {
+    (key >> 32) as u32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectPhase {
+    Running,
+    Paused,
+    Completed,
+    Cancelled,
+    Unknown,
+}
+
+impl ProjectPhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ProjectPhase::Running => STATE_RUNNING,
+            ProjectPhase::Paused => STATE_PAUSED,
+            ProjectPhase::Completed => STATE_COMPLETED,
+            ProjectPhase::Cancelled => STATE_CANCELLED,
+            ProjectPhase::Unknown => STATE_UNKNOWN,
+        }
+    }
+}
+
+pub const fn is_completed(phase: u32, not_completed: u8) -> bool {
+    not_completed == 0 && phase == PHASE_COMPLETED
+}
+
+pub const fn classify_phase(phase: u32, started: u8, program_ref: u64, not_completed: u8) -> ProjectPhase {
+    match phase {
+        PHASE_ACTIVE if started != 0 && program_ref != 0 => ProjectPhase::Running,
+        PHASE_ACTIVE => ProjectPhase::Cancelled,
+        PHASE_PAUSED => ProjectPhase::Paused,
+        PHASE_CANCELLED => ProjectPhase::Cancelled,
+        PHASE_COMPLETED if is_completed(phase, not_completed) => ProjectPhase::Completed,
+        _ => ProjectPhase::Unknown,
+    }
+}
+
+pub const fn is_visible(phase: u32, started: u8, program_ref: u64, not_completed: u8) -> bool {
+    started != 0 || is_completed(phase, not_completed) || (matches!(classify_phase(phase, started, program_ref, not_completed), ProjectPhase::Cancelled) && phase != PHASE_ACTIVE)
+}
+
+pub const fn progress_value(phase: u32, not_completed: u8, prototype_progress: i32) -> i32 {
+    if is_completed(phase, not_completed) {
+        100
+    } else if prototype_progress < -100 {
+        -100
+    } else if prototype_progress > 100 {
+        100
+    } else {
+        prototype_progress
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RawProject {
+    owner: u32,
+    local: u32,
+    definition_id: u32,
+    program_ref: u64,
+    started: u8,
+    phase: u32,
+    not_completed: u8,
+    prototype_progress: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CompletionEntry {
+    date: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RowId {
+    Country(u32),
+    Project(u32, u32, u32),
+}
+
+fn known_text(words: &str) -> TextValue {
+    Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
+}
+
+fn resolve_project_name(names: &Names, tag: Option<&str>, token: &str) -> TextValue {
+    if let Some(tag) = tag {
+        let prefixed = format!("{tag}_{token}");
+        if let Ok(Some(localised)) = names.get(&prefixed)
+            && !localised.trim().is_empty()
+        {
+            return known_text(&localised);
+        }
+    }
+    names.text(token)
+}
+
+fn resolve_project_art(definitions: &Definitions, tag: Option<&str>, token: &str, name: &TextValue) -> Cell {
+    let prefix = if token.starts_with("GFX_") { "" } else { "GFX_" };
+    let short: String = name.text().map_or(token, |t| t.as_str()).chars().take(12).collect();
+    if let Some(tag) = tag {
+        let country_sprite = format!("{prefix}{tag}_{token}");
+        if let Ok(Some(_)) = definitions.sprite(&country_sprite) {
+            return Cell::Art(dataset::art::sprite(&country_sprite, short));
+        }
+    }
+    let generic = format!("{prefix}{token}");
+    if let Ok(Some(_)) = definitions.sprite(&generic) {
+        return Cell::Art(dataset::art::sprite(&generic, short));
+    }
+    if let Ok(Some(_)) = definitions.sprite(PLACEHOLDER_ICON) {
+        return Cell::Art(dataset::art::sprite(PLACEHOLDER_ICON, short));
+    }
+    Cell::Empty
+}
+
+fn holder_tag<'a>(holders: &'a Holders, slot: u32) -> Option<&'a str> {
+    match holders.holding().holder(slot) {
+        Some(dataset::fold::Holder::One { tag, .. }) => Some(tag),
+        _ => None,
+    }
+}
+
+pub struct Projects {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    shown: Shown<RowId>,
+    lexicon: Lexicon,
+    link_col: usize,
+    slice_col: usize,
+    project_cols: [usize; 6],
+    history_cols: [usize; 3],
+    program_col: usize,
+    character_col: usize,
+    portrait_col: usize,
+    links_by_slot: BTreeMap<u32, BTreeSet<u32>>,
+    link_slot_of: HashMap<u32, u32>,
+    projects: BTreeMap<(u32, u32), RawProject>,
+    projects_by_owner: HashMap<u32, BTreeSet<u32>>,
+    completions: BTreeMap<(u32, u32, u32), CompletionEntry>,
+    history_complete: bool,
+    emitted: HashMap<u32, Vec<RowId>>,
+    refused: bool,
+    seen_holders: u64,
+}
+
+impl Projects {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        Self {
+            names,
+            definitions,
+            shown: Shown::new(table_columns()),
+            lexicon: Lexicon::default(),
+            link_col: fold::column(TableId::CountryLinks, LINK_FIELDS[0]),
+            slice_col: fold::column(TableId::SliceReads, SLICE_FIELDS[0]),
+            project_cols: PROJECT_FIELDS.map(|f| fold::column(TableId::Projects, f)),
+            history_cols: HISTORY_ENTRY_FIELDS.map(|f| fold::column(TableId::ProjectHistory, f)),
+            program_col: fold::column(TableId::ProjectPrograms, PROGRAM_FIELDS[0]),
+            character_col: fold::column(TableId::Characters, CHARACTER_FIELDS[0]),
+            portrait_col: fold::column(TableId::CharacterPortraits, PORTRAIT_FIELDS[0]),
+            links_by_slot: BTreeMap::new(),
+            link_slot_of: HashMap::new(),
+            projects: BTreeMap::new(),
+            projects_by_owner: HashMap::new(),
+            completions: BTreeMap::new(),
+            history_complete: false,
+            emitted: HashMap::new(),
+            refused: false,
+            seen_holders: u64::MAX,
+        }
+    }
+
+    fn clear_cache(&mut self) {
+        self.lexicon.forget();
+        self.links_by_slot.clear();
+        self.link_slot_of.clear();
+        self.projects.clear();
+        self.projects_by_owner.clear();
+        self.completions.clear();
+        self.history_complete = false;
+        self.emitted.clear();
+        self.seen_holders = u64::MAX;
+    }
+
+    fn read_project(&self, table: &In<'_>, slot: u32, key: u128) -> RawProject {
+        let c = self.project_cols;
+        let num = |i: usize| table.number(c[i], slot).unwrap_or(0);
+        RawProject {
+            owner: (key >> 32) as u32,
+            local: key as u32,
+            definition_id: num(0) as u32,
+            program_ref: num(1) as u64,
+            started: num(2) as u8,
+            phase: num(3) as u32,
+            not_completed: num(4) as u8,
+            prototype_progress: num(5) as i32,
+        }
+    }
+
+    fn read_completion(&self, table: &In<'_>, slot: u32) -> Option<CompletionEntry> {
+        let reward = table.number(self.history_cols[0], slot).and_then(|v| u32::try_from(v).ok())?;
+        let option = table.number(self.history_cols[1], slot).and_then(|v| u32::try_from(v).ok())?;
+        if reward != COMPLETION_MARKER || option != COMPLETION_MARKER {
+            return None;
+        }
+        let date = table.number(self.history_cols[2], slot).and_then(|v| i32::try_from(v).ok())?;
+        Some(CompletionEntry { date })
+    }
+
+    fn slice_hour(&self, slices: &In<'_>, table: u32, owner: u32) -> Option<i32> {
+        let key = (u128::from(table) << 32) | u128::from(owner);
+        let slot = slices.find(key)?;
+        slices.number(self.slice_col, slot).and_then(|v| i32::try_from(v).ok())
+    }
+
+    fn remove_country(&mut self, slot: u32) {
+        if let Some(keys) = self.emitted.remove(&slot) {
+            for k in keys {
+                self.shown.remove(k);
+            }
+        }
+    }
+
+    fn scientist_cells(&self, program_ref: u64, programs: &In<'_>, characters: &In<'_>, portraits: &In<'_>) -> (Cell, Cell) {
+        if program_ref == 0 {
+            return (Cell::Text(TextValue::NotApplicable(reason(NO_SCIENTIST))), Cell::Empty);
+        }
+        if program_ref as u32 != PROGRAM_REFERENCE {
+            return (Cell::Text(TextValue::NotRecorded(reason(UNKNOWN_PROGRAM_REF))), Cell::Empty);
+        }
+        if !programs.complete() {
+            return (Cell::Text(TextValue::NotRecorded(reason(&programs.refusal(TableId::ProjectPrograms)))), Cell::Empty);
+        }
+        let prog_id = (program_ref >> 32) as u32;
+        let Some(p_slot) = programs.find(u128::from(prog_id)) else {
+            return (Cell::Text(TextValue::NotRecorded(reason(&format!("Program {prog_id} was not recorded at this hour")))), Cell::Empty);
+        };
+        let scientist = programs.number(self.program_col, p_slot).map(|v| v as u64).unwrap_or(0);
+        if scientist == 0 {
+            return (Cell::Text(TextValue::NotApplicable(reason(NO_SCIENTIST))), Cell::Empty);
+        }
+        if scientist as u32 != CHARACTER_REFERENCE {
+            return (Cell::Text(TextValue::NotRecorded(reason(UNKNOWN_SCIENTIST_REF))), Cell::Empty);
+        }
+        let char_id = (scientist >> 32) as u32;
+        let name_cell = if !characters.complete() {
+            Cell::Text(TextValue::NotRecorded(reason(&characters.refusal(TableId::Characters))))
+        } else if let Some(c_slot) = characters.find(u128::from(char_id)) {
+            match characters.text(self.character_col, c_slot) {
+                Some(bytes) if !bytes.is_empty() => match std::str::from_utf8(bytes) {
+                    Ok(saved) => Cell::Text(self.names.text(saved)),
+                    Err(_) => Cell::Text(TextValue::NotRecorded(reason("The scientist's recorded name key is not text"))),
+                },
+                _ => Cell::Text(TextValue::NotRecorded(reason(AUTHORED_SCIENTIST_UNAVAILABLE))),
+            }
+        } else {
+            Cell::Text(TextValue::NotRecorded(reason(&format!("Character {char_id} was not recorded"))))
+        };
+        let art_cell = if portraits.complete()
+            && let Some(pr_slot) = portraits.find(u128::from(char_id))
+            && let Some(Ok(list)) = portraits.opaque::<Vec<CharacterPortrait>>(self.portrait_col, pr_slot)
+            && let Some(entry) = portrait_entry(&list, SCIENTIST_PORTRAIT_ROLE, PORTRAIT_LARGE)
+            && entry.is_set != 0
+            && let Ok(identity) = std::str::from_utf8(&entry.identity)
+            && !identity.is_empty()
+        {
+            Cell::Art(dataset::art::portrait(entry.kind, identity, "SC"))
+        } else {
+            Cell::Empty
+        };
+        (name_cell, art_cell)
+    }
+
+    fn completion_cell(&self, owner: u32, local: u32, slices: &In<'_>, hour: i32) -> Cell {
+        if !self.history_complete {
+            return Cell::Value(Value::NotRecorded(reason(COMPLETION_DATE_MISSING)));
+        }
+        let Some(hist_read) = self.slice_hour(slices, HISTORY_TABLE, owner).filter(|&h| h <= hour) else {
+            return Cell::Value(Value::NotRecorded(reason(COMPLETION_DATE_MISSING)));
+        };
+        let latest = self
+            .completions
+            .range((owner, local, 0)..=(owner, local, u32::MAX))
+            .map(|(_, e)| e.date)
+            .filter(|&d| d <= hist_read)
+            .max();
+        match latest {
+            Some(date) => Cell::Value(Value::known(Fixed::integer(i128::from(date)))),
+            None => Cell::Value(Value::NotRecorded(reason(COMPLETION_DATE_MISSING))),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "rebuild reads five recording tables beside holders")]
+    fn rebuild_country(
+        &mut self,
+        slot: u32,
+        holders: &Holders,
+        slices: &In<'_>,
+        programs: &In<'_>,
+        characters: &In<'_>,
+        portraits: &In<'_>,
+        tokens: &In<'_>,
+        hour: i32,
+    ) {
+        self.remove_country(slot);
+        let Some(country) = holders.country(slot) else {
+            return;
+        };
+        let owners: Vec<u32> = self.links_by_slot.get(&slot).into_iter().flat_map(|s| s.iter().copied()).collect();
+        let readable_owners: Vec<u32> = owners
+            .into_iter()
+            .filter(|&raw| self.slice_hour(slices, PROJECTS_TABLE, raw).is_some_and(|h| h <= hour))
+            .collect();
+        if readable_owners.is_empty() {
+            let mut cells = vec![Cell::Empty; PROJECTS.columns.len()];
+            cells[3] = Cell::Text(TextValue::NotRecorded(reason(NOT_RECORDED_AT_DATE)));
+            self.shown.set(RowId::Country(slot), country.key.clone(), cells);
+            self.emitted.insert(slot, vec![RowId::Country(slot)]);
+            return;
+        }
+        let tag = holder_tag(holders, slot);
+        let mut keys = Vec::new();
+        for owner in readable_owners {
+            let locals: Vec<u32> = self.projects_by_owner.get(&owner).into_iter().flat_map(|s| s.iter().copied()).collect();
+            for local in locals {
+                let Some(&row) = self.projects.get(&(owner, local)) else { continue };
+                if !is_visible(row.phase, row.started, row.program_ref, row.not_completed) {
+                    continue;
+                }
+                let phase = classify_phase(row.phase, row.started, row.program_ref, row.not_completed);
+                let progress = progress_value(row.phase, row.not_completed, row.prototype_progress);
+                let (name, art) = match self.lexicon.spelling(tokens, row.definition_id) {
+                    Ok(Some(token)) => {
+                        let name = resolve_project_name(&self.names, tag, token);
+                        let art = resolve_project_art(&self.definitions, tag, token, &name);
+                        (name, art)
+                    }
+                    Ok(None) => (
+                        TextValue::NotRecorded(reason(&format!("Project definition {} is not recorded in LexicalTokens", row.definition_id))),
+                        Cell::Empty,
+                    ),
+                    Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty),
+                };
+                let (scientist_cell, scientist_art) = self.scientist_cells(row.program_ref, programs, characters, portraits);
+                let completed_cell = if phase == ProjectPhase::Completed {
+                    self.completion_cell(owner, local, slices, hour)
+                } else {
+                    Cell::Empty
+                };
+                let id = RowId::Project(slot, owner, local);
+                let row_key = RowKey::new(format!("{}/p/{owner}/{local}", country.key.as_str()));
+                self.shown.set(
+                    id,
+                    row_key,
+                    vec![
+                        Cell::Value(Value::known(Fixed::integer(i128::from(owner)))),
+                        Cell::Value(Value::known(Fixed::integer(i128::from(local)))),
+                        Cell::Value(Value::known(Fixed::integer(i128::from(row.definition_id)))),
+                        Cell::Text(known_text(phase.as_str())),
+                        Cell::Text(name),
+                        art,
+                        Cell::Value(Value::known(Fixed::integer(i128::from(progress)))),
+                        scientist_cell,
+                        scientist_art,
+                        completed_cell,
+                    ],
+                );
+                keys.push(id);
+            }
+        }
+        self.emitted.insert(slot, keys);
+    }
+}
+
+impl Fold for Projects {
+    fn hour(&mut self, at: &Hour<'_>) {
+        let holders = at.holders();
+        let links = at.input(2);
+        let slices = at.input(3);
+        let projects = at.input(4);
+        let history = at.input(5);
+        let programs = at.input(6);
+        let characters = at.input(7);
+        let portraits = at.input(8);
+        let tokens = at.input(9);
+        self.lexicon.hour(&tokens);
+
+        let refusal = holders
+            .holding()
+            .refused()
+            .map(str::to_owned)
+            .or_else(|| (!links.complete()).then(|| format!("Country links are not known at this hour: {}", links.refusal(TableId::CountryLinks))))
+            .or_else(|| (!slices.complete()).then(|| format!("Project read hours are not known at this hour: {}", slices.refusal(TableId::SliceReads))))
+            .or_else(|| (!projects.complete()).then(|| format!("Special projects are not known at this hour: {}", projects.refusal(TableId::Projects))));
+        if let Some(why) = refusal {
+            self.clear_cache();
+            self.shown.clear();
+            self.shown.refuse(Some(Arc::from(why)));
+            self.refused = true;
+            return;
+        }
+
+        let listing = self.refused || at.fresh;
+        if listing {
+            self.clear_cache();
+            self.shown.clear();
+            self.shown.refuse(None);
+            self.refused = false;
+        }
+
+        let mut dirty: BTreeSet<u32> = BTreeSet::new();
+        let mut rebuild_all = listing
+            || holders.whole()
+            || holders.renamed()
+            || links.whole
+            || slices.whole
+            || projects.whole
+            || programs.moved
+            || !programs.quiet()
+            || characters.moved
+            || !characters.quiet()
+            || portraits.moved
+            || !portraits.quiet()
+            || tokens.moved
+            || !tokens.quiet();
+
+        if listing || links.whole {
+            self.links_by_slot.clear();
+            self.link_slot_of.clear();
+            for (slot, key) in links.rows() {
+                if let Some(canon) = links.number(self.link_col, slot).and_then(|v| u32::try_from(v).ok()) {
+                    let id = key as u32;
+                    self.link_slot_of.insert(id, canon);
+                    self.links_by_slot.entry(canon).or_default().insert(id);
+                }
+            }
+        } else if !links.quiet() {
+            for &(_, key) in links.deleted() {
+                let id = key as u32;
+                if let Some(old) = self.link_slot_of.remove(&id) {
+                    if let Some(set) = self.links_by_slot.get_mut(&old) {
+                        set.remove(&id);
+                        if set.is_empty() {
+                            self.links_by_slot.remove(&old);
+                        }
+                    }
+                    dirty.insert(old);
+                }
+            }
+            for (slot, key) in links.touched() {
+                let id = key as u32;
+                let next = links.number(self.link_col, slot).and_then(|v| u32::try_from(v).ok());
+                if let Some(old) = self.link_slot_of.remove(&id) {
+                    if let Some(set) = self.links_by_slot.get_mut(&old) {
+                        set.remove(&id);
+                        if set.is_empty() {
+                            self.links_by_slot.remove(&old);
+                        }
+                    }
+                    dirty.insert(old);
+                }
+                if let Some(canon) = next {
+                    self.link_slot_of.insert(id, canon);
+                    self.links_by_slot.entry(canon).or_default().insert(id);
+                    dirty.insert(canon);
+                }
+            }
+        }
+
+        if listing || projects.whole {
+            self.projects.clear();
+            self.projects_by_owner.clear();
+            for (slot, key) in projects.rows() {
+                let row = self.read_project(&projects, slot, key);
+                self.projects_by_owner.entry(row.owner).or_default().insert(row.local);
+                self.projects.insert((row.owner, row.local), row);
+            }
+        } else if !projects.quiet() {
+            for &(_, key) in projects.deleted() {
+                let owner = (key >> 32) as u32;
+                let local = key as u32;
+                if self.projects.remove(&(owner, local)).is_some() {
+                    if let Some(set) = self.projects_by_owner.get_mut(&owner) {
+                        set.remove(&local);
+                        if set.is_empty() {
+                            self.projects_by_owner.remove(&owner);
+                        }
+                    }
+                    if let Some(&canon) = self.link_slot_of.get(&owner) {
+                        dirty.insert(canon);
+                    }
+                }
+            }
+            for (slot, key) in projects.touched() {
+                let row = self.read_project(&projects, slot, key);
+                self.projects_by_owner.entry(row.owner).or_default().insert(row.local);
+                self.projects.insert((row.owner, row.local), row);
+                if let Some(&canon) = self.link_slot_of.get(&row.owner) {
+                    dirty.insert(canon);
+                }
+            }
+        }
+
+        if !history.complete() {
+            if self.history_complete || !self.completions.is_empty() {
+                self.completions.clear();
+                self.history_complete = false;
+                rebuild_all = true;
+            }
+        } else {
+            let whole = listing || !self.history_complete || history.whole;
+            self.history_complete = true;
+            if whole {
+                self.completions.clear();
+                for (slot, key) in history.rows() {
+                    if let Some(entry) = self.read_completion(&history, slot) {
+                        self.completions.insert(((key >> 64) as u32, (key >> 32) as u32, key as u32), entry);
+                    }
+                }
+                if !listing {
+                    rebuild_all = true;
+                }
+            } else if !history.quiet() {
+                for &(_, key) in history.deleted() {
+                    let owner = (key >> 64) as u32;
+                    let proj = (key >> 32) as u32;
+                    let ord = key as u32;
+                    if self.completions.remove(&(owner, proj, ord)).is_some()
+                        && let Some(&canon) = self.link_slot_of.get(&owner)
+                    {
+                        dirty.insert(canon);
+                    }
+                }
+                for (slot, key) in history.touched() {
+                    let owner = (key >> 64) as u32;
+                    let proj = (key >> 32) as u32;
+                    let ord = key as u32;
+                    match self.read_completion(&history, slot) {
+                        Some(entry) => {
+                            self.completions.insert((owner, proj, ord), entry);
+                        }
+                        None => {
+                            self.completions.remove(&(owner, proj, ord));
+                        }
+                    }
+                    if let Some(&canon) = self.link_slot_of.get(&owner) {
+                        dirty.insert(canon);
+                    }
+                }
+            }
+        }
+
+        if !rebuild_all && !slices.quiet() {
+            for &(_, key) in slices.deleted() {
+                let table_id = (key >> 32) as u32;
+                let owner = key as u32;
+                if (table_id == PROJECTS_TABLE || table_id == HISTORY_TABLE)
+                    && let Some(&canon) = self.link_slot_of.get(&owner)
+                {
+                    dirty.insert(canon);
+                }
+            }
+            for (_, key) in slices.touched() {
+                let table_id = (key >> 32) as u32;
+                let owner = key as u32;
+                if (table_id == PROJECTS_TABLE || table_id == HISTORY_TABLE)
+                    && let Some(&canon) = self.link_slot_of.get(&owner)
+                {
+                    dirty.insert(canon);
+                }
+            }
+        }
+
+        let holders_changed = holders.holding().version() != self.seen_holders;
+        self.seen_holders = holders.holding().version();
+        if holders_changed {
+            dirty.extend(holders.changed().iter().copied());
+        }
+
+        if rebuild_all {
+            let old: Vec<u32> = self.emitted.keys().copied().collect();
+            for s in old {
+                self.remove_country(s);
+            }
+            for s in holders.slots() {
+                self.rebuild_country(s, holders, &slices, &programs, &characters, &portraits, &tokens, at.hour);
+            }
+        } else {
+            for s in dirty {
+                self.rebuild_country(s, holders, &slices, &programs, &characters, &portraits, &tokens, at.hour);
+            }
+        }
+        self.shown.populate(Population::default());
+    }
+
+    fn gap(&mut self, reason: &str) {
+        self.clear_cache();
+        self.shown.clear();
+        self.shown.refuse(Some(Arc::from(reason)));
+        self.refused = true;
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+pub struct ProjectHistoryStream {
+    out: HistoryOut,
+    link_col: usize,
+    slice_col: usize,
+    project_cols: [usize; 6],
+    holding: Holding,
+    seen_holding: u64,
+    links: HashMap<u32, u32>,
+    rows: BTreeMap<(u32, u32), RawProject>,
+    placed: BTreeMap<u64, (u64, i64)>,
+}
+
+impl Default for ProjectHistoryStream {
+    fn default() -> Self {
+        Self {
+            out: HistoryOut::new(),
+            link_col: fold::column(TableId::CountryLinks, LINK_FIELDS[0]),
+            slice_col: fold::column(TableId::SliceReads, SLICE_FIELDS[0]),
+            project_cols: PROJECT_FIELDS.map(|f| fold::column(TableId::Projects, f)),
+            holding: Holding::default(),
+            seen_holding: u64::MAX,
+            links: HashMap::new(),
+            rows: BTreeMap::new(),
+            placed: BTreeMap::new(),
+        }
+    }
+}
+
+impl ProjectHistoryStream {
+    fn read_project(&self, table: &In<'_>, slot: u32, key: u128) -> RawProject {
+        let c = self.project_cols;
+        let num = |i: usize| table.number(c[i], slot).unwrap_or(0);
+        RawProject {
+            owner: (key >> 32) as u32,
+            local: key as u32,
+            definition_id: num(0) as u32,
+            program_ref: num(1) as u64,
+            started: num(2) as u8,
+            phase: num(3) as u32,
+            not_completed: num(4) as u8,
+            prototype_progress: num(5) as i32,
+        }
+    }
+
+    fn slice_hour(&self, slices: &In<'_>, owner: u32) -> Option<i32> {
+        let key = (u128::from(PROJECTS_TABLE) << 32) | u128::from(owner);
+        let slot = slices.find(key)?;
+        slices.number(self.slice_col, slot).and_then(|v| i32::try_from(v).ok())
+    }
+
+    fn dark(&mut self, dark: Dark) {
+        self.links.clear();
+        self.rows.clear();
+        self.placed.clear();
+        self.out.dark(dark);
+    }
+
+    fn place(&mut self, slices: &In<'_>, hour: i32, was_dark: bool) {
+        let mut next: BTreeMap<u64, (u64, i64)> = BTreeMap::new();
+        for row in self.rows.values() {
+            if !self.slice_hour(slices, row.owner).is_some_and(|h| h <= hour) {
+                continue;
+            }
+            let phase = classify_phase(row.phase, row.started, row.program_ref, row.not_completed);
+            if !matches!(phase, ProjectPhase::Running | ProjectPhase::Paused) {
+                continue;
+            }
+            let Some(&slot) = self.links.get(&row.owner) else { continue };
+            if !self.holding.held(slot) {
+                continue;
+            }
+            let key = project_stream_key(row.owner, row.local);
+            let lane = project_stream_lane(slot, row.local);
+            next.insert(key, (lane, i64::from(row.definition_id)));
+        }
+        for &gone in self.placed.keys().filter(|k| !next.contains_key(k)) {
+            self.out.absent(gone);
+        }
+        for (&key, &(lane, id)) in &next {
+            let began = !was_dark && self.placed.get(&key) != Some(&(lane, id));
+            self.out.present(key, lane, id, began);
+        }
+        self.placed = next;
+    }
+}
+
+impl Stream for ProjectHistoryStream {
+    fn hour(&mut self, at: &Hour<'_>) {
+        self.out.begin(at.hour);
+        self.holding.update(&at.input(0), &at.input(1));
+        let links = at.input(2);
+        let slices = at.input(3);
+        let projects = at.input(4);
+        if let Some(why) = self.holding.refused() {
+            let why: Arc<str> = Arc::from(why);
+            self.dark(Dark::Blind(why));
+            return;
+        }
+        if !links.complete() {
+            self.dark(Dark::Blind(Arc::from(links.refusal(TableId::CountryLinks))));
+            return;
+        }
+        if !slices.complete() {
+            self.dark(Dark::Blind(Arc::from(slices.refusal(TableId::SliceReads))));
+            return;
+        }
+        if !projects.complete() {
+            self.dark(Dark::Blind(Arc::from(projects.refusal(TableId::Projects))));
+            return;
+        }
+        let was_dark = self.out.lit();
+        let listing = was_dark || projects.whole || links.whole;
+        let holders_changed = self.holding.version() != self.seen_holding;
+        self.seen_holding = self.holding.version();
+
+        let mut changed = was_dark || holders_changed || !slices.quiet();
+        if listing || links.whole {
+            let mut next = HashMap::new();
+            for (slot, key) in links.rows() {
+                if let Some(canon) = links.number(self.link_col, slot).and_then(|v| u32::try_from(v).ok()) {
+                    next.insert(key as u32, canon);
+                }
+            }
+            if next != self.links {
+                self.links = next;
+                changed = true;
+            }
+        } else if !links.quiet() {
+            for &(_, key) in links.deleted() {
+                changed |= self.links.remove(&(key as u32)).is_some();
+            }
+            for (slot, key) in links.touched() {
+                let k = key as u32;
+                match links.number(self.link_col, slot).and_then(|v| u32::try_from(v).ok()) {
+                    Some(canon) => changed |= self.links.insert(k, canon) != Some(canon),
+                    None => changed |= self.links.remove(&k).is_some(),
+                }
+            }
+        }
+
+        if listing || projects.whole {
+            let mut next = BTreeMap::new();
+            for (slot, key) in projects.rows() {
+                let row = self.read_project(&projects, slot, key);
+                next.insert((row.owner, row.local), row);
+            }
+            if next != self.rows {
+                self.rows = next;
+                changed = true;
+            }
+        } else if !projects.quiet() {
+            for &(_, key) in projects.deleted() {
+                changed |= self.rows.remove(&((key >> 32) as u32, key as u32)).is_some();
+            }
+            for (slot, key) in projects.touched() {
+                let row = self.read_project(&projects, slot, key);
+                changed |= self.rows.insert((row.owner, row.local), row) != Some(row);
+            }
+        }
+
+        if changed {
+            self.place(&slices, at.hour, was_dark);
+        }
+    }
+
+    fn gap(&mut self, reason: &str) {
+        self.dark(Dark::Gap(Arc::from(reason)));
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.out.take(out)
+    }
+
+    fn seed(&mut self, out: &mut Vec<u8>) {
+        self.out.seed(out);
+    }
+}
+
+pub struct ProjectNames {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
+    shown: Shown<u32>,
+    lexicon: Lexicon,
+    def_col: usize,
+    seen: BTreeMap<u32, Result<Option<String>, String>>,
+    refused: bool,
+}
+
+impl ProjectNames {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+        Self {
+            names,
+            definitions,
+            shown: Shown::new(names_columns()),
+            lexicon: Lexicon::default(),
+            def_col: fold::column(TableId::Projects, "definition_id"),
+            seen: BTreeMap::new(),
+            refused: false,
+        }
+    }
+
+    fn record(&mut self, def_id: u32, tokens: &In<'_>) {
+        let spelling = match self.lexicon.spelling(tokens, def_id) {
+            Ok(Some(s)) => Ok(Some(s.to_owned())),
+            Ok(None) => Ok(None),
+            Err(why) => Err(why),
+        };
+        if self.seen.get(&def_id) == Some(&spelling) {
+            return;
+        }
+        let (name, art) = match &spelling {
+            Ok(Some(tok)) => {
+                let name = resolve_project_name(&self.names, None, tok);
+                let art = resolve_project_art(&self.definitions, None, tok, &name);
+                (name, art)
+            }
+            Ok(None) => (
+                TextValue::NotRecorded(reason(&format!("Project definition {def_id} is not recorded in LexicalTokens"))),
+                Cell::Empty,
+            ),
+            Err(why) => (TextValue::NotRecorded(reason(why)), Cell::Empty),
+        };
+        self.seen.insert(def_id, spelling);
+        self.shown.set(def_id, RowKey::new(format!("#{def_id}")), vec![Cell::Text(name), Cell::Paint(Paint::Series((def_id % 10) as u8)), art]);
+    }
+}
+
+impl Fold for ProjectNames {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if at.fresh {
+            self.seen.clear();
+            self.lexicon.forget();
+            self.shown.clear();
+            self.shown.refuse(None);
+            self.refused = false;
+        }
+        let projects = at.input(0);
+        let tokens = at.input(1);
+        self.lexicon.hour(&tokens);
+        if !projects.complete() {
+            let why = format!("Special projects are not known at this hour: {}", projects.refusal(TableId::Projects));
+            self.shown.refuse(Some(Arc::from(why)));
+            self.refused = true;
+            return;
+        }
+        if self.refused {
+            self.shown.refuse(None);
+            self.refused = false;
+        }
+        if tokens.moved || !tokens.quiet() {
+            let existing: Vec<u32> = self.seen.keys().copied().collect();
+            for id in existing {
+                self.record(id, &tokens);
+            }
+        }
+        let source = if at.fresh || projects.whole { projects.rows() } else { projects.touched() };
+        for (slot, _) in source {
+            if let Some(def_id) = projects.number(self.def_col, slot).and_then(|v| u32::try_from(v).ok()) {
+                self.record(def_id, &tokens);
+            }
+        }
+    }
+
+    fn gap(&mut self, reason: &str) {
+        self.seen.clear();
+        self.lexicon.forget();
+        self.shown.clear();
+        self.shown.refuse(Some(Arc::from(reason)));
+        self.refused = true;
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.shown.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.shown.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.shown.shown()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, Sprite, TokenOf};
+    use dataset::testing::{Campaign, holder, recording, snapshot};
+    use dataset::{Facts, Names};
+    use replay_data::rows::{
+        CharacterPortrait, CharacterPortraitRow, CharacterRow, CountryLinkRow, LexicalTokenRow, PORTRAIT_LARGE, ProjectHistoryRow, ProjectProgramRow,
+        ProjectRow, ProjectState, SliceReadRow, TableId, TagNameRow,
+    };
+    use timeline::Span;
+
+    use super::*;
+
+    struct ProjDefs;
+
+    impl DefinitionSource for ProjDefs {
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn sprite(&self, name: &str) -> Result<Option<Sprite>, String> {
+            Ok((name == "GFX_zz_sp_prism" || name == "GFX_KQA_zz_sp_turbine")
+                .then(|| Sprite { texture: Some("gfx/syn_sp.png".to_owned()), frames: 1 }))
+        }
+        fn digest(&self, hash: &mut Hasher) {
+            hash.update(b"syn-projects-defs");
+        }
+    }
+
+    pub(crate) fn projects_campaign() -> Campaign {
+        let mut names = Names::default();
+        names.insert("zz_sp_prism", "Prism Beam");
+        names.insert("KQA_zz_sp_turbine", "Qarn Flux Turbine");
+        names.insert("zz_sp_turbine", "Flux Turbine");
+        names.insert("zz_sci_maren", "Dr. Maren Kolv");
+        let rec = recording(36, |s, h| {
+            let hour = h as i32;
+            snapshot(
+                s,
+                TableId::TagNames,
+                &[TagNameRow { number: 1, tag: b"KQA".to_vec() }, TagNameRow { number: 2, tag: b"KQB".to_vec() }],
+            );
+            snapshot(s, TableId::TagHolders, &[holder("KQA", 1, 0, 100), holder("KQB", 2, 1, 101)]);
+            snapshot(
+                s,
+                TableId::CountryLinks,
+                &[CountryLinkRow { id: 100, canonical_slot: 0 }, CountryLinkRow { id: 101, canonical_slot: 1 }],
+            );
+            if h == 35 {
+                return;
+            }
+            snapshot(
+                s,
+                TableId::LexicalTokens,
+                &[
+                    LexicalTokenRow { token: 50, literal: b"zz_sp_prism".to_vec() },
+                    LexicalTokenRow { token: 51, literal: b"zz_sp_turbine".to_vec() },
+                ],
+            );
+            snapshot(
+                s,
+                TableId::SliceReads,
+                &[
+                    SliceReadRow { table: PROJECTS_TABLE, owner: 100, sample_hour: hour },
+                    SliceReadRow { table: HISTORY_TABLE, owner: 100, sample_hour: hour },
+                ],
+            );
+            let prog_ref = (u64::from(900u32) << 32) | u64::from(PROGRAM_REFERENCE);
+            let sci_ref = (u64::from(77u32) << 32) | u64::from(CHARACTER_REFERENCE);
+            snapshot(s, TableId::ProjectPrograms, &[ProjectProgramRow { id: 900, owner: 100, scientist: sci_ref, ..Default::default() }]);
+            snapshot(s, TableId::Characters, &[CharacterRow { id: 77, token: b"zz_sci_maren".to_vec(), ..Default::default() }]);
+            snapshot(
+                s,
+                TableId::CharacterPortraits,
+                &[CharacterPortraitRow {
+                    character: 77,
+                    portraits: vec![CharacterPortrait {
+                        category: SCIENTIST_PORTRAIT_ROLE,
+                        size: PORTRAIT_LARGE,
+                        is_set: 1,
+                        kind: 0,
+                        identity: b"GFX_zz_sci_maren".to_vec(),
+                    }],
+                }],
+            );
+            let mut projs = Vec::new();
+            let prism_done = h >= 20;
+            projs.push(ProjectRow {
+                owner: 100,
+                local_id: 1,
+                definition_id: 50,
+                program_reference: if prism_done { 0 } else { prog_ref },
+                started: 1,
+                state: ProjectState {
+                    current_offset: if prism_done { PHASE_COMPLETED } else { PHASE_ACTIVE },
+                    not_completed: u8::from(!prism_done),
+                    prototype_progress: if prism_done { 100 } else { (h as i32 * 4).min(95) },
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            projs.push(ProjectRow {
+                owner: 100,
+                local_id: 2,
+                definition_id: 51,
+                program_reference: prog_ref,
+                started: 1,
+                state: ProjectState {
+                    current_offset: PHASE_PAUSED,
+                    not_completed: 1,
+                    prototype_progress: 35,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            projs.push(ProjectRow {
+                owner: 100,
+                local_id: 3,
+                definition_id: 50,
+                program_reference: 0,
+                started: 0,
+                state: ProjectState { current_offset: PHASE_ACTIVE, not_completed: 1, ..Default::default() },
+                ..Default::default()
+            });
+            snapshot(s, TableId::Projects, &projs);
+            let hist = if prism_done {
+                vec![ProjectHistoryRow {
+                    owner: 100,
+                    project: 1,
+                    ordinal: 0,
+                    prototype_reward_handle: COMPLETION_MARKER,
+                    option_handle: COMPLETION_MARKER,
+                    date: 20,
+                    ..Default::default()
+                }]
+            } else {
+                Vec::new()
+            };
+            snapshot(s, TableId::ProjectHistory, &hist);
+        });
+        Campaign {
+            facts: Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(ProjDefs))), ..Facts::default() },
+            recording: rec,
+            stretches: vec![(0, 0, 35)],
+            span: Span::new(0, 35).unwrap(),
+            witnessed: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn projects_fold_resolves_running_paused_completed_scientist_art_and_refusals() {
+        let campaign = projects_campaign();
+        let states = bake::testing::states(&campaign, dataset::Registration::Chain(&DATASET), &PROJECTS.instance(PROJECTS.defaults()));
+        let col = |s: &State, name: &str| s.table.column(name).unwrap();
+
+        let s10 = &states[&10];
+        let p1 = s10.table.position(&RowKey::from("KQA#0/p/100/1")).expect("running project");
+        assert_eq!(s10.table.cell(p1, col(s10, COL_STATE)).text().and_then(TextValue::text).map(|t| t.as_str()), Some(STATE_RUNNING));
+        assert_eq!(s10.table.cell(p1, col(s10, COL_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Prism Beam"));
+        assert_eq!(s10.table.cell(p1, col(s10, COL_PROGRESS)).value().and_then(Value::measured), Some(Fixed::integer(40)));
+        assert_eq!(s10.table.cell(p1, col(s10, COL_SCIENTIST)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Dr. Maren Kolv"));
+        assert!(matches!(s10.table.cell(p1, col(s10, COL_SCIENTIST_ART)), Cell::Art(a) if a.handle.contains("GFX_zz_sci_maren")));
+        assert!(matches!(s10.table.cell(p1, col(s10, COL_ART)), Cell::Art(a) if a.handle.contains("GFX_zz_sp_prism")));
+
+        let p2 = s10.table.position(&RowKey::from("KQA#0/p/100/2")).expect("paused project");
+        assert_eq!(s10.table.cell(p2, col(s10, COL_STATE)).text().and_then(TextValue::text).map(|t| t.as_str()), Some(STATE_PAUSED));
+        assert_eq!(s10.table.cell(p2, col(s10, COL_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Qarn Flux Turbine"));
+        assert!(matches!(s10.table.cell(p2, col(s10, COL_ART)), Cell::Art(a) if a.handle.contains("GFX_KQA_zz_sp_turbine")));
+
+        assert!(s10.table.position(&RowKey::from("KQA#0/p/100/3")).is_none(), "unstarted template is not visible");
+
+        let kqb = s10.table.position(&RowKey::from("KQB#1")).expect("unread KQB status row");
+        assert!(matches!(s10.table.cell(kqb, col(s10, COL_STATE)), Cell::Text(TextValue::NotRecorded(r)) if r.as_str() == NOT_RECORDED_AT_DATE));
+
+        let s24 = &states[&24];
+        let p1_done = s24.table.position(&RowKey::from("KQA#0/p/100/1")).expect("completed project");
+        assert_eq!(s24.table.cell(p1_done, col(s24, COL_STATE)).text().and_then(TextValue::text).map(|t| t.as_str()), Some(STATE_COMPLETED));
+        assert_eq!(s24.table.cell(p1_done, col(s24, COL_COMPLETED_AT)).value().and_then(Value::measured), Some(Fixed::integer(20)));
+
+        assert!(states[&35].missing.as_deref().is_some_and(|m| m.contains("Special projects")));
+    }
+}
