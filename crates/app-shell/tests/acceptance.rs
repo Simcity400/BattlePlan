@@ -2194,7 +2194,7 @@ fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
     assert_eq!(end["themeInUse"]["dark"], "battleplan", "and the chosen theme again after Cancel");
     let draft = run.snapshot("draft.json");
     let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.starts_with(app_shell::settings_page::DRAFT_REFUSED)).unwrap_or_else(|| panic!("the editor names the refusal of the draft as it is: {:?}", notices(&draft))).to_owned();
-    assert!(refusal.contains("dark") && refusal.contains("4.12:1") && refusal.contains("4.5:1"), "with the pair, its ratio and the floor: {refusal}");
+    assert!(refusal.contains("dark") && refusal.contains("1.16:1") && refusal.contains("3:1"), "with the pair, its ratio and the floor: {refusal}");
 }
 
 #[test]
@@ -2370,7 +2370,7 @@ fn a_refused_custom_theme_falls_back_to_the_built_in_one_with_the_appearance_kep
     changed["appearance"]["dark_theme"] = json!("too-dim");
     changed["themes"] = json!([{ "id": "too-dim", "name": "Too dim", "dark": { "canvas": "#101820" }, "light": {} }]);
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(3)]]), &[]);
-    assert!(notices(&end).iter().any(|text| text.contains("4.5")), "the theme was refused by name: {:?}", notices(&end));
+    assert!(notices(&end).iter().any(|text| text.contains("frame.liveMark") && text.contains("3:1")), "the theme was refused by name: {:?}", notices(&end));
     assert_eq!(end["appearanceInUse"]["radius"], 12.0, "the radius set is kept: {:#}", end["appearanceInUse"]);
     assert_eq!(end["appearanceInUse"]["glass"], 92.0, "and the glass: {:#}", end["appearanceInUse"]);
 }
