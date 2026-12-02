@@ -83,6 +83,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-once_cell = { workspace = true }
 unify-skrifa = { workspace = true }
@@ -113,6 +114,7 @@ replay-identity = { workspace = true, features = ["test-support"] }
 replay-tools = { workspace = true, features = ["default", "journal"] }
 shader-pipeline = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-skrifa = { workspace = true }
 unify-tracing = { package = "tracing", version = "0.1.44", default-features = false, features = ["attributes", "default", "log", "std", "tracing-attributes"] }
