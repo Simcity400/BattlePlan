@@ -487,7 +487,7 @@
   "quarterCount": 3,
   "dayStepRatios": [1, 2, 3, 5, 7, 14],
   "yearStepRatios": [1, 2, 5, 10, 20, 50],
-  "historyChunkCount": 16,
+  "historyChunkCount": 16, "sparsePointCount": 256,
   "wheelZoomRatio": 1.25,
   "minZoomCount": 24,
   "dimOpacity": 0.3,
