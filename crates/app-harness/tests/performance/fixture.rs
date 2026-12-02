@@ -261,7 +261,7 @@ fn cell_for_column(spec: &ColumnSpec, row_idx: u32, hour: i32, cfg: &FixtureConf
     match (spec.key, spec.kind) {
         ("name", _) => Cell::Text(known_text(&label_for(slot, cfg.long_labels))),
         ("paint", _) => Cell::Paint(Paint::Series((slot % 20) as u8)),
-        ("art", _) => Cell::Empty,
+        ("art" | "last-hour", _) => Cell::Empty,
         ("tag", _) => Cell::Text(known_text(&tag_for(slot))),
         ("parent", CellKind::Text) => Cell::Empty,
         ("faction", CellKind::Text) => Cell::Text(known_text(&format!("faction#{}", slot % 4))),
@@ -432,6 +432,20 @@ fn generic_table_state(descriptor: &Descriptor, cfg: &FixtureConfig, hour: i32, 
             })
             .collect();
         let _ = table.push(key, cells);
+    }
+    if descriptor.name == "wars.casualty-pairs" {
+        for slot in 0..countries.min(64) {
+            let cells: Vec<Cell> = descriptor
+                .columns
+                .iter()
+                .map(|spec| match spec.key {
+                    "to" => Cell::Empty,
+                    "dealt" => Cell::Value(Value::NotApplicable(dataset::rows::reason(ABSENT))),
+                    _ => cell_for_column(spec, slot, hour, cfg, 100 + delta_seed),
+                })
+                .collect();
+            let _ = table.push(RowKey::new(format!("{}#{slot}", tag_for(slot))), cells);
+        }
     }
     State::new(table)
 }

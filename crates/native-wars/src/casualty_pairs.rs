@@ -1,17 +1,18 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
-use replay_data::rows::{CasualtyLifetimeRow, TableId};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
+use game_model::casualties::{Counter, Identity, Lifetime, fold_pairs};
+use replay_data::rows::TableId;
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Format, Value};
 
-use crate::casualty_totals::{self, Totals, casualties};
+use crate::casualty_totals::{self, IdentityBook, LAST_HOUR, Totals, casualties};
 
-pub const FROM: ColumnSpec = ColumnSpec::new(views::pairs::FROM, CellKind::Value, "The holder slot of the country that dealt the casualties, matching the #slot suffix in world.countries").label("Dealt by");
-pub const TO: ColumnSpec = ColumnSpec::new(views::pairs::TO, CellKind::Value, "The holder slot of the country that took them on a pair row; empty on a country's own row").label("Taken by");
+pub const FROM: ColumnSpec = ColumnSpec::new(views::pairs::FROM, CellKind::Value, "The deterministic entity id of the country identity that dealt the casualties (ordinal << 32 | slot)").label("Dealt by");
+pub const TO: ColumnSpec = ColumnSpec::new(views::pairs::TO, CellKind::Value, "The deterministic entity id of the country identity that took them on a pair row; empty on a country identity's own row").label("Taken by");
 pub const DEALT: ColumnSpec = ColumnSpec::new(
     "dealt",
     CellKind::Value,
@@ -19,18 +20,19 @@ pub const DEALT: ColumnSpec = ColumnSpec::new(
 )
 .label("Casualties dealt")
 .unit("casualties");
+pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "On an owner row, the canonical holder slot of the country identity").label("Slot");
 
 pub static CASUALTY_PAIRS: Descriptor = Descriptor {
     name: "wars.casualty-pairs",
     version: 1,
     title: "Casualties between countries",
     shape: Shape::Table,
-    key: "A country's holder slot (from) for its own row, one for every slot a country holds at the hour, or from>to for the casualties one country dealt another; only war relations between two countries that hold their slots at the hour",
-    columns: &[FROM, TO, DEALT],
+    key: "On an owner row, TAG#slot (while live) or TAG#slot@last (when departed), carrying its identity cells and entity id in from; on a pair row, from>to for the casualties one witnessed identity dealt another (including departed identities)",
+    columns: &[FROM, TO, DEALT, NAME, PAINT, ART, TAG, LAST_HOUR, SLOT],
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[],
-    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; a pair either of whose countries' war history fell partly in a recording gap is an at-least lower bound; the war relations of a country that no longer holds its slot are not shown; a running total from the start of the stretch, so a relation that ended before the stretch began is not counted",
+    missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; a pair either of whose countries' war history fell partly in a recording gap is an at-least lower bound; an unrecorded lifetime counter leaves that pair not recorded; departed identities keep their pairs under their last witnessed tag, identity and hour; a relation with an identity the branch never saw holding a slot is not shown, because no tag names it; a running total from the start of the stretch, so a relation that ended before the stretch began is not counted",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -42,47 +44,56 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CasualtyTotals, columns: &casualty_totals::FIELDS, keyed: false },
     ],
     stored: Stored::Chain,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(CasualtyPairs::default(), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(CasualtyPairs::new(facts), facts, DATASET.inputs),
 };
 
 pub const NOT_AT_WAR: &str = "Not at war: these countries dealt each other no casualties in this stretch";
-pub const TOO_LARGE: &str = "These casualties pass the largest figure the recording holds";
+pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
 
-type Identity = (u32, u32);
-
-fn ends(key: u128) -> (Identity, Identity) {
-    let field = |shift: u32| (key >> shift) as u32 & CasualtyLifetimeRow::FIELD;
-    ((field(104), field(80)), (field(56), field(32)))
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum RowId {
+    Owner(u32, u32),
+    Pair(u32, u32, u32, u32),
 }
 
-fn owner_id(slot: u32) -> u64 {
-    (u64::from(slot) << 32) | u64::from(u32::MAX)
-}
-
-fn pair_id(from: u32, to: u32) -> u64 {
-    (u64::from(from) << 32) | u64::from(to)
+fn end_tag(slot: u32, ordinal: u32) -> String {
+    if ordinal == 0 { slot.to_string() } else { format!("{slot}.{ordinal}") }
 }
 
 pub fn table_columns() -> Vec<Column> {
-    vec![Column::new(FROM.key, FROM.label).format(Format::Integer), Column::new(TO.key, TO.label).format(Format::Integer), Column::new(DEALT.key, DEALT.label).format(Format::Integer)]
+    vec![
+        Column::new(FROM.key, FROM.label).format(Format::Integer),
+        Column::new(TO.key, TO.label).format(Format::Integer),
+        Column::new(DEALT.key, DEALT.label).format(Format::Integer),
+        Column::new(NAME.key, NAME.label),
+        Column::new(PAINT.key, PAINT.label),
+        Column::new(ART.key, ART.label),
+        Column::new(TAG.key, TAG.label),
+        Column::new(LAST_HOUR.key, LAST_HOUR.label).format(Format::Integer),
+        Column::new(SLOT.key, SLOT.label).format(Format::Integer),
+    ]
 }
 
 pub struct CasualtyPairs {
-    shown: Shown<u64>,
+    shown: Shown<RowId>,
+    identities: Arc<Identities>,
+    book: IdentityBook,
     columns: [usize; 2],
-    lives: HashMap<u128, (i64, i64)>,
+    lives: HashMap<u128, Option<(i64, i64)>>,
     totals: Totals,
-    ids: BTreeSet<u64>,
+    ids: BTreeSet<RowId>,
     refused: Option<String>,
     seen: u64,
 }
 
-impl Default for CasualtyPairs {
-    fn default() -> Self {
+impl CasualtyPairs {
+    pub fn new(facts: &Facts) -> Self {
         Self {
             shown: Shown::new(table_columns()),
+            identities: Arc::clone(&facts.identities),
+            book: IdentityBook::new(),
             columns: [fold::column(TableId::CasualtyLifetimes, "taken_a"), fold::column(TableId::CasualtyLifetimes, "taken_b")],
             lives: HashMap::new(),
             totals: Totals::default(),
@@ -91,11 +102,10 @@ impl Default for CasualtyPairs {
             seen: u64::MAX,
         }
     }
-}
 
-impl CasualtyPairs {
-    fn reset(&mut self) {
+    fn reset_stretch(&mut self) {
         self.lives.clear();
+        self.book.close_open();
         self.totals.clear();
         self.seen = u64::MAX;
     }
@@ -122,41 +132,70 @@ impl CasualtyPairs {
         let listed = if reload { input.rows() } else { input.touched() };
         let mut changed = reload;
         for (slot, key) in listed {
-            if let Some(counters) = self.counters(input, slot) {
-                changed |= self.lives.insert(key, counters) != Some(counters);
-            }
+            let counters = self.counters(input, slot);
+            changed |= self.lives.insert(key, counters) != Some(counters);
         }
         changed | !input.deleted().is_empty()
     }
 
-    fn rebuild(&mut self, holders: &Holders) {
-        let holding = holders.holding();
-        let current = |(slot, id): Identity| holders.country(slot).is_some() && holding.ids_of_slot(slot).any(|held| held == id);
-        let mut sums: BTreeMap<(u32, u32), (Option<i128>, bool)> = BTreeMap::new();
-        let owners: BTreeSet<u32> = holders.slots().collect();
-        for (&key, &(taken_a, taken_b)) in &self.lives {
-            let (a, b) = ends(key);
-            if a.0 == b.0 || !current(a) || !current(b) {
+    fn rebuild(&mut self, holders: &Holders, hour: i32) {
+        let counters: Vec<Counter> = self
+            .lives
+            .iter()
+            .map(|(&key, &taken)| {
+                let life = Lifetime::of(key);
+                Counter { a: life.a, b: life.b, taken }
+            })
+            .collect();
+        let pairs = fold_pairs(&counters, |id| self.book.get(id).is_some(), |id| self.totals.partial(id));
+
+        let mut owners: BTreeSet<Identity> = self.book.live_ids().collect();
+        for &(from, to) in pairs.keys() {
+            owners.insert(from);
+            owners.insert(to);
+        }
+
+        let mut next: BTreeSet<RowId> = BTreeSet::new();
+        for id in owners {
+            let Some(rec) = self.book.get(id) else { continue };
+            let (Some(key), Some(id_cells)) = (self.book.row_key(id, holders), self.book.cells(id, holders, &self.identities, hour)) else {
                 continue;
-            }
-            let partial = self.totals.partial(a) || self.totals.partial(b);
-            for (from, to, dealt) in [(a.0, b.0, taken_b), (b.0, a.0, taken_a)] {
-                let held = sums.entry((from, to)).or_insert((Some(0), false));
-                held.0 = held.0.and_then(|sum| sum.checked_add(i128::from(dealt)));
-                held.1 |= partial;
-            }
+            };
+            let row_id = RowId::Owner(rec.slot, rec.ordinal);
+            next.insert(row_id);
+            let entity = rec.entity_id();
+            let last_hour = if rec.live { Cell::Empty } else { count(Some(i64::from(rec.last_hour)), None, None) };
+            let mut cells = Vec::with_capacity(9);
+            cells.push(count(i64::try_from(entity).ok(), None, None));
+            cells.push(Cell::Empty);
+            cells.push(Cell::Value(Value::NotApplicable(reason(NOT_AT_WAR))));
+            cells.extend(id_cells);
+            cells.push(last_hour);
+            cells.push(count(Some(i64::from(rec.slot)), None, None));
+            self.shown.set(row_id, key, cells);
         }
-        let mut next: BTreeSet<u64> = BTreeSet::new();
-        for slot in owners {
-            let id = owner_id(slot);
-            next.insert(id);
-            self.shown.set(id, RowKey::new(slot.to_string()), vec![count(Some(i64::from(slot)), None, None), Cell::Empty, Cell::Value(Value::NotApplicable(reason(NOT_AT_WAR)))]);
+
+        for ((from, to), sum) in pairs {
+            let (Some(from_rec), Some(to_rec)) = (self.book.get(from), self.book.get(to)) else { continue };
+            let row_id = RowId::Pair(from_rec.slot, from_rec.ordinal, to_rec.slot, to_rec.ordinal);
+            next.insert(row_id);
+            let from_entity = from_rec.entity_id();
+            let to_entity = to_rec.entity_id();
+            let key = RowKey::new(format!("{}>{}", end_tag(from_rec.slot, from_rec.ordinal), end_tag(to_rec.slot, to_rec.ordinal)));
+            let cells = vec![
+                count(i64::try_from(from_entity).ok(), None, None),
+                count(i64::try_from(to_entity).ok(), None, None),
+                casualties(sum.dealt, sum.incomplete, COUNTER_NOT_RECORDED),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Empty,
+            ];
+            self.shown.set(row_id, key, cells);
         }
-        for ((from, to), (dealt, partial)) in sums {
-            let id = pair_id(from, to);
-            next.insert(id);
-            self.shown.set(id, RowKey::new(format!("{from}>{to}")), vec![count(Some(i64::from(from)), None, None), count(Some(i64::from(to)), None, None), casualties(dealt, partial, TOO_LARGE)]);
-        }
+
         for &gone in self.ids.difference(&next) {
             self.shown.remove(gone);
         }
@@ -167,8 +206,9 @@ impl CasualtyPairs {
 impl Fold for CasualtyPairs {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.reset();
+            self.reset_stretch();
         }
+        let book_dirty = self.book.update(&at.input(0), &at.input(1), at.hour);
         let held = at.holders();
         let holding = held.holding();
         let (lives, totals) = (at.input(2), at.input(3));
@@ -182,7 +222,8 @@ impl Fold for CasualtyPairs {
             self.refuse(why);
             return;
         }
-        let mut changed = self.update_lives(&lives, lives.whole || lives.moved || recovering);
+        let mut changed = !book_dirty.is_empty();
+        changed |= self.update_lives(&lives, lives.whole || lives.moved || recovering);
         changed |= !self.totals.update(&totals, totals.whole || totals.moved || recovering).is_empty();
         changed |= held.whole() || held.renamed() || holding.version() != self.seen;
         self.seen = holding.version();
@@ -191,13 +232,13 @@ impl Fold for CasualtyPairs {
             self.refused = None;
         }
         if changed || recovering {
-            self.rebuild(held);
+            self.rebuild(held, at.hour);
             self.shown.populate(Population { refused: holding.unresolved().map(|why| reason(&why)), unplaced: 0, breakdown: None });
         }
     }
 
     fn gap(&mut self, why: &str) {
-        self.reset();
+        self.reset_stretch();
         self.refused = None;
         self.refuse(why.to_owned());
     }
