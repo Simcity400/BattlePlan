@@ -66,6 +66,7 @@ pub struct BranchEntry {
     pub first: i32,
     pub last: i32,
     pub main: bool,
+    pub fork: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -97,6 +98,7 @@ pub struct Library {
     pub state: &'static str,
     pub folder: Option<PathBuf>,
     pub entries: Vec<Entry>,
+    pub unread: Vec<Entry>,
     pub why: Option<String>,
 }
 
@@ -267,7 +269,7 @@ impl App {
                         entry.recording = Some(recording.id.clone());
                         entry.name = Some(notes.name(recording).to_owned());
                         entry.branch = Some(*branch);
-                        entry.branches = recording.branches.iter().map(|b| BranchEntry { id: b.id, first: b.extent.first, last: b.extent.last, main: b.main }).collect();
+                        entry.branches = recording.branches.iter().map(|b| BranchEntry { id: b.id, first: b.extent.first, last: b.extent.last, main: b.main, fork: b.fork }).collect();
                     }
                     Campaign::Failed { why, .. } => entry.why = Some(why.clone()),
                     Campaign::Empty | Campaign::Opening { .. } => {}
@@ -289,9 +291,9 @@ impl App {
             })
             .collect();
         let library = match self.library().state() {
-            Listing::NoFolder => Library { state: self.library().kind(), folder: None, entries: Vec::new(), why: None },
-            Listing::Reading { folder, entries, .. } | Listing::Listed { folder, entries } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), why: None },
-            Listing::Failed { folder, entries, why } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), why: Some(why.clone()) },
+            Listing::NoFolder => Library { state: self.library().kind(), folder: None, entries: Vec::new(), unread: Vec::new(), why: None },
+            Listing::Reading { folder, entries, .. } | Listing::Listed { folder, entries } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), unread: self.library().unread().to_vec(), why: None },
+            Listing::Failed { folder, entries, why } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), unread: self.library().unread().to_vec(), why: Some(why.clone()) },
         };
         let sample = self.sample();
         let extent = self.playback().extent();

@@ -2824,6 +2824,8 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "title", CHROME, &[]),
     ("chrome.rs", "sidebar", CHROME, &[]),
     ("chrome.rs", "campaigns", CHROME, &[]),
+    ("chrome.rs", "history", CHROME, &["button_ink", "quiet_ink"]),
+    ("chrome.rs", "history", CHROME_MENU, &[]),
     ("chrome.rs", "playback", CHROME, &[]),
     ("chrome.rs", "playback", CHROME_MENU, &["row_ink"]),
     ("chrome.rs", "notices", CHROME, &[]),
@@ -3655,4 +3657,146 @@ fn idle_time_before_close_does_not_expire_a_new_save_deadline() {
     assert!(out.status.success(), "the save finished within its deadline once the writer was released: {}", said(&out));
     let written: Value = serde_json::from_slice(&std::fs::read(config(&run).join("settings.json")).unwrap()).unwrap();
     assert_eq!(written["document"]["appearance"]["scheme"], "Light", "the change reached the disk");
+}
+
+fn forked(path: &Path) {
+    dashboard_base::test_fixtures::bakeable_forked_recording(path, b"campaign-forked", 48, 24, 10);
+}
+
+fn shown_branch(snapshot: &Value) -> Option<u64> {
+    snapshot["app"]["shown"]["branch"].as_u64()
+}
+
+fn branches(snapshot: &Value) -> Vec<Value> {
+    snapshot["app"]["campaigns"][0]["branches"].as_array().cloned().unwrap_or_default()
+}
+
+fn labelled<'a>(snapshot: &'a Value, starts: &str) -> Vec<&'a str> {
+    snapshot["accessibility"].as_array().unwrap().iter().filter_map(|node| node["label"].as_str()).filter(|label| label.starts_with(starts)).collect()
+}
+
+#[test]
+fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopening_restores_it() {
+    let run = Run::new("fork");
+    let path = run.dir.join("forked.battleplan");
+    forked(&path);
+    let recording = path.to_string_lossy().into_owned();
+    fixture::install(&run);
+    let baked = run.baked(&recording);
+    let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
+    let held = branches(&probe);
+    assert_eq!(held.len(), 2, "a reload to an earlier hour forks the recording: {held:#?}");
+    let main = held.iter().find(|branch| branch["main"] == true).expect("one history is the main one");
+    let left = held.iter().find(|branch| branch["main"] == false).expect("and one was left behind");
+    let (main_id, left_id) = (main["id"].as_u64().unwrap(), left["id"].as_u64().unwrap());
+    assert_eq!(shown_branch(&probe), Some(main_id), "the main history is shown first");
+    let title = labelled(&probe, app_shell::chrome::HISTORY).first().map(|label| (*label).to_owned()).expect("the transport offers the recording's histories");
+    assert!(labels(&probe).iter().any(|label| label.starts_with("Fork · ")), "the fork is marked on the timeline at its date: {:?}", labels(&probe));
+
+    let hours = |branch: &Value, key: &str| i32::try_from(branch[key].as_i64().unwrap()).unwrap();
+    let listed: Vec<app_state::session::Branch> = held.iter().map(|branch| app_state::session::Branch { id: branch["id"].as_u64().unwrap(), extent: playback_clock::Extent { first: hours(branch, "first"), last: hours(branch, "last") }, gaps: Vec::new(), fork: branch["fork"].as_i64().map(|hour| i32::try_from(hour).unwrap()), joins: Vec::new(), main: branch["main"] == true }).collect();
+    let rows = app_shell::chrome::history_labels(&listed);
+    let left_row = app_shell::chrome::history_row(listed.iter().find(|branch| branch.id == left_id).unwrap(), &rows);
+    let hour_30 = vec![app(json!({ "Playback": { "Seek": 30 } })), frames(2), json!("settle"), frames(2)];
+    let choose = vec![json!({ "press": title }), frames(2), json!({ "press": left_row }), frames(2), json!("settle"), frames(2)];
+    let bakes = if baked { vec![json!("wait-bakes"), json!("settle"), frames(2), json!("wait-bakes"), json!("settle"), frames(2)] } else { Vec::new() };
+    let steps = script([opened(&recording), hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("main.json") })], choose, hour_30.clone(), bakes.clone(), vec![json!({ "snapshot": run.path("chosen.json") }), app(json!({ "Leave": "Close" })), frames(2), json!("settle"), frames(2)]]);
+    let baker = real_baker();
+    let extra: Vec<&str> = baker.as_deref().map(|baker| vec!["--baker", baker]).unwrap_or_default();
+    run.play(steps, &extra);
+    let chosen = run.snapshot("chosen.json");
+    assert_eq!(shown_branch(&chosen), Some(left_id), "the history chosen in the transport is shown: {:#}", chosen["app"]["shown"]);
+    assert_eq!(chosen["app"]["playback"]["branch"].as_u64(), Some(left_id), "the one clock plays it");
+    let given = &chosen["map"]["given"];
+    assert_eq!(given["branch"].as_u64(), Some(left_id), "the map is given the same selection: {given:#}");
+    assert_eq!(given["pieces"], json!([[1, 0, 47]]), "and the history it holds is the one left behind, hour 30 from the first play: {given:#}");
+    if baked {
+        assert_eq!(military_at(&run.snapshot("main.json"), "Zedland", 30), Some(16), "before the choice the dashboard reads the main history, reloaded at hour 24");
+        assert_eq!(military_at(&chosen, "Zedland", 30), Some(6), "the dashboard reads the value unique to the left-behind history at hour 30: {:#}", chosen["dashboard"]["widgets"]);
+    }
+
+    let again = run.play(script([vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)], bakes]), &extra);
+    assert_eq!(shown_branch(&again), Some(left_id), "reopening the app resumes the history chosen: {:#}", again["app"]["shown"]);
+    assert_eq!(again["app"]["playback"]["hour"].as_i64(), Some(30), "at the hour it was left at");
+    assert_eq!(again["app"]["playback"]["playing"], false, "paused");
+    assert_eq!(again["map"]["given"]["pieces"], json!([[1, 0, 47]]), "and the map holds that history again");
+    if baked {
+        assert_eq!(military_at(&again, "Zedland", 30), Some(6), "and the dashboard reads it again");
+    }
+}
+
+#[test]
+fn one_click_in_the_library_shows_the_campaign_clicked() {
+    let run = Run::new("one-click");
+    let folder = run.dir.join("library");
+    std::fs::create_dir_all(&folder).unwrap();
+    synthetic_of(&folder.join("alpha.battleplan"), b"campaign-alpha");
+    synthetic_of(&folder.join("bravo.battleplan"), b"campaign-bravo");
+    let lib = folder.to_string_lossy().into_owned();
+    let steps = script([
+        vec![frames(1), json!("settle"), frames(2), json!({ "press": "alpha" }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("alpha.json") })],
+        vec![json!({ "press": "bravo" }), frames(1), json!("settle"), frames(2)],
+    ]);
+    let end = run.play(steps, &["--library", &lib]);
+    let first = run.snapshot("alpha.json");
+    assert!(first["app"]["shown"]["path"].as_str().unwrap().ends_with("alpha.battleplan"));
+    assert!(end["app"]["shown"]["path"].as_str().is_some_and(|path| path.ends_with("bravo.battleplan")), "one click shows the campaign clicked: {:#}", end["app"]["shown"]);
+    assert_ne!(end["app"]["shown"]["name"], first["app"]["shown"]["name"], "its name changes with it");
+    assert!(find(&end, &format!("alpha · {}", app_shell::chrome::OPEN_ALREADY)).is_some(), "the campaign still open but not shown says so in the library: {:?}", labels(&end));
+    assert!(find(&end, "bravo").is_some(), "the shown one is its own row");
+}
+
+#[test]
+fn a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own() {
+    let run = Run::new("bad-file");
+    let folder = run.dir.join("library");
+    std::fs::create_dir_all(folder.join("older")).unwrap();
+    synthetic_of(&folder.join("north.battleplan"), b"campaign-north");
+    synthetic_of(&folder.join("older").join("north.battleplan"), b"campaign-older");
+    let bytes = std::fs::read(folder.join("north.battleplan")).unwrap();
+    std::fs::write(folder.join("truncated.battleplan"), &bytes[..64]).unwrap();
+    let lib = folder.to_string_lossy().into_owned();
+    let twin = format!("north · {}", Path::new("older").display());
+    let steps = script([
+        vec![frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("listed.json") })],
+        vec![json!({ "press": twin.clone() }), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("opened.json") })],
+        vec![json!({ "press": app_shell::chrome::SEARCH }), frames(1), json!({ "text": "zz-none" }), frames(2), json!({ "snapshot": run.path("nomatch.json") })],
+    ]);
+    run.play(steps, &["--library", &lib]);
+    let listed = run.snapshot("listed.json");
+    let readable: Vec<&str> = listed["app"]["library"]["entries"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap()).collect();
+    assert_eq!(readable, ["north", "north"], "both healthy recordings are listed beside the bad file: {:#}", listed["app"]["library"]);
+    assert!(labels(&listed).iter().any(|label| label.starts_with(&app_shell::chrome::unreadable("truncated.battleplan", ""))), "the bad file is named: {:?}", labels(&listed));
+    assert!(find(&listed, app_shell::chrome::READ_AGAIN).is_some(), "and the folder can be read again");
+    let names: Vec<String> = labels(&listed).into_iter().filter(|label| label.starts_with("north")).collect();
+    assert!(names.contains(&twin) && names.len() >= 2 && names.iter().collect::<std::collections::BTreeSet<_>>().len() == names.len(), "two recordings of one name are told apart: {names:?}");
+    assert!(run.snapshot("opened.json")["app"]["shown"]["path"].as_str().is_some_and(|path| path.replace('\\', "/").ends_with("older/north.battleplan")), "the one chosen opens");
+    assert!(find(&run.snapshot("nomatch.json"), &app_shell::chrome::no_match("zz-none")).is_some(), "a search with no matches says so");
+
+    let empty = run.dir.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let rescan = vec![frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("blank.json") }), json!("hold-pool"), app(json!({ "Library": "Refresh" })), frames(2), json!({ "snapshot": run.path("held.json") }), json!("release-pool"), frames(1), json!("settle"), frames(1)];
+    run.play(script([rescan]), &["--library", &empty.to_string_lossy()]);
+    let blank = run.snapshot("blank.json");
+    assert!(find(&blank, app_shell::chrome::EMPTY_FOLDER).is_some(), "an empty folder says so: {:?}", labels(&blank));
+    let held = run.snapshot("held.json");
+    assert!(find(&held, app_shell::chrome::SCANNING).is_some(), "a scan in progress says so: {:?}", labels(&held));
+    let gone = run.play(script([vec![frames(1), json!("settle"), frames(2)]]), &["--library", &run.path("no-such-folder")]);
+    assert_eq!(gone["app"]["library"]["state"], "failed");
+    assert!(find(&gone, app_shell::chrome::TRY_AGAIN).is_some(), "a failed scan names its reason and offers to try again");
+}
+
+#[test]
+fn back_from_settings_returns_to_the_page_it_was_entered_from() {
+    let run = Run::new("back");
+    let recording = run.recording("campaign");
+    let end = run.play(script([opened(&recording), vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "press": app_shell::settings_page::BACK }), frames(2)]]), &[]);
+    assert_eq!(end["app"]["location"], "Analytics", "Back to the campaign returns to the dashboard it left");
+}
+
+fn military_at(snapshot: &Value, country: &str, hour: i64) -> Option<i64> {
+    snapshot["dashboard"]["widgets"].as_array()?.iter().flat_map(|widget| widget["semantics"].as_array().into_iter().flatten()).find_map(|node| {
+        let spoken = node["value"].as_str().filter(|_| node["name"] == country && node["hour"] == hour)?;
+        spoken.split(", ").find_map(|part| part.strip_prefix("Military "))?.split(' ').next()?.parse().ok()
+    })
 }
