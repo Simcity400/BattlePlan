@@ -294,6 +294,7 @@ pub struct ContextMenuOutcome {
 
 const ACTIVE_POPOVERS_KEY: &str = "battleplan active popovers";
 const OPEN_POPOVERS_KEY: &str = "battleplan open popovers";
+pub const FOCUS_DELETE: &str = "battleplan focus popover delete";
 
 #[derive(Clone, Copy, Debug)]
 struct PopoverSession {
@@ -315,7 +316,7 @@ pub fn colour(tokens: &Tokens, role: ColourRole) -> Color32 {
     Color32::from_rgba_unmultiplied(c.srgb.r, c.srgb.g, c.srgb.b, scene_style::pack_alpha(c.alpha))
 }
 
-fn shadow_of(layer: &scene_style::ShadowLayer) -> egui::Shadow {
+pub(crate) fn shadow_of(layer: &scene_style::ShadowLayer) -> egui::Shadow {
     let whole = |v: f32| v.round().clamp(0.0, f32::from(u8::MAX)) as u8;
     egui::Shadow {
         offset: [layer.x.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8, layer.y.round().clamp(f32::from(i8::MIN), f32::from(i8::MAX)) as i8],
@@ -661,10 +662,17 @@ pub fn popover_heading(ui: &mut Ui, kit: &Kit, title: &str, actions: PopoverHead
         if popover_icon_action(ui, kit, Icon::Close, actions.close, false).clicked() {
             out.close = true;
         }
-        if let Some(delete_label) = actions.delete
-            && popover_icon_action(ui, kit, Icon::Trash, delete_label, true).clicked()
-        {
-            out.delete = true;
+        if let Some(delete_label) = actions.delete {
+            let delete = popover_icon_action(ui, kit, Icon::Trash, delete_label, true);
+            let wanted = egui::Id::new(FOCUS_DELETE);
+            if ui.ctx().data(|data| data.get_temp::<bool>(wanted)).unwrap_or(false) {
+                if delete.has_focus() {
+                    ui.ctx().data_mut(|data| data.remove::<bool>(wanted));
+                } else {
+                    delete.request_focus();
+                }
+            }
+            out.delete = delete.clicked();
         }
         if let Some(reset_label) = actions.reset
             && popover_reset_button(ui, kit, reset_label).clicked()

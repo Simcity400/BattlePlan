@@ -121,7 +121,6 @@ fn run_chrome(
         tooltip_art: &empty_art,
         country_flags: &empty_flags,
         row_choices: None,
-        columns: &[],
         cells: None,
         unavailable: &empty_unavailable,
         header: None,

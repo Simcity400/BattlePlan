@@ -212,7 +212,6 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, size: [u32; 2], pixels_per_point: f
         tooltip_art: &tooltip_art,
         country_flags: &country_flags,
         row_choices: None,
-        columns: &[],
         cells: None,
         unavailable: &unavailable,
         header: None,

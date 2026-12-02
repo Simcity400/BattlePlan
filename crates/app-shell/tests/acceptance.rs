@@ -1991,8 +1991,9 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
     let title = widget["name"].as_str().unwrap().to_owned();
     let bounds = |label: &str| -> Vec<f64> { find(&probe, label).unwrap_or_else(|| panic!("{label} is on screen"))["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
     let body = bounds(&format!("{MOVE_OR_RESIZE} “{title}”"));
+    let grip = bounds(&format!("{MOVE} “{title}”"));
     let corner = bounds(&format!("{RESIZE} “{title}”"));
-    let (bx, by) = ((body[0] + body[2]) / 2.0, (body[1] + body[3]) / 2.0);
+    let (bx, by) = ((grip[0] + grip[2]) / 2.0, (grip[1] + grip[3]) / 2.0);
     let (cx, cy) = ((corner[0] + corner[2]) / 2.0, (corner[1] + corner[3]) / 2.0);
     let across = body[2] - body[0];
     let drag = |from: (f64, f64), to: (f64, f64), cancel: bool| {
@@ -2046,7 +2047,7 @@ fn settings_presses_during_edit_mode_reach_the_settings_page() {
     fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
     let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
-    let cancel = vec![json!({ "down-on": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "key": { "name": "Escape" } }), frames(1), json!("up-here"), frames(2)];
+    let cancel = vec![json!({ "down-on": format!("{MOVE} “{title}”") }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "move-by": { "dx": 120.0, "dy": 40.0 } }), frames(1), json!({ "key": { "name": "Escape" } }), frames(1), json!("up-here"), frames(2)];
     let steps = script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)], cancel, vec![json!({ "press": "Settings" }), frames(2), json!({ "press": "Appearance" }), frames(2), json!({ "press": "Light" }), frames(2)]]);
     let end = run.play(steps, &[]);
     assert_eq!(end["app"]["location"], json!({ "Settings": "Appearance" }), "{:?}", notices(&end));
@@ -2095,25 +2096,73 @@ fn notices_cover_no_widget_and_no_control() {
 }
 
 #[test]
-fn in_edit_mode_only_a_small_remove_in_the_header_covers_a_widget() {
+fn in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_and_nothing_covers_its_rows() {
     use app_shell::arrange::*;
     let run = Run::new("edit-chrome");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let end = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3), json!({ "shot": run.path("edit.png") })]]), &[]);
     let tree = end["accessibility"].as_array().unwrap();
-    assert!(!tree.iter().any(|n| n["label"].as_str().is_some_and(|l| l.starts_with("Move “"))), "no move buttons cover the widget");
-    for widget in end["dashboard"]["widgets"].as_array().unwrap() {
+    assert!(!tree.iter().any(|n| n["label"].as_str().is_some_and(|l| l.starts_with(REMOVE))), "no Remove button covers a widget; removing is in the settings popover");
+    let shown: Vec<&Value> = end["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).collect();
+    assert!(!shown.is_empty());
+    for widget in shown {
         let r: Vec<f64> = widget["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         let name = widget["name"].as_str().unwrap();
-        let remove = tree.iter().find(|n| n["label"].as_str() == Some(&format!("{REMOVE}: “{name}”"))).unwrap_or_else(|| panic!("{name} offers Remove"));
-        let b = rect(remove).unwrap();
-        assert!(b[1] >= r[1] && b[3] <= r[1] + 40.0, "Remove sits in {name}'s header: {b:?} in {r:?}");
-        for control in tree.iter().filter(|n| n["role"] == "Button" && !n["label"].as_str().is_some_and(|l| l.starts_with(MOVE_OR_RESIZE))).filter_map(rect) {
+        let named = |label: String| tree.iter().find(|n| n["label"].as_str() == Some(&label)).unwrap_or_else(|| panic!("{label} is in the tree"));
+        let cell = &entry(&end, widget["placement"].as_u64().unwrap())["cell"];
+        let at = |key: &str| cell[key].as_u64().unwrap() as u16;
+        let card = named(format!("{MOVE_OR_RESIZE} “{name}”"));
+        let value = placed_at(app_state::layout::Cell { x: at("x"), y: at("y"), w: at("w"), h: at("h") });
+        assert_eq!((card["role"].as_str(), card["value"].as_str()), (Some("Button"), Some(value.as_str())), "{name}");
+        let grip = rect(named(format!("{MOVE} “{name}”"))).unwrap();
+        assert!(grip[1] >= r[1] && grip[3] <= r[1] + 40.0 && grip[0] < r[0] + 40.0, "the grip sits at the left of {name}'s header: {grip:?} in {r:?}");
+        let corner = named(format!("{RESIZE} “{name}”"));
+        let c = rect(corner).unwrap();
+        assert!(c[2] >= r[2] - 1.0 && c[3] >= r[3] - 1.0, "the resize corner sits at {name}'s bottom right: {c:?} in {r:?}");
+        for handle in [named(format!("{MOVE} “{name}”")), corner] {
+            let actions: Vec<&str> = handle["actions"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            assert!(actions.contains(&"Increment") && actions.contains(&"Decrement"), "{actions:?}");
+        }
+        for control in tree.iter().filter(|n| n["role"] == "Button" && !n["label"].as_str().is_some_and(|l| l.starts_with(MOVE_OR_RESIZE) || l.starts_with(RESIZE))).filter_map(rect) {
             let inside_body = control[1] > r[1] + 40.0 && control[3] < r[3] - 16.0 && control[0] > r[0] && control[2] < r[2];
             assert!(!inside_body, "no control sits over {name}'s rows: {control:?}");
         }
     }
+}
+
+#[test]
+fn a_focused_card_moves_by_arrow_resizes_by_shift_arrow_and_says_each_change_and_each_refusal() {
+    use app_shell::arrange::*;
+    let run = Run::new("edit-keys");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    let probe = run.play(script([opened(&recording)]), &[]);
+    let widget = probe["dashboard"]["widgets"].as_array().unwrap().iter().find(|w| entry(&probe, w["placement"].as_u64().unwrap())["cell"]["x"].as_u64().unwrap() > 0).unwrap().clone();
+    let placement = widget["placement"].as_u64().unwrap();
+    let title = widget["name"].as_str().unwrap().to_owned();
+    let key = |name: &str, shift: bool| json!({ "key": { "name": name, "shift": shift } });
+    let steps = script([
+        opened(&recording),
+        vec![json!({ "press": EDIT }), frames(2), json!({ "press": format!("{MOVE_OR_RESIZE} “{title}”") }), frames(2)],
+        vec![key("ArrowLeft", false), frames(2), json!({ "snapshot": run.path("left.json") })],
+        vec![key("ArrowDown", true), frames(2), json!({ "snapshot": run.path("taller.json") })],
+        vec![key("Home", false), frames(2), key("Home", false), frames(2), json!({ "snapshot": run.path("edge.json") })],
+    ]);
+    run.play(steps, &[]);
+    let cell = |snapshot: &Value| {
+        let c = &entry(snapshot, placement)["cell"];
+        let n = |k: &str| c[k].as_u64().unwrap() as u16;
+        app_state::layout::Cell { x: n("x"), y: n("y"), w: n("w"), h: n("h") }
+    };
+    let said = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().filter(|n| n["role"] == "Status").filter_map(|n| n["label"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let (left, taller, edge) = (run.snapshot("left.json"), run.snapshot("taller.json"), run.snapshot("edge.json"));
+    assert_eq!(cell(&left).x + 1, cell(&probe).x, "Arrow moves one cell");
+    assert!(said(&left).contains(&moved_to(cell(&left))), "the move is said: {:?}", said(&left));
+    assert_eq!(cell(&taller).h, cell(&left).h + 1, "Shift+Arrow resizes one cell");
+    assert!(said(&taller).contains(&now_sized(cell(&taller))), "the new size is said: {:?}", said(&taller));
+    assert_eq!(cell(&edge).x, 0, "Home moves to the first column");
+    assert!(said(&edge).contains(&format!("“{title}” is at the left edge")), "a refused step is said, not silent: {:?}", said(&edge));
 }
 
 const PNG_1X1: &[u8] = &[
@@ -3066,7 +3115,8 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "detail_modal", PLATE, &[]),
     ("map_controls.rs", "segment", CHROME, &[]),
     ("arrange.rs", "toolbar", PAGE, &[]),
-    ("arrange.rs", "edit_spot", WIDGET, &[]),
+    ("arrange.rs", "tool", PAGE, &[]),
+    ("arrange.rs", "labelled_tool", PAGE, &[]),
     ("icons.rs", "button", CHROME, &[]),
     ("popovers.rs", "page_menu", PAGE, &[]),
     ("popovers.rs", "page_popover", PLATE, &[]),
@@ -3637,9 +3687,9 @@ fn motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget() {
     fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
     let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
-    let body = probe["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == format!("{MOVE_OR_RESIZE} “{title}”")).unwrap()["bounds"].clone();
-    let b: Vec<f64> = body.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let (x, y, across) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, b[2] - b[0]);
+    let node = |label: String| -> Vec<f64> { probe["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == label).unwrap()["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let (b, g) = (node(format!("{MOVE_OR_RESIZE} “{title}”")), node(format!("{MOVE} “{title}”")));
+    let (x, y, across) = ((g[0] + g[2]) / 2.0, (g[1] + g[3]) / 2.0, b[2] - b[0]);
     let drop = |after: bool| {
         let mut steps = vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "move": { "x": x + 12.0, "y": y } }), frames(1), json!({ "up": { "x": x + across, "y": y } })];
         if after {
@@ -3661,9 +3711,9 @@ fn a_widget_drop_uses_the_position_of_the_release_event() {
     fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
     let title = probe["dashboard"]["widgets"][0]["name"].as_str().unwrap().to_owned();
-    let body = probe["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == format!("{MOVE_OR_RESIZE} “{title}”")).unwrap()["bounds"].clone();
-    let b: Vec<f64> = body.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let (x, y, across) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, b[2] - b[0]);
+    let node = |label: String| -> Vec<f64> { probe["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == label).unwrap()["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    let (b, g) = (node(format!("{MOVE_OR_RESIZE} “{title}”")), node(format!("{MOVE} “{title}”")));
+    let (x, y, across) = ((g[0] + g[2]) / 2.0, (g[1] + g[3]) / 2.0, b[2] - b[0]);
     let drop = |together: bool| {
         let mut steps = vec![json!({ "down": { "x": x, "y": y } }), frames(1), json!({ "move": { "x": x + 12.0, "y": y } }), frames(1)];
         if together {

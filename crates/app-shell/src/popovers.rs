@@ -1785,6 +1785,7 @@ mod tests {
             title: "Factories".to_owned(),
             rect: egui::Rect::from_min_size(egui::pos2(100.0, 100.0), Vec2::new(400.0, 300.0)),
             controls: SpotControls {
+                grip: None,
                 menu: Some(menu),
                 country: Some(country),
                 time: Some(time),

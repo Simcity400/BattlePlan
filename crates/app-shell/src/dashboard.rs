@@ -79,10 +79,10 @@ fn subject(title: &str) -> Subject {
     Subject { subject: title.to_lowercase(), things: "rows".into(), loading_label: None, pinned: false }
 }
 
-fn alone(title: &str, icon: Option<widget_core::Art>, subtitle: Option<String>, zoom: u16, why: String, rect: Rect) -> Panel<Bars> {
-    let frame = FrameContent { title: title.to_owned(), icon, subtitle, summary: None, country: None, views: None, time: None, editing: false };
+fn alone(title: &str, presentation: &dashboard_engine::Presentation, why: String, rect: Rect) -> Panel<Bars> {
+    let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), subtitle: presentation.subtitle.clone(), summary: None, country: None, views: None, time: None, editing: presentation.editing };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
-    panel.set_zoom(f32::from(zoom) / 100.0);
+    panel.set_zoom(f32::from(presentation.zoom) / 100.0);
     panel.set_body(Body::NotApplicable { reason: why });
     panel
 }
@@ -180,12 +180,12 @@ impl Dashboard {
             let (title, drawn) = match (built, content.unavailable.get(&placement.id)) {
                 (Some((view, _)), _) if elsewhere => {
                     let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
-                    let panel = alone(&title, presentation.icon.clone(), presentation.subtitle.clone(), presentation.zoom, ASSIGNED.to_owned(), rect);
+                    let panel = alone(&title, &presentation, ASSIGNED.to_owned(), rect);
                     (title, Drawn::Alone(Box::new(panel)))
                 }
                 (Some((view, _)), Some(why)) => {
                     let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
-                    let panel = alone(&title, presentation.icon.clone(), presentation.subtitle.clone(), presentation.zoom, why.clone(), rect);
+                    let panel = alone(&title, &presentation, why.clone(), rect);
                     (title, Drawn::Alone(Box::new(panel)))
                 }
                 (Some((view, Ok(options))), None) => {
@@ -196,12 +196,12 @@ impl Dashboard {
                 }
                 (Some((view, Err(why))), None) => {
                     let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
-                    let panel = alone(&title, presentation.icon.clone(), presentation.subtitle.clone(), presentation.zoom, why, rect);
+                    let panel = alone(&title, &presentation, why, rect);
                     (title, Drawn::Alone(Box::new(panel)))
                 }
                 (None, _) => {
                     let title = placement.title.clone().unwrap_or_else(|| placement.view.kind.clone());
-                    let panel = alone(&title, presentation.icon.clone(), presentation.subtitle.clone(), presentation.zoom, NOT_BUILT.to_owned(), rect);
+                    let panel = alone(&title, &presentation, NOT_BUILT.to_owned(), rect);
                     (title, Drawn::Alone(Box::new(panel)))
                 }
             };
@@ -495,6 +495,12 @@ impl Dashboard {
 
     pub fn offset(&self) -> f32 {
         self.offset
+    }
+
+    pub fn raise(&self, placement: PlacementId, renderer: &mut Renderer) {
+        if let Some(widget) = self.widgets.iter().find(|widget| widget.placement == placement) {
+            let _ = renderer.raise(widget.id);
+        }
     }
 
     pub fn scroll(&mut self, offset: f32, renderer: &mut Renderer) {
