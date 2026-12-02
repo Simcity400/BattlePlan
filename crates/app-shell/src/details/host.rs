@@ -4,7 +4,7 @@ use std::sync::Arc;
 use app_state::details::{Details, DetailId, Window};
 use scene_marks::{Fades, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
-use scene_style::Tokens;
+use scene_style::{ChromeStyle, Tokens};
 use widget_core::tooltip::Tooltip;
 
 use crate::details::layout::{self, Laid, Part};
@@ -66,7 +66,7 @@ impl Host {
         }
     }
 
-    pub fn sync(&mut self, details: &Details, viewport: Rect, renderer: &mut Renderer, tokens: &Tokens, text: &dyn TextMeasure, ppp: f32, revision: u64) -> Result<(), String> {
+    pub fn sync(&mut self, details: &Details, viewport: Rect, renderer: &mut Renderer, tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, ppp: f32, revision: u64) -> Result<(), String> {
         self.viewport = Some(viewport);
         let open: Vec<&Window> = details.windows().iter().collect();
         let gone: Vec<DetailId> = self.shown.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
@@ -93,14 +93,14 @@ impl Host {
                 shown.rect = rect;
             }
             let size = (rect.width(), rect.height());
-            let body = size.1 - layout::HEADER * ppp - if facts.hour.is_some() { layout::ROW * ppp } else { 0.0 };
-            let most = (layout::content_height(&facts, ppp) - body.max(0.0)).max(0.0);
+            let body = size.1 - layout::HEADER * ppp - if facts.hour.is_some() { c.detail_row_height } else { 0.0 };
+            let most = (layout::content_height(&facts, c) - body.max(0.0)).max(0.0);
             let scroll = self.scroll.get(&window.id).copied().unwrap_or(0.0).clamp(0.0, most);
             self.scroll.insert(window.id, scroll);
             let focus = self.focused.get(&window.id).copied();
             let key = (Rect::new(0.0, 0.0, size.0, size.1), scroll, focus, revision);
             if shown.drawn != Some(key) {
-                let laid = layout::lay(&window.title, &facts, size, scroll, focus, ppp, tokens, text);
+                let laid = layout::lay(&window.title, &facts, size, scroll, focus, ppp, tokens, c, text);
                 shown.scene.reconcile(laid.build.clone(), Fades::NONE);
                 renderer.apply(shown.widget, &shown.scene.patch()).map_err(|why| why.to_string())?;
                 shown.laid = Some(laid);
