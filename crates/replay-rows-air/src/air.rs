@@ -146,9 +146,9 @@ pub struct AirCountryRelationRow {
     pub other: u32,
 }
 impl AirCountryRelationRow {
-    pub const DONOR: u8 = game_model::air_participants::DONOR;
-    pub const ALLY: u8 = game_model::air_participants::ALLY;
-    pub const ENEMY: u8 = game_model::air_participants::ENEMY;
+    pub const DONOR: u8 = game_base::air_participants::DONOR;
+    pub const ALLY: u8 = game_base::air_participants::ALLY;
+    pub const ENEMY: u8 = game_base::air_participants::ENEMY;
 }
 typed_codec!(AirCountryRelationRow, 66, |row| (row.country as u128) << 34 | (row.kind as u128) << 32 | row.ordinal as u128,
  |key| Self { country: (key >> 34) as u32, kind: ((key >> 32) & 3) as u8, ordinal: key as u32, ..Default::default() },

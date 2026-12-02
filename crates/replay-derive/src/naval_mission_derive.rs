@@ -1,6 +1,6 @@
 
 use crate::rows::ModifierDefinitionRow;
-pub use game_model::fixed5::power;
+pub use game_base::fixed5::power;
 use engine_native_parts::modifier_definition::Operands;
 
 const SCALE: i64 = 100_000;

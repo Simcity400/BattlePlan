@@ -1,7 +1,7 @@
 
 use super::*;
 
-pub use game_model::strategic_action::{StrategicAction, StrategicActionFailure, StrategicRedeploymentInputs};
+pub use game_base::strategic_action::{StrategicAction, StrategicActionFailure, StrategicRedeploymentInputs};
 
 #[expect(
     clippy::too_many_arguments,

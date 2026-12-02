@@ -503,7 +503,7 @@ fn names_only_expansion_reads_country_names_through_scope_links() {
     );
     let content = catalogue.scripted_content().unwrap();
     let mut frame = with_party(frame());
-    frame.hour = game_model::calendar::HOUR_EPOCH + 1938 * 8760;
+    frame.hour = game_base::calendar::HOUR_EPOCH + 1938 * 8760;
     if let TableView::Complete(TableRows::Politics(rows)) =
         &mut *frame.tables[TableId::Politics.index()]
     {

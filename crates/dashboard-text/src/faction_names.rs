@@ -63,7 +63,7 @@ fn reverse<'r>(
     rows: impl IntoIterator<Item = io::Result<(u32, &'r [u8])>>,
 ) -> Result<BTreeMap<Vec<u8>, Result<u32, String>>, String> {
     let rows = rows.into_iter().collect::<io::Result<Vec<_>>>().map_err(|error| error.to_string())?;
-    Ok(game_model::lexicon::spellings(rows))
+    Ok(game_base::lexicon::spellings(rows))
 }
 
 fn unrecorded(status: OperandStatus<'_>) -> Option<String> {
@@ -108,7 +108,7 @@ impl LexicalIndex {
             }))
             .as_ref()
             .map_err(Clone::clone)?;
-        game_model::lexicon::token_of(names, name)
+        game_base::lexicon::token_of(names, name)
     }
 }
 
@@ -217,7 +217,7 @@ impl<'a> LexicalNames<'a> {
             }))
             .as_ref()
             .map_err(Clone::clone)?;
-        game_model::lexicon::token_of(names, name)
+        game_base::lexicon::token_of(names, name)
     }
 }
 

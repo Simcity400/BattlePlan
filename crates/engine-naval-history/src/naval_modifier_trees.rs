@@ -9,7 +9,7 @@ pub use engine_executable::native_values::naval_modifiers::KEYS;
 pub const COUNTRY_TREE: usize = 0x5b8;
 pub const COMMANDER_TREE: usize = 0x418;
 
-pub use game_model::naval_modifier_trees::{Kind, SideSource, Owner, ship_owner, side_owner};
+pub use game_base::naval_modifier_trees::{Kind, SideSource, Owner, ship_owner, side_owner};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Request {

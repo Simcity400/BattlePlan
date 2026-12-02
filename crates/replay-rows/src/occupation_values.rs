@@ -22,7 +22,7 @@ value_struct!(OccupationEffect {
     value: i64
 });
 
-pub use game_model::occupation_effect::EffectExtra as OccupationEffectExtra;
+pub use game_base::occupation_effect::EffectExtra as OccupationEffectExtra;
 value_struct!(OccupationEffectExtra {
     child_sources: u32,
     custom_tooltips: u32
@@ -58,6 +58,6 @@ pub struct OccupationModifierSource {
 value_struct!(OccupationModifierSource { section: u8, source: u8, key: u32, total: Option<i64>, nodes: Vec<ModifierBreakdownNode>, failure: Vec<u8> });
 opaque_value!(Recorded<Vec<OccupationModifierSource>>);
 
-pub use game_model::occupation_map::Markers as OccupationMap;
+pub use game_base::occupation_map::Markers as OccupationMap;
 value_struct!(OccupationMap { stored_target: Option<i64>, core_country: Option<u32>, resistance: Vec<Vec<u8>>, compliance: Vec<Vec<u8>> });
 opaque_value!(Recorded<Option<OccupationMap>>);

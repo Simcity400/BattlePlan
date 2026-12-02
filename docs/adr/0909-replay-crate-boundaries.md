@@ -10,7 +10,7 @@ The crate boundaries leave the recording format and encoding paths intact.
 
 ## Rows and table operations
 
-`replay-rows` owns the codecs and row traits. A domain value implements `OpaqueValue` to use the core's opaque encoding for its wrappers, including nested wrappers. Types with distinct native encodings keep their explicit implementations in the core. The core also implements codecs for values owned by `game-model`.
+`replay-rows` owns the codecs and row traits. A domain value implements `OpaqueValue` to use the core's opaque encoding for its wrappers, including nested wrappers. Types with distinct native encodings keep their explicit implementations in the core. The core also implements codecs for values owned by `game-base`.
 
 World, events, air, naval, wars, economy, intelligence and projects build on the core. Weather builds on world, land builds on world and weather, and presentation builds on land and world. Politics uses presentation and world. Derived rows build on the core, which supplies their shared event-feed, construction and equipment values.
 

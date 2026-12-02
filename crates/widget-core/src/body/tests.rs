@@ -213,7 +213,7 @@ fn each_state_carries_the_words_the_interface_shows_today() {
     };
     assert_eq!(hidden.text(&plain).title, None);
 
-    let first = game_model::calendar::engine_hour(game_model::calendar::GameDate {
+    let first = game_base::calendar::engine_hour(game_base::calendar::GameDate {
         year: 1936,
         month: 1,
         day: 1,

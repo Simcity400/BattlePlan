@@ -462,13 +462,13 @@ fn date_text_at(
 }
 
 fn date_parts(raw: i32) -> (i32, usize, i32, i32) {
-    let hours = raw.wrapping_sub(game_model::calendar::HOUR_EPOCH);
+    let hours = raw.wrapping_sub(game_base::calendar::HOUR_EPOCH);
     let mut day = hours / 24 % 365;
     let mut month = 0;
-    while month < game_model::calendar::MONTH_LENGTHS.len()
-        && day >= game_model::calendar::MONTH_LENGTHS[month]
+    while month < game_base::calendar::MONTH_LENGTHS.len()
+        && day >= game_base::calendar::MONTH_LENGTHS[month]
     {
-        day -= game_model::calendar::MONTH_LENGTHS[month];
+        day -= game_base::calendar::MONTH_LENGTHS[month];
         month += 1;
     }
     (hours / 8760, month, day, hours % 24)

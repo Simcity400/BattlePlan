@@ -9,4 +9,4 @@ pub const ACTIVE: usize = 0x20;
 pub const CATEGORY_FACTOR: usize = 0x30;
 pub const CAMO_SHOW_AT_RVA: Rva = Rva(0x033e_1658);
 
-pub use game_model::acclimatization::*;
+pub use game_base::acclimatization::*;

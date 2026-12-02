@@ -1646,7 +1646,7 @@ dependencies = [
  "engine-naval-history",
  "engine-sites",
  "foldhash 0.2.0",
- "game-model",
+ "game-base",
  "replay-data",
  "replay-frame",
  "replay-identity",
@@ -1973,7 +1973,7 @@ dependencies = [
  "engine-research",
  "engine-sites",
  "engine-stability",
- "game-model",
+ "game-base",
  "replay-data",
  "replay-derive",
  "replay-frame",
@@ -3604,7 +3604,7 @@ dependencies = [
  "engine-native-politics",
  "engine-occupation",
  "engine-railways",
- "game-model",
+ "game-base",
  "replay-data",
  "replay-frame",
  "replay-identity",
@@ -5063,7 +5063,7 @@ dependencies = [
  "engine-native-air",
  "engine-native-land",
  "engine-native-parts",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "log",
  "once_cell",
@@ -5665,7 +5665,7 @@ dependencies = [
  "engine-power-balance",
  "engine-projects",
  "engine-research",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "job-priority",
  "log",
@@ -6137,7 +6137,7 @@ dependencies = [
  "engine-native-parts",
  "engine-native-politics",
  "engine-sites",
- "game-model",
+ "game-base",
  "test-unify",
 ]
 
@@ -6243,7 +6243,7 @@ dependencies = [
  "engine-peace",
  "engine-production",
  "engine-sites",
- "game-model",
+ "game-base",
  "test-unify",
 ]
 
@@ -6299,7 +6299,7 @@ dependencies = [
  "engine-native-memory",
  "engine-native-parts",
  "engine-sites",
- "game-model",
+ "game-base",
  "replay-spool",
  "test-unify",
 ]
@@ -6419,7 +6419,7 @@ dependencies = [
  "engine-native-parts",
  "engine-native-politics",
  "engine-sites",
- "game-model",
+ "game-base",
  "replay-spool",
  "test-unify",
 ]
@@ -6436,7 +6436,7 @@ dependencies = [
  "engine-native-parts",
  "engine-native-politics",
  "engine-sites",
- "game-model",
+ "game-base",
  "test-unify",
 ]
 
@@ -6481,7 +6481,7 @@ dependencies = [
  "engine-executable",
  "engine-native-memory",
  "engine-sites",
- "game-model",
+ "game-base",
  "test-unify",
 ]
 
@@ -6510,7 +6510,7 @@ dependencies = [
  "engine-native",
  "engine-native-memory",
  "engine-sites",
- "game-model",
+ "game-base",
  "test-unify",
 ]
 
@@ -6525,7 +6525,7 @@ dependencies = [
  "engine-native-parts",
  "engine-native-politics",
  "engine-sites",
- "game-model",
+ "game-base",
  "test-unify",
 ]
 
@@ -6544,7 +6544,7 @@ dependencies = [
  "engine-native-politics",
  "engine-sites",
  "engine-stability",
- "game-model",
+ "game-base",
  "test-unify",
 ]
 
@@ -6560,7 +6560,7 @@ dependencies = [
  "engine-native-parts",
  "engine-native-politics",
  "engine-sites",
- "game-model",
+ "game-base",
  "replay-spool",
  "test-unify",
 ]
@@ -6604,7 +6604,7 @@ dependencies = [
  "engine-native-parts",
  "engine-scripts",
  "engine-sites",
- "game-model",
+ "game-base",
  "replay-spool",
  "test-unify",
 ]
@@ -6641,7 +6641,7 @@ dependencies = [
  "engine-resources",
  "engine-sites",
  "engine-stability",
- "game-model",
+ "game-base",
  "test-unify",
 ]
 
@@ -6711,7 +6711,7 @@ dependencies = [
  "engine-native-memory",
  "engine-native-parts",
  "engine-sites",
- "game-model",
+ "game-base",
  "replay-spool",
  "test-unify",
 ]
@@ -7072,10 +7072,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "game-model"
+name = "game-base"
 version = "0.1.0"
 dependencies = [
  "replay-spool",
+]
+
+[[package]]
+name = "game-model"
+version = "0.1.0"
+dependencies = [
+ "game-base",
 ]
 
 [[package]]
@@ -9933,7 +9940,7 @@ dependencies = [
  "embed-resource",
  "engine-executable",
  "engine-native-land",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "mio",
  "naga",
@@ -10118,7 +10125,7 @@ dependencies = [
  "content-reader-regions",
  "engine-executable",
  "engine-native-land",
- "game-model",
+ "game-base",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -10941,7 +10948,7 @@ dependencies = [
  "engine-executable",
  "engine-native-land",
  "engine-native-memory",
- "game-model",
+ "game-base",
  "recorder-derive-framework",
  "recorder-oracle-combat-details",
  "recorder-oracle-naval-history",
@@ -11235,7 +11242,7 @@ dependencies = [
  "engine-native-memory",
  "engine-native-parts",
  "engine-scripts",
- "game-model",
+ "game-base",
  "recorder-derive",
  "recorder-oracle-support",
  "replay",
@@ -11850,7 +11857,7 @@ dependencies = [
  "engine-native-politics",
  "engine-occupation",
  "engine-reference-values",
- "game-model",
+ "game-base",
  "replay-data",
  "replay-identity",
  "replay-rows",
@@ -11903,7 +11910,7 @@ dependencies = [
  "engine-production",
  "engine-railways",
  "engine-research",
- "game-model",
+ "game-base",
  "replay-data",
  "replay-derive",
  "replay-frame",
@@ -12074,7 +12081,7 @@ name = "replay-rows"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "game-model",
+ "game-base",
  "replay-rows",
  "replay-spool",
  "serde",
@@ -12087,7 +12094,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "engine-reference-values",
- "game-model",
+ "game-base",
  "replay-rows",
  "replay-rows-air",
  "replay-spool",
@@ -12112,7 +12119,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "engine-reference-values",
- "game-model",
+ "game-base",
  "replay-rows",
  "replay-rows-economy",
  "replay-spool",
@@ -12149,7 +12156,7 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "engine-reference-values",
- "game-model",
+ "game-base",
  "replay-rows",
  "replay-rows-land",
  "replay-rows-weather",
@@ -12214,7 +12221,7 @@ name = "replay-rows-wars"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "game-model",
+ "game-base",
  "replay-rows",
  "replay-rows-wars",
  "replay-spool",
@@ -12226,7 +12233,7 @@ name = "replay-rows-weather"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "game-model",
+ "game-base",
  "replay-rows",
  "replay-rows-weather",
  "replay-rows-world",
@@ -12240,7 +12247,7 @@ name = "replay-rows-world"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "game-model",
+ "game-base",
  "replay-rows",
  "replay-rows-world",
  "replay-spool",
@@ -14038,7 +14045,7 @@ dependencies = [
  "engine-native",
  "engine-native-land",
  "engine-native-parts",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "map-content",
  "once_cell",
@@ -14152,7 +14159,7 @@ dependencies = [
  "engine-native-land",
  "engine-occupation",
  "engine-railways",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "job-priority",
  "once_cell",
@@ -14308,7 +14315,7 @@ dependencies = [
  "engine-native-land",
  "engine-native-naval",
  "engine-native-parts",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "once_cell",
  "recorder-derive",
@@ -15166,7 +15173,7 @@ dependencies = [
  "engine-native-land",
  "engine-native-parts",
  "engine-research",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "job-priority",
  "map-content",
@@ -15445,7 +15452,7 @@ dependencies = [
  "dashboard-text",
  "engine-heap",
  "engine-native-land",
- "game-model",
+ "game-base",
  "getrandom 0.4.3",
  "once_cell",
  "recorder-derive",
@@ -16169,7 +16176,7 @@ dependencies = [
 name = "widget-core"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",
@@ -16191,7 +16198,7 @@ dependencies = [
 name = "widget-heat"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",
@@ -16214,7 +16221,7 @@ dependencies = [
 name = "widget-table"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",
@@ -16226,7 +16233,7 @@ dependencies = [
 name = "widget-time-chart"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",
@@ -16238,7 +16245,7 @@ dependencies = [
 name = "widget-timeline"
 version = "0.1.0"
 dependencies = [
- "game-model",
+ "game-base",
  "proptest",
  "scene-marks",
  "scene-style",
