@@ -38,6 +38,8 @@ pub const REFUSED: &str = "refused";
 pub const FRAME: &str = "frame";
 pub const DETAIL: &str = "detail window";
 pub const FLAGS: &str = "flags";
+pub const DETECT: &str = "folder detection";
+pub const FOLDERS_NOT_FOUND: &str = "BattlePlan couldn’t find the game or Paradox user folder automatically. Choose them below.";
 pub const BACKDROP_IMAGE: &str = "backdrop image";
 pub const NO_IMAGE_BACKDROP: &str = "The backdrop image is stored, but the renderer can’t draw an image backdrop yet, so the backdrop is solid.";
 pub const SCRAMBLE_MULTIPLIER: u64 = 6364136223846793005;
@@ -159,6 +161,7 @@ pub enum Done {
     BakeExited { token: Token, exit: app_state::bake::Exit },
     Watching { folder: PathBuf, result: Result<crate::watch::Watcher, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
+    Detected(crate::detect::Detected),
     Chosen { job: Option<app_state::files::Job> },
     Backdrop { name: String, result: Result<(), String> },
     Art(crate::art::Done),
@@ -405,20 +408,54 @@ fn pixels(rect: egui::Rect, pixels_per_point: f32) -> scene_marks::Rect {
     scene_marks::Rect::new(r.min.x.round(), r.min.y.round(), r.max.x.round(), r.max.y.round())
 }
 
+fn safe_detected(found: crate::detect::Detected, roots: &[PathBuf], session: &app_state::settings::Folders) -> crate::detect::Detected {
+    let safe = |path: PathBuf, pick: fn(&mut app_state::settings::Folders, PathBuf)| {
+        let mut check = app_state::settings::Folders::default();
+        pick(&mut check, path.clone());
+        let protection = crate::publish::Protection::of(Vec::new(), &check, session);
+        crate::publish::holding(roots, &protection).is_none().then_some(path)
+    };
+    crate::detect::Detected {
+        game: found.game.and_then(|path| safe(path, |folders, p| folders.game = Some(p))),
+        user: found.user.and_then(|path| safe(path, |folders, p| folders.user = Some(p))),
+    }
+}
+
 impl Shell {
     pub fn new(gpu: Gpu, folders: Folders, overrides: &Overrides, size: [u32; 2], pixels_per_point: f32, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
         let documents = &folders.documents;
         let update_data = platform::data_dir().unwrap_or_else(|_| folders.data.clone());
         let updates = crate::update_host::UpdateHost::headless(update_data, Arc::clone(&wake));
+        let session_folders = app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() };
+        let settings_restored: Restored<app_state::settings::Settings> = restored(&documents.settings);
+        let saved_folders = match &settings_restored {
+            Restored::Read(saved) => saved.folders.without(&overrides.set_aside),
+            Restored::Missing | Restored::Unreadable(_) => app_state::settings::Folders::default(),
+        };
+        let effective_folders = session_folders.over(&saved_folders);
+        let auto_detected = if !folders.explicit_data
+            && matches!(&settings_restored, Restored::Missing | Restored::Read(_))
+            && (effective_folders.game.is_none() || effective_folders.user.is_none())
+        {
+            let found = safe_detected(crate::detect::detect_folders(documents.settings.parent()), &folders.roots, &session_folders);
+            crate::detect::Detected {
+                game: found.game.filter(|_| effective_folders.game.is_none()),
+                user: found.user.filter(|_| effective_folders.user.is_none()),
+            }
+        } else {
+            crate::detect::Detected::default()
+        };
+        let content_ready = (effective_folders.game.is_some() || auto_detected.game.is_some())
+            && (effective_folders.user.is_some() || auto_detected.user.is_some());
         let start = Start {
             catalogue: crate::catalogue::build(),
             pages: restored(&documents.layouts),
-            settings: restored(&documents.settings),
-            session: app_state::settings::Folders { game: overrides.game.clone(), user: overrides.user.clone(), recordings: overrides.library.clone() },
+            settings: settings_restored,
+            session: session_folders,
             set_aside: overrides.set_aside.clone(),
             notes: restored(&documents.notes),
             updates_off: crate::update_host::initial_disabled(),
-            content_ready: true,
+            content_ready,
             launch: overrides.launch.clone(),
             built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
             paths: if cfg!(windows) { app_state::settings::PathSyntax::Windows } else { app_state::settings::PathSyntax::Unix },
@@ -553,6 +590,16 @@ impl Shell {
             shell.execute(effect, &mut queue);
         }
         shell.drain(queue);
+        if !auto_detected.is_empty() {
+            let mut next = shell.app.settings().value().clone();
+            if next.folders.game.is_none() {
+                next.folders.game = auto_detected.game;
+            }
+            if next.folders.user.is_none() {
+                next.folders.user = auto_detected.user;
+            }
+            shell.act(AppEvent::Settings(next));
+        }
         if let app_state::settings::BackdropKind::Image(name) = &shell.app.settings().value().appearance.backdrop.kind {
             shell.check_backdrop(name.clone());
         }
@@ -1172,6 +1219,21 @@ impl Shell {
                 Act::PickFolder(folder) => {
                     let start = folder.get(self.app.settings().value()).cloned();
                     self.pool.run(move || Done::Picked { folder, path: crate::io::pick_folder(folder.label(), start.as_deref()) }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
+                }
+                Act::DetectFolders => {
+                    let config_dir = self.folders.documents.settings.parent().map(Path::to_path_buf);
+                    let explicit_data = self.folders.explicit_data;
+                    self.pool.run(
+                        move || {
+                            let found = if explicit_data {
+                                config_dir.as_deref().map(crate::detect::from_content_json).unwrap_or_default()
+                            } else {
+                                crate::detect::detect_folders(config_dir.as_deref())
+                            };
+                            Done::Detected(found)
+                        },
+                        |why| panicked(DETECT, why, Done::Detected(crate::detect::Detected::default())),
+                    );
                 }
             }
         }
@@ -3395,6 +3457,30 @@ impl Shell {
                 self.step(AppEvent::Settings(next), &mut queue);
             }
             Done::Picked { path: None, .. } => {}
+            Done::Detected(found) => {
+                let safe = safe_detected(found, &self.folders.roots, self.app.session());
+                if safe.is_empty() {
+                    self.post(About::Fact(DETECT.into()), FOLDERS_NOT_FOUND.into(), Dismissal::ByUser);
+                } else {
+                    let mut next = self.app.settings().value().clone();
+                    let mut changed = false;
+                    if let Some(game) = safe.game
+                        && next.folders.game.as_ref() != Some(&game)
+                    {
+                        next.folders.game = Some(game);
+                        changed = true;
+                    }
+                    if let Some(user) = safe.user
+                        && next.folders.user.as_ref() != Some(&user)
+                    {
+                        next.folders.user = Some(user);
+                        changed = true;
+                    }
+                    if changed {
+                        self.step(AppEvent::Settings(next), &mut queue);
+                    }
+                }
+            }
             Done::Held => {}
             Done::CacheSize { visit, result } if visit == self.diagnostics_visit => {
                 self.cache = Some(match result {
