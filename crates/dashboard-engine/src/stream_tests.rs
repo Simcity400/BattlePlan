@@ -784,7 +784,7 @@ fn scores_with_darkness(branch: Span, keys: u64, gaps: &[(i32, i32)], blind: &[(
         } else {
             out.lit();
             for key in 0..keys {
-                out.set((100 + key) << 32, Reading::Value(score(key, hour)));
+                out.set(views::series::part_key(100 + key, native_world::score::PART_TOTAL), Reading::Value(score(key, hour)));
             }
         }
         let mut bytes = Vec::new();
@@ -869,7 +869,7 @@ fn the_game_score_chart_and_the_subjects_timeline_play_from_stored_streams_with_
     assert!(recorded.flags & widget_core::model::series::flag::MISSING != 0 && recorded.flags & widget_core::model::series::flag::VALUE != 0, "the partly blind bucket says it is partly not recorded");
     assert!(chart_model.gap_spans().iter().all(|g| g.reason == GAP || g.reason.contains("read only in part")), "each gap says why");
     assert_eq!(**chart_model, *native_world_chart(&shown, hour), "the stepped chart is its window projected at the hour");
-    let Some(widget_time_chart::Answer::At { value: said, .. }) = chart_model.answer(&widget_core::model::RowKey::from("100"), hour) else { panic!("country 100 has a score at {hour}") };
+    let Some(widget_time_chart::Answer::At { value: said, .. }) = chart_model.answer(&widget_core::model::RowKey::new(views::series::line_key(views::series::part_key(100, native_world::score::PART_TOTAL))), hour) else { panic!("country 100 has a score at {hour}") };
     assert_eq!(said.measured(), Some(widget_core::Fixed::new(i128::from(score(0, hour)), native_world::score::TOTAL.decimals).unwrap()), "a stored score is the game's points times 100,000, and the chart says the points");
     let runs = page.panel_of::<Timeline>(1).unwrap().model().unwrap();
     let (window, _) = page.hosted(1).shows().unwrap();
