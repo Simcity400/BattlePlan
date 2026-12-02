@@ -812,6 +812,18 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
         }
     }
 
+    fn gui_icon_sprite(&self, window: &str, icon: &str) -> Result<Option<String>, String> {
+        let guis = self.guis()?;
+        let mut warnings = Vec::new();
+        content_reader_gui::gui::native::window_icon_sprite(guis, window, icon, &mut warnings)
+            .map(Some)
+            .map_err(|error| error.to_string())
+    }
+
+    fn leader_trait_required(&self, token: &str) -> Result<Option<i32>, String> {
+        Ok(self.leaders()?.traits.get(token).map(|trait_def| trait_def.required_experience()))
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher) {
         let language = recorded_language(self.source.replay_ref());
         hash.update(b"recorded-definitions/v1");
@@ -1078,12 +1090,13 @@ mod tests {
                         buttonType = { name = \"low_prio\" pdx_tooltip = \"ZZ_PRIO_LOW\" }\n\
                         buttonType = { name = \"medium_prio\" pdx_tooltip = \"ZZ_PRIO_MED\" }\n\
                         buttonType = { name = \"high_prio\" pdx_tooltip = \"ZZ_PRIO_HIGH\" }\n\
+                        iconType = { name = \"zz_skill_bg\" spriteType = \"GFX_zz_skill\" }\n\
                     } }\n",
                 ),
                 ("common/idea_tags/zz.txt", "idea_categories = { zz_cabinet = { slot = zz_minister } }"),
                 ("common/ideas/zz.txt", "ideas = { zz_minister = { zz_charter_idea = { } zz_unnamed_counsel = { } } }"),
                 ("common/names/00_zz.txt", "default = { male = { names = { \"Tarin\" } surnames = { \"Vex\" } } }"),
-                ("common/unit_leader/00_zz.txt", "leader_traits = { zz_keen_eye = { type = land } }"),
+                ("common/unit_leader/00_zz.txt", "leader_traits = { zz_keen_eye = { type = land cost = 500 } }"),
                 ("common/decisions/categories/zz.txt", "ZZ_ACTS = { }"),
                 ("common/decisions/zz.txt", "ZZ_ACTS = { zz_muster_act = { allowed = { always = yes } } }"),
                 (
@@ -1137,6 +1150,8 @@ mod tests {
         assert_eq!(defs.gui_button_tooltip("military_deployment_conveyor_view", "low_prio").unwrap().as_deref(), Some("ZZ_PRIO_LOW"));
         assert_eq!(defs.gui_button_tooltip("military_deployment_conveyor_view", "high_prio").unwrap().as_deref(), Some("ZZ_PRIO_HIGH"));
         assert!(defs.gui_button_tooltip("military_deployment_conveyor_view", "zz_no_button").is_err());
+        assert_eq!(defs.gui_icon_sprite("military_deployment_conveyor_view", "zz_skill_bg").unwrap().as_deref(), Some("GFX_zz_skill"));
+        assert!(defs.gui_icon_sprite("military_deployment_conveyor_view", "zz_no_icon").is_err());
 
         let query = |token, tag| dataset::definitions::IdeaNameQuery {
             token,
@@ -1155,6 +1170,8 @@ mod tests {
         assert_eq!(defs.leader_trait_name_key("zz_keen_eye", "KQA").unwrap().as_deref(), Some("KQA_zz_keen_eye"));
         assert_eq!(defs.leader_trait_name_key("zz_keen_eye", "ZZB").unwrap().as_deref(), Some("zz_keen_eye"));
         assert_eq!(defs.leader_trait_name_key("zz_absent", "KQA").unwrap(), None);
+        assert_eq!(defs.leader_trait_required("zz_keen_eye").unwrap(), Some(500));
+        assert_eq!(defs.leader_trait_required("zz_absent").unwrap(), None);
 
         assert_eq!(defs.decision_name_key("zz_muster_act", "KQA", "KQA_COS", "zz_solar").unwrap().as_deref(), Some("KQA_COS_zz_muster_act_zz_solar"));
         assert_eq!(defs.decision_name_key("zz_muster_act", "KQA", "", "zz_lunar").unwrap().as_deref(), Some("KQA_zz_muster_act"));

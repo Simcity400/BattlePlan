@@ -224,6 +224,14 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn gui_icon_sprite(&self, _window: &str, _icon: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn leader_trait_required(&self, _token: &str) -> Result<Option<i32>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn digest(&self, hash: &mut Hasher);
 }
 
@@ -395,6 +403,14 @@ impl Definitions {
         self.source()?.faction_goal_icon(goal)
     }
 
+    pub fn gui_icon_sprite(&self, window: &str, icon: &str) -> Result<Option<String>, String> {
+        self.source()?.gui_icon_sprite(window, icon)
+    }
+
+    pub fn leader_trait_required(&self, token: &str) -> Result<Option<i32>, String> {
+        self.source()?.leader_trait_required(token)
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         match &self.backing {
             Backing::Unavailable(reason) => {
@@ -559,6 +575,8 @@ mod tests {
         assert!(unopened.leader_trait_name_key("zz_trait", "ZZA").unwrap_err().contains("not opened"));
         assert!(unopened.decision_name_key("zz_dec", "ZZA", "", "").unwrap_err().contains("not opened"));
         assert!(unopened.faction_goal_icon("zz_goal").unwrap_err().contains("not opened"));
+        assert!(unopened.gui_icon_sprite("zz_win", "zz_icon").unwrap_err().contains("not opened"));
+        assert!(unopened.leader_trait_required("zz_trait").unwrap_err().contains("not opened"));
     }
 
     #[test]

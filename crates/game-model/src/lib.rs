@@ -51,3 +51,4 @@ pub mod nuclear_strikes;
 pub mod special_projects;
 pub mod subjects;
 pub mod war_transitions;
+pub mod leader_career;

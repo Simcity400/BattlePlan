@@ -4,10 +4,10 @@ use dataset::State;
 use views::common::COUNTRIES;
 use views::{Beside, Family, Options, Param, Population, Program, Read, View};
 use widget_core::model::{Cell, Table, Valid};
-use widget_core::{Direction, Format, Reason, Text, TextValue, Value};
-use widget_table::{Icon, TableBuilder, TableModel, Who};
+use widget_core::{Art, Direction, Format, Reason, Text, TextValue, Value};
+use widget_table::{Icon, Kind, TableBuilder, TableModel, Who};
 
-use crate::leaders::{LEADERS, PARENT};
+use crate::leaders::{LEADERS, PARENT, SKILL_PARENT};
 
 const ABSENT: &str = "The dataset holds no value here for this commander at this hour.";
 const MISSING: &str = "The dataset holds no commanders";
@@ -42,20 +42,27 @@ fn tag_of(text: &TextValue) -> Option<&str> {
     text.text().map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag))
 }
 
-fn icons(t: &Table, columns: &[usize; 3]) -> HashMap<String, Vec<Icon>> {
+fn icons(t: &Table, columns: &[usize; 3]) -> (HashMap<String, Vec<Icon>>, HashMap<String, Art>) {
     let [parent, name, art] = *columns;
-    let mut out: HashMap<String, Vec<Icon>> = HashMap::new();
+    let mut traits: HashMap<String, Vec<Icon>> = HashMap::new();
+    let mut skill_sprites: HashMap<String, Art> = HashMap::new();
     for row in 0..t.len() {
         let Cell::Text(TextValue::Known(of)) = t.cell(row, parent) else { continue };
         let Cell::Art(art) = t.cell(row, art) else { continue };
+        if of.as_str() == SKILL_PARENT {
+            if let Cell::Text(TextValue::Known(key)) = t.cell(row, name) {
+                skill_sprites.insert(key.as_str().to_owned(), art.clone());
+            }
+            continue;
+        }
         let named = match t.cell(row, name) {
             Cell::Text(text) => text.text().cloned().or_else(|| Text::new(&*art.short).ok()),
             _ => None,
         };
         let name = named.unwrap_or_else(|| Text::new(NO_TRAITS_NAMED).expect("fixed text"));
-        out.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name, count: None });
+        traits.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name, count: None });
     }
-    out
+    (traits, skill_sprites)
 }
 
 pub fn commanders(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
@@ -66,15 +73,21 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
     let figures = ["skill", "attack", "defense", "third", "fourth"].map(at);
     let [won, lost] = ["won", "lost"].map(at);
     let (won, lost) = (won?, lost?);
+    let (mut held, skill_sprites) = icons(t, &[parent, name, art]);
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
+    b.media_rows();
     let who = b.who("commander", "Commander").pinned().id();
     let flags = b.flags("country", "Country").id();
     let mut skills = Vec::with_capacity(figures.len());
     for c in figures {
         let c = c?;
         let spec = &t.columns()[c];
-        skills.push((c, b.figure(&spec.key, &spec.label, Format::Integer).absent(absent.clone()).id()));
+        let mut col = b.figure_as(&spec.key, &spec.label, Format::Integer, Kind::Skill).absent(absent.clone());
+        if let Some(sprite) = skill_sprites.get(&*spec.key) {
+            col = col.icon(sprite.clone());
+        }
+        skills.push((c, col.id()));
     }
     let strip = b.icons("traits", "Traits").unsortable().id();
     let won_col = b.figure("won", &t.columns()[won].label, Format::Integer).absent(absent.clone()).id();
@@ -85,7 +98,6 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
         b.warn(&why);
     }
     let chosen = options.countries(COUNTRIES.name);
-    let mut held = icons(t, &[parent, name, art]);
     for row in 0..t.len() {
         if !matches!(t.cell(row, parent), Cell::Empty) {
             continue;
@@ -97,6 +109,9 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
         }
         let key = t.rows()[row].key.as_str();
         let mut commander = Who::new(text(t, row, name));
+        if let Cell::Art(portrait) = t.cell(row, art) {
+            commander = commander.art(portrait.clone());
+        }
         if let Some(rank) = text(t, row, rank).text() {
             commander = commander.note(rank.as_str());
         }
