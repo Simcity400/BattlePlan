@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
-use replay_data::rows::{AceDeath, TableId};
+use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
+use replay_data::rows::{AceDeath, AirAcePresentation, TableId};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
@@ -22,18 +23,18 @@ pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The ki
 
 pub static ACES: Descriptor = Descriptor {
     name: "air.aces",
-    version: 1,
+    version: 2,
     title: "Aces",
     shape: Shape::Table,
-    key: "One row per recorded ace (ace#<id>) with name, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status and killer",
-    columns: &[NAME, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, WING, AIRCRAFT, AIRCRAFT_ART, SINCE, STATUS, KILLER],
+    key: "One row per recorded ace (ace#<id>) with name, portrait, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status and killer",
+    columns: &[NAME, ART, CALLSIGN, COUNTRY, COUNTRY_TAG, FLAG, WING, AIRCRAFT, AIRCRAFT_ART, SINCE, STATUS, KILLER],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused while TagHolders or AirAces is not complete; ace full names are partial because ACE_FULL_NAME template formatting is not in dataset::Names yet; an ace whose owner country has no link or holder shows its country as not recorded and is counted as unplaced; wing name and aircraft show as not recorded naming the refusal when AirWings or WingEquipment is not complete; ace portraits are not included because sprite-catalogue lookup is not in Facts",
+    missing: "The hour is refused while TagHolders or AirAces is not complete; ace full names format through ACE_FULL_NAME in the recording's names and fall back to partial given+surname with why when unavailable; ace portraits resolve through the recording's sprite catalogue and are empty when unresolved; an ace whose owner country has no link or holder shows its country as not recorded and is counted as unplaced; wing name and aircraft show as not recorded naming the refusal when AirWings or WingEquipment is not complete",
 };
 
-const ACE_FIELDS: [&str; 7] = ["country", "assigned_wing", "alive", "death", "name", "surname", "callsign"];
+const ACE_FIELDS: [&str; 8] = ["country", "assigned_wing", "alive", "death", "name", "surname", "callsign", "presentation"];
 const DESIGNS_AT: usize = HOLDER_TABLES.len();
 const AIR_ACES: usize = DESIGNS_AT + designs::INPUTS.len();
 const AIR_WINGS: usize = AIR_ACES + 1;
@@ -55,10 +56,9 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::RunStart,
     series: false,
-    open: |_, facts| fold::lent(Aces::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Aces::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
-pub const ACE_FULL_NAME_WHY: &str = "Ace full name order uses ACE_FULL_NAME template formatting, which dataset::Names does not support yet";
 const NO_COUNTRY_LINK: &str = "Ace owner country has no resolved recorded holder at this hour";
 const UNPLACED_WHY: &str = "Some aces could not be placed on a country because their owner country has no resolved holder at this hour";
 const NO_WING_ROW: &str = "Assigned air wing is not recorded at this hour";
@@ -101,7 +101,7 @@ pub fn display_text(bytes: &[u8], what: &str) -> Result<Option<String>, String> 
     Ok(Some(trimmed.to_owned()))
 }
 
-pub fn full_name(first: &[u8], surname: &[u8]) -> TextValue {
+pub fn full_name(first: &[u8], surname: &[u8], names: &Names) -> TextValue {
     let first = match display_text(first, "Ace given name") {
         Ok(value) => value,
         Err(why) => return TextValue::NotRecorded(reason(&why)),
@@ -110,10 +110,65 @@ pub fn full_name(first: &[u8], surname: &[u8]) -> TextValue {
         Ok(value) => value,
         Err(why) => return TextValue::NotRecorded(reason(&why)),
     };
-    match (first, surname) {
-        (Some(first), Some(surname)) => partial_text(&format!("{first} {surname}"), ACE_FULL_NAME_WHY),
-        (Some(one), None) | (None, Some(one)) => partial_text(&one, ACE_FULL_NAME_WHY),
-        (None, None) => TextValue::NotRecorded(reason("Ace name is not recorded")),
+    let fallback = match (&first, &surname) {
+        (Some(f), Some(s)) => format!("{f} {s}"),
+        (Some(one), None) | (None, Some(one)) => one.clone(),
+        (None, None) => return TextValue::NotRecorded(reason("Ace name is not recorded")),
+    };
+    let f = first.as_deref().unwrap_or("");
+    let s = surname.as_deref().unwrap_or("");
+    match names.format("ACE_FULL_NAME", &[("NAME", Arg::Text(f)), ("SUR", Arg::Text(s))]) {
+        Ok(Some(formatted)) => match Text::new(formatted.trim()) {
+            Ok(text) => TextValue::Known(text),
+            Err(_) => partial_text(&fallback, "ACE_FULL_NAME formatted to blank text"),
+        },
+        Ok(None) => partial_text(&fallback, "ACE_FULL_NAME is absent from the recording's names"),
+        Err(why) => partial_text(&fallback, &why),
+    }
+}
+
+fn ace_portrait(tag: Option<&str>, entry: &AceEntry, definitions: &Definitions) -> Cell {
+    let Some(tag) = tag else { return Cell::Empty };
+    let Ok(name) = std::str::from_utf8(&entry.name) else { return Cell::Empty };
+    let Ok(surname) = std::str::from_utf8(&entry.surname) else { return Cell::Empty };
+    let direct = format!("GFX_{tag}_ace_{name}_{surname}");
+    match definitions.sprite(&direct) {
+        Ok(Some(_)) => return Cell::Art(dataset::art::sprite(&direct, tag)),
+        Ok(None) => {}
+        Err(_) => return Cell::Empty,
+    }
+    let Ok(Some(pres)) = &entry.presentation else { return Cell::Empty };
+    let Some(pool) = &pres.portrait else { return Cell::Empty };
+    let mut culture_pool: Vec<String> = Vec::new();
+    if pool.cached.is_none() {
+        let Some(culture) = pool.culture.as_deref().and_then(|b| std::str::from_utf8(b).ok()) else {
+            return Cell::Empty;
+        };
+        let gender = if pres.gender == 0 { "m" } else { "f" };
+        for index in 0..256 {
+            let candidate = format!("GFX_{culture}_ace_{gender}_{index}");
+            match definitions.sprite(&candidate) {
+                Ok(Some(_)) => culture_pool.push(candidate),
+                Ok(None) => break,
+                Err(_) => return Cell::Empty,
+            }
+        }
+    }
+    if culture_pool.is_empty() {
+        let Some(key) = pool.cached.as_deref().or(pool.fallback.as_deref()).and_then(|b| std::str::from_utf8(b).ok()) else {
+            return Cell::Empty;
+        };
+        if matches!(definitions.sprite(key), Ok(Some(_))) {
+            Cell::Art(dataset::art::sprite(key, tag))
+        } else {
+            Cell::Empty
+        }
+    } else {
+        let index = pres.pool_index % (culture_pool.len() as i32);
+        match usize::try_from(index).ok().and_then(|at| culture_pool.get(at)) {
+            Some(key) => Cell::Art(dataset::art::sprite(key, tag)),
+            None => Cell::Empty,
+        }
     }
 }
 
@@ -126,10 +181,11 @@ struct AceEntry {
     name: Vec<u8>,
     surname: Vec<u8>,
     callsign: Vec<u8>,
+    presentation: Result<Option<AirAcePresentation>, String>,
 }
 
 struct Fields {
-    ace: [usize; 7],
+    ace: [usize; 8],
     wing_name: usize,
     variant: usize,
 }
@@ -145,6 +201,8 @@ impl Fields {
 }
 
 pub struct Aces {
+    names: Arc<Names>,
+    definitions: Arc<Definitions>,
     shown: Shown<u64>,
     designs: Designs,
     fields: Fields,
@@ -158,10 +216,12 @@ pub struct Aces {
 }
 
 impl Aces {
-    pub fn new(names: Arc<Names>) -> Self {
+    pub fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
+            designs: Designs::new(Arc::clone(&names), DESIGNS_AT),
+            names,
+            definitions,
             shown: Shown::new(state_columns()),
-            designs: Designs::new(names, DESIGNS_AT),
             fields: Fields::new(),
             aces: BTreeMap::new(),
             first_seen: HashMap::new(),
@@ -194,6 +254,11 @@ impl Aces {
             Some(Err(error)) => Err(format!("Ace death record does not decode: {error}")),
             None => Ok(None),
         };
+        let presentation = match input.opaque::<Option<AirAcePresentation>>(f[7], slot) {
+            Some(Ok(pres)) => Ok(pres),
+            Some(Err(error)) => Err(format!("Ace presentation does not decode: {error}")),
+            None => Err("Ace presentation was not recorded".to_owned()),
+        };
         AceEntry {
             country: input.number(f[0], slot).unwrap_or(0) as u32,
             assigned_wing: input.number(f[1], slot).unwrap_or(0) as u64,
@@ -202,6 +267,7 @@ impl Aces {
             name: input.text(f[4], slot).unwrap_or_default().to_vec(),
             surname: input.text(f[5], slot).unwrap_or_default().to_vec(),
             callsign: input.text(f[6], slot).unwrap_or_default().to_vec(),
+            presentation,
         }
     }
 
@@ -449,7 +515,7 @@ impl Fold for Aces {
         }
 
         let entries: Vec<(u64, AceEntry)> = self.aces.iter().map(|(&id, entry)| (id, entry.clone())).collect();
-        let names_by_id: HashMap<u64, TextValue> = entries.iter().map(|(id, entry)| (*id, full_name(&entry.name, &entry.surname))).collect();
+        let names_by_id: HashMap<u64, TextValue> = entries.iter().map(|(id, entry)| (*id, full_name(&entry.name, &entry.surname, &self.names))).collect();
         let mut unplaced = 0_u32;
 
         for (id, entry) in &entries {
@@ -466,6 +532,11 @@ impl Fold for Aces {
                     (Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty, Cell::Empty)
                 }
             };
+            let tag = match &country_tag {
+                Cell::Text(text) => text.text().map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag)),
+                _ => None,
+            };
+            let portrait = ace_portrait(tag, entry, &self.definitions);
             let wing = Cell::Text(self.resolve_wing_name(&wings_in, entry.assigned_wing));
             let (aircraft, aircraft_art) = self.resolve_aircraft(at, held, &wings_in, &equip_in, entry.assigned_wing);
             let since = match self.first_seen.get(id) {
@@ -480,6 +551,7 @@ impl Fold for Aces {
                 RowKey::new(format!("ace#{id}")),
                 vec![
                     Cell::Text(name),
+                    portrait,
                     callsign,
                     country,
                     country_tag,
