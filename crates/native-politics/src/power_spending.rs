@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::definitions::Definitions;
+use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
@@ -59,7 +59,7 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 2,
+    version: 3,
     title: "Power spending",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the stretch's first covered hour",
@@ -95,6 +95,8 @@ const CHAR_FIELDS: [&str; 2] = ["token", "name_token_id"];
 const LEADER_FIELDS: [&str; 1] = ["character_id"];
 const ORG_FIELDS: [&str; 2] = ["token", "name"];
 const MODIFIER_FIELDS: [&str; 2] = ["name_key", "argument"];
+const APPEARANCE_FIELDS: [&str; 3] = ["cosmetic_tag", "name_tag", "original_tag"];
+const PARTY_FIELDS: [&str; 2] = ["is_ruling", "token"];
 
 const COV: usize = 2;
 const PAYMENTS: usize = 3;
@@ -107,6 +109,8 @@ const CHARACTERS: usize = 9;
 const LEADERS: usize = 10;
 const ORGS: usize = 11;
 const MODIFIERS: usize = 12;
+const APPEARANCE: usize = 13;
+const PARTIES: usize = 14;
 
 const COST_MODIFIER_INDEX: u128 = 0x26;
 const IMPROVE_RELATIONS_TOKEN: u32 = 0x2CD7;
@@ -139,6 +143,8 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::UnitLeaders, columns: &LEADER_FIELDS, keyed: true },
         Input { table: TableId::IndustrialOrganisations, columns: &ORG_FIELDS, keyed: true },
         Input { table: TableId::ModifierDefinitions, columns: &MODIFIER_FIELDS, keyed: true },
+        Input { table: TableId::CountryAppearance, columns: &APPEARANCE_FIELDS, keyed: true },
+        Input { table: TableId::PoliticalParties, columns: &PARTY_FIELDS, keyed: false },
     ],
     stored: Stored::Chain,
     seed: Seed::RunStart,
@@ -430,6 +436,8 @@ struct Fields {
     leader: usize,
     org: [usize; 2],
     modifier: [usize; 2],
+    appearance: [usize; 3],
+    party: [usize; 2],
 }
 
 impl Fields {
@@ -446,6 +454,8 @@ impl Fields {
             leader: fold::column(TableId::UnitLeaders, LEADER_FIELDS[0]),
             org: ORG_FIELDS.map(|f| fold::column(TableId::IndustrialOrganisations, f)),
             modifier: MODIFIER_FIELDS.map(|f| fold::column(TableId::ModifierDefinitions, f)),
+            appearance: APPEARANCE_FIELDS.map(|f| fold::column(TableId::CountryAppearance, f)),
+            party: PARTY_FIELDS.map(|f| fold::column(TableId::PoliticalParties, f)),
         }
     }
 }
@@ -574,6 +584,7 @@ pub struct PowerSpending {
     fields: Fields,
     shown: Shown<RowId>,
     holders: HashMap<u32, HolderSpend>,
+    ruling_parties: HashMap<u32, BTreeMap<u32, String>>,
     emitted: HashMap<u32, Vec<RowId>>,
     dirty: BTreeSet<u32>,
     refused: bool,
@@ -589,6 +600,7 @@ impl PowerSpending {
             fields: Fields::new(),
             shown: Shown::new(state_columns()),
             holders: HashMap::new(),
+            ruling_parties: HashMap::new(),
             emitted: HashMap::new(),
             dirty: BTreeSet::new(),
             refused: false,
@@ -598,12 +610,91 @@ impl PowerSpending {
 
     fn reset_stretch(&mut self) {
         self.holders.clear();
+        self.ruling_parties.clear();
         self.emitted.clear();
         self.dirty.clear();
         self.shown.clear();
         self.shown.populate(Population::default());
         self.refused = false;
         self.population = None;
+    }
+
+    fn follow_parties(&mut self, parties: &In<'_>) {
+        if !parties.complete() {
+            self.ruling_parties.clear();
+            return;
+        }
+        let put = |map: &mut HashMap<u32, BTreeMap<u32, String>>, key: u128, token: Option<String>| {
+            let country = (key >> 32) as u32;
+            let party = key as u32;
+            match token {
+                Some(token) => {
+                    map.entry(country).or_default().insert(party, token);
+                }
+                None => {
+                    if let Some(entries) = map.get_mut(&country) {
+                        entries.remove(&party);
+                        if entries.is_empty() {
+                            map.remove(&country);
+                        }
+                    }
+                }
+            }
+        };
+        let read_ruling = |slot: u32| {
+            (parties.number(self.fields.party[0], slot).unwrap_or(0) != 0)
+                .then(|| utf8_nonempty(parties.text(self.fields.party[1], slot)).ok().flatten().map(str::to_owned))
+                .flatten()
+        };
+        if parties.whole || parties.moved {
+            self.ruling_parties.clear();
+            for (slot, key) in parties.rows() {
+                if let Some(token) = read_ruling(slot) {
+                    put(&mut self.ruling_parties, key, Some(token));
+                }
+            }
+        } else {
+            for &(_, key) in parties.deleted() {
+                put(&mut self.ruling_parties, key, None);
+            }
+            for (slot, key) in parties.touched() {
+                put(&mut self.ruling_parties, key, read_ruling(slot));
+            }
+        }
+    }
+
+    fn country_tag<'a>(&self, holders: &'a Holders, slot: u32) -> Option<&'a str> {
+        match holders.holding().holder(slot)? {
+            fold::Holder::One { tag, .. } => Some(tag),
+            fold::Holder::Many(_) => None,
+        }
+    }
+
+    fn country_appearance(&self, holders: &Holders, appearance: &In<'_>, slot: u32, tag: &str) -> (String, String, String) {
+        for id in holders.holding().ids_of_slot(slot) {
+            if let Some(row) = appearance.find(u128::from(id)) {
+                let cosmetic = utf8_nonempty(appearance.text(self.fields.appearance[0], row)).ok().flatten().unwrap_or_default().to_owned();
+                let name_tag = utf8_nonempty(appearance.text(self.fields.appearance[1], row)).ok().flatten().unwrap_or_default().to_owned();
+                let original = appearance
+                    .opaque::<Option<Vec<u8>>>(self.fields.appearance[2], row)
+                    .and_then(Result::ok)
+                    .flatten()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| tag.to_owned());
+                return (cosmetic, name_tag, original);
+            }
+        }
+        (String::new(), String::new(), tag.to_owned())
+    }
+
+    fn ruling_group(&self, holders: &Holders, slot: u32) -> &str {
+        for id in holders.holding().ids_of_slot(slot) {
+            if let Some(token) = self.ruling_parties.get(&id).and_then(|entries| entries.values().next()) {
+                return token.as_str();
+            }
+        }
+        ""
     }
 
     fn refuse(&mut self, why: &str) {
@@ -749,19 +840,79 @@ impl PowerSpending {
         }
     }
 
-    fn defined_name(&self, cause: Option<PowerCause>, token: &str) -> Option<TextValue> {
+    fn defined_name(&self, at: &Hour<'_>, holder: u32, cause: Option<PowerCause>, token: &str) -> Option<TextValue> {
         let unnamed = |why: String| partial_text(token, &why);
+        let holders = at.holders();
+        let appearance = at.input(APPEARANCE);
+        let parties = at.input(PARTIES);
         match cause? {
             PowerCause::Focus => Some(match self.definitions.focus(token) {
                 Ok(Some(focus)) => self.names.text(&focus.name_key),
                 Ok(None) => unnamed(format!("Focus {token} is not defined in the recording's content")),
                 Err(why) => unnamed(why),
             }),
-            PowerCause::Idea => Some(match self.definitions.idea(token) {
-                Ok(Some(idea)) => self.names.text(idea.name_key.as_deref().unwrap_or(token)),
-                Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
-                Err(why) => unnamed(why),
-            }),
+            PowerCause::Idea => {
+                let Some(tag) = self.country_tag(holders, holder) else {
+                    return Some(match self.definitions.idea(token) {
+                        Ok(Some(idea)) if idea.name_key.is_some() => self.names.text(idea.name_key.as_deref().unwrap_or(token)),
+                        Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
+                        Ok(Some(_)) => unnamed(format!("Idea {token}: country identity is unavailable at action hour")),
+                        Err(why) => unnamed(why),
+                    });
+                };
+                if !appearance.complete() {
+                    return Some(match self.definitions.idea(token) {
+                        Ok(Some(idea)) if idea.name_key.is_some() => self.names.text(idea.name_key.as_deref().unwrap_or(token)),
+                        Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
+                        Ok(Some(_)) => unnamed(format!("Idea {token}: country appearance is unavailable ({})", appearance.refusal(TableId::CountryAppearance))),
+                        Err(why) => unnamed(why),
+                    });
+                }
+                let (cosmetic_tag, name_tag, original_or_own_tag) = self.country_appearance(holders, &appearance, holder, tag);
+                let query = IdeaNameQuery {
+                    token,
+                    tag,
+                    slot: holder,
+                    cosmetic_tag: &cosmetic_tag,
+                    name_tag: &name_tag,
+                    original_or_own_tag: &original_or_own_tag,
+                    civil_war: None,
+                };
+                Some(match self.definitions.idea_name(query) {
+                    Ok(Some(IdeaName::Key(key))) => self.names.text(&key),
+                    Ok(Some(IdeaName::Generated(text))) => known_text(&text),
+                    Ok(None) => unnamed(format!("Idea {token} is not defined in the recording's content")),
+                    Err(why) => unnamed(why),
+                })
+            }
+            PowerCause::LeaderTrait => {
+                let Some(tag) = self.country_tag(holders, holder) else {
+                    return Some(unnamed(format!("Leader trait {token}: country identity is unavailable at action hour")));
+                };
+                Some(match self.definitions.leader_trait_name_key(token, tag) {
+                    Ok(Some(key)) => self.names.text(&key),
+                    Ok(None) => unnamed(format!("Leader trait {token} is not defined in the recording's content")),
+                    Err(why) => unnamed(why),
+                })
+            }
+            PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout => {
+                let Some(tag) = self.country_tag(holders, holder) else {
+                    return Some(unnamed(format!("Decision {token}: country identity is unavailable at action hour")));
+                };
+                if !appearance.complete() {
+                    return Some(unnamed(format!("Decision {token}: country appearance is unavailable ({})", appearance.refusal(TableId::CountryAppearance))));
+                }
+                if !parties.complete() {
+                    return Some(unnamed(format!("Decision {token}: political parties are unavailable ({})", parties.refusal(TableId::PoliticalParties))));
+                }
+                let (cosmetic_tag, _, _) = self.country_appearance(holders, &appearance, holder, tag);
+                let ruling_group = self.ruling_group(holders, holder);
+                Some(match self.definitions.decision_name_key(token, tag, &cosmetic_tag, ruling_group) {
+                    Ok(Some(key)) => self.names.text(&key),
+                    Ok(None) => unnamed(format!("Decision {token} is not defined in the recording's content")),
+                    Err(why) => unnamed(why),
+                })
+            }
             _ => None,
         }
     }
@@ -954,8 +1105,12 @@ impl PowerSpending {
                 TextValue::NotRecorded(reason("Diplomatic action token is not identified"))
             };
             append_target(base, target)
-        } else if let Some(name) = token.and_then(|tok| self.defined_name(cause, tok)) {
-            name
+        } else if let Some(name) = token.and_then(|tok| self.defined_name(at, holder, cause, tok)) {
+            if matches!(cause, Some(PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout)) {
+                append_target(name, target)
+            } else {
+                name
+            }
         } else {
             let base = match &token_res {
                 Ok(Some(tok)) => self.names.text(tok),
@@ -1145,6 +1300,8 @@ impl Fold for PowerSpending {
         if at.fresh {
             self.reset_stretch();
         }
+        let parties = at.input(PARTIES);
+        self.follow_parties(&parties);
         let coverage = at.input(COV);
         let payments = at.input(PAYMENTS);
         let days = at.input(DAYS);

@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bake::testing::{Dark, Held};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, Ideology, LeaderTrait, Operation, TokenOf};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Names, Registration, State};
-use native_politics::parties::{ABSENT, DATASET, PARTIES, UNNAMED_PART, part_of};
+use native_politics::parties::{ABSENT, DATASET, PARTIES, UNNAMED_PART, fallback_part, ordered_part};
 use native_politics::ruling_party_view;
 use replay_data::rows::{PoliticalPartyRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
@@ -17,6 +18,36 @@ use widget_core::{Fixed, Reason, TextValue};
 use widget_time_chart::{Answer, Form};
 
 const CUTS: [i32; 2] = [12, 27];
+
+struct PartyDefs;
+
+impl PartyDefs {
+    fn group(token: &str) -> Option<Ideology> {
+        match token {
+            "kral_party" => Some(Ideology { name_key: "kral_party".to_owned(), color: Ok([200, 40, 50]), order: 0 }),
+            "velor_party" => Some(Ideology { name_key: "velor_party".to_owned(), color: Ok([40, 90, 210]), order: 1 }),
+            "sorn_party" => Some(Ideology { name_key: "sorn_party".to_owned(), color: Err("color was not recorded".to_owned()), order: 2 }),
+            _ => None,
+        }
+    }
+}
+
+impl DefinitionSource for PartyDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+    fn ideology(&self, token: &str) -> Result<Option<Ideology>, String> {
+        Ok(Self::group(token))
+    }
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"party-defs/v1");
+    }
+}
 
 fn names() -> Names {
     let mut names = Names::default();
@@ -100,7 +131,7 @@ fn synthetic_campaign() -> Campaign {
         }
     });
     Campaign {
-        facts: Facts { names: Arc::new(names()), ..Facts::default() },
+        facts: Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(PartyDefs))), ..Facts::default() },
         recording,
         stretches: vec![(0, 0, 19), (0, 23, 40)],
         span: Span::new(0, 40).unwrap(),
@@ -161,10 +192,10 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     let series = bake::testing::series(&campaign, reg, &instance);
     let key = views::series::part_key;
 
-    let velor = part_of(b"velor_party");
-    let kral = part_of(b"kral_party");
-    let sorn = part_of(b"sorn_party");
-    let mod_party = part_of(b"tuv_mod_party");
+    let kral = ordered_part(0).unwrap();
+    let velor = ordered_part(1).unwrap();
+    let sorn = ordered_part(2).unwrap();
+    let mod_party = fallback_part(b"tuv_mod_party");
 
     assert_eq!(series.at(0, key(0, velor)), Held::Value(6_000_000));
     assert_eq!(series.at(0, key(0, kral)), Held::Value(4_000_000));
@@ -174,13 +205,19 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     let s0 = &states[&0];
     assert_eq!(s0.missing, None);
     let name_col = s0.table.column(dataset::NAME.key).unwrap();
+    let paint_col = s0.table.column(dataset::PAINT.key).unwrap();
+    let kral_row = s0.table.position(&RowKey::new(format!("#{kral}"))).unwrap();
+    assert_eq!(s0.table.cell(kral_row, name_col), &Cell::Text(known("Kral Front")));
+    assert_eq!(s0.table.cell(kral_row, paint_col), &Cell::Paint(PartyDefs::group("kral_party").unwrap().paint().unwrap()));
     let velor_row = s0.table.position(&RowKey::new(format!("#{velor}"))).unwrap();
     assert_eq!(s0.table.cell(velor_row, name_col), &Cell::Text(known("Velor Coalition")));
+    assert_eq!(s0.table.cell(velor_row, paint_col), &Cell::Paint(PartyDefs::group("velor_party").unwrap().paint().unwrap()));
     let mod_row = s0.table.position(&RowKey::new(format!("#{mod_party}"))).unwrap();
     assert!(matches!(
         s0.table.cell(mod_row, name_col),
         Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "tuv_mod_party" && reason.as_str().contains("tuv_mod_party")
     ));
+    assert_eq!(s0.table.cell(mod_row, paint_col), &Cell::Empty);
 
     assert!(matches!(series.at(10, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("token")));
     let s10 = &states[&10];
@@ -207,6 +244,7 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     let s35 = &states[&35];
     let sorn_row = s35.table.position(&RowKey::new(format!("#{sorn}"))).unwrap();
     assert_eq!(s35.table.cell(sorn_row, name_col), &Cell::Text(known("Sorn Union")));
+    assert_eq!(s35.table.cell(sorn_row, paint_col), &Cell::Empty);
 }
 
 #[test]
@@ -216,7 +254,7 @@ fn politics_parties_stored_bytes_and_version_pin() {
     let instance = PARTIES.instance(PARTIES.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 1, "7407 bytes 0409688696e63895fa492ffe2fe534a7742db8b94531ae7feac48004b285d5a5");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 2, "PENDING");
 }
 
 #[test]
@@ -225,8 +263,10 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
     assert_eq!((view.kind, view.view, view.title, view.group, view.label), ("ruling-party", "default", "Ruling party", "Politics", "Lines"));
     let Program::TimeChart(stepping) = view.program else { panic!("ruling party is a time chart") };
 
-    let velor = part_of(b"velor_party");
-    let kral = part_of(b"kral_party");
+    let kral = ordered_part(0).unwrap();
+    let velor = ordered_part(1).unwrap();
+    let kral_paint = PartyDefs::group("kral_party").unwrap().paint().unwrap();
+    let velor_paint = PartyDefs::group("velor_party").unwrap().paint().unwrap();
 
     let mut out = SeriesOut::new(ABSENT);
     let hours: Vec<(i32, Vec<u8>)> = (0..=10)
@@ -252,8 +292,8 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
     let mut source = Hours { chunks: vec![chunk], hours, levels };
 
     let mut labels_table = Table::new(PARTIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
-    labels_table.push(RowKey::new(format!("#{velor}")), vec![Cell::Text(known("Velor Coalition")), Cell::Empty, Cell::Empty, Cell::Text(known("velor_party"))]).unwrap();
-    labels_table.push(RowKey::new(format!("#{kral}")), vec![Cell::Text(known("Kral Front")), Cell::Empty, Cell::Empty, Cell::Text(known("kral_party"))]).unwrap();
+    labels_table.push(RowKey::new(format!("#{velor}")), vec![Cell::Text(known("Velor Coalition")), Cell::Paint(velor_paint), Cell::Empty, Cell::Text(known("velor_party"))]).unwrap();
+    labels_table.push(RowKey::new(format!("#{kral}")), vec![Cell::Text(known("Kral Front")), Cell::Paint(kral_paint), Cell::Empty, Cell::Text(known("kral_party"))]).unwrap();
     let party_labels = Arc::new(State::new(labels_table));
 
     let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Read(party_labels)];
@@ -278,6 +318,11 @@ fn ruling_party_view_shows_chosen_countrys_party_shares_named_from_content_and_s
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = (stepping.project)(&chosen, &slice_full, &beside, 10).unwrap();
     assert_eq!((model.spec().form, model.spec().area), (Form::Share, true));
+    let ordered: Vec<&str> = model.looks.rows().iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(ordered, [line(0, kral), line(0, velor)], "ideologies follow authored order");
+    let look_paint = widget_time_chart::LOOK_COLS.paint;
+    assert_eq!(model.looks.cell(0, look_paint), &Cell::Paint(kral_paint));
+    assert_eq!(model.looks.cell(1, look_paint), &Cell::Paint(velor_paint));
     assert_eq!(model.name(&RowKey::new(line(0, velor))).and_then(TextValue::text).map(|t| t.as_str()), Some("Velor Coalition"));
     assert_eq!(model.name(&RowKey::new(line(0, kral))).and_then(TextValue::text).map(|t| t.as_str()), Some("Kral Front"));
     assert_eq!(
