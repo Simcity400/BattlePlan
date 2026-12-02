@@ -43,6 +43,7 @@ engine-heap.workspace = true
 platform.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
+replay.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-recording.workspace = true
