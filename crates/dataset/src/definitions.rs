@@ -123,6 +123,16 @@ pub struct IdeaNameQuery<'a> {
     pub civil_war: Option<bool>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct NamingLook {
+    pub tag: String,
+    pub name_tag: Vec<u8>,
+    pub cosmetic_tag: Vec<u8>,
+    pub leader_ideology: Vec<u8>,
+    pub ruling_group: Option<Vec<u8>>,
+    pub autonomy: Option<Vec<u8>>,
+}
+
 pub type Hasher = blake3::Hasher;
 
 pub type TokenOf<'a> = dyn FnMut(&[u8]) -> Result<Option<u32>, String> + 'a;
@@ -221,6 +231,14 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn faction_goal_icon(&self, _goal: &str) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn country_name_with(&self, _chain: &[NamingLook], _suffix: &str) -> Result<String, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn war_goal_name_prefix(&self, _goal_type: &str) -> Result<String, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -395,6 +413,14 @@ impl Definitions {
         self.source()?.faction_goal_icon(goal)
     }
 
+    pub fn country_name_with(&self, chain: &[NamingLook], suffix: &str) -> Result<String, String> {
+        self.source()?.country_name_with(chain, suffix)
+    }
+
+    pub fn war_goal_name_prefix(&self, goal_type: &str) -> Result<String, String> {
+        self.source()?.war_goal_name_prefix(goal_type)
+    }
+
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         match &self.backing {
             Backing::Unavailable(reason) => {
@@ -559,6 +585,8 @@ mod tests {
         assert!(unopened.leader_trait_name_key("zz_trait", "ZZA").unwrap_err().contains("not opened"));
         assert!(unopened.decision_name_key("zz_dec", "ZZA", "", "").unwrap_err().contains("not opened"));
         assert!(unopened.faction_goal_icon("zz_goal").unwrap_err().contains("not opened"));
+        assert!(unopened.country_name_with(&[NamingLook { tag: "ZZA".into(), ..NamingLook::default() }], "_ADJ").unwrap_err().contains("not opened"));
+        assert!(unopened.war_goal_name_prefix("zz_claim").unwrap_err().contains("not opened"));
     }
 
     #[test]
