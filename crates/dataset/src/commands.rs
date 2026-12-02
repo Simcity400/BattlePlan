@@ -388,7 +388,7 @@ fn merge_intervals<T: Ord + Copy>(intervals: &mut Vec<(T, T)>) {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Commands {
+struct CommandsInner {
     unavailable: Option<String>,
     recorded: bool,
     covered: Vec<(i32, i32)>,
@@ -396,9 +396,61 @@ pub struct Commands {
     placements: Vec<(u32, Vec<(i32, Placement)>)>,
 }
 
+type CommandsLoader = dyn Fn() -> CommandsInner + Send + Sync;
+
+enum CommandsBacking {
+    Ready(CommandsInner),
+    Lazy {
+        cell: std::sync::OnceLock<CommandsInner>,
+        load: std::sync::Arc<CommandsLoader>,
+    },
+}
+
+pub struct Commands {
+    backing: CommandsBacking,
+}
+
+impl Default for Commands {
+    fn default() -> Self {
+        Self { backing: CommandsBacking::Ready(CommandsInner::default()) }
+    }
+}
+
+impl Clone for Commands {
+    fn clone(&self) -> Self {
+        match &self.backing {
+            CommandsBacking::Ready(inner) => Self { backing: CommandsBacking::Ready(inner.clone()) },
+            CommandsBacking::Lazy { cell, load } => match cell.get() {
+                Some(inner) => Self { backing: CommandsBacking::Ready(inner.clone()) },
+                None => Self { backing: CommandsBacking::Lazy { cell: std::sync::OnceLock::new(), load: std::sync::Arc::clone(load) } },
+            },
+        }
+    }
+}
+
+impl std::fmt::Debug for Commands {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.backing {
+            CommandsBacking::Ready(inner) => inner.fmt(f),
+            CommandsBacking::Lazy { cell, .. } => match cell.get() {
+                Some(inner) => inner.fmt(f),
+                None => f.write_str("Commands::Lazy(unloaded)"),
+            },
+        }
+    }
+}
+
+impl PartialEq for Commands {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner() == other.inner()
+    }
+}
+
+impl Eq for Commands {}
+
 impl Commands {
     pub fn unavailable(reason: impl Into<String>) -> Self {
-        Self { unavailable: Some(reason.into()), ..Self::default() }
+        Self { backing: CommandsBacking::Ready(CommandsInner { unavailable: Some(reason.into()), ..CommandsInner::default() }) }
     }
 
     pub fn new(recorded: bool, timelines: Vec<TimelineInput>, mut placements: Vec<(u32, Vec<(i32, Placement)>)>) -> Self {
@@ -408,27 +460,59 @@ impl Commands {
         for (_, runs) in &mut placements {
             runs.sort_unstable_by_key(|(hour, _)| *hour);
         }
-        Self { unavailable: None, recorded, covered, timelines, placements }
+        Self { backing: CommandsBacking::Ready(CommandsInner { unavailable: None, recorded, covered, timelines, placements }) }
+    }
+
+    pub fn lazy(load: impl Fn() -> Self + Send + Sync + 'static) -> Self {
+        Self {
+            backing: CommandsBacking::Lazy {
+                cell: std::sync::OnceLock::new(),
+                load: std::sync::Arc::new(move || load().into_inner()),
+            },
+        }
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        match &self.backing {
+            CommandsBacking::Ready(_) => true,
+            CommandsBacking::Lazy { cell, .. } => cell.get().is_some(),
+        }
+    }
+
+    fn into_inner(self) -> CommandsInner {
+        match self.backing {
+            CommandsBacking::Ready(inner) => inner,
+            CommandsBacking::Lazy { cell, load } => cell.into_inner().unwrap_or_else(|| load()),
+        }
+    }
+
+    fn inner(&self) -> &CommandsInner {
+        match &self.backing {
+            CommandsBacking::Ready(inner) => inner,
+            CommandsBacking::Lazy { cell, load } => cell.get_or_init(|| load()),
+        }
     }
 
     pub fn unavailable_reason(&self) -> Option<&str> {
-        self.unavailable.as_deref()
+        self.inner().unavailable.as_deref()
     }
 
     pub fn recorded(&self) -> bool {
-        self.recorded
+        self.inner().recorded
     }
 
     pub fn observed(&self, hour: i32) -> bool {
-        let at = self.covered.partition_point(|&(_, end)| end < hour);
-        self.covered.get(at).is_some_and(|&(start, end)| start <= hour && hour <= end)
+        let inner = self.inner();
+        let at = inner.covered.partition_point(|&(_, end)| end < hour);
+        inner.covered.get(at).is_some_and(|&(start, end)| start <= hour && hour <= end)
     }
 
     pub fn placement(&self, raw: u32, hour: i32) -> Result<u32, &str> {
-        let Ok(entry) = self.placements.binary_search_by_key(&raw, |(id, _)| *id) else {
+        let inner = self.inner();
+        let Ok(entry) = inner.placements.binary_search_by_key(&raw, |(id, _)| *id) else {
             return Err(NO_COUNTRY_LINKS);
         };
-        let runs = &self.placements[entry].1;
+        let runs = &inner.placements[entry].1;
         let at = runs.partition_point(|(first, _)| *first <= hour);
         match at.checked_sub(1).and_then(|i| runs.get(i)) {
             Some((_, Placement::Placed(slot))) => Ok(*slot),
@@ -453,7 +537,7 @@ impl Commands {
 
     pub fn clock(&self, hour: i32) -> Vec<ClockReading> {
         let mut out = Vec::new();
-        for (index, timeline) in self.timelines.iter().enumerate() {
+        for (index, timeline) in self.inner().timelines.iter().enumerate() {
             if let Some(reading) = timeline.clock(u32::try_from(index).unwrap_or(u32::MAX), hour) {
                 out.push(reading);
             }
@@ -463,7 +547,7 @@ impl Commands {
 
     pub fn actors(&self, hour: i32) -> Vec<ActorHour<'_>> {
         let mut out = Vec::new();
-        for (index, timeline) in self.timelines.iter().enumerate() {
+        for (index, timeline) in self.inner().timelines.iter().enumerate() {
             if !timeline.contains(hour) {
                 continue;
             }
@@ -513,7 +597,7 @@ impl Commands {
             players: BTreeMap<&'a str, Result<&'a str, &'a str>>,
         }
         let mut by_country: BTreeMap<Key, Acc<'_>> = BTreeMap::new();
-        for timeline in &self.timelines {
+        for timeline in &self.inner().timelines {
             if !timeline.contains(hour) {
                 continue;
             }
@@ -592,13 +676,14 @@ impl Commands {
     }
 
     pub fn memory_bytes(&self) -> usize {
+        let inner = self.inner();
         size_of::<Self>()
-            + self.unavailable.as_ref().map_or(0, String::capacity)
-            + self.covered.capacity() * size_of::<(i32, i32)>()
-            + self.timelines.capacity() * size_of::<Timeline>()
-            + self.timelines.iter().map(|t| t.memory_bytes() - size_of::<Timeline>()).sum::<usize>()
-            + self.placements.capacity() * size_of::<(u32, Vec<(i32, Placement)>)>()
-            + self
+            + inner.unavailable.as_ref().map_or(0, String::capacity)
+            + inner.covered.capacity() * size_of::<(i32, i32)>()
+            + inner.timelines.capacity() * size_of::<Timeline>()
+            + inner.timelines.iter().map(|t| t.memory_bytes() - size_of::<Timeline>()).sum::<usize>()
+            + inner.placements.capacity() * size_of::<(u32, Vec<(i32, Placement)>)>()
+            + inner
                 .placements
                 .iter()
                 .map(|(_, runs)| {
@@ -766,5 +851,29 @@ mod tests {
         let countries_101 = commands.countries(101);
         assert!(countries_101[0].pause_unknown);
         assert!(commands.memory_bytes() > 0);
+    }
+
+    #[test]
+    fn lazy_commands_builds_only_on_first_read() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let lazy = Commands::lazy(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Commands::new(true, Vec::new(), Vec::new())
+        });
+        assert!(!lazy.is_loaded());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let _ = format!("{lazy:?}");
+        let cloned = lazy.clone();
+        assert!(!lazy.is_loaded());
+        assert!(!cloned.is_loaded());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(lazy.recorded());
+        assert!(lazy.is_loaded());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(lazy.recorded());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

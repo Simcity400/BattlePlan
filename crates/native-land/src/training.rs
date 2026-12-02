@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
-use replay_data::rows::TableId;
+use replay_data::rows::{LocalSubunitRequirement, TableId, TemplateSubunit};
 use widget_core::model::{Cell, Column, RowKey};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
@@ -16,15 +17,17 @@ pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "On an orde
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "On an order's row, its template's counter, drawn from the installed game; empty on a division's row");
 pub const DIVISIONS: ColumnSpec = ColumnSpec::new("divisions", CellKind::Value, "On an order's row, the divisions training in parallel under it; not applicable on a division's row").label("Divisions").unit("divisions");
 pub const TRAINING: ColumnSpec = ColumnSpec::new("training", CellKind::Value, "On a division's row, its training as a share of its maximum, in percentage points, five decimals; not applicable on an order's row").label("Training").unit("%").decimals(5);
+pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Value, "On a division's row, held equipment capped at the template's need per archetype as a share of the template's total need, in percentage points, five decimals; not applicable on an order's row or when the template needs no equipment").label("Equipment").unit("%").decimals(5);
 pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "Manpower the division holds, the sum of its recorded available entries as the game adds them; on an order's row, the sum over its divisions").label("Manpower").unit("men");
 pub const NEEDED: ColumnSpec = ColumnSpec::new("needed", CellKind::Value, "Manpower the division still needs, the sum of its recorded needed entries; on an order's row, the sum over its divisions").label("Manpower needed").unit("men");
+pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Text, "On an order's row, its recorded deployment priority named through the recording's interface definitions and localisation; not applicable on a division's row").label("Priority");
 pub const ORDINAL: ColumnSpec = ColumnSpec::new("ordinal", CellKind::Value, "The order's place in its country's training queue, or the division's place in its order, as the game orders them").label("Order");
 
-pub const COLUMNS: [ColumnSpec; 9] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, MANPOWER, NEEDED, ORDINAL];
+pub const COLUMNS: [ColumnSpec; 11] = [COUNTRY, PARENT, NAME, COUNTER, DIVISIONS, TRAINING, EQUIPMENT, MANPOWER, NEEDED, PRIORITY, ORDINAL];
 
 pub static TRAINING_QUEUE: Descriptor = Descriptor {
     name: "land.training",
-    version: 1,
+    version: 2,
     title: "Training queue",
     shape: Shape::Table,
     key: "o<order handle> for each training order of a country a slot holds, and o<order>/l<line handle> for each division training under it",
@@ -32,7 +35,7 @@ pub static TRAINING_QUEUE: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "A figure the recording does not hold is not recorded with its reason, never zero: manpower while DeploymentManpower is not complete, training while a division's maximum is not recorded. A division the game names from its template's name group is shown by its place in the order, partial with that reason. An order whose country has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DeploymentConveyors, DeploymentLines or CountryLinks is not complete or who holds each tag is not known",
+    missing: "A figure the recording does not hold is not recorded with its reason, never zero: manpower while DeploymentManpower is not complete, equipment while DeploymentEquipment, DivisionTemplateIcons, VariantDefinitions, LexicalTokens, local sub-unit requirements or the recording's sub-unit definitions are incomplete, training while a division's maximum is not recorded, priority while the recording's interface definitions do not name it. A division the game names from its template's name group is shown by its place in the order, partial with that reason. An order whose country has no recorded link, or no slot holds, is counted as not placed; the hour is refused, naming why, while DeploymentConveyors, DeploymentLines or CountryLinks is not complete or who holds each tag is not known",
 };
 
 const LINKS: usize = 2;
@@ -41,9 +44,18 @@ const LINES: usize = 4;
 const MANPOWER_ROWS: usize = 5;
 const ROSTER: usize = 6;
 const ICONS: usize = 7;
+const EQUIPMENT_ROWS: usize = 8;
+const LOCAL_SUBUNITS: usize = 9;
+const VARIANTS: usize = 10;
+const LEXICAL: usize = 11;
 
-const ORDER_FIELDS: [&str; 3] = ["country", "template", "ordinal"];
+const ORDER_FIELDS: [&str; 4] = ["country", "template", "ordinal", "priority"];
 const LINE_FIELDS: [&str; 6] = ["conveyor", "ordinal", "training_raw", "max_training_raw", "custom_name", "custom_flag_b"];
+const ICON_FIELDS: [&str; 6] = ["priority_unit", "priority_unit_name", "custom_icon", "subunits", "country", "model_unreadable"];
+const EQUIPMENT_FIELDS: [&str; 2] = ["variant_handle", "amount_raw"];
+
+const CONVEYOR_VIEW: &str = "military_deployment_conveyor_view";
+const PRIORITY_BUTTONS: [&str; 3] = ["low_prio", "medium_prio", "high_prio"];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &TRAINING_QUEUE,
@@ -55,18 +67,24 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::DeploymentLines, columns: &LINE_FIELDS, keyed: true },
         Input { table: TableId::DeploymentManpower, columns: &["amount"], keyed: false },
         Input { table: TableId::DivisionTemplates, columns: &template::NAME_FIELDS, keyed: true },
-        Input { table: TableId::DivisionTemplateIcons, columns: &template::ICON_FIELDS, keyed: true },
+        Input { table: TableId::DivisionTemplateIcons, columns: &ICON_FIELDS, keyed: true },
+        Input { table: TableId::DeploymentEquipment, columns: &EQUIPMENT_FIELDS, keyed: false },
+        Input { table: TableId::CountryLocalSubunits, columns: &["requirements"], keyed: true },
+        Input { table: TableId::VariantDefinitions, columns: &["equipment_token"], keyed: true },
+        Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Training::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Training::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 pub const UNPLACED: &str = "Some training orders are not listed: their country has no recorded link, or no slot holds it, at this hour";
 pub const GENERATED: &str = "The game names this division from its template's name group, which the recording's facts do not give yet";
 pub const SCRIPTED: &str = "This division's name is scripted text, which a table does not evaluate";
 const NO_MAXIMUM: &str = "Maximum training not recorded";
+const NO_EQUIPMENT_NEED: &str = "This template needs no equipment";
+const UNRESOLVED_DESIGN: &str = "A held design's equipment type is unresolved";
 const ON_DIVISION: &str = "Shown on each division";
 const ON_ORDER: &str = "Shown on the order";
 
@@ -85,19 +103,28 @@ pub fn division_name(custom: &[u8], scripted: bool, ordinal: i64) -> TextValue {
 
 pub struct Training {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     shown: Shown<Id>,
     line_order: HashMap<u64, u64>,
     lines: HashMap<u64, BTreeSet<u64>>,
     manpower: HashMap<u64, BTreeMap<(u8, u32), i32>>,
+    equipment: HashMap<u64, BTreeMap<u32, (u64, i64)>>,
     by_template: HashMap<u64, BTreeSet<u64>>,
     templates: HashMap<u64, u64>,
     rows: HashMap<u64, BTreeSet<Id>>,
     unplaced: BTreeSet<u64>,
     look: template::Look,
     link: usize,
-    order: [usize; 3],
+    order: [usize; 4],
     line: [usize; 6],
     amount: usize,
+    icon_subunits: usize,
+    icon_country: usize,
+    icon_unreadable: usize,
+    equipment_cols: [usize; 2],
+    local_requirements: usize,
+    variant_equipment: usize,
+    literal: usize,
     refused: bool,
     seen: u64,
 }
@@ -106,23 +133,33 @@ fn manpower_key(key: u128) -> (u64, u8, u32) {
     ((key >> 33) as u64, ((key >> 32) & 1) as u8, key as u32)
 }
 
+fn equipment_key(key: u128) -> (u64, u32) {
+    ((key >> 32) as u64, key as u32)
+}
+
 fn sum(mut values: impl Iterator<Item = Option<i64>>) -> Option<i64> {
     values.try_fold(0i64, |sum, value| value.map(|v| sum.saturating_add(v)))
 }
 
 impl Training {
     pub fn new(names: Arc<Names>) -> Self {
+        Self::with_definitions(names, Arc::new(Definitions::default()))
+    }
+
+    pub fn with_definitions(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         let columns = COLUMNS.iter().map(|c| match c.key {
-            "training" => Column::new(c.key, c.label).format(Format::Progress),
+            "training" | "equipment" => Column::new(c.key, c.label).format(Format::Progress),
             _ if matches!(c.kind, CellKind::Value) => Column::new(c.key, c.label).format(Format::Integer),
             _ => Column::new(c.key, c.label),
         });
         Self {
             names,
+            definitions,
             shown: Shown::new(columns.collect()),
             line_order: HashMap::new(),
             lines: HashMap::new(),
             manpower: HashMap::new(),
+            equipment: HashMap::new(),
             by_template: HashMap::new(),
             templates: HashMap::new(),
             rows: HashMap::new(),
@@ -132,6 +169,13 @@ impl Training {
             order: ORDER_FIELDS.map(|f| fold::column(TableId::DeploymentConveyors, f)),
             line: LINE_FIELDS.map(|f| fold::column(TableId::DeploymentLines, f)),
             amount: fold::column(TableId::DeploymentManpower, "amount"),
+            icon_subunits: fold::column(TableId::DivisionTemplateIcons, "subunits"),
+            icon_country: fold::column(TableId::DivisionTemplateIcons, "country"),
+            icon_unreadable: fold::column(TableId::DivisionTemplateIcons, "model_unreadable"),
+            equipment_cols: EQUIPMENT_FIELDS.map(|f| fold::column(TableId::DeploymentEquipment, f)),
+            local_requirements: fold::column(TableId::CountryLocalSubunits, "requirements"),
+            variant_equipment: fold::column(TableId::VariantDefinitions, "equipment_token"),
+            literal: fold::column(TableId::LexicalTokens, "literal"),
             refused: false,
             seen: u64::MAX,
         }
@@ -209,6 +253,46 @@ impl Training {
                 put(self, key, Some(amount_of(slot)));
             }
         }
+        let equip = at.input(EQUIPMENT_ROWS);
+        let equip_cols = self.equipment_cols;
+        let equip_of = |slot: u32| {
+            (
+                equip.number(equip_cols[0], slot).unwrap_or(0) as u64,
+                equip.number(equip_cols[1], slot).unwrap_or(0),
+            )
+        };
+        let mut put_equip = |this: &mut Self, key: u128, entry: Option<(u64, i64)>| {
+            let (line, ordinal) = equipment_key(key);
+            match entry {
+                Some(entry) => {
+                    this.equipment.entry(line).or_default().insert(ordinal, entry);
+                }
+                None => {
+                    if let Some(entries) = this.equipment.get_mut(&line) {
+                        entries.remove(&ordinal);
+                        if entries.is_empty() {
+                            this.equipment.remove(&line);
+                        }
+                    }
+                }
+            }
+            if let Some(&order) = this.line_order.get(&line) {
+                dirty.insert(order);
+            }
+        };
+        if equip.whole {
+            self.equipment.clear();
+            for (slot, key) in equip.rows() {
+                put_equip(self, key, Some(equip_of(slot)));
+            }
+        } else {
+            for &(_, key) in equip.deleted() {
+                put_equip(self, key, None);
+            }
+            for (slot, key) in equip.touched() {
+                put_equip(self, key, Some(equip_of(slot)));
+            }
+        }
     }
 
     fn template_of(&mut self, order: u64, template: Option<u64>) {
@@ -242,6 +326,155 @@ impl Training {
         (Value::known(Fixed::integer(i128::from(side(0)))), Value::known(Fixed::integer(i128::from(side(1)))))
     }
 
+    fn link_slot(&self, links: &In<'_>, raw: u32) -> Option<u32> {
+        links.find(u128::from(raw)).and_then(|row| links.number(self.link, row)).and_then(|slot| u32::try_from(slot).ok())
+    }
+
+    fn local_requirements(&self, links: &In<'_>, local: &In<'_>, country_raw: u32, canonical_slot: u32, token: u32) -> Option<std::io::Result<Vec<LocalSubunitRequirement>>> {
+        if let Some(row) = local.find((u128::from(country_raw) << 32) | u128::from(token)) {
+            return local.opaque::<Vec<LocalSubunitRequirement>>(self.local_requirements, row);
+        }
+        for (row, key) in local.rows() {
+            if key as u32 != token {
+                continue;
+            }
+            if self.link_slot(links, (key >> 32) as u32) == Some(canonical_slot) {
+                return local.opaque::<Vec<LocalSubunitRequirement>>(self.local_requirements, row);
+            }
+        }
+        None
+    }
+
+    fn template_need(&self, at: &Hour<'_>, template: u64) -> Result<BTreeMap<String, i128>, String> {
+        let (links, icons, local, lexical) = (at.input(LINKS), at.input(ICONS), at.input(LOCAL_SUBUNITS), at.input(LEXICAL));
+        if !icons.complete() {
+            return Err(format!("Template composition was not read: {}", icons.refusal(TableId::DivisionTemplateIcons)));
+        }
+        let Some(row) = icons.find(u128::from(template)) else {
+            return Err(format!("Template {template} composition was not recorded"));
+        };
+        if icons.number(self.icon_unreadable, row).unwrap_or(0) != 0 {
+            return Err(crate::templates::MODEL_UNREADABLE.to_owned());
+        }
+        let subunits = match icons.opaque::<Vec<TemplateSubunit>>(self.icon_subunits, row) {
+            Some(Ok(subunits)) => subunits,
+            Some(Err(why)) => return Err(format!("Template sub-units are unreadable: {why}")),
+            None => return Err("Template sub-units were not recorded".to_owned()),
+        };
+        let mut need: BTreeMap<String, i128> = BTreeMap::new();
+        for entry in subunits {
+            if entry.count <= 0 {
+                continue;
+            }
+            let spelling = template::literal(&lexical, self.literal, entry.token)?;
+            let requirements: Vec<(String, i64)> = if entry.local != 0 {
+                let country_raw = icons
+                    .number(self.icon_country, row)
+                    .and_then(|raw| u32::try_from(raw).ok())
+                    .ok_or_else(|| format!("Template {template} country was not recorded for its local sub-units"))?;
+                let canonical_slot = self
+                    .link_slot(&links, country_raw)
+                    .ok_or_else(|| format!("Template {template} country {country_raw} names no country for its local sub-units"))?;
+                if let Some(entries) = self.local_requirements(&links, &local, country_raw, canonical_slot, entry.token) {
+                    let entries = entries.map_err(|why| format!("Local sub-unit {spelling} requirements are unreadable: {why}"))?;
+                    let mut out = Vec::with_capacity(entries.len());
+                    for req in entries {
+                        let req_spelling = template::literal(&lexical, self.literal, req.archetype_token)?;
+                        let archetype = self
+                            .definitions
+                            .equipment_archetype(&req_spelling)?
+                            .ok_or_else(|| format!("Local sub-unit {spelling} requirement {req_spelling} is not authored equipment"))?;
+                        out.push((archetype, req.amount_raw));
+                    }
+                    out
+                } else if local.complete() {
+                    self.definitions
+                        .sub_unit(&spelling)?
+                        .ok_or_else(|| format!("Sub-unit {spelling} is not defined in the recording's content"))?
+                        .requirements
+                } else {
+                    return Err(format!("Local sub-unit requirements were not read whole: {}", local.refusal(TableId::CountryLocalSubunits)));
+                }
+            } else {
+                self.definitions
+                    .sub_unit(&spelling)?
+                    .ok_or_else(|| format!("Sub-unit {spelling} is not defined in the recording's content"))?
+                    .requirements
+            };
+            let count = i128::from(entry.count);
+            for (archetype, amount_raw) in requirements {
+                *need.entry(archetype).or_insert(0) += i128::from(amount_raw) * count;
+            }
+        }
+        Ok(need)
+    }
+
+    fn equipment_of(&self, at: &Hour<'_>, need: &Result<BTreeMap<String, i128>, String>, line: u64) -> Value {
+        let need = match need {
+            Ok(need) => need,
+            Err(why) => return Value::NotRecorded(reason(why)),
+        };
+        let (equip, variants, lexical) = (at.input(EQUIPMENT_ROWS), at.input(VARIANTS), at.input(LEXICAL));
+        if !equip.complete() {
+            return Value::NotRecorded(reason(&format!("Held equipment was not read whole: {}", equip.refusal(TableId::DeploymentEquipment))));
+        }
+        let mut held: BTreeMap<String, i128> = BTreeMap::new();
+        if let Some(entries) = self.equipment.get(&line) {
+            if !variants.complete() {
+                return Value::NotRecorded(reason(&format!("Equipment designs were not read whole: {}", variants.refusal(TableId::VariantDefinitions))));
+            }
+            if !lexical.complete() {
+                return Value::NotRecorded(reason(&format!("Equipment tokens were not read whole: {}", lexical.refusal(TableId::LexicalTokens))));
+            }
+            for &(variant, amount_raw) in entries.values() {
+                let Some(row) = variants.find(u128::from(variant)) else {
+                    return Value::NotRecorded(reason(UNRESOLVED_DESIGN));
+                };
+                let Some(token) = variants.number(self.variant_equipment, row).and_then(|v| u32::try_from(v).ok()) else {
+                    return Value::NotRecorded(reason(UNRESOLVED_DESIGN));
+                };
+                let Ok(spelling) = template::literal(&lexical, self.literal, token) else {
+                    return Value::NotRecorded(reason(UNRESOLVED_DESIGN));
+                };
+                let archetype = match self.definitions.equipment_archetype(&spelling) {
+                    Ok(Some(archetype)) => archetype,
+                    Ok(None) => return Value::NotRecorded(reason(UNRESOLVED_DESIGN)),
+                    Err(why) => return Value::NotRecorded(reason(&why)),
+                };
+                *held.entry(archetype).or_insert(0) += i128::from(amount_raw);
+            }
+        }
+        let mut needed_total = 0i128;
+        let mut filled_total = 0i128;
+        for (archetype, &amount) in need {
+            if amount <= 0 {
+                continue;
+            }
+            needed_total += amount;
+            let have = held.get(archetype).copied().unwrap_or(0);
+            filled_total += have.clamp(0, amount);
+        }
+        if needed_total <= 0 {
+            return Value::NotApplicable(reason(NO_EQUIPMENT_NEED));
+        }
+        Fixed::new(filled_total * 10_000_000 / needed_total, 5)
+            .map_or_else(|_| Value::NotRecorded(reason("Equipment fill is out of range")), Value::known)
+    }
+
+    fn priority_of(&self, raw: Option<i64>) -> TextValue {
+        let Some(priority) = raw.and_then(|v| u32::try_from(v).ok()) else {
+            return TextValue::NotRecorded(reason("Deployment priority was not recorded"));
+        };
+        let Some(&button) = PRIORITY_BUTTONS.get(priority as usize) else {
+            return TextValue::NotRecorded(reason(&format!("Deployment priority {priority} has no proved name")));
+        };
+        match self.definitions.gui_button_tooltip(CONVEYOR_VIEW, button) {
+            Ok(Some(key)) => self.names.text(&key),
+            Ok(None) => TextValue::NotRecorded(reason(&format!("Deployment priority {button} has no tooltip in {CONVEYOR_VIEW}"))),
+            Err(why) => TextValue::NotRecorded(reason(&format!("Deployment priority name unavailable: {why}"))),
+        }
+    }
+
     fn order(&mut self, order: u64, held: &Holders, at: &Hour<'_>) {
         let mut rows: BTreeMap<Id, (RowKey, Vec<Cell>)> = BTreeMap::new();
         let (links, orders, lines, manpower, roster, icons) = (at.input(LINKS), at.input(ORDERS), at.input(LINES), at.input(MANPOWER_ROWS), at.input(ROSTER), at.input(ICONS));
@@ -266,11 +499,13 @@ impl Training {
                         let key = format!("o{order}");
                         let mut members: Vec<(i64, u64, u32)> = self.lines.get(&order).into_iter().flatten().filter_map(|&line| Some((line, lines.find(u128::from(line))?))).map(|(line, row)| (lines.number(self.line[1], row).unwrap_or(0), line, row)).collect();
                         members.sort_unstable();
+                        let template_need = (!members.is_empty()).then(|| self.template_need(at, template));
                         let mut totals = (Vec::new(), Vec::new());
                         for &(ordinal, line, row) in &members {
                             let custom = lines.text(self.line[4], row).unwrap_or_default();
                             let name = division_name(custom, lines.number(self.line[5], row).unwrap_or(0) != 0, ordinal);
                             let training = share(lines.number(self.line[2], row), lines.number(self.line[3], row).filter(|&max| max > 0), NO_MAXIMUM);
+                            let equipment = self.equipment_of(at, template_need.as_ref().expect("computed for members"), line);
                             let (have, need) = self.manpower_of(&manpower, line);
                             totals.0.push(have.measured().map(|v| v.trunc() as i64));
                             totals.1.push(need.measured().map(|v| v.trunc() as i64));
@@ -281,8 +516,10 @@ impl Training {
                                 Cell::Empty,
                                 Cell::Value(Value::NotApplicable(reason(ON_ORDER))),
                                 Cell::Value(training),
+                                Cell::Value(equipment),
                                 Cell::Value(have),
                                 Cell::Value(need),
+                                Cell::Text(TextValue::NotApplicable(reason(ON_ORDER))),
                                 Cell::Value(Value::known(Fixed::integer(i128::from(ordinal)))),
                             ];
                             rows.insert((order, line), (RowKey::new(format!("{key}/l{line}")), cells));
@@ -292,6 +529,7 @@ impl Training {
                             None => Value::NotRecorded(reason("A division's manpower was not read whole")),
                         };
                         let name = self.look.name(&self.names, template::tag(held, slot), &roster, template);
+                        let priority = self.priority_of(number(3));
                         let cells = vec![
                             tag,
                             Cell::Empty,
@@ -299,8 +537,10 @@ impl Training {
                             self.look.counter(&icons, template).map_or(Cell::Empty, Cell::Art),
                             Cell::Value(Value::known(Fixed::integer(members.len() as i128))),
                             Cell::Value(Value::NotApplicable(reason(ON_DIVISION))),
+                            Cell::Value(Value::NotApplicable(reason(ON_DIVISION))),
                             Cell::Value(total(&totals.0)),
                             Cell::Value(total(&totals.1)),
+                            Cell::Text(priority),
                             Cell::Value(template::count(number(2), "The order's place in the queue was not recorded")),
                         ];
                         rows.insert((order, 0), (RowKey::new(key), cells));
@@ -362,7 +602,16 @@ impl Fold for Training {
             let table = at.input(input);
             table.whole || table.moved
         };
-        let all = self.refused || !links.quiet() || [LINKS, ORDERS, LINES, MANPOWER_ROWS, ROSTER, ICONS].into_iter().any(moved) || held.renamed() || holding.version() != self.seen;
+        let changed = |input: usize| {
+            let table = at.input(input);
+            table.whole || table.moved || !table.quiet()
+        };
+        let all = self.refused
+            || !links.quiet()
+            || [LINKS, ORDERS, LINES, MANPOWER_ROWS, ROSTER, ICONS, EQUIPMENT_ROWS].into_iter().any(moved)
+            || [LOCAL_SUBUNITS, VARIANTS, LEXICAL].into_iter().any(changed)
+            || held.renamed()
+            || holding.version() != self.seen;
         self.seen = holding.version();
         if self.refused {
             self.shown.refuse(None);
@@ -390,6 +639,7 @@ impl Fold for Training {
         self.line_order.clear();
         self.lines.clear();
         self.manpower.clear();
+        self.equipment.clear();
         self.by_template.clear();
         self.templates.clear();
         self.refuse(why);

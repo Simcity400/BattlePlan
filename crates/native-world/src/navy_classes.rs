@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::catalogue::PART;
+use dataset::definitions::Definitions;
 use dataset::factories::columns;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
@@ -12,13 +13,13 @@ use widget_bars::{Bind, Parts};
 use widget_core::model::{Cell, Column, Paint};
 use widget_core::{Format, Reason, TextValue};
 
-use crate::air_force_parts::{Part, localised_label, split};
+use crate::air_force_parts::{Part, localised_label, sort_parts, split};
 
 pub const SHIPS: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "Ships counted for the country holding the fleet they serve in").label("Ships").unit("ships");
 
 pub static NAVY_CLASSES: Descriptor = Descriptor {
     name: "naval.navy-classes",
-    version: 1,
+    version: 2,
     title: "Navy mix by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds navy totals for at the hour",
@@ -29,7 +30,7 @@ pub static NAVY_CLASSES: Descriptor = Descriptor {
         TAG,
         SHIPS,
         COMPOSITION,
-        ColumnSpec::new(PART, CellKind::Value, "Ships of one ship class, labelled from the recording's own localisation; classes without a recorded spelling remain separate; columns are ordered by part key")
+        ColumnSpec::new(PART, CellKind::Value, "Ships of one ship class, labelled from the recording's own localisation; classes without a recorded spelling remain separate; columns are ordered by the recording's sub-unit content order")
             .unit("ships")
             .family(),
     ],
@@ -79,6 +80,7 @@ fn decode_class_key(key: u128) -> (u32, u8, u32) {
 
 pub struct NavyClasses {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     seen: u64,
     shown: Shown<u32>,
     totals: HashMap<u32, Option<i64>>,
@@ -97,12 +99,13 @@ pub struct NavyClasses {
 
 impl NavyClasses {
     pub fn new(facts: &Facts) -> Self {
-        Self::with_names(Arc::clone(&facts.names))
+        Self::with_facts(Arc::clone(&facts.names), Arc::clone(&facts.definitions))
     }
 
-    fn with_names(names: Arc<Names>) -> Self {
+    fn with_facts(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             names,
+            definitions,
             seen: u64::MAX,
             shown: Shown::new(columns(&NAVY_CLASSES)),
             totals: HashMap::new(),
@@ -131,8 +134,17 @@ impl NavyClasses {
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .filter(|spelling| !spelling.starts_with(':'));
         let part = Arc::new(match spelling {
-            Some(spelling) => Part { key: format!("class:{spelling}"), label: localised_label(&self.names, spelling, UNAVAILABLE) },
-            None => Part { key: format!(":ship/{token}"), label: UNAVAILABLE.to_owned() },
+            Some(spelling) => {
+                let order = self
+                    .definitions
+                    .sub_unit(spelling)
+                    .ok()
+                    .flatten()
+                    .filter(|unit| unit.naval == Ok(true))
+                    .and_then(|unit| unit.naval_order);
+                Part { key: format!("class:{spelling}"), label: localised_label(&self.names, spelling, UNAVAILABLE), order }
+            }
+            None => Part { key: format!(":ship/{token}"), label: UNAVAILABLE.to_owned(), order: None },
         });
         self.resolved.insert(token, Arc::clone(&part));
         part
@@ -150,13 +162,16 @@ impl NavyClasses {
             let part = self.part(token, tokens);
             keys.entry(part.key.clone()).or_insert(part);
         }
-        keys.into_values().collect()
+        let mut out: Vec<Arc<Part>> = keys.into_values().collect();
+        sort_parts(&mut out);
+        out
     }
 
     fn columns(&self) -> Vec<Column> {
         let mut out = columns(&NAVY_CLASSES);
         for (i, part) in self.parts.iter().enumerate() {
-            out.push(Column::new(format!("{PART}{}", part.key), part.label.as_str()).format(Format::Integer).paint(Paint::Series(u8::try_from(i % 256).unwrap_or(0))));
+            let slot = part.order.unwrap_or(i as u32);
+            out.push(Column::new(format!("{PART}{}", part.key), part.label.as_str()).format(Format::Integer).paint(Paint::Series(u8::try_from(slot % 256).unwrap_or(0))));
         }
         out
     }
@@ -354,7 +369,7 @@ impl Fold for NavyClasses {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = NavyClasses::with_names(Arc::clone(&self.names));
+        *self = NavyClasses::with_facts(Arc::clone(&self.names), Arc::clone(&self.definitions));
         shown.clear();
         shown.reset(columns(&NAVY_CLASSES));
         shown.populate(Population::default());

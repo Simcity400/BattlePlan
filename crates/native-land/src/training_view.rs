@@ -15,10 +15,10 @@ const MISSING: &str = "The dataset holds no training queue";
 pub fn queue(options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let tag = chosen::tag(options, CHOOSE)?;
     let t = &state.table;
-    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "manpower", "needed", "ordinal"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
+    let c: Vec<usize> = ["country", "parent", "name", "counter", "divisions", "training", "equipment", "manpower", "needed", "priority", "ordinal"].iter().map(|key| t.column(key).ok_or_else(|| MISSING.to_owned())).collect::<Result<_, _>>()?;
     let chosen_rows = chosen::rows(t, c[0], tag)?;
     let parent_of = |row: usize| chosen::text(t, row, c[1]).text().map(|p| p.as_str().to_owned());
-    let place = |row: usize| (chosen::number(t, row, c[8]).is_none(), chosen::number(t, row, c[8]), t.rows()[row].key.as_str().to_owned());
+    let place = |row: usize| (chosen::number(t, row, c[10]).is_none(), chosen::number(t, row, c[10]), t.rows()[row].key.as_str().to_owned());
     let mut orders: Vec<usize> = chosen_rows.iter().copied().filter(|&row| parent_of(row).is_none()).collect();
     orders.sort_by_key(|&row| place(row));
     let mut rows = Vec::with_capacity(chosen_rows.len());
@@ -32,7 +32,9 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
     let mut b = TableBuilder::new(hour);
     let who = b.who("division", "Division").pinned().id();
     let training = b.figure("training", "Training", Format::Progress).absent(chosen::absent()).bars().id();
+    let equipment = b.figure("equipment", "Equipment", Format::Progress).absent(chosen::absent()).bars().id();
     let manpower = b.figure_as("manpower", "Manpower", Format::Integer, Kind::OutOf).absent(chosen::absent()).id();
+    let priority = b.text("priority", "Priority").id();
     b.sort(training, Direction::Descending);
     if let Some(why) = chosen::withheld(population, "training order") {
         b.warn(&why);
@@ -41,6 +43,10 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
         b.empty("No divisions in training", None);
     }
     let mut first = true;
+    let progress_bar = |value: Value| match &value {
+        Value::NotApplicable(_) => Figure::of(value),
+        _ => Figure::of(value.clone()).bar(fraction(&value)),
+    };
     for row in rows {
         let parent = chosen::text(t, row, c[1]).text().map(|p| p.as_str().to_owned());
         let mut name = Who::new(chosen::text(t, row, c[2]));
@@ -52,13 +58,11 @@ pub fn queue(options: &Options, state: &State, population: &Population, hour: i3
         {
             name = name.note(&format!("{n} {}", if n == 1 { "division" } else { "divisions" }));
         }
-        let progress = chosen::value(t, row, c[5]);
-        let bar = match &progress {
-            Value::NotApplicable(_) => Figure::of(progress.clone()),
-            _ => Figure::of(progress.clone()).bar(fraction(&progress)),
-        };
-        let men = Figure::of(chosen::value(t, row, c[6])).out_of(chosen::value(t, row, c[7]));
-        let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).figure(training, bar).figure(manpower, men);
+        let train_bar = progress_bar(chosen::value(t, row, c[5]));
+        let equip_bar = progress_bar(chosen::value(t, row, c[6]));
+        let men = Figure::of(chosen::value(t, row, c[7])).out_of(chosen::value(t, row, c[8]));
+        let prio = chosen::text(t, row, c[9]);
+        let mut r = b.row(t.rows()[row].key.as_str()).who(who, name).figure(training, train_bar).figure(equipment, equip_bar).figure(manpower, men).text(priority, prio);
         match parent {
             Some(parent) => r = r.parent(&parent),
             None if first => {

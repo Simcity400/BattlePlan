@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::catalogue::PART;
+use dataset::definitions::Definitions;
 use dataset::factories::columns;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
@@ -16,7 +17,7 @@ pub const PLANES: ColumnSpec = ColumnSpec::new("planes", CellKind::Value, "Aircr
 
 pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
     name: "air.force-parts",
-    version: 1,
+    version: 2,
     title: "Air force mix by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds air force totals for at the hour",
@@ -27,7 +28,7 @@ pub static AIR_FORCE_PARTS: Descriptor = Descriptor {
         TAG,
         PLANES,
         COMPOSITION,
-        ColumnSpec::new(PART, CellKind::Value, "Aircraft of one equipment archetype, labelled from the recording's own localisation; unidentified aircraft and unresolved variants remain separate; columns are ordered by part key")
+        ColumnSpec::new(PART, CellKind::Value, "Aircraft of one equipment archetype, labelled from the recording's own localisation; unidentified aircraft and unresolved variants remain separate; columns are ordered by the recording's sub-unit content order")
             .unit("aircraft")
             .family(),
     ],
@@ -70,6 +71,11 @@ pub static MIX: View = View {
 pub(crate) struct Part {
     pub(crate) key: String,
     pub(crate) label: String,
+    pub(crate) order: Option<u32>,
+}
+
+pub(crate) fn sort_parts(parts: &mut [Arc<Part>]) {
+    parts.sort_by(|a, b| (a.key.starts_with(':'), a.order.is_none(), a.order, &a.key).cmp(&(b.key.starts_with(':'), b.order.is_none(), b.order, &b.key)));
 }
 
 pub(crate) const NOT_SPLIT: &str = "Part breakdown was not recorded at this hour";
@@ -120,6 +126,7 @@ pub(crate) fn localised_label(names: &Names, key: &str, unavailable: &str) -> St
 
 pub struct AirForceParts {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     seen: u64,
     shown: Shown<u32>,
     totals: HashMap<u32, Option<i64>>,
@@ -139,12 +146,13 @@ pub struct AirForceParts {
 
 impl AirForceParts {
     pub fn new(facts: &Facts) -> Self {
-        Self::with_names(Arc::clone(&facts.names))
+        Self::with_facts(Arc::clone(&facts.names), Arc::clone(&facts.definitions))
     }
 
-    fn with_names(names: Arc<Names>) -> Self {
+    fn with_facts(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             names,
+            definitions,
             seen: u64::MAX,
             shown: Shown::new(columns(&AIR_FORCE_PARTS)),
             totals: HashMap::new(),
@@ -168,7 +176,7 @@ impl AirForceParts {
             return Arc::clone(part);
         }
         let part = match variant {
-            None => Part { key: UNIDENTIFIED_KEY.to_owned(), label: UNIDENTIFIED_LABEL.to_owned() },
+            None => Part { key: UNIDENTIFIED_KEY.to_owned(), label: UNIDENTIFIED_LABEL.to_owned(), order: None },
             Some(id) => {
                 let spelling = definitions
                     .find(u128::from(id))
@@ -181,8 +189,12 @@ impl AirForceParts {
                     .and_then(|bytes| std::str::from_utf8(bytes).ok())
                     .filter(|spelling| !spelling.starts_with(':'));
                 match spelling {
-                    Some(spelling) => Part { key: spelling.to_owned(), label: localised_label(&self.names, spelling, UNAVAILABLE) },
-                    None => Part { key: format!(":variant/{id}"), label: UNAVAILABLE.to_owned() },
+                    Some(spelling) => Part {
+                        key: spelling.to_owned(),
+                        label: localised_label(&self.names, spelling, UNAVAILABLE),
+                        order: self.definitions.air_archetype_order(spelling).ok().flatten(),
+                    },
+                    None => Part { key: format!(":variant/{id}"), label: UNAVAILABLE.to_owned(), order: None },
                 }
             }
         };
@@ -203,13 +215,16 @@ impl AirForceParts {
             let part = self.part(variant, definitions, tokens);
             keys.entry(part.key.clone()).or_insert(part);
         }
-        keys.into_values().collect()
+        let mut out: Vec<Arc<Part>> = keys.into_values().collect();
+        sort_parts(&mut out);
+        out
     }
 
     fn columns(&self) -> Vec<Column> {
         let mut out = columns(&AIR_FORCE_PARTS);
         for (i, part) in self.parts.iter().enumerate() {
-            out.push(Column::new(format!("{PART}{}", part.key), part.label.as_str()).format(Format::Integer).paint(Paint::Series(u8::try_from(i % 256).unwrap_or(0))));
+            let slot = part.order.unwrap_or(i as u32);
+            out.push(Column::new(format!("{PART}{}", part.key), part.label.as_str()).format(Format::Integer).paint(Paint::Series(u8::try_from(slot % 256).unwrap_or(0))));
         }
         out
     }
@@ -410,7 +425,7 @@ impl Fold for AirForceParts {
 
     fn gap(&mut self, why: &str) {
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
-        *self = AirForceParts::with_names(Arc::clone(&self.names));
+        *self = AirForceParts::with_facts(Arc::clone(&self.names), Arc::clone(&self.definitions));
         shown.clear();
         shown.reset(columns(&AIR_FORCE_PARTS));
         shown.populate(Population::default());

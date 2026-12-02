@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::definitions::{Definitions, PowerBalanceRange};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
@@ -9,7 +10,7 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT
 use replay_data::rows::TableId;
 use views::series::part_key;
 use widget_core::model::{Cell, Column, RowKey};
-use widget_core::{Text, TextValue};
+use widget_core::{Fixed, Text, TextValue, Value};
 
 pub use crate::parties::{UNNAMED_PART, part_of};
 
@@ -17,20 +18,27 @@ pub const ABSENT: &str = "PowerBalanceMembers holds no active balance of power f
 const VALUE_NOT_RECORDED: &str = "Power balance value was not recorded at this hour";
 const TOKEN_NOT_RECORDED: &str = "Power balance token was not recorded at this hour";
 const TOKEN_INVALID_UTF8: &str = "Power balance token is not valid UTF-8";
+const DEFAULT_MIN_RAW: i64 = -100_000;
+const DEFAULT_MAX_RAW: i64 = 100_000;
 
 pub const TOKEN: ColumnSpec = ColumnSpec::new("token", CellKind::Text, "The recorded power balance token").label("Token");
+pub const LEFT: ColumnSpec = ColumnSpec::new("left", CellKind::Text, "The balance's left side name from the recording's content definitions and localisation").label("Left side");
+pub const RIGHT: ColumnSpec = ColumnSpec::new("right", CellKind::Text, "The balance's right side name from the recording's content definitions and localisation").label("Right side");
+pub const MIN: ColumnSpec = ColumnSpec::new("min", CellKind::Value, "The balance axis lower bound in hundred-thousandths, at most -100,000").label("Axis min").decimals(5);
+pub const MAX: ColumnSpec = ColumnSpec::new("max", CellKind::Value, "The balance axis upper bound in hundred-thousandths, at least 100,000").label("Axis max").decimals(5);
+pub const RANGES: ColumnSpec = ColumnSpec::new("ranges", CellKind::Text, "Authored range bounds and names in authored order (min..max=name per line)").label("Ranges");
 
 pub static POWER_BALANCE: Descriptor = Descriptor {
     name: "politics.power-balance",
-    version: 1,
+    version: 2,
     title: "Balance of power by country",
     shape: Shape::Table,
-    key: "Table rows are keyed by #<part> (one row per active power balance token with its localised name from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is the balance token's deterministic hash (0 for unnamed/invalid or unresolved records)",
-    columns: &[NAME, PAINT, ART, TOKEN],
+    key: "Table rows are keyed by #<part> (one row per active power balance token with its localised name, side names, axis bounds and authored ranges from the recording's content); the series is keyed by (slot << 32) | part where slot is the holder slot and part is the balance token's deterministic hash (0 for unnamed/invalid or unresolved records)",
+    columns: &[NAME, PAINT, ART, TOKEN, LEFT, RIGHT, MIN, MAX, RANGES],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused (and the series dark) while TagHolders, PowerBalances or PowerBalanceMembers is not complete; a membership whose PowerBalances record is absent or carries an empty/invalid UTF-8 token or missing value is not recorded with its reason; countries with no balance of power are absent, never zero; unlocalised balance tokens show as partial text with the token and reason",
+    missing: "The hour is refused (and the series dark) while TagHolders, PowerBalances or PowerBalanceMembers is not complete; a membership whose PowerBalances record is absent or carries an empty/invalid UTF-8 token or missing value is not recorded with its reason; countries with no balance of power are absent, never zero; unlocalised balance tokens show as partial text with the token and reason; side names, axis bounds and ranges are not recorded with why when the recording's balance definitions are absent or unavailable",
 };
 
 pub static DATASET: Dataset = Dataset {
@@ -44,8 +52,50 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, facts| fold::lent(PowerBalance::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(PowerBalance::with_definitions(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
+
+pub fn axis_bounds(ranges: &[PowerBalanceRange]) -> (i64, i64) {
+    let mut min = DEFAULT_MIN_RAW;
+    let mut max = DEFAULT_MAX_RAW;
+    for range in ranges {
+        min = min.min(range.min);
+        max = max.max(range.max);
+    }
+    (min, max)
+}
+
+pub fn format_ranges(names: &Names, ranges: &[PowerBalanceRange]) -> Option<String> {
+    if ranges.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = ranges
+        .iter()
+        .map(|range| {
+            let label = if range.id.is_empty() {
+                "Unnamed range".to_owned()
+            } else {
+                names
+                    .text(&range.id)
+                    .text()
+                    .map_or_else(|| range.id.clone(), |text| text.as_str().replace('\n', " "))
+            };
+            format!("{}..{}={label}", range.min, range.max)
+        })
+        .collect();
+    Some(lines.join("\n"))
+}
+
+pub fn parse_ranges(encoded: &str) -> Vec<(i64, i64, String)> {
+    encoded
+        .lines()
+        .filter_map(|line| {
+            let (bounds, name) = line.split_once('=')?;
+            let (lo, hi) = bounds.split_once("..")?;
+            Some((lo.parse().ok()?, hi.parse().ok()?, name.to_owned()))
+        })
+        .collect()
+}
 
 fn table_columns() -> Vec<Column> {
     POWER_BALANCE.columns.iter().map(|c| Column::new(c.key, c.label)).collect()
@@ -99,6 +149,7 @@ fn bump_ref(map: &mut HashMap<u32, BTreeMap<u32, u32>>, outer: u32, inner: u32, 
 
 pub struct PowerBalance {
     names: Arc<Names>,
+    definitions: Arc<Definitions>,
     shown: Shown<u32>,
     series: SeriesOut,
     balances: HashMap<u32, BalanceEntry>,
@@ -117,8 +168,13 @@ pub struct PowerBalance {
 
 impl PowerBalance {
     pub fn new(names: Arc<Names>) -> Self {
+        Self::with_definitions(names, Arc::new(Definitions::default()))
+    }
+
+    pub fn with_definitions(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             names,
+            definitions,
             shown: Shown::new(table_columns()),
             series: SeriesOut::new(ABSENT),
             balances: HashMap::new(),
@@ -249,21 +305,61 @@ impl PowerBalance {
         }
     }
 
+    fn definition_cells(&self, token: &str) -> [Cell; 5] {
+        let missing = |why: &str| {
+            let r = reason(why);
+            [
+                Cell::Text(TextValue::NotRecorded(r.clone())),
+                Cell::Text(TextValue::NotRecorded(r.clone())),
+                Cell::Value(Value::NotRecorded(r.clone())),
+                Cell::Value(Value::NotRecorded(r.clone())),
+                Cell::Text(TextValue::NotRecorded(r)),
+            ]
+        };
+        let def = match self.definitions.power_balance(token) {
+            Ok(Some(def)) => def,
+            Ok(None) => return missing(&format!("Power balance {token} is not defined in the recording's content")),
+            Err(why) => return missing(&why),
+        };
+        let side = |key: Option<&str>, which: &str| match key {
+            Some(key) => Cell::Text(self.names.text(key)),
+            None => Cell::Text(TextValue::NotRecorded(reason(&format!("Power balance {token} defines no {which} side")))),
+        };
+        let (lo, hi) = axis_bounds(&def.ranges);
+        let bound = |raw: i64| {
+            Fixed::from_i64(raw, 5).map_or_else(
+                |_| Cell::Value(Value::NotRecorded(reason("The balance axis bound does not fit a fixed-point number"))),
+                |fixed| Cell::Value(Value::known(fixed)),
+            )
+        };
+        let ranges = match format_ranges(&self.names, &def.ranges).and_then(|text| Text::new(text.as_str()).ok()) {
+            Some(text) => Cell::Text(TextValue::Known(text)),
+            None => Cell::Text(TextValue::NotRecorded(reason(&format!("Power balance {token} defines no ranges")))),
+        };
+        [side(def.left.as_deref(), "left"), side(def.right.as_deref(), "right"), bound(lo), bound(hi), ranges]
+    }
+
     fn sync_label(&mut self, part: u32) {
         let Some(entries) = self.label_counts.get(&part) else {
             self.shown.remove(part);
             return;
         };
         let tokens: Vec<&str> = entries.keys().filter_map(Option::as_deref).collect();
-        let (name, tok) = match tokens.as_slice() {
-            [] => (TextValue::NotRecorded(reason(TOKEN_NOT_RECORDED)), Cell::Empty),
-            [only] => (self.names.text(only), token_cell(only)),
+        let (name, tok, extra) = match tokens.as_slice() {
+            [] => (
+                TextValue::NotRecorded(reason(TOKEN_NOT_RECORDED)),
+                Cell::Empty,
+                [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty],
+            ),
+            [only] => (self.names.text(only), token_cell(only), self.definition_cells(only)),
             many => (
                 TextValue::NotRecorded(reason(&format!("Power balance tokens ({}) collide on part id {part}", many.join(", ")))),
                 Cell::Empty,
+                [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty],
             ),
         };
-        self.shown.set(part, RowKey::new(format!("#{part}")), vec![Cell::Text(name), Cell::Empty, Cell::Empty, tok]);
+        let [left, right, min, max, ranges] = extra;
+        self.shown.set(part, RowKey::new(format!("#{part}")), vec![Cell::Text(name), Cell::Empty, Cell::Empty, tok, left, right, min, max, ranges]);
     }
 }
 

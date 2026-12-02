@@ -2,26 +2,59 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bake::testing::{Dark, Held};
+use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, PowerBalance, PowerBalanceRange, TokenOf};
 use dataset::level::LEVELS;
 use dataset::stream::Reading;
 use dataset::stream_out::SeriesOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Facts, Names, Registration, State};
 use native_politics::balance_of_power_view;
-use native_politics::power_balance::{ABSENT, DATASET, POWER_BALANCE, UNNAMED_PART, part_of};
+use native_politics::power_balance::{ABSENT, DATASET, LEFT, MAX, MIN, POWER_BALANCE, RANGES, RIGHT, UNNAMED_PART, part_of};
 use replay_data::rows::{PowerBalanceMemberRow, PowerBalanceRow, TableId, TagHolderRow, TagNameRow};
 use timeline::Span;
 use views::{Beside, OptionValue, Program, Side, Slice, View, Window};
 use widget_core::model::{Cell, Column, Paint, RowKey, Table};
-use widget_core::{Fixed, Reason, TextValue};
+use widget_core::{Fixed, Reason, TextValue, Value};
 use widget_time_chart::{Answer, Form};
 
 const CUTS: [i32; 2] = [12, 27];
+
+struct BalanceDefs;
+
+impl DefinitionSource for BalanceDefs {
+    fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+    fn power_balance(&self, token: &str) -> Result<Option<PowerBalance>, String> {
+        Ok((token == "krr_council_bop").then(|| PowerBalance {
+            left: Some("krr_left_guild".to_owned()),
+            right: Some("krr_right_crown".to_owned()),
+            ranges: vec![
+                PowerBalanceRange { id: "krr_range_left".to_owned(), min: -120_000, max: -10_000 },
+                PowerBalanceRange { id: "krr_range_mid".to_owned(), min: -10_000, max: 10_000 },
+                PowerBalanceRange { id: "krr_range_right".to_owned(), min: 10_000, max: 100_000 },
+            ],
+        }))
+    }
+    fn digest(&self, hash: &mut Hasher) {
+        hash.update(b"balance-defs/v1");
+    }
+}
 
 fn names() -> Names {
     let mut names = Names::default();
     names.insert("krr_council_bop", "Korr Council Balance");
     names.insert("mnn_guild_bop", "Menn Guild Balance");
+    names.insert("krr_left_guild", "Guild Assembly");
+    names.insert("krr_right_crown", "Crown Directorate");
+    names.insert("krr_range_left", "Guild Ascendant");
+    names.insert("krr_range_mid", "Even Hold");
+    names.insert("krr_range_right", "Crown Ascendant");
     names
 }
 
@@ -65,7 +98,7 @@ fn synthetic_campaign() -> Campaign {
         }
     });
     Campaign {
-        facts: Facts { names: Arc::new(names()), ..Facts::default() },
+        facts: Facts { names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(BalanceDefs))), ..Facts::default() },
         recording,
         stretches: vec![(0, 0, 19), (0, 23, 40)],
         span: Span::new(0, 40).unwrap(),
@@ -138,13 +171,24 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
     let s0 = &states[&0];
     assert_eq!(s0.missing, None);
     let name_col = s0.table.column(dataset::NAME.key).unwrap();
+    let left_col = s0.table.column(LEFT.key).unwrap();
+    let right_col = s0.table.column(RIGHT.key).unwrap();
+    let min_col = s0.table.column(MIN.key).unwrap();
+    let max_col = s0.table.column(MAX.key).unwrap();
+    let ranges_col = s0.table.column(RANGES.key).unwrap();
     let council_row = s0.table.position(&RowKey::new(format!("#{council}"))).unwrap();
     assert_eq!(s0.table.cell(council_row, name_col), &Cell::Text(known("Korr Council Balance")));
+    assert_eq!(s0.table.cell(council_row, left_col), &Cell::Text(known("Guild Assembly")));
+    assert_eq!(s0.table.cell(council_row, right_col), &Cell::Text(known("Crown Directorate")));
+    assert_eq!(s0.table.cell(council_row, min_col), &Cell::Value(Value::known(Fixed::from_i64(-120_000, 5).unwrap())));
+    assert_eq!(s0.table.cell(council_row, max_col), &Cell::Value(Value::known(Fixed::from_i64(100_000, 5).unwrap())));
+    assert!(matches!(s0.table.cell(council_row, ranges_col), Cell::Text(TextValue::Known(t)) if t.as_str().contains("Crown Ascendant")));
     let mod_row = s0.table.position(&RowKey::new(format!("#{mod_bop}"))).unwrap();
     assert!(matches!(
         s0.table.cell(mod_row, name_col),
         Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "vxx_mod_bop" && reason.as_str().contains("vxx_mod_bop")
     ));
+    assert!(matches!(s0.table.cell(mod_row, left_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not defined")));
 
     assert!(matches!(series.at(10, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("token")));
     assert!(matches!(series.at(11, key(1, UNNAMED_PART)), Held::Missing(why) if why.contains("PowerBalances")));
@@ -177,8 +221,8 @@ fn politics_power_balance_stored_bytes_and_version_pin() {
         reg,
         &instance,
         &CUTS,
-        1,
-        "5719 bytes dc4c0b22b263ba6acce3508049f1bf977a39d2690c14167a6d0494eef494a508",
+        2,
+        "PENDING",
     );
 }
 
@@ -212,7 +256,22 @@ fn balance_of_power_view_shows_signed_balance_named_from_content_empty_for_count
     let mut source = Hours { chunks: vec![chunk], hours, levels };
 
     let mut labels_table = Table::new(POWER_BALANCE.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
-    labels_table.push(RowKey::new(format!("#{council}")), vec![Cell::Text(known("Korr Council Balance")), Cell::Empty, Cell::Empty, Cell::Text(known("krr_council_bop"))]).unwrap();
+    labels_table
+        .push(
+            RowKey::new(format!("#{council}")),
+            vec![
+                Cell::Text(known("Korr Council Balance")),
+                Cell::Empty,
+                Cell::Empty,
+                Cell::Text(known("krr_council_bop")),
+                Cell::Text(known("Guild Assembly")),
+                Cell::Text(known("Crown Directorate")),
+                Cell::Value(Value::known(Fixed::from_i64(-120_000, 5).unwrap())),
+                Cell::Value(Value::known(Fixed::from_i64(100_000, 5).unwrap())),
+                Cell::Text(known("-120000..-10000=Guild Ascendant\n-10000..10000=Even Hold\n10000..100000=Crown Ascendant")),
+            ],
+        )
+        .unwrap();
     let balance_labels = Arc::new(State::new(labels_table));
 
     let sides = [Side::Read(Arc::new(dataset::testing::holders_of(&country_labels(), 0))), Side::Read(balance_labels)];
@@ -241,6 +300,9 @@ fn balance_of_power_view_shows_signed_balance_named_from_content_empty_for_count
     let chosen = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("KRR"))))]).unwrap();
     let model = (stepping.project)(&chosen, &slice_full, &beside, 10).unwrap();
     assert_eq!(model.spec().form, Form::Lines);
+    assert_eq!(model.spec().axis.min, Some(Fixed::from_i64(-120_000, 5).unwrap()));
+    assert_eq!(model.spec().axis.max, Some(Fixed::from_i64(100_000, 5).unwrap()));
+    assert_eq!(&*model.spec().measure, "Guild Assembly \u{2194} Crown Directorate \u{b7} Crown Ascendant");
     assert_eq!(model.name(&RowKey::new(line(0, council))).and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Council Balance"));
     assert_eq!(
         match model.answer(&RowKey::new(line(0, council)), 0) {

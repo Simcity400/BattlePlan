@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use dataset::definitions::{self, DefinitionSource, Definitions};
 use dataset::testing::{Campaign, recording, snapshot};
 use dataset::{Facts, Instance, Names, Registration, State};
 use replay_data::rows::{
-    DivisionEquipmentCountRow, DivisionEquipmentTemplateRow, DivisionTemplateIconRow, DivisionTemplateRow, LexicalTokenRow, Recorded, TableId, TemplateGrids, TemplateSettings, TemplateSubunit,
+    DeploymentEquipmentRow, DivisionEquipmentCountRow, DivisionEquipmentTemplateRow, DivisionTemplateIconRow, DivisionTemplateRow, LexicalTokenRow, Recorded, TableId, TemplateGrids, TemplateSettings, TemplateSubunit, VariantDefinitionRow,
 };
 use timeline::Span;
 use views::{OptionValue, Program, View};
@@ -222,10 +223,88 @@ fn fixed(units: i64) -> Value {
 const NO_TYPES: u32 = 5;
 const NO_DESIGNS: u32 = 6;
 
+struct LandDefs;
+
+impl DefinitionSource for LandDefs {
+    fn idea(&self, _: &str) -> Result<Option<definitions::Idea>, String> {
+        Ok(None)
+    }
+
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn decision(&self, _: &str) -> Result<Option<definitions::Decision>, String> {
+        Ok(None)
+    }
+
+    fn focus(&self, _: &str) -> Result<Option<definitions::Focus>, String> {
+        Ok(None)
+    }
+
+    fn faction_template(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn faction_goal(&self, _: &str, _: &mut definitions::TokenOf<'_>) -> Result<Option<definitions::Goal>, String> {
+        Ok(None)
+    }
+
+    fn leader_trait(&self, _: u32) -> Result<Option<definitions::LeaderTrait>, String> {
+        Ok(None)
+    }
+
+    fn operation(&self, _: &str) -> Result<Option<definitions::Operation>, String> {
+        Ok(None)
+    }
+
+    fn sub_unit(&self, token: &str) -> Result<Option<definitions::SubUnit>, String> {
+        Ok((token == "zq_inf").then(|| definitions::SubUnit {
+            group: Some("zq_line".to_owned()),
+            order: 0,
+            naval: Ok(false),
+            naval_order: None,
+            requirements: vec![("zq_rifle_kit".to_owned(), 10_000_000)],
+        }))
+    }
+
+    fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
+        Ok(match token {
+            "zq_rifle_1" | "zq_rifle_kit" => Some("zq_rifle_kit".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
+        Ok(match (archetype, tag) {
+            ("zq_rifle_kit", Some("KRR")) => Some("GFX_KRR_zq_rifle_kit_medium".to_owned()),
+            ("zq_rifle_kit", _) => Some("GFX_zq_rifle_kit_medium".to_owned()),
+            _ => None,
+        })
+    }
+
+    fn gui_button_tooltip(&self, window: &str, button: &str) -> Result<Option<String>, String> {
+        if window != "military_deployment_conveyor_view" {
+            return Err(format!("No interface window {window}"));
+        }
+        Ok(match button {
+            "low_prio" => Some("ZZ_PRIO_LOW".to_owned()),
+            "medium_prio" => Some("ZZ_PRIO_MED".to_owned()),
+            "high_prio" => Some("ZZ_PRIO_HIGH".to_owned()),
+            _ => return Err(format!("{window} has no {button} button")),
+        })
+    }
+
+    fn digest(&self, _: &mut definitions::Hasher) {}
+}
+
 fn equipment_names() -> Names {
     let mut names = names();
     names.insert("zq_rifle_kit", "Zeqq rifle kit");
     names.insert("zq_field_gun", "Zeqq field gun");
+    names.insert("ZZ_PRIO_LOW", "Low queue");
+    names.insert("ZZ_PRIO_MED", "Medium queue");
+    names.insert("ZZ_PRIO_HIGH", "High queue");
     names
 }
 
@@ -305,7 +384,13 @@ fn equipment_campaign() -> Campaign {
         ];
         snapshot(s, TableId::DivisionEquipmentByTemplate, &rows);
     });
-    Campaign { facts: Facts { names: Arc::new(equipment_names()), ..Facts::default() }, recording, stretches: vec![(0, 0, 6), (0, 9, 12)], span: Span::new(0, 12).unwrap(), witnessed: BTreeMap::new() }
+    Campaign {
+        facts: Facts { names: Arc::new(equipment_names()), definitions: Arc::new(Definitions::with_source(Arc::new(LandDefs))), ..Facts::default() },
+        recording,
+        stretches: vec![(0, 0, 6), (0, 9, 12)],
+        span: Span::new(0, 12).unwrap(),
+        witnessed: BTreeMap::new(),
+    }
 }
 
 #[test]
@@ -316,6 +401,10 @@ fn division_equipment_lists_each_type_the_divisions_hold_or_need_with_its_design
     assert_eq!(keys, ["s0/unclassified", "s0/unclassified/vnone", "s0/t7", "s0/t7/v1001", "s0/t7/v1002", "s0/t8", "s1/t7"], "owner-side rows only, each design under its type");
     assert_eq!(text(cell(h1, "s0/t7", "name")).as_deref(), Some("Zeqq rifle kit"));
     assert_eq!(text(cell(h1, "s0/t7", "country")).as_deref(), Some("KRR"));
+    assert!(matches!(cell(h1, "s0/t7", "art"), Cell::Art(art) if &*art.handle == "equipment/1/s/GFX_KRR_zq_rifle_kit_medium"), "country-specific equipment type icon: {:?}", cell(h1, "s0/t7", "art"));
+    assert!(matches!(cell(h1, "s1/t7", "art"), Cell::Art(art) if &*art.handle == "equipment/1/s/GFX_zq_rifle_kit_medium"), "generic equipment type icon fallback: {:?}", cell(h1, "s1/t7", "art"));
+    assert!(matches!(cell(h1, "s0/t8", "art"), Cell::Art(art) if art.handle.starts_with("equipment/1/u/")), "absent equipment type icon carries a named unresolved handle: {:?}", cell(h1, "s0/t8", "art"));
+    assert_eq!(cell(h1, "s0/unclassified", "art"), &Cell::Empty);
     assert_eq!(value(cell(h1, "s0/t7", "held")), &whole(12_345), "whole items, the fraction cut off");
     assert_eq!(value(cell(h1, "s0/t7", "needed")), &whole(15_000));
     assert_eq!(value(cell(h1, "s0/t7", "missing")), &whole(3_000));
@@ -382,6 +471,8 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
     let missing = model.column("missing").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(missing).unwrap(), widget_core::Direction::Descending)), "the largest shortfall first");
     let row = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7").unwrap();
+    let who_col = model.column("type").unwrap();
+    assert!(matches!(model.rows().cell(row, who_col), widget_table::TableCell::Who(who) if who.art.as_ref().is_some_and(|art| &*art.handle == "equipment/1/s/GFX_KRR_zq_rifle_kit_medium")));
     assert!(matches!(model.rows().cell(row, missing), widget_table::TableCell::Figure(f) if f.value == whole(-3_000) && f.alert), "a shortfall shows as a negative count, marked");
     let design = (0..model.len()).find(|&r| model.rows().key(r).as_str() == "s0/t7/v1001").unwrap();
     assert_eq!(model.rows().info(design).parent.as_ref().map(RowKey::as_str), Some("s0/t7"));
@@ -397,12 +488,15 @@ fn the_division_equipment_widget_has_two_views_that_show_the_chosen_countrys_tab
 #[test]
 fn division_equipment_is_a_function_of_the_recording_and_pinned() {
     let campaign = equipment_campaign();
-    for (dataset, digest) in [(&crate::equipment::DATASET, "13015 bytes 290ffa2592db6625d84d4f22477ef7f38c17dd257a4af19bf8753aed5f9ee12d"), (&crate::template_equipment::DATASET, "3783 bytes 3da3b3d50d541642e9edf1a58c4ebae0a39f3134aa74ab54e92131e899c0d04e")] {
+    for (dataset, version, digest) in [
+        (&crate::equipment::DATASET, 2, "PENDING"),
+        (&crate::template_equipment::DATASET, 1, "3783 bytes 3da3b3d50d541642e9edf1a58c4ebae0a39f3134aa74ab54e92131e899c0d04e"),
+    ] {
         let registration = Registration::Chain(dataset);
         let instance = instance(dataset.descriptor);
         bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-        bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 1, digest);
+        bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], version, digest);
     }
 }
 
@@ -414,11 +508,19 @@ fn training_campaign() -> Campaign {
     use replay_data::rows::{DeploymentConveyorRow, DeploymentLineRow, DeploymentManpowerRow};
     let recording = recording(1, |s, h| {
         holders!(s);
+        snapshot(s, TableId::LexicalTokens, &[literal(7, "zq_inf"), literal(20, "zq_rifle_1")]);
+        snapshot(
+            s,
+            TableId::VariantDefinitions,
+            &[VariantDefinitionRow { id: design_handle(1001), equipment_token: 20, creator_link: KRR, display_name: b"Zarvel".to_vec(), ..Default::default() }],
+        );
         let named = |template: u64, owner: u32, name: &str, key: Option<&str>| DivisionTemplateRow { template, owner, name: name.as_bytes().to_vec(), name_key: key.map_or(Recorded::NotRecorded, |k| Recorded::Value(k.as_bytes().to_vec())), ..Default::default() };
         snapshot(s, TableId::DivisionTemplates, &[named(500, KRR, "Zed Rifles", None), named(501, MNN, "", Some("ZZ_TPL_LINE"))]);
-        snapshot(s, TableId::DivisionTemplateIcons, &[icon(500, TemplateGrids::default(), None)]);
-        let order = |handle: u64, country: u32, template: u64, ordinal: u32| DeploymentConveyorRow { handle, country, template, ordinal, amount: 1, ..Default::default() };
-        snapshot(s, TableId::DeploymentConveyors, &[order(9001, KRR, 500, 1), order(9002, SECOND_LINK, 501, 0), order(9003, MNN, 501, 0), order(9004, 999, 500, 2)]);
+        let mut icon500 = icon(500, TemplateGrids::default(), None);
+        icon500.subunits = vec![unit(7, 2)];
+        snapshot(s, TableId::DivisionTemplateIcons, &[icon500]);
+        let order = |handle: u64, country: u32, template: u64, ordinal: u32, priority: u32| DeploymentConveyorRow { handle, country, template, ordinal, amount: 1, priority, ..Default::default() };
+        snapshot(s, TableId::DeploymentConveyors, &[order(9001, KRR, 500, 1, 2), order(9002, SECOND_LINK, 501, 0, 0), order(9003, MNN, 501, 0, 1), order(9004, 999, 500, 2, 1)]);
         if h != NO_LINES {
             let line = |handle: u64, conveyor: u64, ordinal: u32, training: i64, max: i64, name: &[u8], scripted: u8| DeploymentLineRow {
                 handle,
@@ -439,9 +541,17 @@ fn training_campaign() -> Campaign {
         if h != NO_MANPOWER {
             let men = |line: u64, side: u8, ordinal: u32, amount: i32| DeploymentManpowerRow { line, side, ordinal, source_country: KRR, amount };
             snapshot(s, TableId::DeploymentManpower, &[men(1, 0, 0, 400), men(1, 0, 1, 100), men(1, 1, 0, 500), men(2, 0, 0, 1_000)]);
+            let eq = |line: u64, ordinal: u32, amount_raw: i64| DeploymentEquipmentRow { line, ordinal, variant_handle: design_handle(1001), amount_raw };
+            snapshot(s, TableId::DeploymentEquipment, &[eq(1, 0, 10_000_000), eq(2, 0, 25_000_000)]);
         }
     });
-    Campaign { facts: Facts { names: Arc::new(names()), ..Facts::default() }, recording, stretches: vec![(0, 0, 6), (0, 9, 12)], span: Span::new(0, 12).unwrap(), witnessed: BTreeMap::new() }
+    Campaign {
+        facts: Facts { names: Arc::new(equipment_names()), definitions: Arc::new(Definitions::with_source(Arc::new(LandDefs))), ..Facts::default() },
+        recording,
+        stretches: vec![(0, 0, 6), (0, 9, 12)],
+        span: Span::new(0, 12).unwrap(),
+        witnessed: BTreeMap::new(),
+    }
 }
 
 #[test]
@@ -450,12 +560,16 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     let h1 = &by_hour[&1];
     assert_eq!(text(cell(h1, "o9001", "name")).as_deref(), Some("Zed Rifles"), "an order is named by its template");
     assert!(matches!(cell(h1, "o9001", "counter"), Cell::Art(_)));
+    assert_eq!(text(cell(h1, "o9001", "priority")).as_deref(), Some("High queue"));
+    assert_eq!(text(cell(h1, "o9002", "priority")).as_deref(), Some("Low queue"));
+    assert_eq!(text(cell(h1, "o9003", "priority")).as_deref(), Some("Medium queue"));
     assert_eq!(text(cell(h1, "o9002", "name")).as_deref(), Some("Korr Line"), "through its country link, by the country's own key");
     assert_eq!(text(cell(h1, "o9003", "name")).as_deref(), Some("Plain Line"));
     assert_eq!(text(cell(h1, "o9003", "country")).as_deref(), Some("MNN"));
     assert_eq!(value(cell(h1, "o9001", "divisions")), &whole(2));
     assert_eq!(value(cell(h1, "o9003", "divisions")), &Value::Zero);
     assert!(matches!(value(cell(h1, "o9001", "training")), Value::NotApplicable(_)));
+    assert!(matches!(value(cell(h1, "o9001", "equipment")), Value::NotApplicable(_)));
     assert_eq!(value(cell(h1, "o9001", "manpower")), &whole(1_500), "an order's manpower is its divisions' added");
     assert_eq!(value(cell(h1, "o9001", "needed")), &whole(500));
     assert_eq!(value(cell(h1, "o9001", "ordinal")), &whole(1));
@@ -466,6 +580,10 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     assert_eq!(value(cell(h1, "o9001/l1", "training")), &fixed(5_000_000), "training over its maximum, in points");
     assert_eq!(value(cell(h1, "o9001/l2", "training")), &fixed(10_000_000));
     assert!(why(cell(h1, "o9002/l3", "training")).contains("Maximum training not recorded"), "training without a maximum is missing, never zero");
+    assert_eq!(value(cell(h1, "o9001/l1", "equipment")), &fixed(5_000_000), "100 rifles held out of 200 needed is 50%");
+    assert_eq!(value(cell(h1, "o9001/l2", "equipment")), &fixed(10_000_000), "surplus rifles cap at template need (100%)");
+    assert!(why(cell(h1, "o9002/l3", "equipment")).contains("composition was not recorded"), "missing template icons refuse equipment fill by name");
+    assert!(matches!(cell(h1, "o9001/l1", "priority"), Cell::Text(TextValue::NotApplicable(_))));
     assert_eq!(value(cell(h1, "o9001/l1", "manpower")), &whole(500), "a division's available entries are added");
     assert_eq!(value(cell(h1, "o9001/l1", "needed")), &whole(500));
     assert!(row(h1, "o9004").is_none());
@@ -477,6 +595,7 @@ fn the_training_queue_lists_each_order_with_the_divisions_training_under_it() {
     let h4 = &by_hour[&(NO_MANPOWER as i32)];
     assert!(why(cell(h4, "o9001/l2", "manpower")).contains("not read whole"), "manpower not recorded is missing, never zero");
     assert!(why(cell(h4, "o9001", "manpower")).contains("manpower was not read whole"));
+    assert!(why(cell(h4, "o9001/l2", "equipment")).contains("not read whole"), "equipment not recorded is missing, never zero");
     assert!(by_hour[&(NO_LINES as i32)].missing.as_deref().is_some_and(|why| why.contains("training queue")), "an hour without the lines is refused, naming them");
     assert!(by_hour[&7].missing.is_some());
     assert_eq!(value(cell(&by_hour[&9], "o9001", "divisions")), &whole(1), "a new stretch lists the queue again");
@@ -490,15 +609,19 @@ fn the_training_queue_table_shows_each_order_with_its_divisions_beneath() {
     assert_eq!((view.kind, view.view, view.title, view.label), ("training-queue", "default", "Training queue", "Table"));
     let model = program(view)(&chosen(view, "KRR"), h1, &h1.population, &views::Beside::NONE, 1).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["division", "training", "manpower"]);
+    assert_eq!(keys[1..], ["division", "training", "equipment", "manpower", "priority"]);
     let rows: Vec<&str> = (0..model.len()).map(|row| model.rows().key(row).as_str()).collect();
     assert_eq!(rows, ["o9002", "o9002/l3", "o9001", "o9001/l1", "o9001/l2"], "orders in queue order, each with its divisions beneath");
     assert!(model.rows().info(0).open, "the first order is open");
     assert_eq!(model.rows().info(3).parent.as_ref().map(RowKey::as_str), Some("o9001"));
     let training = model.column("training").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(training).unwrap(), widget_core::Direction::Descending)));
+    let equipment = model.column("equipment").unwrap();
+    assert!(matches!(model.rows().cell(3, equipment), widget_table::TableCell::Figure(f) if f.value == fixed(5_000_000)));
     let manpower = model.column("manpower").unwrap();
     assert!(matches!(model.rows().cell(3, manpower), widget_table::TableCell::Figure(f) if f.value == whole(500) && f.of == Some(whole(500))), "manpower shows what a division holds out of what it needs");
+    let priority = model.column("priority").unwrap();
+    assert!(matches!(model.rows().cell(2, priority), widget_table::TableCell::Text(TextValue::Known(t)) if t.as_str() == "High queue"));
 }
 
 #[test]
@@ -508,5 +631,5 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     let campaign = training_campaign();
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 1, "6159 bytes 48c774f4cf9182733f62cfcea2ac862d6b148baf5b94276ef211bb675adf2bc7");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 2, "PENDING");
 }
