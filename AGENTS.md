@@ -72,7 +72,7 @@ All Rust is in `crates/`; names group by prefix.
 ## Building
 
 - Rust builds here with plain `cargo`, which goes through one cache shared by every worktree (ADR 1001, local build cache). Output is `target`: never pass `--target-dir`, set `CARGO_TARGET_DIR` or `-j`.
-- `cargo check -p <crate> --tests` for compile errors before review; build release only to run a binary, never to confirm what CI or a release shows. Releases build in GitHub Actions (ADR 0001).
+- Iterate with `cargo test -p <crate>`; before review run `cargo clippy -p <crate> --all-targets --no-deps` once, never `cargo check`. Build release only to run a binary, not to confirm what CI or a release shows. Releases build in GitHub Actions (ADR 0001).
 - Desktop app: `cargo build --release -p app-shell`. Command-line recorder: `cargo build --release -p recorder -p collector`.
 
 ## Verifying
@@ -82,7 +82,7 @@ All Rust is in `crates/`; names group by prefix.
 - Extend before you add: put the case in an existing test where one fits. Test at the lowest layer that fails on `main`, not again in a wrapper.
 - A logic, data or format bug gets a failing test first, then the fix. A recording bug gets a `recorder-oracle-*` case that fails before the fix. A purely visual bug gets before/after captures and no test.
 - Tests never wait on sleeps or wall-clock time. Flaky tests are fixed, not retried. A skipped test needs a tracking issue on the line above: `// quarantine: #1234 why`.
-- Never run a suite. Run only the test you added or changed (`cargo test -p <crate> -- <name>`); clippy and suites are CI's.
+- Never run a suite, only the test you added or changed (`cargo test -p <crate> -- <name>`). Suites are CI's.
 - A user-visible UI change gets one pass in the running app, done once by the primary agent after integrating. Subagents don't launch their own.
 
 ## Code
