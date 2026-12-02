@@ -13,7 +13,11 @@ use dashboard_query::{
     read,
     series::{MissingSpan, Part, ranked::GroupSelection},
 };
-use game_model::calendar::{HOUR_EPOCH, MONTH_LENGTHS};
+pub use game_model::naval_losses::month_start;
+use game_model::naval_losses::{
+    combine_partial_notes, counting_from, coverage_continuous, month_delta, month_opening, month_retention_cleared,
+    month_starts, month_uncounted, next_month_start, retention_note,
+};
 use replay_recording::columnar_frames::Recording;
 use replay_columnar::summary;
 use replay_data::rows::{NavalLossTotalRow as Row, TableId};
@@ -90,45 +94,6 @@ fn at(runs: Option<&Runs>, hour: i32) -> Option<i64> {
     runs.get(index).filter(|run| run.0 <= hour).and_then(|run| run.2)
 }
 
-pub fn month_start(hour: i32) -> i32 {
-    let elapsed = i64::from(hour) - i64::from(HOUR_EPOCH);
-    let year = elapsed.div_euclid(365 * 24);
-    let mut day = elapsed.rem_euclid(365 * 24) / 24;
-    let mut before = 0i64;
-    for length in MONTH_LENGTHS {
-        if day < i64::from(length) {
-            break;
-        }
-        day -= i64::from(length);
-        before += i64::from(length);
-    }
-    (i64::from(HOUR_EPOCH) + year * 365 * 24 + before * 24) as i32
-}
-
-fn month_starts(first: i32, last: i32) -> Vec<i32> {
-    let mut out = Vec::new();
-    let mut start = month_start(first);
-    loop {
-        let length = MONTH_LENGTHS[month_index(start)];
-        start += length * 24;
-        if start > last {
-            return out;
-        }
-        out.push(start);
-    }
-}
-
-fn month_index(start: i32) -> usize {
-    let mut day = (i64::from(start) - i64::from(HOUR_EPOCH)).rem_euclid(365 * 24) / 24;
-    for (index, length) in MONTH_LENGTHS.into_iter().enumerate() {
-        if day < i64::from(length) {
-            return index;
-        }
-        day -= i64::from(length);
-    }
-    11
-}
-
 pub struct Counts {
     known: HashMap<u128, Runs>,
     counted_from: HashMap<u128, Runs>,
@@ -164,7 +129,7 @@ impl Counts {
         let key = Row::run_key(kind);
         let known = at(self.known.get(&key), hour)? != 0;
         let from = i32::try_from(at(self.counted_from.get(&key), hour)?).ok();
-        game_model::naval_losses::counting_from(known, from, hour)
+        counting_from(known, from, hour)
     }
 
     pub fn running(&self, kind: u8, key: u128, hour: i32) -> Option<i64> {
@@ -176,52 +141,37 @@ impl Counts {
         let now = self.running(kind, key, hour)?;
         match self.opening(kind, hour, period) {
             None => Some(now),
-            Some(base) => {
-                if base >= hour {
-                    return Some(0);
-                }
-                now.checked_sub(self.running(kind, key, base)?)
-            }
+            Some(base) => month_delta(now, (base < hour).then(|| self.running(kind, key, base)).flatten(), base, hour),
         }
     }
 
     fn opening(&self, kind: u8, hour: i32, period: NavalPeriod) -> Option<i32> {
         match period {
             NavalPeriod::Running => None,
-            NavalPeriod::Month => Some((month_start(hour) - 1).max(self.baseline(kind, hour)?)),
+            NavalPeriod::Month => Some(month_opening(self.baseline(kind, hour)?, hour)),
         }
     }
 
     fn retention(&self, kind: u8, hour: i32, period: NavalPeriod) -> Option<String> {
         let run = Row::run_key(kind);
         let from = at(self.lost_from.get(&run), hour)?;
-        if let Some(base) = self.opening(kind, hour, period) && from <= i64::from(base) {
-            let known = self.known.get(&run)?;
-            let index = known.partition_point(|&(_, last, _)| last < base);
-            let mut next = i64::from(base);
-            for &(first, last, value) in &known[index..] {
-                if i64::from(first) > next || value != Some(1) { break; }
-                if last >= hour { return None; }
-                next = i64::from(last) + 1;
-            }
+        if let Some(base) = self.opening(kind, hour, period)
+            && let Some(known) = self.known.get(&run)
+            && month_retention_cleared(from, base, coverage_continuous(known, base, hour))
+        {
+            return None;
         }
-        Some(game_model::naval_losses::retention_note(kind, from))
+        Some(retention_note(kind, from))
     }
 
     fn refused_count(&self, kind: u8, key: u128, hour: i32, period: NavalPeriod) -> i64 {
         let runs = self.refused.get(&key);
         let before = self.opening(kind, hour, period).and_then(|base| at(runs, base)).unwrap_or(0);
-        at(runs, hour).unwrap_or(0).saturating_sub(before).max(0)
+        month_uncounted(at(runs, hour).unwrap_or(0), before)
     }
 
     fn partial(&self, kind: u8, key: u128, hour: i32, period: NavalPeriod) -> Option<String> {
-        let retention = self.retention(kind, hour, period);
-        let count = self.refused_count(kind, key, hour, period);
-        if count == 0 {
-            return retention;
-        }
-        let refused = game_model::naval_losses::uncounted_note(kind, count);
-        Some(match retention { Some(reason) => format!("{reason} {refused}"), None => refused })
+        combine_partial_notes(self.retention(kind, hour, period), kind, self.refused_count(kind, key, hour, period))
     }
 
     fn edges(&self, out: &mut Vec<i32>, kind: u8, key: u128, lo: i32, hi: i32) {
@@ -365,11 +315,6 @@ pub struct NavalLossesAtReply {
 }
 
 dashboard_base::reply_warnings!(NavalLossesAtReply);
-
-fn next_month_start(hour: i32) -> i32 {
-    let start = month_start(hour);
-    start.saturating_add(MONTH_LENGTHS[month_index(start)] * 24)
-}
 
 fn validate_at(params: &NavalLossesAtParams) -> Result<(), &'static str> {
     if params.branch_id.parse::<u64>().is_err() {
@@ -785,6 +730,7 @@ impl Product for NavalLossesAt {
 #[cfg(test)]
 mod at_tests {
     use super::*;
+    use game_model::calendar::HOUR_EPOCH;
 
     #[test]
     fn a_month_with_complete_reads_starts_clear_of_last_months_refusals_and_retention_gap() {
