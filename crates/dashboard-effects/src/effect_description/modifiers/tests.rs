@@ -637,7 +637,7 @@ fn timed_idea_reuses_research_details_and_missing_duration_is_named() {
 fn format99_timed_idea_uses_first_stored_days_and_component_floors() {
     game::enter();
     let mut fixture = fixture();
-    fixture.frame.hour = game_model::calendar::HOUR_EPOCH + 1936 * 8760;
+    fixture.frame.hour = game_base::calendar::HOUR_EPOCH + 1936 * 8760;
     fixture.catalogue.localisation = std::sync::Arc::new(
         fixture
             .catalogue
@@ -730,7 +730,7 @@ fn timed_components_keep_floor_intermediate_wrap() {
 fn modify_timed_idea_keeps_spaced_colon_comma_that_add_timed_cleans() {
     game::enter();
     let mut fixture = fixture();
-    fixture.frame.hour = game_model::calendar::HOUR_EPOCH + 1936 * 8760;
+    fixture.frame.hour = game_base::calendar::HOUR_EPOCH + 1936 * 8760;
     fixture.catalogue.localisation = std::sync::Arc::new(
         fixture
             .catalogue

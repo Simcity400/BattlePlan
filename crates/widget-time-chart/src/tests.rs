@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use game_model::calendar::{GameDate, engine_hour};
+use game_base::calendar::{GameDate, engine_hour};
 use proptest::prelude::*;
 use scene_marks::record::kind;
 use scene_marks::{Fades, Point, Rect, Role, Scene};

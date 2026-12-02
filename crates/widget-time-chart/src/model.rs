@@ -1123,7 +1123,7 @@ impl TimeChartBuilder {
     }
 
     pub fn trailing_days(&mut self, days: u32) -> &mut Self {
-        self.window(Span::Trailing { hours: days.saturating_mul(game_model::calendar::HOURS_PER_DAY.unsigned_abs()) })
+        self.window(Span::Trailing { hours: days.saturating_mul(game_base::calendar::HOURS_PER_DAY.unsigned_abs()) })
     }
 
     pub fn unit(&mut self, unit: &str) -> &mut Self {
