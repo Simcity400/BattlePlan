@@ -23,6 +23,10 @@ pub mod division_log;
 pub mod division_log_view;
 pub mod battles_log;
 pub mod battles_log_view;
+pub mod leader_choices;
+pub mod leader_career;
+pub mod leader_commands;
+pub mod career_views;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&leaders::DATASET),
@@ -37,6 +41,10 @@ pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Stream(&losses_months::DATASET),
     dataset::Registration::Stream(&division_log::DATASET),
     dataset::Registration::Stream(&battles_log::DATASET),
+    dataset::Registration::Chain(&leader_choices::DATASET),
+    dataset::Registration::Chain(&leader_career::DATASET),
+    dataset::Registration::Stream(&leader_commands::DATASET),
+    dataset::Registration::Chain(&leader_commands::NAMES_DATASET),
 ];
 
 pub static VIEWS: &[&views::View] = &[
@@ -53,6 +61,8 @@ pub static VIEWS: &[&views::View] = &[
     &losses_months_view::DEFAULT,
     &division_log_view::DEFAULT,
     &battles_log_view::DEFAULT,
+    &career_views::TIMELINE,
+    &career_views::DOSSIER,
 ];
 
 #[cfg(test)]
