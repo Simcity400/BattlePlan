@@ -43,6 +43,10 @@ fn countries() -> dataset::Instance {
     dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults())
 }
 
+fn holders() -> dataset::Instance {
+    dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults())
+}
+
 fn plan() -> Plan {
     let army = &dataset::army::DATASET;
     let factories = &dataset::factories::DATASET;
@@ -55,6 +59,7 @@ fn plan() -> Plan {
         factories.descriptor.instance(factories.descriptor.defaults()),
         world.instance(world.defaults()),
         countries(),
+        holders(),
     ];
     Plan { instances, from: None, through: None, workers: 1, registered }
 }
@@ -674,7 +679,7 @@ fn duplicate_canonical_instances_produce_one_outcome() {
     let factories = &dataset::factories::DATASET;
     let world = native_world::DATASETS[0].descriptor();
     let spelled = army.descriptor.instance(army.descriptor.params([("count", "owner")]).unwrap());
-    let instances = vec![army.descriptor.instance(army.descriptor.defaults()), spelled, factories.descriptor.instance(factories.descriptor.defaults()), world.instance(world.defaults()), countries()];
+    let instances = vec![army.descriptor.instance(army.descriptor.defaults()), spelled, factories.descriptor.instance(factories.descriptor.defaults()), world.instance(world.defaults()), countries(), holders()];
     assert_eq!(instances[0], instances[1], "the two spellings are one instance");
     let mut registered = crate::chains();
     registered.push(native_world::DATASETS[0]);

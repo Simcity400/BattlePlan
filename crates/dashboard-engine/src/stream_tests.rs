@@ -632,7 +632,11 @@ struct Both {
 impl Read for Both {
     fn read(&mut self, instance: &Instance, request: &Request) -> crate::core::Delivery {
         if instance.descriptor.shape == Shape::Table {
-            let state = if instance.name() == dataset::countries::COUNTRIES.name { countries_state() } else { army_state(request.hour) };
+            let state = match instance.name() {
+                name if name == dataset::countries::COUNTRIES.name => countries_state(),
+                name if name == dataset::holders::HOLDERS.name => Arc::new(dataset::testing::holders_of(&countries_state(), 0)),
+                _ => army_state(request.hour),
+            };
             return crate::core::Delivery { request: *request, found: Found::Reading { shows: request.hour, quality: Quality::Exact, content: Content::Table(state) } };
         }
         self.store.read(instance, request)
@@ -664,7 +668,7 @@ fn labelled_step(options: &Options, slice: &views::Slice, beside: &views::Beside
 
 static LABELLED: View = View {
     view: "labelled",
-    reads: &[Reads { dataset: &SCORES, params: &[] }, views::series::LABELS],
+    reads: &[Reads { dataset: &SCORES, params: &[] }, views::series::HOLDERS],
     options: views::series::OPTIONS,
     program: Program::TimeChart(Stepping { project: labelled, step: labelled_step, trailing: |_| None }),
     ..CHART
@@ -700,7 +704,7 @@ fn every_family_is_hosted_through_its_program_beside_the_others_on_one_page() {
     assert!(page.panel_of::<widget_heat::HeatLanes>(9).and_then(|p| p.model()).is_some());
     let labelled = page.panel_of::<TimeChart>(10).and_then(|p| p.model()).expect("the labelled chart has a model");
     let named = |key: &str| labelled.name(&widget_core::model::RowKey::from(key)).and_then(widget_core::TextValue::text).map(|t| t.as_str().to_owned());
-    assert_eq!((named("0"), named("1"), named("4")), (Some("Alpha".to_owned()), Some("Beta".to_owned()), None), "the labels read is hosted beside the series at the playhead and names its lines; a slot it does not hold has no name");
+    assert_eq!((named("AAA"), named("BBB"), named("4")), (Some("Alpha".to_owned()), Some("Beta".to_owned()), None), "the holders read is hosted beside the series and names each country's line; a slot no country held has no name");
     assert_eq!(page.engine().sources(), 4, "the per-hour views share one table source, the timeline and the lanes share one history window, and the labels are one more table source");
 }
 

@@ -10,7 +10,7 @@ use crate::{ParamError, State, StateCodec, catalogue, chunk_of, chunks, find};
 #[test]
 fn registration_enumerates_every_declared_dataset() {
     let names: Vec<&str> = crate::all().map(|d| d.name).collect();
-    assert_eq!(names, ["land.army", "world.factories", "world.countries"]);
+    assert_eq!(names, ["land.army", "world.factories", "world.countries", "world.holders"]);
     for dataset in crate::datasets() {
         let descriptor = dataset.descriptor;
         assert!(std::ptr::eq(find(descriptor.name).unwrap(), descriptor));
