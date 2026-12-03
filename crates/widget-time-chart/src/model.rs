@@ -177,7 +177,7 @@ pub enum Answer {
     At { hour: i32, value: Value },
     Listed { hour: i32, value: Value },
     Absent { onset: (i32, i32), reason: Reason },
-    Dark { first: i32, kind: Darkness, reason: Reason },
+    Dark { first: i32, last: i32, kind: Darkness, reason: Reason },
     Held { first: i32, last: i32, sum: Summary, exact: Option<(Fixed, Fixed)>, partly: bool },
 }
 
@@ -460,7 +460,7 @@ impl TimeChartModel {
         Some((first, last))
     }
 
-    pub fn gap_at(&self, hour: i32) -> Option<(i32, Darkness, Reason)> {
+    pub fn gap_at(&self, hour: i32) -> Option<(i32, Option<i32>, Darkness, Reason)> {
         let t = &self.gaps;
         let at = |k: &str| t.column(k).unwrap_or_default();
         let (first, last, kind, reason) = (at(col::FIRST), at(col::LAST), at(col::KIND), at(col::REASON));
@@ -471,7 +471,7 @@ impl TimeChartModel {
             return None;
         }
         let why = r.cells[reason].text().and_then(TextValue::text).and_then(|t| Reason::new(t.as_str()).ok())?;
-        Some((from, Darkness::of(&r.cells[kind])?, why))
+        Some((from, until, Darkness::of(&r.cells[kind])?, why))
     }
 
     pub fn partly_at(&self, hour: i32) -> Option<(i32, i32)> {
@@ -555,8 +555,8 @@ impl TimeChartModel {
         if hour < self.first() || hour > self.hour() {
             return None;
         }
-        if let Some((from, kind, why)) = self.gap_at(hour) {
-            return Some(Answer::Dark { first: from.max(self.first()), kind, reason: why });
+        if let Some((from, until, kind, why)) = self.gap_at(hour) {
+            return Some(Answer::Dark { first: from.max(self.first()), last: until.map_or(self.hour(), |l| l.min(self.hour())), kind, reason: why });
         }
         let at = s.offset(hour)?;
         let partly = self.partly_at(hour);

@@ -2682,6 +2682,10 @@ fn keyboard_inspection_announces_held_ranges_and_distinguishes_dark_kinds() {
     let undated = |hour: i32, from: i32| spoken(hour).replace(&widget_core::date::format_date_time(from), "");
     assert_ne!(undated(H1936 + 12, H1936 + 10), undated(H1936 + 22, H1936 + 20), "a gap and a blindness with one text are spoken apart");
     assert_ne!(row(H1936 + 12), row(H1936 + 22), "and the hour rows tell them apart");
+    let gap = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(H1936 + 10, H1936 + 19));
+    assert!(spoken(H1936 + 12).ends_with(&gap) && !spoken(H1936 + 12).contains(WHY), "a gap is said as Recording gap with its hours: {}", spoken(H1936 + 12));
+    assert_eq!(row(H1936 + 12), TipValue::Text(gap), "and its hour row says the same");
+    assert!(spoken(H1936 + 22).ends_with(widget_core::missing::DATA_MISSING) && !spoken(H1936 + 22).contains(WHY), "a blindness is missing data: {}", spoken(H1936 + 22));
 }
 
 #[test]
