@@ -40,6 +40,7 @@ pub use answers::Answer;
 pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
 pub use cells::{AliveAt, AliveRef, ColumnAt, ColumnRef};
+pub use clock::{Clock, Wall};
 pub use interest::Asker;
 pub use ids::{Carry, ColumnId, Field, FormId, ReasonId, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, StringId, TableId};
 pub use line::{Branch, Branches, Candidate, Choices, Evidence, Run};
@@ -267,6 +268,12 @@ pub struct LogRow {
     pub row: u64,
     pub key: Key,
     pub born: Hour,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Moves {
+    Whole(Why),
+    Set(Vec<(Hour, Key, Cell<'static>)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

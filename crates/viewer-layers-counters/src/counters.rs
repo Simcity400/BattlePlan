@@ -1739,6 +1739,11 @@ impl Layer for Counters {
         viewer_layer_core::layers::moved_provinces(step, mirrors, TableId::Divisions, columns.province.column, viewer_runtime::unit_handle::Unit::Division, into);
     }
 
+    fn moving(&self) -> Option<viewer_layer_core::layers::Moving> {
+        let columns = self.columns.filter(|_| !self.hidden)?;
+        Some(viewer_layer_core::layers::Moving { table: TableId::Divisions, province: columns.province.column, unit: viewer_runtime::unit_handle::Unit::Division })
+    }
+
     fn apply(&mut self, step: &Step, _mirrors: &Mirrors) {
         if step.gap() || self.columns.is_none() || self.hidden || self.refused.is_some() {
             return;

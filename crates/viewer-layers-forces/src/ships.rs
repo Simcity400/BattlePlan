@@ -1,6 +1,6 @@
 
 use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Published, Retirement, Text, Upstream, View};
-use viewer_layer_core::playhead_host::{Entry, mirror::{Cell, Mirror, Mirrors}, views::{Recording, self}};
+use viewer_layer_core::playhead_host::{mirror::{Cell, Mirror, Mirrors}, views::{Recording, RowsFrom, self}};
 use playhead::Step;
 use replay_columnar::manifest::Status;
 use viewer_layer_core::playhead_host::timeline::{self, Mark};
@@ -74,7 +74,7 @@ struct Held {
 }
 
 struct Asked {
-    source: Option<(Arc<Entry>, Recording)>,
+    source: Option<(RowsFrom, Recording)>,
     open: bool,
     stop: bool,
     head: Option<Hour>,
@@ -178,7 +178,7 @@ impl Rosters {
 
     fn applied(&self, hour: Hour) {
         let mut asked = self.shared.lock();
-        let seek = asked.source.as_ref().map(|(entry, _)| entry.playhead().epoch());
+        let seek = asked.source.as_ref().and_then(|(from, _)| from.entry()).map(|entry| entry.playhead().epoch());
         if asked.head == Some(hour) && asked.seek == seek {
             return;
         }
@@ -467,7 +467,7 @@ fn resolve(shared: &Shared, naval: &dyn Naval, maker: timeline::Maker) {
         }
         if !missed.is_empty() {
             asked.wanted.extend(batch);
-            let absent = asked.source.as_ref().map_or_else(Vec::new, |(entry, _)| viewer_layer_core::rebuilt::absent(entry, &missed));
+            let absent = asked.source.as_ref().map_or_else(Vec::new, |(from, _)| viewer_layer_core::rebuilt::absent_from(from, &missed));
             if !absent.is_empty() {
                 asked.refused.set_if_changed(Some(viewer_layer_core::rebuilt::refusal("the ships' rosters", &absent)));
                 continue;
@@ -699,14 +699,15 @@ impl Ships {
         })
     }
 
-    pub fn set_source(&self, entry: Arc<Entry>, recording: Recording) -> io::Result<()> {
+    pub fn set_source(&self, from: impl Into<RowsFrom>, recording: Recording) -> io::Result<()> {
+        let from = from.into();
         let mut asked = self.rosters.shared.lock();
-        if asked.source.as_ref().is_some_and(|(held, _)| Arc::ptr_eq(held, &entry)) {
+        if asked.source.as_ref().is_some_and(|(held, _)| held.same(&from)) {
             return Ok(());
         }
-        let absent = viewer_layer_core::rebuilt::absent(&entry, &asked.tables);
+        let absent = viewer_layer_core::rebuilt::absent_from(&from, &asked.tables);
         asked.refused.set_if_changed((!absent.is_empty()).then(|| viewer_layer_core::rebuilt::refusal("the ships' rosters", &absent)));
-        asked.source = Some((entry, recording));
+        asked.source = Some((from, recording));
         asked.woken = true;
         drop(asked);
         self.rosters.shared.wake.notify_all();

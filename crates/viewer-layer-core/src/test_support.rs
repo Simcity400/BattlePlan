@@ -1,3 +1,4 @@
+pub mod dual;
 pub mod limitations;
 pub mod rail_recording;
 pub mod recorded;
