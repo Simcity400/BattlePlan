@@ -16,7 +16,7 @@ use recording_format::{Evidence, Field, FileWriter, FormId, Hour, Join, Key, Lex
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use widget_core::model::{Cell, Column, RowKey, Table};
 
-use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, ROW, cell_key, column_of, row_of};
+use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, ROW, column_of, row_of};
 use crate::decl::kept;
 use crate::drive::{Driver, Folding};
 use dataset::{Facts, Instance, Registration};
@@ -50,7 +50,7 @@ fn finish(writer: &mut FileWriter<Vec<u8>>, forms: &mut RecordedForms, run: RunI
     writer.finish_run(run).map(drop)
 }
 
-fn record(plan: &Plan, stop: Option<usize>, carried: Option<bool>) -> Recorded {
+fn record(plan: &Plan, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
     let mut forms = RecordedForms::new(Arc::new(Definitions::default()));
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
     let mut stretches: Vec<Stretch> = Vec::new();
@@ -89,11 +89,17 @@ fn record(plan: &Plan, stop: Option<usize>, carried: Option<bool>) -> Recorded {
             writer.end_hour(id, hour)?;
             open = Some((id, hour, run));
             hours += 1;
-            if stop == Some(hours) {
+            if let Some((at, load)) = stop
+                && at == hours
+            {
                 let saved = forms.save()?;
-                let mut resumed = RecordedForms::new(Arc::new(Definitions::default()));
-                resumed.load(&saved)?;
-                forms = resumed;
+                writer.commit()?;
+                if load {
+                    let committed = RecordingFile::open(Arc::new(writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
+                    let mut resumed = RecordedForms::new(Arc::new(Definitions::default()));
+                    resumed.load(&saved, &committed)?;
+                    forms = resumed;
+                }
             }
             Ok(())
         };
@@ -361,8 +367,8 @@ proptest! {
 
     #[test]
     fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), stop in 1usize..60) {
-        let unbroken = record(&plan, None, None);
-        let resumed = record(&plan, Some(stop), None);
+        let unbroken = record(&plan, Some((stop, false)), None);
+        let resumed = record(&plan, Some((stop, true)), None);
         prop_assert!(unbroken.bytes == resumed.bytes, "the forms written after a stop at hour {} differ from an unbroken run", stop);
     }
 }
