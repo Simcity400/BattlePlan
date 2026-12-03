@@ -413,6 +413,7 @@ pub fn sample_memory(peak: &Peak) {
 
 fn memory(shell: &Shell, peak: (u64, u64)) -> Value {
     let now = platform::meter::memory();
+    let children = shell.children.memory();
     let renderer = shell.renderer_memory();
     json!({
         "privateBytes": now.private,
@@ -420,7 +421,40 @@ fn memory(shell: &Shell, peak: (u64, u64)) -> Value {
         "peakPrivateBytes": peak.0.max(now.private),
         "peakWorkingSetBytes": peak.1.max(now.working_set),
         "processPeakPrivateBytes": now.peak_private,
-        "owners": { "rendererGpuBytes": renderer.gpu.tracked_total(), "rendererCpuBytes": renderer.cpu.tracked_total(), "openReaders": shell.readers.len() },
+        "owners": {
+            "processTree": { "appPrivateBytes": now.private, "childrenPrivateBytes": children.0, "childrenPeakPrivateBytes": children.1, "children": children.2 },
+            "gpu": gpu_by_label(shell),
+            "rendererGpuBytes": renderer.gpu.tracked_total(),
+            "rendererCpuBytes": renderer.cpu.tracked_total(),
+            "openReaders": shell.readers.len(),
+            "allocatorCommittedBytes": engine_heap::committed(),
+            "notNamed": NOT_NAMED,
+        },
+    })
+}
+
+pub const NOT_NAMED: &[&str] = &[
+    "the floor's split (device and driver, egui and fonts, pool stacks, swapchain): no counters",
+    "the map's CPU owners: no typed census, only per-subsystem counters in viewer crates",
+    "the reader's directory and block-cache bytes: no counters",
+    "copies of the recording's facts and the art catalogue: not counted",
+    "widget models and bake store states: not sized",
+];
+
+fn gpu_by_label(shell: &Shell) -> Value {
+    let Some(report) = shell.gpu().device().generate_allocator_report() else { return Value::Null };
+    let mut groups: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    for allocation in &report.allocations {
+        let label = allocation.name.split([':', '#', '[']).next().unwrap_or("").trim();
+        let group = groups.entry(if label.is_empty() { "unlabelled" } else { label }).or_default();
+        *group = (group.0 + allocation.size, group.1 + 1);
+    }
+    let mut ranked: Vec<(&str, (u64, u64))> = groups.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    json!({
+        "allocatedBytes": report.total_allocated_bytes,
+        "reservedBytes": report.total_reserved_bytes,
+        "largest": ranked.iter().take(20).map(|(label, (bytes, count))| json!({ "label": label, "bytes": bytes, "allocations": count })).collect::<Vec<_>>(),
     })
 }
 
@@ -673,15 +707,19 @@ impl Session {
     }
 }
 
-pub struct ProcessCpu(imp::Handle);
+pub struct ProcessCpu(imp::Handle, Option<platform::meter::ProcessHandle>);
 
 impl ProcessCpu {
     pub fn open(pid: u32) -> Self {
-        ProcessCpu(imp::Handle::open(pid))
+        ProcessCpu(imp::Handle::open(pid), platform::meter::ProcessHandle::from_pid(pid).ok())
     }
 
     pub fn cpu_ns(&self) -> Option<u64> {
         self.0.cpu_ns()
+    }
+
+    pub fn memory(&self) -> Option<platform::meter::ProcessMemory> {
+        self.1.as_ref()?.sample().ok()
     }
 }
 

@@ -151,6 +151,11 @@ impl Children {
         Self { held: BTreeMap::new(), stopped: BTreeSet::new(), ended: BTreeSet::new(), exits, sender: Exits { sender, wake, cpu: Arc::default() } }
     }
 
+    pub fn memory(&self) -> (u64, u64, usize) {
+        let held = self.sender.cpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.iter().filter_map(crate::measure::ProcessCpu::memory).fold((0, 0, 0), |(private, peak, count), sample| (private + sample.memory.private, peak.max(sample.memory.peak_private), count + 1))
+    }
+
     pub fn cpu_ns(&self) -> Option<u64> {
         self.sender.cpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(crate::measure::ProcessCpu::cpu_ns).sum()
     }
