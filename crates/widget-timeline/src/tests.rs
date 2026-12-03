@@ -242,7 +242,7 @@ fn a_run_across_a_recording_gap_is_plain_and_the_gap_is_hatched_across_all_lanes
 }
 
 #[test]
-fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_is_plain_with_its_reason_typed() {
+fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_keeps_its_gap_edge_and_typed_reason() {
     let kit = Kit::new();
     let m = gapped(FIRST + 400 * DAY, Since::HeldBefore, Until::Unseen);
     let f = crate::facts::run(&m, m.runs.row(&run_key("slot", "a")).unwrap()).unwrap();
@@ -251,7 +251,7 @@ fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_i
     assert!(!f.speech("Economy law").contains(crate::facts::ENDED_UNSEEN), "the reason is never said");
     let d = draw(&kit, &m, 640.0, 200.0);
     let hatches = d.layout.placed(&RowKey::from("slot")).unwrap().runs.iter().filter(|mk| matches!(mk, Mark::Hatch { .. })).count();
-    assert_eq!(hatches, 0, "neither end carries a hatch");
+    assert_eq!(hatches, 1, "only the unseen end carries a gap edge; the recording's first hour carries none");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == crate::facts::STARTED && !matches!(&r.value, TipValue::Partial { .. } | TipValue::NotRecorded(_))), "{:?}", tip.rows);
     assert!(tip.rows.iter().any(|r| r.label == crate::facts::ENDED && matches!(&r.value, TipValue::Partial { reason, .. } if reason == crate::facts::ENDED_UNSEEN)), "the unseen end keeps its typed reason: {:?}", tip.rows);
@@ -398,7 +398,7 @@ fn reset_reindexes_lane_even_when_run_key_matches() {
 }
 
 #[test]
-fn a_tiny_run_draws_plain_whatever_is_known_of_its_start_or_end() {
+fn a_tiny_run_keeps_the_gap_edge_of_a_start_or_end_in_a_gap() {
     let kit = Kit::new();
     let from = |start: i32, since: Since, until: Until, event: bool| {
         let mut b = TimelineBuilder::new(FIRST + 50 * YEAR, FIRST);
@@ -423,7 +423,8 @@ fn a_tiny_run_draws_plain_whatever_is_known_of_its_start_or_end() {
         for (since, until) in [(Since::HeldBefore, Until::Seen), (Since::By, Until::Seen), (Since::Seen, Until::Unseen)] {
             let (shown, marks) = visible(&at(since, until, event));
             assert_eq!(shown, Some(Shown::Exact), "{since:?} {until:?} event {event}");
-            assert_eq!(marks, exact, "{since:?} {until:?} event {event}: the tiny mark draws as the exact one");
+            assert_ne!(marks, exact, "{since:?} {until:?} event {event}: a start or end in a gap keeps its gap edge");
+            assert!(marks.iter().any(|mk| matches!(mk, Mark::Hatch { rect, .. } if rect.from.width() > 0.0 && rect.from.height() > 0.0)), "the gap edge has area");
         }
     }
 }
@@ -920,9 +921,9 @@ fn every_missing_state_the_reading_reports_draws_differently_and_a_partial_one_d
     let partly = || TextValue::Partial { text: Text::new("Win").unwrap(), reason: reason("cut"), bound: Bound::Partial };
     let unread = || TextValue::NotRecorded(reason("not read"));
     let cases: Vec<(&str, TimelineModel, &str, &str, Shown, bool)> = vec![
-        ("held from a later session", base(text("Winter War"), Since::HeldBefore, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Exact, false),
-        ("started by", base(text("Winter War"), Since::By, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Exact, false),
-        ("unseen end", base(text("Winter War"), Since::Seen, Until::Unseen, text("War"), false, text("Detail")), "l", "run r", Shown::Exact, false),
+        ("held from a later session", base(text("Winter War"), Since::HeldBefore, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Exact, true),
+        ("started by", base(text("Winter War"), Since::By, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Exact, true),
+        ("unseen end", base(text("Winter War"), Since::Seen, Until::Unseen, text("War"), false, text("Detail")), "l", "run r", Shown::Exact, true),
         ("through a gap", base(text("Winter War"), Since::Seen, Until::Seen, text("War"), true, text("Detail")), "l", "run r", Shown::Exact, true),
         ("partial name", base(partly(), Since::Seen, Until::Seen, text("War"), false, text("Detail")), "l", "name", Shown::Exact, true),
         ("missing name", base(unread(), Since::Seen, Until::Seen, text("War"), false, text("Detail")), "l", "name", Shown::Missing, true),
