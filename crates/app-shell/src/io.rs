@@ -55,6 +55,15 @@ pub struct Reader {
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
     variants: Mutex<HashMap<u64, String>>,
     lives: Mutex<HashMap<u64, Arc<Live>>>,
+    pub unheld: Arc<unheld::Unheld>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedWith {
+    pub game_version: String,
+    pub format: u16,
+    pub mods: Vec<String>,
+    pub dlc: Vec<String>,
 }
 
 pub struct Opened {
@@ -89,6 +98,16 @@ impl dashboard_engine::Recorded for Opened {
 }
 
 impl Reader {
+    pub fn recorded_with(&self) -> Option<RecordedWith> {
+        let (replay, _) = self.replay.as_ref()?;
+        Some(RecordedWith {
+            game_version: replay.identity.game_version.clone(),
+            format: replay.format.version(),
+            mods: replay.identity.mods.iter().map(|entry| entry.display_name.clone()).collect(),
+            dlc: replay.identity.dlc.iter().map(|entry| entry.id.clone()).collect(),
+        })
+    }
+
     pub fn path(&self) -> PathBuf {
         self.path.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -129,7 +148,14 @@ impl Reader {
         {
             return countries.clone();
         }
-        let countries = self.opened(branch, content_cache).and_then(|opened| crate::header::Countries::read(&opened.held.source, opened.held.branch, Arc::clone(&opened.held.facts.identities))).map(Arc::new);
+        let countries = self
+            .opened(branch, content_cache)
+            .and_then(|opened| {
+                dashboard_base::stamps::span("header: countries", || {
+                    crate::header::Countries::read(&opened.held.source, opened.held.branch, Arc::clone(&opened.held.facts.identities), crate::presets::idea_category_presets(&opened.held.facts.definitions, &opened.held.facts.names))
+                })
+            })
+            .map(Arc::new);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
         countries
     }
@@ -140,7 +166,8 @@ impl Reader {
         if let Some(live) = lives.get(&branch) {
             return Ok(Arc::clone(live));
         }
-        let live = Arc::new(Live::new(self.opened(branch, content_cache)?, catalogue::dataset, catalogue::recorded_series));
+        let opened = self.opened(branch, content_cache)?;
+        let live = Arc::new(dashboard_base::stamps::span("live reader", || Live::new(opened, catalogue::dataset, catalogue::recorded_series)));
         lives.insert(branch, Arc::clone(&live));
         Ok(live)
     }
@@ -159,7 +186,7 @@ impl Reader {
     fn open_branch(&self, branch: u64, content_cache: &Path) -> Result<Arc<Opened>, String> {
         let source = self.source.as_ref().ok_or_else(|| NOT_OPENED.to_owned())?;
         let load = dashboard_base::opened::recorded(content_cache);
-        let held = dashboard_base::opened::open(source, Some(branch), &load, |branch, stretches| bake_app::commands(source, branch, stretches)).map_err(|error| format!("Couldn’t read the recording’s history {branch}: {error}"))?;
+        let held = dashboard_base::stamps::span("open: branch and facts", || dashboard_base::opened::open(source, Some(branch), &load, |branch, stretches| bake_app::commands(source, branch, stretches))).map_err(|error| format!("Couldn’t read the recording’s history {branch}: {error}"))?;
         let span = timeline::Span::new(held.first, held.last).ok_or_else(|| format!("The recording’s history {branch} holds no recorded hour."))?;
         Ok(Arc::new(Opened { held, span }))
     }
@@ -210,6 +237,15 @@ impl Reader {
         let store = Arc::new(Mutex::new(Store::new(self.cache.clone(), manifest.recording, manifest.span, catalogue::dataset)));
         stores.insert(branch, Arc::clone(&store));
         Ok(Some(store))
+    }
+
+    pub fn cached_idea_presets(&self) -> Option<Vec<app_state::layout::PresetEntry>> {
+        self.countries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|(_, result)| result.as_ref().ok())
+            .map(|countries| countries.idea_presets().to_vec())
     }
 }
 
@@ -344,7 +380,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
         return Err(format!("The recording {} {GONE}.", path.display()));
     }
     let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
-    let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
+    let id = dashboard_base::stamps::span("open: recording id", || recording_id(path)).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     between()?;
     let read = (|| -> Result<(Recording, Reader), String> {
     let mut choices = std::collections::BTreeMap::new();
@@ -354,9 +390,10 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
         };
         choices.insert(segment, parent);
     }
-    let dashboard_base::opened::Indexed { source, metadata, stretches } = dashboard_base::opened::index(path, &choices).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
+    let dashboard_base::opened::Indexed { source, metadata, stretches } = dashboard_base::stamps::span("open: recording index", || dashboard_base::opened::index(path, &choices)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
     let segments: HashMap<u64, Segments> = stretches.into_iter().collect();
     let replay = (source.replay(), source.key().revision.clone());
+    crate::missing::log_changed("recorded with DLC", &[], &replay.0.identity.dlc.iter().map(|dlc| dlc.id.clone()).collect::<Vec<_>>());
     let mut branches = Vec::with_capacity(metadata.branches.len());
     for branch in &metadata.branches {
         let id = branch.id.parse::<u64>().map_err(|_| format!("The recording names a history “{}” this BattlePlan cannot read.", branch.id))?;
@@ -384,12 +421,13 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
         notices.push(Notice::Damaged { parts: u32::try_from(damaged.parts).unwrap_or(u32::MAX), detail: damaged.reasons.join(" ") });
     }
     notices.extend(metadata.build_warnings.iter().map(|warning| Notice::UnrecognisedBuild { version: warning.clone() }));
+    notices.extend(viewer::embed::omitted(&replay.0).map(|omits| Notice::MapOnly { omits: omits.to_owned() }));
     notices.extend(dashboard_base::opened::unverified(&source).map(|warning| Notice::UnrecognisedBuild { version: warning }));
     let identity = dataset::revision_identity(replay.0.recording().revision().into());
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let player_slot = metadata.player_country_id.as_deref().and_then(|id| id.parse::<u32>().ok());
     let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), player_slot, branches, notices };
-    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, replay: Some(replay), source: Some(source), segments, opened: Mutex::default(), countries: Mutex::default(), variants: Mutex::default(), lives: Mutex::default() }))
+    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, replay: Some(replay), source: Some(source), segments, opened: Mutex::default(), countries: Mutex::default(), variants: Mutex::default(), lives: Mutex::default(), unheld: Arc::default() }))
     })();
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
@@ -630,7 +668,7 @@ mod manifest_tests {
             std::fs::write(path, b"unit").unwrap();
         }
         dataset::write_manifest(&cache, &dataset::Manifest { recording: shown.clone(), span }).unwrap();
-        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), replay: None, source: None, segments: HashMap::from([(4, segments.clone())]), opened: Mutex::default(), countries: Mutex::default(), variants: Mutex::default(), lives: Mutex::default() };
+        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), replay: None, source: None, segments: HashMap::from([(4, segments.clone())]), opened: Mutex::default(), countries: Mutex::default(), variants: Mutex::default(), lives: Mutex::default(), unheld: Arc::default() };
         let store = reader.store(4).unwrap().expect("the shown variant is baked");
         assert_eq!(*store.lock().unwrap().recording(), shown);
         let later = dataset::Manifest { recording: newer.clone(), span };
@@ -662,6 +700,7 @@ mod manifest_tests {
             countries: Mutex::default(),
             variants: Mutex::default(),
             lives: Mutex::default(),
+            unheld: Arc::default(),
         }
     }
 

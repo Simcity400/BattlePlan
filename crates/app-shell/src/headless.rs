@@ -193,6 +193,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
             Action::Scratch(folder) => shell.set_scratch(folder),
             Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
+            Action::AnswerWait(millis) => shell.answer_within(std::time::Duration::from_millis(millis)),
             Action::Say(text) => script::say(&text)?,
             Action::WaitInput => script::wait_input()?,
             Action::FailWrites(writes) => shell.fail_writes(writes),
@@ -245,7 +246,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
                     app.extend(more);
                     let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events);
-                    crate::measure::sample_memory(&peak);
+                    crate::measure::sample_memory(&peak, shell);
                     turned
                 };
                 match step {
@@ -254,6 +255,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     script::Measure::Seeks { name, at, seconds } => measured.seeks(&mut shell, &mut paced, name, &at, seconds)?,
                     script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
                     script::Measure::Play { name, speeds, from, seconds } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds)?,
+                    script::Measure::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
                 }
             }
         }

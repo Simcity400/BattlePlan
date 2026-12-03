@@ -649,6 +649,25 @@ fn a_recorded_scrub_position_replays_to_the_same_snapshot() {
 }
 
 #[test]
+fn a_widget_read_live_shows_the_hour_under_the_pointer_in_the_frame_the_pointer_moved() {
+    let run = Run::new("same-frame");
+    let recording = run.recording("campaign");
+    pages_file(&run, &fixture::of(&[("factories", "race")]));
+    let steps = script([vec![json!({ "answer-wait": 60_000 })], opened(&recording), vec![json!("settle"), frames(1), json!({ "drag": { "name": "drag", "sweeps": [24], "seconds": 30 } })]]);
+    let out = run.attempt(steps, &run.dir.join("end.json"), &[]);
+    assert!(out.status.success(), "the headless run failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let measured: Value = serde_json::from_str(stdout.lines().rev().find(|line| line.starts_with("{\"")).expect("the drag is measured")).unwrap();
+    let drag = &measured["steps"]["drag"];
+    assert_eq!(drag["widgetFrames"], 48, "one widget in each of 24 frames, forward and back: {drag:#}");
+    for sweep in drag["sweeps"].as_array().unwrap() {
+        assert_eq!(sweep["exact"], sweep["widgetFrames"], "every frame shows the hour the pointer moved to in that frame, never the one before: {sweep:#}");
+    }
+    let end = run.snapshot("end.json");
+    assert_eq!(widget(&end, 1)["body"], "picture", "the widget shows a reading, not a refusal: {:#}", widget(&end, 1));
+}
+
+#[test]
 fn a_resize_places_every_widget_again_and_keeps_its_reading() {
     let run = Run::new("resize");
     let recording = run.recording("campaign");

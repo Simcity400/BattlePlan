@@ -19,7 +19,7 @@ pub static INVENTORY: Descriptor = Descriptor {
         ART,
         TAG,
         ColumnSpec::new("equipment", CellKind::Text, "The listed design's name, from the recording's own design definitions and localisation; not recorded with the reason when the recording does not name it").label("Equipment"),
-        ColumnSpec::new("equipment-art", CellKind::Art, "The listed design's recorded icon; a named placeholder when the game chooses it at the hour from rules the recording does not hold").label("Equipment icon"),
+        ColumnSpec::new("equipment-art", CellKind::Art, "The listed design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment icon"),
         ColumnSpec::new("amount", CellKind::Value, "Units listed on the market (recorded in hundred-thousandths)").label("On market").decimals(5),
         ColumnSpec::new("level", CellKind::Text, "The seller's price level for this design: Low, Normal or High; not recorded when the seller lists no level for it or a level this app does not know").label("Price level"),
     ],
@@ -31,7 +31,7 @@ pub static INVENTORY: Descriptor = Descriptor {
 
 const MARKET_FIELDS: [&str; 2] = ["inventory", "prices"];
 
-const INPUTS: [Input; 7] = [BASE[0], BASE[1], BASE[2], BASE[3], BASE[4], BASE[5], Input { table: TableId::CountryMarket, columns: &MARKET_FIELDS, keyed: true }];
+const INPUTS: [Input; 15] = [BASE[0], BASE[1], BASE[2], BASE[3], BASE[4], BASE[5], BASE[6], BASE[7], BASE[8], BASE[9], BASE[10], BASE[11], BASE[12], BASE[13], Input { table: TableId::CountryMarket, columns: &MARKET_FIELDS, keyed: true }];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &INVENTORY,
@@ -39,7 +39,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Market::new(Inventory::new(), facts.names.clone()), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Market::new(Inventory::new(), facts.names.clone(), facts.definitions.clone()), facts, DATASET.inputs),
 };
 
 pub const NO_LEVEL: &str = "The seller lists no price level for this design at this hour";

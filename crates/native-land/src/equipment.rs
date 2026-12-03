@@ -56,6 +56,14 @@ pub static DATASET: Dataset = Dataset {
         designs::INPUTS[1],
         designs::INPUTS[2],
         designs::INPUTS[3],
+        designs::INPUTS[4],
+        designs::INPUTS[5],
+        designs::INPUTS[6],
+        designs::INPUTS[7],
+        designs::INPUTS[8],
+        designs::INPUTS[9],
+        designs::INPUTS[10],
+        designs::INPUTS[11],
         Input { table: TableId::DivisionEquipmentCounts, columns: &COUNT_FIELDS, keyed: true },
         Input { table: TableId::DivisionEquipmentByType, columns: &TYPE_FIELDS, keyed: true },
         Input { table: TableId::DivisionEquipmentByDesign, columns: &["held"], keyed: true },
@@ -172,7 +180,7 @@ impl Equipment {
             _ => Column::new(c.key, c.label),
         });
         Self {
-            designs: Designs::new(Arc::clone(&names), FIRST),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
             shown: Shown::new(columns.collect()),

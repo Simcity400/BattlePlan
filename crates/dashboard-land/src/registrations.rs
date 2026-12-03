@@ -14,7 +14,6 @@ dashboard_base::register_products! {
     LAND_TERRAIN_LANDBATTLETERRAINS => crate::products::land_terrain::LandBattleTerrains,
 
     @hourly
-    ARMY_TEMPLATEROSTER => exact<crate::products::army::TemplateRoster>,
     TRAINING_QUEUE_TRAININGQUEUE => exact<crate::products::training_queue::TrainingQueue>,
     DOCTRINE_MASTERY_DOCTRINEMASTERY => exact<crate::products::doctrine_mastery::DoctrineMastery>,
     DOCTRINE_MASTERY_REWARDS_DOCTRINEREWARDS => exact<crate::products::doctrine_mastery::rewards::DoctrineRewards>,

@@ -63,7 +63,7 @@ impl Recording {
     }
 }
 
-pub const BAKE_EPOCH: u32 = 2;
+pub const BAKE_EPOCH: u32 = 3;
 
 const IDENTITY_DOMAIN: &[u8] = b"battleplan-recording-revision/v3";
 

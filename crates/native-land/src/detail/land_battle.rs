@@ -116,13 +116,21 @@ const SIDES_AT: usize = PROVINCES_AT + 7;
 const PROGRESS_AT: usize = PROVINCES_AT + 8;
 const LAND_INPUTS_AT: usize = PROVINCES_AT + 9;
 
-const INPUTS: [Input; 16] = [
+const INPUTS: [Input; 24] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
     designs::INPUTS[1],
     designs::INPUTS[2],
     designs::INPUTS[3],
+    designs::INPUTS[4],
+    designs::INPUTS[5],
+    designs::INPUTS[6],
+    designs::INPUTS[7],
+    designs::INPUTS[8],
+    designs::INPUTS[9],
+    designs::INPUTS[10],
+    designs::INPUTS[11],
     Input { table: TableId::Provinces, columns: &["state"], keyed: true },
     Input { table: TableId::ProvinceNames, columns: &["name"], keyed: true },
     Input { table: TableId::States, columns: &["owner", "custom_name", "owner_name"], keyed: true },
@@ -563,7 +571,7 @@ impl LandBattleDetailsFold {
             identities: Arc::clone(&facts.identities),
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
-            designs: Designs::new(Arc::clone(&facts.names), FIRST_DESIGN),
+            designs: Designs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), FIRST_DESIGN),
             fields: Fields::new(),
             next_id: 0,
             tracked: HashMap::new(),

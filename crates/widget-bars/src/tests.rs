@@ -2477,3 +2477,26 @@ fn empty_bars_draws_sentence_instead_of_blank_axes() {
     let cd = draw(&kit, &cm, None, &BarsState::default(), canvas(&kit, 600.0, 240.0));
     assert!(cd.scene.semantics().iter().any(|n| n.role == Role::Status && n.name == "No threat contributions yet at this date."));
 }
+
+#[test]
+fn a_pair_too_long_for_its_row_draws_its_short_label_never_an_ellipsis_and_is_no_country() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Operatives", Format::Integer);
+    b.row("AUS>PNG", who("Australia → Papua New Guinea", 1), known(3)).short("AUS → PNG");
+    b.row("ISR>SYR", who("Israel → Syria", 2), known(2)).short("ISR → SYR");
+    let m = b.build().unwrap();
+    let l = layout_of(&kit, &m, None, 300.0, 200.0);
+    let drawn: Vec<String> = l
+        .visible
+        .iter()
+        .filter_map(|r| {
+            r.marks.iter().find_map(|mk| match mk {
+                Mark::Text { origin, text, .. } if (origin.from.x - l.geo.name_x).abs() < 2.0 => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(drawn, ["AUS → PNG", "ISR → SYR"], "the pairs switch to their short labels together");
+    assert_eq!(l.visible[0].spoken.name, "Australia → Papua New Guinea", "the full pair stays the accessible name");
+    assert!(m.rows.column(crate::col::COUNTRY).is_none_or(|c| m.rows.cell(0, c).text().is_none()), "a short label is not a country to show");
+}

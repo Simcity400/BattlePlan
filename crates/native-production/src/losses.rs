@@ -54,13 +54,21 @@ const TOTAL_FIELDS: [&str; 2] = ["total", "incomplete_from"];
 const COVERAGE_FIELDS: [&str; 8] = ["land", "ungrouped", "drain", "unread", "counted_from", "withheld_from", "ended_from", "drain_state"];
 const SHIP_FIELDS: [&str; 4] = ["sink_hour", "variant", "count", "check"];
 
-const INPUTS: [Input; 10] = [
+const INPUTS: [Input; 18] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
     designs::INPUTS[1],
     designs::INPUTS[2],
     designs::INPUTS[3],
+    designs::INPUTS[4],
+    designs::INPUTS[5],
+    designs::INPUTS[6],
+    designs::INPUTS[7],
+    designs::INPUTS[8],
+    designs::INPUTS[9],
+    designs::INPUTS[10],
+    designs::INPUTS[11],
     Input { table: TableId::VariantDefinitions, columns: &EXTRA_DEF_FIELDS, keyed: true },
     Input { table: TableId::EquipmentLossTotals, columns: &TOTAL_FIELDS, keyed: false },
     Input { table: TableId::EquipmentLossCoverage, columns: &COVERAGE_FIELDS, keyed: false },
@@ -632,7 +640,7 @@ impl Losses {
     fn new(mode: Mode, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
             mode,
-            designs: Designs::new(Arc::clone(&names), FIRST),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             retention: retention_refusal(mode, &definitions),
             fields: Fields::new(),

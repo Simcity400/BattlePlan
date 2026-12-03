@@ -14,6 +14,7 @@ pub mod handover;
 pub mod history;
 pub mod holders;
 mod identity;
+pub mod later;
 pub mod level;
 pub mod live;
 pub mod log;
@@ -29,6 +30,7 @@ pub mod stream;
 pub mod stream_out;
 pub mod stream_replay;
 pub mod tenures;
+pub mod variant_icons;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 

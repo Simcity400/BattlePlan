@@ -105,5 +105,5 @@ fn economy_market_inventory_stored_bytes_and_version_pin() {
     let registration = Registration::Chain(&DATASET);
     let instance = INVENTORY.instance(INVENTORY.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[8, 17]).unwrap();
-    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "14553 bytes 4a40084847c683a29b85aa107e6c367c502f3a117800259bcc004db5efa370ed");
+    bake::testing::assert_pin(&campaign, registration, &instance, &[8, 17], 1, "14384 bytes 9ed157af003e99adc4255a46bf70408cfcabbd2797f4f3565963c1cefeba6171");
 }

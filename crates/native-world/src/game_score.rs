@@ -12,6 +12,14 @@ use widget_table::{Col, TableBuilder, TableModel, Who, kind};
 use widget_time_chart::TimeChartModel;
 
 use crate::score::{ABSENT, PART_AIR, PART_ARMY, PART_INDUSTRY, PART_LAND, PART_NAVY, PART_TOTAL, SCORE, TOTAL};
+use crate::score_multipliers::{SCORE_MULTIPLIERS, all_zero};
+
+const MULTIPLIERS: Read = Read { dataset: &SCORE_MULTIPLIERS, params: &[] };
+const ZEROED: &str = "The game score is zero for every country: this recording's game ran all six score multipliers at 0, as its mod sets them.";
+
+fn zeroed(beside: &Beside<'_>) -> bool {
+    matches!(beside.of(&SCORE_MULTIPLIERS), Some(views::Side::Read(state)) if all_zero(state))
+}
 
 pub const RANK_BY: OptionSpec = OptionSpec {
     name: "rankBy",
@@ -72,7 +80,13 @@ fn score_key(options: &Options) -> (&'static str, &'static str) {
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
     let (look, part) = line_measure(options);
-    series::chart(look, &Lines::part(options, beside, part), slice, hour)
+    let chart = series::chart(look, &Lines::part(options, beside, part), slice, hour)?;
+    if !zeroed(beside) {
+        return Ok(chart);
+    }
+    let mut model = chart.into_model();
+    model.spec.0.empty = Some(Arc::from(ZEROED));
+    Valid::new(model).map_err(|e| e.to_string())
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
@@ -87,7 +101,7 @@ pub static LINES: View = View {
     group: "World",
     label: "Lines over time",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &SCORE, params: &[] }, views::series::HOLDERS],
+    reads: &[Read { dataset: &SCORE, params: &[] }, views::series::HOLDERS, MULTIPLIERS],
     options: LINE_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
@@ -97,7 +111,7 @@ fn matches_country(row_key: &str, wanted: &str) -> bool {
     row_key == wanted || row_key.split_once('#').is_some_and(|(tag, _)| tag == wanted)
 }
 
-fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -134,7 +148,13 @@ fn race(options: &Options, state: &State, population: &Population, _: &Beside<'_
         ..countries(base, options)
     };
     let pop = BarsPopulation { refused: population.refused.clone(), unplaced: population.unplaced, breakdown: population.breakdown.clone() };
-    widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())
+    let bars = widget_bars::project_population(&bind, &filtered, &pop, hour).map_err(|e| e.to_string())?;
+    if !zeroed(beside) {
+        return Ok(bars);
+    }
+    let mut model = bars.into_model();
+    model.spec.0.empty = Some(Arc::from(ZEROED));
+    Valid::new(model).map_err(|e| e.to_string())
 }
 
 pub static RACE: View = View {
@@ -144,7 +164,7 @@ pub static RACE: View = View {
     group: "World",
     label: "Race",
     family: Family::Bars,
-    reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }],
+    reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }, MULTIPLIERS],
     options: RACE_OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::Bars(race)),
@@ -174,7 +194,7 @@ fn row_who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art
     who
 }
 
-fn scores(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
+fn scores(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -226,7 +246,9 @@ fn scores(options: &Options, state: &State, population: &Population, _: &Beside<
         }
         r.country(tag);
     }
-    if found.rows.is_empty() && found.missing.is_empty() {
+    if zeroed(beside) {
+        b.empty(ZEROED, None);
+    } else if found.rows.is_empty() && found.missing.is_empty() {
         b.empty("No countries scored at this date.", None);
     }
     b.build().map_err(|e| e.to_string())
@@ -239,7 +261,7 @@ pub static TABLE: View = View {
     group: "World",
     label: "Table",
     family: Family::Table,
-    reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }],
+    reads: &[Read { dataset: &crate::game_scores::GAME_SCORES, params: &[] }, MULTIPLIERS],
     options: TABLE_OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::Table(scores)),

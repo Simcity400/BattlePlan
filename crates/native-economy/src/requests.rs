@@ -19,7 +19,7 @@ pub static REQUESTS: Descriptor = Descriptor {
         ColumnSpec::new("seller", CellKind::Text, "The country asked to sell, at the hour; its recorded id with the reason when it has no country").label("Seller"),
         ColumnSpec::new("seller-art", CellKind::Art, "The seller's recorded flag chain at the hour").label("Seller flag"),
         ColumnSpec::new("equipment", CellKind::Text, "The wanted design's name, from the recording's own design definitions and localisation; the first design, marked, when the terms list several").label("Wants"),
-        ColumnSpec::new("equipment-art", CellKind::Art, "The wanted design's recorded icon; a named placeholder when the game chooses it at the hour from rules the recording does not hold").label("Equipment icon"),
+        ColumnSpec::new("equipment-art", CellKind::Art, "The wanted design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment icon"),
         ColumnSpec::new("amount", CellKind::Value, "Units wanted (recorded in hundred-thousandths); not applicable when the terms list several designs or none").label("Amount").decimals(5),
         ColumnSpec::new("level", CellKind::Text, "The price level offered for the design: Low, Normal or High; not recorded when the terms hold none for it or one this app does not know").label("Price offered"),
     ],
@@ -31,7 +31,7 @@ pub static REQUESTS: Descriptor = Descriptor {
 
 const TERMS_FIELDS: [&str; 3] = ["buyer", "equipment", "price_levels"];
 
-const INPUTS: [Input; 7] = [BASE[0], BASE[1], BASE[2], BASE[3], BASE[4], BASE[5], Input { table: TableId::MarketContractTerms, columns: &TERMS_FIELDS, keyed: true }];
+const INPUTS: [Input; 15] = [BASE[0], BASE[1], BASE[2], BASE[3], BASE[4], BASE[5], BASE[6], BASE[7], BASE[8], BASE[9], BASE[10], BASE[11], BASE[12], BASE[13], Input { table: TableId::MarketContractTerms, columns: &TERMS_FIELDS, keyed: true }];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &REQUESTS,
@@ -39,7 +39,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Market::new(Requests::new(), facts.names.clone()), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Market::new(Requests::new(), facts.names.clone(), facts.definitions.clone()), facts, DATASET.inputs),
 };
 
 pub const REQUEST: u8 = 0;

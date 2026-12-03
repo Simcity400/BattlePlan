@@ -2,17 +2,17 @@ use std::sync::Arc;
 
 use game_model::battle_link::HourSpan;
 use game_model::land_battle::{
-    BattleResult, ChartRun, FIXED5_DECIMALS, Figure, LOSSES_SO_FAR, LandBattleCourse, MergedDesignLoss, ResultAt, SideCountries,
+    BattleResult, ChartRun, FIXED5_DECIMALS, Figure, LandBattleCourse, MergedDesignLoss, ResultAt, SideCountries,
     format_exact_fixed5, format_whole_fixed5, nice_ceiling,
 };
 use scene_marks::{ClipId, Color, Hatch, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole, TypeStyle};
-use widget_core::format::{LOADING_LABEL, NOT_RECORDED_LABEL};
+use crate::missing::{BUSY, DASH};
 use widget_core::{Fixed, Format};
 
 pub const DETAILS_TAB: &str = "Details";
 pub const COURSE_UNREAD: &str = "The battle’s course couldn’t be read.";
-pub const READING_COURSE: &str = "Reading the battle’s course…";
+pub const READING_COURSE: &str = BUSY;
 pub const TRY_AGAIN: &str = "Try again";
 pub const ATTACKER_ROLE: &str = "Attacker";
 pub const DEFENDER_ROLE: &str = "Defender";
@@ -22,8 +22,6 @@ pub const CASUALTIES_CHART: &str = "Casualties";
 pub const DIVISIONS_CHART: &str = "Divisions";
 pub const EQUIPMENT_HEADING: &str = "Equipment lost by design";
 pub const NO_EQUIPMENT_LOST: &str = "No equipment lost";
-pub const EQUIPMENT_NOT_RECORDED: &str = "Equipment not recorded";
-pub const TERRAIN_NOT_RECORDED: &str = "Terrain not recorded";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CourseState {
@@ -84,15 +82,11 @@ pub fn header_span(course: Option<&LandBattleCourse>, as_of: i32, clock_span: Op
     } else if let Some(end_hour) = end {
         widget_core::date::format_date_range(course.start_hour, end_hour)
     } else if course.end_seen {
-        format!("{} · End not recorded", widget_core::date::format_day(course.start_hour))
+        format!("{} – {DASH}", widget_core::date::format_day(course.start_hour))
     } else {
         widget_core::date::format_day(course.start_hour)
     };
-    if !course.start_exact {
-        Some(format!("{base} · already under way"))
-    } else {
-        Some(base)
-    }
+    Some(base)
 }
 
 fn format_int(value: i64) -> String {
@@ -120,7 +114,10 @@ fn half(v: f32) -> f32 {
     f32::midpoint(v, 0.0)
 }
 
-fn countries_summary(countries: &SideCountries, resolve_country: &dyn Fn(u32) -> Option<String>) -> (String, Option<String>) {
+pub(crate) fn countries_summary(countries: &SideCountries, resolve_country: &dyn Fn(u32) -> Option<String>, hour: i32) -> (String, bool) {
+    if let Some(why) = &countries.missing_reason {
+        crate::missing::met("Countries", why, Some(hour));
+    }
     let mut names = Vec::with_capacity(countries.slots.len());
     for &slot in &countries.slots {
         match resolve_country(slot) {
@@ -128,19 +125,7 @@ fn countries_summary(countries: &SideCountries, resolve_country: &dyn Fn(u32) ->
             _ => names.push(format!("Slot {slot}")),
         }
     }
-    let suffix = match (&countries.missing_reason, names.is_empty()) {
-        (Some(_), true) => Some("Countries not recorded"),
-        (Some(_), false) => Some("Others not recorded"),
-        (None, true) => Some("Countries not recorded"),
-        (None, false) => None,
-    };
-    let line = match (names.is_empty(), suffix) {
-        (true, Some(s)) => s.to_owned(),
-        (false, Some(s)) => format!("{} · {s}", names.join(", ")),
-        (false, None) => names.join(", "),
-        (true, None) => String::new(),
-    };
-    (line, countries.missing_reason.clone())
+    if names.is_empty() { (DASH.to_owned(), true) } else { (names.join(", "), false) }
 }
 
 #[expect(clippy::too_many_arguments, reason = "draws both land-battle side cards with figures, missing reasons and accessibility nodes")]
@@ -205,15 +190,19 @@ pub fn lay_sides(
 
         let who_room = (role_x - inner_x - gap).max(0.0);
         let (who_text, who_missing) = match &countries {
-            Some(who) => countries_summary(&who[side], resolve_country),
+            Some(who) => countries_summary(&who[side], resolve_country, local_hour),
             None => match course {
-                CourseState::Wanted | CourseState::Loading => (LOADING_LABEL.to_owned(), None),
-                CourseState::Missing(why) | CourseState::Failed(why) => ("Countries not recorded".to_owned(), Some(why.clone())),
+                CourseState::Wanted | CourseState::Loading => (BUSY.to_owned(), true),
+                CourseState::Missing(why) => {
+                    crate::missing::met("Battle course", why, Some(local_hour));
+                    (DASH.to_owned(), true)
+                }
+                CourseState::Failed(_) => (DASH.to_owned(), true),
                 CourseState::Ready(_) => unreachable!(),
             },
         };
         let who_shaped = text.shape(&who_text, &body_style, Some(who_room));
-        let who_ink = if who_missing.is_some() { ColourRole::TextSecondary } else { ColourRole::TextPrimary };
+        let who_ink = if who_missing { ColourRole::TextSecondary } else { ColourRole::TextPrimary };
         b.text(
             Key::of(("land side who", side as u8)),
             Point::new(inner_x, widget_core::ctx::baseline(card.y0 + gap, top_h, &who_shaped)),
@@ -224,33 +213,33 @@ pub fn lay_sides(
         let fig_y = card.y0 + gap + top_h + gap;
         let fig_h = (card.y1 - fig_y - gap).max(0.0);
         let cell_w = half(half(inner_w));
-        let items: [(&str, String, Option<String>, bool, bool); 4] = match &figures {
+        let items: [(&str, String, Option<String>, bool); 4] = match &figures {
             Some(figs) => {
                 let s = &figs[side];
                 [
-                    figure_display("Divisions", &s.divisions, format_u32, None),
-                    figure_display("Men", &s.men, format_int, None),
-                    figure_display("Casualties", &s.casualties, format_int, None),
-                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5)),
+                    figure_display("Divisions", &s.divisions, format_u32, None, local_hour),
+                    figure_display("Men", &s.men, format_int, None, local_hour),
+                    figure_display("Casualties", &s.casualties, format_int, None, local_hour),
+                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5), local_hour),
                 ]
             }
             None => {
-                let (shown, why, missing) = match course {
-                    CourseState::Wanted | CourseState::Loading => (LOADING_LABEL.to_owned(), None, true),
-                    CourseState::Missing(why) | CourseState::Failed(why) => (NOT_RECORDED_LABEL.to_owned(), Some(why.clone()), true),
+                let shown = match course {
+                    CourseState::Wanted | CourseState::Loading => BUSY,
+                    CourseState::Missing(_) | CourseState::Failed(_) => DASH,
                     CourseState::Ready(_) => unreachable!(),
                 };
                 [
-                    ("Divisions", shown.clone(), why.clone(), false, missing),
-                    ("Men", shown.clone(), why.clone(), false, missing),
-                    ("Casualties", shown.clone(), why.clone(), false, missing),
-                    ("IC lost", shown, why, false, missing),
+                    ("Divisions", shown.to_owned(), None, true),
+                    ("Men", shown.to_owned(), None, true),
+                    ("Casualties", shown.to_owned(), None, true),
+                    ("IC lost", shown.to_owned(), None, true),
                 ]
             }
         };
 
         let mut summary_parts = Vec::with_capacity(items.len());
-        for (col, (label, shown, reason, so_far, missing)) in items.into_iter().enumerate() {
+        for (col, (label, shown, exact, missing)) in items.into_iter().enumerate() {
             let fx = inner_x + cell_w * col as f32;
             let cell = Rect::new(fx, fig_y, fx + cell_w, fig_y + fig_h);
             let lbl = text.shape(label, &quiet_style, Some(cell_w));
@@ -260,8 +249,7 @@ pub fn lay_sides(
                 &lbl,
                 ink(ColourRole::TextSecondary),
             );
-            let display = if so_far { format!("≥ {shown}") } else { shown.clone() };
-            let val = text.shape(&display, &figure_style, Some(cell_w));
+            let val = text.shape(&shown, &figure_style, Some(cell_w));
             let val_ink = if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary };
             b.text(
                 Key::of(("land fig value", side as u8, col as u8)),
@@ -269,17 +257,10 @@ pub fn lay_sides(
                 &val,
                 ink(val_ink),
             );
-            let spoken = match reason {
-                Some(why) => format!("{label}: {display} ({why})"),
-                None => format!("{label}: {display}"),
-            };
-            summary_parts.push(spoken);
+            summary_parts.push(format!("{label}: {}", exact.unwrap_or(shown)));
         }
 
-        let side_value = match who_missing {
-            Some(why) => format!("{who_text} ({why}); {}", summary_parts.join("; ")),
-            None => format!("{who_text}; {}", summary_parts.join("; ")),
-        };
+        let side_value = format!("{who_text}; {}", summary_parts.join("; "));
         nodes.push(crate::access::Node {
             key: Key::of(("land side access", side as u8)),
             parent: None,
@@ -292,26 +273,23 @@ pub fn lay_sides(
     }
 }
 
-fn figure_display<T: Copy>(
+pub(crate) fn figure_display<T: Copy>(
     label: &'static str,
     figure: &Figure<T>,
     fmt: fn(T) -> String,
     exact: Option<fn(T) -> String>,
-) -> (&'static str, String, Option<String>, bool, bool) {
+    hour: i32,
+) -> (&'static str, String, Option<String>, bool) {
     match figure {
-        Figure::Known { value, so_far } => {
+        Figure::Known { value, .. } => {
             let shown = fmt(*value);
-            let mut notes = Vec::new();
-            if let Some(exact_fn) = exact {
-                notes.push(format!("exact {}", exact_fn(*value)));
-            }
-            if *so_far {
-                notes.push(LOSSES_SO_FAR.to_owned());
-            }
-            let detail = (!notes.is_empty()).then(|| notes.join("; "));
-            (label, shown, detail, *so_far, false)
+            let exact = exact.map(|exact| exact(*value)).filter(|exact| *exact != shown);
+            (label, shown, exact, false)
         }
-        Figure::Missing(why) => (label, NOT_RECORDED_LABEL.to_owned(), Some(why.clone()), false, true),
+        Figure::Missing(why) => {
+            crate::missing::met(label, why, Some(hour));
+            (label, DASH.to_owned(), None, true)
+        }
     }
 }
 
@@ -368,7 +346,7 @@ pub fn lay_details(
         }
         CourseState::Missing(why) | CourseState::Failed(why) => {
             let retryable = matches!(course, CourseState::Failed(_));
-            let msg = format!("{COURSE_UNREAD} {why}");
+            let msg = if retryable { format!("{COURSE_UNREAD} {why}") } else { crate::missing::DATA_MISSING.to_owned() };
             let shaped = text.shape(&msg, &body_style, Some(inner_w));
             let msg_y = body.y0 + pad + pad;
             b.text(
@@ -414,8 +392,8 @@ pub fn lay_details(
                 parent: None,
                 role: egui::accesskit::Role::Status,
                 actionable: false,
-                name: COURSE_UNREAD.to_owned(),
-                value: Some(why.clone()),
+                name: if retryable { COURSE_UNREAD } else { crate::missing::DATA_MISSING }.to_owned(),
+                value: retryable.then(|| why.clone()),
                 bounds: body,
             });
             b.set_clip(ClipId::WIDGET);
@@ -430,24 +408,30 @@ pub fn lay_details(
     let fact_h = c.battle_fact_height;
     let half_w = half((inner_w - gap).max(0.0));
 
-    let (terrain_text, terrain_reason, terrain_missing) = match (&data.terrain, &data.terrain_missing) {
-        (Some(name), why) => (name.clone(), why.clone(), false),
-        (None, Some(why)) => (TERRAIN_NOT_RECORDED.to_owned(), Some(why.clone()), true),
-        (None, None) => (TERRAIN_NOT_RECORDED.to_owned(), Some(game_model::land_battle::TERRAIN_PROVINCE_MISSING.to_owned()), true),
+    let (terrain_text, terrain_missing) = match &data.terrain {
+        Some(name) => (name.clone(), false),
+        None => {
+            crate::missing::met(TERRAIN_LABEL, data.terrain_missing.as_deref().unwrap_or(game_model::land_battle::TERRAIN_PROVINCE_MISSING), Some(local_hour));
+            (DASH.to_owned(), true)
+        }
     };
-    let (result_text, result_reason, result_missing) = match data.result_at(local_hour, settled) {
-        ResultAt::Ongoing => ("Ongoing".to_owned(), None, false),
-        ResultAt::UnderWay => ("Under way at this hour".to_owned(), None, false),
-        ResultAt::AttackerWon => ("Attacker won".to_owned(), None, false),
-        ResultAt::DefenderWon => ("Defender won".to_owned(), None, false),
-        ResultAt::Missing { label, reason } => (label, Some(reason), true),
+    let (result_text, result_missing) = match data.result_at(local_hour, settled) {
+        ResultAt::Ongoing => ("Ongoing".to_owned(), false),
+        ResultAt::UnderWay => ("Under way at this hour".to_owned(), false),
+        ResultAt::AttackerWon => ("Attacker won".to_owned(), false),
+        ResultAt::DefenderWon => ("Defender won".to_owned(), false),
+        ResultAt::Missing { label, reason } => {
+            crate::missing::met(RESULT_LABEL, &reason, Some(local_hour));
+            let shown = if label == game_model::land_battle::RESULT_NOT_RECORDED { crate::missing::RESULT_UNKNOWN } else { DASH };
+            (shown.to_owned(), true)
+        }
     };
 
     let facts = [
-        (TERRAIN_LABEL, terrain_text, terrain_reason, terrain_missing),
-        (RESULT_LABEL, result_text, result_reason, result_missing),
+        (TERRAIN_LABEL, terrain_text, terrain_missing),
+        (RESULT_LABEL, result_text, result_missing),
     ];
-    for (idx, (label, value, reason, missing)) in facts.into_iter().enumerate() {
+    for (idx, (label, value, missing)) in facts.into_iter().enumerate() {
         let fx = if idx == 0 { inner_x } else { inner_x + half_w + gap };
         let card = Rect::new(fx, y, fx + half_w, y + fact_h);
         if card.y1 > body.y0 && card.y0 < body.y1 {
@@ -464,11 +448,7 @@ pub fn lay_details(
                 ink(ColourRole::TextSecondary),
             );
             let val_x = card.x0 + pad + lbl.width + pad;
-            let shown = match &reason {
-                Some(why) if missing => format!("{value} · {why}"),
-                _ => value.clone(),
-            };
-            let val = text.shape(&shown, &strong_style, Some((card.x1 - val_x - pad).max(0.0)));
+            let val = text.shape(&value, &strong_style, Some((card.x1 - val_x - pad).max(0.0)));
             b.text(
                 Key::of(("land fact val", idx as u8)),
                 Point::new(val_x, widget_core::ctx::baseline(card.y0, fact_h, &val)),
@@ -482,10 +462,7 @@ pub fn lay_details(
             role: egui::accesskit::Role::Label,
             actionable: false,
             name: label.to_owned(),
-            value: Some(match reason {
-                Some(why) => format!("{value} ({why})"),
-                None => value,
-            }),
+            value: Some(value),
             bounds: card,
         });
     }
@@ -512,8 +489,8 @@ pub fn lay_details(
         if rect.y1 > body.y0 && rect.y0 < body.y1 {
             draw_course_chart(b, rect, title, cid, series, &missing_gaps, course_start, chart_until, local_hour, tints, c, tokens, text);
         }
-        let atk_last = series[0].last().map(|r| format_int(r.value)).unwrap_or_else(|| NOT_RECORDED_LABEL.to_owned());
-        let def_last = series[1].last().map(|r| format_int(r.value)).unwrap_or_else(|| NOT_RECORDED_LABEL.to_owned());
+        let atk_last = series[0].last().map_or_else(|| DASH.to_owned(), |r| format_int(r.value));
+        let def_last = series[1].last().map_or_else(|| DASH.to_owned(), |r| format_int(r.value));
         nodes.push(crate::access::Node {
             key: Key::of(("land chart access", cid)),
             parent: None,
@@ -536,17 +513,6 @@ pub fn lay_details(
             &heading,
             ink(ColourRole::TextPrimary),
         );
-        if let Some(eq_read) = &eq {
-            let tag = if eq_read.terminal { "Final" } else { "So far" };
-            let stamp = format!("{tag} · read {}", widget_core::date::format_date_time(eq_read.hour));
-            let stamp_shaped = text.shape(&stamp, &label_style, None);
-            b.text(
-                Key::of("land eq stamp"),
-                Point::new((inner_x + inner_w - stamp_shaped.width).max(inner_x + heading.width + pad), widget_core::ctx::baseline(eq_head_rect.y0, c.battle_detail_row_height, &stamp_shaped)),
-                &stamp_shaped,
-                ink(ColourRole::TextSecondary),
-            );
-        }
     }
     y += c.battle_detail_row_height + gap;
 
@@ -580,16 +546,17 @@ pub fn lay_details(
         sy += row_h;
 
         match side_data {
-            None => {
-                draw_eq_note(b, Rect::new(sx, sy, sx + half_w, sy + row_h), body, side as u8, EQUIPMENT_NOT_RECORDED, Some(game_model::land_battle::NO_EQUIPMENT_READ), pad, &label_style, tokens, text, &mut nodes);
-                sy += row_h;
-            }
-            Some(Err(why)) => {
-                draw_eq_note(b, Rect::new(sx, sy, sx + half_w, sy + row_h), body, side as u8, EQUIPMENT_NOT_RECORDED, Some(why), pad, &label_style, tokens, text, &mut nodes);
+            None | Some(Err(_)) => {
+                let why = match side_data {
+                    Some(Err(why)) => why.as_str(),
+                    _ => game_model::land_battle::NO_EQUIPMENT_READ,
+                };
+                crate::missing::met(EQUIPMENT_HEADING, why, Some(local_hour));
+                draw_eq_note(b, Rect::new(sx, sy, sx + half_w, sy + row_h), body, side as u8, DASH, pad, &label_style, tokens, text, &mut nodes);
                 sy += row_h;
             }
             Some(Ok(list)) if list.is_empty() => {
-                draw_eq_note(b, Rect::new(sx, sy, sx + half_w, sy + row_h), body, side as u8, NO_EQUIPMENT_LOST, None, pad, &label_style, tokens, text, &mut nodes);
+                draw_eq_note(b, Rect::new(sx, sy, sx + half_w, sy + row_h), body, side as u8, NO_EQUIPMENT_LOST, pad, &label_style, tokens, text, &mut nodes);
                 sy += row_h;
             }
             Some(Ok(list)) => {
@@ -759,19 +726,14 @@ fn draw_eq_note(
     body: Rect,
     side: u8,
     label: &str,
-    reason: Option<&str>,
     pad: f32,
     style: &TypeStyle,
     tokens: &Tokens,
     text: &dyn TextMeasure,
     nodes: &mut Vec<crate::access::Node>,
 ) {
-    let shown = match reason {
-        Some(why) => format!("{label} · {why}"),
-        None => label.to_owned(),
-    };
     if rect.y1 > body.y0 && rect.y0 < body.y1 {
-        let shaped = text.shape(&shown, style, Some((rect.width() - pad - pad).max(0.0)));
+        let shaped = text.shape(label, style, Some((rect.width() - pad - pad).max(0.0)));
         b.text(
             Key::of(("land eq note", side)),
             Point::new(rect.x0 + pad, widget_core::ctx::baseline(rect.y0, rect.height(), &shaped)),
@@ -785,7 +747,7 @@ fn draw_eq_note(
         role: egui::accesskit::Role::ListItem,
         actionable: false,
         name: label.to_owned(),
-        value: reason.map(str::to_owned),
+        value: None,
         bounds: rect,
     });
 }
@@ -812,7 +774,11 @@ fn draw_eq_row(
         Some(ic) => format!("{whole} ({} IC)", format_ic_whole(ic)),
         None => whole,
     };
-    let name_str = if item.designs > 1 { format!("{} ({} designs)", item.name, item.designs) } else { item.name.clone() };
+    if let Some(why) = &item.name_missing {
+        crate::missing::met("Equipment design names", why, None);
+    }
+    let name = if item.name_missing.is_some() { DASH } else { item.name.as_str() };
+    let name_str = if item.designs > 1 { format!("{name} ({} designs)", item.designs) } else { name.to_owned() };
     if rect.y1 > body.y0 && rect.y0 < body.y1 {
         let val_shaped = text.shape(&value_str, figure_style, None);
         let val_x = (rect.x1 - pad - val_shaped.width).max(rect.x0 + pad);
@@ -838,11 +804,9 @@ fn draw_eq_row(
         );
     }
     let exact = format_exact_fixed5(item.amount_raw);
-    let spoken = match (item.ic_fixed5, &item.name_missing) {
-        (Some(ic), Some(why)) => format!("{exact} ({} IC; {why})", format_exact_fixed5(ic)),
-        (Some(ic), None) => format!("{exact} ({} IC)", format_exact_fixed5(ic)),
-        (None, Some(why)) => format!("{exact} ({why})"),
-        (None, None) => exact,
+    let spoken = match item.ic_fixed5 {
+        Some(ic) => format!("{exact} ({} IC)", format_exact_fixed5(ic)),
+        None => exact,
     };
     nodes.push(crate::access::Node {
         key: Key::of(("land eq access", side, row_idx)),

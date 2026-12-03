@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{Dataset, Facts};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Instance, Names, Registration, State};
-use replay_data::rows::{CountryFactoriesRow, CountryLinkRow, FactionGoalEntryRow, FactionManpowerRow, FactionMemberRow, FactionResourceRow, FactionRow, FactionUnlockRow, LexicalTokenRow, ResourceDefinitionRow, TableId, TagNameRow};
+use replay_data::rows::{CountryFactoriesRow, CountryLinkRow, FactionGoalEntryRow, FactionManpowerRow, FactionMemberRow, FactionResourceRow, FactionRow, FactionTotalRow, FactionUnlockRow, LexicalTokenRow, Recorded, ResourceDefinitionRow, TableId, TagNameRow};
 use timeline::Span;
 use views::{OptionValue, Program, Side, View};
 use widget_core::model::{Cell, RowKey};
@@ -199,6 +199,19 @@ fn factories(variant: Variant, h: u32) -> Vec<CountryFactoriesRow> {
     (0..COUNT).filter(|&slot| !factories_missing(slot, h)).map(|slot| CountryFactoriesRow { country: id(variant, slot, h), military_total_raw: built(slot) * 100_000 + 99_999, ..Default::default() }).collect()
 }
 
+pub fn faction_states(h: u32) -> i64 {
+    20 + i64::from(h / 10)
+}
+
+pub fn faction_totals(h: u32) -> Vec<FactionTotalRow> {
+    let grey = if factories_missing(5, h) { Recorded::NotRecorded } else { Recorded::Value(9) };
+    let mut rows = vec![FactionTotalRow { faction: EMBER, controlled_states: Recorded::Value(faction_states(h)), owned_states: Recorded::Value(18), owned_provinces: Recorded::Value(70), ..Default::default() }];
+    if h < 60 || h >= 70 {
+        rows.push(FactionTotalRow { faction: GREY, controlled_states: grey, ..Default::default() });
+    }
+    rows
+}
+
 pub fn campaign(variant: Variant) -> Campaign {
     let recording = recording(1, |synthetic, h| {
         let holders: Vec<_> = (0..COUNT).map(|slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
@@ -221,6 +234,7 @@ pub fn campaign(variant: Variant) -> Campaign {
             snapshot(synthetic, TableId::FactionManpower, &manpower(variant, h));
             snapshot(synthetic, TableId::FactionResources, &resources(h));
             snapshot(synthetic, TableId::FactionGoalEntries, &goals(h));
+            snapshot(synthetic, TableId::FactionTotals, &faction_totals(h));
         }
     });
     let last = i32::try_from(HOURS).unwrap() - 1;
@@ -347,7 +361,7 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
     assert!(cell(at(10), &pool_row(EMBER, "resource#0"), "amount").is_none(), "an empty first slot is not a resource");
     assert_eq!(figure(cell(at(10), &pool_row(EMBER, "resource#1"), "amount")), Some(Fixed::new(1_250_000, 5).unwrap()), "pooled amounts are hundred-thousandths");
     assert_eq!(text(cell(at(10), &pool_row(EMBER, "resource#1"), "name")), Some(("Ore of Tarn".to_owned(), true)), "the resource's name from the interface key of its token");
-    assert_eq!(text(cell(at(10), &pool_row(EMBER, "resource#2"), "name")), Some(("PRODUCTION_MATERIALS_ZZ_RESIN".to_owned(), false)), "a key the recording does not localise is shown, marked");
+    assert_eq!((text(cell(at(10), &pool_row(EMBER, "resource#2"), "name")), why(cell(at(10), &pool_row(EMBER, "resource#2"), "name")).as_deref()), (None, Some("This recording holds no localised name.")), "a key the recording does not localise is not recorded with its reason, never shown raw");
     assert!(matches!(cell(at(10), &pool_row(EMBER, "resource#2"), "art"), Some(Cell::Art(art)) if &*art.handle == "resource/1/1/zz_resin"), "the resource's icon uses ResourceDefs occurrence ordinal");
     assert_eq!(why(cell(at(10), &pool_row(EMBER, "resource#3"), "name")).as_deref(), Some("This resource slot's token disagrees with its recorded definition"), "a slot whose token disagrees is not named");
     assert_eq!(figure(cell(at(30), &pool_row(EMBER, "resource#2"), "amount")), Some(Fixed::new(30_000, 5).unwrap()), "an amount that moves is followed");
@@ -368,7 +382,7 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
 fn faction_pools_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::faction_pools::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "contributors are named through their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 2, "15889 bytes 95ff9adb8485fc01f8b21e7e7519654760ce071069ee349e5c607768cc9a51d3");
+    pinned(registration, 2, "15207 bytes 9e1d9db5959dcf13012e14e5b187f95dbfcaf73e3751f77749766a8d7ce4cbdd");
 }
 
 pub fn members_side(hour: i32) -> Side {

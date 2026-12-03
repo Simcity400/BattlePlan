@@ -5841,9 +5841,6 @@ refusals: { [key in string]?: number }, unavailable: string | null, warnings: Ar
 export type GameRun = { "kind": "text", text: string, tone: string | null, } | { "kind": "icon", sprite: string, } | { "kind": "flag", tag: string, } | { "kind": "link", entity: EntityKind, token: string, databaseIndex: number | null, text: string, tone: string | null, };
 export type EntityKind = "equipment" | "module" | "subUnit" | "building" | "tactic" | "technology";
 export type TechnologyEffectsParamsAtHour = TechnologyEffectsParams & { hour: number };
-export type TemplateRosterParams = { branchId: string, country: CountryRef, };
-export type TemplateRosterReply = { sections: Array<string>, warnings: Array<string>, };
-export type TemplateRosterParamsAtHour = TemplateRosterParams & { hour: number };
 export type TerritoryBreakdownParams = { branchId: string,
 /**
  * `states`, `provinces`, `victoryPoints` or `area`.
@@ -6561,7 +6558,6 @@ export const PANEL_KEYS = [
   "stockpile-artwork",
   "subjects-at",
   "technology-effects",
-  "template-roster",
   "territory-breakdown",
   "territory-share",
   "territory-transfers",
@@ -6702,7 +6698,6 @@ export const CONTENT_PRODUCTS = [
   "subjects-at",
   "technology-artwork",
   "technology-effects",
-  "template-roster",
   "territory-breakdown",
   "territory-transfers",
   "trade-flow",
@@ -6810,7 +6805,6 @@ export const INTERACTIVE_PRODUCTS = [
   "stockpile-artwork",
   "technology-artwork",
   "technology-effects",
-  "template-roster",
   "territory-breakdown",
   "territory-share",
   "trade-flow",
@@ -6989,7 +6983,6 @@ export const REQUEST_HOURS: Readonly<Record<string, Readonly<Record<string, Hour
   "subjects-at": { "hour": "read" },
   "technology-artwork": {},
   "technology-effects": { "hour": "read" },
-  "template-roster": { "hour": "read" },
   "territory-breakdown": { "hour": "read" },
   "territory-share": { "hour": "read" },
   "territory-transfers": {},
@@ -7164,7 +7157,6 @@ export const REQUEST_PATHS: Readonly<Record<string, Readonly<Record<string, "nod
   "subjects-at": { "branchId": "leaf", "hour": "leaf" },
   "technology-artwork": { "recorded": "node", "recorded.*": "node", "recorded.*[]": "leaf", "tokens": "node", "tokens[]": "leaf" },
   "technology-effects": { "branchId": "leaf", "country": "any", "databaseIndex": "leaf", "hour": "leaf", "token": "leaf" },
-  "template-roster": { "branchId": "leaf", "country": "any", "hour": "leaf" },
   "territory-breakdown": { "branchId": "leaf", "countries": "node", "countries[]": "any", "group": "node", "group.id": "leaf", "group.membership": "leaf", "group.tag": "leaf", "group.type": "leaf", "hour": "leaf", "measure": "leaf", "rule": "leaf" },
   "territory-share": { "branchId": "leaf", "countries": "node", "countries[]": "any", "group": "node", "group.id": "leaf", "group.membership": "leaf", "group.tag": "leaf", "group.type": "leaf", "hour": "leaf", "measure": "leaf", "top": "leaf" },
   "territory-transfers": { "branchId": "leaf", "through": "leaf" },
@@ -7339,7 +7331,6 @@ export type RequestParams<E, B> = {
   "subjects-at": { readonly [key: string]: unknown; readonly "hour"?: E | null };
   "technology-artwork": {};
   "technology-effects": { readonly [key: string]: unknown; readonly "hour"?: E | null };
-  "template-roster": { readonly [key: string]: unknown; readonly "hour"?: E | null };
   "territory-breakdown": { readonly [key: string]: unknown; readonly "hour"?: E | null };
   "territory-share": { readonly [key: string]: unknown; readonly "hour"?: E | null };
   "territory-transfers": {};

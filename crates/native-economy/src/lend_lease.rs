@@ -21,7 +21,7 @@ pub static LEND_LEASE: Descriptor = Descriptor {
         ColumnSpec::new("receiver", CellKind::Text, "The receiving country at the hour; its recorded id with the reason when it has no country").label("Receiver"),
         ColumnSpec::new("receiver-art", CellKind::Art, "The receiver's recorded flag chain at the hour").label("Receiver flag"),
         ColumnSpec::new("equipment", CellKind::Text, "The design sent, from the recording's own design definitions and localisation, or Fuel").label("Equipment"),
-        ColumnSpec::new("equipment-art", CellKind::Art, "The design's recorded icon; a named placeholder when the game chooses it at the hour from rules the recording does not hold; empty for fuel").label("Equipment icon"),
+        ColumnSpec::new("equipment-art", CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded; empty for fuel").label("Equipment icon"),
         ColumnSpec::new("monthly", CellKind::Value, "Units sent a month (recorded in hundred-thousandths); not applicable, naming the schedule, when the design is sent as a production share or once, and for fuel").label("A month").decimals(5),
         ColumnSpec::new("delivered", CellKind::Value, "Units delivered so far (recorded in hundred-thousandths; fuel in 32,768ths)").label("Delivered").decimals(15),
         ColumnSpec::new("lost", CellKind::Value, "Units lost on the way (recorded in hundred-thousandths; fuel in 32,768ths)").label("Lost on the way").decimals(15),
@@ -36,7 +36,7 @@ pub static LEND_LEASE: Descriptor = Descriptor {
 
 const FIELDS: [&str; 13] = ["receiver", "active_since", "last_delivery", "monthly", "percentage", "once", "delivered", "sunk", "fuel_daily_raw", "fuel_percentage_raw", "fuel_sent_raw", "fuel_sunk_raw", "last_fuel_delivered_raw"];
 
-const INPUTS: [Input; 7] = [BASE[0], BASE[1], BASE[2], BASE[3], BASE[4], BASE[5], Input { table: TableId::LendLeaseAgreements, columns: &FIELDS, keyed: true }];
+const INPUTS: [Input; 15] = [BASE[0], BASE[1], BASE[2], BASE[3], BASE[4], BASE[5], BASE[6], BASE[7], BASE[8], BASE[9], BASE[10], BASE[11], BASE[12], BASE[13], Input { table: TableId::LendLeaseAgreements, columns: &FIELDS, keyed: true }];
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &LEND_LEASE,
@@ -44,7 +44,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Market::new(LendLease::new(), facts.names.clone()), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Market::new(LendLease::new(), facts.names.clone(), facts.definitions.clone()), facts, DATASET.inputs),
 };
 
 pub const SHARE_SCALE: u8 = 3;
