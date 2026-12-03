@@ -580,6 +580,7 @@ pub struct LiveWriter {
     pending: Records,
     pending_runs: Vec<RunEntry>,
     runs: u32,
+    last_branch: Option<BranchId>,
     segments: u32,
     read: u64,
     started: Option<Started>,
@@ -620,6 +621,7 @@ impl LiveWriter {
             pending: Records::default(),
             pending_runs: Vec::new(),
             runs: 0,
+            last_branch: None,
             segments: 0,
             read: 0,
             started: None,
@@ -735,6 +737,7 @@ impl LiveWriter {
             self.branches.entry(run.branch).or_default().admit = Some(true);
         }
         self.runs = runs.len() as u32;
+        self.last_branch = runs.last().map(|run| run.branch);
         if let Some(cursor) = &cursor {
             self.finished = cursor.finished;
         }
@@ -1295,11 +1298,11 @@ impl LiveWriter {
         if run.first_hour < start.first_hour {
             return Err(invalid("frame precedes its branch start"));
         }
-        let reason = match self.pending_runs.last().map(|held| held.branch).or(self.context) {
-            _ if self.runs == 0 => StartReason::Start,
+        let reason = match self.last_branch {
+            None => StartReason::Start,
             Some(previous) if previous == run.branch => StartReason::Continuation,
-            _ if start.load_signal.is_some() => StartReason::Load,
-            _ => StartReason::Branch,
+            Some(_) if start.loaded_hour.is_some() => StartReason::Load,
+            Some(_) => StartReason::Branch,
         };
         self.file()?;
         self.begin_store_run(run.first_hour);
@@ -1311,6 +1314,7 @@ impl LiveWriter {
         let file = self.file.as_mut().expect("created");
         file.begin_run(entry.run, run.branch, RunStart { first: run.first_hour, reason, join: None, candidates: Vec::new() }, None)?;
         self.runs += 1;
+        self.last_branch = Some(run.branch);
         self.pending_runs.push(entry);
         self.run.as_mut().expect("a run under way").started = true;
         Ok(())
@@ -1382,8 +1386,9 @@ impl LiveWriter {
         let session = self.session()?.id;
         self.pending.cursors.push(Cursor { source: self.source.clone(), capture: self.capture, session, segments: at.segment, finished: self.finished });
         let saves = host.saves();
+        let identity = self.session()?.identity.clone();
         if !self.known.facts
-            && let Some(pack) = given_facts(host, &self.session()?.identity.clone())
+            && let Some(pack) = given_facts(host, &identity)
         {
             self.put_facts(pack)?;
         }
