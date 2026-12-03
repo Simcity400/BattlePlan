@@ -114,11 +114,11 @@ fn join_note(join: &Join) -> String {
     }
 }
 
-pub fn marks(branch: &Branch) -> Vec<(i32, i32, String)> {
+pub fn marks(branch: &Branch) -> Vec<(i32, i32, String, bool)> {
     use widget_core::date::format_date_time;
-    let gaps = branch.gaps.iter().map(|gap| (gap.first, gap.last, format!("{RECORDING_GAP} · {}–{}", format_date_time(gap.first), format_date_time(gap.last))));
-    let fork = branch.fork.map(|hour| (hour, hour, format!("Fork · {}", format_date_time(hour))));
-    let joins = branch.joins.iter().map(|join| (join.at, join.at, format!("Fork · {}", format_date_time(join.at))));
+    let gaps = branch.gaps.iter().map(|gap| (gap.first, gap.last, format!("{RECORDING_GAP} · {}–{}", format_date_time(gap.first), format_date_time(gap.last)), true));
+    let fork = branch.fork.map(|hour| (hour, hour, format!("Fork · {}", format_date_time(hour)), false));
+    let joins = branch.joins.iter().map(|join| (join.at, join.at, format!("Fork · {}", format_date_time(join.at)), false));
     gaps.chain(fork).chain(joins).collect()
 }
 
@@ -1445,7 +1445,7 @@ struct PlaybackState<'a> {
 struct TimelineState<'a> {
     sample: Option<playback_clock::Sample>,
     extent: Option<playback_clock::Extent>,
-    marks: &'a [(i32, i32, String)],
+    marks: &'a [(i32, i32, String, bool)],
     prepared: Option<f32>,
     min_width: f32,
 }
@@ -1632,9 +1632,6 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, state: &PlaybackState<'_>, history: &m
     });
 }
 
-fn is_gap_mark(text: &str) -> bool {
-    text.starts_with(RECORDING_GAP)
-}
 
 fn timeline_hover_readout(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, at: egui::Pos2, flipped: bool) {
     let c = &kit.c;
@@ -1692,7 +1689,7 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
         None => crate::components::calendar::NO_CAMPAIGN.to_owned(),
         Some(sample) => {
             let hour = sample.hour();
-            let in_gap = state.marks.iter().any(|(from, to, text)| is_gap_mark(text) && (*from..=*to).contains(&hour));
+            let in_gap = state.marks.iter().any(|(from, to, _, gap)| *gap && (*from..=*to).contains(&hour));
             let date = widget_core::date::format_date_time(hour);
             if in_gap { format!("{date} · {RECORDING_GAP}") } else { date }
         }
@@ -1781,8 +1778,8 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
     let halo_radius = egui::CornerRadius::same((c.timeline_gap_radius + c.timeline_gap_halo).round().clamp(0.0, f32::from(u8::MAX)) as u8);
     let half_hour = f64::from(f32::midpoint(1.0, 0.0));
     let mut hovering_mark = false;
-    for (at_index, (from, to, text)) in state.marks.iter().enumerate() {
-        let gap = is_gap_mark(text);
+    for (at_index, (from, to, text, gap)) in state.marks.iter().enumerate() {
+        let gap = *gap;
         let (start, end) = if gap {
             ((f64::from(*from) - half_hour).max(f64::from(first)), (f64::from(*to) + half_hour).min(f64::from(last)))
         } else {
@@ -1855,7 +1852,7 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
         && let Some(pointer) = hover_pos
     {
         let hover_hour = hour_at(pointer.x).round() as i32;
-        let in_gap = state.marks.iter().any(|(from, to, text)| is_gap_mark(text) && (*from..=*to).contains(&hover_hour));
+        let in_gap = state.marks.iter().any(|(from, to, _, gap)| *gap && (*from..=*to).contains(&hover_hour));
         let text = if in_gap {
             format!("{} · {RECORDING_GAP}", widget_core::date::format_date_time(hover_hour))
         } else {
@@ -2347,7 +2344,7 @@ mod tests {
             generation: 0,
         };
         let extent = playback_clock::Extent { first: 0, last: 100 };
-        let marks = vec![(10, 10, "Fork".to_owned())];
+        let marks = vec![(10, 10, "Fork".to_owned(), false)];
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 60.0))),
             ..Default::default()
@@ -2514,7 +2511,7 @@ mod tests {
         );
 
         let extent = playback_clock::Extent { first: 100, last: 200 };
-        let gap_marks = vec![(120, 130, format!("{RECORDING_GAP} · Hour 120–Hour 130"))];
+        let gap_marks = vec![(120, 130, format!("{RECORDING_GAP} · Hour 120–Hour 130"), true)];
         let in_gap = playback_clock::Sample { branch: 0, position: 125.0, playing: false, hours_per_second: 1.0, generation: 0 };
         let active = TimelineState {
             sample: Some(in_gap),
