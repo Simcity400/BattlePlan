@@ -11766,6 +11766,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "recording"
+version = "0.1.0"
+dependencies = [
+ "content-reader-key-names",
+ "content-reader-map",
+ "content-reader-province-area",
+ "content-reader-regions",
+ "dataset",
+ "either",
+ "engine-executable",
+ "engine-native-land",
+ "rayon",
+ "recorder-derive-framework",
+ "recording-format",
+ "replay-columnar",
+ "replay-data",
+ "replay-derive",
+ "replay-frame",
+ "replay-identity",
+ "replay-recording",
+ "smallvec",
+ "test-unify",
+]
+
+[[package]]
 name = "recording-format"
 version = "0.1.0"
 dependencies = [
