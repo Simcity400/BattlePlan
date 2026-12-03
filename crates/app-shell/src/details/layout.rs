@@ -33,7 +33,7 @@ pub struct Laid {
 pub fn value_text(value: &TipValue) -> (String, bool) {
     match value {
         TipValue::Figure(text) | TipValue::Text(text) => (text.clone(), false),
-        TipValue::Partial { figure, .. } | TipValue::AtLeast { figure, .. } => (figure.clone(), false),
+        TipValue::Partial { figure, .. } => (figure.clone(), false),
         TipValue::NotRecorded(_) | TipValue::NotApplicable(_) => (crate::missing::DASH.to_owned(), true),
         TipValue::Pending(_) => (crate::missing::BUSY.to_owned(), true),
     }
