@@ -137,6 +137,8 @@ pub struct CountryFlagReply {
     pub warnings: Vec<String>,
 }
 
+crate::reply_warnings!(CountryFlagReply);
+
 impl Product for CountryFlags {
     const KEY: &'static str = "country-flags";
     const CONTENT_DEPENDENT: bool = true;
