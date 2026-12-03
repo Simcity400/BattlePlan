@@ -354,6 +354,12 @@ fn settle(shell: &mut Shell, turn: &mut Turn<'_>, start: &Reading, seconds: f64,
                 }
             }
             let done = census.visible() > 0 && census.pending() == 0;
+            if census.widgets.iter().any(|(_, standing)| *standing == Standing::Current) {
+                dashboard_base::stamps::first("first widget at the hour");
+            }
+            if done {
+                dashboard_base::stamps::first("every visible widget at the hour");
+            }
             out.last = Some((hour, census));
             if done {
                 out.done_ms = Some(elapsed);
@@ -819,9 +825,29 @@ impl Session {
             "build": if cfg!(debug_assertions) { "debug" } else { "release" },
             "cores": std::thread::available_parallelism().map(std::num::NonZero::get).ok(),
             "steps": self.report,
+            "timeline": timeline(),
         });
         crate::script::say(&out.to_string())
     }
+}
+
+pub fn timeline() -> Value {
+    let since_start = dashboard_base::stamps::start().elapsed().as_nanos() as f64;
+    let offset = imp::process_age_ns().map(|age| age as f64 - since_start);
+    let stamps: Vec<Value> = dashboard_base::stamps::taken()
+        .iter()
+        .map(|stamp| {
+            json!({
+                "name": stamp.name,
+                "msFromMain": round(stamp.at_ns as f64 / 1e6),
+                "msFromProcessStart": offset.map(|offset| round((offset + stamp.at_ns as f64) / 1e6)),
+                "tookMs": (stamp.took_ns > 0).then(|| round(stamp.took_ns as f64 / 1e6)),
+                "threadCpuMs": (stamp.took_ns > 0).then(|| round(stamp.cpu_ns as f64 / 1e6)),
+                "thread": stamp.thread,
+            })
+        })
+        .collect();
+    json!({ "mainMsFromProcessStart": offset.map(|offset| round(offset / 1e6)), "stamps": stamps })
 }
 
 pub struct ProcessCpu(imp::Handle, Option<platform::meter::ProcessHandle>);
@@ -873,6 +899,16 @@ mod imp {
         }
     }
 
+    pub fn process_age_ns() -> Option<u64> {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut times = [ZERO; 4];
+        let [created, exited, kernel, user] = &mut times;
+        // SAFETY: the pseudo-handle of the current process is always valid and the four out-pointers are distinct locals.
+        let ok = unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) };
+        let since_1601 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64 + 11_644_473_600_000_000_000;
+        (ok != 0).then(|| since_1601.saturating_sub(ns(*created)))
+    }
+
     pub fn machine() -> Option<(u64, u64)> {
         let mut times = [ZERO; 3];
         let [idle, kernel, user] = &mut times;
@@ -898,6 +934,10 @@ mod imp {
     }
 
     pub fn machine() -> Option<(u64, u64)> {
+        None
+    }
+
+    pub fn process_age_ns() -> Option<u64> {
         None
     }
 }

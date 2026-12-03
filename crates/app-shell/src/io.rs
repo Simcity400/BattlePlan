@@ -129,7 +129,7 @@ impl Reader {
         {
             return countries.clone();
         }
-        let countries = self.opened(branch, content_cache).and_then(|opened| crate::header::Countries::read(&opened.held.source, opened.held.branch, Arc::clone(&opened.held.facts.identities))).map(Arc::new);
+        let countries = self.opened(branch, content_cache).and_then(|opened| dashboard_base::stamps::span("header: countries", || crate::header::Countries::read(&opened.held.source, opened.held.branch, Arc::clone(&opened.held.facts.identities)))).map(Arc::new);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
         countries
     }
@@ -140,7 +140,8 @@ impl Reader {
         if let Some(live) = lives.get(&branch) {
             return Ok(Arc::clone(live));
         }
-        let live = Arc::new(Live::new(self.opened(branch, content_cache)?, catalogue::dataset, catalogue::recorded_series));
+        let opened = self.opened(branch, content_cache)?;
+        let live = Arc::new(dashboard_base::stamps::span("live reader", || Live::new(opened, catalogue::dataset, catalogue::recorded_series)));
         lives.insert(branch, Arc::clone(&live));
         Ok(live)
     }
@@ -159,7 +160,7 @@ impl Reader {
     fn open_branch(&self, branch: u64, content_cache: &Path) -> Result<Arc<Opened>, String> {
         let source = self.source.as_ref().ok_or_else(|| NOT_OPENED.to_owned())?;
         let load = dashboard_base::opened::recorded(content_cache);
-        let held = dashboard_base::opened::open(source, Some(branch), &load, |branch, stretches| bake_app::commands(source, branch, stretches)).map_err(|error| format!("Couldn’t read the recording’s history {branch}: {error}"))?;
+        let held = dashboard_base::stamps::span("open: branch and facts", || dashboard_base::opened::open(source, Some(branch), &load, |branch, stretches| bake_app::commands(source, branch, stretches))).map_err(|error| format!("Couldn’t read the recording’s history {branch}: {error}"))?;
         let span = timeline::Span::new(held.first, held.last).ok_or_else(|| format!("The recording’s history {branch} holds no recorded hour."))?;
         Ok(Arc::new(Opened { held, span }))
     }
@@ -344,7 +345,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
         return Err(format!("The recording {} {GONE}.", path.display()));
     }
     let before = revision_of(path).ok_or_else(|| format!("Couldn’t read the recording {}.", path.display()))?;
-    let id = recording_id(path).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
+    let id = dashboard_base::stamps::span("open: recording id", || recording_id(path)).map_err(|error| format!("Couldn’t read the recording: {error}"))?;
     between()?;
     let read = (|| -> Result<(Recording, Reader), String> {
     let mut choices = std::collections::BTreeMap::new();
@@ -354,7 +355,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
         };
         choices.insert(segment, parent);
     }
-    let dashboard_base::opened::Indexed { source, metadata, stretches } = dashboard_base::opened::index(path, &choices).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
+    let dashboard_base::opened::Indexed { source, metadata, stretches } = dashboard_base::stamps::span("open: recording index", || dashboard_base::opened::index(path, &choices)).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
     let segments: HashMap<u64, Segments> = stretches.into_iter().collect();
     let replay = (source.replay(), source.key().revision.clone());
     let mut branches = Vec::with_capacity(metadata.branches.len());

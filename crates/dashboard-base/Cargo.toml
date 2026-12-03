@@ -34,6 +34,7 @@ recorder-derive = { workspace = true, optional = true }
 replay-journal = { workspace = true, features = ["test-support"], optional = true }
 replay-columnar.workspace = true
 dashboard-follow = { path = "../dashboard-follow" }
+platform.workspace = true
 playhead = { path = "../playhead" }
 dashboard-declare.workspace = true
 dashboard-query.workspace = true

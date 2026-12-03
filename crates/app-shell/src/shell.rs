@@ -1038,6 +1038,9 @@ impl Shell {
         let analytics = location == Location::Analytics && sample.is_some();
         if analytics && let Some(sample) = sample {
             self.dashboard_pass(&sample, dt);
+            if self.dashboard.stats.models > 0 {
+                dashboard_base::stamps::first("first model built");
+            }
             self.redraw |= self.dashboard.patched || self.renderer.waving();
             if sample.playing && self.trace {
                 let held = (0..self.dashboard.widgets().len()).filter(|at| matches!(self.dashboard.body(*at), Some(widget_core::Body::Held { .. }))).count();
@@ -1073,6 +1076,7 @@ impl Shell {
         }
         self.restyle(input.pixels_per_point);
         self.frame_cpu_ns = cpu_now().saturating_sub(cpu);
+        dashboard_base::stamps::first("first frame drawn");
         let mode = format!("{}/{}", if location == Location::Map { "map" } else { "dashboard" }, if sample.is_some_and(|sample| sample.playing) { "playing" } else { "paused" });
         let entry = self.meter.entry(mode).or_default();
         *entry = (entry.0 + 1, entry.1 + self.frame_cpu_ns, entry.2.max(self.frame_cpu_ns));
@@ -1918,6 +1922,7 @@ impl Shell {
             self.refusal_offered = None;
         }
         if let Some(asks) = self.dashboard.asks(&clock) {
+            dashboard_base::stamps::first("first ask sent");
             let (reader, branch, content) = (Arc::clone(&reader), branch.id, self.folders.content_cache.clone());
             let (generation, asked): (u64, Vec<dashboard_engine::Request>) = (asks.generation, asks.asks.iter().map(|(_, request)| request.clone()).collect());
             self.pool.run(move || {
@@ -1926,13 +1931,13 @@ impl Shell {
                 let mut deliveries = match live.is_empty() {
                     true => Vec::new(),
                     false => match reader.live(branch, &content) {
-                        Ok(held) => io::deliver_live(&held, &live, &asks.wanted),
+                        Ok(held) => dashboard_base::stamps::first_span("first live answer", || io::deliver_live(&held, &live, &asks.wanted)),
                         Err(why) => failed(&live, &why),
                     },
                 };
                 if !stored.is_empty() {
                     deliveries.extend(match reader.store(branch) {
-                        Ok(Some(store)) => io::deliver(&store, &stored, &asks.wanted),
+                        Ok(Some(store)) => dashboard_base::stamps::first_span("first prepared answer", || io::deliver(&store, &stored, &asks.wanted)),
                         Ok(None) => stored.iter().map(|(_, request)| Delivery { request: request.clone(), found: refused.clone().map_or(dashboard_engine::Found::Nothing, dashboard_engine::Found::Failed) }).collect(),
                         Err(why) => failed(&stored, &why.to_string()),
                     });
@@ -3620,7 +3625,10 @@ impl Shell {
                 self.step(event, &mut queue);
                 self.pump();
             }
-            Done::Delivered { generation, deliveries } => self.dashboard.arrived(generation, deliveries),
+            Done::Delivered { generation, deliveries } => {
+                dashboard_base::stamps::first("first answers applied");
+                self.dashboard.arrived(generation, deliveries);
+            }
             Done::Progressed { generation, role, revision, recording, branch, progress, baked, ended, measured } => {
                 if ended {
                     self.dashboard.bake_ended(generation);

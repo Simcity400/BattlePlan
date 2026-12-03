@@ -179,7 +179,7 @@ impl ArtAtlas for Art {
 
 pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
     let key = dashboard_base::SourceKey { source_id: "battleplan-art".into(), revision: path.display().to_string() };
-    let source = Arc::new(dashboard_base::Source::open_choosing(key, path.to_owned(), choices, &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording for its art: {error}"))?);
+    let source = Arc::new(dashboard_base::stamps::span("art: recording source", || dashboard_base::Source::open_choosing(key, path.to_owned(), choices, &AtomicBool::new(false))).map_err(|error| format!("Couldn’t open the recording for its art: {error}"))?);
     read_from(source, game, user, cache)
 }
 
@@ -187,8 +187,8 @@ pub fn read_from(source: Arc<dashboard_base::Source>, game: &Path, user: &Path, 
     let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
     let content = dashboard_base::products::ContentOptions { options: options.clone(), allow_unverified: true, presentation: Default::default() };
     let (flags, catalogue) = source.in_scope(|| {
-        let flags = Flags::for_source(&source, &options).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
-        let catalogue = dashboard_base::catalogue::recorded_catalogue(&source, &content).map_err(|error| format!("Couldn’t read the art of the installation: {error}"));
+        let flags = dashboard_base::stamps::span("art: flags", || Flags::for_source(&source, &options)).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
+        let catalogue = dashboard_base::stamps::span("art: catalogue", || dashboard_base::catalogue::recorded_catalogue(&source, &content)).map_err(|error| format!("Couldn’t read the art of the installation: {error}"));
         (flags, catalogue)
     });
     if let (Err(flags_why), Err(art_why)) = (&flags, &catalogue) {
