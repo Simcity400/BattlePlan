@@ -186,7 +186,7 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
     let mod_row = s0.table.position(&RowKey::new(format!("#{mod_bop}"))).unwrap();
     assert!(matches!(
         s0.table.cell(mod_row, name_col),
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "vxx_mod_bop" && reason.as_str().contains("vxx_mod_bop")
+        Cell::Text(TextValue::NotRecorded(_))
     ));
     assert!(matches!(s0.table.cell(mod_row, left_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not defined")));
 
@@ -222,7 +222,7 @@ fn politics_power_balance_stored_bytes_and_version_pin() {
         &instance,
         &CUTS,
         2,
-        "9093 bytes 2f1fffcf0e56ffd6dddb77836a85e663be98a42a8b63a03fd563f4522b39e2f2",
+        "8833 bytes 6baae57f0bbc2ec9ed65aa670e404819c3be4c33e60c2ce579493e2b7e1ac4c9",
     );
 }
 

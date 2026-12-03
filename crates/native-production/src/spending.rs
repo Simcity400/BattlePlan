@@ -9,7 +9,7 @@ use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{EquipmentDomain, OutputPurpose, ProductionCoverageRow, ProductionTotalRow, TableId};
 use widget_core::model::Paint;
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_core::{Bound, Fixed, TextValue, Value};
 
 use crate::tree::{self, Id, Part, Tree, Whole, ic, not_recorded};
 
@@ -17,7 +17,7 @@ pub const SCOPE: ParamSpec = ParamSpec {
     name: "scope",
     choices: &["military", "dockyards", "air", "land", "dockyard-purposes"],
     default: "military",
-    meaning: "Which spending to split: military factories by source (land, air, rocket sites), equipment type and design; dockyards by equipment type and design, without refits; military factories on air or on land equipment by purpose, equipment type and design; or dockyards by purpose (new ships, refits), equipment type and design",
+    meaning: "Which spending to split: military factories by source (land, air), equipment type and design; dockyards by equipment type and design, without refits; military factories on air or on land equipment by purpose, equipment type and design; or dockyards by purpose (new ships, refits), equipment type and design",
 };
 
 const SPENT: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "IC spent since the recording began counting the country's production (ProductionTotals.spent), five decimals")
@@ -29,7 +29,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
-    version: 2,
+    version: 3,
     title: "Production spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), its first level (TAG#slot/source or purpose), the equipment type under it (TAG#slot/first/type) and the design under that (TAG#slot/first/type/design)",
@@ -37,14 +37,13 @@ pub static SPENDING: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[SCOPE],
-    missing: "The hour is refused, naming the table, while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A country whose production totals are not recorded, or whose spending the recording marks unknown from an hour, is not recorded with that reason; a design whose spending is not recorded is not recorded with the recorded reason, and its parents are lower bounds. A design whose equipment type is not recorded sits under \"Type not resolved\", and then which factories spent the whole is not recorded. Rocket sites are not recorded while RocketProductionOutput is not, or its coverage says so. Names the recording cannot give are partial or not recorded with their reason",
+    missing: "The hour is refused, naming the table, while who holds each tag, ProductionTotals, ProductionCountryTotals or ProductionCoverage is not complete. A country whose production totals are not recorded, or whose spending the recording marks unknown from an hour, is not recorded with that reason; a design whose spending is not recorded is not recorded with the recorded reason, and its parents are lower bounds. A design whose equipment type is not recorded sits under \"Type not resolved\", and then which factories spent the whole is not recorded. Names the recording cannot give are partial or not recorded with their reason",
 };
 
 const DEFINITION_FIELDS: [&str; 2] = ["classifier_flags", "archetype_token"];
 const TOTAL_FIELDS: [&str; 4] = ["spent", "spent_reason", "unproven", "archetype"];
 const COUNTRY_FIELDS: [&str; 2] = ["spent", "spent_without_refits"];
-const COVERAGE_FIELDS: [&str; 3] = ["observation_since", "spending_unknown_from", "spending_reason"];
-const ROCKET_FIELDS: [&str; 1] = ["spent_raw"];
+const COVERAGE_FIELDS: [&str; 2] = ["spending_unknown_from", "spending_reason"];
 
 pub(crate) const FIRST: usize = HOLDER_TABLES.len();
 pub(crate) const LEXICAL: usize = FIRST + 1;
@@ -52,7 +51,6 @@ pub(crate) const DEFINITIONS: usize = FIRST + designs::INPUTS.len();
 const TOTALS: usize = DEFINITIONS + 1;
 const COUNTRIES: usize = DEFINITIONS + 2;
 const COVERAGE: usize = DEFINITIONS + 3;
-const ROCKETS: usize = DEFINITIONS + 4;
 
 pub(crate) const DEFINITIONS_INPUT: Input = Input { table: TableId::VariantDefinitions, columns: &DEFINITION_FIELDS, keyed: true };
 
@@ -65,11 +63,18 @@ pub static DATASET: Dataset = Dataset {
         designs::INPUTS[1],
         designs::INPUTS[2],
         designs::INPUTS[3],
+        designs::INPUTS[4],
+        designs::INPUTS[5],
+        designs::INPUTS[6],
+        designs::INPUTS[7],
+        designs::INPUTS[8],
+        designs::INPUTS[9],
+        designs::INPUTS[10],
+        designs::INPUTS[11],
         DEFINITIONS_INPUT,
         Input { table: TableId::ProductionTotals, columns: &TOTAL_FIELDS, keyed: false },
         Input { table: TableId::ProductionCountryTotals, columns: &COUNTRY_FIELDS, keyed: true },
         Input { table: TableId::ProductionCoverage, columns: &COVERAGE_FIELDS, keyed: true },
-        Input { table: TableId::RocketProductionOutput, columns: &ROCKET_FIELDS, keyed: true },
     ],
     stored: Stored::Chain,
     seed: Seed::HourBefore,
@@ -82,9 +87,7 @@ pub static DATASET: Dataset = Dataset {
 
 pub(crate) const NOT_RECORDED: &str = "Spending was not recorded";
 const UNAVAILABLE: &str = "Spending is unavailable at this time";
-const ROCKETS_NOT_RECORDED: &str = "Rocket spending was not recorded";
 const UNASSIGNED: &str = "Some designs\u{2019} equipment types are not recorded at this hour, so which factories spent their IC is not known";
-const MISMATCH: &str = "Factory and rocket site spending are counted from different hours";
 pub(crate) const NOTHING: &str = "Nothing spent yet";
 const UNPLACED: &str = "Some production spending could not be placed on a country because no tag holds its country at this hour";
 const TYPE_NOT_RECORDED: &str = "Equipment type not recorded";
@@ -94,8 +97,6 @@ pub(crate) fn unknown(code: u8) -> &'static str {
         ProductionTotalRow::NOT_RECORDED => NOT_RECORDED,
         ProductionTotalRow::LOST_OUTPUT => "Final production output was not recorded",
         ProductionTotalRow::MISSED_PUBLICATION => "Production spending publication was missed",
-        ProductionTotalRow::ROCKET_INPUT_INEXACT => "Rocket spending total was not recorded exactly",
-        ProductionTotalRow::ROCKET_OWNER_UNREADABLE => "Rocket producer was not recorded",
         _ => UNAVAILABLE,
     }
 }
@@ -229,12 +230,8 @@ struct Line {
 #[derive(Default)]
 struct Country {
     lines: Vec<Line>,
-    rockets: Vec<(u64, i64)>,
     equipment: Option<Result<i64, &'static str>>,
     context: Option<Context>,
-    rocket: Option<Context>,
-    observed: Option<i64>,
-    rocket_observed: Option<i64>,
 }
 
 struct Fields {
@@ -244,10 +241,8 @@ struct Fields {
     archetype: usize,
     country_spent: usize,
     without_refits: usize,
-    observed: usize,
     unknown_from: usize,
     unknown_reason: usize,
-    rocket: usize,
 }
 
 impl Fields {
@@ -260,10 +255,8 @@ impl Fields {
             archetype: c(TableId::ProductionTotals, "archetype"),
             country_spent: c(TableId::ProductionCountryTotals, "spent"),
             without_refits: c(TableId::ProductionCountryTotals, "spent_without_refits"),
-            observed: c(TableId::ProductionCoverage, "observation_since"),
             unknown_from: c(TableId::ProductionCoverage, "spending_unknown_from"),
             unknown_reason: c(TableId::ProductionCoverage, "spending_reason"),
-            rocket: c(TableId::RocketProductionOutput, "spent_raw"),
         }
     }
 }
@@ -323,7 +316,6 @@ pub(crate) fn design_part(designs: &mut Designs, at: &Hour<'_>, holders: &Holder
 pub struct Spending {
     scope: Scope,
     names: Arc<Names>,
-    definitions: Arc<Definitions>,
     designs: Designs,
     kinds: Kinds,
     fields: Fields,
@@ -333,23 +325,7 @@ pub struct Spending {
 
 impl Spending {
     fn new(scope: Scope, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
-        Spending { scope, designs: Designs::new(Arc::clone(&names), FIRST), names, definitions, kinds: Kinds::new(), fields: Fields::new(), shown: Shown::new(tree::columns(&COLUMNS)), refused: true }
-    }
-
-    fn rocket_name(&self) -> TextValue {
-        let partial = |why: &str| TextValue::Partial { text: Text::new("Rocket sites").expect("non-empty fallback"), reason: reason(why), bound: Bound::Partial };
-        match self.definitions.rocket_building() {
-            Ok(Some(building)) => match self.names.get(&building.name_key) {
-                Ok(Some(name)) => match Text::new(name.as_str()) {
-                    Ok(text) => TextValue::Known(text),
-                    Err(_) => partial(&format!("The recording holds an empty localised name for {}", building.name_key)),
-                },
-                Ok(None) => partial(&format!("The recording holds no localised name for {}", building.name_key)),
-                Err(why) => partial(&why),
-            },
-            Ok(None) => partial("No rocket building is defined in the recorded content"),
-            Err(why) => partial(&why),
-        }
+        Spending { scope, designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST), names, kinds: Kinds::new(), fields: Fields::new(), shown: Shown::new(tree::columns(&COLUMNS)), refused: true }
     }
 
     fn refuse(&mut self, why: &str) {
@@ -362,18 +338,14 @@ impl Spending {
 
     fn countries(&self, at: &Hour<'_>) -> BTreeMap<u32, Country> {
         let f = &self.fields;
-        let (totals, countries, coverage, rockets) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE), at.input(ROCKETS));
+        let (totals, countries, coverage) = (at.input(TOTALS), at.input(COUNTRIES), at.input(COVERAGE));
         let unknown_from = |key: u128| {
             let slot = coverage.find(key)?;
             let from = coverage.number(f.unknown_from, slot)?;
             (from <= i64::from(at.hour)).then(|| unknown(coverage.number(f.unknown_reason, slot).and_then(|c| u8::try_from(c).ok()).unwrap_or(0)))
         };
-        let observed = |key: u128| coverage.find(key).and_then(|slot| coverage.number(f.observed, slot));
         let run = u128::from(ProductionCoverageRow::RUN) << 8;
         let lines_unknown = unknown_from(run | u128::from(ProductionCoverageRow::LINES));
-        let run_rocket = unknown_from(run | u128::from(ProductionCoverageRow::ROCKET));
-        let lines_observed = observed(run | u128::from(ProductionCoverageRow::LINES));
-        let rocket_run_observed = observed(run | u128::from(ProductionCoverageRow::ROCKET));
         let mut out: BTreeMap<u32, Country> = BTreeMap::new();
         for (slot, key) in totals.rows() {
             let line = Line {
@@ -389,14 +361,6 @@ impl Spending {
         for (_, key) in countries.rows() {
             out.entry(key as u32).or_default();
         }
-        let world = rockets.complete() && rockets.find(0).is_some();
-        if self.scope == Scope::Military && world {
-            for (slot, key) in rockets.rows() {
-                if key != 0 {
-                    out.entry((key >> 64) as u32).or_default().rockets.push((key as u64, rockets.number(f.rocket, slot).unwrap_or(0)));
-                }
-            }
-        }
         let refits = self.scope.purposed();
         for (&id, country) in &mut out {
             let row = countries.find(u128::from(id));
@@ -408,14 +372,6 @@ impl Spending {
             let spent = row.map(|slot| countries.number(if refits { f.country_spent } else { f.without_refits }, slot));
             country.equipment = Some(context.amount(Some(spent.flatten()), UNAVAILABLE));
             country.context = Some(context);
-            let own = unknown_from(u128::from(id) << 8 | u128::from(ProductionCoverageRow::ROCKET));
-            country.rocket = Some(match (world, run_rocket.or(own)) {
-                (false, _) => Context::Unknown(ROCKETS_NOT_RECORDED),
-                (true, Some(why)) => Context::Unknown(why),
-                (true, None) => Context::Known,
-            });
-            country.observed = lines_observed;
-            country.rocket_observed = observed(u128::from(id) << 8 | u128::from(ProductionCoverageRow::ROCKET)).or(rocket_run_observed);
         }
         out
     }
@@ -426,11 +382,8 @@ impl Spending {
         let scope = self.scope;
         let mut tree = Tree::default();
         let mut equipment: Result<(), &'static str> = Ok(());
-        let mut rocket_total = Ok(0_i64);
-        let mut mismatch = false;
         let mut unproven = false;
         let mut leaves: BTreeMap<(u64, Option<OutputPurpose>), (Acc, u32)> = BTreeMap::new();
-        let mut rocket_leaves: BTreeMap<u64, Acc> = BTreeMap::new();
         for country in ids {
             if let (Ok(()), Some(Err(why))) = (equipment, country.equipment) {
                 equipment = Err(why);
@@ -449,26 +402,11 @@ impl Spending {
                 entry.1 = entry.1.max(line.archetype);
                 unproven |= scope.purposed() && line.purpose == OutputPurpose::Unknown && line.unproven;
             }
-            if scope == Scope::Military {
-                let rocket = country.rocket.unwrap_or(Context::Unknown(ROCKETS_NOT_RECORDED));
-                if let Context::Unknown(why) = rocket {
-                    rocket_total = Err(why);
-                }
-                for &(variant, spent) in &country.rockets {
-                    let amount = rocket.amount(Some(Some(spent)), UNAVAILABLE);
-                    if let (Ok(total), Ok(v)) = (&mut rocket_total, amount) {
-                        *total += v;
-                    }
-                    rocket_leaves.entry(variant).or_default().add(amount);
-                }
-                mismatch |= !country.rockets.is_empty() && matches!((country.observed, country.rocket_observed), (Some(a), Some(b)) if a != b);
-            }
         }
-        if let Err(why) = equipment {
-            let without_rockets = scope != Scope::Military || matches!(rocket_total, Err(_) | Ok(0));
-            if without_rockets && scope != Scope::DockyardPurposes {
-                return (Whole { value: not_recorded(why), composition: Some(why.to_owned()) }, tree);
-            }
+        if let Err(why) = equipment
+            && scope != Scope::DockyardPurposes
+        {
+            return (Whole { value: not_recorded(why), composition: Some(why.to_owned()) }, tree);
         }
         let mut unassigned = false;
         match equipment {
@@ -497,25 +435,8 @@ impl Spending {
                 }
             }
         }
-        if scope == Scope::Military {
-            let rocket = Part { code: 3, key: "rocket".to_owned(), name: self.rocket_name(), paint: Some(Paint::Series(2)), art: None };
-            match rocket_total {
-                Err(why) => tree.add(&[rocket], &not_recorded(why)),
-                Ok(_) => {
-                    for (&variant, acc) in &rocket_leaves {
-                        let Some(value) = acc.value() else { continue };
-                        let kind = self.kinds.part(&self.names, &lexical, self.kinds.archetype(&definitions, 0, variant));
-                        let design = design_part(&mut self.designs, at, holders, variant);
-                        tree.add(&[rocket.clone(), kind, design], &value);
-                    }
-                }
-            }
-        }
         if unproven {
             tree.qualify(scope.unproven());
-        }
-        if mismatch {
-            tree.qualify(MISMATCH);
         }
         let whole = if unassigned { Whole { value: not_recorded(UNASSIGNED), composition: None } } else { tree::whole_of(&tree, NOTHING) };
         (whole, tree)
@@ -534,7 +455,7 @@ impl Spending {
                     placed = true;
                 }
             }
-            if !placed && (!country.lines.is_empty() || !country.rockets.is_empty()) {
+            if !placed && !country.lines.is_empty() {
                 unplaced.insert(id);
             }
         }
@@ -567,7 +488,7 @@ impl Fold for Spending {
                 return self.refuse(&why);
             }
         }
-        let moved = [DEFINITIONS, LEXICAL, TOTALS, COUNTRIES, COVERAGE, ROCKETS].iter().any(|&i| stirred(&at.input(i)));
+        let moved = [DEFINITIONS, LEXICAL, TOTALS, COUNTRIES, COVERAGE].iter().any(|&i| stirred(&at.input(i)));
         if !(self.refused || at.fresh || held || changed.all || !changed.variants.is_empty() || moved) {
             return;
         }

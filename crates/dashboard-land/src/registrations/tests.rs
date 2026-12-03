@@ -223,14 +223,13 @@ fn division_equipment_tracks_the_selected_countrys_equipment() {
 }
 
 #[test]
-fn roster_and_rewards_follow_the_selected_template_settings_and_doctrine_track() {
+fn rewards_follow_the_selected_doctrine_track() {
     use dashboard_base::test_fixtures::{source_with_content, visual_mods::Machine};
     let machine = Machine::new("land_panel_inputs");
     machine.write("common/defines/test.lua", b"NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=23}, NCharacter={OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU={}}}");
     machine.write("common/doctrines/subdoctrines/test.txt", b"mod_sub={rewards={tier={mastery=2}}}");
     let (source, load) = source_with_content((100..=120).map(|hour| frame(1, hour)).collect(), &machine.root);
     let source = Arc::new(source);
-    played_replies::<crate::products::army::TemplateRoster>(ARMY_TEMPLATEROSTER, &source, &load, &json!({"branchId":"1", "country":"GER"}));
     played_replies::<crate::products::doctrine_mastery::rewards::DoctrineRewards>(DOCTRINE_MASTERY_REWARDS_DOCTRINEREWARDS, &source, &load,
         &json!({"branchId":"1", "country":"GER", "folder":0, "track":0}));
 }

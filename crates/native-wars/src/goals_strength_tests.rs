@@ -5,7 +5,7 @@ use views::{Program, View};
 use widget_core::model::RowKey;
 use widget_core::{Fixed, TextValue};
 
-use crate::faction_tests::{EMBER, GREY, ORDINARY, UNLINKED, Variant, built, campaign, cell, country, defaults, faction_names_side, figure, goal_progress, keys, members_side, pinned, pool_row, states, stored, tag, text, why};
+use crate::faction_tests::{EMBER, GREY, ORDINARY, UNLINKED, Variant, built, campaign, cell, country, defaults, faction_names_side, faction_states, figure, goal_progress, keys, members_side, pinned, pool_row, states, stored, tag, text, why};
 
 #[test]
 fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_hour() {
@@ -19,7 +19,7 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
     assert!(matches!(cell(at(10), &held(0), "art"), Some(widget_core::model::Cell::Art(a)) if a.handle.contains("GFX_zz_goal_unity_group")), "goal sprite comes from faction_goal_icon");
     assert_eq!(text(cell(at(10), &held(0), "term")), Some(("Long Term".to_owned(), true)), "goal term name is carried");
     assert_eq!(text(cell(at(10), &held(0), "description")), Some(("Unite every member under one banner.".to_owned(), true)), "goal description is carried");
-    assert_eq!(text(cell(at(10), &held(1), "name")), Some(("zz_goal_march".to_owned(), false)), "a goal the recorded content does not define is shown by its token, marked");
+    assert_eq!(text(cell(at(10), &held(1), "name")), None, "a goal the recorded content does not define is not recorded, never shown by its token");
     assert!(why(cell(at(10), &held(1), "name")).is_some_and(|why| why.contains("not in the recording's content")), "and says why");
     assert!(why(cell(at(10), &held(2), "name")).is_some_and(|why| why.contains("scripted expression")), "a name its definition cannot give says why");
     assert!(why(cell(at(10), &pool_row(EMBER, "completed#0"), "name")).is_some_and(|why| why.contains("gives it no name")), "a definition with an empty name is never shown as a name");
@@ -39,7 +39,7 @@ fn faction_goals_list_each_factions_held_completed_and_cancelled_goals_hour_by_h
 
 #[test]
 fn faction_goals_are_a_function_of_the_recording_and_pinned() {
-    pinned(Registration::Chain(&crate::faction_goals::DATASET), 2, "11828 bytes 2c6fda61518a62c5c8247116b0e4f196a42cbf712e606c440a02e96436dd1f44");
+    pinned(Registration::Chain(&crate::faction_goals::DATASET), 2, "11223 bytes 868bea5655691f7818f207212bec0dc845ce1e6ad0a0bc92770fbf8d609a03f4");
 }
 
 #[test]
@@ -87,6 +87,33 @@ fn faction_strength_is_keyed_by_faction_a_function_of_the_recording_and_pinned()
     let registration = Registration::Stream(&crate::faction_strength::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "members are found through their slots, so other ids on the same slots store the same bytes");
     pinned(registration, 1, "2813 bytes 5e145da1b473ac4665472be80f72a56e13de5ede57102e3690ead1c2e343aa32");
+}
+
+#[test]
+fn faction_territory_reads_the_recorded_faction_totals_under_the_chosen_measure_and_rule() {
+    use crate::faction_strength::{DATASET, FACTION_STRENGTH, TERRITORY_MISSING};
+    let registration = Registration::Stream(&DATASET);
+    let territory = |given: &[(&str, &str)]| {
+        let instance = FACTION_STRENGTH.instance(FACTION_STRENGTH.params(given.iter().copied()).unwrap());
+        bake::testing::series(&campaign(ORDINARY), registration, &instance)
+    };
+    let states = territory(&[("measure", "territory")]);
+    assert_eq!(states.at(10, EMBER), Held::Value(faction_states(10)), "the faction's controlled states as FactionTotals records them");
+    assert_eq!(states.at(35, EMBER), Held::Value(faction_states(35)), "followed as they change");
+    assert_eq!(states.at(10, GREY), Held::Value(9));
+    assert_eq!(states.at(65, GREY), Held::Absent, "a faction FactionTotals holds no row for is absent, never zero");
+    assert_eq!(states.at(75, GREY), Held::Value(9), "and comes back with its row");
+    assert!(matches!(states.at(85, GREY), Held::Missing(ref why) if why.as_ref() == TERRITORY_MISSING), "a total FactionTotals does not hold is not recorded, naming why: {:?}", states.at(85, GREY));
+    assert!(matches!(states.dark(46), Some(Dark::Gap(_))), "an hour no session recorded is a gap");
+    assert!(matches!(states.dark(101), Some(Dark::Blind(why)) if why.contains("action totals")), "the hour is blind while FactionTotals is not recorded, naming it: {:?}", states.dark(101));
+    assert_eq!(territory(&[("measure", "territory"), ("rule", "owned")]).at(10, EMBER), Held::Value(18), "the rule picks the owned count");
+    assert_eq!(territory(&[("measure", "territory"), ("territoryMeasure", "provinces"), ("rule", "owned")]).at(10, EMBER), Held::Value(70), "the territory measure picks provinces");
+    assert_eq!(territory(&[("rule", "owned")]).at(10, EMBER), Held::Value(built(0) + built(1) + built(2)), "territory choices leave the factory count alone");
+
+    assert_eq!(crate::faction_strength_race::RACE.hosted(), Ok(()));
+    assert_eq!(crate::faction_strength_lines::LINES.hosted(), Ok(()));
+    let options = crate::faction_strength_race::RACE.options([("measure".to_owned(), views::OptionValue::Choice(std::sync::Arc::from("territory")))]).unwrap();
+    assert_eq!(crate::faction_strength_race::chosen(&options), crate::faction_strength::Measure { field: Some("controlled_states"), label: "States controlled", unit: "states" });
 }
 
 #[test]

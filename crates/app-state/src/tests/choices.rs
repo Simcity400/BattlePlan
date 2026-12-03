@@ -20,6 +20,7 @@ fn a_choice_from_the_recording_saves_its_rows_key_resolves_against_the_hours_row
             entry(&strength, vec![country, option("pact", OptionKind::Row { unset: Unset::Follow })]),
             entry(&sides, vec![option("war", OptionKind::Row { unset: Unset::Choose })]),
         ],
+        presets: Vec::new(),
         pages: Vec::new(),
     };
 

@@ -215,7 +215,7 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     let mod_row = s0.table.position(&RowKey::new(format!("#{mod_party}"))).unwrap();
     assert!(matches!(
         s0.table.cell(mod_row, name_col),
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "tuv_mod_party" && reason.as_str().contains("tuv_mod_party")
+        Cell::Text(TextValue::NotRecorded(_))
     ));
     assert_eq!(s0.table.cell(mod_row, paint_col), &Cell::Empty);
 
@@ -254,7 +254,7 @@ fn politics_parties_stored_bytes_and_version_pin() {
     let instance = PARTIES.instance(PARTIES.defaults());
     bake::testing::check_dataset(&ordinary, reg, &instance, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &instance, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 2, "6877 bytes f24d40a9e2875f6bbc224e46efa90fc376b7b8752b484094be37a2fb5a26526e");
+    bake::testing::assert_pin(&ordinary, reg, &instance, &CUTS, 2, "6109 bytes 27d883b4c002bbb69c5510b058ed20325d8e91d938518e09e74c0d892675c9ac");
 }
 
 #[test]

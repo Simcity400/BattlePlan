@@ -1,13 +1,18 @@
 use views::series::{self, Labels, Lines, Look};
-use views::{Beside, Family, Gain, Options, Program, Read, Side, Slice, Stepping, View};
+use views::{Beside, Family, Gain, Options, Program, Side, Slice, Stepping, View};
 use widget_core::Format;
 use widget_core::model::Valid;
 use widget_time_chart::TimeChartModel;
 
-use crate::faction_strength::{ABSENT, FACTION_STRENGTH};
+use crate::faction_strength::ABSENT;
+use crate::faction_strength_race::{OPTIONS, READS, chosen};
 use crate::factions::FACTION_NAMES;
 
 pub const LOOK: Look = Look { measure: "Available factories", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+
+fn look(options: &Options) -> Look {
+    Look { measure: chosen(options).label, ..LOOK }
+}
 
 fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
     let mut lines = Lines::of(options, beside);
@@ -18,11 +23,11 @@ fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
-    series::chart(&LOOK, &lines(options, beside), slice, hour)
+    series::chart(&look(options), &lines(options, beside), slice, hour)
 }
 
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
-    series::step(&LOOK, &lines(options, beside), slice, model, gains, hour)
+    series::step(&look(options), &lines(options, beside), slice, model, gains, hour)
 }
 
 pub static LINES: View = View {
@@ -32,8 +37,8 @@ pub static LINES: View = View {
     group: "Diplomacy",
     label: "Lines",
     family: Family::TimeChart,
-    reads: &[Read { dataset: &FACTION_STRENGTH, params: &[] }, Read { dataset: &FACTION_NAMES, params: &[] }],
-    options: &[],
+    reads: READS,
+    options: OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
 };

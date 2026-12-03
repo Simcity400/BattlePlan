@@ -344,6 +344,7 @@ dependencies = [
  "shader-pipeline",
  "test-unify",
  "timeline",
+ "unheld",
  "video-export",
  "viewer",
  "viewer-audio",
@@ -5017,6 +5018,7 @@ dependencies = [
  "job-priority",
  "log",
  "once_cell",
+ "platform",
  "playhead",
  "png",
  "proc-macro2",
@@ -13873,6 +13875,10 @@ name = "unarray"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
+name = "unheld"
+version = "0.1.0"
 
 [[package]]
 name = "unicode-bidi"
