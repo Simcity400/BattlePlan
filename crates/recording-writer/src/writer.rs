@@ -214,7 +214,9 @@ impl<S: Sink> HourWriter<S> {
         }
         let apart = rebuild_store(file, open.at.run, store, &self.settings.tables, &open.tables, pins)?;
         open.transposer = Some(Transposer::resumed(&mut registry, run_writer, &self.settings.tables, store, apart)?);
-        open.marks = Some(Marks::declare(&mut registry, run_writer, &self.settings.tables));
+        let mut marks = Marks::declare(&mut registry, run_writer, &self.settings.tables);
+        marks.recount(store);
+        open.marks = Some(marks);
         open.tables = Vec::new();
         Ok(())
     }
