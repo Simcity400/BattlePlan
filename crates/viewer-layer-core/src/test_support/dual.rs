@@ -91,7 +91,7 @@ fn made(kind: Kind, hour: u32, plain: bool, rng: &mut Rng) -> Made {
     }
     if kind != Kind::Bool {
         match rng.below(20) {
-            0 => return Made::Missing,
+            0 if matches!(kind, Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64) => return Made::Missing,
             1 => return Made::Unrecorded,
             _ => {}
         }

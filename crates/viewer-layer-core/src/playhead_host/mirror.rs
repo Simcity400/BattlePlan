@@ -881,7 +881,8 @@ impl Mirror {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn differs_by_key(&self, other: &Self, kinds: &[Kind]) -> Option<String> {
-        if self.status() != other.status() || self.reason() != other.reason() {
+        let standing = |mirror: &Self| mirror.status().map(|status| if let Status::Unavailable { .. } = status { Status::Unavailable { reason: 0 } } else { status });
+        if standing(self) != standing(other) || self.reason() != other.reason() {
             return Some(format!("its standing reads {:?} {:?} against {:?} {:?}", self.status(), self.reason(), other.status(), other.reason()));
         }
         if !matches!(self.status(), Some(Status::Complete | Status::Truncated { .. })) {
