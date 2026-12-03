@@ -62,7 +62,7 @@ const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last 
 const CAPITULATED: &str = "A capitulated country is named by who held its slot at the hour its row was first seen, and this row keeps no such hour";
 const WAR_LABEL: &str = "A war's label is made from its name rule and the names of its sides, whose keys the recorder does not keep in this format";
 const FACTION_NAME: &str = "A faction's name is its stored name or its template's, and this row keeps neither";
-const FACTION_RULE: &str = "A faction rule, doctrine, programme or upgrade is named by its token, which the recorder does not keep per row in this format";
+const FACTION_RULE: &str = "A faction rule, doctrine, programme or upgrade is named by its token, and this row keeps none";
 const LEADER: &str = "A commander is named, pictured and ranked by its character token and kind, which the recorder does not keep per row in this format";
 const DIVISION: &str = "A division is named and pictured by its name parts, template and icon fields, which the recorder does not keep per row in this format";
 const COMMAND: &str = "A formation or trait is named by its token, which the recorder does not keep per row in this format";
@@ -135,7 +135,7 @@ pub const NAMINGS: &[Naming] = &[
         native_wars::war_history::named,
     ),
     resolved(naming("wars.faction-names", None, FACTION_NAME, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
-    naming("wars.faction-rules", None, FACTION_RULE, &[]),
+    resolved(naming("wars.faction-rules", None, FACTION_RULE, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::faction_rules::named),
     naming("land.leader-choices", None, LEADER, &[]),
     naming("land.leader-career", None, LEADER, &[]),
     naming("land.division-choices", None, DIVISION, &["template"]),
