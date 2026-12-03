@@ -367,12 +367,12 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
             taken.get() >= records
         }
     };
-    for (at, stops) in [vec![5], vec![300], vec![1_000, 37], vec![2_900], vec![2_950, 30, 11]].into_iter().enumerate() {
+    for (at, stops) in [vec![5], vec![300], vec![1_000, 37], vec![1_460], vec![1_490, 30, 11]].into_iter().enumerate() {
         let folder = Folder::new(&format!("killed-{at}"));
         fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
         for stop in stops {
             let (writer, _, progress) = folder.write_until(0, &mut Deciding::everything(true), &after(stop));
-            assert_eq!(progress, Progress::Paused);
+            assert_eq!(progress, Progress::Paused, "killed at {at}: the writer stops after {stop} records");
             drop(writer);
             if folder.recording().exists() {
                 let mut torn = fs::OpenOptions::new().append(true).open(folder.recording()).unwrap();
