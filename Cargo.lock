@@ -218,6 +218,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "catalogue",
+ "content-reader-country-names",
  "content-reader-equipment-graphics",
  "content-reader-focus",
  "content-reader-gfx",
@@ -5320,6 +5321,7 @@ version = "0.1.0"
 dependencies = [
  "bake",
  "catalogue",
+ "content-reader-country-names",
  "content-reader-equipment-graphics",
  "content-reader-focus",
  "content-reader-gfx",
@@ -12658,14 +12660,32 @@ name = "recording-identities"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
+ "content-reader-focus",
+ "content-reader-gfx",
+ "content-reader-gui",
+ "content-reader-key-names",
  "content-reader-localisation",
+ "content-reader-map",
+ "content-reader-politics",
+ "content-reader-province-area",
+ "content-reader-regions",
  "dataset",
+ "either",
+ "engine-executable",
+ "engine-native-land",
+ "recorder-derive-framework",
  "recording",
  "recording-facts",
  "replay-data",
+ "replay-derive",
+ "replay-frame",
+ "replay-identity",
  "replay-looks",
+ "replay-recording",
  "scene-marks",
  "scene-style",
+ "smallvec",
+ "test-unify",
  "widget-core",
 ]
 
