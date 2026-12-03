@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use app_harness::dashboard::{CountedFrame, step_counted};
+use app_harness::dashboard::{CountedFrame, step_counted, step_counted_on};
 use dashboard_engine::{Clock, Input, Page, Placement, Store, Work};
 use scene_marks::{Fades, Point, Rect, Role};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
@@ -1014,6 +1014,7 @@ pub fn run_many_widgets_drag(case: &ManyWidgetsDragCase) -> ManyWidgetsSummary {
     let built = build_fixture(&case.scenario, &cfg, &units);
     let (text, tokens, styles) = make_ctx();
     let cx = Ctx::new(&tokens, &styles, &text, 0);
+    let pool = dashboard_engine::Pool { text: &text, art: &widget_core::NoArt };
     let hours = case.drag.hours(cfg.hours);
     let dt = (1.0 / case.drag.frame_rate) as f32;
 
@@ -1045,7 +1046,7 @@ pub fn run_many_widgets_drag(case: &ManyWidgetsDragCase) -> ManyWidgetsSummary {
         let mut previous = case.warm.hour;
         for (ordinal, &hour) in hours.iter().enumerate() {
             let clock = clock_at(hour);
-            let frame = step_counted(&mut page, &mut store, &cx, &clock, dt, Fades::NONE, &view_ids, &mut prev_work);
+            let frame = step_counted_on(&mut page, &mut store, &cx, Some(pool), &clock, dt, Fades::NONE, &view_ids, &mut prev_work);
             assert_eq!(frame.stats.patch_bytes, frame.placements.iter().map(|p| p.patch_bytes).sum::<usize>());
             let late = behind(&frame);
             wall.push(frame.update_ns);
@@ -1065,6 +1066,19 @@ pub fn run_many_widgets_drag(case: &ManyWidgetsDragCase) -> ManyWidgetsSummary {
             records.push(record);
         }
         patches.sort_unstable();
+        let summary = |values: &[u64]| {
+            let mut sorted = values.to_vec();
+            sorted.sort_unstable();
+            json!({ "median_ns": percentile(&sorted, 0.5), "p95_ns": percentile(&sorted, 0.95), "p99_ns": percentile(&sorted, 0.99), "worst_ns": sorted.last().copied().unwrap_or(0) })
+        };
+        let timing = json!({
+            "threads": std::env::var("RAYON_NUM_THREADS").ok().and_then(|n| n.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)),
+            "frame_thread_wall": summary(&wall),
+            "frame_thread_cpu": summary(&cpu),
+            "build_cpu": summary(&built_ns),
+            "data_read_wall": summary(&read),
+            "scene_patch": { "median": percentile(&patches, 0.5), "p95": percentile(&patches, 0.95), "worst": patches.last().copied().unwrap_or(0) },
+        });
         diagnostics.push(format!(
             "drag[{variant_name}] placements={} frames={} | frame thread wall: {} | frame thread cpu: {} | model+build cpu: {} | data read, not frame side: {} | scene_patch median {} B, p99 {} B, worst {} B | models_rebuilt worst {} | behind worst {} | resting frames: rebuilt worst {}, patch worst {} B",
             page.len(),
@@ -1082,7 +1096,7 @@ pub fn run_many_widgets_drag(case: &ManyWidgetsDragCase) -> ManyWidgetsSummary {
             rest_patch,
         ));
         coverage_frames.insert(variant_name.clone(), json!({ "warm": 1, "drag": hours.len() }));
-        variant_coverage.insert(variant_name.clone(), json!({ "placements": page.len(), "sources": page.engine().sources(), "pictured_at_warm": pictured }));
+        variant_coverage.insert(variant_name.clone(), json!({ "placements": page.len(), "sources": page.engine().sources(), "pictured_at_warm": pictured, "timing": timing }));
     }
 
     let header = header_json(&case.scenario, "perf_view_many_widgets_drag", &case.fixture_hash, &case.run, &case.revision, &case.profile, &all_ids, &units);
