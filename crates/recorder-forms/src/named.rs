@@ -88,6 +88,7 @@ const SERVICE: &str = "A service record entry's title, picture and place come fr
 const UNPLACED: &str = "This ace's country is not placed, and the reason is not kept in this format";
 const EQUIPMENT_PART: &str = "An equipment type, design or cause is named from its token, design or cause, which this row keeps none of";
 const PEACE: &str = "A peace settlement's countries and states are named by the tags that held its sides at the hour it was read and its states' recorded names, which this occurrence keeps none of";
+const SPENT: &str = "A spending category, kind or item is named from its cause, tokens, definitions and target country, which this row keeps none of";
 const BOMBED: &str = "A bombed building type or state is named by its building token or its state's recorded names, which this row keeps none of";
 
 fn every_row(_: &str) -> Row {
@@ -214,6 +215,7 @@ pub const NAMINGS: &[Naming] = &[
         ..resolved(naming("diplomacy.peace-log", None, PEACE, &[]), Some("winner"), &["winner", "winner-art", "loser", "loser-art", "terms"], native_diplomacy::peace_log::named)
     },
     resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED, &[]), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
+    resolved(naming("politics.power-spending", country(owner_or_part, SPENT, Part::Key, When::Asked, true), SPENT, &[]), Some(dataset::NAME.key), &PARTS, native_politics::power_spending::named),
     resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART, &[]), Some(dataset::NAME.key), &PARTS, native_production::repairs::named),
     resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART, &[]), Some(dataset::NAME.key), &PARTS, native_production::losses::named),
 ];
