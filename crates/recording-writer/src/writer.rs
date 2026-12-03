@@ -58,6 +58,7 @@ pub struct HourWriter<S: Sink> {
     resume_bytes: ResumeBytes,
     file: FileWriter<S>,
     forms: Box<dyn Forms>,
+    forms_refused: Option<String>,
     settings: Settings,
     open: Option<Open>,
     committed_hour: Hour,
@@ -151,18 +152,27 @@ pub fn caller_state(file: &RecordingFile) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(Resume::decode(&raw)?.caller))
 }
 
+pub fn forms_state(file: &RecordingFile) -> io::Result<Option<Vec<u8>>> {
+    let Some(raw) = file.named(RESUME)? else { return Ok(None) };
+    Ok(Some(Resume::decode(&raw)?.forms))
+}
+
 impl<S: Sink> HourWriter<S> {
     pub fn create(sink: S, settings: Settings, forms: Box<dyn Forms>) -> io::Result<HourWriter<S>> {
         let file = FileWriter::create(sink)?.with_codec(settings.codec).with_rules(settings.rules);
         let committed_length = file.sink().len();
-        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, settings, open: None, committed_hour: 0, committed_length })
+        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, forms_refused: None, settings, open: None, committed_hour: 0, committed_length })
     }
 
     pub fn resume(sink: S, file: &RecordingFile, settings: Settings, mut forms: Box<dyn Forms>) -> io::Result<(HourWriter<S>, Vec<u8>)> {
         let writer = FileWriter::resume(sink, file, settings.codec, settings.rules)?;
         let raw = file.named(RESUME)?.ok_or_else(|| invalid("the recording's last revision holds no resume entry for the recorder"))?;
         let resume = Resume::decode(&raw)?;
-        forms.load(&resume.forms, file)?;
+        let forms_refused = match forms.load(&resume.forms, file) {
+            Ok(()) => None,
+            Err(why) if resume.open.is_some() => Some(why.to_string()),
+            Err(why) => return Err(why),
+        };
         let mut committed_hour = 0;
         let open = match resume.open {
             None => {
@@ -182,7 +192,7 @@ impl<S: Sink> HourWriter<S> {
             }
         };
         let committed_length = writer.sink().len();
-        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, settings, open, committed_hour, committed_length }, resume.caller))
+        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, forms_refused, settings, open, committed_hour, committed_length }, resume.caller))
     }
 
     pub fn file(&mut self) -> &mut FileWriter<S> {
@@ -206,10 +216,13 @@ impl<S: Sink> HourWriter<S> {
         if open.transposer.is_some() {
             return Err(invalid("the run under way already holds the recorder's tables"));
         }
+        if let Some(why) = self.forms_refused.take() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued::Forms(why)));
+        }
         let (mut registry, run_writer) = self.file.run_with_forms(open.at.run).ok_or_else(|| invalid("the run under way is not open"))?;
         for recorded in &self.settings.tables {
             if run_writer.declared(recorded.spec.table).is_some_and(|held| *held != recorded.spec) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued { table: recorded.spec.table }));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued::Table(recorded.spec.table)));
             }
         }
         let apart = rebuild_store(file, open.at.run, store, &self.settings.tables, &open.tables, pins)?;

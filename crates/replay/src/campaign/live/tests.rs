@@ -300,6 +300,26 @@ fn recorded_hours(written: &Written, branch: BranchId) -> Vec<Hour> {
     written.runs.iter().filter(|run| run.0 == branch).flat_map(|&(_, first, through)| first..=through).collect()
 }
 
+fn opened(path: &Path) -> RecordingFile {
+    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(File::open(path).unwrap());
+    RecordingFile::open(read).unwrap()
+}
+
+fn live_forms() -> BTreeSet<&'static str> {
+    recorder_forms::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()).map(|decl| decl.name).collect()
+}
+
+fn forms_in_every_run(path: &Path) -> BTreeSet<&'static str> {
+    let file = opened(path);
+    let names: Vec<&str> = file.root().forms.iter().map(|decl| decl.name.split('?').next().unwrap_or(&decl.name)).collect();
+    let dirs: Vec<_> = file.runs().iter().map(|held| file.run_dir(held.run).unwrap()).collect();
+    assert!(!dirs.is_empty(), "the recording holds a run");
+    live_forms()
+        .into_iter()
+        .filter(|name| dirs.iter().all(|dir| dir.tables.iter().any(|held| matches!(held.spec.table, recording_format::TableId::Form(form) if names.get(usize::from(form.0)) == Some(name)))))
+        .collect()
+}
+
 fn witnessed(records: &Records) -> Vec<Hour> {
     records
         .controls
@@ -340,6 +360,13 @@ fn a_capture_is_written_once_into_its_recording() {
     assert_eq!(witnessed(&written.records), (100..=829).chain(900..=905).collect::<Vec<_>>());
     let cursor = written.records.cursors.iter().rev().find(|cursor| cursor.source == SOURCE && cursor.capture == 0).unwrap();
     assert!(cursor.finished && cursor.session == SESSION);
+    let file = opened(&folder.recording());
+    assert_eq!(file.run_dir(RunId(0)).unwrap().start.join, None);
+    assert_eq!(
+        file.run_dir(RunId(1)).unwrap().start.join,
+        Some(Join { parent: RunId(0), hour: 830, evidence: Evidence::Process, carried: true }),
+        "a continuation joins its previous run at the first hour that run did not record"
+    );
     let (again, ..) = folder.write(0, &mut Deciding::everything(true));
     assert!(again.finished());
 }
@@ -357,6 +384,10 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     assert_eq!(progress, Progress::Finished);
     let expected = fs::read(whole.recording()).unwrap();
     assert_eq!(recorded(&newest(&whole.recording())), 1_440 + 101);
+    let live = live_forms();
+    assert_eq!(live.len(), 44);
+    let written = forms_in_every_run(&whole.recording());
+    assert_eq!(written, live, "every run holds the forms of the 44 history datasets written live; missing: {:?}", live.difference(&written).collect::<Vec<_>>());
 
     let taken = std::cell::Cell::new(0_u32);
     let taken = &taken;
@@ -408,6 +439,36 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     assert_eq!(progress, Progress::Finished);
     drop(writer);
     assert!(fs::read(folder.recording()).unwrap() == expected, "a writer killed while letting go of the journal resumes to the unbroken file");
+}
+
+#[test]
+fn a_revision_written_while_a_run_is_under_way_keeps_its_forms_and_the_run_goes_on() {
+    let folder = Folder::new("revised-mid-run");
+    let path = folder.recording();
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=199, 19));
+    records.push(detach(199));
+    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
+    let taken = std::cell::Cell::new(0_u32);
+    let stop = || {
+        taken.set(taken.get() + 1);
+        taken.get() >= 60
+    };
+    let (writer, _, progress) = folder.write_until(0, &mut Deciding::everything(false), &stop);
+    assert_eq!(progress, Progress::Paused);
+    drop(writer);
+    let file = opened(&path);
+    assert!(!file.root().open.is_empty(), "the revision holds a run under way");
+    let forms = recording_writer::forms_state(&file).unwrap().expect("a resume entry");
+    assert!(!forms.is_empty(), "a run under way keeps its forms' state in the revision");
+    drop(file);
+    super::revise(&path, None, None, true).unwrap();
+    assert_eq!(recording_writer::forms_state(&opened(&path)).unwrap(), Some(forms), "a revision that writes no hour keeps the forms' state as it was");
+    let (writer, _, progress) = folder.write(0, &mut Deciding::everything(false));
+    assert_eq!(progress, Progress::Finished);
+    drop(writer);
+    assert_eq!(recorded(&newest(&path)), 100);
+    assert_eq!(recording_writer::forms_state(&opened(&path)).unwrap(), Some(Vec::new()), "a finished run leaves no forms' state behind");
 }
 
 #[test]

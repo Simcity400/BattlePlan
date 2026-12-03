@@ -11,7 +11,7 @@ use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 
 use crate::chain::Row;
 
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 
 pub fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
@@ -133,7 +133,7 @@ pub fn chain(w: &mut Writer, columns: &[Option<u32>], rows: &[Row]) {
     w.list(columns, |w, column| w.opt(column, |w, id| w.u64(u64::from(*id))));
     w.list(rows, |w, row| {
         w.str(row.key.as_str());
-        w.u64(u64::from(row.id));
+        w.uv(row.id);
         w.u64(row.rank);
     });
 }
@@ -141,7 +141,7 @@ pub fn chain(w: &mut Writer, columns: &[Option<u32>], rows: &[Row]) {
 pub fn chain_of(r: &mut Reader<'_>) -> Result<(Vec<Option<u32>>, Vec<Row>), CodecError> {
     let id = |r: &mut Reader<'_>| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber);
     let columns = r.list(|r| r.opt(id))?;
-    let rows = r.list(|r| Ok(Row { key: RowKey::new(r.str()?), id: id(r)?, rank: r.u64()? }))?;
+    let rows = r.list(|r| Ok(Row { key: RowKey::new(r.str()?), id: r.uv()?, rank: r.u64()? }))?;
     Ok((columns, rows))
 }
 
