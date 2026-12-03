@@ -1,0 +1,141 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use recording::{Clock, Generation};
+use replay_data::{Hour, rows::TableId};
+
+use super::{HourTables, Unread};
+use crate::layers::Read;
+use crate::test_support::dual::{Campaign, Rng, Ticking, campaign, state_tables};
+
+const HOURS: u32 = 120;
+
+fn some_tables(rng: &mut Rng, count: usize) -> Vec<TableId> {
+    let every = state_tables();
+    let mut chosen: Vec<TableId> = Vec::with_capacity(count);
+    while chosen.len() < count.min(every.len()) {
+        let table = every[rng.below(every.len() as u64) as usize];
+        if !chosen.contains(&table) {
+            chosen.push(table);
+        }
+    }
+    chosen
+}
+
+fn reads_of(campaign: &Campaign, rng: &mut Rng, every_column: bool, keyed: bool) -> BTreeMap<usize, Read> {
+    let mut reads = BTreeMap::new();
+    for _ in 0..12 {
+        let table = campaign.tables[rng.below(campaign.tables.len() as u64) as usize];
+        let width = campaign.kinds[table.index()].len();
+        let columns: Vec<usize> = (0..width).filter(|_| every_column || rng.chance(50)).collect();
+        reads.insert(table.index(), Read { columns, watched: Vec::new(), keyed, hourly: false });
+    }
+    reads
+}
+
+fn next_hour(rng: &mut Rng, hour: Hour) -> Hour {
+    let last = HOURS as Hour - 1;
+    match rng.below(4) {
+        0 => (hour + 1).min(last),
+        1 => (hour - 1 - rng.below(6) as Hour).max(0),
+        2 => (hour + rng.below(30) as Hour).min(last),
+        _ => rng.below(u64::from(HOURS)) as Hour,
+    }
+}
+
+#[test]
+fn any_recorded_table_read_through_the_reader_equals_today_s_mirror_at_random_hours_both_directions() {
+    let mut rng = Rng::new(71);
+    let tables = some_tables(&mut rng, 60);
+    let campaign = campaign(72, &tables, HOURS);
+    let mut source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let generation = Generation::new(0);
+    let (mut hour, mut with_rows, mut without_rows) = (0, 0, 0);
+    for round in 0..80 {
+        hour = next_hour(&mut rng, hour);
+        let reads = reads_of(&campaign, &mut rng, round % 3 == 0, true);
+        source.declare(&reads);
+        assert_eq!(source.interest().len(), reads.values().map(|read| read.columns.len() + 1).sum::<usize>(), "every declared column and each table's keys are the reader's interest");
+        let mirrors = source.read(hour, &generation, None).expect("an hour on the line is read");
+        for (&index, read) in &reads {
+            let table = TableId::ALL[index];
+            let old = campaign.old_mirror(table, &read.columns, true, hour);
+            let new = mirrors.get(table).expect("a declared table has a mirror");
+            assert_eq!(new.head(), Some(hour), "{table:?} is read at the hour asked");
+            assert_eq!(new.differs_by_key(&old, &campaign.kinds[index]), None, "{table:?} at hour {hour}, columns {:?}", read.columns);
+            if new.complete() { with_rows += 1 } else { without_rows += 1 }
+        }
+        assert_eq!(source.hour(), Some(hour));
+    }
+    assert!(with_rows > 100 && without_rows > 0, "the campaign compared rows and standings that hold none: {with_rows} and {without_rows}");
+}
+
+#[test]
+fn a_table_declared_without_keys_holds_no_keys_and_the_same_rows() {
+    let mut rng = Rng::new(73);
+    let tables = some_tables(&mut rng, 20);
+    let campaign = campaign(74, &tables, HOURS);
+    let mut source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let generation = Generation::new(0);
+    let mut hour = 0;
+    for _ in 0..30 {
+        hour = next_hour(&mut rng, hour);
+        let reads = reads_of(&campaign, &mut rng, true, false);
+        source.declare(&reads);
+        let mirrors = source.read(hour, &generation, None).expect("an hour on the line is read");
+        for (&index, read) in &reads {
+            let table = TableId::ALL[index];
+            let old = campaign.old_mirror(table, &read.columns, false, hour);
+            let new = mirrors.get(table).expect("a declared table has a mirror");
+            assert_eq!(new.status(), old.status(), "{table:?} at hour {hour}");
+            assert!(new.rows().all(|slot| new.key(slot).is_none()), "{table:?} declared without keys holds none");
+            if new.complete() {
+                assert_eq!(new.rows().count(), old.rows().count(), "{table:?} at hour {hour}: one row per live key");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_late_read_never_reaches_the_mirrors_as_a_reading() {
+    let mut rng = Rng::new(75);
+    let tables = some_tables(&mut rng, 12);
+    let campaign = campaign(76, &tables, HOURS);
+    let clock = Arc::new(Ticking::new(Duration::from_millis(1)));
+    let (reader, line) = campaign.clocked(Arc::clone(&clock) as Arc<dyn Clock>);
+    let mut source = HourTables::new(reader, line, Arc::clone(&campaign.kinds), None);
+    let reads = reads_of(&campaign, &mut rng, true, true);
+    source.declare(&reads);
+    let generation = Generation::new(0);
+    assert_eq!(source.read(100, &generation, Some(clock.after(0))).err(), Some(Unread::NotReady));
+    assert_eq!(source.hour(), None, "no hour is held after a late read");
+    assert!(source.mirrors().iter().all(|mirror| mirror.head().is_none()), "no mirror took a reading");
+    source.read(5, &generation, None).expect("hour 5 is read with no deadline");
+    let before: Vec<(TableId, Option<Hour>)> = source.mirrors().iter().map(|mirror| (mirror.table(), mirror.head())).collect();
+    assert_eq!(source.read(HOURS as Hour - 1, &generation, Some(clock.after(0))).err(), Some(Unread::NotReady));
+    assert_eq!(source.hour(), None, "the mirrors of hour 5 are not held as the late hour");
+    let after: Vec<(TableId, Option<Hour>)> = source.mirrors().iter().map(|mirror| (mirror.table(), mirror.head())).collect();
+    assert_eq!(after, before, "a late read leaves every mirror as it was");
+    let mirrors = source.read(HOURS as Hour - 1, &generation, None).expect("the late hour is read once there is time");
+    for (&index, read) in &reads {
+        let table = TableId::ALL[index];
+        let old = campaign.old_mirror(table, &read.columns, true, HOURS as Hour - 1);
+        assert_eq!(mirrors.get(table).and_then(|new| new.differs_by_key(&old, &campaign.kinds[index])), None, "{table:?} once read in time");
+    }
+}
+
+#[test]
+fn an_hour_off_the_line_is_refused_and_never_read() {
+    let mut rng = Rng::new(77);
+    let tables = some_tables(&mut rng, 4);
+    let campaign = campaign(78, &tables, HOURS);
+    let mut source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    source.declare(&reads_of(&campaign, &mut rng, true, true));
+    let generation = Generation::new(0);
+    for hour in [HOURS as Hour + 5, -10] {
+        let refused = source.read(hour, &generation, None).err();
+        assert!(matches!(refused, Some(Unread::Outside { .. } | Unread::Beyond { .. })), "hour {hour}: {refused:?}");
+        assert_eq!(source.hour(), None);
+    }
+}

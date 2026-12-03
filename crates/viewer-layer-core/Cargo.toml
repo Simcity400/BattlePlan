@@ -11,6 +11,7 @@ doctest = false
 
 [features]
 test-support = [
+    "dep:recording-format",
     "dep:replay-capture-spool",
     "dep:recorder-derive",
     "dashboard-core/test-support",
@@ -51,6 +52,8 @@ foldhash = "0.2"
 map-display-data = { workspace = true }
 map-products = { workspace = true }
 playhead = { path = "../playhead" }
+recording.workspace = true
+recording-format = { workspace = true, optional = true }
 replay = { workspace = true }
 replay-capture-spool = { workspace = true, optional = true }
 replay-recording.workspace = true
@@ -77,6 +80,7 @@ viewer-weather-effects = { workspace = true }
 viewer-world = { workspace = true }
 
 [dev-dependencies]
+recording-format.workspace = true
 replay-capture-spool.workspace = true
 replay-journal = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true

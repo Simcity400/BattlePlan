@@ -158,6 +158,14 @@ impl<'r> AliveRef<'r> {
         self.plane.is_some()
     }
 
+    pub fn ordinals(&self) -> usize {
+        self.plane.as_ref().map_or(0, |plane| plane.len())
+    }
+
+    pub fn key(&self, ordinal: u32) -> Option<Key> {
+        self.keys.key(ordinal as usize)
+    }
+
     pub fn get(&self, key: Key) -> Option<Born> {
         self.born(self.keys.ordinal(key)?)
     }

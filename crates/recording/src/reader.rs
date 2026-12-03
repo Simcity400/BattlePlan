@@ -71,6 +71,11 @@ impl Reader {
         Ok(Self::with(source, limits, Arc::new(Wall)))
     }
 
+    pub fn open_clocked(file: Arc<dyn ReadAt + Send + Sync>, limits: Limits, clock: Arc<dyn Clock>) -> Result<Reader, Refused> {
+        let source = crate::source::open(file)?;
+        Ok(Self::with(source, limits, clock))
+    }
+
     #[doc(hidden)]
     pub fn from_source(source: Arc<dyn Source>, limits: Limits) -> Reader {
         Self::with(source, limits, Arc::new(Wall))

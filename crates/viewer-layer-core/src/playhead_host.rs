@@ -1,3 +1,4 @@
+pub mod at_hour;
 pub mod combat;
 pub(crate) mod shown_vision;
 pub mod details;
@@ -960,7 +961,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             layer.views(&views)?;
         }
         let readers = readers(&views);
-        let Declaring { union: declared, reads, upstream, each } = declare(&entry, &mut layers, &view);
+        let Declaring { union: declared, reads, upstream, each } = declare(entry.kinds(), &mut layers, &view);
         let placed = layers.iter_mut().map(|layer| layer.placed(&view)).collect();
         let declared_layers = declared;
         let demand = views.demand();
@@ -1250,7 +1251,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             return Ok(());
         }
         let _lap = replay_frame::cpu::scope("side.declare", Some("other"));
-        let Declaring { union: declared, reads, upstream, each } = declare(&self.entry, &mut self.layers, &view);
+        let Declaring { union: declared, reads, upstream, each } = declare(self.entry.kinds(), &mut self.layers, &view);
         if view.map_mode != self.view.map_mode {
             self.mode_settled.clear();
         }
@@ -2634,14 +2635,14 @@ pub struct CaughtUp {
     pub viewer: Option<u32>,
 }
 
-fn declare(entry: &Entry, layers: &mut [Box<dyn Layer>], view: &View) -> Declaring {
+fn declare(kinds: &[Vec<Kind>], layers: &mut [Box<dyn Layer>], view: &View) -> Declaring {
     let mut union: BTreeMap<usize, Read> = BTreeMap::new();
     let mut reads: Vec<Result<BTreeSet<usize>, String>> = Vec::with_capacity(layers.len());
     let mut upstream = Vec::with_capacity(layers.len());
     let mut each = Vec::with_capacity(layers.len());
     let names: Vec<&'static str> = layers.iter().map(|layer| layer.name()).collect();
     for (at, layer) in layers.iter_mut().enumerate() {
-        let mut inputs = Inputs::new(entry.kinds(), layer.name());
+        let mut inputs = Inputs::new(kinds, layer.name());
         let declared = layer.inputs(view, &mut inputs).and_then(|()| {
             inputs
                 .upstream()
