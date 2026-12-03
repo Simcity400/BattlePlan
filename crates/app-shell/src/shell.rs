@@ -2724,8 +2724,9 @@ impl Shell {
             self.redraw = true;
             return;
         }
+        let widget = placement.and_then(|placement| self.dashboard.widgets().iter().find(|widget| widget.placement == placement)).map(|widget| widget.rect);
         let source = open.source.map(|rect| {
-            let points = self.points(self.dashboard.scrolled(rect));
+            let points = self.points(self.dashboard.scrolled(widget.map_or(rect, |widget| crate::details::on_page(rect, widget))));
             app_state::details::Area::new(points.min.x, points.min.y, points.width(), points.height())
         });
         let from = match placement {

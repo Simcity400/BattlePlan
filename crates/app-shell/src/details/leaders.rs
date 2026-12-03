@@ -1001,13 +1001,7 @@ fn lay(
 
     let mut b = SceneBuilder::new();
     let frame = Rect::new(0.0, 0.0, w, h);
-    b.rect(
-        Key::of("leader dossier panel"),
-        frame,
-        &RectStyle::fill(ink(ColourRole::GlassPanelFlat))
-            .radius(panel_radius)
-            .stroke(c.control_stroke, ink(ColourRole::HairlineStrong)),
-    );
+    super::panel(&mut b, Key::of("leader dossier panel"), frame, panel_radius, c.control_stroke, tokens);
     b.rect(Key::of("leader dossier header"), Rect::new(0.0, 0.0, w, header_h), &RectStyle::fill(ink(ColourRole::FillControl)).radius(panel_radius));
 
     let close_rect = Rect::new((w - close_w).max(0.0), 0.0, w, header_h);
