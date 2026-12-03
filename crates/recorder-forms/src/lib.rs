@@ -353,6 +353,7 @@ impl Forms for RecordedForms {
         let mut w = WireWriter::default();
         w.u8(save::VERSION);
         w.opt(&self.last, |w, &hour| save::hour(w, hour));
+        self.driver.save(&mut w);
         w.usize(self.datasets.len());
         for dataset in &self.datasets {
             w.str(&dataset.name);
@@ -398,6 +399,7 @@ impl Forms for RecordedForms {
             return Err(save::invalid(format!("the derived forms were saved in version {version} of their state, and this build reads version {}", save::VERSION)));
         }
         let last = r.opt(save::hour_of).map_err(save::codec)?;
+        self.driver.resume(&mut r).map_err(save::codec)?;
         for _ in 0..r.usize().map_err(save::codec)? {
             let name = r.str().map_err(save::codec)?;
             let dataset = self.datasets.iter_mut().find(|dataset| *dataset.name == *name).ok_or_else(|| save::invalid(format!("the derived forms saved {name}, which this build does not write")))?;
@@ -438,7 +440,6 @@ impl Forms for RecordedForms {
             }
         }
         self.last = last;
-        self.driver.resync();
         self.resumed = true;
         Ok(())
     }
