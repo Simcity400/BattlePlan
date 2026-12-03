@@ -561,6 +561,10 @@ impl<P: AsRef<[u8]>> EpochCursor<P> {
         self.decoded
     }
 
+    pub fn done(&self) -> bool {
+        self.part + 1 == self.heads.len() && self.run.group == self.run.groups.len()
+    }
+
     pub fn held(&self) -> usize {
         let parts: usize = self.parts.iter().map(|part| part.as_ref().len()).sum();
         let prior = &self.prior;

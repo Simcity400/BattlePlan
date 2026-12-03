@@ -67,6 +67,8 @@ pub trait Cursor: Send {
 
     fn advance(&mut self, plane: &mut Plane, hour: Hour) -> io::Result<()>;
 
+    fn done(&self) -> bool;
+
     fn held(&self) -> usize;
 }
 
