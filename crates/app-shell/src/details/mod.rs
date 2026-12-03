@@ -7,6 +7,7 @@ pub mod land_battle;
 pub mod layout;
 pub mod leaders;
 pub mod naval_battle;
+pub mod research;
 
 pub use host::{Census, Host};
 pub use layout::Part;
@@ -23,7 +24,7 @@ pub struct Spec {
     pub facts: bool,
 }
 
-pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC];
+pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, research::SLOT_SPEC, research::DOCTRINE_SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
