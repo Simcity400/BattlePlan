@@ -136,3 +136,59 @@ fn research_technologies_folded_with_the_recorders_facts_keep_todays_rows_and_fo
     }
     assert_eq!(by_trigger, 4, "the technology placed first in a folder with a trigger is met every hour");
 }
+
+fn same_rows_and_kept_columns(form: &str, today: &Kept, recorder: &Kept) {
+    assert_eq!(today.keys().collect::<Vec<_>>(), recorder.keys().collect::<Vec<_>>(), "{form}: the same hours");
+    for (hour, rows) in today {
+        assert_eq!(rows, &recorder[hour], "{form} hour {hour}: the same rows and kept columns");
+    }
+}
+
+#[test]
+fn faction_names_folded_with_the_recorders_facts_start_todays_name_runs_at_todays_hours() {
+    use replay_data::rows::{FactionRow, LexicalTokenRow, TableId};
+    let root = dir("faction-names");
+    let facts = both(
+        &root,
+        &[
+            ("common/factions/templates/zz.txt", "zz_pact={name={localization_key=ZZ_PACT_ROOT ID=token:zz_first}} zz_scripted={name=ZZ_SCRIPTED_PACT} zz_plain={name=ZZ_PLAIN_PACT}"),
+            ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZ_PACT_ROOT:0 \"Pact of $ID$\"\n ZZ_SCRIPTED_PACT:0 \"[ROOT.GetName] Pact\"\n ZZ_PLAIN_PACT:0 \"Plain Pact\"\n"),
+        ],
+    );
+    let rec = || {
+        recording(6, |s, hour| {
+            let mut tokens = vec![
+                LexicalTokenRow { token: 10, literal: b"zz_pact".to_vec() },
+                LexicalTokenRow { token: 11, literal: b"zz_scripted".to_vec() },
+                LexicalTokenRow { token: 13, literal: b"zz_absent".to_vec() },
+                LexicalTokenRow { token: 14, literal: b"zz_plain".to_vec() },
+            ];
+            if hour >= 1 {
+                tokens.push(LexicalTokenRow { token: 12, literal: b"zz_first".to_vec() });
+            }
+            snapshot(s, TableId::LexicalTokens, &tokens);
+            let (template, name): (u32, &[u8]) = match hour {
+                0 | 1 => (10, b""),
+                2 => (11, b""),
+                3 => (14, b""),
+                4 => (14, b"Inkbound"),
+                _ => (10, b""),
+            };
+            snapshot(
+                s,
+                TableId::Factions,
+                &[
+                    FactionRow { id: 5, name: name.to_vec(), template_token: Some(template), ..Default::default() },
+                    FactionRow { id: 6, name: b"Quill League".to_vec(), template_token: Some(14), ..Default::default() },
+                    FactionRow { id: 7, template_token: Some(13), ..Default::default() },
+                    FactionRow { id: 8, template_token: None, ..Default::default() },
+                ],
+            );
+        })
+    };
+    let today = kept("wars.faction-names", &facts.today, 6, rec());
+    let recorder = kept("wars.faction-names", &facts.recorder, 6, rec());
+    let runs = today[&5].iter().filter(|(key, _)| key.starts_with("faction#5/at/")).count();
+    assert_eq!(runs, 6, "faction 5 starts a run each hour its name changes, including the hour its bound token is first spelled: {:?}", today[&5]);
+    same_rows_and_kept_columns("wars.faction-names", &today, &recorder);
+}

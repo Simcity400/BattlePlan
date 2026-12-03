@@ -108,7 +108,6 @@ struct RecordedDefinitions {
     localisation: Loaded<Arc<Localisation>>,
     politics: Loaded<Arc<crate::products::politics_content::PoliticsContent>>,
     operations: Loaded<content_reader_military::intelligence::Intelligence>,
-    templates: Loaded<Arc<content_reader_politics::faction_templates::Catalog>>,
     goals: Loaded<Arc<content_reader_politics::faction_goals::Catalog>>,
     regions: Loaded<Arc<content_reader_regions::regions::StrategicRegions>>,
     provinces: Loaded<std::collections::BTreeMap<u32, content_reader_map::map::ProvinceDefinition>>,
@@ -153,7 +152,6 @@ impl RecordedDefinitions {
             localisation: Default::default(),
             politics: Default::default(),
             operations: Default::default(),
-            templates: Default::default(),
             goals: Default::default(),
             regions: Default::default(),
             provinces: Default::default(),
@@ -330,19 +328,7 @@ impl RecordedDefinitions {
     }
 
     fn bound(&self, bound: &content_reader_script::localization_binding::BoundLocalization, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<String, String> {
-        if bound.is_empty() {
-            return Ok(String::new());
-        }
-        let localisation = self.localisation()?;
-        let text = dashboard_text::faction_names::bound_name(bound, localisation, |name| token_of(name))?;
-        if let Some(open) = text.find('[') {
-            let end = text[open..].find(']').map_or(text.len(), |at| open + at + 1);
-            return Err(format!(
-                "the name holds the scripted expression {:?}, which the game evaluates for the faction and the country viewing it at the hour",
-                &text[open..end]
-            ));
-        }
-        crate::catalogue::plain_text(&text)
+        self.decoded.bound(self, bound, token_of)
     }
 
     fn division_names(&self) -> Result<&dashboard_text::unit_names::DivisionNameGroups, String> {
@@ -574,10 +560,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn faction_template(&self, template: &str, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<String>, String> {
-        use content_reader_politics::faction_templates::FactionTemplateProducts as _;
-        let templates = loaded(&self.templates, || self.layers()?.faction_templates())?;
-        let Some(bound) = templates.get(template)? else { return Ok(None) };
-        self.bound(bound, token_of).map(Some).map_err(|why| format!("Faction template {template:?}: {why}"))
+        self.decoded.faction_template(self, template, token_of)
     }
 
     fn faction_goal(&self, goal: &str, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::Goal>, String> {
