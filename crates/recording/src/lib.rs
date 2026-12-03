@@ -56,6 +56,11 @@ pub type Key = u128;
 pub type Ordinal = u32;
 
 pub const CHUNK: u32 = 1024;
+pub const AMENDED: &str = "#amended";
+pub const GONE: &str = "#gone";
+pub const AMENDED_RUN: u16 = 0;
+pub const AMENDED_ROW: u16 = 1;
+pub const AMENDED_CELLS: u16 = 2;
 
 pub const SLOTS: usize = replay_data::cadence::STAGGER_PERIOD as usize;
 
