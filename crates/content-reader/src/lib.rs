@@ -97,10 +97,3 @@ pub use content_reader_states::states;
 pub use content_reader_unit_path::unit_path;
 pub use content_reader_wargoals::wargoals;
 pub use content_reader_weather::weather;
-
-#[cfg(test)]
-use content_reader_layers::test_support;
-#[cfg(test)]
-mod cross_reader_tests;
-#[cfg(test)]
-mod mod_layers_tests;

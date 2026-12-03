@@ -13,3 +13,6 @@ pub mod special_projects;
 pub mod technology;
 pub mod technology_sharing;
 pub mod unit_medals;
+
+#[cfg(test)]
+mod mod_layers_tests;

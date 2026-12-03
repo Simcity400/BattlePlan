@@ -4152,6 +4152,7 @@ dependencies = [
  "content-reader-gfx",
  "content-reader-gui",
  "content-reader-layers",
+ "content-reader-parser",
  "content-reader-script",
  "either",
  "engine-allocation",
@@ -7064,6 +7065,7 @@ name = "engine-visibility"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
+ "engine-deployment",
  "engine-dlc-features",
  "engine-executable",
  "engine-native",
