@@ -511,7 +511,9 @@ impl Bombing {
                 }
             }
         }
-        self.emitted.insert(slot, next_ids);
+        if self.emitted.get(&slot) != Some(&next_ids) {
+            self.emitted.insert(slot, next_ids);
+        }
     }
 }
 
