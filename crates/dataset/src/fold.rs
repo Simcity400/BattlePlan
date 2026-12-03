@@ -129,6 +129,7 @@ enum Tables<'a> {
 pub struct Hour<'a> {
     pub hour: i32,
     pub fresh: bool,
+    pub resumed: bool,
     tables: Tables<'a>,
     map: &'a [usize],
     before: &'a [Option<Status>],
@@ -138,11 +139,15 @@ pub struct Hour<'a> {
 
 impl<'a> Hour<'a> {
     pub fn new(hour: i32, fresh: bool, readers: &'a [TableReader], map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, tables: Tables::Readers(readers), map, before, holders: None, fields: None }
+        Self { hour, fresh, resumed: false, tables: Tables::Readers(readers), map, before, holders: None, fields: None }
     }
 
     pub fn stored(hour: i32, fresh: bool, inputs: &'a [StoreInput], store: &'a Store, map: &'a [usize], before: &'a [Option<Status>]) -> Self {
-        Self { hour, fresh, tables: Tables::Store(inputs, store), map, before, holders: None, fields: None }
+        Self { hour, fresh, resumed: false, tables: Tables::Store(inputs, store), map, before, holders: None, fields: None }
+    }
+
+    pub fn resuming(self) -> Self {
+        Self { resumed: true, ..self }
     }
 
     pub fn projecting(self, fields: &'a [Vec<usize>]) -> Self {
@@ -163,7 +168,7 @@ impl<'a> Hour<'a> {
             Tables::Readers(readers) => Source::Reader(&readers[shared]),
             Tables::Store(inputs, store) => Source::Store(&inputs[shared], store),
         };
-        In { src, whole: self.fresh || src.anew(), moved: self.before[shared] != Some(src.status()), fields: self.fields.map(|fields| fields[at].as_slice()) }
+        In { src, whole: self.fresh || src.anew(), moved: self.before[shared] != Some(src.status()), resumed: src.resumed(), fields: self.fields.map(|fields| fields[at].as_slice()) }
     }
 }
 
@@ -172,6 +177,7 @@ pub struct In<'a> {
     src: Source<'a>,
     pub whole: bool,
     pub moved: bool,
+    pub resumed: bool,
     fields: Option<&'a [usize]>,
 }
 
