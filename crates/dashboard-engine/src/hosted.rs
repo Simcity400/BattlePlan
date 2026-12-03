@@ -105,6 +105,14 @@ pub struct Sided {
     pub next: Option<(Side, i32)>,
 }
 
+fn same_next(a: &Option<(Side, i32)>, b: &Option<(Side, i32)>) -> bool {
+    match (a, b) {
+        (Some((a, at)), Some((b, bt))) => at == bt && a.same(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn table(content: &Content) -> Result<&State, String> {
     content.table().map(|state| &**state).ok_or_else(|| NOT_A_TABLE.to_owned())
 }
@@ -789,7 +797,7 @@ where
                     (None, None) => true,
                     _ => false,
                 };
-                if *h == hour && same_next {
+                if *h == hour && same_next && self.lookahead == next.map(|(_, h)| h) {
                     return Ok(false);
                 }
                 (*h == hour || self.projection.stamps()) && self.panel.model().is_some()
@@ -908,7 +916,7 @@ where
 
     fn beside(&mut self, at: usize, sided: Sided) {
         let Some(held) = self.beside.get_mut(at) else { return };
-        let moved = self.beside_at[at] != sided.hour;
+        let moved = self.beside_at[at] != sided.hour || !same_next(&self.beside_next[at], &sided.next);
         self.beside_at[at] = sided.hour;
         self.beside_next[at] = sided.next;
         if held.same(&sided.side) {
