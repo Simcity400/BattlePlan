@@ -332,7 +332,7 @@ fn history_window(camp: &Campaign, registration: Registration, instance: &datase
 }
 
 #[test]
-fn generals_and_admirals_rows_emit_commander_dossier_detail_and_hour() {
+fn generals_and_admirals_rows_emit_commander_dossier_detail_and_carry_no_hour() {
     let camp = dossier_campaign(40);
     let reg = Registration::Chain(&leaders_ds::DATASET);
     let army_inst = leaders_ds::LEADERS.instance(leaders_ds::LEADERS.params([("force", "army")]).unwrap());
@@ -348,7 +348,7 @@ fn generals_and_admirals_rows_emit_commander_dossier_detail_and_hour() {
     let one = handle(1).to_string();
     let one_row = army.rows().position(&RowKey::from(one.as_str())).unwrap();
     let one_info = army.rows().info(one_row);
-    assert_eq!(one_info.hour, Some(20));
+    assert_eq!(one_info.hour, None, "a commander row is the table's hour, so a stamped table keeps it");
     let one_detail = one_info.detail.as_ref().expect("general row opens commander dossier");
     assert_eq!(&*one_detail.detail, generals::DETAIL);
     assert_eq!(&*one_detail.detail, DETAIL);
@@ -358,7 +358,7 @@ fn generals_and_admirals_rows_emit_commander_dossier_detail_and_hour() {
     let three = handle(3).to_string();
     let three_row = navy.rows().position(&RowKey::from(three.as_str())).unwrap();
     let three_info = navy.rows().info(three_row);
-    assert_eq!(three_info.hour, Some(20));
+    assert_eq!(three_info.hour, None);
     let three_detail = three_info.detail.as_ref().expect("admiral row opens commander dossier");
     assert_eq!(&*three_detail.detail, DETAIL);
     assert_eq!(&*three_detail.subject, three.as_str());
