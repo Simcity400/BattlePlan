@@ -1272,12 +1272,15 @@ impl Shell {
         let folders = self.app.folders();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.art.show(Some(set)) {
-            let (token, choices, cache, guard, revision) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision());
+            let (token, choices, cache, guard, revision, source) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision(), reader.source());
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
                 let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
-                    (Some(game), Some(user), None) => crate::art::read(&set.recording, &choices, game, user, &cache),
+                    (Some(game), Some(user), None) => match source {
+                        Some(source) => crate::art::read_from(source, game, user, &cache),
+                        None => crate::art::read(&set.recording, &choices, game, user, &cache),
+                    },
                     (_, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
                 };
                 Done::Art(crate::art::Done::Read { token, result, cpu_ns: platform::meter::thread_cpu_ns().saturating_sub(started) })

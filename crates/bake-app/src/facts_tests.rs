@@ -26,8 +26,8 @@ fn facts_with_no_folders_are_the_recordings_own() {
     let (without, source) = (&sourced.opened, &sourced.source);
     let installed = dashboard_base::products::LoadContext { content: Some(dashboard_base::products::ContentOptions { allow_unverified: false, ..options }) };
     let facts = source.in_scope(|| dataset::Facts {
-        identities: std::sync::Arc::new(dashboard_world::datasets::identities(source, &installed, without.branch)),
-        groups: std::sync::Arc::new(dashboard_land::products::army::groups(source, &installed)),
+        identities: std::sync::Arc::new(dashboard_base::world::identities::identities(source, &installed, without.branch)),
+        groups: std::sync::Arc::new(dashboard_base::army_groups::groups(source, &installed)),
         names: std::sync::Arc::new(dashboard_base::content::names(source, installed.content.as_ref())),
         definitions: std::sync::Arc::new(dashboard_base::content::definitions(source, installed.content.as_ref())),
         ..dataset::Facts::default()
