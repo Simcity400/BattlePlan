@@ -10,7 +10,6 @@ use widget_core::{Art, Formatted, Look, Shown, TextValue};
 
 use crate::model::{Gap, Kind, L, Opens, R, SHAPES, SINCES, Shape, Since, TimelineModel, TimelineSpec, UNTILS, Until, kind_of, opens_of, pick, run_id};
 
-pub const HELD_BEFORE: &str = "It was held when the recording began, so it may have started earlier.";
 pub const STARTED_BY: &str = "It was first seen after a recording gap, so it started during the gap.";
 pub const ENDED_UNSEEN: &str = "It was last seen here, so it ended during the recording gap that follows.";
 pub const ONGOING: &str = "Ongoing";
@@ -232,8 +231,7 @@ impl RunFacts<'_> {
 
     pub fn began(&self) -> TextValue {
         dated(self.start, match self.since {
-            Since::Seen => None,
-            Since::HeldBefore => Some(HELD_BEFORE),
+            Since::Seen | Since::HeldBefore => None,
             Since::By => Some(STARTED_BY),
         })
     }

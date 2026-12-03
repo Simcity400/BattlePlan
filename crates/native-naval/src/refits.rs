@@ -53,6 +53,14 @@ pub static DATASET: Dataset = Dataset {
         designs::INPUTS[1],
         designs::INPUTS[2],
         designs::INPUTS[3],
+        designs::INPUTS[4],
+        designs::INPUTS[5],
+        designs::INPUTS[6],
+        designs::INPUTS[7],
+        designs::INPUTS[8],
+        designs::INPUTS[9],
+        designs::INPUTS[10],
+        designs::INPUTS[11],
         ships::INPUTS[0],
         ships::INPUTS[1],
         Input { table: TableId::NavalRefitProgress, columns: &["progress_raw"], keyed: true },
@@ -62,7 +70,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Refits::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Refits::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 pub const UNPLACED: &str = "Some refit lines are not listed: their country has no recorded link or daily line record, or no slot holds it, at this hour";
@@ -97,7 +105,7 @@ fn not_applicable(why: &str) -> Cell {
 }
 
 impl Refits {
-    pub fn new(names: Arc<dataset::Names>) -> Self {
+    pub fn new(names: Arc<dataset::Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
         let columns = COLUMNS.iter().map(|c| match c.key {
             "progress" | "strength" => Column::new(c.key, c.label).format(Format::Progress),
             "dockyards" => Column::new(c.key, c.label).format(Format::Integer),
@@ -105,7 +113,7 @@ impl Refits {
         });
         Self {
             shown: Shown::new(columns.collect()),
-            designs: Designs::new(names, DESIGNS),
+            designs: Designs::new(names, definitions, DESIGNS),
             ships: ships::Look::new(SHIPS),
             progress: fold::column(TableId::NavalRefitProgress, "progress_raw"),
             linked: fold::column(TableId::NavalRefitShips, "line"),
@@ -239,6 +247,13 @@ impl Fold for Refits {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

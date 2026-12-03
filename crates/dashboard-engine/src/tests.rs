@@ -95,6 +95,16 @@ fn pause_shows_the_exact_reading_of_the_clock_hour() {
     assert_eq!(decision.now.as_ref().and_then(Content::table).map(|s| &**s), Some(&*state(500)));
     assert!(decision.next.is_none());
     assert!(engine.frame(&clock(500.95, 0.0, false, 0)).requests.is_empty());
+    for hour in [300, 420, 120, 500] {
+        let requests = engine.frame(&clock(f64::from(hour) + 0.5, 0.0, false, 0)).requests;
+        let shown = engine.decide(source, false);
+        assert!(shown.body != Body::Picture || shown.hour == hour, "scrubbed to {hour} in one generation, the picture of {} is shown unmarked", shown.hour);
+        for request in &requests {
+            assert!(engine.deliver(exact(request)).accepted());
+        }
+        let decision = engine.decide(source, false);
+        assert_eq!((decision.body, decision.hour), (Body::Picture, hour), "scrubbed to {hour} in one generation and its reading arrived");
+    }
 }
 
 #[test]

@@ -23,7 +23,7 @@ pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Wh
 
 pub static CLOCK: Descriptor = Descriptor {
     name: "players.clock",
-    version: 1,
+    version: 2,
     title: "Campaign clock",
     shape: Shape::Table,
     key: "The stretch's first recorded hour; one row holding the running totals since that hour",
@@ -68,8 +68,8 @@ struct Stretch {
 impl Stretch {
     fn new(first_hour: i32) -> Self {
         let label = match game_date(first_hour) {
-            Some(d) => format!("Since {:04}-{:02}-{:02} {:02}:00", d.year, d.month, d.day, d.hour.saturating_sub(1)),
-            None => format!("Since hour {first_hour}"),
+            Some(d) => format!("{:04}-{:02}-{:02} {:02}:00", d.year, d.month, d.day, d.hour.saturating_sub(1)),
+            None => format!("Hour {first_hour}"),
         };
         Self {
             first_hour,
@@ -319,6 +319,13 @@ impl Fold for ClockFold {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

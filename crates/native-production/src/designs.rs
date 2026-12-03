@@ -26,7 +26,7 @@ pub static DESIGNS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal; generic template definitions with no creator are omitted. Design and equipment type names come from dataset::designs, LexicalTokens and the recording's localisation; icons come from recorded equipment icons",
+    missing: "The hour is refused, naming the table, while who holds each tag, VariantDefinitions or CountryLinks is not complete. A design whose creator has no recorded link or held tag is left out and counted in the population refusal; generic template definitions with no creator are omitted. Design and equipment type names come from dataset::designs, LexicalTokens and the recording's localisation; each icon is the design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded",
 };
 
 const FIRST: usize = HOLDER_TABLES.len();
@@ -36,13 +36,21 @@ const EXTRA: usize = FIRST + designs::INPUTS.len();
 
 const EXTRA_FIELDS: [&str; 1] = ["obsolete"];
 
-const INPUTS: [Input; 7] = [
+const INPUTS: [Input; 15] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
     designs::INPUTS[1],
     designs::INPUTS[2],
     designs::INPUTS[3],
+    designs::INPUTS[4],
+    designs::INPUTS[5],
+    designs::INPUTS[6],
+    designs::INPUTS[7],
+    designs::INPUTS[8],
+    designs::INPUTS[9],
+    designs::INPUTS[10],
+    designs::INPUTS[11],
     Input { table: TableId::VariantDefinitions, columns: &EXTRA_FIELDS, keyed: true },
 ];
 
@@ -52,7 +60,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(EquipmentDesigns::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(EquipmentDesigns::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const TYPE_MISSING: &str = "Equipment type not recorded";
@@ -74,9 +82,9 @@ pub struct EquipmentDesigns {
 }
 
 impl EquipmentDesigns {
-    fn new(names: Arc<Names>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
         Self {
-            designs: Designs::new(Arc::clone(&names), FIRST),
+            designs: Designs::new(Arc::clone(&names), definitions, FIRST),
             names,
             creator_col: fold::column(TableId::VariantDefinitions, "creator_link"),
             equipment_col: fold::column(TableId::VariantDefinitions, "equipment_token"),
@@ -176,6 +184,13 @@ impl Fold for EquipmentDesigns {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

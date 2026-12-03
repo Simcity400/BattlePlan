@@ -195,6 +195,8 @@ struct RecordedDefinitions {
     special_projects: Loaded<content_reader_military::special_projects::Catalog>,
     faction_upgrades: Loaded<Arc<content_reader_politics::faction_upgrades::Catalog>>,
     province_terrains: Loaded<std::collections::BTreeMap<u32, Result<String, String>>>,
+    icons: Loaded<Arc<crate::products::equipment_icon::IconContent>>,
+    variant_icons: std::sync::Mutex<std::collections::HashMap<dataset::definitions::VariantIconQuery, Result<Option<dataset::definitions::Picture>, String>>>,
 }
 
 struct TechnologyEntry {
@@ -335,6 +337,8 @@ impl RecordedDefinitions {
             special_projects: Default::default(),
             faction_upgrades: Default::default(),
             province_terrains: Default::default(),
+            icons: Default::default(),
+            variant_icons: Default::default(),
         }
     }
 
@@ -536,6 +540,17 @@ impl RecordedDefinitions {
             self.source
                 .in_scope(|| content_reader_gui::gui::native::read_shared_layers(layers, None))
                 .map_err(|error| format!("The recording's interface definitions are unreadable: {error}"))
+        })
+    }
+
+    fn icons(&self) -> Result<&Arc<crate::products::equipment_icon::IconContent>, String> {
+        loaded(&self.icons, || {
+            let catalogue = Arc::clone(self.catalogue()?);
+            let equipment = Arc::clone(self.equipment()?);
+            self.source
+                .in_scope(|| crate::products::equipment_icon::IconContent::with_equipment(catalogue, Some(equipment)))
+                .map(Arc::new)
+                .map_err(|error| format!("The recording's equipment graphics are unreadable: {error}"))
         })
     }
 
@@ -974,25 +989,6 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
         Ok(buildings.by_token(token).map_err(|error| error.to_string())?.map(building_of))
     }
 
-    fn rocket_building(&self) -> Result<Option<dataset::definitions::Building>, String> {
-        let buildings = self.buildings()?;
-        let keys: Vec<&String> = buildings
-            .declaration_order
-            .iter()
-            .filter(|key| buildings.factory_flags.get(*key).is_some_and(|flags| flags.rocket()) || buildings.ambiguous_factory_types.contains(*key))
-            .collect();
-        match keys.as_slice() {
-            [] => Ok(None),
-            [key] => {
-                if buildings.ambiguous_factory_types.contains(*key) || buildings.repeated_types.contains_key(*key) {
-                    return Err(format!("{key}: repeated Rocket building definition is ambiguous"));
-                }
-                Ok(buildings.types.get(*key).map(building_of))
-            }
-            many => Err(format!("{} content building definitions can classify Rocket production; the source name is not known", many.len())),
-        }
-    }
-
     fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
         self.defines()?.fixed5(section, name).map_err(|error| error.to_string())
     }
@@ -1125,6 +1121,21 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
 
     fn air_archetype_order(&self, archetype: &str) -> Result<Option<u32>, String> {
         Ok(self.air_orders()?.get(&archetype.to_ascii_lowercase()).copied())
+    }
+
+    fn variant_icon(&self, query: &dataset::definitions::VariantIconQuery) -> Result<Option<dataset::definitions::Picture>, String> {
+        if let Some(known) = self.variant_icons.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(query) {
+            return known.clone();
+        }
+        let icons = self.icons()?;
+        let shown = self.source.in_scope(|| crate::products::equipment_icon::query_icon(icons, query)).map(|icon| {
+            icon.map(|icon| match icon {
+                crate::products::equipment_icon::Icon::Sprite(name) => dataset::definitions::Picture::Sprite(name),
+                crate::products::equipment_icon::Icon::Path(path) => dataset::definitions::Picture::Path(path),
+            })
+        });
+        self.variant_icons.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(query.clone(), shown.clone());
+        shown
     }
 
     fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
@@ -1830,7 +1841,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
 
     fn digest(&self, hash: &mut blake3::Hasher) {
         let language = recorded_language(self.source.replay_ref());
-        hash.update(b"recorded-definitions/v1");
+        hash.update(b"recorded-definitions/v2");
         hash.update(&(language.len() as u64).to_le_bytes());
         hash.update(language.as_bytes());
     }
@@ -2005,8 +2016,6 @@ mod tests {
         let rail = defs.building("rail_way").unwrap().unwrap();
         assert_eq!((rail.name_key.as_str(), rail.icon_frame, rail.special_icon.as_deref()), ("rail_way", Some(6), None));
         assert_eq!(defs.building("zz_absent").unwrap(), None);
-        let rocket = defs.rocket_building().unwrap().unwrap();
-        assert_eq!((rocket.name_key.as_str(), rocket.icon_frame, rocket.special_icon.as_deref()), ("zz_rocket_pad", Some(3), Some("GFX_zz_rocket")));
 
         assert_eq!(defs.define_fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO"), Ok(73_000));
         assert_eq!(defs.define_i32("NOperatives", "OPERATIVE_CAPTURE_DURATION_IN_DAYS"), Ok(47));

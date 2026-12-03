@@ -55,6 +55,14 @@ pub static DATASET: Dataset = Dataset {
         designs::INPUTS[1],
         designs::INPUTS[2],
         designs::INPUTS[3],
+        designs::INPUTS[4],
+        designs::INPUTS[5],
+        designs::INPUTS[6],
+        designs::INPUTS[7],
+        designs::INPUTS[8],
+        designs::INPUTS[9],
+        designs::INPUTS[10],
+        designs::INPUTS[11],
         ships::INPUTS[0],
         ships::INPUTS[1],
         ports::INPUTS[0],
@@ -131,7 +139,7 @@ impl Repairs {
         });
         Self {
             shown: Shown::new(columns.collect()),
-            designs: Designs::new(Arc::clone(&names), DESIGNS),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), DESIGNS),
             ships: ships::Look::new(SHIPS),
             places: Places::new(names, definitions, PLACES),
             owner: fold::column(TableId::NavalBases, "country"),
@@ -318,6 +326,13 @@ impl Fold for Repairs {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.shown.take(out)
+    }
+
+
+    fn settle(&mut self) -> bool {
+
+        self.shown.settle()
+
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {

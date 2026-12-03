@@ -1,13 +1,13 @@
 use std::sync::atomic::AtomicBool;
 
-use dashboard_base::Source;
-use dashboard_base::products::LoadContext;
+use crate::Source;
+use crate::products::LoadContext;
 use dataset::{Identities, Identity};
 use scene_marks::Color;
 use widget_core::model::Paint;
 use widget_core::{Art, TextValue};
 
-use crate::products::styles::{CountryFactsReply, country_facts_with_chains};
+use crate::world::styles::{CountryFactsReply, country_facts_with_chains};
 use dashboard_text::flag_choices::Chain;
 
 fn text(index: i32, from: &[String]) -> Option<&str> {
@@ -50,8 +50,8 @@ pub fn identities(source: &Source, load: &LoadContext, branch: u64) -> Identitie
 
 #[cfg(test)]
 mod tests {
-    use crate::products::country_flags::CountryFlagChoice;
-    use crate::products::styles::{CountryFactRuns, CountryFactsReply};
+    use crate::world::country_flags::CountryFlagChoice;
+    use crate::world::styles::{CountryFactRuns, CountryFactsReply};
 
     #[test]
     fn a_rows_art_is_the_recorded_flag_chain_whatever_is_installed() {

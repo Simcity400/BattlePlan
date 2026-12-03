@@ -53,6 +53,7 @@ pub struct Cols {
     pub section: Option<usize>,
     pub action: Option<usize>,
     pub country: Option<usize>,
+    pub short: Option<usize>,
     pub rank: Option<usize>,
     pub value: Option<usize>,
     pub target: Option<usize>,
@@ -84,6 +85,7 @@ impl Cols {
             section: c(col::SECTION),
             action: c(col::ACTION),
             country: c(col::COUNTRY),
+            short: c(col::SHORT),
             rank: c(col::RANK),
             value: c(col::VALUE),
             target: c(col::TARGET),
@@ -1074,7 +1076,8 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
         }
     }
     if g.name_w > 0.0
-        && let (Some(nc), Some(cc)) = (cols.name, cols.country)
+        && let Some(nc) = cols.name
+        && (cols.short.is_some() || cols.country.is_some())
     {
         let name_style = cx.ty(st.name_font);
         let rows: Vec<usize> = (0..shown).collect();
@@ -1082,14 +1085,13 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
             &rows,
             sample,
             |&i| {
-                let has_tag = t.cell(i, cc).text().and_then(TextValue::text).is_some_and(|x| !x.as_str().is_empty());
-                if !has_tag {
+                if alt_of(t, cols, i).is_none() {
                     return 0;
                 }
                 t.cell(i, nc).text().and_then(TextValue::text).map_or(0, |x| x.as_str().len())
             },
             |&i| {
-                let _ = t.cell(i, cc).text().and_then(TextValue::text).map(|x| x.as_str()).filter(|s| !s.is_empty())?;
+                let _ = alt_of(t, cols, i)?;
                 let text = t.cell(i, nc).text()?;
                 let f = name_of(text);
                 if f.look.is_missing() {
@@ -1100,6 +1102,11 @@ fn geometry(model: &BarsModel, cols: &Cols, shown: usize, body: Rect, w: f32, me
         );
     }
     g
+}
+
+fn alt_of<'t>(t: &'t Table, cols: &Cols, i: usize) -> Option<&'t str> {
+    let text = |c: Option<usize>| cell(t, i, c).text().and_then(TextValue::text).map(|x| x.as_str()).filter(|s| !s.is_empty());
+    text(cols.short).or_else(|| text(cols.country))
 }
 
 struct Row<'a, 'b> {
@@ -1318,7 +1325,7 @@ fn place(
             let spoken_name = match who_name {
                 Some(f) => {
                     if g.name_w > 0.0 {
-                        let tag = (!name_missing).then(|| cell(t, i, cols.country).text().and_then(TextValue::text).map(|x| x.as_str())).flatten();
+                        let tag = (!name_missing).then(|| alt_of(t, cols, i)).flatten();
                         let shaped = cx.fit_group_label(&f.drawn, tag, g.use_tags, st.name_font, g.name_w);
                         r.plain(g.name_x, shaped, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);

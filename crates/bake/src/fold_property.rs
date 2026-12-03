@@ -250,6 +250,10 @@ fn check_dataset_rejects_a_fold_whose_seeded_state_differs_from_continuous() {
         fn take(&mut self, out: &mut Vec<u8>) -> bool {
             self.shown.take(out)
         }
+
+        fn settle(&mut self) -> bool {
+            self.shown.settle()
+        }
         fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
             self.shown.take_day(out)
         }
@@ -359,9 +363,9 @@ fn land_army_stored_bytes_and_version_pin() {
     let host = dataset::army::ARMY.instance(dataset::army::ARMY.params([("count", "host")]).unwrap());
     check_dataset(&planned, registration, &owner, &[50, 120]).unwrap();
     check_dataset(&planned, registration, &host, &[50, 120]).unwrap();
-    assert_pin(&planned, registration, &owner, &[50, 120], 9, "73500 bytes 4d55e3a6484dae6519e5ceb58bab5ec62dae2901a2799701d6a44e769f362584");
+    assert_pin(&planned, registration, &owner, &[50, 120], 9, "73200 bytes d8f60cb38dba6df8e0f2dd61f4e1903f361e60f6e47b8a91c4b13bfd568a2e20");
     assert_pin(&planned, registration, &host, &[50, 120], 9, "43668 bytes da543d77564777f91ea1f7088b50d3e8706f94113e4f0ca36fce5112056afe33");
-    assert_pin(&wide, registration, &owner, &[45], 9, "53431 bytes 69516d7f7d2a23672dcb348f8d2d782d6d222d0b9ac448f120ec4ddbcefd7f6b");
+    assert_pin(&wide, registration, &owner, &[45], 9, "53351 bytes 093de01068684ae77c4129fb7edacbf7d4c8b5a27a8e091a63862004ec292a51");
     assert_pin(&wide, registration, &host, &[45], 9, "35866 bytes aa11ca513abe350729eb3c4849c7b2f47ffea7eaf5bd48e67a69deec5142ecd6");
 }
 

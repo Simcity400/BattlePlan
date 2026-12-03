@@ -45,6 +45,7 @@ impl Country {
 pub struct Countries {
     holders: BTreeMap<u32, Vec<(String, i32, i32)>>,
     identities: Arc<dataset::Identities>,
+    idea_presets: Vec<app_state::layout::PresetEntry>,
 }
 
 fn split_name(tag: &str, value: TextValue) -> (Option<String>, Option<String>) {
@@ -63,9 +64,9 @@ fn split_name(tag: &str, value: TextValue) -> (Option<String>, Option<String>) {
 }
 
 impl Countries {
-    pub fn read(sourced: bake_app::Sourced) -> Result<Self, String> {
+    pub fn read(source: &dashboard_base::Source, branch: u64, identities: Arc<dataset::Identities>, idea_presets: Vec<app_state::layout::PresetEntry>) -> Result<Self, String> {
         off_frame();
-        let query = dashboard_base::queries::query(&sourced.source, sourced.opened.branch).map_err(|error| format!("Couldn’t read the recording’s countries: {error}"))?;
+        let query = dashboard_base::queries::query(source, branch).map_err(|error| format!("Couldn’t read the recording’s countries: {error}"))?;
         let mut holders: BTreeMap<u32, Vec<(String, i32, i32)>> = BTreeMap::new();
         for (tag, runs) in &query.holders.tags {
             for run in runs {
@@ -74,12 +75,12 @@ impl Countries {
                 }
             }
         }
-        let identities = Arc::clone(&sourced.opened.facts.identities);
         drop(query);
-        drop(sourced);
-        let fresh = Arc::new(dataset::Identities::clone(&identities));
-        drop(identities);
-        Ok(Self { holders, identities: fresh })
+        Ok(Self { holders, identities, idea_presets })
+    }
+
+    pub fn idea_presets(&self) -> &[app_state::layout::PresetEntry] {
+        &self.idea_presets
     }
 
     pub fn holder(&self, slot: u32, hour: i32) -> Option<String> {
@@ -136,7 +137,7 @@ mod tests {
         holders.insert(1, vec![("ZZB".to_owned(), 0, 100)]);
         holders.insert(2, vec![("ZZA".to_owned(), 0, 100)]);
         holders.insert(3, vec![("ZZA".to_owned(), 0, 100)]);
-        let countries = Countries { holders, identities: Arc::new(identities) };
+        let countries = Countries { holders, identities: Arc::new(identities), idea_presets: Vec::new() };
         let list = countries.at(10);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].tag, "ZZA");

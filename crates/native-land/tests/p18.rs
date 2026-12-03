@@ -242,7 +242,7 @@ fn land_army_parts_owner_stored_bytes_and_version_pin() {
     let owner = ARMY_PARTS.instance(ARMY_PARTS.defaults());
     bake::testing::check_dataset(&ordinary, reg, &owner, &CUTS).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &owner, &[50, 120]).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &owner, &CUTS, 1, "4853 bytes 5c1df7c09ae21b763097e2162b6b060cae4a67bbcc7c298aa0889a7e6d2889f2");
+    bake::testing::assert_pin(&ordinary, reg, &owner, &CUTS, 2, "4853 bytes 5c1df7c09ae21b763097e2162b6b060cae4a67bbcc7c298aa0889a7e6d2889f2");
 }
 
 #[test]
@@ -251,7 +251,7 @@ fn land_army_parts_host_stored_bytes_and_version_pin() {
     let reg = Registration::Chain(&army_parts::DATASET);
     let host = ARMY_PARTS.instance(ARMY_PARTS.params([("count", "host")]).unwrap());
     bake::testing::check_dataset(&ordinary, reg, &host, &CUTS).unwrap();
-    bake::testing::assert_pin(&ordinary, reg, &host, &CUTS, 1, "3827 bytes b21dcd41d4e3a00bdf2bdcfe696b535071c7c88b22c74b492baebd029da96259");
+    bake::testing::assert_pin(&ordinary, reg, &host, &CUTS, 2, "3827 bytes b21dcd41d4e3a00bdf2bdcfe696b535071c7c88b22c74b492baebd029da96259");
 }
 
 #[test]
