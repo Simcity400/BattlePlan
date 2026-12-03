@@ -11,4 +11,4 @@ mod tests;
 pub use forms::{FormTables, Forms, HourIn, NoForms, RunBegin};
 pub use spec::{Recorded, recorded_tables, table_spec};
 pub use transpose::{NOT_CONTINUED, NotContinued, Transposer, not_continued};
-pub use writer::{Cadence, HourWriter, OpenRun, RESUME, Settings, caller_state};
+pub use writer::{Cadence, HourWriter, OpenRun, RESUME, ResumeBytes, Settings, caller_state};

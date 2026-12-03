@@ -45,7 +45,15 @@ struct Open {
     tables: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResumeBytes {
+    pub tables: u64,
+    pub caller: u64,
+    pub forms: u64,
+}
+
 pub struct HourWriter<S: Sink> {
+    resume_bytes: ResumeBytes,
     file: FileWriter<S>,
     forms: Box<dyn Forms>,
     settings: Settings,
@@ -145,7 +153,7 @@ impl<S: Sink> HourWriter<S> {
     pub fn create(sink: S, settings: Settings, forms: Box<dyn Forms>) -> io::Result<HourWriter<S>> {
         let file = FileWriter::create(sink)?.with_codec(settings.codec).with_rules(settings.rules);
         let committed_length = file.sink().len();
-        Ok(HourWriter { file, forms, settings, open: None, committed_hour: 0, committed_length })
+        Ok(HourWriter { resume_bytes: ResumeBytes::default(), file, forms, settings, open: None, committed_hour: 0, committed_length })
     }
 
     pub fn resume(sink: S, file: &RecordingFile, settings: Settings, mut forms: Box<dyn Forms>) -> io::Result<(HourWriter<S>, Vec<u8>)> {
@@ -172,7 +180,7 @@ impl<S: Sink> HourWriter<S> {
             }
         };
         let committed_length = writer.sink().len();
-        Ok((HourWriter { file: writer, forms, settings, open, committed_hour, committed_length }, resume.caller))
+        Ok((HourWriter { resume_bytes: ResumeBytes::default(), file: writer, forms, settings, open, committed_hour, committed_length }, resume.caller))
     }
 
     pub fn file(&mut self) -> &mut FileWriter<S> {
@@ -245,7 +253,11 @@ impl<S: Sink> HourWriter<S> {
         ended - self.committed_hour >= self.settings.cadence.hours || self.file.sink().len() - self.committed_length >= self.settings.cadence.bytes
     }
 
-    fn resume_entry(&self, store: Option<&Store>, caller: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn resume_bytes(&self) -> ResumeBytes {
+        self.resume_bytes
+    }
+
+    fn resume_entry(&mut self, store: Option<&Store>, caller: &[u8]) -> io::Result<Vec<u8>> {
         let open = self.open.as_ref().map(|open| (open.at.run, open.at.branch));
         let tables = match (self.open.as_ref(), store) {
             (Some(Open { transposer: Some(transposer), .. }), Some(store)) => transposer.extras(store),
@@ -253,7 +265,9 @@ impl<S: Sink> HourWriter<S> {
             (Some(_), None) => return Err(invalid("a revision of a run under way holds the recorder's tables")),
             (None, _) => Vec::new(),
         };
-        Ok(Resume { open, tables, forms: self.forms.save()?, caller: caller.to_vec() }.encode())
+        let forms = self.forms.save()?;
+        self.resume_bytes = ResumeBytes { tables: tables.len() as u64, caller: caller.len() as u64, forms: forms.len() as u64 };
+        Ok(Resume { open, tables, forms, caller: caller.to_vec() }.encode())
     }
 
     pub fn commit(&mut self, store: Option<&Store>, caller: &[u8]) -> io::Result<Revision> {
