@@ -150,7 +150,7 @@ pub struct Watch {
 impl Watch {
     pub fn hour(&mut self, at: &Hour<'_>) -> Result<Seen, String> {
         if at.fresh {
-            self.follow = Follow::default();
+            self.follow.restart();
         }
         match self.reader.read(at) {
             Ok(read) => Ok(self.follow.see(read, at.hour)),
@@ -162,7 +162,27 @@ impl Watch {
     }
 
     pub fn gap(&mut self) {
-        self.follow = Follow::default();
+        self.follow.restart();
+    }
+
+    pub fn parts(first: u8) -> [u8; 2] {
+        Follow::parts(first)
+    }
+
+    pub fn settle(&mut self) {
+        self.follow.settle();
+    }
+
+    pub fn export(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.follow.export(first, out)
+    }
+
+    pub fn import(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.follow.import(first, records)
+    }
+
+    pub fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.follow.changed(first, out)
     }
 
     pub fn canonical(&self) -> usize {
