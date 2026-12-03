@@ -136,7 +136,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "map.fog", section: Section::Graphics, title: "Fog of war", keywords: "shroud visibility" },
     SettingEntry { id: "map.day_night", section: Section::Graphics, title: "Day and night", keywords: "cycle lighting sun" },
     SettingEntry { id: "map.allied_plans", section: Section::Graphics, title: "Allied plans", keywords: "battleplans arrows" },
-    SettingEntry { id: "map.diagnostics", section: Section::Graphics, title: "Diagnostics overlay", keywords: "fps debug stats overlay" },
+    SettingEntry { id: "map.diagnostics", section: Section::Graphics, title: "Diagnostics overlay", keywords: "fps debug stats overlay technical ctrl f3 problems" },
     SettingEntry { id: "map.muted", section: Section::Graphics, title: "Mute map audio", keywords: "sound volume quiet" },
     SettingEntry { id: "updates.channel", section: Section::Updates, title: "Updates", keywords: "version release channel check" },
     SettingEntry { id: "diagnostics.recording", section: Section::Diagnostics, title: "Recording", keywords: "campaign open branch" },
