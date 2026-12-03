@@ -3,7 +3,6 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use content_reader_localisation::localisation::Localisation;
 use dataset::Identities;
 use dataset::live::{At, Generation};
 use recording::{Cell, ColumnId, Field, Hour, Key, Keys, Line, Reader, Scalar, TableId};
@@ -11,9 +10,10 @@ use replay_data::rows::TableId as Recorded;
 use replay_looks::Look;
 
 use dataset::Facts;
-use recording_facts::refused;
+use recording_facts::{Localised, refused};
 use replay_data::identity::Identity;
 
+use crate::scripted::Scripted;
 use crate::{RunLooks, Stretch};
 
 struct Held {
@@ -76,14 +76,18 @@ fn runs(reader: &Reader, line: &Line) -> Result<HashMap<u32, Arc<RunLooks>>, Str
     Ok(out)
 }
 
-fn identities(reader: &Reader, line: &Line, localisation: Result<&Localisation, &str>) -> Identities {
+fn identities(reader: &Reader, line: &Line, localised: &Localised) -> Identities {
+    let localisation = localised.get().map_err(|error| format!("Country names show tags: {error}"));
+    let localisation = localisation.as_ref().map(|held| *held).map_err(String::as_str);
     let read = || -> Result<Identities, String> {
         let runs = runs(reader, line)?;
         let stretches: Vec<Stretch> = line.stretches.iter().map(|stretch| Stretch { run: stretch.run.0, first: stretch.first, last: stretch.last }).collect();
         let mut looks = |run: u32| -> io::Result<Arc<RunLooks>> {
             Ok(runs.get(&run).cloned().unwrap_or_else(|| Arc::new(RunLooks::from_lifetimes([], HashMap::new(), HashMap::new(), HashMap::new(), vec![(Hour::MIN, Hour::MAX)]))))
         };
-        let built = crate::build(&stretches, &mut looks, localisation, None, &AtomicBool::new(false)).map_err(|error| error.to_string())?;
+        let mut scripted = Scripted::new(reader, line, localised.scripting());
+        let mut expand = |run: u32, hour: i32, slot: u32, key: &str, text: &str| scripted.expand(run, hour, slot, key, text);
+        let built = crate::build(&stretches, &mut looks, localisation, &mut expand, &AtomicBool::new(false)).map_err(|error| error.to_string())?;
         Ok(crate::identities(&built))
     };
     read().unwrap_or_else(|why| Identities::unavailable(format!("Country identities are not known: {why}")))
@@ -92,9 +96,6 @@ fn identities(reader: &Reader, line: &Line, localisation: Result<&Localisation, 
 pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> Facts {
     let (facts, localised) = recording_facts::on_reader(reader, line, session, withheld);
     let (reader, line) = (reader.clone(), line.clone());
-    let identities = Identities::later(move || {
-        let localisation = localised.get().map_err(|error| format!("Country names show tags: {error}"));
-        identities(&reader, &line, localisation.as_ref().map(|held| *held).map_err(String::as_str))
-    });
+    let identities = Identities::later(move || identities(&reader, &line, &localised));
     Facts { identities: Arc::new(identities), ..facts }
 }

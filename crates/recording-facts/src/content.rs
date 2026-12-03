@@ -14,8 +14,15 @@ use replay_data::identity::Identity;
 use crate::definitions::{Holder, Politics};
 
 struct Opened {
-    content: ResolvedContent,
+    content: Arc<ResolvedContent>,
     tables: Option<Tables>,
+}
+
+pub struct Scripting<'a> {
+    pub content: Arc<ResolvedContent>,
+    pub localisation: &'a Localisation,
+    pub tables: Option<Tables>,
+    pub language: &'a str,
 }
 
 pub(crate) struct Content {
@@ -42,7 +49,7 @@ impl Content {
                 let tables = pack.tables().ok();
                 let options = ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
                 let content = playback(&self.identity, Ok(Arc::new(pack)), &options).map_err(|error| format!("The recording's content stack is unreadable: {error}"))?;
-                Ok(Opened { content, tables })
+                Ok(Opened { content: Arc::new(content), tables })
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -65,6 +72,12 @@ impl Content {
             })
             .map_err(|error| format!("The recording's localisation is unreadable: {error}"))
         })
+    }
+
+    pub(crate) fn scripting(&self) -> Result<Scripting<'_>, String> {
+        let opened = self.opened()?;
+        let localisation = self.localised().as_deref().map_err(Clone::clone)?;
+        Ok(Scripting { content: Arc::clone(&opened.content), localisation, tables: opened.tables, language: self.language() })
     }
 
     pub(crate) fn names(&self) -> Names {

@@ -12,10 +12,13 @@ doctest = false
 [dependencies]
 content-reader-country-names.workspace = true
 content-reader-localisation.workspace = true
+dashboard-text.workspace = true
 dataset.workspace = true
+engine-executable.workspace = true
 recording.workspace = true
 recording-facts.workspace = true
 replay-data.workspace = true
+replay-frame.workspace = true
 replay-looks.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true

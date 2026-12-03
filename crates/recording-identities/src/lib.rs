@@ -14,13 +14,13 @@ use widget_core::model::Paint;
 use widget_core::{Art, TextValue};
 
 mod looks;
+mod scripted;
 
 pub use looks::on_reader;
 
 pub const NO_COLOUR: &str = "no recorded map colour";
 pub const NOT_A_COUNTRY: &str = "not a country at this hour";
 const NO_NAME: &str = "The recording holds no name for this country at this hour";
-pub const NO_SCRIPTED_NAMES: &str = "is scripted text, which is not yet evaluated for this recording format";
 
 pub struct RunLooks {
     pub spans: Vec<(u32, u32, i32, i32)>,
@@ -91,10 +91,6 @@ pub fn resolve_look_name(look: &Look, localisation: &Localisation, expand: impl 
     }
 }
 
-pub fn not_evaluated(key: &str) -> String {
-    format!("localisation {key} {NO_SCRIPTED_NAMES}")
-}
-
 pub fn flag_chain(tag: &str, look: &Look) -> Chain {
     if (look.id as i32) <= 0 {
         return Chain { candidates: Vec::new(), refusal: Some(format!("country {} names no country object", look.id)) };
@@ -157,7 +153,7 @@ fn packed(colour: Option<[u8; 3]>) -> i32 {
     colour.map_or(-1, |[red, green, blue]| (i32::from(red) << 16) | (i32::from(green) << 8) | i32::from(blue))
 }
 
-pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc<RunLooks>>, localisation: Result<&Localisation, &str>, mut scripted: Option<&mut Expand<'_>>, cancelled: &AtomicBool) -> io::Result<Built> {
+pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc<RunLooks>>, localisation: Result<&Localisation, &str>, scripted: &mut Expand<'_>, cancelled: &AtomicBool) -> io::Result<Built> {
     let (mut names, mut reasons) = (Dictionary::default(), Dictionary::default());
     let mut known: Vec<[i32; 2]> = Vec::new();
     let mut runs_read: HashMap<u32, Arc<RunLooks>> = HashMap::new();
@@ -228,8 +224,7 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
         let entry = match localisation {
             Err(reason) => fixed(None, Some(reason.to_owned())),
             Ok(localisation) => match CountryNames::recorded(localisation, look.chain.iter().cloned().collect(), look.built).resolve_name(look.slot) {
-                Ok(CountryName::Scripted { key, text }) if scripted.is_some() => FactEntry::Scripted { slot: look.slot, colour: look.colour, key, text, flag },
-                Ok(CountryName::Scripted { key, .. }) => fixed(None, Some(not_evaluated(&key))),
+                Ok(CountryName::Scripted { key, text }) => FactEntry::Scripted { slot: look.slot, colour: look.colour, key, text, flag },
                 Ok(CountryName::Plain(raw)) => match plain_text(&raw) {
                     Ok(plain) => fixed(Some(&plain), None),
                     Err(reason) => fixed(None, Some(format!("its name holds {reason}"))),
@@ -260,7 +255,7 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
         }
         segments.push((tag, out));
     }
-    if let Some(expand) = scripted.as_deref_mut() {
+    {
         struct ActiveSpan {
             tag_idx: usize,
             last: i32,
@@ -289,7 +284,7 @@ pub fn build(stretches: &[Stretch], looks: &mut dyn FnMut(u32) -> io::Result<Arc
                     let FactEntry::Scripted { slot, colour, key, text, flag } = &resolved_facts[item.fact_id] else {
                         unreachable!();
                     };
-                    let (name, unnamed) = match expand(run_id, hour, *slot, key, text) {
+                    let (name, unnamed) = match scripted(run_id, hour, *slot, key, text) {
                         Ok(name) => (Some(name), None),
                         Err(reason) => (None, Some(reason)),
                     };
