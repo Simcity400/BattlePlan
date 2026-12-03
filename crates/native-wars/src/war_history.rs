@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use dataset::definitions::{LEXICON, Lexicon, NamingLook};
+use dataset::definitions::{Definitions, LEXICON, Lexicon, NamingLook};
 use dataset::fold::{self, Dataset, Facts, Fold, Holder, Holders, Hour, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::keyed::{self, Keyed, NameKey};
@@ -354,6 +354,7 @@ struct Named {
     representative: Option<RelationKey>,
     allied: [Result<bool, Arc<str>>; 2],
     label: TextValue,
+    key: NameKey,
 }
 
 type Identity = (u32, Arc<str>);
@@ -424,6 +425,7 @@ fn put_named(named: &Named, w: &mut Writer) {
         }
     }
     named.label.encode(w);
+    named.key.put(w);
 }
 
 fn allied_of(r: &mut WireReader<'_>) -> Result<Result<bool, Arc<str>>, CodecError> {
@@ -437,7 +439,7 @@ fn allied_of(r: &mut WireReader<'_>) -> Result<Result<bool, Arc<str>>, CodecErro
 fn named_of(r: &mut WireReader<'_>) -> Result<Named, CodecError> {
     let representative = r.opt(|r| <RelationKey as StateKey>::take(r))?;
     let allied = [allied_of(r)?, allied_of(r)?];
-    Ok(Named { representative, allied, label: TextValue::decode(r)? })
+    Ok(Named { representative, allied, label: TextValue::decode(r)?, key: NameKey::take(r)? })
 }
 
 fn put_spans(spans: &BTreeMap<u32, Vec<(i32, i32)>>, w: &mut Writer) {
@@ -495,10 +497,250 @@ pub struct WarLabels {
     keyed: Keyed,
 }
 
-pub fn named(_: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<keyed::Named> {
+pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<keyed::Named> {
+    if row.starts_with("w:") {
+        let label = war_label(&facts.names, &facts.definitions, key?, &mut |_, tag, made| Some(facts.identities.at(tag, made).cells()[0].clone()))?;
+        return Some(keyed::Named::Cells(vec![Cell::Text(label), Cell::Empty, Cell::Empty, Cell::Empty]));
+    }
     let (_, country) = row.strip_prefix("c:")?.split_once(':')?;
     let (part, _) = country.rsplit_once('@')?;
-    Some(keyed::Named::CountryAt { part: part.to_owned(), hour: key?.hour()? })
+    Some(keyed::Named::CountryAt { part: part.to_owned(), hour: key?.hour()?, cells: vec![Cell::Empty] })
+}
+
+fn war_label(names: &dataset::Names, definitions: &Definitions, key: &NameKey, country: &mut CountryCell<'_>) -> Option<TextValue> {
+    label_of(names, definitions, key, country).map(label_value)
+}
+
+const LABEL_KEY: u8 = 0;
+const STEP_FAILED: u8 = 0;
+const STEP_PREFIX: u8 = 1;
+const STEP_SIDES: u8 = 2;
+const STEP_NO_GOAL: u8 = 3;
+const STEP_BLANK_STATE: u8 = 4;
+const STEP_STATE: u8 = 5;
+const STEP_COUNTRY_NAME: u8 = 6;
+const STEP_ADJECTIVE: u8 = 7;
+const STEP_NAMES: u8 = 8;
+const ABSENT: u8 = 0;
+const OK: u8 = 0;
+const ERR: u8 = 1;
+
+type CountryCell<'c> = dyn FnMut(u32, &str, i32) -> Option<Cell> + 'c;
+
+fn recorded(text: &str) -> NameKey {
+    NameKey::Recorded(Arc::from(text))
+}
+
+fn step(code: u8, operands: impl IntoIterator<Item = NameKey>) -> NameKey {
+    NameKey::List(std::iter::once(NameKey::Code(code)).chain(operands).collect())
+}
+
+fn optional_key(key: Option<NameKey>) -> NameKey {
+    key.map_or(NameKey::Code(ABSENT), |key| NameKey::List(vec![key]))
+}
+
+fn optional_of(key: &NameKey) -> Option<Option<&NameKey>> {
+    match key {
+        NameKey::Code(ABSENT) => Some(None),
+        NameKey::List(held) => match held.as_slice() {
+            [held] => Some(Some(held)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn bytes_key(bytes: &[u8]) -> NameKey {
+    NameKey::Bytes(Arc::from(bytes))
+}
+
+fn slot_key(slot: u32) -> NameKey {
+    NameKey::Id(u64::from(slot))
+}
+
+fn slot_of_key(key: &NameKey) -> Option<u32> {
+    key.id().and_then(|id| u32::try_from(id).ok())
+}
+
+fn allied_key(allied: Result<bool, &'static str>) -> NameKey {
+    match allied {
+        Ok(allied) => NameKey::List(vec![NameKey::Code(OK), NameKey::Code(u8::from(allied))]),
+        Err(why) => NameKey::List(vec![NameKey::Code(ERR), recorded(why)]),
+    }
+}
+
+fn allied_of_key(key: &NameKey) -> Option<Result<bool, String>> {
+    match key.list() {
+        [NameKey::Code(OK), NameKey::Code(allied)] => Some(Ok(*allied != 0)),
+        [NameKey::Code(ERR), why] => Some(Err(why.text()?.to_owned())),
+        _ => None,
+    }
+}
+
+fn look_key(look: &NamingLook) -> NameKey {
+    let optional = |bytes: &Option<Vec<u8>>| optional_key(bytes.as_deref().map(bytes_key));
+    NameKey::List(vec![recorded(&look.tag), bytes_key(&look.name_tag), bytes_key(&look.cosmetic_tag), bytes_key(&look.leader_ideology), optional(&look.ruling_group), optional(&look.autonomy)])
+}
+
+fn look_of_key(key: &NameKey) -> Option<NamingLook> {
+    let optional = |key: &NameKey| -> Option<Option<Vec<u8>>> { optional_of(key)?.map(|bytes| bytes.bytes_of().map(<[u8]>::to_vec)).map_or(Some(None), |bytes| bytes.map(Some)) };
+    let [tag, name_tag, cosmetic_tag, leader_ideology, ruling_group, autonomy] = key.list() else { return None };
+    Some(NamingLook {
+        tag: tag.text()?.to_owned(),
+        name_tag: name_tag.bytes_of()?.to_vec(),
+        cosmetic_tag: cosmetic_tag.bytes_of()?.to_vec(),
+        leader_ideology: leader_ideology.bytes_of()?.to_vec(),
+        ruling_group: optional(ruling_group)?,
+        autonomy: optional(autonomy)?,
+    })
+}
+
+fn country_text(cell: Option<&Cell>, slot: u32) -> Result<String, String> {
+    match cell {
+        None => Err(format!("Not recorded: the country in slot {slot} holds no tag at this hour")),
+        Some(Cell::Text(TextValue::Known(name))) => Ok(name.as_str().to_owned()),
+        Some(Cell::Text(TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason))) => Err(reason.as_str().to_owned()),
+        Some(_) => Err(format!("Not recorded: the name of the country in slot {slot}")),
+    }
+}
+
+fn state_text(state: u32, custom: Option<&[u8]>, owner: Option<&[u8]>, names: &dataset::Names, definitions: &Definitions) -> Result<String, String> {
+    match dataset::definitions::state_name(state, custom, owner, names, definitions) {
+        TextValue::Known(text) => Ok(text.as_str().to_owned()),
+        TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => Err(reason.as_str().to_owned()),
+    }
+}
+
+fn exists(names: &dataset::Names, key: &str) -> Result<bool, String> {
+    names.get(key).map(|found| found.is_some())
+}
+
+fn chosen_key(names: &dataset::Names, keys: &NameKeys, allied: &[Result<bool, String>; 2], instigator: u32, defender: u32) -> Result<String, String> {
+    let extra = war_overview::extra_name(exists(names, &keys.extra)?, |target| allied[usize::from(target != instigator)].clone(), instigator, defender)?;
+    Ok(keys.chosen(extra, exists(names, &keys.pair)?).to_owned())
+}
+
+#[derive(Default)]
+struct Walk<'k> {
+    prefix: Option<(&'k str, Option<String>)>,
+    sides: Option<((u32, &'k str), (u32, &'k str))>,
+    key: Option<String>,
+    state: Option<String>,
+    country: Option<String>,
+    adjectives: Vec<String>,
+}
+
+fn walked(names: &dataset::Names, walk: &mut Walk<'_>, made: i32, country: &mut CountryCell<'_>) -> Option<Result<String, String>> {
+    let ((instigator, instigator_tag), (defender, defender_tag)) = walk.sides?;
+    let key = walk.key.take()?;
+    let mut adjectives = std::mem::take(&mut walk.adjectives).into_iter();
+    let goal_country = match walk.country.take() {
+        Some(name) => Some((name, adjectives.next()?)),
+        None => None,
+    };
+    let (first, second) = (adjectives.next()?, adjectives.next()?);
+    let first_country = match country_text(country(instigator, instigator_tag, made).as_ref(), instigator) {
+        Ok(name) => name,
+        Err(why) => return Some(Err(why)),
+    };
+    let second_country = match country_text(country(defender, defender_tag, made).as_ref(), defender) {
+        Ok(name) => name,
+        Err(why) => return Some(Err(why)),
+    };
+    let arguments = NameArguments { first, second, first_country, second_country, state: walk.state.take(), country: goal_country };
+    let pairs: Vec<(&str, Arg<'_>)> = arguments.pairs().into_iter().map(|(name, text)| (name, Arg::Text(text))).collect();
+    Some(names.format(&key, &pairs).and_then(|named| named.ok_or_else(|| format!("The recording holds no localised war name for {key}"))))
+}
+
+fn label_of(names: &dataset::Names, definitions: &Definitions, key: &NameKey, country: &mut CountryCell<'_>) -> Option<Result<String, String>> {
+    let [NameKey::Code(LABEL_KEY), NameKey::Hour(made), steps @ ..] = key.list() else { return None };
+    let mut walk = Walk::default();
+    for held in steps {
+        let failed = match held.list() {
+            [NameKey::Code(STEP_FAILED), why] => Some(why.text()?.to_owned()),
+            [NameKey::Code(STEP_PREFIX), prefix, goal] => match optional_of(goal)?.map(|token| token.text().map(|token| definitions.war_goal_name_prefix(token))) {
+                None => {
+                    walk.prefix = Some((prefix.text()?, None));
+                    None
+                }
+                Some(None) => return None,
+                Some(Some(Ok(override_key))) => {
+                    walk.prefix = Some((prefix.text()?, Some(override_key)));
+                    None
+                }
+                Some(Some(Err(why))) => Some(why),
+            },
+            [NameKey::Code(STEP_SIDES), instigator, instigator_tag, defender, defender_tag, instigator_allied, defender_allied] => {
+                let (instigator, defender) = (slot_of_key(instigator)?, slot_of_key(defender)?);
+                let (instigator_tag, defender_tag) = (instigator_tag.text()?, defender_tag.text()?);
+                let allied = [allied_of_key(instigator_allied)?, allied_of_key(defender_allied)?];
+                let (prefix, override_key) = walk.prefix.as_ref()?;
+                let keys = NameKeys::new(prefix, override_key.as_deref(), instigator_tag, defender_tag);
+                walk.sides = Some(((instigator, instigator_tag), (defender, defender_tag)));
+                match chosen_key(names, &keys, &allied, instigator, defender) {
+                    Ok(chosen) => {
+                        walk.key = Some(chosen);
+                        None
+                    }
+                    Err(why) => Some(why),
+                }
+            }
+            [NameKey::Code(STEP_NO_GOAL)] => {
+                walk.state = None;
+                None
+            }
+            [NameKey::Code(STEP_BLANK_STATE)] => {
+                walk.state = Some(String::new());
+                None
+            }
+            [NameKey::Code(STEP_STATE), state, custom, owner] => {
+                let (custom, owner) = (optional_of(custom)?.map(NameKey::bytes_of), optional_of(owner)?.map(NameKey::bytes_of));
+                if custom.is_some_and(|bytes| bytes.is_none()) || owner.is_some_and(|bytes| bytes.is_none()) {
+                    return None;
+                }
+                match state_text(slot_of_key(state)?, custom.flatten(), owner.flatten(), names, definitions) {
+                    Ok(name) => {
+                        walk.state = Some(name);
+                        None
+                    }
+                    Err(why) => Some(why),
+                }
+            }
+            [NameKey::Code(STEP_COUNTRY_NAME), slot, tag] => {
+                let slot = slot_of_key(slot)?;
+                match country_text(country(slot, tag.text()?, *made).as_ref(), slot) {
+                    Ok(name) => {
+                        walk.country = Some(name);
+                        None
+                    }
+                    Err(why) => Some(why),
+                }
+            }
+            [NameKey::Code(STEP_ADJECTIVE), NameKey::List(chain)] => {
+                let chain = chain.iter().map(look_of_key).collect::<Option<Vec<NamingLook>>>()?;
+                match definitions.country_name_with(&chain, war_overview::ADJECTIVE) {
+                    Ok(adjective) => {
+                        walk.adjectives.push(adjective);
+                        None
+                    }
+                    Err(why) => Some(why),
+                }
+            }
+            [NameKey::Code(STEP_NAMES)] => return walked(names, &mut walk, *made, country),
+            _ => return None,
+        };
+        if let Some(why) = failed {
+            return Some(Err(why));
+        }
+    }
+    None
+}
+
+fn label_value(label: Result<String, String>) -> TextValue {
+    match label {
+        Ok(name) => Text::new(name).map_or_else(|_| TextValue::NotRecorded(reason("The recording's war name is empty")), TextValue::Known),
+        Err(why) => TextValue::NotRecorded(reason(&why)),
+    }
 }
 
 fn columns() -> Vec<Column> {
@@ -559,15 +801,6 @@ impl WarLabels {
         }
     }
 
-    fn name(held: &Holders, slot: u32) -> Result<String, String> {
-        let country = held.country(slot).ok_or_else(|| format!("Not recorded: the country in slot {slot} holds no tag at this hour"))?;
-        match &country.cells[0] {
-            Cell::Text(TextValue::Known(name)) => Ok(name.as_str().to_owned()),
-            Cell::Text(TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason)) => Err(reason.as_str().to_owned()),
-            _ => Err(format!("Not recorded: the name of the country in slot {slot}")),
-        }
-    }
-
     fn look(&self, at: &Hour<'_>, held: &Holders, slot: u32) -> Result<(NamingLook, Option<u32>), String> {
         let f = self.fields;
         let tag = Self::tag(held, slot)?.to_owned();
@@ -599,7 +832,7 @@ impl WarLabels {
         Err("Not recorded: no naming operands recorded for the country".to_owned())
     }
 
-    fn adjective(&self, at: &Hour<'_>, held: &Holders, slot: u32) -> Result<String, String> {
+    fn chain(&self, at: &Hour<'_>, held: &Holders, slot: u32) -> Result<NameKey, String> {
         let mut chain = Vec::new();
         let mut visited = HashSet::new();
         let mut next = Some(slot);
@@ -608,10 +841,74 @@ impl WarLabels {
                 return Err(OVERLORD_LOOP.to_owned());
             }
             let (look, overlord) = self.look(at, held, slot)?;
-            chain.push(look);
+            chain.push(look_key(&look));
             next = overlord;
         }
-        self.definitions.country_name_with(&chain, war_overview::ADJECTIVE)
+        Ok(step(STEP_ADJECTIVE, [NameKey::List(chain)]))
+    }
+
+    fn country_name_step(held: &Holders, slot: u32) -> Result<NameKey, String> {
+        match held.holding().holder(slot) {
+            Some(Holder::One { tag, .. }) => Ok(step(STEP_COUNTRY_NAME, [slot_key(slot), recorded(tag)])),
+            _ => Err(country_text(held.country(slot).map(|country| &country.cells[0]), slot).err().unwrap_or_else(|| format!("Not recorded: the name of the country in slot {slot}"))),
+        }
+    }
+
+    fn label_steps(&self, at: &Hour<'_>, seen: &Seen, war: &War, steps: &mut Vec<NameKey>) -> Result<(), String> {
+        let held = at.holders();
+        for (index, table) in NAMING_TABLES {
+            complete(at, index, table)?;
+        }
+        let first = war.groups.first().map(|&g| &seen.groups[g]).ok_or(NO_REPRESENTATIVE)?;
+        let (pair, _) = first.representative.ok_or(NO_REPRESENTATIVE)?;
+        let world = &seen.read.world;
+        let (instigator, defender, side) = war_overview::naming_sides(&world.relations[&pair]);
+        let (owner, ordinal, first_goals, second_goals) = self.owned(at, pair)?;
+        let goal = if war_overview::goal_count(first_goals, second_goals, side) == 0 { None } else { Some(self.goal(at, war_overview::goal_key(owner, ordinal, side))?) }.filter(WarGoal::names);
+        let rules = at.input(RULES_INPUT);
+        let prefix = rules.rows().into_iter().find(|&(_, key)| key == 0).and_then(|(row, _)| rules.text(self.fields.prefix, row)).ok_or(NO_PREFIX)?;
+        let prefix = std::str::from_utf8(prefix).map_err(|_| "The war name prefix is not UTF-8".to_owned())?;
+        let token = match goal {
+            Some(goal) => Some(self.lexicon.spelling(&at.input(TOKENS_INPUT), goal.type_token)?.ok_or("Not recorded: the war goal type token")?),
+            None => None,
+        };
+        steps.push(step(STEP_PREFIX, [recorded(prefix), optional_key(token.map(recorded))]));
+        let view = seen.read.view;
+        let (instigator_tag, defender_tag) = (Self::tag(held, instigator)?, Self::tag(held, defender)?);
+        steps.push(step(
+            STEP_SIDES,
+            [slot_key(instigator), recorded(instigator_tag), slot_key(defender), recorded(defender_tag), allied_key(world.allied(view, Some(view), instigator)), allied_key(world.allied(view, Some(view), defender))],
+        ));
+        steps.push(match goal.map(|goal| goal.state()) {
+            None => step(STEP_NO_GOAL, []),
+            Some(None) => step(STEP_BLANK_STATE, []),
+            Some(Some(state)) => {
+                let states = at.input(STATES_INPUT);
+                let (custom, owner) = states.find(u128::from(state)).map_or((None, None), |row| (states.text(self.fields.custom_name, row), states.text(self.fields.owner_name, row)));
+                step(STEP_STATE, [slot_key(state), optional_key(custom.map(bytes_key)), optional_key(owner.map(bytes_key))])
+            }
+        });
+        match goal.and_then(|goal| goal.country()) {
+            None => {}
+            Some(GoalCountry::Reserved) => return Err(RESERVED_GOAL.to_owned()),
+            Some(GoalCountry::Raw(raw)) => {
+                let slot = war_view::resolve(&at.input(war_view::LINKS), self.watch.canonical(), held, raw)?;
+                steps.push(Self::country_name_step(held, slot)?);
+                steps.push(self.chain(at, held, slot)?);
+            }
+        }
+        steps.push(self.chain(at, held, instigator)?);
+        steps.push(self.chain(at, held, defender)?);
+        steps.push(step(STEP_NAMES, []));
+        Ok(())
+    }
+
+    fn label_key(&self, at: &Hour<'_>, seen: &Seen, war: &War) -> NameKey {
+        let mut steps = vec![NameKey::Code(LABEL_KEY), NameKey::Hour(at.hour)];
+        if let Err(why) = self.label_steps(at, seen, war, &mut steps) {
+            steps.push(step(STEP_FAILED, [recorded(&why)]));
+        }
+        NameKey::List(steps)
     }
 
     fn owned(&self, at: &Hour<'_>, pair: war_overview::Pair) -> Result<(u32, u32, u32, u32), String> {
@@ -653,70 +950,7 @@ impl WarLabels {
         })
     }
 
-    fn state_name(&self, at: &Hour<'_>, state: u32) -> Result<String, String> {
-        let states = at.input(STATES_INPUT);
-        let (custom, owner) = states.find(u128::from(state)).map_or((None, None), |row| (states.text(self.fields.custom_name, row), states.text(self.fields.owner_name, row)));
-        let name = dataset::definitions::state_name(state, custom, owner, &self.names, &self.definitions);
-        match name {
-            TextValue::Known(text) => Ok(text.as_str().to_owned()),
-            TextValue::Partial { reason, .. } | TextValue::NotRecorded(reason) | TextValue::NotApplicable(reason) | TextValue::Pending(reason) => Err(reason.as_str().to_owned()),
-        }
-    }
-
-    fn label(&self, at: &Hour<'_>, seen: &Seen, war: &War) -> Result<String, String> {
-        let held = at.holders();
-        for (index, table) in NAMING_TABLES {
-            complete(at, index, table)?;
-        }
-        let first = war.groups.first().map(|&g| &seen.groups[g]).ok_or(NO_REPRESENTATIVE)?;
-        let (pair, _) = first.representative.ok_or(NO_REPRESENTATIVE)?;
-        let world = &seen.read.world;
-        let (instigator, defender, side) = war_overview::naming_sides(&world.relations[&pair]);
-        let (owner, ordinal, first_goals, second_goals) = self.owned(at, pair)?;
-        let goal = if war_overview::goal_count(first_goals, second_goals, side) == 0 { None } else { Some(self.goal(at, war_overview::goal_key(owner, ordinal, side))?) }.filter(WarGoal::names);
-        let rules = at.input(RULES_INPUT);
-        let prefix = rules.rows().into_iter().find(|&(_, key)| key == 0).and_then(|(row, _)| rules.text(self.fields.prefix, row)).ok_or(NO_PREFIX)?;
-        let prefix = std::str::from_utf8(prefix).map_err(|_| "The war name prefix is not UTF-8".to_owned())?;
-        let override_key = match goal {
-            Some(goal) => {
-                let token = self.lexicon.spelling(&at.input(TOKENS_INPUT), goal.type_token)?.ok_or("Not recorded: the war goal type token")?;
-                Some(self.definitions.war_goal_name_prefix(token)?)
-            }
-            None => None,
-        };
-        let keys = NameKeys::new(prefix, override_key.as_deref(), Self::tag(held, instigator)?, Self::tag(held, defender)?);
-        let exists = |key: &str| self.names.get(key).map(|found| found.is_some());
-        let view = seen.read.view;
-        let extra = war_overview::extra_name(exists(&keys.extra)?, |target| world.allied(view, Some(view), target), instigator, defender)?;
-        let key = keys.chosen(extra, exists(&keys.pair)?);
-        let state = match goal {
-            Some(goal) => Some(match goal.state() {
-                Some(state) => self.state_name(at, state)?,
-                None => String::new(),
-            }),
-            None => None,
-        };
-        let country = match goal.and_then(|goal| goal.country()) {
-            None => None,
-            Some(GoalCountry::Reserved) => return Err(RESERVED_GOAL.to_owned()),
-            Some(GoalCountry::Raw(raw)) => {
-                let slot = war_view::resolve(&at.input(war_view::LINKS), self.watch.canonical(), held, raw)?;
-                Some((Self::name(held, slot)?, self.adjective(at, held, slot)?))
-            }
-        };
-        let arguments = NameArguments {
-            first: self.adjective(at, held, instigator)?,
-            second: self.adjective(at, held, defender)?,
-            first_country: Self::name(held, instigator)?,
-            second_country: Self::name(held, defender)?,
-            state,
-            country,
-        };
-        let pairs: Vec<(&str, Arg<'_>)> = arguments.pairs().into_iter().map(|(name, text)| (name, Arg::Text(text))).collect();
-        self.names.format(key, &pairs)?.ok_or_else(|| format!("The recording holds no localised war name for {key}"))
-    }
-
-    fn named(&mut self, at: &Hour<'_>, seen: &Seen, war: &War, quiet: bool) -> TextValue {
+    fn named(&mut self, at: &Hour<'_>, seen: &Seen, war: &War, quiet: bool) -> (TextValue, NameKey) {
         let first = war.groups.first().map(|&g| &seen.groups[g]);
         let representative = first.and_then(|group| group.representative).map(|(_, key)| key);
         let view = seen.read.view;
@@ -727,21 +961,20 @@ impl WarLabels {
         });
         let allied = allied.map(|allied| allied.map_err(Arc::<str>::from));
         if quiet && let Some(held) = self.named.get(&war.id).filter(|held| held.representative == representative && held.allied == allied) {
-            return held.label.clone();
+            return (held.label.clone(), held.key.clone());
         }
-        let label = match self.label(at, seen, war) {
-            Ok(name) => Text::new(name).map_or_else(|_| TextValue::NotRecorded(reason("The recording's war name is empty")), TextValue::Known),
-            Err(why) => TextValue::NotRecorded(reason(&why)),
-        };
-        let named = Named { representative, allied, label: label.clone() };
+        let key = self.label_key(at, seen, war);
+        let held = at.holders();
+        let label = war_label(&self.names, &self.definitions, &key, &mut |slot, _, _| held.country(slot).map(|country| country.cells[0].clone())).expect("a war label key the fold just made reads");
+        let named = Named { representative, allied, label: label.clone(), key: key.clone() };
         if self.named.get(&war.id) != Some(&named) {
             self.named.insert(war.id, named);
         }
-        label
+        (label, key)
     }
 
     fn war_row(&mut self, at: &Hour<'_>, seen: &Seen, war: &War, quiet: bool) {
-        let label = self.named(at, seen, war, quiet);
+        let (label, key) = self.named(at, seen, war, quiet);
         let first = war.groups.first().map(|&g| &seen.groups[g]);
         let ends = first.and_then(|group| group.representative).map(|(pair, _)| war_overview::naming_sides(&seen.read.world.relations[&pair]));
         let slot = |value: Option<u32>| value.map_or_else(|| Cell::Value(Value::NotRecorded(reason(crate::contributions::NO_ORIENTATION))), integer);
@@ -764,7 +997,9 @@ impl WarLabels {
             Cell::Empty,
             Cell::Empty,
         ];
-        self.shown.set(lane(war.id), RowKey::from(format!("w:{}", war.id.text()).as_str()), cells);
+        let row = RowKey::from(format!("w:{}", war.id.text()).as_str());
+        self.keyed.set(&row, key);
+        self.shown.set(lane(war.id), row, cells);
     }
 
     fn follow_spans(&mut self, seen: &Seen, hour: i32) {

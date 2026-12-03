@@ -107,7 +107,7 @@ fn owner_war_or_enemy(key: &str) -> Row {
 }
 
 fn war_or_capitulation(key: &str) -> Row {
-    if key.starts_with("c:") { Row::Resolved } else { Row::Empty }
+    if key.starts_with("c:") || key.starts_with("w:") { Row::Resolved } else { Row::Empty }
 }
 
 const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: When, slots: bool) -> Option<Country> {
@@ -136,7 +136,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(
         naming("wars.war-labels", country(war_or_capitulation, CAPITULATED, Part::Key, When::Asked, true), WAR_LABEL, &[]),
         Some(dataset::NAME.key),
-        &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
+        &["label", dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
         native_wars::war_history::named,
     ),
     resolved(naming("wars.faction-names", None, FACTION_NAME, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
@@ -318,7 +318,12 @@ impl Columns {
                 false
             }
             Some(Named::Country) => true,
-            Some(Named::CountryAt { part, hour }) => {
+            Some(Named::CountryAt { part, hour, cells: found }) => {
+                for (at, cell) in self.resolved.iter().zip(found) {
+                    if let Some(at) = at {
+                        cells[*at] = cell;
+                    }
+                }
                 let tag = part.split_once('#').map_or("", |(tag, _)| tag);
                 let named = named(&part, hour, asked, naming.needs_countries(), &facts.identities, shared).unwrap_or_else(|why| unnamed(tag, &why));
                 for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {

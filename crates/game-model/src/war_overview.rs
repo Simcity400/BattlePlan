@@ -525,7 +525,7 @@ impl NameKeys {
     }
 }
 
-pub fn extra_name(extra_exists: bool, allied: impl Fn(u32) -> Result<bool, &'static str>, instigator: u32, defender: u32) -> Result<bool, &'static str> {
+pub fn extra_name<E>(extra_exists: bool, allied: impl Fn(u32) -> Result<bool, E>, instigator: u32, defender: u32) -> Result<bool, E> {
     if !extra_exists {
         return Ok(false);
     }
