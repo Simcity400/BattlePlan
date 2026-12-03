@@ -960,6 +960,7 @@ impl Generating {
             .or_else(|_| built(self.table, self.set & !self.nullable, &keys, &values))
             .or_else(|_| built(self.table, 0, &keys, &values))
             .unwrap_or_else(|_| TableRows::empty(self.table));
+        let rows = distinct_slots(rows);
         if self.added { scripted::added(rows, self.at.0, self.at.1) } else { rows }
     }
 }
@@ -974,6 +975,17 @@ fn put_rows(synthetic: &mut Synthetic, table: TableId, rows: &TableRows, coverag
         Coverage::NotRecorded => synthetic.table::<TagNameRow>(table, Input::NotRecorded { read: false, sample }),
     };
     written.unwrap();
+}
+
+fn distinct_slots(rows: TableRows) -> TableRows {
+    match rows {
+        TableRows::Countries(mut countries) => {
+            let mut seen = BTreeSet::new();
+            countries.retain(|country| seen.insert(country.canonical_slot));
+            TableRows::Countries(countries)
+        }
+        rows => rows,
+    }
 }
 
 pub fn is_log(table: TableId) -> bool {
