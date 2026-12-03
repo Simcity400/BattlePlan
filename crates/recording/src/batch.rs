@@ -560,6 +560,9 @@ impl<'r> Ctx<'r> {
         s.order.extend(needs.iter().enumerate().filter(|(_, need)| matches!(need.epoch, Some(Ok(_)))).map(|(at, _)| at));
         s.order.sort_unstable_by_key(|&at| (needs[at].run, needs[at].column, needs[at].chunks, needs[at].hour));
         if s.order.is_empty() {
+            let mut lanes = self.inner.lanes();
+            lanes.begin();
+            lanes.trim(self.inner.limits.materialised);
             return;
         }
         {

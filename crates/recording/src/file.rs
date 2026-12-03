@@ -260,28 +260,15 @@ impl Convert {
         Ok(())
     }
 
-    pub(crate) fn epoch(&self, decoded: &recording_format::Epoch) -> io::Result<Epoch> {
-        let mut snapshot = Plane::new(self.kind);
-        for ordinal in 0..decoded.keys() {
-            self.plane(&mut snapshot, decoded.snapshot_cell(ordinal as u32))?;
-        }
-        let mut changes = Changes::new(self.kind);
-        for at in 0..decoded.changes.len() {
-            let (hour, ordinal, cell) = decoded.change(at);
-            self.change(&mut changes, hour, ordinal, cell)?;
-        }
-        Ok(Epoch { first: decoded.first, last: decoded.last, snapshot, changes })
-    }
-
     fn owned(&self, cell: recording_format::Cell<'_>) -> io::Result<Cell<'static>> {
         let mut plane = Plane::new(self.kind);
         self.plane(&mut plane, cell)?;
         Ok(plane.cell(0).into_owned())
     }
 }
-struct Sink {
-    convert: Convert,
-    epoch: Option<Epoch>,
+pub(crate) struct Sink {
+    pub(crate) convert: Convert,
+    pub(crate) epoch: Option<Epoch>,
 }
 
 fn format_damage(error: io::Error) -> recording_format::Refused {
