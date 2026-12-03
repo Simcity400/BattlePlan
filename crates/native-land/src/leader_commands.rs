@@ -64,6 +64,8 @@ pub static NAMES_DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(LeaderCommandNamesFold::new(Arc::clone(&facts.names))),
 };
 
+pub const SHARED_LANE: &str = "Two formations the recording keeps apart share one command lane here, so which leader commanded each at this hour is not recorded";
+
 pub fn is_trait_key(key: u64) -> bool {
     (key >> 63) != 0
 }
@@ -189,6 +191,7 @@ impl Stream for LeaderCommandsFold {
         }
 
         let mut next_commands: BTreeMap<u64, (u64, i64, i32)> = BTreeMap::new();
+        let mut shared = false;
         for (slot, raw_key) in spans.rows() {
             let Some(leader) = spans.number(self.leader_col, slot).map(|v| v as u64).filter(|&id| id != 0) else {
                 continue;
@@ -198,7 +201,13 @@ impl Stream for LeaderCommandsFold {
             let first_hour = spans.number(self.first_col, slot).map_or(at.hour, |v| v as i32);
             let kind = spans.number(self.kind_col, slot).map_or(COMMAND_ARMY, |v| v as u8);
             let key = command_key(source, kind, formation);
-            next_commands.insert(key, (leader, formation as i64, first_hour));
+            if let Some(held) = next_commands.insert(key, (leader, formation as i64, first_hour)) {
+                shared |= held.1 != formation as i64;
+            }
+        }
+        if shared {
+            self.dark(Dark::Blind(Arc::from(SHARED_LANE)));
+            return;
         }
         for &gone in self.commands.keys().filter(|k| !next_commands.contains_key(k)) {
             self.out.absent(gone);
