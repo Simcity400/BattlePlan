@@ -381,7 +381,7 @@ mod tests {
         let open = Row { role: Some(Role(0)), open: true, ..row() };
         assert_eq!(actions(&open, false), [Rename, Unload], "an open campaign that is not shown cannot list its countries for a flag");
         assert_eq!(actions(&Row { shown: true, ..open.clone() }, false), [Rename, ChangeFlag, Unload]);
-        assert_eq!(actions(&Row { shown: true, flagged: true, ..open.clone() }, false), [Rename, ChangeFlag, ShownFlag, Unload], "the shown country's flag is offered only while a flag is chosen");
+        assert_eq!(actions(&Row { shown: true, flagged: true, ..open }, false), [Rename, ChangeFlag, ShownFlag, Unload], "the shown country's flag is offered only while a flag is chosen");
         assert_eq!(actions(&Row { role: Some(Role(1)), failed: true, ..row() }, false), [TryAgain, Rename], "a campaign that failed to open can be tried again");
         assert_eq!(actions(&Row { role: Some(Role(1)), opening: true, ..row() }, false), [], "nothing is renamed while it opens");
     }
