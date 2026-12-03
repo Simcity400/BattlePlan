@@ -72,6 +72,8 @@ const BITMAP_FORMAT: &str =
 pub enum GameWindowError {
     Refused(String),
     Failed(String),
+    Waiting(String),
+    Setup(String),
     Cancelled,
 }
 
@@ -88,7 +90,7 @@ impl GameWindowError {
 impl fmt::Display for GameWindowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(text) | Self::Failed(text) => f.write_str(text),
+            Self::Refused(text) | Self::Failed(text) | Self::Waiting(text) | Self::Setup(text) => f.write_str(text),
             Self::Cancelled => f.write_str("Request cancelled"),
         }
     }

@@ -668,7 +668,7 @@ impl Games {
                 held.hover = None;
                 held.shown = Some(Shown { composition, epoch: reply.epoch, hour: reply.hour, scale: reply.scale, panel });
             }
-            Err(GameWindowError::Refused(why)) if why == NO_READER => {
+            Err(GameWindowError::Waiting(_)) => {
                 held.shown = None;
                 held.note = Some(crate::missing::BUSY.to_owned());
             }
@@ -1098,7 +1098,7 @@ fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> 
     {
         return Ok(Arc::clone(art));
     }
-    let replay = inputs.replay.clone().ok_or_else(|| GameWindowError::refused(NO_READER))?;
+    let replay = inputs.replay.clone().ok_or_else(|| GameWindowError::Waiting(NO_READER.to_owned()))?;
     let source = dashboard_base::Source::from_replay(
         dashboard_base::SourceKey { source_id: job.asked.recording.clone(), revision: job.asked.revision.clone() },
         inputs.path.clone(),
