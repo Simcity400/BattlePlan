@@ -29,9 +29,15 @@ pub struct TableLook {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub enum Subject {
+    Key(fn(&str) -> Option<String>),
+    Cell(&'static str, fn(&Cell) -> Option<String>),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Link {
     pub detail: &'static str,
-    pub subject: fn(&str) -> Option<String>,
+    pub subject: Subject,
 }
 
 const NO_NAME: &str = "The recording holds no name for this country.";
@@ -180,6 +186,10 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
         ((0..t.len()).collect(), Vec::new())
     };
     let (name, paint, art) = (t.column(dataset::NAME.key), t.column(dataset::PAINT.key), t.column(dataset::ART.key));
+    let subject_of = |i: usize, key: &str| match link?.subject {
+        Subject::Key(of) => of(key),
+        Subject::Cell(column, of) => of(t.cell(i, t.column(column)?)),
+    };
     for &i in &rows {
         let key = t.rows()[i].key.as_str();
         let mut r = b.row(key).who(first, who(t, i, name, paint, art));
@@ -191,7 +201,7 @@ fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State
                 Column::Who(at, art, id) => r.who(*id, who(t, i, Some(*at), None, *art)),
             };
         }
-        if let Some((link, subject)) = link.and_then(|link| Some((link, (link.subject)(key)?))) {
+        if let Some((link, subject)) = link.zip(subject_of(i, key)) {
             r = r.detail(link.detail, &subject);
         }
         if look.countries {

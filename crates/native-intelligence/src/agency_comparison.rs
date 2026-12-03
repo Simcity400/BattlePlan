@@ -1,12 +1,16 @@
 use dataset::State;
 use views::common::{COUNTRIES, FOLLOW, TOP};
-use views::table::{Shown, TableLook, table};
+use views::table::{Link, Shown, Subject, TableLook, linked};
 use views::{Beside, Family, OptionSpec, Options, Population, Program, Read, View};
-use widget_core::Direction;
+use widget_core::{Direction, Value};
 use widget_core::model::Valid;
 use widget_table::TableModel;
 
-use crate::agencies::AGENCIES;
+use crate::agencies::{AGENCIES, COUNTRY_ID};
+
+pub const DETAIL: &str = "game:intelligence-agency";
+pub const SUBJECT: &str = "agency:";
+pub const LINK: Link = Link { detail: DETAIL, subject: Subject::Cell(COUNTRY_ID, |cell| cell.value().and_then(Value::exact).and_then(|id| u32::try_from(id.trunc()).ok()).map(|id| format!("{SUBJECT}{id}"))) };
 
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
 const READS: &[Read] = &[Read { dataset: &AGENCIES, params: &[] }];
@@ -29,7 +33,7 @@ const TABLE_LOOK: TableLook = TableLook {
 };
 
 fn agencies_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    table(&TABLE_LOOK, options, state, population, hour)
+    linked(&TABLE_LOOK, &LINK, options, state, population, hour)
 }
 
 pub static DEFAULT: View = View {
