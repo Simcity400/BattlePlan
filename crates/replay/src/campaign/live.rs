@@ -1326,12 +1326,9 @@ impl LiveWriter {
             _ => start.loaded_hour.filter(|hour| *hour < run.first_hour).map_or(run.first_hour, |hour| hour + 1),
         };
         let before = |branch: BranchId| runs.iter().rev().find(|(entry, _)| entry.branch == branch && entry.first_hour < hour).map(|(entry, _)| entry.run);
-        if link.evidence.open() {
-            let candidates = link.candidates.iter().filter_map(|&branch| before(branch)).map(|parent| Candidate { parent, hour, evidence }).collect();
-            return Ok((before(parent).map(|parent| Join { parent, hour, evidence, carried: false }), candidates));
-        }
-        let held = runs.iter().rev().find(|(entry, through)| entry.branch == parent && entry.first_hour < hour && hour - 1 <= *through);
-        Ok((held.map(|(entry, _)| Join { parent: entry.run, hour, evidence, carried: true }), Vec::new()))
+        let open = link.evidence.open();
+        let candidates = if open { link.candidates.iter().filter_map(|&branch| before(branch)).map(|parent| Candidate { parent, hour, evidence }).collect() } else { Vec::new() };
+        Ok((before(parent).map(|parent| Join { parent, hour, evidence, carried: !open }), candidates))
     }
 
     fn begin_store_run(&mut self, first_hour: Hour) {
