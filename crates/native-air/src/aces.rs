@@ -4,10 +4,11 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::{AceDeath, AirAcePresentation, TableId};
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const CALLSIGN: ColumnSpec = ColumnSpec::new("callsign", CellKind::Text, "The ace's recorded callsign, when non-empty").label("Callsign");
@@ -207,12 +208,24 @@ pub struct Aces {
     designs: Designs,
     fields: Fields,
     aces: BTreeMap<u64, AceEntry>,
-    first_seen: HashMap<u64, i32>,
+    first_seen: Kept<u64, i32>,
     wing_equipment: HashMap<u64, BTreeMap<u32, u64>>,
     seen_holders: u64,
     aces_stale: bool,
     equip_stale: bool,
     refused: bool,
+    told: Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const FIRST_SEEN: u8 = handover::OWN + 1;
+
+fn put_hour(hour: &i32, w: &mut Writer) {
+    w.i64(i64::from(*hour));
+}
+
+fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
 }
 
 impl Aces {
@@ -224,13 +237,18 @@ impl Aces {
             shown: Shown::new(state_columns()),
             fields: Fields::new(),
             aces: BTreeMap::new(),
-            first_seen: HashMap::new(),
+            first_seen: Kept::new(),
             wing_equipment: HashMap::new(),
             seen_holders: u64::MAX,
             aces_stale: true,
             equip_stale: true,
             refused: false,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.refused))
     }
 
     fn reset_stretch(&mut self) {
@@ -282,7 +300,9 @@ impl Aces {
             for (slot, key) in input.rows() {
                 let id = key as u64;
                 self.aces.insert(id, self.read_ace(input, slot));
-                self.first_seen.entry(id).or_insert(hour);
+                if !self.first_seen.contains_key(&id) {
+                    self.first_seen.insert(id, hour);
+                }
             }
             self.aces_stale = false;
             changed = true;
@@ -293,7 +313,9 @@ impl Aces {
             for (slot, key) in input.touched() {
                 let id = key as u64;
                 let next = self.read_ace(input, slot);
-                self.first_seen.entry(id).or_insert(hour);
+                if !self.first_seen.contains_key(&id) {
+                    self.first_seen.insert(id, hour);
+                }
                 if self.aces.get(&id) != Some(&next) {
                     self.aces.insert(id, next);
                     changed = true;
@@ -576,12 +598,14 @@ impl Fold for Aces {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.first_seen.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.first_seen.settle();
         self.shown.settle()
 
     }
@@ -596,5 +620,29 @@ impl Fold for Aces {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.first_seen.export(FIRST_SEEN, out, put_hour)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_SEEN])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the aces' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("aces' fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.first_seen.import(FIRST_SEEN, records, hour_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let first_seen = self.first_seen.changed(FIRST_SEEN, out, put_hour);
+        scalars && shown && first_seen
     }
 }
