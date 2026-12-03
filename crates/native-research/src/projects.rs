@@ -451,6 +451,7 @@ pub struct Projects {
     first_state: Kept<(u32, u32), ProjectPhase>,
     history_complete: bool,
     emitted: HashMap<u32, Vec<RowId>>,
+    due: BTreeMap<i32, BTreeSet<u32>>,
     refused: bool,
     seen_holders: u64,
     told: Scalars,
@@ -478,6 +479,7 @@ impl Projects {
             first_state: Kept::new(),
             history_complete: false,
             emitted: HashMap::new(),
+            due: BTreeMap::new(),
             refused: false,
             seen_holders: u64::MAX,
             told: Scalars::default(),
@@ -497,6 +499,7 @@ impl Projects {
         self.completions.clear();
         self.history_complete = false;
         self.emitted.clear();
+        self.due.clear();
         self.seen_holders = u64::MAX;
     }
 
@@ -640,6 +643,13 @@ impl Projects {
             return;
         };
         let owners: Vec<u32> = self.links_by_slot.get(&slot).into_iter().flat_map(|s| s.iter().copied()).collect();
+        for &owner in &owners {
+            for table in [PROJECTS_TABLE, HISTORY_TABLE] {
+                if let Some(read) = self.slice_hour(&tables.slices, table, owner).filter(|&read| read > hour) {
+                    self.due.entry(read).or_default().insert(slot);
+                }
+            }
+        }
         let readable_owners: Vec<u32> = owners
             .into_iter()
             .filter(|&raw| self.slice_hour(&tables.slices, PROJECTS_TABLE, raw).is_some_and(|h| h <= hour))
@@ -914,6 +924,11 @@ impl Fold for Projects {
             dirty.extend(holders.changed().iter().copied());
         }
 
+        let later = self.due.split_off(&at.hour.saturating_add(1));
+        dirty.extend(std::mem::replace(&mut self.due, later).into_values().flatten());
+        if rebuild_all {
+            self.due.clear();
+        }
         let tables = ProjectTables { slices, programs, characters, portraits, tokens };
         if rebuild_all {
             let old: Vec<u32> = self.emitted.keys().copied().collect();
