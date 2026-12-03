@@ -1184,6 +1184,21 @@ impl Stream for ProjectHistoryStream {
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
     }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::HISTORY, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::HISTORY])?;
+        self.out.import(handover::HISTORY, records)?;
+        self.placed = self.out.open().map(|(key, presence)| (key, (presence.lane, presence.id))).collect();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::HISTORY, out)
+    }
 }
 
 pub struct ProjectNames {
