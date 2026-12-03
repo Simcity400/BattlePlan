@@ -1,0 +1,175 @@
+use std::io;
+use std::sync::Arc;
+
+use replay_columnar::store::Value;
+use replay_frame::frame::{DecodedFrame, Metrics, OperandStatus, Rowset, SharedView, TableView, Tables, check_table_field, not_selected, rows_of_fields, value_field};
+use replay_frame::rows::{Field as RowField, TableSchema};
+
+use crate::batch::{Ctx, Needs, Placed, has_values, plane};
+use crate::plane::{MISSING, NONE, Plane, UNRECORDED, VALUE, Width, width};
+use crate::{At, Field, Hour, Kind, Refusal, Standing, TableId};
+
+#[derive(Clone, Debug)]
+pub struct HourRows {
+    frame: DecodedFrame,
+}
+
+impl HourRows {
+    pub fn frame(&self) -> &DecodedFrame {
+        &self.frame
+    }
+
+    pub fn into_frame(self) -> DecodedFrame {
+        self.frame
+    }
+}
+
+impl Tables for HourRows {
+    fn of_branch(&self) -> replay_frame::BranchId {
+        Tables::of_branch(&self.frame)
+    }
+
+    fn at_hour(&self) -> replay_frame::Hour {
+        Tables::at_hour(&self.frame)
+    }
+
+    fn metrics(&self) -> &Metrics {
+        Tables::metrics(&self.frame)
+    }
+
+    fn table_status(&self, table: replay_frame::rows::TableId) -> OperandStatus<'_> {
+        Tables::table_status(&self.frame, table)
+    }
+
+    fn table_sampled_at(&self, table: replay_frame::rows::TableId) -> Option<replay_frame::Hour> {
+        Tables::table_sampled_at(&self.frame, table)
+    }
+
+    fn rows<T: TableSchema>(&self, mask: u64) -> Option<Rowset<'_, T::Row>> {
+        Tables::rows::<T>(&self.frame, mask)
+    }
+
+    fn complete_rows<T: TableSchema>(&self, mask: u64) -> io::Result<Rowset<'_, T::Row>> {
+        Tables::complete_rows::<T>(&self.frame, mask)
+    }
+}
+
+pub(crate) struct Planned {
+    table: TableId,
+    recorded: replay_frame::rows::TableId,
+    standing: Result<Standing, String>,
+    alive: Option<usize>,
+    columns: Vec<usize>,
+    read: Option<usize>,
+    sampled: Option<Hour>,
+}
+
+pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: &Placed, tables: &[TableId]) -> Result<Vec<Planned>, Refusal> {
+    let run = placed.stretch.run;
+    let hour = placed.hour;
+    let mut planned = Vec::with_capacity(tables.len());
+    for &table in tables {
+        let recorded = table.recorded().ok_or_else(|| Refusal::refused("not a recorded table", format!("{table:?} has no rows of the game's tables")))?;
+        let Ok((_, info)) = ctx.table(run, table) else {
+            planned.push(Planned { table, recorded, standing: Err(format!("{recorded:?} is not in this session of the recording")), alive: None, columns: Vec::new(), read: None, sampled: None });
+            continue;
+        };
+        let standing = info.standing_at(hour);
+        let sampled = info.sampled(hour, placed.stretch.first).map(|sampled| match sampled {
+            crate::Sampled::Hour(hour) => hour,
+            crate::Sampled::PerOwner { at, .. } => at,
+        });
+        if !has_values(&standing) {
+            planned.push(Planned { table, recorded, standing: Ok(standing), alive: None, columns: Vec::new(), read: None, sampled });
+            continue;
+        }
+        let alive = Some(needs.need(run, info, Field::Alive, hour)?);
+        let columns = (0..info.kinds.len() as u16).map(|column| needs.need(run, info, Field::Value(column), hour)).collect::<Result<Vec<_>, _>>()?;
+        let read = match standing {
+            Standing::Truncated { .. } if info.truncatable => Some(needs.need(run, info, Field::Read, hour)?),
+            _ => None,
+        };
+        planned.push(Planned { table, recorded, standing: Ok(standing), alive, columns, read, sampled });
+    }
+    Ok(planned)
+}
+
+fn field<'a>(table: replay_frame::rows::TableId, column: usize, planes: &'a [Arc<Plane>], ordinal: usize, format: u16) -> io::Result<RowField<'a>> {
+    if table.column_withheld_at(column, format) {
+        return Ok(RowField::NotRecorded);
+    }
+    let Some(plane) = planes.get(column) else { return Ok(RowField::NotRecorded) };
+    let kind: Kind = plane.kind;
+    let value = match plane.state(ordinal) {
+        VALUE => match width(kind) {
+            Width::Var => match kind {
+                Kind::OptionalI64 | Kind::OptionalU64 => match <[u8; 8]>::try_from(plane.bytes_at(ordinal)) {
+                    Ok(bits) => Value::Number(u64::from_le_bytes(bits)),
+                    Err(_) => Value::Missing,
+                },
+                Kind::Bytes => Value::Text(0),
+                _ => Value::List(plane.bytes_at(ordinal)),
+            },
+            _ if matches!(kind, Kind::OptionalI32 | Kind::OptionalU32) && plane.word(ordinal) == NONE => Value::Missing,
+            _ => Value::Number(plane.word(ordinal)),
+        },
+        MISSING => Value::Missing,
+        UNRECORDED => Value::Unrecorded,
+        _ => Value::Unrecorded,
+    };
+    let bytes = plane.bytes_at(ordinal);
+    value_field(kind, value, |_| Some(bytes), format).map(|read| check_table_field(table, column, read))
+}
+
+fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: &[Arc<Plane>], read: Option<&Plane>, standing: &Standing) -> io::Result<TableView> {
+    let mut keyed: Vec<(u128, u32)> = Vec::with_capacity(alive.len());
+    for ordinal in 0..alive.len() {
+        if alive.state(ordinal) != VALUE {
+            continue;
+        }
+        if let Some(read) = read
+            && (read.state(ordinal) != VALUE || read.word(ordinal) == 0)
+        {
+            continue;
+        }
+        if let Some(key) = keys.key(ordinal) {
+            keyed.push((key, ordinal as u32));
+        }
+    }
+    keyed.sort_unstable();
+    let format = replay_data::FORMAT_VERSION;
+    let keys: Vec<u128> = keyed.iter().map(|&(key, _)| key).collect();
+    let table = planned.recorded;
+    let rows = rows_of_fields(table, &keys, table.full_mask(), &mut |at, column| field(table, column, columns, keyed[at].1 as usize, format))?;
+    Ok(match standing {
+        Standing::Truncated { missing } => TableView::Truncated { rows, missing: *missing },
+        _ => TableView::Complete(rows),
+    })
+}
+
+pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, placed: &Placed, tables: Vec<Planned>, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<HourRows, Refusal> {
+    let run = placed.stretch.run;
+    let mode = ctx.run(run)?.mode;
+    let mut views: [SharedView; replay_frame::rows::TABLE_COUNT] = std::array::from_fn(|_| not_selected());
+    for planned in tables {
+        let made = match &planned.standing {
+            Err(reason) => TableView::Unavailable { reason: reason.clone() },
+            Ok(Standing::Unavailable(reason) | Standing::Withheld(reason)) => TableView::Unavailable { reason: reason.to_string() },
+            Ok(Standing::NotRecorded(_)) => TableView::NotRecorded { mode },
+            Ok(standing) => {
+                let keys = ctx.keys(run, planned.table)?;
+                let alive = plane(planes, planned.alive)?.ok_or(Refusal::Late)?;
+                let columns = planned.columns.iter().map(|&at| plane(planes, Some(at)).and_then(|held| held.ok_or(Refusal::Late))).collect::<Result<Vec<_>, _>>()?;
+                let read = plane(planes, planned.read)?;
+                view(&planned, &keys, &alive, &columns, read.as_deref(), standing).unwrap_or_else(|error| TableView::Unavailable { reason: error.to_string() })
+            }
+        };
+        let complete = matches!(made, TableView::Complete(_));
+        let mut shared = SharedView::from(made);
+        if complete {
+            shared = shared.with_sampled_at(planned.sampled);
+        }
+        views[planned.recorded.index()] = shared;
+    }
+    Ok(HourRows { frame: DecodedFrame { branch: placed.line.branch, hour: at.hour, tables: views, metrics: Metrics::default() } })
+}
