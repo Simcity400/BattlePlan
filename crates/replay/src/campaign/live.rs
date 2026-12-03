@@ -9,8 +9,8 @@ use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_
 use recording_format::{CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
 use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
-use recording_writer::compact::{Compacting, THREADS, compact_path, temporary};
-pub use recording_writer::compact::Outcome as Compaction;
+use recording_writer::compact::{Compacting, THREADS, temporary};
+pub use recording_writer::compact::{Outcome as Compaction, compact_path};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
     envelope,
@@ -175,6 +175,8 @@ pub enum Progress {
 const RESUME_FORMAT: u32 = 3;
 
 pub const COMPACTS: bool = true;
+
+pub const COMPACTING: Compacting = Compacting { codec: CODEC, rules: CloseRules::START, threads: THREADS };
 
 #[derive(Default)]
 struct Branch {
@@ -1622,8 +1624,7 @@ impl LiveWriter {
         let saved = self.saved.filter(|saved| *saved != last);
         let kept = [self.kept, saved].into_iter().flatten().max_by_key(|revision| revision.length);
         let kept = kept.map(|revision| recording_format::Revision { number: revision.number, length: revision.length, root: revision.root });
-        let how = Compacting { codec: CODEC, rules: CloseRules::START, threads: THREADS };
-        let outcome = compact_path(&self.path, kept, &how, &|| host.stopping());
+        let outcome = compact_path(&self.path, kept, &COMPACTING, &|| host.stopping());
         if let Compaction::Compacted { revision, .. } = outcome
             && self.saved == Some(last)
         {
