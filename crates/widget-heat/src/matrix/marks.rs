@@ -3,7 +3,7 @@ use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::out::{Moving, Out};
-use widget_core::paint::{focus_ring, hatch, partial_tab, ramp_id};
+use widget_core::paint::{focus_ring, ramp_id};
 
 use crate::legend;
 use crate::matrix::layout::{CellLook, MatrixLayout, MatrixState, MatrixTarget, PlacedRow, ramp_kind};
@@ -59,8 +59,8 @@ fn cell_radius(l: &MatrixLayout, cx: &Ctx<'_>) -> f32 {
 pub fn marks(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, cx: &Ctx<'_>, out: &mut Out<MatrixTarget>) {
     let g = &l.geo;
     if l.visible.is_empty() || model.columns.is_empty() {
-        let said = Nothing { said: model.spec.0.empty.as_deref(), detail: None, ranked: false };
-        nothing("heat-matrix", model.hour, &said, (&[], &[]), g.body, cx, out);
+        let said = Nothing { said: model.spec.0.empty.as_deref(), ranked: false };
+        nothing("heat-matrix", model.hour, &said, g.body, cx, out);
         return;
     }
     let place = |out: &mut Out<MatrixTarget>, name: &'static str, x: f32, y: f32| {
@@ -149,7 +149,8 @@ fn cell_style(look: &CellLook, l: &MatrixLayout, radius: f32, cx: &Ctx<'_>) -> O
         CellLook::Ramp { t, .. } => Some(RectStyle::paint(Paint::Ramp { ramp: ramp_id(ramp_kind(l)), t: *t, alpha: 1.0 }).radius(radius)),
         CellLook::Fill(colour) => Some(RectStyle::fill(*colour).radius(radius)),
         CellLook::Track => Some(RectStyle::fill(cx.ink(cx.styles.heat_matrix.track_ground)).radius(radius)),
-        CellLook::Hatch | CellLook::Nothing => None,
+        CellLook::Missing => Some(RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius)),
+        CellLook::Nothing => None,
     }
 }
 
@@ -170,9 +171,6 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
     if let Some((x, t, ink)) = &p.name {
         out.b.text(k("name"), Point::new(x.round(), baseline(row_band.0, row_band.1, t)), t, *ink);
     }
-    if let Some(x) = p.name_tab {
-        partial_tab(out, k("name-tab"), x, f32::midpoint(p.y, p.y + g.ch), cx);
-    }
     if let Some((r, colour)) = &p.stripe {
         out.b.rect(k("stripe"), *r, &RectStyle::fill(*colour));
     }
@@ -185,14 +183,8 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
         if let Some(b) = m.bar {
             out.b.rect(k("margin-bar"), b, &RectStyle::fill(cx.ink(st.margin_mark)).radius(f32::midpoint(st.margin_bar_height, 0.0)).corners(Corners::ROUND_RIGHT));
         }
-        if let Some(h) = m.hatch {
-            out.b.hatch(k("margin-hatch"), h, &hatch(cx, st.margin_hatch_radius));
-        }
         if let Some((x, t)) = &m.text {
             out.b.text(k("margin-text"), Point::new(x.round(), baseline(row_band.0, row_band.1, t)), t, cx.ink(st.name_ink));
-        }
-        if let Some(x) = m.tab {
-            partial_tab(out, k("margin-tab"), x, f32::midpoint(p.y, p.y + g.ch), cx);
         }
         out.area(MatrixTarget::Margin(p.key.clone()), m.rect);
     }
@@ -211,9 +203,6 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
             out.owned(target, Reach::EXACT, |out| {
                 if let Some(style) = cell_style(&cell.look, l, radius, cx) {
                     out.b.rect(ck, cell.rect, &style);
-                }
-                if matches!(cell.look, CellLook::Hatch | CellLook::Ramp { hatch: true, .. }) {
-                    out.b.hatch(ck.child("hatch"), cell.rect, &hatch(cx, radius));
                 }
             });
         }

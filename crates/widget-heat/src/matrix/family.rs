@@ -164,7 +164,7 @@ impl Family for HeatMatrix {
 fn pending_name(model: &MatrixModel, i: usize, rows: &mut Vec<TipRow>) {
     let name = model.rows.column(col::NAME).and_then(|c| model.rows.get(i, c)).map(MCell::base).and_then(|c| c.text());
     if let Some(TextValue::Pending(reason)) = name {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
+        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
     }
 }
 
@@ -180,7 +180,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
             rows.push(TipRow::new("Group", TipValue::Text(group.to_owned())));
         }
         if let Some(TextValue::Pending(reason)) = model.columns.column(col::NAME).and_then(|col| model.columns.get(ci, col)).and_then(|c| c.text()) {
-            rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
+            rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
         }
         return Some(Tooltip::new(head.name.drawn, Some(model.hour), rows, layout.column_rect(model, c)?));
     }
