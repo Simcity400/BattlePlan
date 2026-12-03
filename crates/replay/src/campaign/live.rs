@@ -9,8 +9,9 @@ use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_
 use recording_format::{CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
 use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
-use recording_writer::compact::{Compacting, Start, THREADS, compact_path_from, copy_file, synced, temporary};
-pub use recording_writer::compact::{Outcome as Compaction, compact_path};
+use recording_writer::compact::{Compacting, THREADS, compact_path_from};
+pub use recording_writer::compact::{Outcome as Compaction, Running, compact_path, spawn_with};
+pub use recording_writer::compact::{Start, copy_file, synced, temporary};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
     envelope,
@@ -175,6 +176,8 @@ pub enum Progress {
 const RESUME_FORMAT: u32 = 3;
 
 pub const COMPACTS: bool = true;
+
+pub type Compactor = Arc<dyn Fn(&Path, Start) -> Running + Send + Sync>;
 
 pub const COMPACTING: Compacting = Compacting { codec: CODEC, rules: CloseRules::START, threads: THREADS };
 

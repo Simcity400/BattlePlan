@@ -1217,3 +1217,51 @@ fn a_revision_kept_outside_the_recording_keeps_its_bytes_and_compaction_starts_a
     assert_eq!(RecordingFile::open(Arc::new(now[..kept.length as usize].to_vec())).expect("the kept revision").revision(), kept, "the kept revision is still held");
     reads_whole(&now);
 }
+
+#[test]
+fn a_compaction_in_its_own_thread_reports_when_done_and_a_stop_or_a_drop_leaves_the_recording_as_it_was() {
+    use crate::compact::{Outcome, Start, copy_file, spawn_with, synced, temporary};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let scratch = Scratch::new("compaction-running");
+    let runs = campaign(7);
+    let settings = daily(7, RULES[0]);
+    let reference = written_runs(&runs, &Settings { cadence: UNCOMMITTED, ..settings.clone() }, true);
+    let bytes = written_runs(&runs, &settings, true);
+    let test = std::thread::current().id();
+    let held = |path: &std::path::Path, released: &Arc<AtomicBool>| {
+        let (tell, started) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stopping, release) = (Arc::clone(&stop), Arc::clone(released));
+        let running = spawn_with(path, Start::After(None), &how(&settings, 2), stop, copy_file, move |sink| {
+            assert_ne!(std::thread::current().id(), test, "the compaction runs in its own thread");
+            tell.send(std::thread::current()).expect("the test waits for the compaction");
+            while !release.load(Ordering::Acquire) && !stopping.load(Ordering::Acquire) {
+                std::thread::park();
+            }
+            synced(sink)
+        });
+        (running, started.recv().expect("the compaction reached its copy's sync"))
+    };
+    let path = scratch.recording(&bytes);
+    let released = Arc::new(AtomicBool::new(false));
+    let (mut running, thread) = held(&path, &released);
+    assert_eq!(running.poll(), None, "a held compaction has no outcome yet");
+    released.store(true, Ordering::Release);
+    thread.unpark();
+    assert!(matches!(running.wait(), Outcome::Compacted { .. }), "a released compaction finishes");
+    assert!(std::fs::read(&path).expect("the compacted recording") == reference, "and replaces the recording with the uncommitted layout");
+    for dropped in [false, true] {
+        let path = scratch.recording(&bytes);
+        let (running, _) = held(&path, &Arc::new(AtomicBool::new(false)));
+        if dropped {
+            drop(running);
+        } else {
+            running.stop();
+            assert_eq!(running.wait(), Outcome::Stopped, "a stopped compaction says so");
+        }
+        assert!(std::fs::read(&path).expect("the recording") == bytes, "dropped {dropped}: the recording is as it was");
+        assert!(!temporary(&path).exists(), "dropped {dropped}: no copy is left behind");
+    }
+    let finished = crate::compact::Running::finished(Outcome::Nothing);
+    assert_eq!(finished.wait(), Outcome::Nothing, "an outcome reached without a thread is reported as one");
+}
