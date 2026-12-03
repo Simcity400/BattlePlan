@@ -2,7 +2,8 @@ use std::io;
 use std::sync::Arc;
 
 use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, Input};
-use dataset::source::StoreInputs;
+use dataset::source::{self, Listings, StoreInputs};
+use widget_core::model::{CodecError, Reader, Writer};
 use dataset::{Facts, Fold, Identities, Registration, Stream};
 use replay_columnar::manifest::Status;
 use replay_columnar::store::Store;
@@ -71,6 +72,10 @@ impl Folding {
     }
 }
 
+fn resuming(at: Hour<'_>, resumed: bool) -> Hour<'_> {
+    if resumed { at.resuming() } else { at }
+}
+
 fn declared(input: &Input) -> Vec<usize> {
     let mut fields: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
     fields.sort_unstable();
@@ -88,6 +93,7 @@ pub(crate) struct Driver {
     identities: Arc<Identities>,
     inputs: Option<StoreInputs>,
     before: Vec<Option<Status>>,
+    held: Option<(Listings, Vec<Option<Status>>)>,
 }
 
 impl Driver {
@@ -127,6 +133,7 @@ impl Driver {
             identities: Arc::clone(&facts.identities),
             inputs: None,
             before: Vec::new(),
+            held: None,
         }
     }
 
@@ -136,30 +143,54 @@ impl Driver {
 
     pub(crate) fn begin_run(&mut self) {
         self.inputs = None;
+        self.held = None;
         self.holders.gap();
     }
 
-    pub(crate) fn resync(&mut self) {
+    pub(crate) fn save(&self, w: &mut Writer) {
+        w.opt(&self.inputs.as_ref().map(StoreInputs::listings), |w, listings| listings.put(w));
+        w.list(&self.before, |w, &status| source::put_status(w, status));
+    }
+
+    pub(crate) fn resume(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
+        let listings = r.opt(Listings::take)?;
+        let statuses = r.list(source::take_status)?;
         self.inputs = None;
         self.holders.gap();
+        self.held = listings.map(|listings| (listings, statuses));
+        Ok(())
     }
 
     pub(crate) fn hour(&mut self, hour: i32, first: bool, store: &Store, folds: &mut [&mut Folding]) -> io::Result<()> {
         let rebuilt = first || self.inputs.is_none();
+        let mut resumed = false;
         if rebuilt {
-            self.inputs = Some(StoreInputs::new(store, &self.tables));
+            let mut inputs = StoreInputs::new(store, &self.tables);
             self.before = vec![None; self.tables.len()];
+            if let Some((listings, statuses)) = self.held.take().filter(|_| !first) {
+                inputs.restore(store, &listings)?;
+                if statuses.len() != self.before.len() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the saved forms read {} input tables and this build reads {}", statuses.len(), self.before.len())));
+                }
+                self.before = statuses;
+                resumed = true;
+            }
+            self.inputs = Some(inputs);
         }
         let fresh = first;
         let Some(inputs) = self.inputs.as_mut() else { return Ok(()) };
-        inputs.hour(store, rebuilt)?;
+        if resumed {
+            inputs.resumed_hour(store)?;
+        } else {
+            inputs.hour(store, rebuilt)?;
+        }
         let inputs = &*inputs;
         if let Some(map) = self.holder_tables {
-            let at = Hour::stored(hour, fresh, inputs.inputs(), store, &map, &self.before).projecting(&self.holder_fields);
+            let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, &map, &self.before).projecting(&self.holder_fields), resumed);
             self.holders.update(&at.input(0), &at.input(1), hour, &self.identities);
         }
         for (((fold, map), fields), &lends) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(&self.lends) {
-            let at = Hour::stored(hour, fresh, inputs.inputs(), store, map, &self.before).projecting(fields);
+            let at = resuming(Hour::stored(hour, fresh, inputs.inputs(), store, map, &self.before).projecting(fields), resumed);
             let at = if lends { at.lending(&self.holders) } else { at };
             fold.hour(&at);
         }
