@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, Hour, In, Input, Seed};
@@ -67,11 +67,14 @@ fn parts(slot: u64) -> [u64; 2] {
     [part_key(slot, RESISTED), part_key(slot, COMPLIED)]
 }
 
+type Cells = (Option<i64>, Option<i64>, Option<i64>);
+
 pub struct Occupiers {
     out: SeriesOut,
     sum: usize,
     compliance: usize,
     states: usize,
+    held: BTreeMap<u128, Cells>,
 }
 
 impl Default for Occupiers {
@@ -82,23 +85,33 @@ impl Default for Occupiers {
 
 impl Occupiers {
     pub fn new() -> Self {
-        Self { out: SeriesOut::new(ABSENT), sum: fold::column(TableId::OccupierTotals, "resistance_sum"), compliance: fold::column(TableId::OccupierTotals, "compliance_sum"), states: fold::column(TableId::OccupierTotals, "states") }
+        Self {
+            out: SeriesOut::new(ABSENT),
+            sum: fold::column(TableId::OccupierTotals, "resistance_sum"),
+            compliance: fold::column(TableId::OccupierTotals, "compliance_sum"),
+            states: fold::column(TableId::OccupierTotals, "states"),
+            held: BTreeMap::new(),
+        }
     }
 
-    fn set(&mut self, rows: &In<'_>, row: u32, key: u128) {
-        let states = rows.number(self.states, row);
-        let [resisted, complied] = parts(slot(key));
-        for (part, read) in [(resisted, reading(rows.number(self.sum, row), states, UNRECORDED, SATURATED)), (complied, reading(rows.number(self.compliance, row), states, COMPLIANCE_UNRECORDED, COMPLIANCE_SATURATED))] {
+    fn cells(&self, rows: &In<'_>, row: u32) -> Cells {
+        (rows.number(self.sum, row), rows.number(self.compliance, row), rows.number(self.states, row))
+    }
+
+    fn publish(&mut self, slot: u64) {
+        let from = u128::from(slot) << 32;
+        let Some(&(sum, compliance, states)) = self.held.range(from..from + (1 << 32)).next().map(|(_, cells)| cells) else {
+            for part in parts(slot) {
+                self.out.gone(part);
+            }
+            return;
+        };
+        let [resisted, complied] = parts(slot);
+        for (part, read) in [(resisted, reading(sum, states, UNRECORDED, SATURATED)), (complied, reading(compliance, states, COMPLIANCE_UNRECORDED, COMPLIANCE_SATURATED))] {
             match read {
                 Some(reading) => self.out.set(part, reading),
                 None => self.out.gone(part),
             }
-        }
-    }
-
-    fn gone(&mut self, slot: u64) {
-        for part in parts(slot) {
-            self.out.gone(part);
         }
     }
 }
@@ -111,23 +124,35 @@ impl Stream for Occupiers {
             self.out.dark(Dark::Blind(Arc::from(rows.refusal(TableId::OccupierTotals))));
             return;
         }
+        let mut slots = Vec::new();
         if self.out.lit() || rows.whole {
             let listed = rows.rows();
-            let present: BTreeSet<u64> = listed.iter().flat_map(|&(_, key)| parts(slot(key))).collect();
+            slots.extend(listed.iter().map(|&(_, key)| slot(key)));
+            self.held = listed.into_iter().map(|(row, key)| (key, self.cells(&rows, row))).collect();
+            let present: BTreeSet<u64> = slots.iter().flat_map(|&slot| parts(slot)).collect();
             let gone: Vec<u64> = self.out.keys().filter(|key| !present.contains(key)).collect();
             for key in gone {
                 self.out.gone(key);
             }
-            for (row, key) in listed {
-                self.set(&rows, row, key);
+        } else {
+            for &(_, key) in rows.deleted() {
+                self.held.remove(&key);
+                for part in parts(slot(key)) {
+                    self.out.gone(part);
+                }
+                slots.push(slot(key));
             }
-            return;
+            for (row, key) in rows.touched() {
+                let cells = self.cells(&rows, row);
+                self.held.insert(key, cells);
+                slots.push(slot(key));
+            }
         }
-        for &(_, key) in rows.deleted() {
-            self.gone(slot(key));
-        }
-        for (row, key) in rows.touched() {
-            self.set(&rows, row, key);
+        let mut published = BTreeSet::new();
+        let mut last: Vec<u64> = slots.into_iter().rev().filter(|&slot| published.insert(slot)).collect();
+        last.reverse();
+        for slot in last {
+            self.publish(slot);
         }
     }
 
