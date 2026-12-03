@@ -585,7 +585,7 @@ fn answer<'r>(ctx: &Ctx<'r>, ask: &Ask, planned: Planned, planes: &[Result<Arc<P
             let filter = filter(scope, &keys, owner);
             Ok(Answer::Alive(AliveAt { at: *at, standing, frontier: placed.frontier(), keys: AliveRef::new(alive, keys, opened, filter) }))
         }
-        (Ask::Rows { at, .. }, Planned::Rows { placed, tables }) => crate::rows::answer(ctx, at, &placed, tables, planes).map(Answer::Rows),
+        (Ask::Rows { at, .. }, Planned::Rows { placed, tables }) => crate::rows::answer(ctx, at, &placed, tables, planes).map(|rows| Answer::Rows(Box::new(rows))),
         (Ask::Spans { at, form, scope }, Planned::Spans { placed, standing, alive, from, began, values, owner }) => {
             let run = placed.stretch.run;
             let keys = ctx.keys(run, TableId::Form(*form))?;

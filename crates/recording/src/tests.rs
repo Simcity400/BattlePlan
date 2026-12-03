@@ -286,7 +286,7 @@ fn every_read_equals_the_generated_history_at_random_hours_both_directions_and_r
     let generation = Generation::new(0);
     let mut rng = Rng::new(99);
     let mut hour: Hour = 100;
-    let mut previous: Hour = hour;
+    let mut previous: Hour;
     let columns: Vec<ColumnId> = (0..STATE_KINDS.len() as u16).map(|at| column(STATE, Field::Value(at))).chain([column(STATE, Field::Alive), column(STATE, Field::Read)]).collect();
     for round in 0..400 {
         let line = &lines[if round % 5 == 4 { 1 } else { 0 }];
@@ -711,7 +711,7 @@ fn rows_at_an_hour_hold_the_live_keys_and_name_every_standing() {
     }
 }
 
-fn written(cell: &Cell<'static>) -> Option<recording_format::Cell<'_>> {
+fn written<'a>(cell: &'a Cell<'static>) -> Option<recording_format::Cell<'a>> {
     use recording_format::{Cell as Written, Value as Number};
     Some(match cell {
         Cell::Value(Scalar::Int(value)) => Written::Value(Number::Number(*value)),
