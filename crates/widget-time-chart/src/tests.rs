@@ -312,6 +312,20 @@ fn a_zoomed_window_scales_from_its_own_span_and_wheel_and_drag_move_it() {
     assert!(matches!(s.zoom, Some(crate::Zoom::Window(a, _)) if a > zoom.0), "dragging left pans later in time");
     let (s, _) = TimeChart::reduce(&m, &d.layout, &s, &Input::Key { nav: Nav::Escape, mods: Mods::default(), time_ms: 0 }, &kit.cx());
     assert_eq!(s.zoom, None);
+
+    let head = hour(1941, 9, 15);
+    let past_head = ChartState { zoom: Some(crate::Zoom::Window(head - 24 * 30, head + 24 * 30)), ..ChartState::default() };
+    let d = draw(&kit, &m, None, &past_head, 800.0, 300.0);
+    let mid = Point::new(d.layout.plot.centre().x, d.layout.plot.centre().y);
+    let (s, _) = TimeChart::reduce(&m, &d.layout, &past_head, &press, &kit.cx());
+    let (s, _) = TimeChart::reduce(&m, &d.layout, &s, &Input::Move { at: Point::new(mid.x + 400.0, mid.y), over: None }, &kit.cx());
+    let Some(crate::Zoom::Window(before_tick, _)) = s.zoom else { panic!("{:?}", s.zoom) };
+    let ticked = power(head + 24);
+    let d = draw(&kit, &ticked, None, &s, 800.0, 300.0);
+    let s = crate::family::settle(&ticked, &d.layout, &s);
+    assert!(s.drag.as_ref().is_some_and(|drag| drag.moved), "a playback tick keeps a pan pressed in a window that ends after the shown hour: {:?}", s.drag);
+    let (s, _) = TimeChart::reduce(&ticked, &d.layout, &s, &Input::Move { at: Point::new(mid.x + 500.0, mid.y), over: None }, &kit.cx());
+    assert!(matches!(s.zoom, Some(crate::Zoom::Window(a, _)) if a < before_tick), "and the pan carries on from where it was pressed: {:?} after {before_tick}", s.zoom);
 }
 
 #[test]
