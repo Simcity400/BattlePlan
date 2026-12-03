@@ -168,7 +168,7 @@ fn count_in(seen: &Kept<u64, Vec<(SunkShipEntry, u32)>>, hash: u64, entry: &Sunk
 }
 
 fn adopt(seen: &mut Kept<u64, Vec<(SunkShipEntry, u32)>>, now: SeenShips) {
-    let gone: Vec<u64> = seen.keys().filter(|hash| !now.contains_key(hash)).copied().collect();
+    let gone: Vec<u64> = seen.keys().filter(|hash| !now.contains_key(*hash)).copied().collect();
     for hash in gone {
         seen.remove(&hash);
     }
