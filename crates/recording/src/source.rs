@@ -119,24 +119,7 @@ impl TableInfo {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Refresh {
-    Hourly,
-    Daily { slot: u32 },
-    Sliced,
-    Static,
-}
-
-impl Refresh {
-    pub fn of(cadence: replay_data::cadence::Cadence) -> Refresh {
-        match cadence {
-            replay_data::cadence::Cadence::Hourly => Refresh::Hourly,
-            replay_data::cadence::Cadence::Daily(slot) => Refresh::Daily { slot },
-            replay_data::cadence::Cadence::Sliced => Refresh::Sliced,
-            replay_data::cadence::Cadence::Static => Refresh::Static,
-        }
-    }
-}
+pub use recording_format::{EpochEntry, Refresh};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct YearPage {
@@ -149,21 +132,8 @@ impl YearPage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EpochEntry {
-    pub first: Hour,
-    pub last: Hour,
-    pub offset: u64,
-    pub snapshot: u32,
-    pub changes: u32,
-    pub encoding: u8,
-    pub hour_index: u32,
-}
-
-impl EpochEntry {
-    pub fn stored(&self) -> u64 {
-        u64::from(self.snapshot) + u64::from(self.changes)
-    }
+pub fn stored(entry: &EpochEntry) -> u64 {
+    u64::from(entry.extent.stored)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,8 +209,7 @@ impl SummaryRows {
 }
 
 pub fn open(file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, crate::Refused> {
-    let _ = file;
-    Err(crate::Refused::new("format not in this build", "This BattlePlan cannot read recordings in the new format yet"))
+    Ok(Arc::new(crate::file::File::open(file)?))
 }
 pub fn kind_of(kind: replay_data::rows::Kind) -> Kind {
     use replay_data::rows::Kind as Row;

@@ -357,7 +357,7 @@ impl<'r> Ctx<'r> {
                 }
             }
         }
-        wanted.sort_unstable_by_key(|(.., entry)| entry.stored());
+        wanted.sort_unstable_by_key(|(.., entry)| crate::source::stored(entry));
         wanted.par_iter().with_max_len(1).for_each(|(run, column, entry)| {
             let _ = self.epoch(*run, *column, entry);
         });
@@ -408,7 +408,7 @@ impl<'r> Ctx<'r> {
                 next.push((item.run, item.column, entry));
             }
         }
-        next.sort_unstable_by_key(|(.., entry)| entry.stored());
+        next.sort_unstable_by_key(|(.., entry)| crate::source::stored(entry));
         next.dedup_by_key(|(run, column, entry)| (*run, *column, entry.first));
         for (run, column, entry) in next {
             if self.admit().is_err() {

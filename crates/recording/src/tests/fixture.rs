@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use recording_format::{Codec, Extent};
 use replay_data::scope::CaptureMode;
 
 use crate::clock::Clock;
@@ -474,14 +475,13 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
                 let cut = encode(points, kind, run.info.first, run.info.last, r, ceiling);
                 for (offset, epoch) in cut.iter().enumerate() {
                     let year = run.info.year_of(epoch.first);
+                    let stored = (epoch.snapshot.held() + epoch.changes.held()) as u32;
                     pages.entry((run.info.id, column, year)).or_default().epochs.push(EpochEntry {
                         first: epoch.first,
                         last: epoch.last,
-                        offset: offset as u64,
-                        snapshot: epoch.snapshot.held() as u32,
-                        changes: epoch.changes.held() as u32,
-                        encoding: 0,
-                        hour_index: 0,
+                        keys: epoch.snapshot.len() as u32,
+                        changes: epoch.changes.len() as u32,
+                        extent: Extent { offset: offset as u64, stored, raw: stored, codec: Codec::Packed, check: 0 },
                     });
                 }
                 epochs.insert((run.info.id, column), cut);
@@ -542,7 +542,7 @@ impl Source for Memory {
         {
             generation.move_to(*value);
         }
-        self.epochs.get(&(run, column)).and_then(|list| list.get(entry.offset as usize)).cloned().ok_or_else(|| io::Error::other("no such epoch"))
+        self.epochs.get(&(run, column)).and_then(|list| list.get(entry.extent.offset as usize)).cloned().ok_or_else(|| io::Error::other("no such epoch"))
     }
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {

@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 dataset.workspace = true
 rayon.workspace = true
+recording-format.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true

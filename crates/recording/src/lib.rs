@@ -4,6 +4,7 @@ mod cache;
 mod carry;
 mod cells;
 mod clock;
+mod file;
 mod ids;
 mod lanes;
 mod line;
@@ -23,7 +24,7 @@ use std::sync::Arc;
 
 pub use dataset::Facts;
 pub use dataset::live::{At, Frontier, Gap, Generation, LineId, Place, Reason, Revision, Standing};
-pub use replay_columnar::container::ReadAt;
+pub use recording_format::ReadAt;
 pub use replay_columnar::state::Kind;
 
 #[doc(hidden)]
