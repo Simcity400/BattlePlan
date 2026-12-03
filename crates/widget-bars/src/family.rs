@@ -91,10 +91,7 @@ impl Family for Bars {
     fn drawn(model: &BarsModel, layout: &BarsLayout) -> Vec<Drawn> {
         let spec = &model.spec.0;
     let chrome_caption = layout.caption.is_some() && !matches!(spec.form, crate::model::Form::Paired | crate::model::Form::StackedPair);
-    let list = (layout.caption.is_some() && spec.unranked.is_some())
-        .then(|| Drawn { subject: std::sync::Arc::from(""), fact: "ranking".into(), shown: widget_core::Shown::Withheld })
-        .into_iter()
-        .chain(spec.caption.as_ref().filter(|_| chrome_caption).map(|c| Drawn { subject: std::sync::Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) }));
+    let list = spec.caption.as_ref().filter(|_| chrome_caption).map(|c| Drawn { subject: std::sync::Arc::from(""), fact: "caption".into(), shown: widget_core::Shown::of(name_of(c).look) });
         layout
             .visible
             .iter()
@@ -146,14 +143,14 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         && !rows.iter().any(|r| r.tone == Tone::Positive)
         && let Some((_, label)) = placed.and_then(|p| p.entering.iter().find(|(k, _)| k == part))
     {
-        rows.push(TipRow::new(&**label, TipValue::NotRecorded(layout::ENTERING.to_owned())).tone(Tone::Positive));
+        rows.push(TipRow::new(&**label, TipValue::NotRecorded(layout::ENTERING.into())).tone(Tone::Positive));
     }
     let name = match (&facts.shape, target) {
         (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,
         _ => facts.name,
     };
     if let Some(TextValue::Pending(reason)) = name {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
+        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
     }
     let title = name.map(name_of).map(|f| f.drawn).unwrap_or_default();
     let note = model.spec.0.caption.as_ref().map(|c| name_of(c).spoken);
