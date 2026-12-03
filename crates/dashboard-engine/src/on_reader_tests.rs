@@ -284,7 +284,7 @@ fn named_cell(cell: &Cell) -> bool {
     }
 }
 
-fn named_differs(registration: Registration, old: &State, new: &State) -> Option<String> {
+fn named_differs(registration: Registration, old: &State, new: &State, resolved: &mut usize) -> Option<String> {
     let Route::Form(decl) = back::route(registration) else { return Some("not a form".to_owned()) };
     let naming = recorder_forms::named::naming_of(registration.name())?;
     if (old.table.columns(), &old.missing, &old.population) != (new.table.columns(), &new.missing, &new.population) {
@@ -298,11 +298,14 @@ fn named_differs(registration: Registration, old: &State, new: &State) -> Option
         if old_row.key != new_row.key {
             return Some(format!("row {} today, {} through the reader", old_row.key.as_str(), new_row.key.as_str()));
         }
-        let row_refused = naming.country.is_some_and(|country| matches!((country.row)(new_row.key.as_str()), recorder_forms::named::Row::Refused));
+        let row = naming.country.map(|country| (country.row)(new_row.key.as_str()));
+        let row_refused = matches!(row, Some(recorder_forms::named::Row::Refused));
+        let row_resolved = matches!(row, Some(recorder_forms::named::Row::Resolved));
         for ((column, was), now) in old.table.columns().iter().zip(&old_row.cells).zip(&new_row.cells) {
             let named = refused.iter().any(|key| *key == &*column.key) || (row_refused && naming.country_cell(&column.key));
             let missing_today = naming.country_cell(&column.key) && matches!(was, Cell::Text(TextValue::NotRecorded(_)));
             let same = if named { named_cell(now) } else { was == now || (missing_today && named_cell(now)) };
+            *resolved += usize::from(!named && was == now && (naming.resolves(&column.key) || (row_resolved && naming.country_cell(&column.key))));
             if !same {
                 return Some(format!("row {} column {}: today {was:?}, through the reader {now:?}", new_row.key.as_str(), column.key));
             }
@@ -569,6 +572,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut compared: BTreeMap<Today, usize> = BTreeMap::new();
     let mut windows_compared: BTreeMap<WindowToday, usize> = BTreeMap::new();
     let mut paged: BTreeMap<String, usize> = BTreeMap::new();
+    let mut resolved: BTreeMap<String, usize> = BTreeMap::new();
     let mut joined = 0usize;
     let mut returned: Vec<(u64, i32)> = Vec::new();
     for case in 0..6u64 {
@@ -626,7 +630,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                     },
                     Today::Named => match (baked[at].as_ref().and_then(|states| states.get(&hour)), new) {
                         (None, Err(Refusal::Gap(_))) => None,
-                        (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state),
+                        (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state, resolved.entry(registration.name().to_owned()).or_default()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
                     Today::Refused => match new {
@@ -660,6 +664,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
             println!("    {}", line(held));
         }
     }
+    println!("RESOLVED: name cells the reader resolved from a kept key or the row key and compared with today's, by dataset: {resolved:?}");
     println!("{HOLDERS_RETURNED}: at {} hours whose tag holders are recorded after an hour where they were not, the reader names rows today's store leaves not known: {returned:?}", returned.len());
     let report: Vec<String> = diffs.iter().filter(|(name, _)| open_of(name).is_none()).map(line).collect();
     assert!(report.is_empty(), "{} datasets outside OPEN read otherwise through the reader than today:\n{}", report.len(), report.join("\n"));

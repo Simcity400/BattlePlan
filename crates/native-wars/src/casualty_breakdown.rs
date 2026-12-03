@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Holders, Hour, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars, StateKey};
+use dataset::keyed::NameKey;
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::rows::{Population, count, reason};
 use dataset::{COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Identities, Shape, Shown, State};
@@ -73,6 +74,7 @@ pub const WAR_SEVERAL: &str = "~war:several";
 pub const WAR_NONE: &str = "~war:none";
 pub const WAR_UNREAD: &str = "~unread";
 const STATUS_OWNER: &str = "~status";
+const STATUS_NAME: &str = "Casualties status";
 pub const READ_IN_PART: &str = "The game's war casualty list was read only in part";
 pub const COUNTER_NOT_RECORDED: &str = "A war relation's casualties were not recorded at this hour";
 pub const ENDED_NOT_RECORDED: &str = "An ended war relation's final casualties were not recorded";
@@ -307,6 +309,24 @@ fn parts_cells(
     ]
 }
 
+fn war_name(key: &str) -> TextValue {
+    match key {
+        WAR_SEVERAL => known_text("Multiple wars"),
+        WAR_NONE => known_text("Ungrouped casualties"),
+        WAR_UNREAD => known_text("Unread war relations"),
+        _ => TextValue::NotRecorded(reason(NO_WAR_LABEL)),
+    }
+}
+
+pub fn named(_: &Facts, row: &str, _: Option<&NameKey>) -> Option<Vec<Cell>> {
+    let name = match row.split('/').collect::<Vec<&str>>().as_slice() {
+        [STATUS_OWNER] => known_text(STATUS_NAME),
+        [_, war] => war_name(war),
+        _ => return None,
+    };
+    Some(vec![Cell::Text(name), Cell::Empty, Cell::Empty])
+}
+
 fn parts_key(owner: &str, part: Option<&str>, parent: Option<&str>) -> RowKey {
     match (part, parent) {
         (None, _) => RowKey::new(owner),
@@ -500,7 +520,7 @@ impl CasualtyBreakdownFold {
                 STATUS_OWNER,
                 None,
                 None,
-                known_text("Casualties status"),
+                known_text(STATUS_NAME),
                 None,
                 None,
                 Value::NotRecorded(reason(why)),
@@ -654,12 +674,12 @@ impl CasualtyBreakdownFold {
                     },
                     Err(why) => Value::NotRecorded(reason(why)),
                 };
-                let (war_name, war_comp) = match bucket {
-                    WarBucket::War(_) => (TextValue::NotRecorded(reason(NO_WAR_LABEL)), None),
-                    WarBucket::Several => (known_text("Multiple wars"), Some(known_text(SEVERAL_WARS))),
-                    WarBucket::None => (known_text("Ungrouped casualties"), Some(known_text(NO_WAR))),
-                    WarBucket::Unread => (known_text("Unread war relations"), None),
+                let war_comp = match bucket {
+                    WarBucket::War(_) | WarBucket::Unread => None,
+                    WarBucket::Several => Some(known_text(SEVERAL_WARS)),
+                    WarBucket::None => Some(known_text(NO_WAR)),
                 };
+                let war_name = war_name(&war_key);
                 let rid = RowId::War(owner_rec.slot, owner_rec.ordinal, *bucket);
                 next.insert(rid);
                 let cells = parts_cells(&owner_str, Some(&war_key), None, war_name, None, None, war_val, war_comp, None);
@@ -673,7 +693,7 @@ impl CasualtyBreakdownFold {
                     &owner_str,
                     Some(WAR_UNREAD),
                     None,
-                    known_text("Unread war relations"),
+                    war_name(WAR_UNREAD),
                     None,
                     None,
                     Value::NotRecorded(reason(why)),

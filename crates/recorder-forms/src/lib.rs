@@ -82,7 +82,7 @@ pub fn kind_of(decl: &Decl, registration: Registration) -> FormKind {
 }
 
 pub(crate) enum Writer {
-    Chain { chain: ChainWriter, series: Option<SeriesWriter> },
+    Chain { chain: Box<ChainWriter>, series: Option<SeriesWriter> },
     Series(SeriesWriter),
     History(HistoryWriter),
     Log(LogWriter),
@@ -167,7 +167,7 @@ impl RecordedForms {
         match (kind_of(decl, registration), index(0)) {
             (_, None) => Writer::Withheld,
             (kind @ (FormKind::Totals | FormKind::Points), Some(cells)) if registration.chain() => {
-                let chain = ChainWriter::new(cells, index(1).unwrap_or(cells), kind == FormKind::Totals, descriptor, decl);
+                let chain = Box::new(ChainWriter::new(cells, index(1).unwrap_or(cells), kind == FormKind::Totals, descriptor, decl));
                 Writer::Chain { chain, series: index(2).map(SeriesWriter::new) }
             }
             (FormKind::Totals | FormKind::Points, Some(table)) => Writer::Series(SeriesWriter::new(table)),
@@ -281,7 +281,14 @@ impl RecordedForms {
                             bytes.clear();
                             fold.take_day(bytes);
                         }
-                        chain.hour(tables, fold.shown(), changed, first)?;
+                        let rekeyed = fold.keys_mut().map(dataset::keyed::Keyed::take_changed).unwrap_or_default();
+                        let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
+                        chain.hour(tables, fold.shown(), keys, changed, first)?;
+                        if let Some(keyed) = fold.keys_mut() {
+                            for gone in chain.gone() {
+                                keyed.forget(gone);
+                            }
+                        }
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);

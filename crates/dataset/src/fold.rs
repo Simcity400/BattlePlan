@@ -117,6 +117,14 @@ pub trait Fold: Send {
         let _ = out;
         false
     }
+
+    fn keys(&self) -> Option<&crate::keyed::Keyed> {
+        None
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut crate::keyed::Keyed> {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -661,6 +669,14 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.fold.changed(out)
+    }
+
+    fn keys(&self) -> Option<&crate::keyed::Keyed> {
+        self.fold.keys()
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut crate::keyed::Keyed> {
+        self.fold.keys_mut()
     }
 }
 

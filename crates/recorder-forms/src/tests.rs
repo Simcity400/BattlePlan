@@ -212,12 +212,17 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     let table = table_of(file, dir, name).expect("the form is declared");
     let (alive, values) = fields(file, dir, table, hour);
     let keys = file.keys(&dir.tables[table]).expect("keys read");
+    let name_key = crate::named::naming_of(name.split('?').next().unwrap_or(name)).and_then(crate::named::Naming::key).filter(|_| !totals).map(column_id);
     let mut rows: BTreeMap<Key, HeldRow> = BTreeMap::new();
     for (ordinal, living) in alive.iter().enumerate() {
         if !matches!(living, OwnedCell::Number(_)) {
             continue;
         }
         let key: Key = keys.key(ordinal as u32).expect("an assigned ordinal");
+        if Some(column_of(key)) == name_key {
+            dataset::keyed::NameKey::of(bytes_of(&values[0][ordinal])).expect("a kept name key reads");
+            continue;
+        }
         let rank = || if totals { number_of(&values[total_number(0) as usize][ordinal]).expect("a rank") as u64 } else { i64::from_le_bytes(bytes_of(&values[0][ordinal]).try_into().expect("a rank")) as u64 };
         let cell = || if totals { total_cell(&values, ordinal) } else { cells::cell(bytes_of(&values[0][ordinal])).expect("a cell reads") };
         rows.entry(row_of(key)).or_default().take(column_of(key), rank, cell);
@@ -529,7 +534,8 @@ fn carried(reader: &recording::Reader, at: &recording::At, form: FormId) -> reco
     batch.run(None).take(slot).unwrap_or_else(|why| panic!("form {} at hour {} is answered: {why:?}", form.0, at.hour))
 }
 
-fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, form: FormId, attrs: FormId) -> State {
+fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, name: &str, form: FormId, attrs: FormId) -> State {
+    let name_key = crate::named::naming_of(name.split('?').next().unwrap_or(name)).and_then(crate::named::Naming::key).map(column_id);
     let held = carried(reader, at, attrs);
     let recording::Carried::Table { columns: width, keys, cells: values } = &held.body else { panic!("a chain table's attributes are a table") };
     let row = keys.iter().position(|&key| key == ATTR_KEY).expect("the attributes row");
@@ -545,7 +551,11 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, for
     let mut rows: BTreeMap<Key, HeldRow> = BTreeMap::new();
     for (at, &key) in keys.iter().enumerate() {
         let bytes = read_bytes(&values[at]);
-        let rank = || i64::from_le_bytes(bytes.as_slice().try_into().expect("a rank")) as u64;
+        if Some(column_of(key)) == name_key {
+            dataset::keyed::NameKey::of(&bytes).expect("a kept name key reads");
+            continue;
+        }
+        let rank =|| i64::from_le_bytes(bytes.as_slice().try_into().expect("a rank")) as u64;
         let cell = || cells::cell(&bytes).expect("a cell reads");
         rows.entry(row_of(key)).or_default().take(column_of(key), rank, cell);
     }
@@ -794,7 +804,7 @@ fn a_union_form_read_across_a_load_equals_todays_fold_of_the_whole_line_at_every
                         if whole.rows.iter().any(|(key, _)| !own.contains(key.as_str())) {
                             from_earlier += 1;
                         }
-                        let got = carried_state(&reader, &reader_at(&reader, &line, hour), stretch.run, form, attrs);
+                        let got = carried_state(&reader, &reader_at(&reader, &line, hour), stretch.run, &dataset.name, form, attrs);
                         assert_eq!(got, shown(&dataset.name, &bake::shapes::state_of(&whole)), "case {case}, carried {carried_join}: {} at hour {hour} of session {}", dataset.name, stretch.run.0);
                     }
                     let last = bake::shapes::table_of(states.last().expect("a recorded hour"));
