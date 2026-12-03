@@ -1,7 +1,7 @@
 
 use replay_recording::schema::{schema, schema_at};
 use crate::native_columns::{RowCells, TableInput, table_hour};
-use replay_data::rows::{RowCodec, TABLE_COUNT, TableId, capture::Capture};
+use replay_data::rows::{RowCodec, TABLE_COUNT, TableId, TableRows, capture::Capture};
 use replay_columnar::{
     manifest::{self, Manifest, Section, Status},
     writer::{Dictionary as Strings, TableWriter},
@@ -78,6 +78,19 @@ impl Synthetic {
     }
 
     pub fn table<R: RowCodec>(&mut self, table: TableId, input: Input<'_, R>) -> io::Result<()> {
+        match input {
+            Input::Same { read, sample } => self.table_hour(table, TableInput::Same { read, sample }),
+            Input::Snapshot { rows, partial, read, sample } => self.table_hour(table, TableInput::Snapshot { rows: &Capture::new(rows), partial, read, sample }),
+            Input::Unavailable { reason, read, sample } => self.table_hour(table, TableInput::Unavailable { reason, read, sample }),
+            Input::NotRecorded { read, sample } => self.table_hour(table, TableInput::NotRecorded { read, sample }),
+        }
+    }
+
+    pub fn snapshot_rows(&mut self, table: TableId, rows: &TableRows, partial: Option<u32>, read: bool, sample: Sample) -> io::Result<()> {
+        rows.capture(|rows| self.table_hour(table, TableInput::Snapshot { rows, partial, read, sample }))
+    }
+
+    fn table_hour(&mut self, table: TableId, input: TableInput<'_>) -> io::Result<()> {
         let index = table.index();
         if self.written[index] {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{table:?} was already written this hour")));
@@ -89,15 +102,7 @@ impl Synthetic {
                 entry.insert(TableWriter::new(&schema_at(self.format)?[index][..held])?)
             }
         };
-        let written = match input {
-            Input::Same { read, sample } => table_hour(writer, &mut self.strings, &mut self.cells, TableInput::Same { read, sample }),
-            Input::Snapshot { rows, partial, read, sample } => {
-                let rows = Capture::new(rows);
-                table_hour(writer, &mut self.strings, &mut self.cells, TableInput::Snapshot { rows: &rows, partial, read, sample })
-            }
-            Input::Unavailable { reason, read, sample } => table_hour(writer, &mut self.strings, &mut self.cells, TableInput::Unavailable { reason, read, sample }),
-            Input::NotRecorded { read, sample } => table_hour(writer, &mut self.strings, &mut self.cells, TableInput::NotRecorded { read, sample }),
-        }?;
+        let written = table_hour(writer, &mut self.strings, &mut self.cells, input)?;
         self.statuses[index] = written.evidence.status;
         if written.evidence.read {
             self.read[index / 64] |= 1 << (index % 64);

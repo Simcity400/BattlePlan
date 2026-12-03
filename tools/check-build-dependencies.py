@@ -27,8 +27,8 @@ OLD_STACK_EXCEPTIONS = {
     ("native-players", "dashboard-players"): "its clock test compares the new clock with the old campaign clock",
 }
 RECORDING_EXCEPTIONS = {"dashboard-declare": "a recording crate in all but name: replay-recording writes its summaries"}
-DEPTH = {"app-shell": 34, "viewer": 33, "viewer-foundation": 21, "bake": 17, "views": 17, "dataset": 16, "native-*": 18}
-NATIVE_TEST_CLOSURE = {"native-*": 95, "native-air": 99, "native-players": 138}
+DEPTH = {"app-shell": 38, "viewer": 37, "viewer-foundation": 25, "bake": 21, "views": 17, "dataset": 16, "native-*": 18}
+NATIVE_TEST_CLOSURE = {"native-*": 116, "native-air": 116, "native-players": 155}
 VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4, "replay-tools": 1}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
 

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, CountryGameScoreRow, Field, Kind, LexicalTokenRow, List, Recorded, RowCodec, RowsVisit, SubjectRow, SunkShipEntry, SunkShipsRow, TableId, TableRows, TagHolderRow, TagNameRow};
+use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, CountryGameScoreRow, Field, Kind, LexicalTokenRow, List, Recorded, RowCodec, SubjectRow, SunkShipEntry, SunkShipsRow, TableId, TableRows, TagHolderRow, TagNameRow};
 use replay_journal::synthetic::{Input, Sample, Synthetic};
 use replay_recording::columnar_frames::Recording;
 use timeline::Span;
@@ -925,19 +925,16 @@ impl Generating {
     }
 }
 
-struct Put<'s> {
-    synthetic: &'s mut Synthetic,
-    table: TableId,
-    coverage: Coverage,
-}
-
-impl RowsVisit for Put<'_> {
-    type Output = ();
-
-    fn rows<R: RowCodec>(self, rows: &[R]) {
-        let coverage = if self.coverage == Coverage::Truncated && rows.is_empty() { Coverage::Complete } else { self.coverage };
-        put(self.synthetic, self.table, rows, coverage);
-    }
+fn put_rows(synthetic: &mut Synthetic, table: TableId, rows: &TableRows, coverage: Coverage) {
+    let sample = Sample::FromReadBit;
+    let written = match coverage {
+        Coverage::Complete => synthetic.snapshot_rows(table, rows, None, true, sample),
+        Coverage::Truncated if rows.is_empty() => synthetic.snapshot_rows(table, rows, None, true, sample),
+        Coverage::Truncated => synthetic.snapshot_rows(table, rows, Some(1), true, sample),
+        Coverage::Unavailable => synthetic.table::<TagNameRow>(table, Input::Unavailable { reason: WITHHELD, read: false, sample }),
+        Coverage::NotRecorded => synthetic.table::<TagNameRow>(table, Input::NotRecorded { read: false, sample }),
+    };
+    written.unwrap();
 }
 
 pub fn is_log(table: TableId) -> bool {
@@ -978,7 +975,7 @@ impl Generated {
             }
             let Some((rows, coverage)) = &table.written else { continue };
             let coverage = if planned { *coverage } else { Coverage::Complete };
-            rows.visit(Put { synthetic: &mut *synthetic, table: table.table, coverage });
+            put_rows(synthetic, table.table, rows, coverage);
             table.snapshotted = !planned;
         }
     }
