@@ -632,7 +632,7 @@ proptest! {
                 }
                 if inside {
                     let n = nodes.iter().find(|n| n.role == Role::ListItem && n.name == p.spoken.0).and_then(|n| n.value.clone()).unwrap();
-                    prop_assert_eq!(n.printed.as_str(), gap.reason.as_str(), "the lane's node at an hour inside a gap says the gap");
+                    prop_assert_eq!(n.printed.as_str(), widget_core::missing::RECORDING_GAP, "the lane's node at an hour inside a gap says the gap");
                 }
             }
         }
