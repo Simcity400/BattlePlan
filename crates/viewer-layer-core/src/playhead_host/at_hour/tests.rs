@@ -648,8 +648,20 @@ fn a_late_moves_read_gives_no_place_and_never_a_partial_one() {
     let mut composer = super::Composer::new(HourTables::new(reader, line, Arc::clone(&campaign.kinds), None), 0, vec![Box::new(Mover { province: None })], crate::layers::View::default());
     let generation = Generation::new(0);
     assert_eq!(composer.moved(0, &generation, None).err(), Some(Unread::NotReady), "nothing composed, nothing moved");
-    composer.compose(HOURS as Hour - 1, &generation, None).expect("the last hour is composed with no deadline");
-    assert_eq!(composer.moved(0, &generation, Some(clock.after(0))).err(), Some(Unread::NotReady), "a late read moves no counter");
+    let statuses: Vec<_> = (0..HOURS as Hour).map(|hour| campaign.old_mirror(TableId::Divisions, &[], true, hour).status()).collect();
+    let (mut quiet, mut start) = ((0, 0), 0);
+    for hour in 1..statuses.len() {
+        if statuses[hour] != statuses[hour - 1] || statuses[hour] != Some(replay_columnar::manifest::Status::Complete) {
+            start = hour;
+        }
+        if hour - start > quiet.1 - quiet.0 {
+            quiet = (start, hour);
+        }
+    }
+    let (from, to) = (quiet.0 as Hour, quiet.1 as Hour);
+    assert!(to - from >= 12, "the campaign holds a complete span of twelve hours with no standing change: {from} to {to}");
+    composer.compose(to, &generation, None).expect("the span's last hour is composed with no deadline");
+    assert_eq!(composer.moved(from, &generation, Some(clock.after(0))).err(), Some(Unread::NotReady), "a late read moves no counter");
     assert_eq!(composer.compose(10, &generation, Some(clock.after(0))), Err(Unread::NotReady));
     assert_eq!(composer.moved(0, &generation, None).err(), Some(Unread::NotReady), "after a late hour no stale places are given");
     let province = composer.layers()[0].moving().expect("the mover's province column").province;
