@@ -576,7 +576,7 @@ fn activating_rows_navigates_and_ctrl_c_copies_the_exact_value() {
     let withheld = ["event"];
     let held_back = cx.withholding(&withheld);
     let (pressed, _) = TableFamily::reduce(&m, &d.layout, &state, &Input::Press { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &held_back);
-    let (_, offered) = TableFamily::reduce(&m, &d.layout, &pressed, &Input::Release { at, over: Some(widget_core::Hit { target: target.clone(), rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &held_back);
+    let (_, offered) = TableFamily::reduce(&m, &d.layout, &pressed, &Input::Release { at, over: Some(widget_core::Hit { target, rect: scene_marks::Rect::default(), local: scene_marks::Point::default() }), button: Button::Primary }, &held_back);
     assert_eq!(offered, Vec::new(), "a row whose window the app cannot open here does not open it");
     let s = TableState { cell: Some("event".into()), ..s };
     let (_, intents) = TableFamily::reduce(&m, &d.layout, &s, &Input::Key { nav: Nav::Char('c'), mods: Mods { ctrl: true, ..Mods::default() }, time_ms: 0 }, &cx);
