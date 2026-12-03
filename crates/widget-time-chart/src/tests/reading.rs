@@ -31,7 +31,7 @@ fn the_reading_says_what_each_line_point_column_gap_and_end_label_shows() {
     let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 20), ..ChartState::default() }, 700.0, 300.0);
     let r = read(&m, &d.layout);
     let gap = m.gap_spans()[0].key.as_str().to_owned();
-    for (s, f, x) in [("A", "history", Shown::Exact), ("A", "history", Shown::Partial), ("A", "point", Shown::AtLeast), ("A", "end label", Shown::Exact), ("A", "head", Shown::Exact), (gap.as_str(), "gap", Shown::Missing)] {
+    for (s, f, x) in [("A", "history", Shown::Exact), ("A", "point", Shown::Exact), ("A", "end label", Shown::Exact), ("A", "head", Shown::Exact), (gap.as_str(), "gap", Shown::Missing)] {
         assert!(has(&r, s, f, x), "{s} {f} {x:?} in {r:?}");
     }
 
@@ -39,14 +39,14 @@ fn the_reading_says_what_each_line_point_column_gap_and_end_label_shows() {
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 30, at_least(12))]);
     let m = b.build().unwrap().into_model();
     let r = read(&m, &draw(&kit, &m, None, &ChartState::default(), 600.0, 240.0).layout);
-    assert!(has(&r, "A", "end label", Shown::AtLeast) && has(&r, "A", "head", Shown::AtLeast), "{r:?}");
+    assert!(has(&r, "A", "end label", Shown::Exact) && has(&r, "A", "head", Shown::Exact), "{r:?}");
 
     let mut b = TimeChartBuilder::stacked(H1936, H1936 + 200, "Factories", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 100, known(12))]);
     b.line("B", who("B", 1)).readings([(H1936, known(5)), (H1936 + 100, at_least(10))]);
     let m = b.build().unwrap().into_model();
     let r = read(&m, &draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0).layout);
-    assert!(has(&r, "stack", "column", Shown::Exact) && has(&r, "stack", "column", Shown::Partial), "{r:?}");
+    assert!(has(&r, "stack", "column", Shown::Exact) && !has(&r, "stack", "column", Shown::Withheld) && !has(&r, "stack", "column", Shown::Missing), "a stack with a partial part draws plain: {r:?}");
 
     let mut b = TimeChartBuilder::share(H1936, H1936 + 200, "Factories", Format::Integer);
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 100, known(-3))]);
@@ -67,7 +67,7 @@ fn words(d: &Drawn) -> Vec<u32> {
 }
 
 #[test]
-fn every_state_the_reading_reports_changes_the_scene() {
+fn every_missing_state_the_reading_reports_changes_the_scene_and_a_partial_head_draws_plain() {
     let kit = Kit::new();
     let head = |v: Value| {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + 30, "V", Format::Integer);
@@ -77,14 +77,14 @@ fn every_state_the_reading_reports_changes_the_scene() {
     let hover = ChartState { hover: Some(H1936 + 30), ..ChartState::default() };
     let exact = head(known(12));
     let base = draw(&kit, &exact, None, &hover, 600.0, 240.0);
-    for (v, shown) in [(Value::partial(Fixed::integer(12), reason("2 states unread"), Bound::Partial), Shown::Partial), (at_least(12), Shown::AtLeast)] {
+    for v in [Value::partial(Fixed::integer(12), reason("2 states unread"), Bound::Partial), at_least(12)] {
         let m = head(v);
         let d = draw(&kit, &m, None, &hover, 600.0, 240.0);
         let r = read(&m, &d.layout);
         for fact in ["end label", "head", "point"] {
-            assert!(has(&r, "A", fact, shown), "{fact} {shown:?} in {r:?}");
+            assert!(has(&r, "A", fact, Shown::Exact), "{fact} in {r:?}");
         }
-        assert_ne!(words(&d), words(&base), "a {shown:?} head is drawn apart from an exact one");
+        assert_eq!(words(&d), words(&base), "a partial head draws as the exact one");
     }
 
     let gapped = |gap: bool| {
@@ -154,12 +154,12 @@ fn the_kit_holds_facts_two_identical_panels_could_both_get_wrong() {
     b.line("A", who("A", 0)).readings([(H1936, known(10)), (H1936 + 100, known(12))]);
     let without_b = b.build().unwrap().into_model();
     let drawn = |p: &widget_core::Panel<TimeChart>| p.drawn().into_iter().map(|d| (d.subject.to_string(), d.fact, d.shown)).collect::<Vec<_>>();
-    let partial_head = |p: &widget_core::Panel<TimeChart>| if has(&drawn(p), "A", "end label", Shown::AtLeast) { Ok(()) } else { Err(format!("{:?}", drawn(p))) };
+    let partial_head = |p: &widget_core::Panel<TimeChart>| if has(&drawn(p), "A", "end label", Shown::Exact) { Ok(()) } else { Err(format!("{:?}", drawn(p))) };
     let gap_missing = |p: &widget_core::Panel<TimeChart>| if drawn(p).iter().any(|x| x.1 == "gap" && x.2 == Shown::Missing) { Ok(()) } else { Err(format!("{:?}", drawn(p))) };
     let no_b = |p: &widget_core::Panel<TimeChart>| if drawn(p).iter().any(|x| x.0 == "B") || !drawn(p).iter().any(|x| x.0 == "A") { Err(format!("{:?}", drawn(p))) } else { Ok(()) };
     let facts: Vec<widget_core::testing::Expected<'_, TimeChart>> = vec![
         widget_core::testing::Expected {
-            name: "a step that makes the head partial draws its end label at least",
+            name: "a step that makes the head partial draws its end label plain",
             steps: vec![step(m0.clone()), step(partial)],
             holds: &partial_head,
         },
@@ -199,7 +199,7 @@ impl widget_core::ArtAtlas for Placed {
 }
 
 #[test]
-fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
+fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     let kit = Kit::new();
     let m = crowded();
     let body = Rect::new(0.0, 0.0, 800.0, 260.0);
@@ -215,8 +215,8 @@ fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
         let picture = |t: ChartTarget| TimeChart::tooltip(&m, &l, &t, None).map(|tip| tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded(x) if x.contains("picture not available")))).unwrap_or(false);
         (has(&r, "GER", "flag", Shown::Missing), series.contains("GER picture not available"), picture(ChartTarget::Label(RowKey::from("GER"))), has(&r, "m1", "icon", Shown::Missing), picture(ChartTarget::Marker(RowKey::from("m1"))))
     };
-    assert_eq!(named(&kit.cx()), (true, true, true, true, true), "art with no picture is named in the reading, the series node and both tooltips");
-    assert_eq!(named(&kit.cx().with_art(&Placeholder)), (true, true, true, true, true), "art held only as a placeholder is named");
+    assert_eq!(named(&kit.cx()), (true, false, false, true, false), "art with no picture is reported in the reading and never said in the series node or a tooltip");
+    assert_eq!(named(&kit.cx().with_art(&Placeholder)), (true, false, false, true, false), "art held only as a placeholder is reported the same way");
     assert_eq!(named(&kit.cx().with_art(&Placed)), (false, false, false, false, false), "placed art needs no name");
 }
 

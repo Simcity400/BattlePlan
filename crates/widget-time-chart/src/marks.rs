@@ -227,8 +227,8 @@ fn tlabel_key(hour: i32) -> Key {
 
 pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     if l.lines.is_empty() && l.gaps.is_empty() {
-        let said = Nothing { said: model.spec().empty.as_deref(), detail: None, ranked: false };
-        nothing("time-chart", model.hour(), &said, (&[], &[]), l.body, cx, out);
+        let said = Nothing { said: model.spec().empty.as_deref(), ranked: false };
+        nothing("time-chart", model.hour(), &said, l.body, cx, out);
         return;
     }
     let slots = declare_all(l, cx, out);
@@ -304,12 +304,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
                 let Some(tail_slot) = slots.tail(t.anchor, line.opacity) else { continue };
                 out.group(Key::of(("tc", "g", "tail", line.key.as_str())), line.stamp, |out| {
                     out.b.select_slot(tail_slot);
-                    let ink = if crate::facts::qualified(t.shown) {
-                        line.colour.with_alpha(cx.styles.time_chart.secondary_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX))
-                    } else {
-                        line.colour
-                    };
-                    out.b.line(line_key(line).child("tail"), (Point::new(0.0, t.y), Point::new(1.0, t.y)), line.width, ink);
+                    out.b.line(line_key(line).child("tail"), (Point::new(0.0, t.y), Point::new(1.0, t.y)), line.width, line.colour);
                 });
             }
         }
@@ -383,7 +378,7 @@ fn unread(l: &ChartLayout, words: &ShapedText, cx: &Ctx<'_>, out: &mut Out<Chart
     let st = &cx.styles.time_chart;
     let plot = l.plot;
     let k = Key::of(("tc", "unread"));
-    out.b.hatch(k, plot, &hatch(cx, 0.0));
+    out.b.rect(k, plot, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)));
     if plot.width() >= words.width + st.gap_label_gap {
         out.b.text(k.child("words"), Point::new(plot.x0 + st.gap_label_gap, (plot.y0 + st.gap_label_gap + words.ascent).round()), words, cx.ink(st.missing_ink));
     }
@@ -463,11 +458,6 @@ fn label_marks(e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let row = (-f32::midpoint(h, 0.0), h);
     let x = label_x(e, cx).1;
     out.b.text(k.child("value"), Point::new(x.round(), baseline(row.0, row.1, &e.value)), &e.value, e.value_ink);
-    if crate::facts::qualified(e.shown) {
-        let tab = &cx.styles.table;
-        let tx = (x + e.value.width + cx.styles.bars.partial_tab_gap).round();
-        out.b.hatch(k.child("partial"), Rect::from_size(tx, (-f32::midpoint(tab.partial_tab_h, 0.0)).round(), tab.partial_tab_w, tab.partial_tab_h), &hatch(cx, 0.0));
-    }
 }
 
 fn legend_entries(out: &mut Out<ChartTarget>, rect: Rect, entries: &[LegendEntry], placed: &[(ChartTarget, Rect)], note: Option<&str>, cx: &Ctx<'_>) {
@@ -529,8 +519,7 @@ fn dots(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget>
         let Some(dot) = dots.next() else { break };
         out.b.select_slot(*dot);
         let r = st.end_dot_radius + f32::midpoint(st.end_dot_ring, 0.0);
-        let (fill, ring) = if crate::facts::qualified(h.shown) { (Color::TRANSPARENT, line.colour) } else { (line.colour, cx.ink(st.mark_ring)) };
-        out.b.rect(Key::of(("tc", "dot", line.key.as_str())).child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(fill).radius(r).stroke(st.end_dot_ring, ring));
+        out.b.rect(Key::of(("tc", "dot", line.key.as_str())).child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(line.colour).radius(r).stroke(st.end_dot_ring, cx.ink(st.mark_ring)));
     }
 }
 
@@ -543,10 +532,7 @@ fn hover(l: &ChartLayout, slots: &Slots, cx: &Ctx<'_>, out: &mut Out<ChartTarget
     for (d, slot) in h.dots.iter().zip(&slots.halos) {
         out.b.select_slot(*slot);
         let r = st.hover_halo + f32::midpoint(st.end_dot_ring, 0.0);
-        let partial = crate::facts::qualified(d.shown);
-        let fill = if partial { Color::TRANSPARENT } else { d.colour };
-        let ring = if partial { d.colour } else { cx.ink(st.mark_ring) };
-        out.b.rect(Key::of(("tc", "halo", d.key.as_str())).child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(fill).radius(r).stroke(st.end_dot_ring, ring));
+        out.b.rect(Key::of(("tc", "halo", d.key.as_str())).child("dot"), Rect::new(-r, -r, r, r), &RectStyle::fill(d.colour).radius(r).stroke(st.end_dot_ring, cx.ink(st.mark_ring)));
     }
 }
 
@@ -561,11 +547,7 @@ struct Scratch {
 }
 
 fn piece_shown(sum: &Summary) -> Option<Shown> {
-    match (sum.has_value(), sum.is_partial()) {
-        (false, _) => None,
-        (true, true) => Some(Shown::Partial),
-        (true, false) => Some(Shown::Exact),
-    }
+    sum.has_value().then_some(Shown::Exact)
 }
 
 fn darkened(model: &TimeChartModel, lo: u64, hi: u64, sum: Summary) -> Summary {
@@ -627,7 +609,6 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
     out.b.join(gk);
     let mut n = 0u32;
     let pieces = &scratch.pieces;
-    let partial = line.colour.with_alpha(cx.styles.time_chart.secondary_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX));
     let mut run: Option<(Point, f32, Color)> = None;
     let mut lone: Option<(Point, Color)> = None;
     for p in pieces.iter() {
@@ -638,7 +619,7 @@ fn line_chunk(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, chunk: 
             prev = None;
             continue;
         }
-        let ink = if piece_shown(&sum) == Some(Shown::Partial) { partial } else { line.colour };
+        let ink = line.colour;
         let (lo, hi) = (sum.drawn_min(), sum.drawn_max());
         let flat = lo == hi;
         match prev.filter(|_| !sum.breaks_before()) {
@@ -723,7 +704,6 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
             (a < z).then_some((a, z))
         })
         .collect();
-    let partial = line.colour.with_alpha(cx.styles.time_chart.secondary_opacity * f32::from(line.colour.a()) / f32::from(u8::MAX));
     let gk = line_key(line).child("sparse");
     out.b.select_slot(slot);
     out.b.join(gk);
@@ -850,7 +830,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
         if a >= z {
             return;
         }
-        let Some(Reading::Value { bound, .. }) = reading else {
+        let Some(Reading::Value { .. }) = reading else {
             drawer.break_run(out);
             return;
         };
@@ -858,7 +838,7 @@ fn sparse_line(model: &TimeChartModel, l: &ChartLayout, line: &LinePlace, slot: 
             drawer.break_run(out);
             return;
         };
-        let ink = if bound.is_some() { partial } else { line.colour };
+        let ink = line.colour;
         let mut cur = a;
         for &(ga, gz) in &gaps {
             if gz <= cur {
@@ -910,13 +890,17 @@ fn columns(raws: &mut [Raw<'_>], shift: u32, b: u64, sums: &[Summary], share: bo
     columns(raws, k, (b << 1) + 1, &right, share, out, cols);
 }
 
-fn column_shown(col: &[Summary], share: bool, (known, held): (bool, bool)) -> Option<Shown> {
-    composition(col, share, known, held).map(|c| match c {
+fn shown_of(c: Composition, share: bool) -> Shown {
+    match c {
         Composition::Exact => Shown::Exact,
+        Composition::Partial if !share => Shown::Exact,
         Composition::Dark | Composition::Missing => Shown::Missing,
-        Composition::Partial | Composition::Varies => Shown::Partial,
-        Composition::Negative | Composition::ZeroTotal | Composition::Incomplete => Shown::Withheld,
-    })
+        Composition::Partial | Composition::Varies | Composition::Negative | Composition::ZeroTotal | Composition::Incomplete => Shown::Withheld,
+    }
+}
+
+fn column_shown(col: &[Summary], share: bool, (known, held): (bool, bool)) -> Option<Shown> {
+    composition(col, share, known, held).map(|c| shown_of(c, share))
 }
 
 struct Columns {
@@ -1027,9 +1011,9 @@ struct Knot {
     up: bool,
 }
 
-fn knots(col: &[Summary], share: bool, known: (bool, bool), out: &mut Vec<Option<Knot>>) -> Option<Shown> {
-    let shown = column_shown(col, share, known);
-    let gap = shown != Some(Shown::Exact);
+fn knots(col: &[Summary], share: bool, (known, held): (bool, bool), out: &mut Vec<Option<Knot>>) -> Option<Composition> {
+    let made = composition(col, share, known, held);
+    let gap = made.map(|c| shown_of(c, share)) != Some(Shown::Exact);
     let total: f64 = if share { col.iter().filter(|v| v.has_value()).map(|v| f64::from(v.last)).sum() } else { 1.0 };
     let (mut up, mut down) = (0.0f64, 0.0f64);
     for sum in col {
@@ -1040,7 +1024,7 @@ fn knots(col: &[Summary], share: bool, known: (bool, bool), out: &mut Vec<Option
             Knot { bottom: bottom as f32, top: top as f32, up: v >= 0.0 }
         }));
     }
-    shown
+    made
 }
 
 type Span = (f32, f32, BandEdges);
@@ -1060,16 +1044,18 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Key, o
     let width = model.keys().len();
     let mut at: Vec<Option<Knot>> = Vec::with_capacity(cols.len());
     let mut cells: Vec<(f32, f32, bool)> = Vec::with_capacity(spans.len());
-    let mut unknown: Vec<(f32, f32)> = Vec::new();
+    let mut unknown: Vec<(f32, f32, bool)> = Vec::new();
     for (p, &(a, z)) in spans.iter().enumerate() {
         let x0 = a as f32 - o;
         let x1 = z.min(l.covered) as f32 - o;
-        let shown = knots(&cols[p * width..(p + 1) * width], share, known[p], &mut at);
+        let made = knots(&cols[p * width..(p + 1) * width], share, known[p], &mut at);
+        let shown = made.map(|c| shown_of(c, share));
         cells.push((x0, x1, shown == Some(Shown::Exact)));
-        if own.contains(&p) && matches!(shown, Some(Shown::Partial | Shown::Missing | Shown::Withheld)) {
+        if own.contains(&p) && matches!(shown, Some(Shown::Missing | Shown::Withheld)) {
+            let dark = made == Some(Composition::Dark);
             match unknown.last_mut() {
-                Some(u) if u.1 == x0 => u.1 = x1,
-                _ => unknown.push((x0, x1)),
+                Some(u) if u.1 == x0 && u.2 == dark => u.1 = x1,
+                _ => unknown.push((x0, x1, dark)),
             }
         }
     }
@@ -1131,9 +1117,15 @@ fn stack_chunk(model: &TimeChartModel, l: &ChartLayout, chunk: u64, time: Key, o
     if !unknown.is_empty() {
         out.b.select_slot(time);
         out.b.join(gk.child("unknown"));
-        let ground = hatch(cx, 0.0);
-        for (a, z) in unknown {
-            out.b.hatch(next(gk, &mut keys), Rect::new(a, l.plot.y0, z, l.plot.y1), &ground);
+        let gap = hatch(cx, 0.0);
+        let ground = RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground));
+        for (a, z, dark) in unknown {
+            let r = Rect::new(a, l.plot.y0, z, l.plot.y1);
+            if dark {
+                out.b.hatch(next(gk, &mut keys), r, &gap);
+            } else {
+                out.b.rect(next(gk, &mut keys), r, &ground);
+            }
         }
         out.b.end_join();
     }
@@ -1208,10 +1200,7 @@ fn semantics(model: &TimeChartModel, l: &ChartLayout, out: &mut Out<ChartTarget>
     let name = format!("{}: {n} series, {range}", spec.measure);
     let chart = out.node(Node::new(Key::of(("tc", "chart")), Role::Chart, l.plot).name(name).hour(l.hour));
     for line in &l.lines {
-        let spoken = match l.labels.iter().find(|e| e.key == line.key).and_then(|e| e.unshown.as_deref()) {
-            Some(short) => format!("{}, {}", line.spoken.spoken, crate::facts::unshown_said(short)),
-            None => line.spoken.spoken.clone(),
-        };
+        let spoken = line.spoken.spoken.clone();
         let mut node = Node::new(Key::of(("tc", "series-node", line.key.as_str())), Role::Series, l.plot).parent(chart).name(line.spoken.name.clone()).value(line.spoken.printed.clone(), spoken);
         if let Some(h) = line.spoken.hour {
             node = node.hour(h);
