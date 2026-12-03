@@ -70,6 +70,7 @@ pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_harness::Shot, Str
 pub const PRESS_FRAMES: u32 = 8;
 
 pub struct Run<'a> {
+    pub woken: &'a Woken,
     pub script: &'a Path,
     pub shot: Option<&'a Path>,
     pub snapshot: Option<&'a Path>,
@@ -117,7 +118,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
         let mut dt = dt;
         loop {
             let end = crate::input::turn_end(events);
-            let input = FrameInput { dt, redraw: false, pixels_per_point: run.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
+            let input = FrameInput { dt, redraw: run.woken.take(), pixels_per_point: run.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
             let turned = if failing.get() > 0 {
                 failing.set(failing.get() - 1);
                 shell.turn(input, window, |_| None).0
@@ -257,6 +258,16 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
-pub fn quiet() -> Arc<dyn Fn() + Send + Sync> {
-    Arc::new(|| {})
+#[derive(Default)]
+pub struct Woken(Arc<std::sync::atomic::AtomicBool>);
+
+impl Woken {
+    pub fn wake(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let woken = Arc::clone(&self.0);
+        Arc::new(move || woken.store(true, std::sync::atomic::Ordering::Release))
+    }
+
+    fn take(&self) -> bool {
+        self.0.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
 }

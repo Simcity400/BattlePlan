@@ -205,7 +205,7 @@ fn cache_keys_vary_each_field_independently_and_evict_cleanly() {
     .into_iter()
     .enumerate()
     {
-        cache.insert(key.clone(), idx as u32 + 1);
+        cache.insert(key.clone(), idx as u32 + 1, 1);
     }
     assert_eq!(cache.len(), 10);
     assert_ne!(base.interface_key(), diff_art.interface_key());
@@ -236,8 +236,8 @@ fn cache_keys_vary_each_field_independently_and_evict_cleanly() {
         (diff_lang.interface_key(), "german"),
         (diff_art.interface_key(), "other art"),
     ]);
-    bounded.insert(base.clone(), 1);
-    bounded.insert(diff_window.clone(), 2);
+    bounded.insert(base.clone(), 1, 1);
+    bounded.insert(diff_window.clone(), 2, 1);
     let mut dropped = bounded.drop_unused_interfaces(&mut interfaces, &diff_lang.interface_key());
     dropped.sort_unstable();
     assert_eq!(dropped, ["other art"], "an interface no cached window uses leaves with the windows");
@@ -1670,4 +1670,241 @@ fn ensure_assets_retries_upload_after_missing_deferred_texture_is_restored() {
     };
     window.ensure_assets(&gpu, &layers, &only_extra2).unwrap();
     assert_eq!(window.textures.page_count(), initial_pages + 2);
+}
+
+
+const PARITY: u8 = 2;
+
+fn over(ground: [u8; 4], layer: &[u8]) -> [u8; 4] {
+    let alpha = u32::from(layer[3]);
+    let mut out = [0, 0, 0, u8::MAX];
+    for channel in 0..3 {
+        let under = (u32::from(ground[channel]) * (255 - alpha) + 127) / 255;
+        out[channel] = (u32::from(layer[channel]) + under).min(255) as u8;
+    }
+    out
+}
+
+fn filled(device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2], ground: [u8; 4]) -> wgpu::Texture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("game window ground"),
+        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let [r, g, b, a] = ground.map(|value| f64::from(value) / 255.0);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("game window ground"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    }));
+    queue.submit([encoder.finish()]);
+    texture
+}
+
+fn read_frame(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
+    let mut bytes = read_texture(device, queue, texture, 4).unwrap();
+    for pixel in bytes.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    bytes
+}
+
+fn pixel(frame: &[u8], width: u32, x: i32, y: i32) -> [u8; 4] {
+    let at = ((y * width as i32 + x) * 4) as usize;
+    [frame[at], frame[at + 1], frame[at + 2], frame[at + 3]]
+}
+
+#[test]
+fn windows_are_admitted_by_bytes_and_the_oldest_leaves_first() {
+    let key = |window: &str| cache_key("src", "rev-1", "game", "user", "", "english", window);
+    let mut cache: WindowCache<&str> = WindowCache::new(100);
+    assert!(cache.insert(key("a"), "a", 60).is_empty());
+    assert!(cache.insert(key("b"), "b", 30).is_empty());
+    assert_eq!(cache.bytes(), 90);
+    assert_eq!(cache.insert(key("c"), "c", 50), ["a"], "the oldest window leaves to make room");
+    assert_eq!(cache.bytes(), 80);
+    assert_eq!(cache.reweigh(&key("b"), 70), ["c"], "a window that grew keeps its place and sheds the others");
+    assert_eq!(cache.bytes(), 70);
+    assert_eq!(cache.insert(key("d"), "d", 200), ["b"], "the cache never evicts the window it is admitting");
+    assert_eq!(cache.bytes(), 200);
+    assert_eq!(cache.remove(&key("d")), Some("d"));
+    assert_eq!(cache.bytes(), 0);
+    let refusal = over_budget("tank_designer", 200, 100);
+    assert!(refusal.contains("tank_designer") && refusal.contains("200") && refusal.contains("100"), "{refusal}");
+}
+
+#[test]
+fn a_panel_draws_a_native_effect_into_the_frame_as_its_bitmap_lays_over_the_ground() {
+    let fixture = SyntheticModFixture::create(SYNTHETIC_BUTTON_SHADER);
+    let (_guard, device, queue) = gpu::device();
+    let gpu = GpuContext::from_device(device.clone(), queue.clone());
+    let plate = dds::Texture::from_rgba8(Rgba8Image {
+        width: 24,
+        height: 16,
+        pixels: synthetic_plate_rgba(),
+    });
+    let textures = IconTextures::new(gpu.device(), gpu.queue(), &[plate]).unwrap();
+    let lazy = LazyTextures::new();
+    let effect = compiled_wgsl_effect(&fixture.layers, b"gfx/FX/buttonstate.shader");
+    let batch = plate_batch(Arc::clone(&effect), 24.0, 16.0);
+    for scale in [1.25, 1.5] {
+        let mut bitmap_pass = SpritePass::new(gpu.device(), gpu.queue(), &textures, &lazy, OUTPUT_FORMAT).unwrap();
+        let (bitmap, pixels) = render_batch_pixels(&gpu, &mut bitmap_pass, &batch, [24, 16], scale).unwrap();
+        let composition = Arc::new(Composition {
+            batch: batch.clone(),
+            logical_size: [24, 16],
+            extent_origin: [0, 0],
+            textures: textures.clone(),
+            lazy: Arc::clone(&lazy),
+            effects: vec![Arc::clone(&effect)],
+            title: None,
+            read_hour: None,
+            art_from_current_install: true,
+            art_label: None,
+            regions: Vec::new(),
+            warnings: Vec::new(),
+            text: Vec::new(),
+            placeholders: Vec::new(),
+        });
+        let mut panel = Panel::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm, composition).unwrap();
+        let ground = [200, 60, 30, 255];
+        let target = [64, 48];
+        let frame = filled(&device, &queue, target, ground);
+        queue.submit(panel.prepare(&device, &queue, scale).unwrap());
+        assert_eq!(panel.pixels(scale).unwrap(), pixels);
+        let origin = [17, 9];
+        let mut encoder = device.create_command_encoder(&Default::default());
+        panel
+            .render(&mut encoder, &frame.create_view(&Default::default()), origin, [0, 0, target[0], target[1]], target)
+            .unwrap();
+        queue.submit([encoder.finish()]);
+        let drawn = read_frame(&device, &queue, &frame);
+        let mut translucent = 0;
+        for y in 0..target[1] as i32 {
+            for x in 0..target[0] as i32 {
+                let (lx, ly) = (x - origin[0], y - origin[1]);
+                let inside = lx >= 0 && ly >= 0 && lx < pixels[0] as i32 && ly < pixels[1] as i32;
+                let want = if inside {
+                    let from = ((ly * pixels[0] as i32 + lx) * 4) as usize;
+                    translucent += usize::from(bitmap[from + 3] > 0 && bitmap[from + 3] < 255);
+                    over(ground, &bitmap[from..from + 4])
+                } else {
+                    ground
+                };
+                let got = pixel(&drawn, target[0], x, y);
+                for channel in 0..3 {
+                    assert!(
+                        got[channel].abs_diff(want[channel]) <= PARITY,
+                        "at {scale}x, pixel ({x}, {y}): drawn {got:?}, bitmap over ground {want:?}"
+                    );
+                }
+            }
+        }
+        assert!(translucent > 0, "the plate's translucent edge is blended at {scale}x");
+        assert!(panel.bytes().gpu > 0 && panel.bytes().cpu > 0);
+    }
+}
+
+#[test]
+fn a_composed_window_keeps_its_regions_text_and_placeholders_on_the_art_it_draws() {
+    let fixture = SyntheticModFixture::create(SYNTHETIC_BUTTON_SHADER);
+    let (_guard, device, queue) = gpu::device();
+    let service = Service::in_frame(device.clone(), queue.clone(), wgpu::TextureFormat::Bgra8Unorm);
+    let cancel = AtomicBool::new(false);
+    let tips = BTreeMap::new();
+    let scroll = BTreeMap::new();
+    let params = |scale: f32| RenderParams {
+        window_name: "mod_only_panel",
+        scale,
+        read_hour: Some(7),
+        art_from_current_install: true,
+        close_paths: &["close_button"],
+        tooltip_overrides: &tips,
+        extra_warnings: Vec::new(),
+        admitted_gen: None,
+        scroll: &scroll,
+    };
+    let composed = |service: &Service, scale: f32| {
+        service.compose_from_layers(
+            fixture.key("mod_only_panel"),
+            &fixture.layers,
+            params(scale),
+            &cancel,
+            |_| Ok(Prepared::uncached(Assets::default(), "recorded value")),
+            |root, _, _, _, instance, _, _| super::compose::disable_by_name(instance, root, "close_button"),
+            |plan, _, _, _, _, _, value| {
+                plan.text("mod_only_panel", "Value", Ok((*value).to_owned()));
+                plan.placeholder("mod_only_panel/flag", Some([40.0, 10.0, 8.0, 6.0]), "Flag", "the target's flag", "not recorded");
+                Ok(())
+            },
+        )
+    };
+    let composition = composed(&service, 1.5).unwrap();
+    let close = composition.regions.iter().find(|region| region.path.ends_with("close_button")).unwrap().clone();
+    assert_eq!(close.rect, [0.0, 0.0, 24.0, 16.0], "the region sits on the art at the panel's geometric origin");
+    assert!(close.close && close.disabled, "{close:?}");
+    let [ex, ey] = composition.extent_origin.map(|value| value as f32);
+    let flag = composition.placeholders.iter().find(|placeholder| placeholder.label == "Flag").unwrap();
+    assert_eq!(flag.rect, [40.0 - ex, 10.0 - ey, 8.0, 6.0], "a placeholder moves with the regions");
+    assert!(composition.regions.iter().any(|region| region.path == "mod_only_panel/flag" && region.disabled && region.rect == flag.rect));
+    let text: Vec<_> = composition.text.iter().map(|entry| (entry.label.as_str(), entry.value.as_deref(), entry.missing.as_deref())).collect();
+    assert_eq!(text, [("Value", Some("recorded value"), None), ("Flag", None, Some("the target's flag: not recorded"))]);
+    assert_eq!(composition.read_hour, Some(7));
+    assert_eq!(composition.art_label.as_deref(), Some(ART_FROM_CURRENT_INSTALL));
+    assert_eq!(service.census().windows, 1);
+    assert!(service.census().window_bytes > 0);
+
+    let mut panel = Panel::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm, Arc::new(composition)).unwrap();
+    let ground = [12, 34, 56, 255];
+    let target = [80, 60];
+    let frame = filled(&device, &queue, target, ground);
+    queue.submit(panel.prepare(&device, &queue, 1.5).unwrap());
+    let origin = [6, 4];
+    let mut encoder = device.create_command_encoder(&Default::default());
+    panel
+        .render(&mut encoder, &frame.create_view(&Default::default()), origin, [0, 0, target[0], target[1]], target)
+        .unwrap();
+    queue.submit([encoder.finish()]);
+    let drawn = read_frame(&device, &queue, &frame);
+    let centre = [origin[0] + (12.0 * 1.5) as i32, origin[1] + (8.0 * 1.5) as i32];
+    assert_ne!(pixel(&drawn, target[0], centre[0], centre[1])[..3], ground[..3], "the close region's centre lands on the drawn button");
+    assert_eq!(pixel(&drawn, target[0], origin[0] - 1, centre[1])[..3], ground[..3], "nothing is drawn left of the panel");
+
+    let bitmap = Service {
+        cache: Mutex::new(CacheState::default()),
+        gpu: Mutex::new(Some(GpuContext::from_device(device.clone(), queue.clone()))),
+    }
+    .render_composed_from_layers(
+            fixture.key("mod_only_panel"),
+            &fixture.layers,
+            params(1.5),
+            &cancel,
+            |_| Ok(Prepared::uncached(Assets::default(), "recorded value")),
+            |root, _, _, _, instance, _, _| super::compose::disable_by_name(instance, root, "close_button"),
+            |_, _, _, _, _, _, _| Ok(()),
+        )
+        .unwrap();
+    let trimmed = bitmap.regions.iter().find(|region| region.path.ends_with("close_button")).unwrap();
+    assert_eq!(trimmed.rect[2..], close.rect[2..]);
+    assert!(trimmed.rect[0] <= close.rect[0] && trimmed.rect[1] <= close.rect[1], "the bitmap's trim moves its regions by the transparent edge it cut: {:?}", trimmed.rect);
+
+    let tight = Service::in_frame(device.clone(), queue.clone(), wgpu::TextureFormat::Bgra8Unorm).budgeted(1);
+    let refused = composed(&tight, 1.0).err().unwrap();
+    assert!(matches!(&refused, GameWindowError::Refused(text) if text.contains("bytes of art")), "{refused:?}");
+    assert_eq!(tight.census().windows, 0);
 }
