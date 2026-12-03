@@ -121,7 +121,7 @@ impl DumpHead {
     }
 
     pub(crate) fn lines(&self) -> Vec<String> {
-        let (now, peak, _) = self.side.entry().playhead().held();
+        let (now, peak, _) = self.side.playhead_entry().map(|entry| entry.playhead().held()).unwrap_or_default();
         let held = self.side.views().held();
         let megabytes = |bytes: usize| bytes as f64 / 1e6;
         vec![

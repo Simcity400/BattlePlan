@@ -32,14 +32,14 @@ pub(super) fn aircraft_make(document: &Document) -> Box<dyn Layer> {
 pub(super) fn give(layer: &dyn Layer, side: &crate::playhead_host::MapSide, document: &Document, choice: &Choice) -> io::Result<()> {
     let recording = crate::playhead_host::views::Recording { branch: document.playback.branch() };
     if let Some(ships) = layer.any().downcast_ref::<Ships>() {
-        ships.set_source(Arc::clone(side.entry()), recording)?;
+        ships.set_source(Arc::clone(side.older_playhead()?), recording)?;
         ships.set_vision(choice.clone(), document.vision(choice)?);
         if let Some(hour) = document.frame().ok().map(|frame| frame.hour).filter(|_| ships.drawn()) {
             let _ = ships.rosters().wait(hour, WAIT);
         }
     }
     if let Some(aircraft) = layer.any().downcast_ref::<Aircraft>() {
-        aircraft.rebuilt().set_source(Arc::clone(side.entry()), recording, (choice.clone(), None))?;
+        aircraft.rebuilt().set_source(Arc::clone(side.older_playhead()?), recording, (choice.clone(), None))?;
     }
     Ok(())
 }

@@ -236,6 +236,10 @@ impl HourTables {
         &self.mirrors
     }
 
+    pub fn lend(&mut self, mirrors: &mut Arc<Mirrors>) {
+        std::mem::swap(&mut self.mirrors, mirrors);
+    }
+
     pub fn bytes(&self) -> usize {
         self.mirrors.iter().map(Mirror::bytes).sum::<usize>() + self.names.bytes() + self.marks.bytes()
     }
@@ -342,7 +346,10 @@ impl HourTables {
                 }
                 Refusal::Refused { .. } => continue,
             };
-            (*held, *shown) = (None, None);
+            *held = None;
+            if unread != Unread::NotReady {
+                *shown = None;
+            }
             return Err(unread);
         }
         let whole = from.is_none() || gap;
@@ -456,6 +463,58 @@ impl HourTables {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "the layers' three parallel lists, the tables and the span are one ask")]
+pub fn moves_between(layers: &[Box<dyn Layer>], reads: &[Result<BTreeSet<usize>, String>], ready: &[bool], tables: &HourTables, from: Hour, to: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<MovedHours, Unread> {
+    let mut moving: Vec<Moving> = Vec::new();
+    for (at, layer) in layers.iter().enumerate() {
+        if reads[at].is_ok()
+            && ready[at]
+            && let Some(held) = layer.moving()
+            && !moving.iter().any(|kept| (kept.table, kept.province) == (held.table, held.province))
+        {
+            moving.push(held);
+        }
+    }
+    let mut moved = MovedHours::default();
+    if moving.is_empty() || from >= to {
+        return Ok(moved);
+    }
+    let (reader, line) = (tables.reader(), tables.line());
+    let (since, until) = (At { revision: reader.revision(), line: line.id, hour: from }, At { revision: reader.revision(), line: line.id, hour: to });
+    let mut batch = reader.batch(generation);
+    let asked: Vec<_> = moving
+        .iter()
+        .map(|held| (batch.moves(&since, &until, column_of(held.table, value(held.province))), batch.moves(&since, &until, column_of(held.table, Field::Alive))))
+        .collect();
+    let mut answers = batch.run(deadline);
+    let mut taken = Vec::with_capacity(asked.len());
+    for (province, alive) in asked {
+        match (answers.take(province), answers.take(alive)) {
+            (Ok(Moves::Set(province)), Ok(Moves::Set(alive))) => taken.push(Some((province, alive))),
+            (Err(Refusal::Late | Refusal::Cancelled), _) | (_, Err(Refusal::Late | Refusal::Cancelled)) => return Err(Unread::NotReady),
+            (Err(Refusal::Outside { first, last }), _) | (_, Err(Refusal::Outside { first, last })) => return Err(Unread::Outside { first, last }),
+            (Err(Refusal::Beyond { through }), _) | (_, Err(Refusal::Beyond { through })) => return Err(Unread::Beyond { through }),
+            _ => taken.push(None),
+        }
+    }
+    for (held, answer) in moving.iter().zip(taken) {
+        let Some((province, alive)) = answer else { continue };
+        let mut lived: HashMap<recording::Key, Vec<(Hour, bool)>> = HashMap::new();
+        for (hour, key, cell) in alive {
+            lived.entry(key).or_default().push((hour, matches!(cell, recording::Cell::Value(_))));
+        }
+        for (hour, key, cell) in &province {
+            let recording::Cell::Value(scalar) = cell else { continue };
+            let Some(number) = scalar.number() else { continue };
+            if lived.get(key).is_some_and(|changes| !lived_through(changes, *hour)) {
+                continue;
+            }
+            moved.note((held.unit)(*key as u64), *hour, number as u32);
+        }
+    }
+    Ok(moved)
+}
+
 pub struct Composer {
     tables: HourTables,
     views: Store,
@@ -542,54 +601,7 @@ impl Composer {
 
     pub fn moved(&self, from: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<MovedHours, Unread> {
         let Some(to) = self.hour.filter(|_| self.pending.is_none()) else { return Err(Unread::NotReady) };
-        let mut moving: Vec<Moving> = Vec::new();
-        for (at, layer) in self.layers.iter().enumerate() {
-            if self.reads[at].is_ok()
-                && self.ready[at]
-                && let Some(held) = layer.moving()
-                && !moving.iter().any(|kept| (kept.table, kept.province) == (held.table, held.province))
-            {
-                moving.push(held);
-            }
-        }
-        let mut moved = MovedHours::default();
-        if moving.is_empty() || from >= to {
-            return Ok(moved);
-        }
-        let (reader, line) = (self.tables.reader(), self.tables.line());
-        let (since, until) = (At { revision: reader.revision(), line: line.id, hour: from }, At { revision: reader.revision(), line: line.id, hour: to });
-        let mut batch = reader.batch(generation);
-        let asked: Vec<_> = moving
-            .iter()
-            .map(|held| (batch.moves(&since, &until, column_of(held.table, value(held.province))), batch.moves(&since, &until, column_of(held.table, Field::Alive))))
-            .collect();
-        let mut answers = batch.run(deadline);
-        let mut taken = Vec::with_capacity(asked.len());
-        for (province, alive) in asked {
-            match (answers.take(province), answers.take(alive)) {
-                (Ok(Moves::Set(province)), Ok(Moves::Set(alive))) => taken.push(Some((province, alive))),
-                (Err(Refusal::Late | Refusal::Cancelled), _) | (_, Err(Refusal::Late | Refusal::Cancelled)) => return Err(Unread::NotReady),
-                (Err(Refusal::Outside { first, last }), _) | (_, Err(Refusal::Outside { first, last })) => return Err(Unread::Outside { first, last }),
-                (Err(Refusal::Beyond { through }), _) | (_, Err(Refusal::Beyond { through })) => return Err(Unread::Beyond { through }),
-                _ => taken.push(None),
-            }
-        }
-        for (held, answer) in moving.iter().zip(taken) {
-            let Some((province, alive)) = answer else { continue };
-            let mut lived: HashMap<recording::Key, Vec<(Hour, bool)>> = HashMap::new();
-            for (hour, key, cell) in alive {
-                lived.entry(key).or_default().push((hour, matches!(cell, recording::Cell::Value(_))));
-            }
-            for (hour, key, cell) in &province {
-                let recording::Cell::Value(scalar) = cell else { continue };
-                let Some(number) = scalar.number() else { continue };
-                if lived.get(key).is_some_and(|changes| !lived_through(changes, *hour)) {
-                    continue;
-                }
-                moved.note((held.unit)(*key as u64), *hour, number as u32);
-            }
-        }
-        Ok(moved)
+        moves_between(&self.layers, &self.reads, &self.ready, &self.tables, from, to, generation, deadline)
     }
 
     pub fn state(&self, at: usize) -> LayerAt {

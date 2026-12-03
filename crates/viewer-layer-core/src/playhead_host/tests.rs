@@ -103,9 +103,9 @@ fn a_stopped_map_rebuilds_its_rows_when_the_shared_playhead_has_passed_the_hour(
     entry.playhead().wait_newest(4).unwrap();
     assert_eq!(entry.playhead().epoch(), epoch);
     assert!(!side.exact_for_request(2));
-    let was_blocking = side.consumer.set_blocking(true);
+    let was_blocking = side.feed.set_blocking(true);
     let frame = side.frame_still(2).unwrap();
-    side.consumer.set_blocking(was_blocking);
+    side.feed.set_blocking(was_blocking);
     assert!(frame.exact, "the later shared publication cannot supply the rows at hour 2");
     assert_ne!(entry.playhead().epoch(), epoch);
     covered.store(true, Ordering::Release);
