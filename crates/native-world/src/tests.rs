@@ -1315,3 +1315,24 @@ fn territory_measures_and_rules_work_across_series_race_lines_and_share_with_res
     let chosen = share_fn(&chosen_opts, at5, &views::Population::default(), &views::Beside::NONE, 5).unwrap();
     assert_eq!(pairs(&chosen), vec![("K00#0".to_owned(), Some(30)), ("~rest".to_owned(), Some(70))], "countries filter shows Rest of the world");
 }
+
+#[test]
+fn a_recording_whose_game_ran_every_score_multiplier_at_zero_says_so_in_the_score_views() {
+    let state = scores_state();
+    let multipliers = |navy: i64| {
+        let mut t = Table::new(crate::score_multipliers::MULTIPLIERS.iter().map(|c| Column::new(c.key, c.label)).collect());
+        t.push(RowKey::from("multipliers"), (0..6).map(|i| Cell::Value(widget_core::Value::known(Fixed::from(if i == 2 { navy } else { 0 })))).collect()).unwrap();
+        Arc::new(State::new(t))
+    };
+    assert_eq!(crate::game_score::LINES.hosted(), Ok(()));
+    let race = &crate::game_score::RACE;
+    let table = &crate::game_score::TABLE;
+    let (Program::Stamped(views::Stamped::Bars(race_fn)), Program::Stamped(views::Stamped::Table(table_fn))) = (race.program, table.program) else { panic!("game-score race and table are stamped") };
+    for (navy, said) in [(0, true), (1, false)] {
+        let sides = [views::Side::Read(multipliers(navy))];
+        let bars = race_fn(&race.options(Vec::new()).unwrap(), &state, &views::Population::default(), &views::Beside::new(race.beside(), &sides), 9).unwrap();
+        assert_eq!(bars.spec.0.empty.as_deref().is_some_and(|e| e.contains("multipliers at 0")), said, "the race says the recorded multipliers zero the score only when all six are 0");
+        let rows = table_fn(&table.options(Vec::new()).unwrap(), &state, &views::Population::default(), &views::Beside::new(table.beside(), &sides), 9).unwrap();
+        assert_eq!(rows.spec().empty.as_ref().is_some_and(|e| e.message.contains("multipliers at 0")), said, "and so does the table");
+    }
+}

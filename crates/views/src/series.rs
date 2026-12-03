@@ -366,7 +366,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         MixForm::Shares => BarsBuilder::shares(hour, look.measure, look.format.clone(), &specs),
         MixForm::Stacked => BarsBuilder::stacked(hour, look.measure, look.format.clone(), &specs),
     };
-    b.sorted(Direction::Descending).ranked();
+    b.sorted(Direction::Descending).ranked().empty(&nothing_of(look.measure));
     if chosen.is_empty()
         && let Some(top) = options.count(TOP.name)
     {
@@ -473,6 +473,10 @@ const REATTRIBUTED: &str = "A slot held by more than one country reads a value a
 
 pub fn unattributed_name() -> TextValue {
     Text::new(UNATTRIBUTED_NAME).map_or_else(|_| TextValue::NotRecorded(reason(UNATTRIBUTED)), |text| TextValue::Partial { text, reason: reason(UNATTRIBUTED), bound: Bound::Partial })
+}
+
+pub fn nothing_of(measure: &str) -> String {
+    format!("No {} at this date.", measure.to_lowercase())
 }
 
 pub fn real(values: &[Value]) -> bool {
@@ -1249,6 +1253,8 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
     }
     if lines.top.is_some() {
         b.empty("No country is above zero at this date.");
+    } else {
+        b.empty(&nothing_of(look.measure));
     }
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);
