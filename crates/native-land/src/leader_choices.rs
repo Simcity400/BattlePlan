@@ -1,13 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::leader_career::{KIND_ARMY, KIND_NAVY, LeaderRank, components_sum, leader_rank_cmp};
 use replay_data::rows::TableId;
 use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, TextValue, Value};
 
 use crate::leaders::{Leader, Standing, person, portrait_cell};
@@ -177,12 +178,41 @@ impl Remembered {
     }
 }
 
+const SCALARS: u8 = handover::OWN;
+const REMEMBERED: u8 = handover::OWN + 1;
+
+fn put_remembered(row: &Remembered, w: &mut Writer) {
+    row.name.encode(w);
+    row.art.encode(w);
+    row.country.encode(w);
+    w.u8(row.kind);
+    w.i64(row.serving);
+    row.skill.encode(w);
+    row.won.encode(w);
+    row.fought.encode(w);
+    row.components_sum.encode(w);
+}
+
+fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
+    Ok(Remembered {
+        name: TextValue::decode(r)?,
+        art: Cell::decode(r)?,
+        country: TextValue::decode(r)?,
+        kind: r.u8()?,
+        serving: r.i64()?,
+        skill: Value::decode(r)?,
+        won: Value::decode(r)?,
+        fought: Value::decode(r)?,
+        components_sum: Value::decode(r)?,
+    })
+}
+
 pub struct LeaderChoices {
     names: Arc<Names>,
     shown: Shown<u64>,
     active: HashMap<u64, Leader>,
     by_character: HashMap<u32, BTreeSet<u64>>,
-    remembered: BTreeMap<u64, Remembered>,
+    remembered: Kept<u64, Remembered>,
     fields: [usize; 13],
     character: usize,
     portraits: usize,
@@ -190,6 +220,7 @@ pub struct LeaderChoices {
     won: usize,
     refused: bool,
     seen: u64,
+    told: handover::Scalars,
 }
 
 impl LeaderChoices {
@@ -206,7 +237,7 @@ impl LeaderChoices {
             shown: Shown::new(columns),
             active: HashMap::new(),
             by_character: HashMap::new(),
-            remembered: BTreeMap::new(),
+            remembered: Kept::new(),
             fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
             character: fold::column(TableId::Characters, "token"),
             portraits: fold::column(TableId::CharacterPortraits, "portraits"),
@@ -214,7 +245,12 @@ impl LeaderChoices {
             won: fold::column(TableId::LeaderBattleTotals, "won"),
             refused: false,
             seen: u64::MAX,
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.refused))
     }
 
     fn read(&self, table: &In<'_>, slot: u32) -> Leader {
@@ -259,14 +295,19 @@ impl LeaderChoices {
 
     fn update_row(&mut self, handle: u64, held: &Holders, at: &Hour<'_>, force_write: bool) {
         let Some(leader) = self.active.get(&handle).copied() else {
-            if let Some(prev) = self.remembered.get_mut(&handle) {
-                let not_serving = Value::NotRecorded(reason(NOT_SERVING));
-                let changed = prev.serving != 0 || prev.skill != not_serving;
+            let Some(prev) = self.remembered.get(&handle) else {
+                return;
+            };
+            let not_serving = Value::NotRecorded(reason(NOT_SERVING));
+            let changed = prev.serving != 0 || prev.skill != not_serving;
+            if changed && let Some(prev) = self.remembered.get_mut(&handle) {
                 prev.serving = 0;
                 prev.skill = not_serving;
-                if changed || force_write {
-                    self.shown.set(handle, RowKey::new(handle.to_string()), prev.cells());
-                }
+            }
+            if (changed || force_write)
+                && let Some(prev) = self.remembered.get(&handle)
+            {
+                self.shown.set(handle, RowKey::new(handle.to_string()), prev.cells());
             }
             return;
         };
@@ -402,12 +443,14 @@ impl Fold for LeaderChoices {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.remembered.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.remembered.settle();
         self.shown.settle()
 
     }
@@ -422,5 +465,29 @@ impl Fold for LeaderChoices {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.remembered.export(REMEMBERED, out, put_remembered)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, REMEMBERED])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the commander choices' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("commander choices' fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.remembered.import(REMEMBERED, records, remembered_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
+        scalars && shown && remembered
     }
 }
