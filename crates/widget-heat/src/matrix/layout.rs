@@ -25,12 +25,14 @@ pub enum MatrixTarget {
     Row(RowKey),
     Cell(RowKey, Arc<str>),
     Margin(RowKey),
+    Column(Arc<str>),
 }
 
 impl MatrixTarget {
-    pub fn row(&self) -> &RowKey {
+    pub fn row(&self) -> Option<&RowKey> {
         match self {
-            MatrixTarget::Row(k) | MatrixTarget::Cell(k, _) | MatrixTarget::Margin(k) => k,
+            MatrixTarget::Row(k) | MatrixTarget::Cell(k, _) | MatrixTarget::Margin(k) => Some(k),
+            MatrixTarget::Column(_) => None,
         }
     }
 }
@@ -129,6 +131,8 @@ pub struct Geo {
     pub flags: bool,
     pub wide: bool,
     pub column_names: bool,
+    pub use_row_tags: bool,
+    pub use_col_tags: bool,
     pub trailing: f32,
     pub extent_x: f32,
     pub extent_y: f32,
@@ -188,6 +192,13 @@ impl MatrixLayout {
         let m = self.geo.margin?;
         Some(Rect::new(m.x0, head.y0, m.x1, head.y1))
     }
+
+    pub fn column_rect(&self, model: &MatrixModel, column: &str) -> Option<Rect> {
+        let c = model.columns.position(&RowKey::from(column))? as f32;
+        let g = &self.geo;
+        let x = g.grid.x0 - self.scroll_x + c * g.cw;
+        Some(Rect::new(x, g.top + g.band_h, x + g.cw, g.grid.y0))
+    }
 }
 
 pub struct MatrixRows<'a> {
@@ -205,13 +216,18 @@ impl Rows<MatrixTarget> for MatrixRows<'_> {
     }
 
     fn position(&self, target: &MatrixTarget) -> Option<usize> {
-        let i = self.model.rows.position(target.row())?;
-        let valid = match target {
-            MatrixTarget::Row(_) => true,
-            MatrixTarget::Cell(_, c) => self.model.columns.position(&RowKey(c.clone())).is_some(),
-            MatrixTarget::Margin(_) => self.layout.geo.margin.is_some(),
-        };
-        valid.then_some(i)
+        match target {
+            MatrixTarget::Column(c) => self.model.columns.position(&RowKey(c.clone())).map(|_| 0),
+            MatrixTarget::Row(k) => self.model.rows.position(k),
+            MatrixTarget::Cell(k, c) => {
+                let i = self.model.rows.position(k)?;
+                self.model.columns.position(&RowKey(c.clone())).map(|_| i)
+            }
+            MatrixTarget::Margin(k) => {
+                let i = self.model.rows.position(k)?;
+                self.layout.geo.margin.is_some().then_some(i)
+            }
+        }
     }
 
     fn span(&self, index: usize) -> (f32, f32) {
@@ -329,7 +345,7 @@ impl Sums {
         }
         let mut same = true;
         let at = |keys: &[&str]| keys.iter().filter_map(|k| m.rows.column(k)).collect::<Vec<usize>>();
-        let (cells, heads) = (at(&[col::CELLS, col::ABSENT]), at(&[col::NAME, col::ART, col::TRAILING, col::MARGIN, col::CAP]));
+        let (cells, heads) = (at(&[col::CELLS, col::ABSENT]), at(&[col::NAME, col::SHORT, col::ART, col::TRAILING, col::MARGIN, col::CAP]));
         let kept = |x: &widget_core::model::Row<MCell>, y: &widget_core::model::Row<MCell>, cols: &[usize]| {
             cols.iter().all(|&c| x.cells.get(c).zip(y.cells.get(c)).is_some_and(|(a, b)| same_cell(a, b) || a == b))
         };
@@ -381,8 +397,9 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
     let flags = sums.flags();
     let names = width >= if spec.wide { st.wide_compact_below } else { st.compact_below };
     let flag_part = if flags { st.flag_w + st.flag_gap } else { 0.0 };
+    let max_gutter = st.name_max_width.min((width * st.name_max_ratio).floor()).max(st.name_min_width);
     let gutter = if names {
-        (flag_part + widest.ceil() + st.pad).min(st.name_width).max(flag_part + st.pad)
+        (flag_part + widest.ceil() + st.pad).min(max_gutter).max(flag_part + st.pad)
     } else {
         (if flags { st.flag_w } else { st.code_width }) + st.pad
     };
@@ -408,6 +425,56 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         let side = clamp(fit_w.min(fit_h), st.cell_min, st.cell_max);
         (side, side)
     };
+    let sample = cx.styles.frame.label_sample_count as usize;
+    let row_name_room = fits(gutter - flag_part - st.pad);
+    let row_name_style = cx.ty(st.name_font);
+    let use_row_tags = if names {
+        let row_indices: Vec<usize> = (0..model.rows.len()).collect();
+        widget_core::fit::use_alt_for_group_with(
+            &row_indices,
+            sample,
+            |&i| {
+                let h = facts::row_head(model, i);
+                if !h.name.look.is_missing() && h.short.is_some_and(|t| !t.is_empty()) { h.name.drawn.len() } else { 0 }
+            },
+            |&i| {
+                let h = facts::row_head(model, i);
+                if h.name.look.is_missing() || !h.short.is_some_and(|t| !t.is_empty()) {
+                    return None;
+                }
+                let tab_room = if matches!(h.name.look, Look::Partial | Look::AtLeast) {
+                    st.partial_tab_gap + cx.styles.table.partial_tab_w
+                } else {
+                    0.0
+                };
+                Some(cx.text.width(&h.name.drawn, &row_name_style) <= fits(row_name_room - tab_room))
+            },
+        )
+    } else {
+        false
+    };
+    let col_label_room = fits(cw - st.cell_gap);
+    let col_head_style = cx.ty(st.head_font);
+    let use_col_tags = if column_names {
+        let col_indices: Vec<usize> = (0..model.columns.len()).collect();
+        widget_core::fit::use_alt_for_group_with(
+            &col_indices,
+            sample,
+            |&c| {
+                let h = facts::column_head(model, c);
+                if !h.name.look.is_missing() && h.short.is_some_and(|t| !t.is_empty()) { h.name.drawn.len() } else { 0 }
+            },
+            |&c| {
+                let h = facts::column_head(model, c);
+                if h.name.look.is_missing() || !h.short.is_some_and(|t| !t.is_empty()) {
+                    return None;
+                }
+                Some(cx.text.width(&h.name.drawn, &col_head_style) <= col_label_room)
+            },
+        )
+    } else {
+        false
+    };
     let extent_x = model.columns.len() as f32 * cw + trailing_w;
     let extent_y = model.rows.len() as f32 * ch;
     Geo {
@@ -426,6 +493,8 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
         flags,
         wide: spec.wide,
         column_names,
+        use_row_tags,
+        use_col_tags,
         trailing: trailing_w,
         extent_x,
         extent_y,
@@ -535,19 +604,20 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     let name_right = g.grid.x0 - st.pad;
     let name_look = rf.head.name.look;
     let ink = if name_look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let shown_text = if g.names {
-        Some(rf.head.name.drawn.clone())
+    let partial_name = matches!(name_look, Look::Partial | Look::AtLeast);
+    let tab_room = if partial_name { st.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
+    let name_room = fits(name_right - x - tab_room);
+    let name = if g.names {
+        let tag = (!name_look.is_missing()).then_some(rf.head.short).flatten();
+        let t = cx.fit_group_label(&rf.head.name.drawn, tag, g.use_row_tags, st.name_font, name_room);
+        Some((x, t, ink))
     } else if g.flags && art.is_some() {
         None
     } else {
-        Some(rf.head.short.map_or_else(|| rf.head.name.drawn.clone(), str::to_owned))
+        let s = rf.head.short.map_or_else(|| rf.head.name.drawn.clone(), str::to_owned);
+        let t = cx.fit_label(&s, st.name_font, name_room);
+        Some((x, t, ink))
     };
-    let partial_name = matches!(name_look, Look::Partial | Look::AtLeast);
-    let tab_room = if partial_name { st.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
-    let name = shown_text.map(|s| {
-        let t = cx.shape(&s, st.name_font, Some(fits(name_right - x - tab_room)));
-        (x, t, ink)
-    });
     let name_tab = partial_name.then(|| name.as_ref().map_or(x, |(x, t, _)| x + t.width) + st.partial_tab_gap);
     let name_shown = Shown::of(name_look);
     let group_at = m.rows.column(col::GROUP);
@@ -637,7 +707,8 @@ fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<
         let x = c as f32 * geo.cw;
         let paint = model.columns.column(col::PAINT).and_then(|p| model.columns.get(c, p)).and_then(|p| p.paint());
         let label = geo.column_names.then(|| {
-            let t = cx.shape(&h.name.drawn, st.head_font, Some(fits(geo.cw - st.cell_gap)));
+            let tag = (!h.name.look.is_missing()).then_some(h.short).flatten();
+            let t = cx.fit_group_label(&h.name.drawn, tag, geo.use_col_tags, st.head_font, fits(geo.cw - st.cell_gap));
             ((x + f32::midpoint(geo.cw, -t.width)).round(), t, cx.ink(st.muted_ink))
         });
         let art = h.art.filter(|_| geo.flags).map(|a| {
@@ -647,7 +718,7 @@ fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<
         });
         let code = (art.is_none() && !geo.column_names).then(|| {
             let s = h.short.map_or_else(|| h.name.drawn.clone(), str::to_owned);
-            let t = cx.shape(&s, st.head_font, Some(fits(geo.cw - st.cell_gap)));
+            let t = cx.fit_label(&s, st.head_font, fits(geo.cw - st.cell_gap));
             let ink = if h.name.look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
             ((x + f32::midpoint(geo.cw, -t.width)).round(), t, ink)
         });
@@ -666,7 +737,7 @@ fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<
             if e > cols.0 && c < cols.1 {
                 let (x0, x1) = (c as f32 * geo.cw, e as f32 * geo.cw);
                 let label = g.map(|(_, l)| {
-                    let t = cx.shape(&l, TypeRole::Label, Some(fits(x1 - x0 - st.pad)));
+                    let t = cx.fit_label(&l, TypeRole::Label, fits(x1 - x0 - st.pad));
                     (x0 + f32::midpoint(st.pad, 0.0), t)
                 });
                 bands.push(Band { x0, x1, label, divider: c > 0 });
@@ -753,9 +824,9 @@ fn layout_from(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSt
     let rows_window = window(scroll_y, viewport.1, geo.ch, model.rows.len());
     let most = sums.most();
     let (columns, bands) = place_columns(model, &geo, cols, cx);
-    let corner = model.spec.0.corner.as_ref().map(|c| (geo.body.x0, cx.shape(c, st.head_font, Some(fits(geo.gutter - st.pad)))));
+    let corner = model.spec.0.corner.as_ref().map(|c| (geo.body.x0, cx.fit_label(c, st.head_font, fits(geo.gutter - st.pad))));
     let margin_head = geo.margin.zip(model.spec.0.margin.as_ref()).map(|(r, mg)| {
-        let t = cx.shape(&mg.header, st.head_font, Some(fits(r.width() - st.pad)));
+        let t = cx.fit_label(&mg.header, st.head_font, fits(r.width() - st.pad));
         (r.x1 - t.width, t)
     });
     let legend_marks = geo.legend.map(|r| legend::place(&legend, r, st.legend_step_width, st.legend_ramp_radius, cx)).unwrap_or_default();

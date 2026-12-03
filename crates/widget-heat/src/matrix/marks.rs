@@ -121,6 +121,7 @@ fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget
             out.b.rect(k.child("stripe"), *r, &RectStyle::fill(*colour));
         }
         let rect = Rect::new(p.x, g.top + g.band_h, p.x + g.cw, g.grid.y0);
+        out.area(MatrixTarget::Column(p.key.clone()), rect);
         out.b.node_in(Node::new(k.child("node"), Role::ColumnHeader, rect).name(p.name.clone()), table_key());
     }
     let muted = cx.ink(st.muted_ink);
@@ -225,18 +226,24 @@ fn row(l: &MatrixLayout, p: &PlacedRow, c: &Clips, cx: &Ctx<'_>, out: &mut Out<M
     leave(out);
 }
 
+fn col_band(model: &MatrixModel, l: &MatrixLayout, column: &std::sync::Arc<str>) -> Option<(Rect, Rect)> {
+    let g = &l.geo;
+    let x = model.columns.position(&widget_core::model::RowKey(column.clone()))? as f32 * g.cw;
+    Some((
+        Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()),
+        Rect::new(x, g.top + g.band_h, x + g.cw, g.grid.y0),
+    ))
+}
+
 fn band_rects(model: &MatrixModel, l: &MatrixLayout, target: &MatrixTarget) -> Option<(Rect, Rect, Option<Rect>, Option<(Rect, Rect)>)> {
     let g = &l.geo;
-    let r = model.rows.position(target.row())? as f32;
+    let r = model.rows.position(target.row()?)? as f32;
     let y = r * g.ch;
     let head = Rect::new(g.body.x0, y, g.grid.x0, y + g.ch);
     let across = Rect::new(l.scroll_x, y, l.scroll_x + g.grid.width(), y + g.ch);
     let margin = g.margin.map(|m| Rect::new(m.x0, y, m.x1, y + g.ch));
     let column = match target {
-        MatrixTarget::Cell(_, c) => {
-            let x = model.columns.position(&widget_core::model::RowKey(c.clone()))? as f32 * g.cw;
-            Some((Rect::new(x, l.scroll_y, x + g.cw, l.scroll_y + g.grid.height()), Rect::new(x, g.top + g.band_h, x + g.cw, g.grid.y0)))
-        }
+        MatrixTarget::Cell(_, c) => col_band(model, l, c),
         _ => None,
     };
     Some((head, across, margin, column))
@@ -248,12 +255,21 @@ fn under(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, 
     let shown = [(state.list.pinned.clone(), st.selected_band), (state.list.hover.clone().filter(|h| state.list.pinned.as_ref() != Some(h)), st.hover_band)];
     for (n, (target, role)) in shown.iter().enumerate() {
         let Some(t) = target.as_ref().filter(|t| widget_core::Rows::position(&rows, t).is_some()) else { continue };
-        let Some((head, across, margin, column)) = band_rects(model, l, t) else { continue };
         let colour = cx.ink(*role);
         let style = RectStyle::fill(colour);
+        let k = Key::of(("heat-matrix", "hover-band", n));
+        if let MatrixTarget::Column(col) = t {
+            if let Some((down, top)) = col_band(model, l, col) {
+                enter(out, "cells", c.cells);
+                out.b.rect(k.child("down"), down, &style);
+                enter(out, "cols", c.cols);
+                out.b.rect(k.child("top"), top, &RectStyle::fill(colour).radius(st.wide_cell_radius).corners(Corners::ROUND_TOP));
+            }
+            continue;
+        }
+        let Some((head, across, margin, column)) = band_rects(model, l, t) else { continue };
         let left_pill = RectStyle::fill(colour).radius(st.wide_cell_radius).corners(Corners::ROUND_LEFT);
         let right_pill = RectStyle::fill(colour).radius(st.wide_cell_radius).corners(Corners::ROUND_RIGHT);
-        let k = Key::of(("heat-matrix", "hover-band", n));
         enter(out, "heads", c.heads);
         out.b.rect(k.child("head"), head, &left_pill);
         if let (Some(mr), Some(mc)) = (margin, c.margin) {
@@ -310,6 +326,7 @@ fn over(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, c
                     focus_ring(out, Key::of(("heat-matrix", "focus")), head, cx);
                 }
             }
+            MatrixTarget::Column(_) => {}
         }
     }
     leave(out);

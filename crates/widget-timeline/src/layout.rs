@@ -4,6 +4,7 @@ use std::sync::Arc;
 use scene_marks::{Color, Key, Point, Rect, Role, ShapedText, Stamp, Tween};
 use widget_core::art::unshown;
 use widget_core::ctx::{Ctx, baseline, mix, shifted};
+use widget_core::fit::sample_widest_with;
 use widget_core::model::{Paint, RowKey};
 use widget_core::paint::{LegendEntry, legend_height, missing_stub};
 use widget_core::stamp::{logged_unchanged, row_stamp, unchanged};
@@ -93,6 +94,7 @@ pub struct Placed {
     pub height: f32,
     pub kind: Kind,
     pub depth: u32,
+    pub spans_plot: bool,
     pub flags: (bool, bool, bool, Option<bool>),
     pub head: Vec<Mark>,
     pub head_stamp: Stamp,
@@ -382,9 +384,18 @@ pub fn compact(model: &TimelineModel, body: Rect, cx: &Ctx<'_>) -> bool {
 }
 
 pub fn geometry(body: Rect, compact: bool, any_outcome: bool, legend_entries: &[LegendEntry], cx: &Ctx<'_>) -> Geometry {
+    geometry_for(body, compact, any_outcome, legend_entries, None, cx)
+}
+
+fn geometry_for(body: Rect, compact: bool, any_outcome: bool, legend_entries: &[LegendEntry], desired_label: Option<f32>, cx: &Ctx<'_>) -> Geometry {
     let st = &cx.styles.timeline;
     let w = body.width().max(0.0);
-    let label_w = if compact { st.label_min.min(w) } else { st.label_width.min((w * st.label_max_ratio).floor()).max(st.label_min).min(w) };
+    let min_label = st.label_min.min(w);
+    let max_label = if compact { min_label } else { st.label_width.min((w * st.label_max_ratio).floor()).max(st.label_min).min(w) };
+    let label_w = match desired_label {
+        Some(d) if d > 0.0 => d.ceil().clamp(min_label, max_label),
+        _ => max_label,
+    };
     let has_outcome = !compact && w >= st.outcome_min_width && any_outcome;
     let outcome_w = if has_outcome { st.outcome_width.min((w * st.outcome_max_ratio).floor()) } else { 0.0 };
     let plot0 = body.x0 + label_w + st.plot_gap;
@@ -401,6 +412,57 @@ pub fn geometry(body: Rect, compact: bool, any_outcome: bool, legend_entries: &[
     let rows_top = y + st.top_pad;
     let viewport = (axis.y0 - rows_top).max(0.0);
     Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, top: y, axis, rows_top, viewport }
+}
+
+fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, compact: bool, cx: &Ctx<'_>) -> Option<f32> {
+    let st = &cx.styles.timeline;
+    let t = &model.lanes;
+    let sample = cx.styles.frame.label_sample_count as usize;
+    let name_style = cx.ty(st.name_font);
+    let sub_style = cx.ty(st.sub_font);
+    let sep_w = cx.text.width("\u{2013}", &sub_style);
+    let widest = sample_widest_with(
+        lines,
+        sample,
+        |line| {
+            let row = &t.rows()[line.index];
+            if line.heading || (kind_of(row) == Some(Kind::Group) && index.runs(&row.key).is_empty()) {
+                return 0;
+            }
+            let lane = facts::lane(t, line.index);
+            let n = lane.name.text().map_or(0, |s| s.as_str().len());
+            let s = if compact { 0 } else { lane.sub.and_then(TextValue::text).map_or(0, |s| s.as_str().len()) };
+            let p = lane.pair.and_then(TextValue::text).map_or(0, |s| s.as_str().len());
+            (n + p).max(s)
+        },
+        |line| {
+            let row = &t.rows()[line.index];
+            if line.heading || (kind_of(row) == Some(Kind::Group) && index.runs(&row.key).is_empty()) {
+                return 0.0;
+            }
+            let lane = facts::lane(t, line.index);
+            let mut chrome = st.indent * line.depth as f32;
+            if line.open.is_some() {
+                chrome += st.chevron_width + st.chevron_gap;
+            }
+            if lane.flag.is_some() {
+                chrome += st.flag_w + st.media_gap;
+            } else if lane.icon.is_some() {
+                chrome += st.icon_size + st.media_gap;
+            } else if lane.swatch.is_some() {
+                chrome += st.swatch_size + st.media_gap;
+            }
+            let name_w = lane.name.text().map_or(0.0, |s| cx.text.width(s.as_str(), &name_style));
+            let sub_w = if compact { 0.0 } else { lane.sub.and_then(TextValue::text).map_or(0.0, |s| cx.text.width(s.as_str(), &sub_style)) };
+            let pair_w = lane.pair.map_or(0.0, |p| {
+                let pf = p.text().map_or(0.0, |s| cx.text.width(s.as_str(), &name_style));
+                let f2 = if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 };
+                st.pair_gap + sep_w + st.pair_gap + f2 + pf
+            });
+            chrome + (name_w + pair_w).max(sub_w)
+        },
+    );
+    (widest > 0.0).then_some(widest)
 }
 
 pub const NOT_RECORDED_LEGEND: &str = "Not recorded";
@@ -467,20 +529,18 @@ struct Prior<'a> {
     layout: TimelineLayout,
 }
 
-fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
+fn layout_from(model: &TimelineModel, next: Option<&TimelineModel>, state: &TimelineState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, Timeline>>) -> TimelineLayout {
     let next = next.filter(|n| facts::tweens(model, n));
     let compact = compact(model, body, cx);
     let (lines, vis, extent, any_outcome) = lines(model, state, compact, cx);
     let entries = legend_entries(model, cx);
-    let geo = geometry(body, compact, any_outcome, &entries, cx);
-    let prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, layout: p.layout });
-    let (index, mut prior) = match prior {
-        Some(mut p) => {
-            let ix = std::mem::take(&mut p.layout.index).follow(p.model, model);
-            (ix, Some(p))
-        }
-        None => (Index::build(model), None),
+    let index = match previous.as_mut() {
+        Some(p) => std::mem::take(&mut p.layout.index).follow(p.model, model),
+        None => Index::build(model),
     };
+    let desired = desired_label_width(model, &lines, &index, compact, cx);
+    let geo = geometry_for(body, compact, any_outcome, &entries, desired, cx);
+    let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo).map(|p| Prior { model: p.model, layout: p.layout });
     let window = shown(model, state.zoom.as_ref());
     let next_window = next.map(|n| shown(n, state.zoom.as_ref()));
     let scale = Scale::of(window, geo.plot.1 - geo.plot.0);
@@ -562,10 +622,11 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
     let (hovered, pinned, focused) = flags(c, &key);
     let fl = (hovered, pinned, focused, line.open);
     let mut lane = facts::lane(t, line.index);
+    let spans_plot = lane.kind == Kind::Heading || (lane.kind == Kind::Group && c.index.runs(&key).is_empty());
     let lane_row = prior.and_then(|p| p.model.lanes.position(&key).map(|j| (p, j)));
     let head_kept = match (&before, lane_row) {
         (Some(b), Some((p, j))) => {
-            let context = b.flags == fl && b.height == line.height && b.index == line.index && b.depth == line.depth && (b.top > 0.0) == (line.top > 0.0);
+            let context = b.flags == fl && b.height == line.height && b.index == line.index && b.depth == line.depth && b.spans_plot == spans_plot && (b.top > 0.0) == (line.top > 0.0);
             row_stamp((t, line.index), Some(((&p.model.lanes, j), b.head_stamp)), None, context) == b.head_stamp
         }
         _ => false,
@@ -578,6 +639,7 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
         height: line.height,
         kind: lane.kind,
         depth: line.depth,
+        spans_plot,
         flags: fl,
         head: Vec::new(),
         head_stamp: Stamp::fresh(),
@@ -636,7 +698,7 @@ fn words(marks: &mut Vec<Mark>, (x, width, mid): (f32, f32, f32), t: &TextValue,
     let tab = &cx.styles.table;
     let partial = matches!(f.look, Look::Partial | Look::AtLeast);
     let room = if partial { width - st.media_gap - tab.partial_tab_w } else { width };
-    let text = cx.shape(&f.drawn, font, Some(room.max(0.0)));
+    let text = cx.fit_label(&f.drawn, font, room.max(0.0));
     let end = x + text.width;
     let y = baseline(mid - st.bar_height, st.bar_height + st.bar_height, &text);
     marks.push(Mark::Text { origin: Tween::from(Point::new(x.round(), y)), text, ink });
@@ -660,10 +722,12 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     let mut m = Vec::new();
     let (hovered, pinned, focused, open) = fl;
     let (x0, x1) = (c.geo.label.0, c.geo.plot.1.max(geo.outcome.map_or(geo.plot.1, |o| o.1)));
+    let spans_plot = lane.kind == Kind::Heading || (lane.kind == Kind::Group && c.index.runs(lane.key).is_empty());
+    let right = if spans_plot { geo.outcome.map_or(x1, |o| o.0 - st.outcome_gap) } else { geo.label.1 };
     if pinned || hovered {
         let ink = cx.ink(if pinned { st.selected_band } else { st.hover_band });
         let radius = cx.radius(scene_style::RadiusRole::Control);
-        m.push(Mark::Rect { rect: Tween::from(Rect::new(geo.label.0, 0.0, geo.label.1, h)), radius, ink });
+        m.push(Mark::Rect { rect: Tween::from(Rect::new(geo.label.0, 0.0, right, h)), radius, ink });
         if let Some(o) = geo.outcome {
             m.push(Mark::Rect { rect: Tween::from(Rect::new(o.0, 0.0, o.1, h)), radius, ink });
         }
@@ -676,7 +740,6 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         m.push(Mark::Ring { rect: Rect::new(x0, 0.0, x1, h) });
     }
     let mut x = geo.label.0 + st.indent * line.depth as f32;
-    let right = geo.label.1;
     let mut toggle = None;
     if let Some(is_open) = open {
         let cxm = x + f32::midpoint(0.0, st.chevron_width);

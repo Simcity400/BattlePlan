@@ -201,9 +201,17 @@ pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, Stri
     Ok(Parts { format, whole, whole_row, unsplit, comparison: None, parts })
 }
 
+fn part_tag(key: &str) -> Option<&str> {
+    let (tag, slot) = key.split_once('#')?;
+    (!tag.is_empty() && slot.parse::<u64>().is_ok()).then_some(tag)
+}
+
 fn emit_children(b: &mut BreakdownBuilder, parent: &str, tint: Tint, children: Vec<Part>) {
     for child in children {
-        let row = b.child(parent, &child.key, child.who, tint, child.value);
+        let mut row = b.child(parent, &child.key, child.who, tint, child.value);
+        if let Some(tag) = part_tag(&child.key) {
+            row = row.country(tag);
+        }
         if let Some(note) = child.note.as_deref() {
             row.note(note);
         }
@@ -227,7 +235,10 @@ pub fn build(look: &Look, form: Form, parts: Parts, hour: i32) -> Result<Valid<B
         b.comparison(&comparison.label, comparison.value, comparison.note.as_deref());
     }
     for (at, top) in parts.parts.into_iter().enumerate() {
-        let row = b.part(&top.key, top.who, top.value);
+        let mut row = b.part(&top.key, top.who, top.value);
+        if let Some(tag) = part_tag(&top.key) {
+            row = row.country(tag);
+        }
         if let Some(note) = top.note.as_deref() {
             row.note(note);
         }

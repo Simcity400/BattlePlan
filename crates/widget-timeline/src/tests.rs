@@ -1604,3 +1604,53 @@ fn a_gap_step_validates_only_the_changed_gap_without_cloning_the_model() {
     assert_eq!((m.spec.0.gaps.len(), m.open_runs().count(), m.lanes.len()), (101, 1, 2));
     assert_eq!(TimelineDelta::from_bytes(&delta.to_bytes()).unwrap(), delta, "the gap step survives the codec");
 }
+
+#[test]
+fn group_header_spans_plot_and_long_lane_labels_expand_or_ellipsize_with_full_accessible_name() {
+    let kit = Kit::new();
+    let group_name = "National Statistics and Indicators";
+    let lane_name = "Ruritanian Timber & Guild Merchants";
+    let very_long = "Extraordinarily Long Special Project Engineering Directorate Name";
+    let mut b = TimelineBuilder::new(FIRST + 400, FIRST);
+    b.group("grp", text(group_name)).opens(true);
+    b.lane("child", text(lane_name)).within("grp");
+    b.run("child", "r1", FIRST, Some(FIRST + 200)).label(text(lane_name));
+    b.lane("long", text(very_long)).within("grp");
+    b.run("long", "r2", FIRST, Some(FIRST + 200)).label(text(very_long));
+    let m = b.build().unwrap().into_model();
+
+    let d = draw(&kit, &m, 420.0, 260.0);
+    let grp = d.layout.placed.iter().find(|p| p.key == RowKey::from("grp")).unwrap();
+    let grp_text: String = grp
+        .head
+        .iter()
+        .find_map(|mk| match mk {
+            crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })
+        .expect("group header drawn");
+    assert_eq!(grp_text, group_name, "run-less group header should span past label column without clipping");
+    assert!(d.layout.geo.label.1 - d.layout.geo.label.0 > 180.0, "label column should expand into available room");
+
+    let long_row = d.layout.placed.iter().find(|p| p.key == RowKey::from("long")).unwrap();
+    let drawn_long: String = long_row
+        .head
+        .iter()
+        .find_map(|mk| match mk {
+            crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })
+        .expect("long lane drawn");
+    assert!(drawn_long.ends_with('\u{2026}'), "overflowing lane label should end in ellipsis: {drawn_long:?}");
+    assert_eq!(drawn_long.matches('\u{2026}').count(), 1);
+    assert!(very_long.starts_with(drawn_long.trim_end_matches('\u{2026}')), "drawn prefix matches start: {drawn_long:?}");
+    let node = d
+        .scene
+        .semantics()
+        .into_iter()
+        .find(|n| n.role == Role::ListItem && n.name == very_long)
+        .expect("full lane name is the accessible name");
+    assert_eq!(node.name, very_long);
+    let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Lane(RowKey::from("long"))).unwrap();
+    assert_eq!(tip.title, very_long);
+}

@@ -385,12 +385,15 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
             }
             None => raw_values,
         };
-        b.share_row(&row_key, who, whole, row_parts);
+        let row = b.share_row(&row_key, who, whole, row_parts);
+        if let Some(tag) = labels.tag(slot) {
+            row.country(&tag);
+        }
     }
     for (tag, val) in missing_rows {
         let who = BarWho::unpainted(TextValue::from_option(Some(tag.as_str()), reason(NO_COUNTRY_READING)));
         let empty = specs.iter().map(|s| (s.key.clone(), val.clone())).collect::<Vec<_>>();
-        b.share_row(&tag, who, val, empty);
+        b.share_row(&tag, who, val, empty).country(&tag);
     }
     b.build().map_err(|e| e.to_string())
 }

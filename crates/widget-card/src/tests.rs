@@ -1480,3 +1480,67 @@ fn hovering_a_row_draws_its_band_and_rebuilds_only_that_row() {
     assert!(p.patch().bytes() > 0, "hovering a row paints its hover band");
     assert!(p.scene().last_reconcile().groups_kept >= 2, "unhovered rows stay cached");
 }
+
+#[test]
+fn special_projects_name_column_takes_slack_and_never_collapses_to_bare_ellipsis() {
+    let kit = Kit::new();
+    let full = "5th Generation Stealth Fighter";
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.art_shape(ArtShape::Wide);
+    b.item("sp:1", text(full))
+        .date(HOUR)
+        .art(Art::new("project:stealth", "SP"))
+        .figure("Scientist", text("No scientist"))
+        .state(StateMark::Done, text("Completed"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 390.0, 260.0);
+    assert!(d.layout.geo.title.1 >= 100.0, "title column should reclaim slack from short columns, got {}", d.layout.geo.title.1);
+    let row = placed(&d.layout, "sp:1");
+    let title_x = d.layout.geo.title.0;
+    let title_texts: Vec<String> = row
+        .marks
+        .iter()
+        .filter_map(|mk| match mk {
+            crate::Mark::Text { origin, text, .. } if (origin.x - title_x).abs() < 2.0 => {
+                Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!title_texts.is_empty(), "project name must be drawn");
+    assert!(title_texts.iter().all(|s| s != "\u{2026}"), "project name must never collapse to a bare ellipsis: {title_texts:?}");
+    assert!(title_texts[0].starts_with("5th"), "drawn title keeps its beginning: {title_texts:?}");
+    assert_eq!(row.spoken.name, full);
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("sp:1"))).unwrap();
+    assert_eq!(tip.title, full);
+}
+
+#[test]
+fn national_spirits_wraps_long_title_onto_two_lines_and_keeps_full_accessible_name() {
+    let kit = Kit::new();
+    let full = "Charter of the Syldavian Alpine Customs Union";
+    let mut b = CardBuilder::new(HOUR, "Progress", percent());
+    b.art_shape(ArtShape::Icon);
+    b.item("spirit:wto", text(full))
+        .art(Art::new("idea:wto", "WT"))
+        .figure("Since", text("Held before 1 Jan 2000"));
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, 340.0, 260.0);
+    let row = placed(&d.layout, "spirit:wto");
+    let title_x = d.layout.geo.title.0;
+    let title_lines: Vec<String> = row
+        .marks
+        .iter()
+        .filter_map(|mk| match mk {
+            crate::Mark::Text { origin, text, .. } if (origin.x - title_x).abs() < 2.0 => {
+                Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(title_lines.len(), 2, "long national spirit should wrap onto two lines: {title_lines:?}");
+    assert!(row.height > kit.styles.card.item_short_height, "wrapped spirit row must grow vertically: {}", row.height);
+    assert_eq!(row.spoken.name, full);
+    let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("spirit:wto"))).unwrap();
+    assert_eq!(tip.title, full);
+}

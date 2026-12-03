@@ -534,11 +534,13 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let pane_count = spec.panes.len().max(1);
     let gutter = if pane_count > 1 { st.pane_gutter } else { 0.0 };
     let pane_w = ((body.width() - gutter * (pane_count - 1) as f32) / pane_count as f32).floor().max(1.0);
-    let fit_kept = matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c));
+    let same_model = before.as_ref().is_some_and(|b| std::ptr::eq(b.model, model));
+    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c));
     let fit = match old.as_mut() {
-        Some(o) if fit_kept => std::mem::take(&mut o.fit),
+        Some(o) if fit_reused => std::mem::take(&mut o.fit),
         _ => fit::fit(model, pane_w, sorted, cx),
     };
+    let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let max_scroll_x = (fit.content - pane_w).max(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());

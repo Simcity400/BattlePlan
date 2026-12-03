@@ -2903,3 +2903,81 @@ fn secondary_click_on_a_dated_row_emits_the_rows_hour_in_its_menu_intent() {
         "undated rows carry no hour: {intents:?}"
     );
 }
+
+#[test]
+fn name_column_reclaims_slack_from_short_text_and_date_columns_and_ellipsizes_overflow() {
+    let kit = Kit::new();
+    let long_name = "M1A2 Abrams System Enhancement Package Version Two";
+    let mut t = TableBuilder::new(60_759_360);
+    let design = t.text("design", "Design").grow().pinned().id();
+    let state = t.text("state", "State").id();
+    let date = t.date("date", "Date").id();
+    t.row("r1").label(design, long_name).label(state, "Current").at(date, 60_759_360);
+    let m = t.build().unwrap().into_model();
+
+    let d = draw(&kit, &m, None, &TableState::default(), body(560.0, 200.0));
+    let design_w = d.layout.fit.cols.iter().find(|c| c.column == design.index()).unwrap().width;
+    let state_w = d.layout.fit.cols.iter().find(|c| c.column == state.index()).unwrap().width;
+    let date_w = d.layout.fit.cols.iter().find(|c| c.column == date.index()).unwrap().width;
+    assert!(state_w < kit.styles.table.text_min_width, "short text column should not hoard text_min_width: {state_w}");
+    assert!(date_w < kit.styles.table.date_width, "short date column should yield slack: {date_w}");
+    assert!(design_w > state_w + date_w, "name column should take spare width: design={design_w}, state={state_w}, date={date_w}");
+
+    let tight = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
+    let row = tight.layout.placed(&RowKey::from("r1")).unwrap();
+    let cell_out = row.outs.iter().find(|o| o.column == design.index()).unwrap();
+    let drawn: String = cell_out
+        .marks
+        .iter()
+        .find_map(|mk| match mk {
+            crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })
+        .expect("design cell text drawn");
+    assert!(drawn.ends_with('\u{2026}'), "narrow design cell should end with ellipsis: {drawn:?}");
+    assert_eq!(drawn.matches('\u{2026}').count(), 1);
+    assert!(long_name.starts_with(drawn.trim_end_matches('\u{2026}')), "drawn prefix matches start: {drawn:?}");
+    let cell_node = tight
+        .scene
+        .semantics()
+        .into_iter()
+        .find(|n| n.role == Role::Cell && n.name == "Design")
+        .expect("accessible Design cell");
+    assert_eq!(cell_node.value.as_ref().map(|v| v.printed.as_str()), Some(long_name));
+    let tip = crate::family::tooltip(&m, &tight.layout, &TableTarget::Row(RowKey::from("r1"))).unwrap();
+    assert_eq!(tip.title, long_name, "the pinned name column titles its row's tooltip in full");
+}
+
+#[test]
+fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_keeps_full_accessible_name() {
+    let kit = Kit::new();
+    let long = "Democratic Republic of the Very Long Federation Name";
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let score = t.figure("score", "Score", Format::Integer).keep().id();
+    let extra = t.figure("extra", "Extra", Format::Integer).keep().id();
+    t.row("ITA").who(who, Who::named("Italy")).value(score, known(10)).value(extra, known(1)).country("ITA");
+    t.row("DRC").who(who, Who::named(long)).value(score, known(20)).value(extra, known(2)).country("DRC");
+    let m = t.build().unwrap().into_model();
+
+    let d = draw(&kit, &m, None, &TableState::default(), body(240.0, 200.0));
+    let col = d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap();
+    assert!(col.use_tags, "overflowing country should switch the country column to tags");
+    let drawn_of = |key: &str| -> String {
+        let row = d.layout.placed(&RowKey::from(key)).unwrap();
+        let out = row.outs.iter().find(|o| o.column == who.index()).unwrap();
+        out.marks
+            .iter()
+            .find_map(|mk| match mk {
+                crate::layout::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+                _ => None,
+            })
+            .expect("country cell drawn")
+    };
+    assert_eq!(drawn_of("ITA"), "ITA", "group consistency draws tags for every country in the column");
+    assert_eq!(drawn_of("DRC"), "DRC", "overflowing country draws tag, never ellipsis");
+    let row_node = d.scene.semantics().into_iter().find(|n| n.role == Role::Row && n.name == long).expect("full country name is accessible row name");
+    assert_eq!(row_node.name, long);
+    let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
+    assert_eq!(tip.title, long);
+}
