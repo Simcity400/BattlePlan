@@ -401,7 +401,7 @@ pub trait Source {
 
     fn advance(&mut self);
 
-    fn retire(&mut self) -> io::Result<()>;
+    fn retire(&mut self, keep: u32) -> io::Result<()>;
 
     fn finish(&mut self) -> io::Result<()>;
 
@@ -679,11 +679,12 @@ impl Source for Journal {
         }
     }
 
-    fn retire(&mut self) -> io::Result<()> {
-        for segment in self.retired..self.segment {
+    fn retire(&mut self, keep: u32) -> io::Result<()> {
+        let below = keep.min(self.segment);
+        for segment in self.retired..below {
             self.let_go(&self.path(segment))?;
         }
-        self.retired = self.segment;
+        self.retired = self.retired.max(below);
         Ok(())
     }
 

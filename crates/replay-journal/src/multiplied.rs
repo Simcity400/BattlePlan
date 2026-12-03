@@ -1531,7 +1531,7 @@ impl Source for Multiplied {
         self.first.advance();
     }
 
-    fn retire(&mut self) -> io::Result<()> {
+    fn retire(&mut self, _keep: u32) -> io::Result<()> {
         Ok(())
     }
 

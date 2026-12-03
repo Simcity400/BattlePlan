@@ -990,6 +990,10 @@ impl<S: Sink> FileWriter<S> {
         Ok(())
     }
 
+    pub fn named_extent(&self, name: &str) -> Option<Extent> {
+        self.named.iter().find(|(held, _)| held == name).map(|&(_, extent)| extent)
+    }
+
     pub fn form(&mut self, decl: FormDecl) -> FormId {
         FormRegistry(&mut self.forms).form(decl)
     }
