@@ -4,7 +4,7 @@ use std::sync::Arc;
 use fold_shapes::{Amend, Entry, LogForm, Mode, Numeric, Open, SpanForm, Table, TableForm};
 use proptest::prelude::*;
 
-use crate::cell::{Birth, Cell, ColumnKind, OwnedCell, State};
+use crate::cell::{Birth, Cell, ColumnKind, OPTIONAL_NONE, OwnedCell, State};
 use crate::close::{Class, CloseRule, CloseRules};
 use crate::codec::Codec;
 use crate::directory::{Candidate, Capture, EpochEntry, Evidence, Refresh, RunDir, RunStart, Shape, StartReason, TableSpec};
@@ -144,6 +144,7 @@ fn number_cell() -> impl Strategy<Value = OwnedCell> {
     prop_oneof![
         6 => (-5i64..5).prop_map(OwnedCell::Number),
         2 => any::<i64>().prop_map(OwnedCell::Number),
+        1 => Just(OwnedCell::Number(OPTIONAL_NONE)),
         1 => (0u32..3).prop_map(|reason| OwnedCell::Missing(StringId(reason))),
         1 => Just(OwnedCell::Unrecorded),
     ]
@@ -243,7 +244,7 @@ fn write_history(history: &History, codec: Codec, rule: CloseRule, commits: &[bo
     writer.fact("map layout", 9, b"opaque").expect("the facts are written");
     let run = writer.begin_run(RUN, RunStart { candidates: candidates(), ..start(history.first) }).expect("the run begins");
     let state = run.declare(
-        TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]).owned_by(0).summarise(&[0]),
+        TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]).owned_by(0).optional(&[0]).summarise(&[0]),
     );
     let staggered =
         run.declare(TableSpec::state(STAGGERED, Refresh::Daily { slot: history.slot }, false, &[(ColumnKind::Number, Class::Daily)]).captured(Capture::Map));
@@ -300,6 +301,7 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
     prop_assert_eq!(&dir.start.candidates, &candidates());
     prop_assert_eq!(dir.tables[table].spec.owner, Some(0));
     prop_assert_eq!(dir.tables[table].spec.summarised(), vec![number as u32]);
+    prop_assert!(dir.tables[table].spec.columns[number].optional);
     prop_assert_eq!(dir.tables[table_at(&dir, STAGGERED)].spec.capture, Capture::Map);
     prop_assert_eq!(file.fact_table("countries").expect("the facts read"), Some(fact_table()));
     prop_assert_eq!(file.fact("map layout").expect("the facts read"), Some((9, b"opaque".to_vec())));
@@ -367,6 +369,7 @@ fn naive_summary(history: &History, key: Option<usize>, first: Hour, last: Hour)
             None => summary.add(State::Absent, 0, 1),
             Some(_) if blind => summary.add(State::Unrecorded, 0, 1),
             Some(row) => match row.number {
+                OwnedCell::Number(OPTIONAL_NONE) => summary.add(State::Missing, 0, 1),
                 OwnedCell::Number(value) => summary.add(State::Value, value, 1),
                 other => summary.add(other.state(), 0, 1),
             },
