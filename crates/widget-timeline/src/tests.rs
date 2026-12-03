@@ -5,7 +5,7 @@ use scene_marks::{Color, Fades, Patch, Point, Rect, Role, Scene};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use widget_core::model::{Cell, Codec, CodecError, DeltaError, Model, Paint, RowKey, Valid};
 use widget_core::testing::{Expected, KeptKit, MonoMeasure, Names, Poke, Refused, Step, expected_facts_hold, kept_matches_full};
-use widget_core::tooltip::TipValue;
+use widget_core::tooltip::{TipRow, TipValue};
 use widget_core::value::{Bound, Reason, Text};
 use widget_core::{Art, ArtAtlas, Body, Clock, Ctx, Family, FrameContent, Intent, Nav, Out, Panel, Picture, Pose, Shown, Target, TextValue};
 
@@ -484,8 +484,10 @@ fn gap_hours_have_no_run_target() {
     let mut intents = p.press(&cx, at, widget_core::Button::Primary);
     intents.extend(p.release(&cx, at, widget_core::Button::Primary));
     assert!(!intents.iter().any(|i| matches!(i, Intent::Seek { .. })), "a click inside a gap seeks to no run: {intents:?}");
+    assert!(matches!(p.state().list.hover, Some(TimelineTarget::Gap(_, h)) if h == FIRST + 4), "the gap hour is the gap target, not the run: {:?}", p.state().list.hover);
     let tip = p.tooltip().unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(paused.into())), "the gap is the target, with its reason: {:?}", tip.rows);
+    let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
+    assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span, never its reason");
     let before = Point::new(f32::midpoint(p.layout().unwrap().x(FIRST + 1), p.layout().unwrap().x(FIRST + 2)), y);
     let _ = p.pointer_move(&cx, before);
     let mut intents = p.press(&cx, before, widget_core::Button::Primary);
@@ -517,7 +519,9 @@ fn clicking_a_recording_gap_between_runs_never_seeks() {
         assert!(!intents.iter().any(|i| matches!(i, Intent::Seek { .. })), "a click on the hatched gap at {at:?} seeks to no run: {intents:?}");
         assert_eq!(p.state().list.hover, Some(TimelineTarget::Gap(RowKey::from("l"), FIRST + 4)), "the gap is under {at:?}");
         let tip = p.tooltip().unwrap();
-        assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(paused.into())), "the gap says its reason at {at:?}: {:?}", tip.rows);
+        let gap = TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(widget_core::date::format_hour_span(FIRST + 4, FIRST + 5)));
+        assert_eq!(tip.rows, [gap], "the gap says Recording gap with its whole span at {at:?}, never its reason");
+        assert!(tip.rows.iter().all(|r| !matches!(&r.value, TipValue::Text(t) if t.contains(paused))));
     }
     let _ = p.pointer_move(&cx, label);
     assert_eq!(p.state().list.hover, Some(TimelineTarget::Lane(RowKey::from("l"))), "the label column outside the hatch is still the lane");
