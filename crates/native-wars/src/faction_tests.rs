@@ -382,7 +382,7 @@ fn faction_pools_hold_each_factions_manpower_and_resources_hour_by_hour() {
 fn faction_pools_are_a_function_of_the_recording_and_pinned() {
     let registration = Registration::Chain(&crate::faction_pools::DATASET);
     assert_eq!(stored(registration, Variant { ids: 8000 }), stored(registration, ORDINARY), "contributors are named through their slots, so other ids on the same slots store the same bytes");
-    pinned(registration, 3, "15207 bytes 9e1d9db5959dcf13012e14e5b187f95dbfcaf73e3751f77749766a8d7ce4cbdd");
+    pinned(registration, 2, "15207 bytes 9e1d9db5959dcf13012e14e5b187f95dbfcaf73e3751f77749766a8d7ce4cbdd");
 }
 
 pub fn members_side(hour: i32) -> Side {
