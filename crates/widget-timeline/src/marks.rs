@@ -68,8 +68,8 @@ fn data(l: &TimelineLayout, s: Span) -> (f32, f32) {
 
 pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, cx: &Ctx<'_>, out: &mut Out<TimelineTarget>) {
     if l.empty.is_some() {
-        let said = Nothing { said: Some(model.spec.0.empty.as_str()), detail: None, ranked: false };
-        nothing("timeline", model.hour, &said, (&[], &[]), l.body, cx, out);
+        let said = Nothing { said: Some(model.spec.0.empty.as_str()), ranked: false };
+        nothing("timeline", model.hour, &said, l.body, cx, out);
         return;
     }
     let geo = &l.geo;
