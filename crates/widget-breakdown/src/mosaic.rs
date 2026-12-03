@@ -288,7 +288,7 @@ fn labels(c: &Ctx2<'_, '_>, key: Key, rect: Rect, name: &str, value: &str, wide_
         return;
     }
     let nt = cx.shape(name, st.mosaic_name_font, Some(room));
-    if nt.truncated && nt.glyphs.len() < 2 {
+    if nt.truncated && nt.glyphs.len() <= 1 {
         return;
     }
     if rect.height() >= st.mosaic_two_line_min_height {
