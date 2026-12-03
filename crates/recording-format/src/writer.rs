@@ -207,7 +207,7 @@ impl ColumnWriter {
         }
         let open = self.open.as_ref()?;
         let changes = u64::from(open.committed) + open.run.len() as u64;
-        let closes = open.first < hour && self.rule.closes(open.first, hour, changes, live);
+        let closes = open.first < hour && self.rule.closes(open.first, hour, changes, CloseRule::live_for(self.kind, live));
         if closes { self.close(hour) } else { None }
     }
 
