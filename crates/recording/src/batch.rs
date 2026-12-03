@@ -17,7 +17,7 @@ use crate::reader::{Inner, unreadable};
 use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
 use crate::{
     AliveAt, At, Births, Buckets, CarriedAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Line, LineId, LogAt,
-    OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SpansAt, Standing, Stretch, TableId, Upcoming,
+    OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SampledAt, SpansAt, Standing, Stretch, TableId, Upcoming,
 };
 
 pub const INLINE_LANES: usize = 16;
@@ -82,14 +82,22 @@ pub(crate) enum Ask {
     Spans { at: At, form: FormId, scope: Scope },
     Carried { at: At, form: FormId },
     Window { line: Line, column: ColumnId, scope: Scope, hours: RangeInclusive<Hour>, buckets: u32 },
+    Appended { at: At, table: TableId },
+    Sampled { at: At, table: TableId },
 }
 
 impl Ask {
     fn lines(&self) -> [Option<LineId>; 2] {
         match self {
-            Ask::Column { at, .. } | Ask::Alive { at, .. } | Ask::Rows { at, .. } | Ask::Next { at, .. } | Ask::Log { at, .. } | Ask::Spans { at, .. } | Ask::Carried { at, .. } => {
-                [Some(at.line), None]
-            }
+            Ask::Column { at, .. }
+            | Ask::Alive { at, .. }
+            | Ask::Rows { at, .. }
+            | Ask::Next { at, .. }
+            | Ask::Log { at, .. }
+            | Ask::Spans { at, .. }
+            | Ask::Carried { at, .. }
+            | Ask::Appended { at, .. }
+            | Ask::Sampled { at, .. } => [Some(at.line), None],
             Ask::Changed { from, to, .. } => [Some(from.line), Some(to.line)],
             Ask::History { line, .. } | Ask::Born { line, .. } | Ask::Window { line, .. } => [Some(line.id), None],
         }
@@ -201,6 +209,11 @@ pub(crate) fn keep_stored(mut answers: Stored) {
     let _ = ANSWERS.try_with(move |held| held.borrow_mut().push(answers));
 }
 
+pub(crate) fn release_scratch() {
+    let _ = SCRATCH.try_with(|held| *held.borrow_mut() = Vec::new());
+    let _ = ANSWERS.try_with(|held| *held.borrow_mut() = Vec::new());
+}
+
 pub struct Batch<'r> {
     reader: &'r Reader,
     generation: Generation,
@@ -261,6 +274,14 @@ impl<'r> Batch<'r> {
 
     pub fn window(&mut self, line: &Line, column: ColumnId, keys: Keys<'_>, hours: RangeInclusive<Hour>, buckets: u32) -> Slot<Buckets> {
         self.ask(Ask::Window { line: line.clone(), column, scope: keys.into(), hours, buckets })
+    }
+
+    pub fn appended(&mut self, at: &At, table: TableId) -> Slot<LogAt> {
+        self.ask(Ask::Appended { at: *at, table })
+    }
+
+    pub fn sampled(&mut self, at: &At, table: TableId) -> Slot<SampledAt> {
+        self.ask(Ask::Sampled { at: *at, table })
     }
 
     pub fn run(mut self, deadline: Option<Instant>) -> crate::Answers<'r> {
@@ -389,9 +410,18 @@ impl<'r> Ctx<'r> {
     }
 
     pub fn table(&self, run: RunId, table: TableId) -> Result<(&'r RunInfo, &'r TableInfo), Refusal> {
+        self.table_if_held(run, table)?.ok_or_else(|| Refusal::refused("not in format", format!("session {} holds no table {table:?}", run.0)))
+    }
+
+    pub fn table_if_held(&self, run: RunId, table: TableId) -> Result<Option<(&'r RunInfo, &'r TableInfo)>, Refusal> {
         let held = self.run(run)?;
-        let info = held.table(table).ok_or_else(|| Refusal::refused("not in format", format!("session {} holds no table {table:?}", run.0)))?;
-        Ok((held, info))
+        match held.table(table) {
+            None => Ok(None),
+            Some(info) => match &info.refused {
+                Some(refused) => Err(refused.clone().into()),
+                None => Ok(Some((held, info))),
+            },
+        }
     }
 
     fn resolved(&self, line: LineId) -> Result<Arc<Resolved>, Refusal> {
@@ -535,7 +565,7 @@ impl<'r> Ctx<'r> {
             Some(Ok(entry)) => self.epoch_chunks(need.run, need.column, entry, need.chunks),
             _ => Err(Refusal::Late),
         };
-        if order.len() <= INLINE_LANES {
+        if !self.inner.threads.spread(order.len(), self.inner.inline) {
             for &at in order.iter() {
                 let result = decode(&needs[at]);
                 needs[at].epoch = Some(result);
@@ -543,7 +573,8 @@ impl<'r> Ctx<'r> {
             return;
         }
         let shared: &[Need] = needs;
-        let results: Vec<(usize, Result<Arc<Epoch>, Refusal>)> = order.par_iter().with_max_len(1).map(|&at| (at, decode(&shared[at]))).collect();
+        let order: &[usize] = order;
+        let results: Vec<(usize, Result<Arc<Epoch>, Refusal>)> = self.inner.threads.run(|| order.par_iter().with_max_len(1).map(|&at| (at, decode(&shared[at]))).collect());
         for (at, result) in results {
             needs[at].epoch = Some(result);
         }
@@ -594,10 +625,11 @@ impl<'r> Ctx<'r> {
                 }
             }
         };
-        if s.lanes.len() <= INLINE_LANES {
+        if !self.inner.threads.spread(s.lanes.len(), self.inner.inline) {
             s.lanes.iter_mut().for_each(serve);
         } else {
-            s.lanes.par_iter_mut().for_each(serve);
+            let lanes = &mut s.lanes;
+            self.inner.threads.run(|| lanes.par_iter_mut().for_each(serve));
         }
         for (_, lane, range) in &mut s.lanes {
             for (&at, plane) in order[range.clone()].iter().zip(lane.served.drain(..)) {
@@ -744,7 +776,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
-        Ask::Changed { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Log { .. } | Ask::Window { .. } => Ok(Planned::Later),
+        Ask::Changed { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Log { .. } | Ask::Window { .. } | Ask::Appended { .. } | Ask::Sampled { .. } => Ok(Planned::Later),
     }
 }
 
@@ -796,7 +828,8 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
                     ColumnRef::new(value, keys, run, filter, read)
                 }
             };
-            Ok(Answer::Column(ColumnAt { at: *at, standing, sampled: table.sampled(at.hour, placed.stretch.first), frontier: placed.frontier(), values }))
+            let sampled = crate::reads::column_sampled(ctx, run, table, at.hour, placed.stretch.first);
+            Ok(Answer::Column(ColumnAt { at: *at, standing, sampled, frontier: placed.frontier(), values }))
         }
         (Ask::Alive { at, table, scope }, Planned::Alive { placed, standing, alive, owner }) => {
             let run = placed.stretch.run;
@@ -840,6 +873,8 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::Born { line, table, hours }, Planned::Later) => born(ctx, line, *table, hours.clone()).map(Answer::Born),
         (Ask::Log { at, table, rows }, Planned::Later) => log(ctx, at, *table, rows.clone()).map(Answer::Log),
         (Ask::Window { line, column, scope, hours, buckets }, Planned::Later) => crate::window::window(ctx, line, *column, scope, hours.clone(), *buckets).map(Answer::Window),
+        (Ask::Appended { at, table }, Planned::Later) => crate::logs::appended(ctx, at, *table).map(Answer::Log),
+        (Ask::Sampled { at, table }, Planned::Later) => crate::reads::answer(ctx, at, *table).map(Answer::Sampled),
         _ => Err(Refusal::refused("damaged", "an ask was planned as another")),
     }
 }
@@ -873,6 +908,7 @@ fn log(ctx: &Ctx<'_>, at: &At, table: TableId, rows: Range<u64>) -> Result<LogAt
     }
     ctx.admit()?;
     let read = ctx.inner.source.log(run, table, rows).map_err(|error| Refusal::from(unreadable(&error)))?;
+    let standing = info.standing_at(at.hour);
     let columns = read.columns;
     let mut cells = read.cells;
     for amendment in read.amendments.iter().take_while(|amendment| amendment.hour <= at.hour) {
@@ -891,5 +927,5 @@ fn log(ctx: &Ctx<'_>, at: &At, table: TableId, rows: Range<u64>) -> Result<LogAt
         kept_rows.push(*row);
         kept_cells.extend(cells[index * columns..(index + 1) * columns].iter().cloned());
     }
-    Ok(LogAt { at: *at, run, columns, rows: kept_rows, cells: kept_cells })
+    Ok(LogAt { at: *at, run, standing, columns, rows: kept_rows, cells: kept_cells })
 }
