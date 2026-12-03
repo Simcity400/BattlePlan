@@ -8,8 +8,10 @@ use recording_format::{
 use replay_columnar::manifest::Status;
 use replay_columnar::state::Kind as Held;
 use replay_columnar::store::{Last, Store, Strings, TableView, Value};
+use replay_columnar::store::Value as StoreValue;
 
 use crate::spec::Recorded;
+use crate::texts::{REASON, Texts, text_key};
 
 pub const NOT_READ: &str = "the collector did not read this table this hour";
 
@@ -104,6 +106,7 @@ pub struct Transposer {
     strings: u32,
     strings_next: u32,
     apart: Vec<(usize, Hour)>,
+    texts: Texts,
 }
 
 pub fn row_key(table: usize, index: u64) -> Key {
@@ -148,7 +151,8 @@ fn row<'v>(view: &TableView<'v>, kinds: &[Held], strings: &'v Strings, slot: u32
 impl Transposer {
     pub fn declare(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded]) -> io::Result<Transposer> {
         let [rows, strings] = hidden(forms);
-        for spec in tables.iter().map(|table| &table.spec).chain([&rows, &strings]) {
+        let texts = Texts::spec(forms);
+        for spec in tables.iter().map(|table| &table.spec).chain([&rows, &strings, &texts]) {
             if run.declared(spec.table).is_some_and(|held| held != spec) {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued { table: spec.table }));
             }
@@ -157,13 +161,16 @@ impl Transposer {
             .iter()
             .map(|table| Place { store: table.store, index: run.declare(table.spec.clone()), shape: table.spec.shape, ordinals: Vec::new(), read: Vec::new() })
             .collect();
-        Ok(Transposer { places, rows: run.declare(rows), strings: run.declare(strings), strings_next: 0, apart: Vec::new() })
+        let (rows, strings) = (run.declare(rows), run.declare(strings));
+        let texts = Texts::declared(run.declare(texts));
+        Ok(Transposer { places, rows, strings, strings_next: 0, apart: Vec::new(), texts })
     }
 
     pub fn resumed(forms: &mut FormRegistry<'_>, run: &mut RunWriter, tables: &[Recorded], store: &Store, apart: Vec<(usize, Hour)>) -> io::Result<Transposer> {
         let mut transposer = Transposer::declare(forms, run, tables)?;
         transposer.strings_next = store.strings().next();
         transposer.apart = apart;
+        transposer.texts.learn(store)?;
         let held = run.log(transposer.strings).ok_or_else(|| invalid("the recorder's strings are held as state"))?.rows();
         if held != u64::from(transposer.strings_next) {
             return Err(invalid(format!("the recorder holds {} strings and the recording {held}", transposer.strings_next)));
@@ -245,6 +252,8 @@ impl Transposer {
         let log = store.log();
         let strings = store.strings();
         let mut hidden: Vec<(Key, Option<u32>)> = Vec::new();
+        let mut texts: Vec<(Key, Option<u32>)> = Vec::new();
+        self.texts.learn(store)?;
         for place in &mut self.places {
             let held = log.tables.get(place.store).ok_or_else(|| invalid(format!("the recorder holds no table {}", place.store)))?;
             if !whole && !held.present {
@@ -253,6 +262,13 @@ impl Transposer {
             let view = store.view(place.store);
             let kinds = store.kinds(place.store);
             let standing = (whole || held.status_changed).then(|| standing(view.status(), strings, run.lexicon()));
+            if standing.is_some() {
+                let reason = match view.status() {
+                    Status::Unavailable { reason } => StoreValue::Text(reason),
+                    _ => StoreValue::Unrecorded,
+                };
+                texts.push(self.texts.cell(store, text_key(place.store, REASON, 0), reason));
+            }
             let mut scratch = vec![[0u8; 8]; kinds.len()];
             if place.shape == Shape::Log {
                 let table = run.log(place.index).ok_or_else(|| invalid("a log table is held as state"))?;
@@ -287,6 +303,9 @@ impl Transposer {
                     for (field, cell) in row(&view, kinds, strings, slot, &mut scratch)?.into_iter().enumerate() {
                         table.set(ordinal, field as u16, cell);
                     }
+                    for (field, _) in kinds.iter().enumerate().filter(|(_, kind)| **kind == Held::Bytes) {
+                        texts.push(self.texts.cell(store, text_key(place.store, field as u16, ordinal), view.value(field, slot)));
+                    }
                 }
             } else {
                 for &(slot, key) in &held.deleted {
@@ -294,6 +313,9 @@ impl Transposer {
                     if let Some(ordinal) = table.ordinal(key).filter(|&ordinal| table.is_alive(ordinal)) {
                         table.died(ordinal);
                         hidden.push((row_key(place.store, u64::from(ordinal)), None));
+                        for (field, _) in kinds.iter().enumerate().filter(|(_, kind)| **kind == Held::Bytes) {
+                            texts.push((text_key(place.store, field as u16, ordinal), None));
+                        }
                     }
                 }
                 for &slot in &held.inserted {
@@ -307,6 +329,9 @@ impl Transposer {
                     for (field, cell) in row(&view, kinds, strings, slot, &mut scratch)?.into_iter().enumerate() {
                         table.set(ordinal, field as u16, cell);
                     }
+                    for (field, _) in kinds.iter().enumerate().filter(|(_, kind)| **kind == Held::Bytes) {
+                        texts.push(self.texts.cell(store, text_key(place.store, field as u16, ordinal), view.value(field, slot)));
+                    }
                 }
                 for &(slot, column) in &held.written {
                     if held.inserted.binary_search(&slot).is_ok() || !view.live().get(slot) {
@@ -317,6 +342,9 @@ impl Transposer {
                     let kind = *kinds.get(at).ok_or_else(|| invalid(format!("table {} wrote column {column}, which it does not have", place.store)))?;
                     let mut wide_scratch = [0u8; 8];
                     table.set(ordinal, column, wide(kind, view.value(at, slot), strings, &mut wide_scratch)?);
+                    if kind == Held::Bytes {
+                        texts.push(self.texts.cell(store, text_key(place.store, column, ordinal), view.value(at, slot)));
+                    }
                 }
             }
             let truncated = matches!(view.status(), Status::Truncated { .. });
@@ -348,6 +376,7 @@ impl Transposer {
                 _ => {}
             }
         }
+        self.texts.apply(run, texts)?;
         let rows = run.state(self.rows).ok_or_else(|| invalid("the recorder's rows are held as a log"))?;
         for (key, slot) in hidden {
             match slot {

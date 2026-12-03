@@ -16,13 +16,30 @@ pub fn capture(mode: CaptureMode) -> Capture {
     }
 }
 
-pub fn column_kind(kind: Held) -> ColumnKind {
+fn row_kind(kind: Held) -> Kind {
     match kind {
-        Held::U8 | Held::I8 | Held::U16 | Held::I16 | Held::U32 | Held::I32 | Held::U64 | Held::I64 | Held::Bool | Held::OptionalI32 | Held::OptionalU32 => {
-            ColumnKind::Number
-        }
-        Held::OptionalI64 | Held::OptionalU64 | Held::Bytes | Held::U32List | Held::U64List | Held::Opaque => ColumnKind::Bytes,
+        Held::U8 => Kind::U8,
+        Held::I8 => Kind::I8,
+        Held::U16 => Kind::U16,
+        Held::I16 => Kind::I16,
+        Held::U32 => Kind::U32,
+        Held::I32 => Kind::I32,
+        Held::U64 => Kind::U64,
+        Held::I64 => Kind::I64,
+        Held::Bool => Kind::Bool,
+        Held::OptionalI32 => Kind::OptionalI32,
+        Held::OptionalU32 => Kind::OptionalU32,
+        Held::OptionalI64 => Kind::OptionalI64,
+        Held::OptionalU64 => Kind::OptionalU64,
+        Held::Bytes => Kind::Bytes,
+        Held::U32List => Kind::U32List,
+        Held::U64List => Kind::U64List,
+        Held::Opaque => Kind::Opaque,
     }
+}
+
+pub fn column_kind(kind: Held) -> ColumnKind {
+    ColumnKind::of(row_kind(kind))
 }
 
 pub fn table_spec(table: recording_format::TableId, kinds: &[Held], shape: Shape, refresh: Refresh, mode: CaptureMode, summarised: &[u16]) -> TableSpec {
@@ -36,7 +53,12 @@ pub fn table_spec(table: recording_format::TableId, kinds: &[Held], shape: Shape
         Refresh::Hourly | Refresh::Sliced => Class::Hourly,
     };
     let fields: Vec<(ColumnKind, Class)> = kinds.iter().map(|&kind| (column_kind(kind), class)).collect();
-    let optional: Vec<u16> = kinds.iter().enumerate().filter(|&(_, kind)| matches!(kind, Held::OptionalI32 | Held::OptionalU32)).map(|(at, _)| at as u16).collect();
+    let optional: Vec<u16> = kinds
+        .iter()
+        .enumerate()
+        .filter(|&(_, &kind)| matches!(kind, Held::OptionalI32 | Held::OptionalU32 | Held::OptionalI64 | Held::OptionalU64) && column_kind(kind) == ColumnKind::Number)
+        .map(|(at, _)| at as u16)
+        .collect();
     let mut wanted: Vec<u16> =
         summarised.iter().copied().filter(|&field| kinds.get(usize::from(field)).is_some_and(|&kind| column_kind(kind) == ColumnKind::Number)).collect();
     wanted.sort_unstable();

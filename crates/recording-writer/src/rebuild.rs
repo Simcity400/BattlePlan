@@ -10,6 +10,7 @@ use replay_columnar::store::{Listed, Store};
 use replay_columnar::unit::Discard;
 
 use crate::spec::Recorded;
+use crate::texts::{REASON, TEXTS, text_key};
 use crate::transpose::{ROWS, STRINGS, row_key};
 
 fn invalid(what: impl Into<String>) -> io::Error {
@@ -100,15 +101,26 @@ struct Place<'f> {
     dir: &'f RunDir,
     rows: usize,
     rows_keys: Vec<Key>,
+    texts: usize,
+    texts_keys: Vec<Key>,
     ids: HashMap<&'f [u8], u32>,
 }
 
+struct Ids {
+    slots: HashMap<Key, u32>,
+    texts: HashMap<Key, u32>,
+}
+
 impl Place<'_> {
-    fn slots(&self, hour: Hour) -> io::Result<HashMap<Key, u32>> {
-        let alive_cells = column(self.file, self.dir, self.rows, Field::Alive, hour)?;
-        let values = column(self.file, self.dir, self.rows, Field::Value(0), hour)?;
+    fn ids(&self, hour: Hour) -> io::Result<Ids> {
+        Ok(Ids { slots: self.hidden(self.rows, &self.rows_keys, hour)?, texts: self.hidden(self.texts, &self.texts_keys, hour)? })
+    }
+
+    fn hidden(&self, table: usize, keys: &[Key], hour: Hour) -> io::Result<HashMap<Key, u32>> {
+        let alive_cells = column(self.file, self.dir, table, Field::Alive, hour)?;
+        let values = column(self.file, self.dir, table, Field::Value(0), hour)?;
         let mut slots = HashMap::new();
-        for (ordinal, &key) in self.rows_keys.iter().enumerate() {
+        for (ordinal, &key) in keys.iter().enumerate() {
             if !alive(&alive_cells, ordinal) {
                 continue;
             }
@@ -126,16 +138,22 @@ impl Place<'_> {
         self.ids.get(text).copied().ok_or_else(|| invalid("a recorded text the recorder's strings do not hold"))
     }
 
-    fn status(&self, standing: Option<Standing>, lexicon: &recording_format::Lexicon) -> io::Result<Status> {
+    fn status(&self, standing: Option<Standing>, lexicon: &recording_format::Lexicon, reason: Option<u32>) -> io::Result<Status> {
         Ok(match standing {
             None | Some(Standing::NotRecorded(_) | Standing::Withheld(_)) => Status::NotRecorded,
             Some(Standing::Complete) => Status::Complete,
             Some(Standing::Truncated { missing }) => Status::Truncated { missing },
-            Some(Standing::Unavailable(reason)) => Status::Unavailable { reason: self.id(lexicon.get(reason).unwrap_or_default().as_bytes())? },
+            Some(Standing::Unavailable(text)) => Status::Unavailable {
+                reason: match reason {
+                    Some(id) => id,
+                    None => self.id(lexicon.get(text).unwrap_or_default().as_bytes())?,
+                },
+            },
         })
     }
 
-    fn fill(&self, store: &mut Store, at: usize, table: usize, hour: Hour, (status, sampled): (Status, Option<i32>), slots: &HashMap<Key, u32>) -> io::Result<()> {
+    fn fill(&self, store: &mut Store, at: usize, table: usize, hour: Hour, (status, sampled): (Status, Option<i32>), ids: &Ids) -> io::Result<()> {
+        let slots = &ids.slots;
         store.status(table, status, true, sampled, false)?;
         let held = &self.dir.tables[at];
         let keys = self.file.keys(held)?;
@@ -158,6 +176,8 @@ impl Place<'_> {
                 let cell = values[field].get(ordinal).cloned().unwrap_or(OwnedCell::Unrecorded);
                 match cell {
                     OwnedCell::Unrecorded | OwnedCell::Absent => changes.unrecord(slot, field)?,
+                    OwnedCell::Missing(_) if kind == Held::OptionalI64 => changes.write(slot, field, Put::OptionalI64(None))?,
+                    OwnedCell::Missing(_) if kind == Held::OptionalU64 => changes.write(slot, field, Put::OptionalU64(None))?,
                     OwnedCell::Missing(_) => return Err(invalid(format!("table {table} holds a missing cell the recorder never writes"))),
                     OwnedCell::Number(number) => {
                         let put = match kind {
@@ -172,12 +192,20 @@ impl Place<'_> {
                             Held::Bool => Put::Bool(number != 0),
                             Held::OptionalI32 => Put::OptionalI32((number != OPTIONAL_NONE).then_some(number as i32)),
                             Held::OptionalU32 => Put::OptionalU32((number != OPTIONAL_NONE).then_some(number as u32)),
+                            Held::OptionalI64 => Put::OptionalI64(Some(number)),
+                            Held::OptionalU64 => Put::OptionalU64(Some(number as u64)),
                             other => return Err(invalid(format!("a number recorded in a {other:?} column"))),
                         };
                         changes.write(slot, field, put)?;
                     }
                     OwnedCell::Bytes(bytes) => match kind {
-                        Held::Bytes => changes.write(slot, field, Put::Bytes(self.id(&bytes)?))?,
+                        Held::Bytes => {
+                            let id = match ids.texts.get(&text_key(table, field as u16, ordinal as u32)) {
+                                Some(&id) => id,
+                                None => self.id(&bytes)?,
+                            };
+                            changes.write(slot, field, Put::Bytes(id))?;
+                        }
                         Held::Opaque => changes.write(slot, field, Put::Opaque(&bytes))?,
                         Held::U32List => {
                             let items: Vec<u32> = bytes.chunks_exact(4).map(|item| u32::from_le_bytes(item.try_into().expect("four bytes"))).collect();
@@ -248,8 +276,17 @@ pub fn rebuild_store(
     for (id, text) in &pinned {
         ids.entry(text.as_slice()).or_insert(*id);
     }
-    let place = Place { file, dir: &dir, rows, rows_keys: file.keys(&dir.tables[rows])?.keys().to_vec(), ids };
-    let slots = place.slots(through)?;
+    let texts = table_at(&dir, TableId::Carry(form(file, TEXTS)?))?;
+    let place = Place {
+        file,
+        dir: &dir,
+        rows,
+        rows_keys: file.keys(&dir.tables[rows])?.keys().to_vec(),
+        texts,
+        texts_keys: file.keys(&dir.tables[texts])?.keys().to_vec(),
+        ids,
+    };
+    let now = place.ids(through)?;
     let appends: Vec<&[u8]> = strings.iter().map(Vec::as_slice).collect();
     store.begin_hour(through, &appends)?;
     let mut apart = Vec::new();
@@ -257,11 +294,11 @@ pub fn rebuild_store(
         let table = recorded.store;
         let at = table_at(&dir, recorded.spec.table)?;
         let standing = dir.tables[at].standings.at(through);
-        let status = place.status(standing, &lexicon)?;
+        let status = place.status(standing, &lexicon, now.texts.get(&text_key(table, REASON, 0)).copied())?;
         let kept = kept.get(&table).copied().unwrap_or_default();
         if recorded.spec.shape == Shape::Log {
             store.status(table, status, true, kept.sampled, false)?;
-            let mut listed: Vec<u64> = slots.keys().filter(|&&key| (key >> 64) as usize == table).map(|&key| key as u64).collect();
+            let mut listed: Vec<u64> = now.slots.keys().filter(|&&key| (key >> 64) as usize == table).map(|&key| key as u64).collect();
             listed.sort_unstable();
             let mut held = Listed::default();
             for row in listed {
@@ -272,7 +309,7 @@ pub fn rebuild_store(
         }
         if let KeptLast::Apart { read, hour, sampled } = kept.last {
             let hour = hour.ok_or_else(|| invalid(format!("table {table} keeps its last complete read with no hour")))?;
-            place.fill(store, at, table, hour, (Status::Complete, sampled), &place.slots(hour)?)?;
+            place.fill(store, at, table, hour, (Status::Complete, sampled), &place.ids(hour)?)?;
             store.restore_last(table, read, true)?;
             let live: Vec<u32> = store.view(table).rows().collect();
             let mut changes = store.table(table)?;
@@ -281,7 +318,7 @@ pub fn rebuild_store(
             }
             apart.push((table, hour));
         }
-        place.fill(store, at, table, through, (status, kept.sampled), &slots)?;
+        place.fill(store, at, table, through, (status, kept.sampled), &now)?;
         if let KeptLast::Held(read) = kept.last {
             store.restore_last(table, read, false)?;
         }
