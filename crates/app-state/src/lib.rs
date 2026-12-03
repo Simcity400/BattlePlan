@@ -1,5 +1,6 @@
 pub mod app;
 pub mod bake;
+pub mod compare;
 pub mod country;
 pub mod details;
 pub mod document;
