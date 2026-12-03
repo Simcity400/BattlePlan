@@ -158,7 +158,12 @@ pub const NAMINGS: &[Naming] = &[
         &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
         native_politics::ideas::held_named,
     ),
-    naming("research.technologies", None, TECHNOLOGY, &["folder-name"]),
+    resolved(
+        naming("research.technologies", None, TECHNOLOGY, &["folder-name"]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "folder-name"],
+        native_research::history::technologies_named,
+    ),
     naming("research.projects", None, PROJECT, &[]),
     naming("research.project-names", None, PROJECT, &["specialization"]),
     naming(
