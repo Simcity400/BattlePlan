@@ -206,9 +206,9 @@ impl RecordedForms {
                 FormKind::Spans => vec![(tables.declare(recording_format::forms::spans_spec(TableId::Form(form), &[(ColumnKind::Number, Class::Rare); 3])), false)],
                 FormKind::Log => {
                     let fields = logs::fields(descriptor, decl);
-                    let index = tables.declare(TableSpec::log(TableId::Form(form), &logs::kinds(&fields)));
+                    let index = tables.declare(TableSpec::log(TableId::Form(form), &logs::kinds(&fields, logs::keyed(decl))));
                     let children_form = decl_form(tables, format!("{name}{CHILDREN}"), FormKind::Log, carry, seed);
-                    let children = tables.declare(TableSpec::log(TableId::Form(children_form), &logs::child_kinds(&fields)));
+                    let children = tables.declare(TableSpec::log(TableId::Form(children_form), &logs::child_kinds(&fields, logs::keyed(decl))));
                     vec![(index, true), (children, true)]
                 }
             }
@@ -246,7 +246,7 @@ impl RecordedForms {
                 let form = reader.form(&dataset.name).ok_or_else(|| format!("the earlier session wrote no {}", dataset.name))?;
                 let amended = decl_form(tables, format!("{}{}", dataset.name, recording::AMENDED), FormKind::Log, carry, seed);
                 let fields = logs::fields(dataset.registration.descriptor(), dataset.decl);
-                let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields)));
+                let table = tables.declare(TableSpec::log(TableId::Form(amended), &logs::amended_kinds(&fields, logs::keyed(dataset.decl))));
                 dataset.tables.push((table, true));
                 if let Writer::Log(log) = &mut dataset.writer {
                     log.inherit((reader, line), logs::Inherited { parent: join.parent, read, form, table });
@@ -308,7 +308,7 @@ impl RecordedForms {
                     Writer::Series(series) => series.hour(tables, hour, bytes, name)?,
                     Writer::History(history) => history.hour(tables, hour, bytes, name)?,
                     Writer::Log(log) => {
-                        log.hour(tables, hour, bytes)?;
+                        log.hour(tables, hour, bytes, stream.keys_mut().map(|keys| &*keys))?;
                         stream.closed(&mut |born: i32, id: u64| log.close(born, id));
                     }
                     Writer::Chain { .. } | Writer::Withheld => {}

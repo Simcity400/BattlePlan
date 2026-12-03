@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
@@ -13,7 +14,7 @@ use replay_data::rows::{LandEquipmentLoss, TableId, TagHolderRow};
 use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
-use crate::division_log::{PlaceTables, resolve_place};
+use crate::division_log::{PlaceTables, place_key, place_name, place_of_key, place_query};
 use crate::template;
 
 pub const DATE: usize = 0;
@@ -366,6 +367,12 @@ pub struct BattlesLog {
     seen_ends: Kept<(u64, i32), ()>,
     active_result_only: Kept<(u64, i32), ()>,
     told: handover::Scalars,
+    keyed: Keyed,
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let query = place_of_key(key?)?;
+    Some(Named::Cells(vec![Cell::Text(place_name(query.as_ref(), &facts.names, &facts.definitions))]))
 }
 
 impl BattlesLog {
@@ -382,6 +389,7 @@ impl BattlesLog {
             seen_ends: Kept::new(),
             active_result_only: Kept::new(),
             told: handover::Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -415,7 +423,12 @@ impl BattlesLog {
 }
 
 impl Stream for BattlesLog {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.reset();
@@ -497,7 +510,9 @@ impl Stream for BattlesLog {
                 state_custom_col: self.fields.state_custom,
                 state_owner_col: self.fields.state_owner,
             };
-            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
+            let query = place_query(province, &place_tables);
+            let place = place_name(query.as_ref(), &self.names, &self.definitions);
+            let named = place_key(query.as_ref());
             let div_a = combat_row
                 .and_then(|r| distinct_u64(combats.u64s(self.fields.combat_attackers, r)))
                 .or_else(|| battles.number(self.fields.battle_peak_a, row).and_then(|v| u32::try_from(v).ok()));
@@ -563,6 +578,7 @@ impl Stream for BattlesLog {
                         if let Some(held) = self.tracked.get_mut(&tracked) {
                             held.cells = cells.clone();
                         }
+                        self.keyed.set(&RowKey::new(id.to_string()), named);
                         self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
                     }
                 }
@@ -570,6 +586,7 @@ impl Stream for BattlesLog {
                     let id = self.next_id;
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
+                    self.keyed.set(&RowKey::new(id.to_string()), named);
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
                     self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: false });
                 }
@@ -594,7 +611,9 @@ impl Stream for BattlesLog {
                 state_custom_col: self.fields.state_custom,
                 state_owner_col: self.fields.state_owner,
             };
-            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
+            let query = place_query(province, &place_tables);
+            let place = place_name(query.as_ref(), &self.names, &self.definitions);
+            let named = place_key(query.as_ref());
             let resulted = ends.number(self.fields.end_result_read, row) == Some(1) || result_only;
             let winners = ends.number(self.fields.end_winners, row);
             let result_text = match (resulted, winners) {
@@ -674,6 +693,7 @@ impl Stream for BattlesLog {
                         }
                     }
                     if differs {
+                        self.keyed.set(&RowKey::new(id.to_string()), named);
                         self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
                     }
                     if !was_ended {
@@ -684,6 +704,7 @@ impl Stream for BattlesLog {
                     let id = self.next_id;
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
+                    self.keyed.set(&RowKey::new(id.to_string()), named);
                     self.out.born_closed(Birth { id, index, cells: cells.clone(), children: Vec::new() });
                     self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: true });
                 }

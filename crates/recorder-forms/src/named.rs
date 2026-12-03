@@ -75,7 +75,7 @@ const MARKET: &str = "A market entry's equipment is named and pictured by its de
 const OPERATION: &str = "An operation is named, pictured and described by its definition token and its completion, which the recorder does not keep per row in this format";
 const RAID: &str = "A raid's type and place are named by its raid type token and its target's province, state or region id, which the recorder does not keep per row in this format";
 const LAND_PLACE: &str = "A battle's place and terrain are named from its kept province through the recording's place tables, map definitions and localisation, which the reader does not look up yet";
-const LAND_LOG_PLACE: &str = "A battle's place is named from its province through the recording's place tables; the battles log does not keep that province";
+const LAND_LOG_PLACE: &str = "A battle's place is named from its province through the recording's place tables, and this occurrence keeps none";
 const SEA_PLACE: &str = "A naval battle's place is named from its sea zone's province through the recording's strategic regions and localisation; the battles log does not keep that province";
 const SEA_DETAIL_PLACE: &str = "A naval battle's place is named from its kept province and port strike through the recording's strategic regions and localisation, which the reader does not look up yet";
 const SINKING: &str = "A sunk ship's name, class, picture, sea zone and cause come from its recorded name, class token, province and killer, which the recorder does not keep per row in this format";
@@ -180,7 +180,7 @@ pub const NAMINGS: &[Naming] = &[
     naming("economy.market-ledger", None, MARKET, &[]),
     naming("intelligence.operations-log", None, OPERATION, &[]),
     naming("intelligence.raid-log", None, RAID, &[]),
-    naming("land.battles-log", None, LAND_LOG_PLACE, &[]),
+    resolved(naming("land.battles-log", None, LAND_LOG_PLACE, &[]), Some("place"), &["place"], native_land::battles_log::named),
     naming("land.battle-details", None, LAND_PLACE, &[]),
     naming("naval.battles-log", None, SEA_PLACE, &[]),
     naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]),
