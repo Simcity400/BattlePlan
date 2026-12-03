@@ -13,7 +13,7 @@ use crate::records::{self, RECORDS};
 
 pub const TEMPORARY: &str = "compacting";
 
-pub const THREADS: usize = 0;
+pub const THREADS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Compacting {

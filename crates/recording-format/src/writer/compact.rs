@@ -1,8 +1,8 @@
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 
 use super::{ColumnWriter, FileWriter, LOG_BLOCK_ROWS, Pending, Piece};
 use crate::bits::{Out, check};
@@ -335,7 +335,7 @@ impl<S: Sink> Writing<'_, '_, S> {
         let (works, pendings): (Vec<Work>, Vec<Pending>) = std::mem::take(&mut self.jobs).into_iter().map(|job| (job.work, job.pending)).unzip();
         let (input, codec) = (self.input, self.how.codec);
         let resident = self.how.resident;
-        let stored = parallel(self.threads, works, |work| {
+        let prepared = |work| {
             if let Some(resident) = resident {
                 resident.taken();
             }
@@ -344,19 +344,91 @@ impl<S: Sink> Writing<'_, '_, S> {
                 resident.prepared(stored.held);
             }
             stored
-        })?;
-        for (pending, stored) in pendings.into_iter().zip(stored) {
-            let stored = stored?;
-            let offset = self.out.sink.len();
-            self.out.sink.append(&stored.bytes)?;
+        };
+        let (out, at) = (&mut *self.out, self.at);
+        let mut pendings = pendings.into_iter();
+        pipeline(self.threads, works, prepared, |stored: Stored| {
+            let pending = pendings.next().ok_or_else(|| io::Error::other("a compaction wrote more pieces than it took"))?;
+            let offset = out.sink.len();
+            out.sink.append(&stored.bytes)?;
             let extent = Extent { offset, stored: stored.bytes.len() as u32, raw: stored.raw, codec: stored.codec, check: check(&stored.bytes) };
-            self.out.runs[self.at].place(pending, Some(extent));
+            out.runs[at].place(pending, Some(extent));
             if let Some(resident) = resident {
                 resident.written(stored.held);
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
+}
+
+struct Gate {
+    taken: usize,
+    written: usize,
+    failed: bool,
+}
+
+fn pipeline<T: Send, R: Send>(threads: usize, items: Vec<T>, work: impl Fn(T) -> io::Result<R> + Sync, mut write: impl FnMut(R) -> io::Result<()>) -> io::Result<()> {
+    let count = items.len();
+    let threads = threads.min(count).max(1);
+    let window = threads * WINDOW_A_THREAD;
+    let items: Vec<Mutex<Option<T>>> = items.into_iter().map(|item| Mutex::new(Some(item))).collect();
+    let gate = (Mutex::new(Gate { taken: 0, written: 0, failed: false }), Condvar::new());
+    let lock = || gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let (items, work, gate, lock) = (&items, &work, &gate, &lock);
+    std::thread::scope(|scope| {
+        let (tell, told) = mpsc::channel::<(usize, io::Result<R>)>();
+        for _ in 0..threads {
+            let tell = tell.clone();
+            scope.spawn(move || {
+                loop {
+                    let at = {
+                        let mut held = lock();
+                        while !held.failed && held.taken < count && held.taken >= held.written + window {
+                            held = gate.1.wait(held).unwrap_or_else(PoisonError::into_inner);
+                        }
+                        if held.failed || held.taken >= count {
+                            return;
+                        }
+                        held.taken += 1;
+                        held.taken - 1
+                    };
+                    let item = items[at].lock().unwrap_or_else(PoisonError::into_inner).take();
+                    let done = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| item.map(work))) {
+                        Ok(Some(done)) => done,
+                        _ => Err(io::Error::other("a compaction worker failed")),
+                    };
+                    if tell.send((at, done)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(tell);
+        let mut ready = BTreeMap::new();
+        let mut result = Ok(());
+        let mut next = 0;
+        while next < count && result.is_ok() {
+            let Ok((at, done)) = told.recv() else {
+                result = Err(io::Error::other("a compaction worker failed"));
+                break;
+            };
+            ready.insert(at, done);
+            while let Some(done) = ready.remove(&next) {
+                result = done.and_then(&mut write);
+                if result.is_err() {
+                    break;
+                }
+                next += 1;
+                lock().written = next;
+                gate.1.notify_all();
+            }
+        }
+        if result.is_err() {
+            lock().failed = true;
+            gate.1.notify_all();
+        }
+        result
+    })
 }
 
 fn epoch_job(table: u32, column: u32, kind: ColumnKind, entry: EpochEntry) -> Job {
