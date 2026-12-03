@@ -5,7 +5,7 @@ use crate::directory::{
     AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list,
 };
 use crate::facts::{FACT_TABLE, FactTable};
-use crate::envelope::{Extent, SectionKind, last_footer, open_section};
+use crate::envelope::{Extent, FOOTER_BYTES, SectionKind, last_footer, open_section, read_footer, verified_root};
 use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_into};
 use crate::header::{HEADER_BYTES, check};
 use crate::ids::{Hour, Ordinal, RunId, year_of};
@@ -62,7 +62,25 @@ impl RecordingFile {
     }
 
     pub fn section(&self, extent: &Extent) -> Result<Vec<u8>, Refused> {
-        extent.read_from(&*self.read, self.revision.length)
+        self.held(extent.read_from(&*self.read, self.revision.length))
+    }
+
+    fn held<T>(&self, read: Result<T, Refused>) -> Result<T, Refused> {
+        match read {
+            Err(Refused::Damaged { .. } | Refused::Io { .. }) if !self.still_holds() => Err(Refused::Superseded { revision: self.revision.number }),
+            read => read,
+        }
+    }
+
+    pub fn still_holds(&self) -> bool {
+        let end = self.revision.length;
+        let Some(start) = end.checked_sub(FOOTER_BYTES as u64) else { return false };
+        let mut bytes = [0u8; FOOTER_BYTES];
+        if self.read.read_at(start, &mut bytes).is_err() {
+            return false;
+        }
+        let Some(footer) = read_footer(&bytes, end) else { return false };
+        footer.digest == self.revision.root && matches!(verified_root(&*self.read, &footer), Ok(Some(_)))
     }
 
     pub fn facts(&self) -> &[FactRef] {
@@ -149,7 +167,7 @@ impl RecordingFile {
             if part.after != after || part.through < after || (at > 0 && part.changes == 0) {
                 return Err(differs(entry));
             }
-            part.extent.read_into(&*self.read, self.revision.length, raw)?;
+            self.held(part.extent.read_into(&*self.read, self.revision.length, raw))?;
             after = part.through;
         }
         Ok(())

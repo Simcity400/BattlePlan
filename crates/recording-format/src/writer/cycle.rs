@@ -1,0 +1,1173 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+
+use super::{FileWriter, LOG_BLOCK_ROWS, put};
+use crate::bits::{Bytes, Out, check};
+use crate::cell::{Cell, ColumnKind};
+use crate::codec::Codec;
+use crate::directory::{AmendEntry, DirectoryPage, EpochEntry, EpochPart, FactRef, KeyBlockEntry, LogBlockEntry, Revision, RunDir, RunRef, Shape, YearPage};
+use crate::envelope::{Extent, SectionKind, footer, open_section, root_digest, section};
+use crate::epoch::{encode_epoch, encode_part, head_snapshot, stored_run};
+use crate::file::RecordingFile;
+use crate::header::HEADER_BYTES;
+use crate::ids::{Hour, RunId};
+use crate::keys::{decode_keys, encode_keys};
+use crate::log::{AmendWriter, LogBlockWriter};
+use crate::read_at::{ReadAt, Sink, SinkRead};
+use crate::refused::Refused;
+
+pub const SETTLED: &str = "format.settled";
+
+pub const STOPPED: &str = "a cycle stopped before it was installed";
+
+pub const WINDOW_A_THREAD: usize = 2;
+
+pub const FREEZE_BLOCK: usize = 16 << 10;
+
+const TAG: u64 = 1 << 62;
+
+const COPY_BYTES: usize = 1 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moving {
+    pub from: u64,
+    pub dead: u64,
+    pub image: u64,
+    pub finals: u64,
+    pub pieces: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settled {
+    pub settled: u64,
+    pub pieces: u64,
+    pub hours: u64,
+    pub revision: u64,
+    pub moving: Option<Moving>,
+}
+
+impl Default for Settled {
+    fn default() -> Settled {
+        Settled { settled: HEADER_BYTES as u64, pieces: HEADER_BYTES as u64, hours: 0, revision: 0, moving: None }
+    }
+}
+
+impl Settled {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Out::new();
+        out.varint(self.settled);
+        out.varint(self.pieces);
+        out.varint(self.hours);
+        out.varint(self.revision);
+        match self.moving {
+            None => out.u8(0),
+            Some(moving) => {
+                out.u8(1);
+                for value in [moving.from, moving.dead, moving.image, moving.finals, moving.pieces] {
+                    out.varint(value);
+                }
+            }
+        }
+        out.bytes
+    }
+
+    fn decode(raw: &[u8]) -> Result<Settled, Refused> {
+        let mut bytes = Bytes::new(raw);
+        let (settled, pieces, hours, revision) = (bytes.varint()?, bytes.varint()?, bytes.varint()?, bytes.varint()?);
+        let moving = match bytes.u8()? {
+            0 => None,
+            _ => Some(Moving { from: bytes.varint()?, dead: bytes.varint()?, image: bytes.varint()?, finals: bytes.varint()?, pieces: bytes.varint()? }),
+        };
+        bytes.finish("the settled part's record")?;
+        Ok(Settled { settled, pieces, hours, revision, moving })
+    }
+
+    pub fn of(file: &RecordingFile) -> Result<Settled, Refused> {
+        match file.named(SETTLED)? {
+            Some(raw) => Settled::decode(&raw),
+            None => Ok(Settled::default()),
+        }
+    }
+
+    pub fn from(&self, end: bool) -> u64 {
+        match (self.moving, end) {
+            (Some(moving), _) => moving.from,
+            (None, true) => self.pieces,
+            (None, false) => self.settled,
+        }
+    }
+}
+
+pub fn chained_body(previous: Option<Extent>, chunk: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(26 + chunk.len());
+    match previous {
+        None => body.push(0),
+        Some(extent) => {
+            body.push(1);
+            body.extend_from_slice(&extent.offset.to_le_bytes());
+            body.extend_from_slice(&extent.stored.to_le_bytes());
+            body.extend_from_slice(&extent.raw.to_le_bytes());
+            body.push(extent.codec.tag());
+            body.extend_from_slice(&extent.check.to_le_bytes());
+        }
+    }
+    body.extend_from_slice(chunk);
+    body
+}
+
+pub fn chain_link(body: &[u8]) -> Result<(Option<Extent>, &[u8]), Refused> {
+    let damaged = |detail: &str| Refused::Damaged { what: "a chain of named sections", detail: detail.to_owned() };
+    let (&flag, rest) = body.split_first().ok_or_else(|| damaged("holds an empty link"))?;
+    if flag == 0 {
+        return Ok((None, rest));
+    }
+    if rest.len() < 25 {
+        return Err(damaged("holds a link cut short"));
+    }
+    let word = |at: usize, bytes: usize| -> u64 {
+        let mut held = [0u8; 8];
+        held[..bytes].copy_from_slice(&rest[at..at + bytes]);
+        u64::from_le_bytes(held)
+    };
+    let codec = Codec::from_tag(rest[16])?;
+    Ok((Some(Extent { offset: word(0, 8), stored: word(8, 4) as u32, raw: word(12, 4) as u32, codec, check: word(17, 8) }), &rest[25..]))
+}
+
+#[derive(Debug, Default)]
+pub struct Spent {
+    pub decoded: AtomicU64,
+    pub encoded: AtomicU64,
+    pub pieces: AtomicU64,
+    pub paced: AtomicU64,
+    pub held: AtomicU64,
+}
+
+
+pub struct Layout<'a> {
+    pub codec: Codec,
+    pub budget: u64,
+    pub threads: usize,
+    pub chains: &'a [&'a str],
+    pub pace: &'a (dyn Fn() -> bool + Sync),
+    pub spent: Option<&'a Spent>,
+}
+
+enum Item {
+    Data { stored: Vec<u8>, raw: u32, codec: Codec },
+    Page(YearPage),
+    Directory(Box<RunDir>),
+    Chunk { previous: Option<Extent>, chunk: Vec<u8> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Final,
+    Piece,
+    Block,
+    Log,
+    Tail,
+}
+
+pub struct Image {
+    snapshot: Revision,
+    from: u64,
+    hours: u64,
+    items: Vec<Option<Item>>,
+    roles: Vec<Role>,
+    open: Vec<RunDir>,
+    finished: Vec<(RunId, Extent)>,
+    facts: Vec<(String, Extent)>,
+    named: Vec<(String, Extent)>,
+    chains: Vec<(String, Extent)>,
+    chunks: HashMap<u64, Extent>,
+}
+
+impl Image {
+    pub fn snapshot(&self) -> Revision {
+        self.snapshot
+    }
+
+    pub fn from(&self) -> u64 {
+        self.from
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.items
+            .iter()
+            .flatten()
+            .map(|item| match item {
+                Item::Data { stored, .. } => stored.len() as u64,
+                Item::Chunk { chunk, .. } => chunk.len() as u64 + 26,
+                Item::Page(_) | Item::Directory(_) => 0,
+            })
+            .sum()
+    }
+
+    fn slot(&mut self, role: Role, item: Option<Item>) -> Extent {
+        self.items.push(item);
+        self.roles.push(role);
+        Extent { offset: TAG | (self.items.len() - 1) as u64, ..Extent::EMPTY }
+    }
+
+    fn order(&self) -> Vec<usize> {
+        let of = |wanted: &[Role], kinds: &dyn Fn(&Item) -> bool| -> Vec<usize> {
+            (0..self.items.len()).filter(|&at| wanted.contains(&self.roles[at]) && self.items[at].as_ref().is_some_and(kinds)).collect()
+        };
+        let data = |item: &Item| matches!(item, Item::Data { .. });
+        let mut order = of(&[Role::Final], &data);
+        order.extend(of(&[Role::Final], &|item| matches!(item, Item::Chunk { .. })));
+        order.extend(of(&[Role::Final], &|item| matches!(item, Item::Page(_))));
+        order.extend(of(&[Role::Final], &|item| matches!(item, Item::Directory(_))));
+        order.extend(of(&[Role::Piece, Role::Block, Role::Log], &data));
+        order.extend(of(&[Role::Tail], &data));
+        order
+    }
+}
+
+fn tagged(extent: &Extent) -> Option<usize> {
+    (extent.offset & TAG != 0).then_some((extent.offset & !TAG) as usize)
+}
+
+fn each_extent(dir: &mut RunDir, mut each: impl FnMut(&mut Extent)) {
+    for extent in &mut dir.lexicon {
+        each(extent);
+    }
+    for table in &mut dir.tables {
+        for block in &mut table.key_blocks {
+            each(&mut block.extent);
+        }
+        for block in &mut table.log_blocks {
+            each(&mut block.extent);
+        }
+        for block in &mut table.amendments {
+            each(&mut block.extent);
+        }
+        for column in &mut table.columns {
+            for extent in column.years.iter_mut().flatten() {
+                each(extent);
+            }
+            for entry in &mut column.recent {
+                for part in &mut entry.parts {
+                    each(&mut part.extent);
+                }
+            }
+        }
+    }
+}
+
+fn page_extents(page: &mut YearPage, mut each: impl FnMut(&mut Extent)) {
+    for entry in &mut page.epochs {
+        for part in &mut entry.parts {
+            each(&mut part.extent);
+        }
+    }
+}
+
+enum Work {
+    Copy(Extent),
+    Merge { kind: ColumnKind, head: bool, first: Hour, keys: u32, parts: Vec<Extent> },
+    Raw(Vec<u8>),
+}
+
+fn prepared(input: &RecordingFile, codec: Codec, work: Work, spent: Option<&Spent>) -> io::Result<Item> {
+    let length = input.revision().length;
+    match work {
+        Work::Copy(extent) => {
+            let mut stored = vec![0; extent.stored as usize];
+            extent.read_stored(&**input.reader(), length, &mut stored)?;
+            Ok(Item::Data { stored, raw: extent.raw, codec: extent.codec })
+        }
+        Work::Merge { kind, head, first, keys, parts } => {
+            let mut raws = Vec::with_capacity(parts.len());
+            for extent in &parts {
+                let mut raw = Vec::new();
+                extent.read_into(&**input.reader(), length, &mut raw)?;
+                if let Some(spent) = spent {
+                    spent.decoded.fetch_add(raw.len() as u64, Ordering::Relaxed);
+                }
+                raws.push(raw);
+            }
+            let mut runs = raws.iter().map(|raw| stored_run(raw));
+            let mut joined = runs.next().ok_or_else(|| io::Error::other("a merge of no parts"))??;
+            for later in runs {
+                let later = later?;
+                if later.after != joined.through || later.kind != kind {
+                    return Err(Refused::damaged("an epoch's part", format!("does not continue its epoch from hour {}", joined.through)).into());
+                }
+                joined.through = later.through;
+                joined.run.append(later.run);
+            }
+            let raw = if head { encode_epoch(kind, first, joined.through, keys as usize, head_snapshot(&raws[0])?, &joined.run) } else { encode_part(kind, joined.after, joined.through, &joined.run) };
+            raw_item(codec, raw, spent)
+        }
+        Work::Raw(raw) => raw_item(codec, raw, spent),
+    }
+}
+
+fn raw_item(codec: Codec, raw: Vec<u8>, spent: Option<&Spent>) -> io::Result<Item> {
+    let length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+    if let Some(spent) = spent {
+        spent.encoded.fetch_add(u64::from(length), Ordering::Relaxed);
+    }
+    let (codec, stored) = codec.compress(raw);
+    Ok(Item::Data { stored, raw: length, codec })
+}
+
+struct Gate {
+    taken: usize,
+    written: usize,
+    failed: bool,
+}
+
+fn pipeline<T: Send, R: Send>(threads: usize, items: Vec<T>, work: impl Fn(T) -> io::Result<R> + Sync, mut write: impl FnMut(R) -> io::Result<()>) -> io::Result<()> {
+    let count = items.len();
+    let threads = threads.min(count).max(1);
+    let window = threads * WINDOW_A_THREAD;
+    let items: Vec<Mutex<Option<T>>> = items.into_iter().map(|item| Mutex::new(Some(item))).collect();
+    let gate = (Mutex::new(Gate { taken: 0, written: 0, failed: false }), Condvar::new());
+    let lock = || gate.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let (items, work, gate, lock) = (&items, &work, &gate, &lock);
+    std::thread::scope(|scope| {
+        let (tell, told) = mpsc::channel::<(usize, io::Result<R>)>();
+        for _ in 0..threads {
+            let tell = tell.clone();
+            scope.spawn(move || {
+                loop {
+                    let at = {
+                        let mut held = lock();
+                        while !held.failed && held.taken < count && held.taken >= held.written + window {
+                            held = gate.1.wait(held).unwrap_or_else(PoisonError::into_inner);
+                        }
+                        if held.failed || held.taken >= count {
+                            return;
+                        }
+                        held.taken += 1;
+                        held.taken - 1
+                    };
+                    let item = items[at].lock().unwrap_or_else(PoisonError::into_inner).take();
+                    let done = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| item.map(work))) {
+                        Ok(Some(done)) => done,
+                        _ => Err(io::Error::other("a cycle's worker failed")),
+                    };
+                    if tell.send((at, done)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(tell);
+        let mut ready = BTreeMap::new();
+        let mut result = Ok(());
+        let mut next = 0;
+        while next < count && result.is_ok() {
+            let Ok((at, done)) = told.recv() else {
+                result = Err(io::Error::other("a cycle's worker failed"));
+                break;
+            };
+            ready.insert(at, done);
+            while let Some(done) = ready.remove(&next) {
+                result = done.and_then(&mut write);
+                if result.is_err() {
+                    break;
+                }
+                next += 1;
+                lock().written = next;
+                gate.1.notify_all();
+            }
+        }
+        if result.is_err() {
+            lock().failed = true;
+            gate.1.notify_all();
+        }
+        result
+    })
+}
+
+struct Laying<'f, 'h> {
+    input: &'f RecordingFile,
+    from: u64,
+    how: &'f Layout<'h>,
+    image: Image,
+    works: Vec<(usize, Work)>,
+}
+
+impl Laying<'_, '_> {
+    fn decoded(&self, bytes: u64) {
+        if let Some(spent) = self.how.spent {
+            spent.decoded.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    fn work(&mut self, role: Role, work: Work) -> Extent {
+        let extent = self.image.slot(role, None);
+        let at = tagged(&extent).expect("a slot just made");
+        self.works.push((at, work));
+        extent
+    }
+
+    fn block(&mut self, role: Role, raw: Vec<u8>) -> Extent {
+        let role = if raw.len() >= FREEZE_BLOCK { Role::Final } else { role };
+        self.raw(role, raw)
+    }
+
+    fn raw(&mut self, role: Role, raw: Vec<u8>) -> Extent {
+        self.work(role, Work::Raw(raw))
+    }
+
+    fn entry(&mut self, kind: ColumnKind, entry: &mut EpochEntry, role: Role) -> Result<(), Refused> {
+        let kept = entry.parts.iter().take_while(|part| part.extent.offset < self.from).count();
+        if entry.parts[kept..].iter().any(|part| part.extent.offset < self.from) {
+            return Err(Refused::damaged("an epoch", format!("of hour {} names a settled part after a tail part", entry.first)));
+        }
+        let tail: Vec<EpochPart> = entry.parts.split_off(kept);
+        let (Some(first), Some(last)) = (tail.first(), tail.last()) else { return Ok(()) };
+        let changes = tail.iter().map(|part| part.changes).sum();
+        let work = if tail.len() == 1 {
+            Work::Copy(first.extent)
+        } else {
+            Work::Merge { kind, head: kept == 0, first: entry.first, keys: entry.keys, parts: tail.iter().map(|part| part.extent).collect() }
+        };
+        let extent = self.work(role, work);
+        entry.parts.push(EpochPart { after: first.after, through: last.through, changes, extent });
+        Ok(())
+    }
+
+    fn run(&mut self, mut dir: RunDir, finished: bool) -> Result<RunDir, Refused> {
+        let from = self.from;
+        let (closed, open, short, rest) = if finished { (Role::Final, Role::Final, Role::Final, Role::Final) } else { (Role::Final, Role::Piece, Role::Log, Role::Block) };
+        for table in &mut dir.tables {
+            let kinds: Vec<ColumnKind> = table.spec.columns.iter().map(|column| column.kind).collect();
+            match table.spec.shape {
+                Shape::State => {
+                    for (column, held) in table.columns.iter_mut().enumerate() {
+                        let kind = kinds[column];
+                        for year in held.years.iter_mut().flatten() {
+                            if year.offset < from {
+                                continue;
+                            }
+                            let mut page = self.input.year_page(year)?;
+                            for entry in &mut page.epochs {
+                                self.entry(kind, entry, closed)?;
+                            }
+                            *year = self.image.slot(Role::Final, Some(Item::Page(page)));
+                        }
+                        for entry in &mut held.recent {
+                            let role = if entry.closed { closed } else { open };
+                            self.entry(kind, entry, role)?;
+                        }
+                    }
+                    let at = table.key_blocks.iter().position(|block| block.extent.offset >= from).unwrap_or(table.key_blocks.len());
+                    let tail = table.key_blocks.split_off(at);
+                    if let Some(first) = tail.first() {
+                        let mut keys = Vec::new();
+                        for block in &tail {
+                            let raw = self.input.section(&block.extent)?;
+                            self.decoded(raw.len() as u64);
+                            let (start, held) = decode_keys(&raw)?;
+                            if start as usize != first.first as usize + keys.len() {
+                                return Err(Refused::damaged("a key block", format!("starts at ordinal {start}, not where the one before it ends")));
+                            }
+                            keys.extend(held);
+                        }
+                        let count = keys.len() as u32;
+                        let raw = encode_keys(first.first, &keys);
+                        let extent = self.block(rest, raw);
+                        table.key_blocks.push(KeyBlockEntry { first: first.first, count, extent });
+                    }
+                }
+                Shape::Log => {
+                    let at = table.log_blocks.iter().position(|block| block.extent.offset >= from).unwrap_or(table.log_blocks.len());
+                    let tail = table.log_blocks.split_off(at);
+                    if let Some(first) = tail.first() {
+                        let mut block = LogBlockWriter::new(first.first_row, kinds.clone());
+                        for entry in &tail {
+                            let rows = self.input.log_rows(entry)?;
+                            for row in 0..rows.rows() {
+                                let cells: Vec<Cell<'_>> = (0..kinds.len()).map(|field| rows.cell(row, field)).collect();
+                                block.push(rows.born[row], rows.keys[row], &cells);
+                                if block.rows() >= LOG_BLOCK_ROWS {
+                                    let full = std::mem::replace(&mut block, LogBlockWriter::new(rows.first_row + row as u64 + 1, kinds.clone()));
+                                    self.log_block(&mut table.log_blocks, full, closed);
+                                }
+                            }
+                            self.decoded(u64::from(entry.extent.raw));
+                        }
+                        if block.rows() > 0 {
+                            self.log_block(&mut table.log_blocks, block, short);
+                        }
+                    }
+                    let at = table.amendments.iter().position(|block| block.extent.offset >= from).unwrap_or(table.amendments.len());
+                    let tail = table.amendments.split_off(at);
+                    if !tail.is_empty() {
+                        let mut amend = AmendWriter::default();
+                        for entry in &tail {
+                            let held = self.input.amendments(entry, &kinds)?;
+                            for at in 0..held.len() {
+                                amend.push(held.hours[at], held.rows[at], held.fields[at], held.cell(at));
+                            }
+                        }
+                        amend.settle();
+                        if let Some((first, last, low, high)) = amend.span() {
+                            let count = amend.len() as u32;
+                            let raw = amend.encode(&kinds);
+                            let extent = self.block(rest, raw);
+                            table.amendments.push(AmendEntry { first, last, low, high, count, extent });
+                        }
+                    }
+                }
+            }
+        }
+        let at = dir.lexicon.iter().position(|extent| extent.offset >= from).unwrap_or(dir.lexicon.len());
+        let tail = dir.lexicon.split_off(at);
+        if !tail.is_empty() {
+            let mut first = None;
+            let mut texts: Vec<Vec<u8>> = Vec::new();
+            for extent in &tail {
+                let raw = self.input.section(extent)?;
+                let mut bytes = open_section(SectionKind::Lexicon, &raw)?;
+                let start = bytes.count()?;
+                if first.is_some_and(|first: usize| first + texts.len() != start) {
+                    return Err(Refused::damaged("a lexicon block", format!("starts at string {start}, not where the one before it ends")));
+                }
+                first.get_or_insert(start);
+                for _ in 0..bytes.count()? {
+                    texts.push(bytes.blob()?.to_vec());
+                }
+                bytes.finish("a lexicon block")?;
+            }
+            let mut out = Out::new();
+            out.varint(first.unwrap_or(0) as u64);
+            out.varint(texts.len() as u64);
+            for text in &texts {
+                out.blob(text);
+            }
+            let extent = self.block(rest, section(SectionKind::Lexicon, &out.bytes));
+            dir.lexicon.push(extent);
+        }
+        Ok(dir)
+    }
+
+
+    fn log_block(&mut self, blocks: &mut Vec<LogBlockEntry>, block: LogBlockWriter, role: Role) {
+        let (Some(first), Some(last)) = (block.first_hour(), block.last_hour()) else { return };
+        let (first_row, rows) = (block.first_row(), block.rows() as u32);
+        let extent = self.raw(role, block.encode());
+        blocks.push(LogBlockEntry { first_row, rows, first, last, extent });
+    }
+}
+
+
+pub fn layout(input: &RecordingFile, from: u64, how: &Layout<'_>) -> io::Result<Image> {
+    let from = from.max(HEADER_BYTES as u64);
+    let root = input.root();
+    let hours = input.runs().iter().map(|run| (i64::from(run.through) - i64::from(run.first) + 1).max(0) as u64).sum();
+    let image = Image {
+        snapshot: input.revision(),
+        from,
+        hours,
+        items: Vec::new(),
+        roles: Vec::new(),
+        open: Vec::new(),
+        finished: Vec::new(),
+        facts: Vec::new(),
+        named: Vec::new(),
+        chains: Vec::new(),
+        chunks: HashMap::new(),
+    };
+    let mut laying = Laying { input, from, how, image, works: Vec::new() };
+    let open: HashSet<RunId> = root.open.iter().map(|run| run.run).collect();
+    for run in input.runs() {
+        let finished = !open.contains(&run.run);
+        if finished && run.directory.is_none_or(|extent| extent.offset < from) {
+            continue;
+        }
+        let dir = laying.run(input.run_dir(run.run)?, finished)?;
+        if finished {
+            let extent = laying.image.slot(Role::Final, Some(Item::Directory(Box::new(dir))));
+            laying.image.finished.push((run.run, extent));
+        } else {
+            laying.image.open.push(dir);
+        }
+    }
+    for fact in &root.facts {
+        if fact.extent.offset >= from {
+            let extent = laying.work(Role::Final, Work::Copy(fact.extent));
+            laying.image.facts.push((fact.name.clone(), extent));
+        }
+    }
+    for (name, extent) in &root.named {
+        if extent.offset < from || name == SETTLED {
+            continue;
+        }
+        if how.chains.contains(&name.as_str()) {
+            let mut chunks = Vec::new();
+            let mut next = Some(*extent);
+            let mut link = None;
+            while let Some(at) = next.filter(|at| at.offset >= from) {
+                let raw = input.section(&at)?;
+                let body = open_section(SectionKind::Named, &raw)?.raw(raw.len() - 1)?;
+                let (previous, chunk) = chain_link(body)?;
+                chunks.push((at, chunk.to_vec()));
+                link = previous;
+                next = previous;
+            }
+            let mut previous = link;
+            for (old, chunk) in chunks.into_iter().rev() {
+                let extent = laying.image.slot(Role::Final, Some(Item::Chunk { previous, chunk }));
+                laying.image.chunks.insert(old.offset, extent);
+                previous = Some(extent);
+            }
+            if let Some(newest) = previous {
+                laying.image.chains.push((name.clone(), newest));
+            }
+        } else {
+            let extent = laying.work(Role::Tail, Work::Copy(*extent));
+            laying.image.named.push((name.clone(), extent));
+        }
+    }
+    let Laying { image: mut held, works, .. } = laying;
+    let (codec, spent) = (how.codec, how.spent);
+    let (slots, works): (Vec<usize>, Vec<Work>) = works.into_iter().unzip();
+    let mut slots = slots.into_iter();
+    pipeline(
+        how.threads.max(1),
+        works,
+        |work| {
+            if let Some(spent) = spent {
+                spent.paced.fetch_add(1, Ordering::Relaxed);
+                spent.pieces.fetch_add(1, Ordering::Relaxed);
+            }
+            if !(how.pace)() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, STOPPED));
+            }
+            prepared(input, codec, work, spent)
+        },
+        |item| {
+            let at = slots.next().ok_or_else(|| io::Error::other("a cycle laid more pieces than it took"))?;
+            held.items[at] = Some(item);
+            Ok(())
+        },
+    )?;
+    freeze(&mut held, how.budget);
+    if let Some(spent) = how.spent {
+        spent.held.fetch_max(held.bytes(), Ordering::Relaxed);
+    }
+    Ok(held)
+}
+
+fn freeze(image: &mut Image, budget: u64) {
+    let size = |item: &Option<Item>| match item {
+        Some(Item::Data { stored, .. }) => stored.len() as u64,
+        _ => 0,
+    };
+    let mut tail: Vec<(u64, usize)> = (0..image.items.len()).filter(|&at| matches!(image.roles[at], Role::Piece | Role::Block)).map(|at| (size(&image.items[at]), at)).collect();
+    let mut held: u64 = tail.iter().map(|(bytes, _)| bytes).sum();
+    if held <= budget {
+        return;
+    }
+    tail.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    for (bytes, at) in tail {
+        if held <= budget / 2 {
+            break;
+        }
+        image.roles[at] = Role::Final;
+        held -= bytes;
+    }
+}
+
+fn resolve(extent: Extent, positions: &[Option<Extent>]) -> io::Result<Extent> {
+    match tagged(&extent) {
+        Some(at) => positions.get(at).copied().flatten().ok_or_else(|| io::Error::other("a cycle names a piece it did not place")),
+        None => Ok(extent),
+    }
+}
+
+fn resolved_dir(dir: &RunDir, positions: &[Option<Extent>]) -> io::Result<RunDir> {
+    let mut dir = dir.clone();
+    let mut failed = None;
+    each_extent(&mut dir, |extent| match resolve(*extent, positions) {
+        Ok(held) => *extent = held,
+        Err(error) => failed = Some(error),
+    });
+    failed.map_or(Ok(dir), Err)
+}
+
+fn spliced<T: Clone>(image: &[T], own: &[T], dead: u64, extent: impl Fn(&T) -> Extent, positions: &[Option<Extent>], set: impl Fn(&mut T, Extent)) -> io::Result<Vec<T>> {
+    let mut out = Vec::with_capacity(image.len() + own.len());
+    for held in image {
+        let mut held = held.clone();
+        let place = resolve(extent(&held), positions)?;
+        set(&mut held, place);
+        out.push(held);
+    }
+    out.extend(own.iter().filter(|held| extent(held).offset >= dead).cloned());
+    Ok(out)
+}
+
+fn splice(own: &mut RunDir, image: &RunDir, from: u64, dead: u64, positions: &[Option<Extent>]) -> io::Result<()> {
+    for (table, held) in own.tables.iter_mut().zip(&image.tables) {
+        for (column, put) in table.columns.iter_mut().zip(&held.columns) {
+            for (year, slot) in column.years.iter_mut().enumerate() {
+                if let Some(extent) = slot
+                    && extent.offset >= from
+                    && extent.offset < dead
+                {
+                    *slot = match put.years.get(year).copied().flatten() {
+                        Some(placed) => Some(resolve(placed, positions)?),
+                        None => return Err(io::Error::other("a cycle lost a year page")),
+                    };
+                }
+            }
+            for entry in &mut column.recent {
+                let Some(laid) = put.recent.iter().find(|laid| laid.first == entry.first) else { continue };
+                let later: Vec<EpochPart> = entry.parts.iter().filter(|part| part.extent.offset >= dead).copied().collect();
+                let mut parts = Vec::with_capacity(laid.parts.len() + later.len());
+                for part in &laid.parts {
+                    parts.push(EpochPart { extent: resolve(part.extent, positions)?, ..*part });
+                }
+                parts.extend(later);
+                entry.parts = parts;
+            }
+        }
+        table.key_blocks = spliced(&held.key_blocks, &table.key_blocks, dead, |block| block.extent, positions, |block, extent| block.extent = extent)?;
+        table.log_blocks = spliced(&held.log_blocks, &table.log_blocks, dead, |block| block.extent, positions, |block, extent| block.extent = extent)?;
+        table.amendments = spliced(&held.amendments, &table.amendments, dead, |block| block.extent, positions, |block, extent| block.extent = extent)?;
+    }
+    own.lexicon = spliced(&image.lexicon, &own.lexicon, dead, |extent| *extent, positions, |held, extent| *held = extent)?;
+    Ok(())
+}
+
+fn named_body<S: Sink>(sink: &S, extent: &Extent) -> io::Result<Vec<u8>> {
+    let raw = extent.read_from(&SinkRead(sink), sink.len())?;
+    Ok(open_section(SectionKind::Named, &raw)?.raw(raw.len() - 1)?.to_vec())
+}
+
+fn encoded(codec: Codec, raw: Vec<u8>) -> io::Result<(Vec<u8>, u32, Codec)> {
+    let length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
+    let (codec, stored) = codec.compress(raw);
+    Ok((stored, length, codec))
+}
+
+impl<S: Sink> FileWriter<S> {
+    pub fn settled(&self) -> io::Result<Settled> {
+        match self.named_extent(SETTLED) {
+            Some(extent) => Ok(Settled::decode(&named_body(&self.sink, &extent)?)?),
+            None => Ok(Settled::default()),
+        }
+    }
+
+    pub fn hours(&self) -> u64 {
+        let span = |first: Hour, through: Hour| (i64::from(through) - i64::from(first) + 1).max(0) as u64;
+        self.finished.iter().map(|run| span(run.first, run.through)).sum::<u64>() + self.runs.iter().map(|run| span(run.dir.start.first, run.through())).sum::<u64>()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn at_rest(&self) -> bool {
+        !self.finished_dirty && self.runs.iter().all(|run| run.page.tables.is_empty() && run.page.lexicon.is_none())
+    }
+
+    fn open_refs(&self) -> Vec<RunRef> {
+        self.runs.iter().map(|run| RunRef { run: run.run(), first: run.dir.start.first, through: run.through(), directory: run.directory, page: run.last_page }).collect()
+    }
+
+    pub fn install(&mut self, image: Image) -> io::Result<Option<Revision>> {
+        let (from, dead) = (image.from, image.snapshot.length);
+        if !self.at_rest() || self.sink.len() < dead || self.revision < image.snapshot.number {
+            return Ok(None);
+        }
+        if image.open.iter().any(|laid| self.runs.iter().all(|run| run.run() != laid.run)) {
+            return Ok(None);
+        }
+        if self.runs.iter().any(|run| run.dir.tables.iter().any(|table| table.columns.iter().any(|column| column.years.iter().flatten().any(|year| year.offset >= dead)))) {
+            return Ok(None);
+        }
+        if image.finished.iter().any(|(run, _)| self.finished.iter().all(|held| held.run != *run)) {
+            return Ok(None);
+        }
+        let codec = self.codec;
+        let mut positions: Vec<Option<Extent>> = vec![None; image.items.len()];
+        let order = image.order();
+        let image_at = self.sink.len();
+        let finals = order.iter().take_while(|&&at| image.roles[at] == Role::Final).count();
+        let pieces = order.iter().take_while(|&&at| matches!(image.roles[at], Role::Final | Role::Piece | Role::Block | Role::Log)).count();
+        let (mut finals_at, mut pieces_at) = (image_at, image_at);
+        for (index, &at) in order.iter().enumerate() {
+            if index == finals {
+                finals_at = self.sink.len();
+            }
+            if index == pieces {
+                pieces_at = self.sink.len();
+            }
+            let extent = match image.items[at].as_ref() {
+                Some(Item::Data { stored, raw, codec }) => {
+                    let offset = self.sink.len();
+                    self.sink.append(stored)?;
+                    Extent { offset, stored: stored.len() as u32, raw: *raw, codec: *codec, check: check(stored) }
+                }
+                Some(Item::Page(page)) => {
+                    let mut page = page.clone();
+                    let mut failed = None;
+                    page_extents(&mut page, |extent| match resolve(*extent, &positions) {
+                        Ok(held) => *extent = held,
+                        Err(error) => failed = Some(error),
+                    });
+                    if let Some(error) = failed {
+                        return Err(error);
+                    }
+                    put(&mut self.sink, codec, page.encode())?
+                }
+                Some(Item::Directory(dir)) => {
+                    let dir = resolved_dir(dir, &positions)?;
+                    put(&mut self.sink, codec, dir.encode())?
+                }
+                Some(Item::Chunk { previous, chunk }) => {
+                    let previous = previous.map(|held| resolve(held, &positions)).transpose()?;
+                    put(&mut self.sink, codec, section(SectionKind::Named, &chained_body(previous, chunk)))?
+                }
+                None => return Err(io::Error::other("a cycle holds a piece it never laid")),
+            };
+            positions[at] = Some(extent);
+        }
+        if finals == order.len() {
+            finals_at = self.sink.len();
+        }
+        if pieces == order.len() {
+            pieces_at = self.sink.len();
+        }
+        for (name, newest) in &image.chains {
+            let Some(own) = self.named_extent(name) else { continue };
+            let placed = resolve(*newest, &positions)?;
+            if own.offset < dead {
+                self.set_named(name, placed);
+                continue;
+            }
+            let mut later = Vec::new();
+            let mut next = Some(own);
+            let mut link = None;
+            while let Some(at) = next.filter(|at| at.offset >= dead) {
+                let body = named_body(&self.sink, &at)?;
+                let (previous, chunk) = chain_link(&body)?;
+                later.push(chunk.to_vec());
+                link = previous;
+                next = previous;
+            }
+            let mut previous = match link {
+                Some(old) if old.offset >= from => Some(resolve(*image.chunks.get(&old.offset).ok_or_else(|| io::Error::other("a chain links to a section its cycle did not move"))?, &positions)?),
+                other => other,
+            };
+            for chunk in later.into_iter().rev() {
+                let extent = put(&mut self.sink, codec, section(SectionKind::Named, &chained_body(previous, &chunk)))?;
+                previous = Some(extent);
+            }
+            if let Some(newest) = previous {
+                self.set_named(name, newest);
+            }
+        }
+        for laid in &image.open {
+            let run = self.runs.iter_mut().find(|run| run.run() == laid.run).expect("checked above");
+            splice(&mut run.dir, laid, from, dead, &positions)?;
+        }
+        for (run, extent) in &image.finished {
+            let placed = resolve(*extent, &positions)?;
+            if let Some(held) = self.finished.iter_mut().find(|held| held.run == *run) {
+                held.directory = Some(placed);
+                held.page = None;
+                self.finished_dirty = true;
+            }
+        }
+        for (name, extent) in &image.facts {
+            let placed = resolve(*extent, &positions)?;
+            if let Some(held) = self.facts.iter_mut().find(|held| held.name == *name)
+                && held.extent.offset >= from
+                && held.extent.offset < dead
+            {
+                held.extent = placed;
+            }
+        }
+        for (name, extent) in &image.named {
+            let placed = resolve(*extent, &positions)?;
+            if let Some((_, held)) = self.named.iter_mut().find(|(held, _)| held == name)
+                && held.offset >= from
+                && held.offset < dead
+            {
+                *held = placed;
+            }
+        }
+        if self.finished_list.is_some_and(|extent| extent.offset >= from && extent.offset < dead) {
+            self.finished_dirty = true;
+        }
+        self.left_in(from, dead)?;
+        let settled = Settled { settled: from, pieces: from, hours: image.hours, revision: self.revision + 1, moving: Some(Moving { from, dead, image: image_at, finals: finals_at, pieces: pieces_at }) };
+        self.named(SETTLED, &settled.encode())?;
+        for run in &mut self.runs {
+            let extent = put(&mut self.sink, codec, run.dir.encode())?;
+            run.directory = Some(extent);
+            run.last_page = None;
+            run.page = DirectoryPage { through: run.through(), ..DirectoryPage::default() };
+        }
+        let open = self.open_refs();
+        self.publish(open).map(Some)
+    }
+
+    fn set_named(&mut self, name: &str, extent: Extent) {
+        match self.named.iter_mut().find(|(held, _)| held == name) {
+            Some((_, held)) => *held = extent,
+            None => self.named.push((name.to_owned(), extent)),
+        }
+    }
+
+    fn left_in(&self, from: u64, dead: u64) -> io::Result<()> {
+        let inside = |extent: &Extent| extent.offset >= from && extent.offset < dead;
+        let mut found = false;
+        for run in &self.runs {
+            let mut dir = run.dir.clone();
+            each_extent(&mut dir, |extent| found |= inside(extent));
+        }
+        found |= self.facts.iter().any(|fact| inside(&fact.extent));
+        found |= self.named.iter().any(|(name, extent)| name != SETTLED && inside(extent));
+        found |= self.finished.iter().any(|run| run.directory.is_some_and(|extent| inside(&extent)));
+        if found {
+            return Err(io::Error::other("a cycle left a section in the part it gives up"));
+        }
+        Ok(())
+    }
+
+    fn named_chain(&self, newest: Extent, dead: u64) -> io::Result<Vec<Extent>> {
+        let mut chunks = Vec::new();
+        let mut next = Some(newest);
+        while let Some(at) = next.filter(|at| at.offset >= dead) {
+            chunks.push(at);
+            next = chain_link(&named_body(&self.sink, &at)?)?.0;
+        }
+        Ok(chunks)
+    }
+
+    pub fn settle(&mut self, chains: &[&str]) -> io::Result<Option<Revision>> {
+        let settled = self.settled()?;
+        let Some(moving) = settled.moving else { return Ok(None) };
+        if !self.at_rest() {
+            return Ok(None);
+        }
+        let (from, dead) = (moving.from, moving.dead);
+        self.left_in(from, dead)?;
+        let reader = SinkRead(&self.sink);
+        let length = self.sink.len();
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Kind {
+            Data,
+            Page,
+            Directory,
+            Chunk,
+        }
+        let mut found: BTreeMap<u64, (Extent, Kind)> = BTreeMap::new();
+        let mut note = |extent: &Extent, kind: Kind| {
+            if extent.offset >= dead {
+                found.entry(extent.offset).or_insert((*extent, kind));
+            }
+        };
+        let walk = |dir: &RunDir, note: &mut dyn FnMut(&Extent, Kind)| -> io::Result<()> {
+            let mut dir = dir.clone();
+            let mut pages = Vec::new();
+            for table in &dir.tables {
+                for column in &table.columns {
+                    for year in column.years.iter().flatten() {
+                        note(year, Kind::Page);
+                        pages.push(*year);
+                    }
+                }
+            }
+            for year in pages {
+                let mut page = YearPage::decode(&year.read_from(&reader, length)?)?;
+                page_extents(&mut page, |extent| note(extent, Kind::Data));
+            }
+            for table in &mut dir.tables {
+                for column in &mut table.columns {
+                    column.years.clear();
+                }
+            }
+            each_extent(&mut dir, |extent| note(extent, Kind::Data));
+            Ok(())
+        };
+        for run in &self.runs {
+            walk(&run.dir, &mut note)?;
+        }
+        for run in &self.finished {
+            if let Some(directory) = run.directory
+                && directory.offset >= dead
+            {
+                note(&directory, Kind::Directory);
+                walk(&RunDir::decode(&directory.read_from(&reader, length)?)?, &mut note)?;
+            }
+        }
+        for fact in &self.facts {
+            note(&fact.extent, Kind::Data);
+        }
+        for (name, extent) in &self.named {
+            if name == SETTLED {
+                continue;
+            }
+            if chains.contains(&name.as_str()) {
+                for chunk in self.named_chain(*extent, dead)? {
+                    note(&chunk, Kind::Chunk);
+                }
+            } else {
+                note(extent, Kind::Data);
+            }
+        }
+        let region = |extent: &Extent| match extent.offset {
+            at if at >= moving.image && at < moving.finals => 0,
+            at if at >= moving.finals && at < moving.pieces => 1,
+            _ => 2,
+        };
+        let mut order: Vec<(Extent, Kind)> = found.into_values().collect();
+        order.sort_by_key(|(extent, _)| (region(extent), extent.offset));
+        let mut map: HashMap<u64, Extent> = HashMap::new();
+        let mut out = Vec::new();
+        let (mut finals_len, mut pieces_len) = (0u64, 0u64);
+        let codec = self.codec;
+        let remap = |extent: &mut Extent, map: &HashMap<u64, Extent>| {
+            if extent.offset >= dead
+                && let Some(placed) = map.get(&extent.offset)
+            {
+                *extent = *placed;
+            }
+        };
+        for (extent, kind) in &order {
+            let offset = from + out.len() as u64;
+            let placed = match kind {
+                Kind::Data => {
+                    let mut stored = vec![0; extent.stored as usize];
+                    self.sink.read_at(extent.offset, &mut stored)?;
+                    out.extend_from_slice(&stored);
+                    Extent { offset, ..*extent }
+                }
+                Kind::Page => {
+                    let mut page = YearPage::decode(&extent.read_from(&reader, length)?)?;
+                    page_extents(&mut page, |held| remap(held, &map));
+                    let (stored, raw, codec) = encoded(codec, page.encode())?;
+                    out.extend_from_slice(&stored);
+                    Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) }
+                }
+                Kind::Directory => {
+                    let mut dir = RunDir::decode(&extent.read_from(&reader, length)?)?;
+                    each_extent(&mut dir, |held| remap(held, &map));
+                    let (stored, raw, codec) = encoded(codec, dir.encode())?;
+                    out.extend_from_slice(&stored);
+                    Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) }
+                }
+                Kind::Chunk => {
+                    let body = named_body(&self.sink, extent)?;
+                    let (previous, chunk) = chain_link(&body)?;
+                    let previous = previous.map(|mut held| {
+                        remap(&mut held, &map);
+                        held
+                    });
+                    let (stored, raw, codec) = encoded(codec, section(SectionKind::Named, &chained_body(previous, chunk)))?;
+                    out.extend_from_slice(&stored);
+                    Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) }
+                }
+            };
+            map.insert(extent.offset, placed);
+            match region(extent) {
+                0 => finals_len = out.len() as u64,
+                1 => pieces_len = out.len() as u64,
+                _ => {}
+            }
+        }
+        let pieces_len = pieces_len.max(finals_len);
+        let mut runs: Vec<RunDir> = self.runs.iter().map(|run| run.dir.clone()).collect();
+        for dir in &mut runs {
+            each_extent(dir, |held| remap(held, &map));
+        }
+        let mut facts: Vec<FactRef> = self.facts.clone();
+        for fact in &mut facts {
+            remap(&mut fact.extent, &map);
+        }
+        let mut named: Vec<(String, Extent)> = self.named.iter().filter(|(name, _)| name != SETTLED).cloned().collect();
+        for (_, extent) in &mut named {
+            remap(extent, &map);
+        }
+        let mut finished: Vec<RunRef> = self.finished.clone();
+        for run in &mut finished {
+            if let Some(directory) = &mut run.directory {
+                remap(directory, &map);
+            }
+            run.page = None;
+        }
+        let new = Settled { settled: from + finals_len, pieces: from + pieces_len, hours: settled.hours, revision: self.revision + 1, moving: None };
+        let put_out = |raw: Vec<u8>, out: &mut Vec<u8>| -> io::Result<Extent> {
+            let offset = from + out.len() as u64;
+            let (stored, raw, codec) = encoded(codec, raw)?;
+            out.extend_from_slice(&stored);
+            Ok(Extent { offset, stored: stored.len() as u32, raw, codec, check: check(&stored) })
+        };
+        named.push((SETTLED.to_owned(), put_out(section(SectionKind::Named, &new.encode()), &mut out)?));
+        let mut directories = Vec::with_capacity(runs.len());
+        for dir in &runs {
+            directories.push(put_out(dir.encode(), &mut out)?);
+        }
+        let finished_list = if finished.is_empty() { None } else { Some(put_out(crate::directory::encode_run_list(&finished), &mut out)?) };
+        let open: Vec<RunRef> = self.runs.iter().zip(&directories).map(|(run, directory)| RunRef { run: run.run(), first: run.dir.start.first, through: run.through(), directory: Some(*directory), page: None }).collect();
+        let root = crate::directory::Root { revision: self.revision + 1, facts: facts.clone(), forms: self.forms.clone(), finished: finished_list, open, named: named.clone() }.encode();
+        let root_at = from + out.len() as u64;
+        let end = root_at + root.len() as u64 + crate::envelope::FOOTER_BYTES as u64;
+        if end > dead {
+            return Ok(None);
+        }
+        let mut written = 0;
+        while written < out.len() {
+            let chunk = (out.len() - written).min(COPY_BYTES);
+            self.sink.write_at(from + written as u64, &out[written..written + chunk])?;
+            written += chunk;
+        }
+        self.sink.sync()?;
+        self.sink.write_at(root_at, &root)?;
+        self.sink.sync()?;
+        let digest = root_digest(&root);
+        self.sink.write_at(root_at + root.len() as u64, &footer(root_at, root.len() as u64, &digest))?;
+        self.sink.sync()?;
+        self.sink.set_len(end)?;
+        self.sink.sync()?;
+        for ((run, dir), directory) in self.runs.iter_mut().zip(runs).zip(directories) {
+            run.dir = dir;
+            run.directory = Some(directory);
+            run.last_page = None;
+        }
+        self.facts = facts;
+        self.named = named;
+        self.finished = finished;
+        self.finished_list = finished_list;
+        self.finished_dirty = false;
+        self.revision += 1;
+        Ok(Some(Revision { number: self.revision, length: end, root: digest }))
+    }
+}
+
+pub fn open_at(file: &RecordingFile, revision: Revision) -> Result<RecordingFile, Refused> {
+    struct Prefix {
+        read: Arc<dyn ReadAt + Send + Sync>,
+        length: u64,
+    }
+    impl ReadAt for Prefix {
+        fn len(&self) -> io::Result<u64> {
+            Ok(self.length)
+        }
+
+        fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+            if at.checked_add(out.len() as u64).is_none_or(|end| end > self.length) {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            self.read.read_at(at, out)
+        }
+    }
+    let held = RecordingFile::open(Arc::new(Prefix { read: Arc::clone(file.reader()), length: revision.length }))?;
+    if held.revision() != revision {
+        return Err(Refused::damaged("a recording", format!("no longer holds its revision {}", revision.number)));
+    }
+    Ok(held)
+}
