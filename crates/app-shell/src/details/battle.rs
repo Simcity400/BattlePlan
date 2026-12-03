@@ -545,6 +545,7 @@ pub struct Held {
 }
 
 impl Held {
+    #[cfg(test)]
     fn new(kind: BattleKind, subject: String) -> Self {
         Self::new_window(kind, false, subject)
     }
@@ -961,6 +962,10 @@ impl Battles {
         playing
     }
 
+    pub fn borrow_map(&self) -> bool {
+        self.held.values().any(|held| held.tab != Tab::Details)
+    }
+
     pub fn waiting(&self) -> bool {
         self.held.values().any(|held| held.tab == Tab::Battle && held.view.is_none() && held.note.as_deref() == Some(viewer::embed::BATTLE_WAITS))
     }
@@ -1093,6 +1098,10 @@ impl Battles {
                 Some(crate::access::Window { id: window.id, stamp: window.stamp, title: window.title.clone(), rect, nodes })
             })
             .collect()
+    }
+
+    pub fn faults(&self, id: DetailId) -> Option<scene_marks::Faults> {
+        self.held.get(&id).map(|held| held.scene.faults())
     }
 
     pub fn census(&self) -> Census {
@@ -1233,7 +1242,7 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
             b.rect(Key::of(("battle focus", key(hit).0)), rect, &RectStyle::fill(Color::TRANSPARENT).stroke(c.focus_stroke, ink(ColourRole::FocusRing)));
         }
     };
-    b.rect(Key::of("battle panel"), Rect::new(0.0, 0.0, w, h), &RectStyle::fill(ink(ColourRole::GlassPanelFlat)).radius(pad).stroke(c.control_stroke, ink(ColourRole::HairlineStrong)));
+    super::panel(&mut b, Key::of("battle panel"), Rect::new(0.0, 0.0, w, h), pad, c.control_stroke, tokens);
     b.rect(Key::of("battle header"), Rect::new(0.0, 0.0, w, header), &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));
     let title_style = tokens.type_scale.get(TypeRole::BodyStrong);
     let label_style = tokens.type_scale.get(TypeRole::Label);
@@ -1347,7 +1356,7 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
         let note = look.note.map(str::to_owned);
         if let Some(note) = &note {
             let shaped = text.shape(note, &body_style, Some((body.width() - (pad + pad + pad + pad)).max(0.0)));
-            b.text(key(Hit::Body), Point::new(body.x0 + f32::midpoint(body.width() - shaped.width, 0.0), widget_core::ctx::baseline(body.y0, body.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
+            b.text(key(Hit::Body).child("note"), Point::new(body.x0 + f32::midpoint(body.width() - shaped.width, 0.0), widget_core::ctx::baseline(body.y0, body.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
         }
         hits.push((body, Hit::Body));
         nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: body });

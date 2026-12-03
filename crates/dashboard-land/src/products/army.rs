@@ -426,51 +426,11 @@ fn segments(query: &Query<'_>, tag: &Country, first: i32, last: i32) -> Vec<Army
         .collect()
 }
 
-pub(super) fn group_key(group: &str) -> String {
-    let identity = match content_reader_parser::tokens::Token::c_str(group.as_bytes()) {
-        content_reader_parser::tokens::Token::Name(name) => String::from_utf8(name).unwrap_or_else(|_| group.to_owned()),
-        content_reader_parser::tokens::Token::Rejected => String::new(),
-    };
-    format!("group:{identity}")
-}
+pub(super) use dashboard_base::army_groups::group_key;
 
 pub(super) fn group_info(units: Option<&SubUnits>, catalogue: Option<&dashboard_base::catalogue::Catalogue>, name: &str) -> (String, ArmyType, Option<String>) {
-    let group = units.map_or_else(|| Err("game content is unavailable".into()), |units| units.group(name.as_bytes()));
-    let (key, label, mut warning) = match group {
-        Ok(Some(group)) => (group_key(group), group, None),
-        Ok(None) => ("group:".into(), "", None),
-        Err(why) => (format!("unknown:{name}"), name, Some(format!("{name}: unknown unit group: {why}"))),
-    };
-    let localised = if label.is_empty() {
-        Some(Ok(String::new()))
-    } else {
-        let titled = format!("group_{label}_title");
-        catalogue.and_then(|catalogue| {
-            let key = if catalogue.localisation.get(&titled).is_some() {
-                titled.as_str()
-            } else if catalogue.localisation.get(label).is_some() {
-                label
-            } else {
-                return None;
-            };
-            Some(dashboard_text::catalogue::localised(
-                &catalogue.localisation,
-                key,
-                dashboard_text::catalogue::View::Plain,
-            ))
-        })
-    };
-    let label = match localised {
-        Some(Ok(label)) => label,
-        result => {
-            let reason = result.and_then(Result::err).unwrap_or_else(|| "localized title is absent from the recorded language".into());
-            if warning.is_none() {
-                warning = Some(format!("{key}: {reason}"));
-            }
-            "Unit group name unavailable".into()
-        }
-    };
-    (key.clone(), ArmyType { key, name: label }, warning)
+    let (key, name, warning) = dashboard_base::army_groups::group_label(units, catalogue, name);
+    (key.clone(), ArmyType { key, name }, warning)
 }
 
 pub fn check_content(catalogue: &dashboard_base::catalogue::Catalogue) -> io::Result<Vec<dashboard_core::findings::Finding>> {

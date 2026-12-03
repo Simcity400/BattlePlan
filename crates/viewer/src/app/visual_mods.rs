@@ -11,13 +11,13 @@ pub(crate) struct VisualStale {
 impl Viewer {
     pub(super) fn follow_campaign_preferences(
         &mut self,
-        service: &dashboard::Service,
+        map: &super::playback_cost::harness_map::HarnessMap,
         ctx: &egui::Context,
     ) {
         if let Some(source) = self.source.clone() {
             let replay = source.replay();
             let preferences =
-                self.follow_map_settings(service, dashboard_core::map_settings::campaign_key(&replay));
+                self.follow_map_settings(&map.settings(), dashboard_core::map_settings::campaign_key(&replay));
             let selection = (
                 dashboard_core::map_settings::campaign_key(&replay),
                 preferences.visual_mods.clone(),
@@ -124,7 +124,7 @@ impl Viewer {
     }
 
     pub(super) fn check_visual_mods(&mut self, reload_settings: bool, ctx: &egui::Context) {
-        let Some(service) = self.service() else {
+        let Some(map) = self.harness_map() else {
             return;
         };
         let loading = self.loading_any_map();
@@ -159,7 +159,7 @@ impl Viewer {
             .spawn_carried(move || {
                 let _stage = viewer_runtime::load_record::stage("visual_check");
                 if reload_settings {
-                    service.reload_map_settings();
+                    map.settings().reload();
                 }
                 let cancel = std::sync::atomic::AtomicBool::new(false);
                 let mut failures = Vec::new();

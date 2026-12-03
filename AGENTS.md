@@ -8,7 +8,7 @@ If a rule here fights the task in front of you, say so and get a human sign-off 
 
 ## Asking the user
 
-- Never put a question in an ordinary reply: it is not seen and will not be answered. Ask only with the question tool (`AskUserQuestion`), and make each question stand on its own.
+- Never put a question in an ordinary reply: it is not seen or answered. Ask only with the question tool (`AskUserQuestion`), and make each question stand on its own.
 
 ## Glossary
 
@@ -71,8 +71,8 @@ All Rust is in `crates/`; names group by prefix.
 
 ## Building
 
-- Rust builds here with plain `cargo`, which goes through one cache shared by every worktree (ADR 1001, local build cache). Output is `target`: never pass `--target-dir`, set `CARGO_TARGET_DIR` or `-j`.
-- Before review run `cargo clippy -p <crate> --all-targets --no-deps`, never `cargo check`. Build release only to run a binary, not to confirm CI or a release. Releases build in GitHub Actions (ADR 0001).
+- Rust builds with plain `cargo` via one cache every worktree shares (ADR 1001, local build cache); `tools/cache_warmer.py` fills it with each new commit by itself: never wait for it. Never pass `--target-dir` or `-j`, or set `CARGO_TARGET_DIR`.
+- Before review run `cargo clippy -p <crate> --all-targets --no-deps`, never `cargo check`. Build release only to run a binary; releases build in GitHub Actions (ADR 0001).
 - Desktop app: `cargo build --release -p app-shell`. Command-line recorder: `cargo build --release -p recorder -p collector`.
 
 ## Verifying

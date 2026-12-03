@@ -344,7 +344,7 @@ impl Default for Presentation {
     }
 }
 
-pub trait Hosted {
+pub trait Hosted: Send {
     fn placement(&self) -> &Placement;
 
     fn source(&self) -> SourceId;
@@ -369,6 +369,8 @@ pub trait Hosted {
 
     fn apply(&mut self, decision: Decision) -> bool;
 
+    fn behind(&mut self, hour: i32) -> bool;
+
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool;
 
     fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool;
@@ -378,6 +380,8 @@ pub trait Hosted {
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled;
 
     fn body(&self) -> &Body;
+
+    fn shown(&self) -> Option<Shown>;
 
     fn frame(&self) -> &FrameContent;
 
@@ -405,6 +409,12 @@ pub trait Hosted {
 
     #[cfg(test)]
     fn shows(&self) -> Option<(Content, i32)>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Hour(i32),
+    Fixed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -528,7 +538,10 @@ fn project_into<P: Projection>(
     projection.project(&placement.options, content, &beside, hour)
 }
 
-impl<P: Projection> Widget<P> {
+impl<P: Projection> Widget<P>
+where
+    Self: Send,
+{
     pub(crate) fn boxed(projection: P, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
         let size = (placement.rect.width(), placement.rect.height());
         let presentation = Presentation::default();
@@ -789,7 +802,10 @@ impl<P: Projection> Widget<P> {
     }
 }
 
-impl<P: Projection> Hosted for Widget<P> {
+impl<P: Projection> Hosted for Widget<P>
+where
+    Self: Send,
+{
     fn placement(&self) -> &Placement {
         &self.placement
     }
@@ -953,6 +969,19 @@ impl<P: Projection> Hosted for Widget<P> {
         built
     }
 
+    fn behind(&mut self, hour: i32) -> bool {
+        let Some(at) = self.pictured.filter(|_| self.panel.model().is_some()) else { return false };
+        if at == hour {
+            return false;
+        }
+        self.lookahead = None;
+        self.offered = true;
+        let frame = frame(self.placement.view, self.decision.as_ref(), Some(TimeChip::Held { hour: at }), &self.presentation);
+        self.panel.set_body(Body::Held { since: at });
+        self.panel.set_frame(frame);
+        true
+    }
+
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
         let rebuilt = self.panel.rebuild(cx, if self.cut { Fades::NONE } else { fades });
         self.work.rebuilt += u64::from(rebuilt);
@@ -1001,6 +1030,14 @@ impl<P: Projection> Hosted for Widget<P> {
 
     fn body(&self) -> &Body {
         self.panel.body()
+    }
+
+    fn shown(&self) -> Option<Shown> {
+        let decision = self.decision.as_ref().filter(|_| matches!(self.panel.body(), Body::Picture))?;
+        Some(match decision.chip {
+            TimeChip::Live { .. } => Shown::Hour(decision.hour),
+            _ => Shown::Fixed,
+        })
     }
 
     fn frame(&self) -> &FrameContent {

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use dataset::commands::{ActorTimeline, Commands, Counts, HourCounts, Observation, Placement, Span, TimelineInput};
+use dataset::commands::{ActorTimeline, Commands, Counts, HourCounts, Observation, Placement, Placements, Span, TimelineInput};
 use replay::campaign::Replay;
 use replay::campaign::commands::{self, CountSeries, Index};
 use replay_columnar::manifest::Status;
@@ -194,7 +195,7 @@ pub(crate) fn from_index(recording: &Recording, stretches: &[(u32, i32, i32)], i
         }
     }
     let raws: Vec<u32> = raws.into_iter().collect();
-    let placements = resolve_placements(recording, stretches, &raws);
+    let span = stretches.iter().filter(|&&(_, first, last)| first <= last).fold(None, |held: Option<(i32, i32)>, &(_, first, last)| Some(held.map_or((first, last), |(a, b)| (a.min(first), b.max(last)))));
 
     let timelines: Vec<TimelineInput> = index
         .timelines
@@ -259,12 +260,82 @@ pub(crate) fn from_index(recording: &Recording, stretches: &[(u32, i32, i32)], i
         })
         .collect();
 
-    Commands::new(index.analysis.recorded, timelines, placements)
+    let Some(span) = span.filter(|_| !raws.is_empty()) else {
+        return Commands::new(index.analysis.recorded, timelines, resolve_placements(recording, stretches, &raws));
+    };
+    let links = recording.selecting(&[TableId::CountryLinks]).map(Arc::new).map_err(|error| error.to_string());
+    let tables = engine_executable::executable_tables::current();
+    let stretches = stretches.to_vec();
+    Commands::windowed(index.analysis.recorded, timelines, span, move |from, to| engine_executable::executable_tables::scope(tables, || window_placements(&links, &stretches, &raws, from, to)))
+}
+
+fn window_placements(links: &Result<Arc<Recording>, String>, stretches: &[(u32, i32, i32)], raws: &[u32], from: i32, to: i32) -> Placements {
+    let recording = match links {
+        Ok(recording) => recording,
+        Err(why) => return raws.iter().map(|&raw| (raw, vec![(from, Placement::Unplaced(format!("Country links could not be read: {why}")))])).collect(),
+    };
+    let clipped: Vec<(u32, i32, i32)> = stretches.iter().filter_map(|&(run, first, last)| {
+        let (first, last) = (first.max(from), last.min(to));
+        (first <= last).then_some((run, first, last))
+    }).collect();
+    let mut placed = resolve_placements(recording, &clipped, raws);
+    let covered = stretches.iter().any(|&(_, first, last)| first <= from && from <= last);
+    if !covered && stretches.iter().any(|&(_, first, last)| first <= last && last < from) {
+        for (_, runs) in &mut placed {
+            runs.insert(0, (from, Placement::Unplaced(GAP_REASON.to_owned())));
+        }
+    }
+    placed
 }
 
 pub fn load(replay: &Replay, branch: u64, stretches: &[(u32, i32, i32)]) -> Commands {
     match commands::index_branch(replay, branch, || Ok(())) {
         Ok(index) => from_index(replay.recording(), stretches, &index),
         Err(error) => Commands::unavailable(format!("Command index could not be read: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use dataset::CHUNK_HOURS;
+    use dataset::commands::Placement;
+    use dataset::testing::{recording, snapshot};
+    use replay_data::rows::{CountryLinkRow, TableId};
+
+    fn answer(placements: &[(u32, Vec<(i32, Placement)>)], raw: u32, hour: i32) -> Option<Placement> {
+        let runs = &placements.iter().find(|(id, _)| *id == raw)?.1;
+        let at = runs.partition_point(|(first, _)| *first <= hour);
+        at.checked_sub(1).map(|i| runs[i].1.clone())
+    }
+
+    #[test]
+    fn placements_read_per_window_answer_what_the_whole_branch_answers_at_every_hour() {
+        let held = recording(14, |synthetic, hour| {
+            if (5000..5003).contains(&hour) {
+                return;
+            }
+            let slot = if hour < 4400 { 5 } else if hour < 9000 { 6 } else { 7 };
+            let mut rows = vec![CountryLinkRow { id: 300, canonical_slot: slot }];
+            if hour % 3000 < 1500 {
+                rows.push(CountryLinkRow { id: 301, canonical_slot: 9 });
+            }
+            snapshot(synthetic, TableId::CountryLinks, &rows);
+        });
+        let stretches = [(0, 10, 4000), (0, 4500, 8700), (0, 8701, 10_000)];
+        let raws = [300, 301, 302];
+        let whole = super::resolve_placements(&held, &stretches, &raws);
+        let links: Result<Arc<_>, String> = Ok(Arc::new(held.selecting(&[TableId::CountryLinks]).unwrap()));
+        let mut windows = BTreeMap::new();
+        for hour in 0..=10_100_i32 {
+            let from = hour.div_euclid(CHUNK_HOURS) * CHUNK_HOURS;
+            let placed = windows.entry(from).or_insert_with(|| super::window_placements(&links, &stretches, &raws, from, from + CHUNK_HOURS - 1));
+            for raw in raws {
+                assert_eq!(answer(placed, raw, hour), answer(&whole, raw, hour), "country {raw} at hour {hour}");
+            }
+        }
+        assert_eq!(windows.len(), 3, "three windows were read, each once");
     }
 }

@@ -1,13 +1,13 @@
 
-use dashboard_base::products::{LoadContext, Product};
-use dashboard_base::products::artwork::{ArtResolution, Searched};
-use dashboard_base::{Source, catalogue::Catalogue, content};
+use crate::products::{LoadContext, Product};
+use crate::products::artwork::{ArtResolution, Searched};
+use crate::{Source, catalogue::Catalogue, content};
 use dashboard_text::flag_choices::Chain;
 use dashboard_core::invalid;
 use content_reader_layers::content::diagnostics::Once as OnceLock;
 use content_reader_layers::{ResolveOptions, content::ResolvedContent};
 use content_reader_gui::flags::FlagSet;
-use dashboard_base::flags::{FlagCache, FlagFiles, FlagSearch, bounded, find_flag, flag_cells, resize, safe_flag_key};
+use crate::flags::{FlagCache, FlagFiles, FlagSearch, bounded, find_flag, flag_cells, resize, safe_flag_key};
 use content_reader_image::Rgba8Image;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -55,7 +55,7 @@ pub struct CountryFlagChoice {
     #[doc = " Why each atlas has no key, or what was refused on the way to its key; null when nothing."]
     pub reasons: [Option<String>; 3],
     #[doc = " True where the atlas has no key because a completed search of every candidate found no file."]
-    #[serde(default, skip_serializing_if = "no_search", deserialize_with = "dashboard_base::products::artwork::relayed_searches")]
+    #[serde(default, skip_serializing_if = "no_search", deserialize_with = "crate::products::artwork::relayed_searches")]
     #[cfg_attr(any(test, feature = "export-types"), ts(as = "Option<[Option<bool>; 3]>", optional))]
     pub searched: [Option<Searched>; 3],
 }
@@ -106,7 +106,7 @@ pub struct CountryFlagImage {
     pub png: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "export-types"), ts(optional))]
-    pub resolution: Option<dashboard_base::products::artwork::ArtResolution>,
+    pub resolution: Option<crate::products::artwork::ArtResolution>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -116,10 +116,10 @@ pub struct CountryFlagUnavailable {
     #[doc = " The choice: its index in the request's `flags`."]
     pub flag: u32,
     pub reason: String,
-    pub resolution: dashboard_base::products::artwork::ArtResolution,
+    pub resolution: crate::products::artwork::ArtResolution,
 }
 
-fn unavailable_flag(flag: u32, resolution: dashboard_base::products::artwork::ArtResolution) -> CountryFlagUnavailable {
+fn unavailable_flag(flag: u32, resolution: crate::products::artwork::ArtResolution) -> CountryFlagUnavailable {
     CountryFlagUnavailable {
         flag,
         reason: resolution.reason().unwrap_or(UNAVAILABLE).to_owned(),
@@ -137,15 +137,17 @@ pub struct CountryFlagReply {
     pub warnings: Vec<String>,
 }
 
+crate::reply_warnings!(CountryFlagReply);
+
 impl Product for CountryFlags {
     const KEY: &'static str = "country-flags";
     const CONTENT_DEPENDENT: bool = true;
     const INTERACTIVE: bool = true;
-    const PREPARE: Option<dashboard_base::products::read_ahead::Prepare<Self::Params>> = Some(|source, params, load| {
+    const PREPARE: Option<crate::products::read_ahead::Prepare<Self::Params>> = Some(|source, params, load| {
         if !matches!(params.size, CountryFlagSize::Shield | CountryFlagSize::Panel) {
             return Ok(None);
         }
-        dashboard_base::products::artwork::prepare_artwork_for::<ShieldStyle>(source, load, |source, catalogue| {
+        crate::products::artwork::prepare_artwork_for::<ShieldStyle>(source, load, |source, catalogue| {
             let style = shield_for(source, catalogue);
             if let Ok(style) = style {
                 let layers = style.recorded.as_ref().map_or(catalogue.content.layers.presentation(), |(layers, _)| layers);
@@ -154,7 +156,7 @@ impl Product for CountryFlags {
         })
     });
     type Params = CountryFlagParams;
-    const FIELDS: dashboard_base::products::Fields = dashboard_base::fields![flags, size];
+    const FIELDS: crate::products::Fields = crate::fields![flags, size];
     type Reply = CountryFlagReply;
 
     #[cfg(any(test, feature = "export-types"))]
@@ -248,7 +250,7 @@ impl Product for CountryFlags {
         drop(state);
         context.cell_fallbacks.credit();
         let load_shield = || -> io::Result<Arc<ShieldStyle>> {
-            let catalogue = dashboard_base::catalogue::catalogue(source, content)?;
+            let catalogue = crate::catalogue::catalogue(source, content)?;
             shield_for(source, &catalogue)
         };
         let shield = matches!(
@@ -287,7 +289,7 @@ fn cached_shield(
     let style = match current {
         Some(style) => style,
         None => {
-            let drawn = dashboard_base::catalogue::Drawn::new(|| {
+            let drawn = crate::catalogue::Drawn::new(|| {
                 ShieldStyle::load(catalogue)
                     .map(Arc::new)
                     .map_err(|error| error.to_string())
@@ -334,12 +336,12 @@ impl FlagState {
 type CachedShield = (
     Arc<ResolvedContent>,
     content_reader_image::native::Decode,
-    dashboard_base::catalogue::Drawn<Result<Arc<ShieldStyle>, String>>,
+    crate::catalogue::Drawn<Result<Arc<ShieldStyle>, String>>,
 );
 
 pub struct ShieldStyle {
-    shield: dashboard_base::catalogue::MaskedShield,
-    panel: dashboard_base::catalogue::MaskedShield,
+    shield: crate::catalogue::MaskedShield,
+    panel: crate::catalogue::MaskedShield,
     recorded: Option<(content_reader_layers::ResolvedLayers, [[u32; 2]; 3])>,
     recorded_files: Arc<FlagFiles>,
     decode: content_reader_image::native::Decode,
@@ -358,12 +360,12 @@ impl ShieldStyle {
         let (shield, recorded) = if !layers.presentation().shows_visual_mods() {
             (Self::shown(catalogue, decode, &mut warnings)?, None)
         } else {
-            let (shown, noted) = dashboard_base::catalogue::capture_isolated(|| {
+            let (shown, noted) = crate::catalogue::capture_isolated(|| {
                 content_reader_layers::content::strict(|| Self::shown(catalogue, decode, &mut warnings))
             });
             match shown {
                 Ok(shield) => {
-                    dashboard_base::catalogue::credit(&noted);
+                    crate::catalogue::credit(&noted);
                     (shield, None)
                 }
                 Err(error) => {
@@ -376,10 +378,10 @@ impl ShieldStyle {
                         PLAYER_FLAG,
                         &mut warnings,
                     )?;
-                    let sprites = dashboard_base::catalogue::recorded_sprites(&recorded);
+                    let sprites = crate::catalogue::recorded_sprites(&recorded);
                     let sprites = (*sprites).as_ref().map_err(|why| invalid(why.clone()))?;
-                    let sprite = dashboard_base::catalogue::created_gui_sprite(sprites, &name)?;
-                    let shield = dashboard_base::catalogue::MaskedShield::load(&recorded, sprite, decode)?;
+                    let sprite = crate::catalogue::created_gui_sprite(sprites, &name)?;
+                    let shield = crate::catalogue::MaskedShield::load(&recorded, sprite, decode)?;
                     let cells = flag_cells(&recorded)?;
                     layers.note_overlay_refusal(format!("shield {PLAYER_FLAG} ({error})"));
                     (shield, Some((recorded, cells)))
@@ -404,7 +406,7 @@ impl ShieldStyle {
         catalogue: &Catalogue,
         decode: content_reader_image::native::Decode,
         warnings: &mut Vec<String>,
-    ) -> io::Result<dashboard_base::catalogue::MaskedShield> {
+    ) -> io::Result<crate::catalogue::MaskedShield> {
         let layers = &catalogue.content.layers;
         let name = content_reader_gui::gui::native::window_button_sprite(
             catalogue.guis()?,
@@ -412,8 +414,8 @@ impl ShieldStyle {
             PLAYER_FLAG,
             warnings,
         )?;
-        let sprite = dashboard_base::catalogue::created_gui_sprite(&catalogue.sprites, &name)?;
-        let shield = dashboard_base::catalogue::MaskedShield::load(layers.presentation(), sprite, decode)?;
+        let sprite = crate::catalogue::created_gui_sprite(&catalogue.sprites, &name)?;
+        let shield = crate::catalogue::MaskedShield::load(layers.presentation(), sprite, decode)?;
         if layers.presentation().shows_visual_mods() {
             let cells = flag_cells(layers)?;
             let cell = cells[if shield.small() { 2 } else { 0 }];
@@ -443,7 +445,11 @@ impl ShieldStyle {
         }
     }
 
-    pub(crate) fn sets(&self) -> &'static [FlagSet] {
+    pub fn shield(&self) -> &crate::catalogue::MaskedShield {
+        &self.shield
+    }
+
+    pub fn sets(&self) -> &'static [FlagSet] {
         if self.shield.small() {
             &[FlagSet::Small]
         } else {
@@ -451,7 +457,7 @@ impl ShieldStyle {
         }
     }
 
-    fn draw(
+    pub fn draw(
         &self,
         layers: &content_reader_layers::ResolvedLayers,
         flags: &[&Rgba8Image],
@@ -485,7 +491,7 @@ fn draw_each(
     }
 }
 
-pub(crate) fn flag_key(asset: &str, pixels: &[u8]) -> String {
+pub fn flag_key(asset: &str, pixels: &[u8]) -> String {
     format!("{asset}#{}", blake3::hash(pixels).to_hex())
 }
 
@@ -556,7 +562,7 @@ impl FlagFolders {
     }
 
     #[cfg(test)]
-    pub(crate) fn of(layers: content_reader_layers::ResolvedLayers, cells: [[u32; 2]; 3]) -> Self {
+    pub fn of(layers: content_reader_layers::ResolvedLayers, cells: [[u32; 2]; 3]) -> Self {
         Self {
             layers,
             cells,
@@ -675,7 +681,7 @@ impl FlagFolders {
 
 pub struct FlagContext {
     options: ResolveOptions,
-    presentation: dashboard_base::presentation::Presentation,
+    presentation: crate::presentation::Presentation,
     stack_key: [u8; 32],
     language: String,
     content: Arc<ResolvedContent>,
@@ -689,7 +695,7 @@ impl FlagContext {
     fn matches(
         &self,
         options: &ResolveOptions,
-        presentation: &dashboard_base::presentation::Presentation,
+        presentation: &crate::presentation::Presentation,
         stack_key: [u8; 32],
     ) -> bool {
         self.stack_key == stack_key
@@ -706,7 +712,7 @@ impl FlagContext {
         options: ResolveOptions,
         allow_unverified: bool,
     ) -> io::Result<Self> {
-        let mut warnings = vec![dashboard_base::products::artwork::CURRENT_INSTALL_ART_NOTICE.to_owned()];
+        let mut warnings = vec![crate::products::artwork::CURRENT_INSTALL_ART_NOTICE.to_owned()];
         content::check_replay(source.replay_ref(), allow_unverified, &mut warnings)?;
         let stack_key = content.layers.art_stack_key();
         let language = content::recorded_language(source.replay_ref());
@@ -740,7 +746,7 @@ impl FlagContext {
                     size: request.size,
                     flags,
                     unavailable: (0..request.flags.len() as u32)
-                        .map(|flag| unavailable_flag(flag, dashboard_base::products::artwork::ArtResolution::Refused {
+                        .map(|flag| unavailable_flag(flag, crate::products::artwork::ArtResolution::Refused {
                             reason: format!("Shield artwork unavailable: {reason}"),
                             construct: "flag-shield-style".to_owned(),
                             origin: None,
@@ -848,7 +854,7 @@ impl FlagContext {
                 .map(|(_, _, image, _)| Ok(image.as_ref().clone()))
                 .collect(),
         };
-        let scope_key = dashboard_base::products::artwork::art_scope_key(flag_layers, &self.language);
+        let scope_key = crate::products::artwork::art_scope_key(flag_layers, &self.language);
         for ((flag, asset, raw, origin), drawn) in shielded.into_iter().zip(drawn) {
             let image = match drawn {
                 Ok(image) => image,
@@ -857,7 +863,7 @@ impl FlagContext {
                     if !warnings.contains(&reason) {
                         warnings.push(reason.clone());
                     }
-                    unavailable.push(unavailable_flag(flag, dashboard_base::products::artwork::ArtResolution::Failed { reason, retryable: false }));
+                    unavailable.push(unavailable_flag(flag, crate::products::artwork::ArtResolution::Failed { reason, retryable: false }));
                     continue;
                 }
             };
@@ -871,16 +877,16 @@ impl FlagContext {
                         .unwrap_or(&png)
                         .to_owned();
                     let provenance =
-                        dashboard_base::products::artwork::ArtProvenance::current_install(
+                        crate::products::artwork::ArtProvenance::current_install(
                             &origin,
                             &scope_key,
                         );
-                    let resolution = dashboard_base::products::artwork::ArtResolution::Ready {
+                    let resolution = crate::products::artwork::ArtResolution::Ready {
                         asset_id,
                         url: png.clone(),
                         origin,
                         file: asset.clone(),
-                        frame: dashboard_base::products::artwork::ArtFrame {
+                        frame: crate::products::artwork::ArtFrame {
                             frame_index: 0,
                             frame_count: 1,
                             frame_width: raw.width,
@@ -902,7 +908,7 @@ impl FlagContext {
                         resolution: Some(resolution),
                     });
                 }
-                Err(error) => unavailable.push(unavailable_flag(flag, dashboard_base::products::artwork::ArtResolution::Failed {
+                Err(error) => unavailable.push(unavailable_flag(flag, crate::products::artwork::ArtResolution::Failed {
                     reason: format!("flag artwork could not be encoded: {error}"),
                     retryable: false,
                 })),
@@ -977,7 +983,7 @@ mod tests {
         skipped[2] = 10;
         let mut truncated = image.clone();
         truncated.pop();
-        let (catalogue, _folders) = dashboard_base::catalogue::texture_tests::texture_catalogue(
+        let (catalogue, _folders) = crate::catalogue::texture_tests::texture_catalogue(
             &[],
             &[
                 ("gfx/flags/mod_normal.tga", image.clone()),
@@ -1076,7 +1082,7 @@ mod tests {
         ];
         let mut skipped = image;
         skipped[2] = 10;
-        let (_, folder) = dashboard_base::catalogue::tests::localisation_catalogue(&[]);
+        let (_, folder) = crate::catalogue::tests::localisation_catalogue(&[]);
         let file = folder.0.join("gfx/flags/medium/mod_skipped.tga");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, skipped).unwrap();
@@ -1109,7 +1115,7 @@ mod tests {
         let image = vec![
             0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0x28, 30, 20, 10, 255,
         ];
-        let (catalogue, _folders) = dashboard_base::catalogue::texture_tests::texture_catalogue(
+        let (catalogue, _folders) = crate::catalogue::texture_tests::texture_catalogue(
             &[],
             &[
                 ("gfx/flags/GER.tga", image.clone()),
@@ -1155,7 +1161,7 @@ mod tests {
             0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0x28, 30, 20, 10, 255,
         ];
         truncated.pop();
-        let (catalogue, _folders) = dashboard_base::catalogue::texture_tests::texture_catalogue(
+        let (catalogue, _folders) = crate::catalogue::texture_tests::texture_catalogue(
             &[],
             &[("gfx/flags/medium/mod_truncated.tga", truncated)],
         );
@@ -1190,7 +1196,7 @@ mod tests {
 
     #[test]
     fn unresolvable_flag_keys_report_once_across_sets_and_groups() {
-        let (catalogue, _folder) = dashboard_base::catalogue::tests::folder_catalogue(&[]);
+        let (catalogue, _folder) = crate::catalogue::tests::folder_catalogue(&[]);
         let mut cache = FlagCache::default();
         for (index, set) in [FlagSet::Normal, FlagSet::Medium, FlagSet::Small]
             .into_iter()
@@ -1248,7 +1254,7 @@ mod tests {
 
     #[test]
     fn unknown_decode_settings_refuse_the_shield_by_name() {
-        let (mut catalogue, _folder) = dashboard_base::catalogue::tests::folder_catalogue(&[]);
+        let (mut catalogue, _folder) = crate::catalogue::tests::folder_catalogue(&[]);
         catalogue.gui_decode = Err("settings.txt is unavailable".into());
         let why = ShieldStyle::load(&catalogue).err().unwrap().to_string();
         assert!(why.contains("player_flag shield artwork"), "{why}");
@@ -1256,7 +1262,7 @@ mod tests {
         assert_shield_warning(&catalogue, &why);
     }
 
-    fn assert_shield_warning(catalogue: &dashboard_base::catalogue::Catalogue, reason: &str) {
+    fn assert_shield_warning(catalogue: &crate::catalogue::Catalogue, reason: &str) {
         let context = context(
             &catalogue.content,
             [[1, 1]; 3],
@@ -1277,7 +1283,7 @@ mod tests {
             format!("Shield artwork unavailable: {reason}")
         );
         assert!(
-            matches!(reply.unavailable[0].resolution, dashboard_base::products::artwork::ArtResolution::Refused { .. }),
+            matches!(reply.unavailable[0].resolution, crate::products::artwork::ArtResolution::Refused { .. }),
             "an unsupported shield is refused, never confirmed missing: {:?}",
             reply.unavailable[0].resolution
         );
@@ -1292,7 +1298,7 @@ mod tests {
 
     #[test]
     fn shield_png_padding_and_every_refusal_use_the_shared_gui_path() {
-        use dashboard_base::catalogue::texture_tests::{png_bytes, refusal_textures, texture_catalogue};
+        use crate::catalogue::texture_tests::{png_bytes, refusal_textures, texture_catalogue};
         let mask = Rgba8Image {
             width: 3,
             height: 2,
@@ -1346,7 +1352,7 @@ mod tests {
 
     #[test]
     fn the_shield_s_descriptor_chooses_its_flag_set_and_panel_evens_only_its_overlay() {
-        use dashboard_base::catalogue::texture_tests::{png_bytes, texture_catalogue};
+        use crate::catalogue::texture_tests::{png_bytes, texture_catalogue};
         let overlay = Rgba8Image {
             width: 8,
             height: 8,
@@ -1385,7 +1391,7 @@ mod tests {
     #[test]
     #[ignore = "requires DXC and a GPU; synthetic content only"]
     fn shield_and_panel_flags_draw_the_descriptor_s_flag_set_through_its_passes() {
-        use dashboard_base::catalogue::texture_tests::{png_bytes, shield_programs};
+        use crate::catalogue::texture_tests::{png_bytes, shield_programs};
         let flag = |[width, height]: [u32; 2], rgb: [u8; 3]| {
             let mut bytes = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
             bytes.extend((width as u16).to_le_bytes());
@@ -1421,7 +1427,7 @@ mod tests {
                 "spriteTypes = { maskedShieldType = { name = GFX_mod_shield textureFile1 = gfx/mod/overlay.png textureFile2 = gfx/mod/mask.png effectFile = gfx/FX/shield_flag.lua small = yes } }",
             ),
         ]);
-        let (_, folder) = dashboard_base::catalogue::tests::folder_catalogue(&files);
+        let (_, folder) = crate::catalogue::tests::folder_catalogue(&files);
         let cells = [[4, 2], [2, 2], [2, 1]];
         for (path, bytes) in [
             ("gfx/mod/mask.png", png_bytes(&mask)),
@@ -1433,7 +1439,7 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, bytes).unwrap();
         }
-        let catalogue = dashboard_base::catalogue::tests::layers_catalogue(
+        let catalogue = crate::catalogue::tests::layers_catalogue(
             content_reader_layers::ResolvedLayers::from_folders(&[(&folder.0, &[][..])]).unwrap(),
         );
         let style = ShieldStyle::load(&catalogue).unwrap();
@@ -1476,7 +1482,7 @@ mod tests {
                     count.fetch_add(1, Ordering::Relaxed);
                 }
             }));
-        let catalogue = dashboard_base::catalogue::tests::layers_catalogue(layers.clone());
+        let catalogue = crate::catalogue::tests::layers_catalogue(layers.clone());
         catalogue.defines().unwrap();
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         assert_eq!(flag_cells(&layers).unwrap(), cells);
@@ -1486,7 +1492,7 @@ mod tests {
     #[test]
     fn shared_defines_give_flags_the_mod_cell_width_or_name_the_unreadable_size() {
         let read = |value| {
-            let (_machine, source, load) = dashboard_base::test_fixtures::recorded_mod_defines(
+            let (_machine, source, load) = crate::test_fixtures::recorded_mod_defines(
                 "NDefines={NGraphics={}} for _,p in ipairs({'COUNTRY_FLAG_TEX','COUNTRY_FLAG_MEDIUM_TEX','COUNTRY_FLAG_SMALL_TEX'}) do NDefines.NGraphics[p..'_WIDTH']=4 NDefines.NGraphics[p..'_HEIGHT']=2 NDefines.NGraphics[p..'_MAX_SIZE']=16 end",
                 &format!("NDefines.NGraphics.COUNTRY_FLAG_TEX_WIDTH={value}"),
                 &[],
@@ -1500,8 +1506,8 @@ mod tests {
         assert_eq!(error.to_string(), "NDefines.NGraphics.COUNTRY_FLAG_TEX_WIDTH is not a positive size");
     }
 
-    fn recorded_shield() -> (dashboard_base::catalogue::tests::Folder, [[u32; 2]; 3]) {
-        use dashboard_base::catalogue::texture_tests::shield_programs;
+    fn recorded_shield() -> (crate::catalogue::tests::Folder, [[u32; 2]; 3]) {
+        use crate::catalogue::texture_tests::shield_programs;
         let programs = shield_programs();
         let mut files: Vec<_> = programs
             .iter()
@@ -1521,7 +1527,7 @@ mod tests {
                 "spriteTypes = { maskedShieldType = { name = GFX_mod_shield textureFile1 = gfx/mod/overlay.png textureFile2 = gfx/mod/mask.png effectFile = gfx/FX/shield_flag.lua small = yes } }",
             ),
         ]);
-        let (_, folder) = dashboard_base::catalogue::tests::folder_catalogue(&files);
+        let (_, folder) = crate::catalogue::tests::folder_catalogue(&files);
         let cells = [[4, 2], [2, 2], [2, 1]];
         let mut written = vec![
             ("gfx/mod/mask.png", shield_square(&|_, _| [255; 4])),
@@ -1549,7 +1555,7 @@ mod tests {
     }
 
     fn shield_square(pixel: &dyn Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
-        dashboard_base::catalogue::texture_tests::png_bytes(&Rgba8Image {
+        crate::catalogue::texture_tests::png_bytes(&Rgba8Image {
             width: 8,
             height: 8,
             pixels: (0..64).flat_map(|at| pixel(at % 8, at / 8)).collect(),
@@ -1641,7 +1647,7 @@ mod tests {
         assert!(near(edge, [0, 43, 0, 255]), "{edge:?}");
         assert!(fallbacks.is_empty(), "{fallbacks:?}");
         let visual = |name: &str, files: &[(&str, Vec<u8>)]| {
-            let (_, root) = dashboard_base::catalogue::tests::folder_catalogue(&[]);
+            let (_, root) = crate::catalogue::tests::folder_catalogue(&[]);
             for (path, bytes) in files {
                 let file = root.0.join(name).join(path);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1755,7 +1761,7 @@ mod tests {
         let (recorded, _) = recorded_shield();
         let base =
             || content_reader_layers::ResolvedLayers::from_folders(&[(&recorded.0, &[][..])]).unwrap();
-        let (_, root) = dashboard_base::catalogue::tests::folder_catalogue(&[]);
+        let (_, root) = crate::catalogue::tests::folder_catalogue(&[]);
         let broken = root.0.join("broken");
         std::fs::create_dir_all(broken.join("interface")).unwrap();
         std::fs::write(
@@ -1865,12 +1871,12 @@ mod tests {
 
     #[test]
     fn medium_flag_falls_back_to_normal_with_deduplicated_warning() {
-        let (_, folder) = dashboard_base::catalogue::tests::folder_catalogue(&[]);
+        let (_, folder) = crate::catalogue::tests::folder_catalogue(&[]);
         let cells = [[4, 2], [2, 2], [2, 1]];
         let file = folder.0.join("gfx/flags/MOD.tga");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, shield_flag(cells[0], [10, 120, 220])).unwrap();
-        let catalogue = dashboard_base::catalogue::tests::layers_catalogue(
+        let catalogue = crate::catalogue::tests::layers_catalogue(
             content_reader_layers::ResolvedLayers::from_folders(&[(&folder.0, &[][..])]).unwrap(),
         );
         let ctx = context(&catalogue.content, cells, Vec::new());

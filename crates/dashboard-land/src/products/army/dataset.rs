@@ -48,28 +48,4 @@ impl Dataset for ArmyByCountry {
     }
 }
 
-pub fn groups(source: &dashboard_base::Source, load: &dashboard_base::products::LoadContext) -> dataset::army::Groups {
-    let catalogue = load.content.as_ref().and_then(|options| dashboard_base::catalogue::catalogue(source, options).ok());
-    let units = catalogue.as_ref().and_then(|catalogue| content_reader_key_names::unit_leader::sub_units(&catalogue.content.layers).ok());
-    let mut out = dataset::army::Groups::default();
-    let Some(units) = &units else { return out };
-    for name in units.registered().filter_map(|name| std::str::from_utf8(name).ok()) {
-        let (key, info, warning) = super::group_info(Some(units), catalogue.as_deref(), name);
-        let missing = if warning.is_some() {
-            Some(dataset::army::GROUP_NAME_MISSING.to_owned())
-        } else if info.name.trim().is_empty() {
-            Some("This sub-unit has no unit group in this recording.".to_owned())
-        } else {
-            None
-        };
-        let label = if missing.is_some() { String::new() } else { info.name };
-        out.parts.insert(name.to_owned(), dataset::army::Part { key, label, missing });
-    }
-    if units.gap().is_none() {
-        for group in units.in_content_order().filter_map(|unit| units.group(unit).ok().flatten()) {
-            let next = u32::try_from(out.order.len()).unwrap_or(u32::MAX);
-            out.order.entry(super::group_key(group)).or_insert(next);
-        }
-    }
-    out
-}
+pub use dashboard_base::army_groups::groups;

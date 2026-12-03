@@ -179,6 +179,7 @@ pub struct HeaderShown {
     pub pending: bool,
     pub error: Option<String>,
     pub flag: Option<Result<egui::TextureId, String>>,
+    pub shield: Option<crate::shield_flag::Shield>,
     pub flag_reasons: BTreeMap<Arc<str>, String>,
     pub list: Arc<[crate::header::Country]>,
 }
@@ -543,14 +544,15 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
         },
         None => (PLAYER, None, None),
     };
-    let flag_look = match &header.flag {
-        Some(Ok(texture)) => Some(FlagLook::Loaded(*texture)),
-        Some(Err(why)) => Some(FlagLook::Missing {
+    let flag_look = match (header.shield, &header.flag) {
+        (Some(shield), _) => Some(FlagLook::Shield(shield)),
+        (None, Some(Ok(texture))) => Some(FlagLook::Loaded(*texture)),
+        (None, Some(Err(why))) => Some(FlagLook::Missing {
             tag: shown_country.map_or("", |country| country.tag.as_str()),
             reason: Some(why.as_str()),
         }),
-        None if shown_country.is_some() => Some(FlagLook::Pending),
-        None => None,
+        (None, None) if shown_country.is_some() => Some(FlagLook::Pending),
+        (None, None) => None,
     };
     let trigger = picker::header_trigger(
         ui,
@@ -1183,7 +1185,7 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShow
     let several = app.campaigns().roles().count() > 1;
     for (role, slot) in app.campaigns().roles() {
         let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-        let folder = slot.path().and_then(|path| path.parent()).map(|parent| parent.display().to_string());
+        let folder = slot.path().and_then(|path| path.parent()).and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().into_owned());
         let label = match slot.state() {
             Campaign::Opening { .. } => format!("{name} · opening…"),
             Campaign::Failed { .. } => format!("{name} · couldn’t open"),
@@ -1195,6 +1197,10 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShow
         let lead = flag.map_or(Lead::Icon(crate::icons::Icon::Flag), Lead::Flag);
         let row = Two { lead, title: &label, detail: folder.as_deref(), current, dot: current && several, action: Some((crate::icons::Icon::Close, format!("Close {name}"))) };
         let (response, closed) = two_line_row(ui, kit, &row);
+        let response = match slot.path() {
+            Some(path) => response.on_hover_text(path.display().to_string()),
+            None => response,
+        };
         if closed {
             acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Close)));
         } else if response.clicked() {
@@ -1243,7 +1249,7 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
         quiet(ui, problem);
         egui::Frame::new().inner_margin(Kit::margin(c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| match library.state() {
             Listing::Failed { .. } if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, TRY_AGAIN).clicked() => acts.push(Act::app(AppEvent::Library(LibraryEvent::Retry))),
-            Listing::NoFolder if kit_ui::button(ui, kit, Kind::Primary, Size::Small, CHOOSE_LIBRARY).clicked() => acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings)),
+            Listing::NoFolder if kit_ui::button(ui, kit, Kind::Secondary, Size::Small, CHOOSE_LIBRARY).clicked() => acts.push(Act::PickFolder(crate::settings_page::Folder::Recordings)),
             _ => {}
         });
     }
@@ -1273,7 +1279,7 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
             let holder = app.campaigns().holding(&entry.path);
             let current = holder.is_some() && holder == app.campaigns().shown_role();
             let text = if holder.is_some() && !current { format!("{label} · {OPEN_ALREADY}") } else { (*label).clone() };
-            let folder = entry.path.parent().map(|parent| parent.display().to_string());
+            let folder = entry.path.parent().and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().into_owned());
             let row = Two { lead: Lead::Icon(crate::icons::Icon::File), title: &text, detail: folder.as_deref(), current, dot: false, action: None };
             let (response, _) = two_line_row(ui, kit, &row);
             if response.on_hover_text(entry.path.display().to_string()).clicked() {
@@ -1369,7 +1375,7 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
     });
     remember(ui, "playback", played, play_was);
     if let Some(header) = shown.header {
-        let country = egui::Rect::from_min_max(bar.min, egui::pos2((play_x - c.header_gap).max(bar.left()), bar.bottom()));
+        let country = egui::Rect::from_min_max(egui::pos2(bar.left() - c.header_trigger_pad_left, bar.top()), egui::pos2((play_x - c.header_gap).max(bar.left()), full.bottom()));
         placed(ui, "header country", country, &mut |ui| {
             ui.set_clip_rect(country);
             header_country(ui, kit, header, shown.country_flags, full.width(), acts);
@@ -2159,6 +2165,7 @@ mod tests {
             pending: false,
             error: None,
             flag: Some(Ok(flag_id)),
+            shield: None,
             flag_reasons: BTreeMap::new(),
             list: Arc::from([]),
         };

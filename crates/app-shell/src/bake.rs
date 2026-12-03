@@ -52,7 +52,7 @@ fn default(instance: &dataset::Instance) -> bool {
 pub fn wants<'a>(shown: impl IntoIterator<Item = &'a Placement>, elsewhere: impl IntoIterator<Item = &'a Placement>) -> Wants {
     let mut wants = Wants::default();
     for (placement, on_shown) in shown.into_iter().map(|placement| (placement, true)).chain(elsewhere.into_iter().map(|placement| (placement, false))) {
-        for instance in read(placement) {
+        for instance in read(placement).into_iter().filter(|instance| !crate::io::live(instance)) {
             let label = instance.to_string();
             if on_shown && !wants.first.contains(&label) {
                 wants.first.push(label.clone());
@@ -70,9 +70,13 @@ pub fn planned(instance: &dataset::Instance) -> impl Fn(&Wants) -> bool + '_ {
     move |wants: &Wants| default(instance) || wants.also.contains(&label)
 }
 
+pub fn workers() -> usize {
+    std::thread::available_parallelism().map_or(1, |cores| cores.get().saturating_sub(1).max(1))
+}
+
 pub fn order(baker: &Baker, recording: &Path, branch: u64, from: Option<i32>, cache: &Path, content_cache: &Path, joins: &BTreeMap<u64, u64>, wants: &Wants) -> Order {
     let mut args = baker.prefix.clone();
-    args.extend([recording.into(), "--cache".into(), cache.into(), "--branch".into(), branch.to_string().into(), "--content-cache".into(), content_cache.into()]);
+    args.extend([recording.into(), "--cache".into(), cache.into(), "--branch".into(), branch.to_string().into(), "--content-cache".into(), content_cache.into(), "--workers".into(), workers().to_string().into(), "--not-live".into()]);
     if let Some(hour) = from {
         args.extend(["--from".into(), hour.to_string().into()]);
     }
@@ -114,6 +118,7 @@ pub fn damage(part: &Part) -> Result<dashboard_engine::Damage, String> {
 pub struct Exits {
     sender: Sender<(Token, Exit)>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    cpu: Arc<std::sync::Mutex<Vec<crate::measure::ProcessCpu>>>,
 }
 
 pub fn start(token: Token, order: &Order, exits: Exits) -> Result<Tied, String> {
@@ -121,6 +126,7 @@ pub fn start(token: Token, order: &Order, exits: Exits) -> Result<Tied, String> 
     let mut command = Command::new(&order.program);
     command.args(&order.args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let (tied, waiting) = platform::child::spawn(&mut command, true).map_err(|error| format!("{NOT_STARTED}: {error}"))?;
+    exits.cpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(crate::measure::ProcessCpu::open(tied.pid()));
     std::thread::Builder::new()
         .name(format!("battleplan bake {}", tied.pid()))
         .spawn(move || {
@@ -146,7 +152,16 @@ pub const BAKE_WAIT: Duration = Duration::from_secs(120);
 impl Children {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (sender, exits) = mpsc::channel();
-        Self { held: BTreeMap::new(), stopped: BTreeSet::new(), ended: BTreeSet::new(), exits, sender: Exits { sender, wake } }
+        Self { held: BTreeMap::new(), stopped: BTreeSet::new(), ended: BTreeSet::new(), exits, sender: Exits { sender, wake, cpu: Arc::default() } }
+    }
+
+    pub fn memory(&self) -> (u64, u64, usize) {
+        let held = self.sender.cpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.iter().filter_map(crate::measure::ProcessCpu::memory).fold((0, 0, 0), |(private, peak, count), sample| (private + sample.memory.private, peak.max(sample.memory.peak_private), count + 1))
+    }
+
+    pub fn cpu_ns(&self) -> Option<u64> {
+        self.sender.cpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(crate::measure::ProcessCpu::cpu_ns).sum()
     }
 
     pub fn exits(&self) -> Exits {
@@ -300,7 +315,8 @@ mod tests {
     fn the_bake_is_asked_for_the_shown_branch_into_the_app_s_own_cache() {
         let root = std::env::temp_dir();
         let (exe, recording, cache, content) = (root.join("battleplan-absent.exe"), root.join("r.battleplan"), root.join("data"), root.join("viewer"));
-        let rest: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--content-cache".as_ref(), content.as_os_str(), "--from".as_ref(), "40".as_ref(), "--join".as_ref(), "3:2".as_ref()].into_iter().map(OsString::from).collect();
+        let workers = workers().to_string();
+        let rest: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--content-cache".as_ref(), content.as_os_str(), "--workers".as_ref(), workers.as_ref(), "--not-live".as_ref(), "--from".as_ref(), "40".as_ref(), "--join".as_ref(), "3:2".as_ref()].into_iter().map(OsString::from).collect();
         let worker = order(&Baker::worker(exe.clone()), &recording, 7, Some(40), &cache, &content, &[(3, 2)].into(), &Wants::default());
         let mut expected = vec![OsString::from(WORKER)];
         expected.extend(rest.iter().cloned());
@@ -314,6 +330,43 @@ mod tests {
         let prefix = format!("{NOT_STARTED}: ");
         let detail = why.strip_prefix(&prefix).unwrap_or_else(|| panic!("an unstartable bake names the OS refusal, got: {why}"));
         assert!(!detail.trim().is_empty(), "the OS reason is named: {why}");
+    }
+
+    #[test]
+    fn the_bake_is_asked_only_for_what_the_live_path_cannot_serve() {
+        let baked: Vec<&str> = bake_app::cli::not_live(::catalogue::datasets().collect()).into_iter().map(dataset::Registration::name).collect();
+        let (mut reads, mut live, mut placements, mut prepared) = (0usize, 0usize, Vec::new(), Vec::new());
+        for (id, view) in (1u32..).zip(::catalogue::views()) {
+            let Ok(options) = crate::catalogue::options(view, &BTreeMap::new()) else { continue };
+            let Ok(sources) = view.sources(&options) else { continue };
+            let windowed = view.program.trailing(&options).is_some();
+            for (at, instance) in sources.iter().enumerate() {
+                assert!(::catalogue::dataset(instance.name()).is_some(), "{} reads {instance}, which is registered", view.view);
+                let request = dashboard_engine::Request { source: 0, hour: 0, generation: 0, serial: 0, window: (at == 0 && windowed).then_some(views::Scope { trailing: None, px: 1, zoom: None, log: None }) };
+                reads += 1;
+                if dashboard_engine::live::serves(::catalogue::dataset, ::catalogue::recorded_series, instance, &request) {
+                    live += 1;
+                } else {
+                    assert!(baked.contains(&instance.name()), "the {} {} view reads {instance} in a way the live path cannot serve, so the bake plans it", view.kind, view.view);
+                    prepared.push(format!("{}/{} ({instance})", view.kind, view.view));
+                }
+            }
+            placements.push(crate::catalogue::build().placement(&crate::catalogue::view_ref(view), app_state::layout::PlacementId(id), None).expect("a catalogued view places"));
+        }
+        let wants = wants(&placements, &[]);
+        for instance in placements.iter().flat_map(read) {
+            let asked = wants.first.contains(&instance.to_string());
+            assert_eq!(asked, !crate::io::live(&instance), "{instance} is asked of the bake exactly when some read of it is not served live");
+            let planned = baked.contains(&instance.name());
+            assert_eq!(planned, !crate::io::live(&instance), "{instance} is planned by the bake exactly when some read of it is not served live");
+        }
+        assert!(live > 0, "some catalogued reads are served live");
+        let holders = dataset::holders::HOLDERS.instance(dataset::holders::HOLDERS.defaults());
+        assert!(crate::io::live(&holders) && !baked.contains(&holders.name()), "who held each slot is read from the recording at the hour, never waited for from the bake");
+        eprintln!("catalogued reads served live: {live} of {reads}");
+        eprintln!("reads still on the prepared path:\n{}", prepared.join("\n"));
+        let order = order(&Baker::worker(std::env::temp_dir().join("battleplan.exe")), &std::env::temp_dir().join("r.battleplan"), 7, None, &std::env::temp_dir(), &std::env::temp_dir(), &BTreeMap::new(), &wants);
+        assert!(order.args.iter().any(|arg| arg == "--not-live"), "the bake is told to leave out what the app reads live");
     }
 
     fn placed(kind: &str, view: &str, id: u32, count_for: Option<&str>) -> Placement {
@@ -349,6 +402,8 @@ mod tests {
         assert_eq!(after(&asked.args, "--also"), ["land.army?count=host"]);
 
         let admirals = self::wants(&[], &[placed("admirals", "default", 7, None), placed("generals", "default", 8, None)]);
-        assert_eq!(admirals.also, BTreeSet::from(["land.leaders?force=navy".to_owned()]), "a view that fixes a parameter is baked at the instance it reads, its sibling at the default needs nothing added");
+        let leaders = ::catalogue::dataset("land.leaders").expect("leaders are registered").descriptor();
+        assert!(crate::io::live(&leaders.instance(leaders.defaults())), "leaders at an hour are read live");
+        assert!(admirals.also.is_empty() && admirals.first.is_empty(), "a view whose every read is served live asks nothing of the bake, at any parameter: {admirals:?}");
     }
 }
