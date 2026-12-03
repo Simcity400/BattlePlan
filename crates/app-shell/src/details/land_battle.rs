@@ -114,7 +114,10 @@ fn half(v: f32) -> f32 {
     f32::midpoint(v, 0.0)
 }
 
-pub(crate) fn countries_summary(countries: &SideCountries, resolve_country: &dyn Fn(u32) -> Option<String>) -> (String, bool) {
+pub(crate) fn countries_summary(countries: &SideCountries, resolve_country: &dyn Fn(u32) -> Option<String>, hour: i32) -> (String, bool) {
+    if let Some(why) = &countries.missing_reason {
+        crate::missing::met("Countries", why, Some(hour));
+    }
     let mut names = Vec::with_capacity(countries.slots.len());
     for &slot in &countries.slots {
         match resolve_country(slot) {
@@ -187,10 +190,14 @@ pub fn lay_sides(
 
         let who_room = (role_x - inner_x - gap).max(0.0);
         let (who_text, who_missing) = match &countries {
-            Some(who) => countries_summary(&who[side], resolve_country),
+            Some(who) => countries_summary(&who[side], resolve_country, local_hour),
             None => match course {
                 CourseState::Wanted | CourseState::Loading => (BUSY.to_owned(), true),
-                CourseState::Missing(_) | CourseState::Failed(_) => (DASH.to_owned(), true),
+                CourseState::Missing(why) => {
+                    crate::missing::met("Battle course", why, Some(local_hour));
+                    (DASH.to_owned(), true)
+                }
+                CourseState::Failed(_) => (DASH.to_owned(), true),
                 CourseState::Ready(_) => unreachable!(),
             },
         };
@@ -210,10 +217,10 @@ pub fn lay_sides(
             Some(figs) => {
                 let s = &figs[side];
                 [
-                    figure_display("Divisions", &s.divisions, format_u32, None),
-                    figure_display("Men", &s.men, format_int, None),
-                    figure_display("Casualties", &s.casualties, format_int, None),
-                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5)),
+                    figure_display("Divisions", &s.divisions, format_u32, None, local_hour),
+                    figure_display("Men", &s.men, format_int, None, local_hour),
+                    figure_display("Casualties", &s.casualties, format_int, None, local_hour),
+                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5), local_hour),
                 ]
             }
             None => {
@@ -271,6 +278,7 @@ pub(crate) fn figure_display<T: Copy>(
     figure: &Figure<T>,
     fmt: fn(T) -> String,
     exact: Option<fn(T) -> String>,
+    hour: i32,
 ) -> (&'static str, String, Option<String>, bool) {
     match figure {
         Figure::Known { value, .. } => {
@@ -278,7 +286,10 @@ pub(crate) fn figure_display<T: Copy>(
             let exact = exact.map(|exact| exact(*value)).filter(|exact| *exact != shown);
             (label, shown, exact, false)
         }
-        Figure::Missing(_) => (label, DASH.to_owned(), None, true),
+        Figure::Missing(why) => {
+            crate::missing::met(label, why, Some(hour));
+            (label, DASH.to_owned(), None, true)
+        }
     }
 }
 
@@ -399,15 +410,21 @@ pub fn lay_details(
 
     let (terrain_text, terrain_missing) = match &data.terrain {
         Some(name) => (name.clone(), false),
-        None => (DASH.to_owned(), true),
+        None => {
+            crate::missing::met(TERRAIN_LABEL, data.terrain_missing.as_deref().unwrap_or(game_model::land_battle::TERRAIN_PROVINCE_MISSING), Some(local_hour));
+            (DASH.to_owned(), true)
+        }
     };
     let (result_text, result_missing) = match data.result_at(local_hour, settled) {
         ResultAt::Ongoing => ("Ongoing".to_owned(), false),
         ResultAt::UnderWay => ("Under way at this hour".to_owned(), false),
         ResultAt::AttackerWon => ("Attacker won".to_owned(), false),
         ResultAt::DefenderWon => ("Defender won".to_owned(), false),
-        ResultAt::Missing { label, .. } if label == game_model::land_battle::RESULT_NOT_RECORDED => (crate::missing::RESULT_UNKNOWN.to_owned(), true),
-        ResultAt::Missing { .. } => (DASH.to_owned(), true),
+        ResultAt::Missing { label, reason } => {
+            crate::missing::met(RESULT_LABEL, &reason, Some(local_hour));
+            let shown = if label == game_model::land_battle::RESULT_NOT_RECORDED { crate::missing::RESULT_UNKNOWN } else { DASH };
+            (shown.to_owned(), true)
+        }
     };
 
     let facts = [
@@ -541,6 +558,11 @@ pub fn lay_details(
 
         match side_data {
             None | Some(Err(_)) => {
+                let why = match side_data {
+                    Some(Err(why)) => why.as_str(),
+                    _ => game_model::land_battle::NO_EQUIPMENT_READ,
+                };
+                crate::missing::met(EQUIPMENT_HEADING, why, Some(local_hour));
                 draw_eq_note(b, Rect::new(sx, sy, sx + half_w, sy + row_h), body, side as u8, DASH, pad, &label_style, tokens, text, &mut nodes);
                 sy += row_h;
             }
@@ -763,6 +785,9 @@ fn draw_eq_row(
         Some(ic) => format!("{whole} ({} IC)", format_ic_whole(ic)),
         None => whole,
     };
+    if let Some(why) = &item.name_missing {
+        crate::missing::met("Equipment design names", why, None);
+    }
     let name = if item.name_missing.is_some() { DASH } else { item.name.as_str() };
     let name_str = if item.designs > 1 { format!("{name} ({} designs)", item.designs) } else { name.to_owned() };
     if rect.y1 > body.y0 && rect.y0 < body.y1 {

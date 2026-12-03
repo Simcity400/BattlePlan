@@ -776,11 +776,18 @@ fn whole_of(value: &Value) -> Option<i64> {
     value.measured().and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
-fn text_shown(tv: &TextValue) -> (String, bool) {
+fn text_shown(data: &str, tv: &TextValue) -> (String, bool) {
     match tv {
         TextValue::Known(t) => (t.as_str().to_owned(), false),
-        TextValue::Partial { text, .. } => (text.as_str().to_owned(), false),
-        TextValue::NotRecorded(_) | TextValue::NotApplicable(_) => (DASH.to_owned(), true),
+        TextValue::Partial { text, reason, .. } => {
+            crate::missing::met(data, reason.as_str(), None);
+            (text.as_str().to_owned(), false)
+        }
+        TextValue::NotRecorded(reason) => {
+            crate::missing::met(data, reason.as_str(), None);
+            (DASH.to_owned(), true)
+        }
+        TextValue::NotApplicable(_) => (DASH.to_owned(), true),
         TextValue::Pending(_) => (BUSY.to_owned(), true),
     }
 }
@@ -898,7 +905,12 @@ fn draw_xp_meter(
         (Some(cur), _, true) => (format!("{} · Max skill", format_int(cur)), false),
         (Some(cur), Some(req), false) => (format!("{} / {}", format_int(cur), format_int(req)), false),
         (Some(cur), None, false) => (format_int(cur), false),
-        (None, _, _) => (DASH.to_owned(), true),
+        (None, _, _) => {
+            if let Some(why) = exp.raw.reason() {
+                crate::missing::met(label, why.as_str(), None);
+            }
+            (DASH.to_owned(), true)
+        }
     };
 
     let shaped_fig = text.shape(&fig_text, &fig_style, None);
@@ -1177,7 +1189,8 @@ fn lay(
             });
             y += row_h;
         }
-        Some(Read::Missing(_) | Read::Unsupported(_)) => {
+        Some(Read::Missing(why) | Read::Unsupported(why)) => {
+            crate::missing::met("Commander dossier", why, None);
             let shaped = text.shape(DATA_MISSING, &body_style, Some(inner_w));
             b.text(Key::of("leader dossier missing"), Point::new(inner_x, baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
             nodes.push(crate::access::Node {
@@ -1242,7 +1255,7 @@ fn lay(
             let meta_x = portrait_rect.x1 + pad;
             let meta_w = (inner_x + inner_w - meta_x).max(0.0);
             let mut my = y;
-            let (name_text, name_missing) = text_shown(&dossier.name);
+            let (name_text, name_missing) = text_shown("Commander name", &dossier.name);
             let shaped_name = text.shape(&name_text, &strong_style, Some(meta_w));
             b.text(
                 Key::of("leader dossier name"),
@@ -1261,7 +1274,7 @@ fn lay(
             });
             my += row_h;
 
-            let (rank_text, rank_missing) = text_shown(&dossier.rank);
+            let (rank_text, rank_missing) = text_shown("Commander rank", &dossier.rank);
             let skill_text = match (whole_of(&dossier.skill), whole_of(&dossier.max_skill)) {
                 (Some(s), Some(m)) => format!("★ {s} / {m}"),
                 (Some(s), None) => format!("★ {s}"),
@@ -1295,7 +1308,7 @@ fn lay(
                 draw_art(&mut b, Key::of("leader dossier flag"), flag_rect, Some(flag), &flag.short, tokens.space.get(SpaceRole::Hair), art, tokens, text);
                 country_x = flag_rect.x1 + gap;
             }
-            let (country_text, country_missing) = text_shown(&dossier.country);
+            let (country_text, country_missing) = text_shown("Commander country", &dossier.country);
             let shaped_country = text.shape(&country_text, &body_style, Some((meta_x + meta_w - country_x).max(0.0)));
             b.text(
                 Key::of("leader dossier country"),
@@ -1358,7 +1371,12 @@ fn lay(
                 );
                 let (val_str, val_missing) = match whole_of(&comp.value) {
                     Some(n) => (format_int(n), false),
-                    None => (DASH.to_owned(), true),
+                    None => {
+                        if let Some(why) = comp.value.reason() {
+                            crate::missing::met(comp.label, why.as_str(), None);
+                        }
+                        (DASH.to_owned(), true)
+                    }
                 };
                 let fig = text.shape(&val_str, &fig_strong, Some((tile_w - gap - gap).max(0.0)));
                 b.text(
@@ -1382,7 +1400,10 @@ fn lay(
             let (svc_value, svc_missing) = match &dossier.service_start {
                 ServiceStartRead::Since(hour) => (format!("Serving since {}", format_day(*hour)), false),
                 ServiceStartRead::Before(hour) => (format_day(*hour), false),
-                ServiceStartRead::Unknown(_) => (DASH.to_owned(), true),
+                ServiceStartRead::Unknown(why) => {
+                    crate::missing::met("Service", why.as_str(), None);
+                    (DASH.to_owned(), true)
+                }
             };
             let svc_start = y;
             let shaped_svc_lbl = text.shape("Service", &section_style, Some(inner_w));
@@ -1426,7 +1447,12 @@ fn lay(
                     };
                     (summary, Some(sub), false)
                 }
-                _ => (DASH.to_owned(), None, true),
+                _ => {
+                    if let Some(why) = dossier.combat.fought.reason().or_else(|| dossier.combat.won.reason()).or_else(|| dossier.combat.lost.reason()) {
+                        crate::missing::met("Combat record", why.as_str(), None);
+                    }
+                    (DASH.to_owned(), None, true)
+                }
             };
             let shaped_cb_val = text.shape(&cb_summary, &fig_style, None);
             b.text(Key::of("leader dossier combat lbl"), Point::new(inner_x, baseline(y, row_h, &shaped_cb_lbl)), &shaped_cb_lbl, ink(ColourRole::TextSecondary));
@@ -1487,7 +1513,8 @@ fn lay(
             let shaped_asg = text.shape("Assignments", &section_style, Some(inner_w));
             b.text(Key::of("leader dossier assignments head"), Point::new(inner_x, baseline(y, row_h, &shaped_asg)), &shaped_asg, ink(ColourRole::TextSecondary));
             y += row_h;
-            if dossier.assignments.current_missing.is_some() {
+            if let Some(why) = &dossier.assignments.current_missing {
+                crate::missing::met("Current assignment", why.as_str(), None);
                 let miss_start = y;
                 let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
                 b.text(Key::of("leader dossier assignments miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
@@ -1517,7 +1544,7 @@ fn lay(
             } else {
                 for (i, entry) in dossier.assignments.current.iter().enumerate() {
                     let row_start = y;
-                    let (aname, _) = text_shown(&entry.name);
+                    let (aname, _) = text_shown("Assignments", &entry.name);
                     let dates = assignment_dates(entry);
                     let line = format!("{aname} · {}", entry.kind_label);
                     let shaped_dates = text.shape(&dates, &label_style, None);
@@ -1543,7 +1570,7 @@ fn lay(
                 y += row_h;
                 for (i, entry) in dossier.assignments.past.iter().enumerate() {
                     let row_start = y;
-                    let (aname, _) = text_shown(&entry.name);
+                    let (aname, _) = text_shown("Assignments", &entry.name);
                     let dates = assignment_dates(entry);
                     let line = format!("{aname} · {}", entry.kind_label);
                     let shaped_dates = text.shape(&dates, &label_style, None);
@@ -1569,7 +1596,8 @@ fn lay(
             b.text(Key::of("leader dossier traits head"), Point::new(inner_x, baseline(y, row_h, &shaped_tr)), &shaped_tr, ink(ColourRole::TextSecondary));
             y += row_h;
             match &dossier.traits {
-                TraitsRead::Missing(_) => {
+                TraitsRead::Missing(why) => {
+                    crate::missing::met("Traits", why.as_str(), None);
                     let start = y;
                     let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
                     b.text(Key::of("leader dossier traits miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
@@ -1601,7 +1629,7 @@ fn lay(
                 TraitsRead::Available(traits) => {
                     let icon_size = c.dossier_trait_icon_size;
                     for (i, item) in traits.iter().enumerate() {
-                        let (tname, tmissing) = text_shown(&item.name);
+                        let (tname, tmissing) = text_shown("Traits", &item.name);
                         let date_short = item.date.short_label();
                         let shaped_date = text.shape(&date_short, &label_style, None);
                         let date_x = (inner_x + inner_w - shaped_date.width).max(inner_x);
@@ -1640,7 +1668,8 @@ fn lay(
             b.text(Key::of("leader dossier training head"), Point::new(inner_x, baseline(y, row_h, &shaped_tn)), &shaped_tn, ink(ColourRole::TextSecondary));
             y += row_h;
             match &dossier.training {
-                TrainingRead::Missing(_) => {
+                TrainingRead::Missing(why) => {
+                    crate::missing::met("Traits in training", why.as_str(), None);
                     let start = y;
                     let shaped_m = text.shape(DASH, &body_style, Some(inner_w));
                     b.text(Key::of("leader dossier training miss"), Point::new(inner_x, baseline(y, row_h, &shaped_m)), &shaped_m, ink(ColourRole::TextTertiary));
@@ -1671,7 +1700,7 @@ fn lay(
                 }
                 TrainingRead::Available(items) => {
                     for (i, item) in items.iter().enumerate() {
-                        let (tname, _, _) = text_shown(&item.name);
+                        let (tname, _) = text_shown("Traits in training", &item.name);
                         draw_xp_meter(
                             &mut b,
                             &mut nodes,

@@ -1513,6 +1513,7 @@ fn tip_row(ui: &Ui, kit: &Kit, tip: &Tooltip, row: &widget_core::TipRow) -> Row 
     let quiet = kit.ink(c.overlay_quiet_ink);
     let size = |text: &RichText| egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default).size();
     let label = if row.strong { kit.weighted(&row.label, c.tooltip_value_font, kit.ink(c.overlay_ink)) } else { kit.weighted(&row.label, c.tooltip_font, quiet) };
+    crate::missing::met_value(&row.label, &row.value, row.hour.or(tip.hour));
     let mut value = vec![tip_value(kit, &row.value, row.tone)];
     value.extend(tip.row_hour(row).map(|hour| kit.weighted(widget_core::date::format_date_time(hour), TypeRole::Label, quiet)));
     let step = c.tooltip_mark_gap;

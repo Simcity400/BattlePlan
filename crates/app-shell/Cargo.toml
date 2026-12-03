@@ -59,6 +59,7 @@ native-air.workspace = true
 native-land.workspace = true
 native-naval.workspace = true
 game-model.workspace = true
+unheld.workspace = true
 views.workspace = true
 wgpu = "30.0.1"
 widget-bars.workspace = true

@@ -52,9 +52,28 @@ pub struct Reader {
     segments: HashMap<u64, Segments>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
     variants: Mutex<HashMap<u64, String>>,
+    pub unheld: Arc<unheld::Unheld>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedWith {
+    pub game_version: String,
+    pub format: u16,
+    pub mods: Vec<String>,
+    pub dlc: Vec<String>,
 }
 
 impl Reader {
+    pub fn recorded_with(&self) -> Option<RecordedWith> {
+        let (replay, _) = self.replay.as_ref()?;
+        Some(RecordedWith {
+            game_version: replay.identity.game_version.clone(),
+            format: replay.format.version(),
+            mods: replay.identity.mods.iter().map(|entry| entry.display_name.clone()).collect(),
+            dlc: replay.identity.dlc.iter().map(|entry| entry.id.clone()).collect(),
+        })
+    }
+
     pub fn path(&self) -> PathBuf {
         self.path.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -331,7 +350,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let player_slot = metadata.player_country_id.as_deref().and_then(|id| id.parse::<u32>().ok());
     let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), player_slot, branches, notices };
-    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, replay: Some(replay), segments, countries: Mutex::default(), variants: Mutex::default() }))
+    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, replay: Some(replay), segments, countries: Mutex::default(), variants: Mutex::default(), unheld: Arc::default() }))
     })();
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
@@ -549,7 +568,7 @@ mod manifest_tests {
             std::fs::write(path, b"unit").unwrap();
         }
         dataset::write_manifest(&cache, &dataset::Manifest { recording: shown.clone(), span }).unwrap();
-        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), replay: None, segments: HashMap::from([(4, segments.clone())]), countries: Mutex::default(), variants: Mutex::default() };
+        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), replay: None, segments: HashMap::from([(4, segments.clone())]), countries: Mutex::default(), variants: Mutex::default(), unheld: Arc::default() };
         let store = reader.store(4).unwrap().expect("the shown variant is baked");
         assert_eq!(*store.lock().unwrap().recording(), shown);
         let later = dataset::Manifest { recording: newer.clone(), span };
@@ -578,6 +597,7 @@ mod manifest_tests {
             segments: HashMap::from([(branch, segments.clone())]),
             countries: Mutex::default(),
             variants: Mutex::default(),
+            unheld: Arc::default(),
         }
     }
 
