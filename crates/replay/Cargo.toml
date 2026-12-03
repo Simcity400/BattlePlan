@@ -11,13 +11,16 @@ doctest = false
 
 [features]
 default = ["recording"]
-recording = ["dep:recorder-derive-framework", "dep:replay-journal", "replay-capture-spool/journal", "replay-journal/recording"]
+recording = ["dep:recorder-derive-framework", "dep:recording-format", "dep:recording-writer", "dep:replay-journal", "replay-capture-spool/journal", "replay-journal/recording"]
 test-support = ["recording", "replay-journal/test-support", "replay-frame/test-support"]
 
 [dependencies]
+branch-links.workspace = true
 blake3.workspace = true
 engine-allocation.workspace = true
 recorder-derive-framework = { workspace = true, optional = true }
+recording-format = { workspace = true, optional = true }
+recording-writer = { workspace = true, optional = true }
 replay-capture-spool.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
