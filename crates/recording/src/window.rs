@@ -1,7 +1,6 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use recording_format::cell::OPTIONAL_NONE;
 use recording_format::{LEVELS, State, bucket_hours};
 
 use crate::batch::{Ctx, Scope};
@@ -17,7 +16,6 @@ fn number(plane: &Plane, ordinal: usize) -> i64 {
         Scalar::Int(value) => value,
         Scalar::Uint(value) => value as i64,
         Scalar::Bool(value) => i64::from(value),
-        Scalar::None => OPTIONAL_NONE,
         Scalar::Bytes(_) => 0,
     }
 }
@@ -125,8 +123,42 @@ fn stored(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, position: u32, hour: H
     Ok(None)
 }
 
+fn absent(sums: &mut [Summary], hours: Hour) {
+    if hours > 0 {
+        sums.iter_mut().for_each(|sum| sum.add(State::Absent, 0, hours as u32));
+    }
+}
+
+fn opened(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId) -> Result<Option<Hour>, Refusal> {
+    for year in 0..info.years {
+        if let Some(entry) = ctx.page(run.id, column, year)?.epochs.first() {
+            return Ok(Some(entry.first));
+        }
+    }
+    Ok(None)
+}
+
+fn stores_none(kind: Option<crate::Kind>) -> bool {
+    matches!(kind, Some(crate::Kind::OptionalI32 | crate::Kind::OptionalU32 | crate::Kind::OptionalI64 | crate::Kind::OptionalU64))
+}
+
 fn fill(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId, low: Hour, high: Hour, wanted: &Wanted<'_>, sums: &mut [Summary]) -> Result<(), Refusal> {
-    let Some(position) = info.position(column.field) else {
+    let Some(opened) = opened(ctx, run, info, column)? else {
+        absent(sums, high - low + 1);
+        return Ok(());
+    };
+    if opened > high {
+        absent(sums, high - low + 1);
+        return Ok(());
+    }
+    let low = if opened > low {
+        absent(sums, opened - low);
+        opened
+    } else {
+        low
+    };
+    let position = info.position(column.field).filter(|_| !stores_none(info.kind(column.field)));
+    let Some(position) = position else {
         return fold(ctx, run, info, column, low, high, wanted, sums);
     };
     let mut hour = low;

@@ -6,7 +6,7 @@ use replay_frame::frame::{DecodedFrame, Metrics, OperandStatus, Rowset, SharedVi
 use replay_frame::rows::{Field as RowField, TableSchema};
 
 use crate::batch::{Ctx, Needs, Placed, has_values, plane};
-use crate::plane::{MISSING, NONE, Plane, UNRECORDED, VALUE, Width, width};
+use crate::plane::{MISSING, Plane, UNRECORDED, VALUE, Width, width};
 use crate::{At, Field, Hour, Kind, Refusal, Standing, TableId};
 
 #[derive(Clone, Debug)]
@@ -120,7 +120,6 @@ fn field<'a>(table: replay_frame::rows::TableId, column: usize, planes: &'a [Arc
                 Kind::Bytes => Value::Text(0),
                 _ => Value::List(plane.bytes_at(ordinal)),
             },
-            _ if matches!(kind, Kind::OptionalI32 | Kind::OptionalU32) && plane.word(ordinal) == NONE => Value::Missing,
             _ => Value::Number(plane.word(ordinal)),
         },
         MISSING => Value::Missing,
