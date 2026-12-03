@@ -113,8 +113,7 @@ fn starts(line: &recording::Line, runs: &[recording::Run], hour: Hour) -> (Optio
     let Some((at, stretch)) = line.stretches.iter().enumerate().find(|(_, stretch)| (stretch.first..=stretch.last).contains(&hour)) else {
         return (None, false);
     };
-    let loaded = runs.iter().any(|run| run.id == stretch.run && run.loaded && run.first == stretch.first);
-    let load = (loaded && stretch.first == hour).then_some(hour);
+    let load = runs.iter().any(|run| run.id == stretch.run && run.first == hour && run.loaded == Some(hour)).then_some(hour);
     (load, at > 0 && stretch.first == hour && load.is_none())
 }
 

@@ -22,7 +22,7 @@ use crate::writer::FileWriter;
 const RUN: RunId = RunId(0);
 
 fn start(first: Hour) -> RunStart {
-    RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(7) }
+    RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(7), loaded: None }
 }
 
 fn candidates() -> Vec<Candidate> {
@@ -303,7 +303,7 @@ fn write_history(history: &History, codec: Codec, rule: CloseRule, commits: &[bo
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_codec(codec).with_rules(rules(rule));
     writer.fact_table("countries", &fact_table()).expect("the facts are written");
     writer.fact("map layout", 9, b"opaque").expect("the facts are written");
-    let run = writer.begin_run(RUN, RunStart { candidates: candidates(), ..start(history.first) }).expect("the run begins");
+    let run = writer.begin_run(RUN, RunStart { candidates: candidates(), loaded: Some(history.first - 3), ..start(history.first) }).expect("the run begins");
     let state = run.declare(
         TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]).owned_by(0).optional(&[0]).summarise(&[0]),
     );
@@ -360,6 +360,7 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
     let keys = file.keys(&dir.tables[table]).expect("the keys read");
     let number = column_of(&dir, table, Field::Value(0));
     prop_assert_eq!(&dir.start.candidates, &candidates());
+    prop_assert_eq!(dir.start.loaded, Some(history.first - 3), "a run keeps the hour it was loaded at");
     prop_assert_eq!(dir.tables[table].spec.owner, Some(0));
     prop_assert_eq!(dir.tables[table].spec.summarised(), vec![number as u32]);
     prop_assert!(dir.tables[table].spec.columns[number].optional);

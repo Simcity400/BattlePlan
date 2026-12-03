@@ -104,3 +104,37 @@ fn a_battle_s_frame_through_the_reader_holds_today_s_standing_and_keys() {
     assert!(compared > 100, "real tables compared: {compared}");
     assert!(matches!(reading.read(0, HOURS as Hour + 3, &Country::Recorded, None, None), Read::Gap(_)), "an hour off the line is a gap, as today's seek says");
 }
+
+#[test]
+fn a_load_whose_loaded_hour_was_never_written_starts_unknown_and_a_load_at_its_first_hour_continues_as_today() {
+    use crate::engaged_index::{continuity, native_load};
+    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    use viewer_engagements::engaged::Continuity;
+    use viewer_layer_core::test_support::dual::loaded_runs;
+    let second: Hour = 50;
+    for loaded in [Some(second), Some(second - 6), None] {
+        let runs = loaded_runs(409, &[], 80, second, loaded);
+        let held = runs.reader.branches().runs.clone();
+        let start = BranchStart { id: 1, session: 1, loaded_hour: loaded, first_hour: second, parent: Parentage::Unknown, reason: BranchReason::LoadSignal };
+        let today = native_load(&start);
+        let mut compared = 0;
+        for (at, stretch) in runs.line.stretches.iter().enumerate() {
+            let piece_load = if at > 0 { today.filter(|hour| (stretch.first..=stretch.last).contains(hour)) } else { None };
+            for hour in stretch.first..=stretch.last {
+                let today_restart = at > 0 && stretch.first == hour && piece_load != Some(hour);
+                let (load, restart) = starts(&runs.line, &held, hour);
+                assert_eq!((load == Some(hour), restart), (piece_load == Some(hour), today_restart), "loaded {loaded:?}, hour {hour}: the fold continues as today's");
+                if hour == second {
+                    let flow = continuity(Some((hour - 1, true)), hour, load, restart);
+                    if loaded == Some(second) {
+                        assert!(matches!(flow, Continuity::Load), "a run loaded at its first hour continues as a load");
+                    } else {
+                        assert!(matches!(flow, Continuity::Gap), "loaded {loaded:?}: a load never written starts unknown, as a gap");
+                    }
+                }
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 130, "both stretches of the line are compared");
+    }
+}

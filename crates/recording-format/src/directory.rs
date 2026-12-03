@@ -538,6 +538,7 @@ pub struct RunStart {
     pub join: Option<Join>,
     pub candidates: Vec<Candidate>,
     pub branch: Option<u64>,
+    pub loaded: Option<Hour>,
 }
 
 impl RunStart {
@@ -567,6 +568,13 @@ impl RunStart {
                 out.varint(branch);
             }
         }
+        match self.loaded {
+            None => out.u8(0),
+            Some(hour) => {
+                out.u8(1);
+                out.zigzag(i64::from(hour));
+            }
+        }
     }
 
     fn read(bytes: &mut Bytes<'_>) -> Result<RunStart, Refused> {
@@ -585,7 +593,11 @@ impl RunStart {
             0 => None,
             _ => Some(bytes.varint()?),
         };
-        Ok(RunStart { first, reason, join, candidates, branch })
+        let loaded = match bytes.u8()? {
+            0 => None,
+            _ => Some(bytes.hour()?),
+        };
+        Ok(RunStart { first, reason, join, candidates, branch, loaded })
     }
 }
 
