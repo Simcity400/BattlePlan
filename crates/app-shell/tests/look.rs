@@ -49,7 +49,7 @@ impl Run {
     }
 
     fn recording(&self, name: &str) -> String {
-        let path = self.dir.join(format!("{name}.battleplan"));
+        let path = self.data("Recordings").join(format!("{name}.battleplan"));
         dashboard_base::test_fixtures::bakeable_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
         path.to_string_lossy().into_owned()
     }
