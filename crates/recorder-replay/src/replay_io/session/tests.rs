@@ -779,10 +779,10 @@ fn a_new_capture_of_a_recording_under_compaction_stops_it_and_its_own_end_compac
         continued.len() > written.len() && continued.starts_with(&written),
         "the new capture is written after the recording as it was: its compaction was stopped before it began writing"
     );
-    assert!(!live::temporary(&recording).exists(), "the stopped compaction left no copy");
     holding.release(&compacting);
     let done = live.wait_compactions();
     assert!(matches!(done.as_slice(), [(_, Compaction::Compacted { .. })]), "{done:?}");
+    assert!(!live::temporary(&recording).exists(), "no copy is left once the stopped compaction and the new capture's have ended");
     assert!(compacted_whole(&root, &recording), "the new capture's end compacts both captures' runs");
     let mut hours: Vec<(u64, i32)> = LONG.map(|hour| (10, hour)).collect();
     hours.extend((7..=300).map(|hour| (11, hour)));

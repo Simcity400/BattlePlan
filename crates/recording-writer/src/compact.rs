@@ -2,8 +2,9 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
 
 use recording_format::writer::compact::{self as layout, Compaction, NamedCopy, STOPPED};
 use recording_format::{CloseRules, Codec, Extent, FileSink, FileWriter, ReadAt, RecordingFile, Refused, Revision, Root, Sink};
@@ -171,24 +172,62 @@ fn verify(temporary: &Path, revision: Revision, input: &RecordingFile) -> io::Re
     Ok(())
 }
 
-pub struct Running;
+pub struct Running {
+    outcome: Option<Outcome>,
+    told: Option<mpsc::Receiver<Outcome>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
 
 impl Running {
     pub fn finished(outcome: Outcome) -> Running {
-        let _ = outcome;
-        unimplemented!("a compaction off the recorder's loop")
+        Running { outcome: Some(outcome), told: None, stop: Arc::default(), thread: None }
+    }
+
+    fn settle(&mut self, told: Result<Outcome, mpsc::RecvError>) {
+        self.outcome = Some(told.unwrap_or_else(|_| Outcome::Failed("its thread ended without an outcome".to_owned())));
+        self.told = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 
     pub fn poll(&mut self) -> Option<&Outcome> {
-        unimplemented!("a compaction off the recorder's loop")
+        if self.outcome.is_none()
+            && let Some(told) = &self.told
+        {
+            match told.try_recv() {
+                Ok(outcome) => self.settle(Ok(outcome)),
+                Err(mpsc::TryRecvError::Disconnected) => self.settle(Err(mpsc::RecvError)),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        self.outcome.as_ref()
     }
 
-    pub fn wait(self) -> Outcome {
-        unimplemented!("a compaction off the recorder's loop")
+    pub fn wait(mut self) -> Outcome {
+        if self.outcome.is_none()
+            && let Some(told) = self.told.take()
+        {
+            self.settle(told.recv());
+        }
+        self.outcome.take().unwrap_or_else(|| Outcome::Failed("its outcome was taken".to_owned()))
     }
 
     pub fn stop(&self) {
-        unimplemented!("a compaction off the recorder's loop")
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -204,8 +243,16 @@ pub fn spawn_with<S: Sink + 'static>(
     create: impl FnOnce(&Path) -> io::Result<S> + Send + 'static,
     finish: impl FnOnce(S) -> io::Result<()> + Send + 'static,
 ) -> Running {
-    let _ = (path, start, how, stop, create, finish);
-    unimplemented!("a compaction off the recorder's loop")
+    let (tell, told) = mpsc::channel();
+    let (path, how, stopping) = (path.to_owned(), *how, Arc::clone(&stop));
+    let spawned = thread::Builder::new().name("compaction".to_owned()).spawn(move || {
+        let outcome = compact_path_from(&path, start, &how, &|| stopping.load(Ordering::Acquire), create, finish);
+        let _ = tell.send(outcome);
+    });
+    match spawned {
+        Ok(thread) => Running { outcome: None, told: Some(told), stop, thread: Some(thread) },
+        Err(error) => Running::finished(Outcome::Failed(format!("its thread did not start: {error}"))),
+    }
 }
 
 pub fn copy_file(temporary: &Path) -> io::Result<FileSink> {
@@ -299,6 +346,9 @@ fn attempt<S: Sink>(
         Ok(length) if length == before => {}
         Ok(_) => return Outcome::Failed("the recording grew while it was compacted".to_owned()),
         Err(error) => return Outcome::Failed(error.to_string()),
+    }
+    if !fs::metadata(path).is_ok_and(|named| named.len() == before) {
+        return Outcome::Failed("the recording was removed or replaced while it was compacted".to_owned());
     }
     if let Err(error) = fs::rename(temporary, path) {
         return if held_open(&error) { Outcome::HeldOpen(error.to_string()) } else { Outcome::Failed(error.to_string()) };
