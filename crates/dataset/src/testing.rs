@@ -288,6 +288,14 @@ pub fn subject_row(overlord: u32, subject: u32) -> SubjectRow {
     SubjectRow { overlord, subject, ..Default::default() }
 }
 
+struct Layout {
+    worlds: Vec<Vec<(World, [Coverage; 7])>>,
+    firsts: Vec<i32>,
+    stretches: Vec<(u32, i32, i32)>,
+    witnessed: BTreeMap<i32, BTreeSet<&'static str>>,
+    last: i32,
+}
+
 pub struct Campaign {
     pub facts: crate::Facts,
     pub recording: Recording,
@@ -311,7 +319,7 @@ impl Plan {
         self.write_with_derived(&[])
     }
 
-    pub fn write_with_derived(&self, derived: &[(TableId, u32)]) -> Campaign {
+    fn layout(&self) -> Layout {
         let mut world = World::start(self.begin);
         let mut worlds: Vec<Vec<(World, [Coverage; 7])>> = Vec::new();
         let mut firsts = Vec::new();
@@ -351,19 +359,49 @@ impl Plan {
             }
             worlds.push(held);
         }
-        let last = hour - 1;
-        let runs: Vec<(u64, i32, u32)> = firsts.iter().zip(&self.runs).map(|(&first, run)| (1, first, u32::try_from(run.hours.len().div_ceil(720).max(1)).unwrap_or(u32::MAX))).collect();
+        Layout { worlds, firsts, stretches, witnessed, last: hour - 1 }
+    }
+
+    fn written(&self, layout: Layout, bytes: Vec<u8>) -> Campaign {
+        let span = Span::new(self.first_hour(), layout.last.max(self.first_hour())).unwrap();
+        let recording = Recording::open(bytes).unwrap();
+        let facts = crate::Facts { tenures: std::sync::Arc::new(crate::tenures::Tenures::read(&recording, &layout.stretches)), ..self.facts(span) };
+        Campaign { facts, recording, stretches: layout.stretches, span, witnessed: layout.witnessed }
+    }
+
+    pub fn write_with_derived(&self, derived: &[(TableId, u32)]) -> Campaign {
+        let layout = self.layout();
+        let runs: Vec<(u64, i32, u32)> = layout.firsts.iter().zip(&self.runs).map(|(&first, run)| (1, first, u32::try_from(run.hours.len().div_ceil(720).max(1)).unwrap_or(u32::MAX))).collect();
         let bytes = write_runs_with_derived(b"generated campaign", &runs, derived, |synthetic, run, ordinal| {
             let plan = &self.runs[run as usize];
-            let hours = &worlds[run as usize];
+            let hours = &layout.worlds[run as usize];
             let (world, coverage) = &hours[(ordinal as usize).min(hours.len() - 1)];
             let coverage = if (ordinal as usize) < hours.len() { *coverage } else { [Coverage::Complete; 7] };
             write(synthetic, plan, world, coverage, ordinal as usize);
         });
-        let span = Span::new(self.first_hour(), last.max(self.first_hour())).unwrap();
-        let recording = Recording::open(bytes).unwrap();
-        let facts = crate::Facts { tenures: std::sync::Arc::new(crate::tenures::Tenures::read(&recording, &stretches)), ..self.facts(span) };
-        Campaign { facts, recording, stretches, span, witnessed }
+        self.written(layout, bytes)
+    }
+
+    pub fn write_seen(&self, seen: &mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)) -> Campaign {
+        let layout = self.layout();
+        let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+        let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"generated campaign", 0), |_| {});
+        for (run, (&first, plan)) in (0u32..).zip(layout.firsts.iter().zip(&self.runs)) {
+            let hours = &layout.worlds[run as usize];
+            let units = u32::try_from(plan.hours.len().div_ceil(720).max(1)).unwrap_or(u32::MAX);
+            let mut synthetic = Synthetic::new(1, first).unwrap();
+            file.start_run(1, replay_columnar::envelope::epoch::START, first).unwrap();
+            for ordinal in 0..units * replay_columnar::envelope::UNIT_ORDINALS {
+                let at = ordinal as usize;
+                let (world, coverage) = &hours[at.min(hours.len() - 1)];
+                let coverage = if at < hours.len() { *coverage } else { [Coverage::Complete; 7] };
+                write(&mut synthetic, plan, world, coverage, at);
+                let recorded = plan.hours.get(at).is_some_and(|planned| planned.recorded);
+                synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| seen(store, run, hour, recorded))).unwrap().unwrap();
+            }
+        }
+        let bytes = file.finish().unwrap().finish_runs(&[], true, |_| Ok(())).unwrap().0.into_inner();
+        self.written(layout, bytes)
     }
 
     pub fn facts(&self, span: Span) -> crate::Facts {
