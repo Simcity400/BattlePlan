@@ -348,7 +348,7 @@ fn render_view(
             compose_branches(plan, main_layout, root, &sources, &view)?;
             agents_text(plan, &view);
             compose_operations(plan, main_layout, root, &sources, &view)?;
-            plan.text("crypto_tab_button", &crypto_tab_title(root, localisation), Ok(CRYPTOLOGY_DISABLED.to_owned()));
+            plan.text("crypto_tab_button", &crypto_tab_title(root, localisation), Err(CRYPTOLOGY_DISABLED.to_owned()));
             plan.title = Some(view.agency.name.clone().unwrap_or_else(|| NOT_RECORDED_VALUE.to_owned()));
             plan.read_hour = Some(view.read_hour);
             Ok(())
@@ -361,7 +361,9 @@ fn shown_or(value: &Shown) -> String {
 }
 
 fn not_recorded(title: &str, why: impl Into<String>) -> GameWindowTooltip {
-    GameWindowTooltip { title: title.to_owned(), body: Some(why.into()), detail: None }
+    let why = why.into();
+    let body = if super::is_reason(&why) { why } else { format!("Not recorded: {why}") };
+    GameWindowTooltip { title: title.to_owned(), body: Some(body), detail: None }
 }
 
 fn tooltip_at(root: &Element, path: &str, tip: GameWindowTooltip, tooltips: &mut BTreeMap<String, GameWindowTooltip>) {
@@ -707,12 +709,12 @@ fn compose_operations(
             return Ok(());
         }
         Ok(running) if running.is_empty() => {
-            plan.text("operations", "Running operations", Ok(format!("{NO_RUNNING_OPERATIONS} {STARTABLE_NOT_RECORDED}")));
+            plan.text("operations", "Running operations", Ok(NO_RUNNING_OPERATIONS.to_owned()));
             return Ok(());
         }
         Ok(running) => running,
     };
-    plan.text("operations", "Running operations", Ok(format!("{}. {STARTABLE_NOT_RECORDED}", running.len())));
+    plan.text("operations", "Running operations", Ok(running.len().to_string()));
     let grid = find_direct(root, "agency_operations/operations_grid_container/operations_grid")
         .ok_or_else(|| GameWindowError::refused(format!("Window '{WINDOW_NAME}' has no 'agency_operations/operations_grid_container/operations_grid'.")))?;
     let Some(holder) = holder_for(main_layout, grid) else {
