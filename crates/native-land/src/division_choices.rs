@@ -4,6 +4,8 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::division_career::{HISTORY_AWARDS, HISTORY_SUMMARY, enemy_killed_men, history_division, history_list, history_ordinal, manpower_sum, unidentified_awards};
@@ -300,6 +302,66 @@ pub struct DivisionChoices {
     seen: u64,
     last_lit_hour: Option<i32>,
     told: handover::Scalars,
+    keyed: Keyed,
+}
+
+const TEMPLATE_NAMED: u8 = 0;
+const TEMPLATE_UNREAD: u8 = 1;
+const NO_ICON: u8 = 0;
+const NO_FLAG: u8 = 0;
+const NO_TAG: u8 = 0;
+
+fn name_fallback(template: &TextValue, id: u64) -> Option<String> {
+    Some(match template.text() {
+        Some(t) => format!("{} (#{id})", t.as_str()),
+        None => format!("Division #{id}"),
+    })
+}
+
+fn icon_art(key: &NameKey) -> Option<Cell> {
+    match key.list() {
+        [NameKey::Code(NO_ICON)] => Some(Cell::Empty),
+        [NameKey::Id(priority), NameKey::Bytes(unit), NameKey::Id(custom)] => Some(template::counter(*priority as i64, unit, *custom as i64).map_or(Cell::Empty, Cell::Art)),
+        _ => None,
+    }
+}
+
+fn reading(key: &NameKey) -> Option<Result<i64, String>> {
+    match key {
+        NameKey::Id(value) => Some(Ok(*value as i64)),
+        NameKey::Recorded(why) => Some(Err(why.to_string())),
+        _ => None,
+    }
+}
+
+fn reading_key(value: &Result<i64, String>) -> NameKey {
+    match value {
+        Ok(value) => NameKey::Id(*value as u64),
+        Err(why) => NameKey::Recorded(Arc::from(why.as_str())),
+    }
+}
+
+pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
+    let (names, definitions) = (&*facts.names, &*facts.definitions);
+    let id: u64 = row.parse().ok()?;
+    let [army, template_key, icon, flag, experience, manpower] = key?.list() else { return None };
+    let template_name = match template_key.list() {
+        [NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name), NameKey::Bytes(key)] => template::name(names, tag.text(), Some(&**name), Some(&**key)),
+        [NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
+        _ => return None,
+    };
+    let name = division_name::text_or_partial(division_name::army_name(definitions, division_name::ArmyName::of_key(army)?), || name_fallback(&template_name, id));
+    let flag = match flag {
+        NameKey::Code(NO_FLAG) => Cell::Empty,
+        NameKey::Recorded(tag) => {
+            let [_, _, art] = facts.identities.at(tag, asked).cells();
+            art
+        }
+        _ => return None,
+    };
+    let manpower = reading(manpower)?.and_then(|men| i32::try_from(men).map_err(|_| "Division manpower is out of range".to_owned()));
+    let (_, _, level_name) = division_name::resolve_experience(reading(experience)?, manpower, definitions, names);
+    Some(Named::Cells(vec![Cell::Text(name), icon_art(icon)?, flag, Cell::Text(template_name), Cell::Text(level_name)]))
 }
 
 impl DivisionChoices {
@@ -336,6 +398,7 @@ impl DivisionChoices {
             seen: u64::MAX,
             last_lit_hour: None,
             told: handover::Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -352,6 +415,7 @@ impl DivisionChoices {
         self.awards.settle();
         self.removals.settle();
         self.remembered.settle();
+        self.keyed.settle();
     }
 
     fn read_division(&self, table: &In<'_>, slot: u32) -> Option<ActiveDivision> {
@@ -562,7 +626,7 @@ impl DivisionChoices {
             at.input(LEXICAL),
         );
         let placed = self.resolve_owner(active.owner, &links, held);
-        let (country, flag, owner_tag) = match placed {
+        let (country, flag, owner_tag, flag_key) = match placed {
             Some((slot, country)) => (
                 match &country.cells[3] {
                     Cell::Text(tv) => tv.clone(),
@@ -570,51 +634,44 @@ impl DivisionChoices {
                 },
                 country.cells[2].clone(),
                 template::tag(held, slot),
+                match country.key.as_str().split_once('#') {
+                    Some((tag, _)) if !tag.is_empty() => NameKey::Recorded(Arc::from(tag)),
+                    _ => NameKey::Code(NO_FLAG),
+                },
             ),
-            None => (TextValue::NotRecorded(reason(NO_OWNER)), Cell::Empty, None),
+            None => (TextValue::NotRecorded(reason(NO_OWNER)), Cell::Empty, None, NameKey::Code(NO_FLAG)),
         };
-        let template_name = match templates.find(u128::from(active.template)) {
-            Some(slot) => template::name(&self.names, owner_tag, templates.text(self.template[0], slot), templates.text(self.template[1], slot)),
-            None if templates.complete() => TextValue::NotRecorded(reason(NO_TEMPLATE)),
-            None => TextValue::NotRecorded(reason(&format!("The division's template is not known at this hour: {}", templates.refusal(TableId::DivisionTemplates)))),
+        let unread_template = |why: &str| (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(TEMPLATE_UNREAD), NameKey::Recorded(Arc::from(why))]));
+        let (template_name, template_key) = match templates.find(u128::from(active.template)) {
+            Some(slot) => {
+                let (name, key) = (templates.text(self.template[0], slot), templates.text(self.template[1], slot));
+                let tag = owner_tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)));
+                let template_key = NameKey::List(vec![NameKey::Code(TEMPLATE_NAMED), tag, NameKey::Bytes(name.unwrap_or_default().into()), NameKey::Bytes(key.unwrap_or_default().into())]);
+                (template::name(&self.names, owner_tag, name, key), template_key)
+            }
+            None if templates.complete() => unread_template(NO_TEMPLATE),
+            None => unread_template(&format!("The division's template is not known at this hour: {}", templates.refusal(TableId::DivisionTemplates))),
         };
-        let art = icons
-            .find(u128::from(active.template))
-            .and_then(|slot| {
-                template::counter(icons.number(self.icon[0], slot).unwrap_or(0), icons.text(self.icon[1], slot).unwrap_or_default(), icons.number(self.icon[2], slot).unwrap_or(-1))
-            })
-            .map_or(Cell::Empty, Cell::Art);
+        let icon_key = icons.find(u128::from(active.template)).map_or(NameKey::List(vec![NameKey::Code(NO_ICON)]), |slot| {
+            NameKey::List(vec![
+                NameKey::Id(icons.number(self.icon[0], slot).unwrap_or(0) as u64),
+                NameKey::Bytes(icons.text(self.icon[1], slot).unwrap_or_default().into()),
+                NameKey::Id(icons.number(self.icon[2], slot).unwrap_or(-1) as u64),
+            ])
+        });
+        let art = icon_art(&icon_key).unwrap_or(Cell::Empty);
 
         let status_slot = status.find(u128::from(id)).filter(|&slot| status.witnessed(slot));
-        let name = match status_slot {
-            Some(slot) => {
-                let resolved = division_name::resolve_army_name(
-                    id,
-                    status.opaque::<Option<Vec<u8>>>(self.status[0], slot),
-                    status.opaque::<Option<NameOperands>>(self.status[1], slot),
-                    &self.definitions,
-                );
-                division_name::text_or_partial(resolved, || {
-                    Some(match template_name.text() {
-                        Some(t) => format!("{} (#{id})", t.as_str()),
-                        None => format!("Division #{id}"),
-                    })
-                })
-            }
-            None => {
-                let why = if status.complete() {
-                    "The division's status was not read at this hour".to_owned()
-                } else {
-                    format!("The division's status is not known at this hour: {}", status.refusal(TableId::DivisionStatus))
-                };
-                division_name::text_or_partial(Err(why), || {
-                    Some(match template_name.text() {
-                        Some(t) => format!("{} (#{id})", t.as_str()),
-                        None => format!("Division #{id}"),
-                    })
-                })
-            }
+        let army = match status_slot {
+            Some(slot) => division_name::army_name_of(id, status.opaque::<Option<Vec<u8>>>(self.status[0], slot), status.opaque::<Option<NameOperands>>(self.status[1], slot)),
+            None => division_name::ArmyName::Resolved(Err(if status.complete() {
+                "The division's status was not read at this hour".to_owned()
+            } else {
+                format!("The division's status is not known at this hour: {}", status.refusal(TableId::DivisionStatus))
+            })),
         };
+        let army_key = army.key();
+        let name = division_name::text_or_partial(division_name::army_name(&self.definitions, army), || name_fallback(&template_name, id));
         let casualties = match status_slot {
             Some(slot) => status.number(self.status[3], slot).map_or_else(|| Value::NotRecorded(reason(CASUALTIES_MISSING)), |n| Value::known(Fixed::integer(i128::from(n)))),
             None if status.complete() => Value::NotRecorded(reason(CASUALTIES_MISSING)),
@@ -634,7 +691,11 @@ impl DivisionChoices {
             None if land_inputs.complete() => Err(MANPOWER_MISSING.to_owned()),
             None => Err(format!("The division's manpower is not known at this hour: {}", land_inputs.refusal(TableId::DivisionLandInputs))),
         };
+        let experience_key = reading_key(&experience_raw);
+        let manpower_key = reading_key(&manpower_read.clone().map(i64::from));
         let (experience, level, level_name) = division_name::resolve_experience(experience_raw, manpower_read, &self.definitions, &self.names);
+        let row = RowKey::new(id.to_string());
+        self.keyed.set(&row, NameKey::List(vec![army_key, template_key, icon_key, flag_key, experience_key, manpower_key]));
 
         let (medals, awards) = if !history.complete() {
             let why = reason(&format!("Division history is not known at this hour: {}", history.refusal(TableId::DivisionHistory)));
@@ -682,7 +743,7 @@ impl DivisionChoices {
         };
         let changed = self.remembered.get(&id) != Some(&next);
         if changed || force_write {
-            self.shown.set(id, RowKey::new(id.to_string()), next.cells());
+            self.shown.set(id, row, next.cells());
             self.remembered.insert(id, next);
         }
     }
@@ -882,10 +943,11 @@ impl Fold for DivisionChoices {
             && self.awards.export(AWARDS_PART, out, put_awards)
             && self.removals.export(REMOVALS, out, put_removal)
             && self.remembered.export(REMEMBERED, out, put_remembered)
+            && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS_PART, AWARDS_PART, REMOVALS, REMEMBERED])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS_PART, AWARDS_PART, REMOVALS, REMEMBERED, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the division choices' loose fields are not one record".to_owned());
@@ -900,6 +962,7 @@ impl Fold for DivisionChoices {
         self.awards.import(AWARDS_PART, records, awards_of)?;
         self.removals.import(REMOVALS, records, removal_of)?;
         self.remembered.import(REMEMBERED, records, remembered_of)?;
+        self.keyed.import(records)?;
         self.by_template.clear();
         for (&id, div) in self.active.iter() {
             self.by_template.entry(div.template).or_default().insert(id);
@@ -915,6 +978,15 @@ impl Fold for DivisionChoices {
         let awards = self.awards.changed(AWARDS_PART, out, put_awards);
         let removals = self.removals.changed(REMOVALS, out, put_removal);
         let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
-        scalars && shown && active && medals && awards && removals && remembered
+        let keyed = self.keyed.changed(out);
+        scalars && shown && active && medals && awards && removals && remembered && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
