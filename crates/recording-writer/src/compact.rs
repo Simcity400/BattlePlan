@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use recording_format::writer::compact::{self as layout, Compaction, NamedCopy, STOPPED};
-use recording_format::{CloseRules, Codec, Extent, FileSink, FileWriter, ReadAt, RecordingFile, Revision, Root, Sink};
+use recording_format::{CloseRules, Codec, Extent, FileSink, FileWriter, ReadAt, RecordingFile, Refused, Revision, Root, Sink};
 
 use crate::records::{self, RECORDS};
 
@@ -18,6 +18,21 @@ pub struct Compacting {
     pub codec: Codec,
     pub rules: CloseRules,
     pub threads: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    After(Option<Revision>),
+    Earliest(Option<Revision>),
+}
+
+impl Start {
+    fn base(self, input: &RecordingFile) -> Result<Option<Revision>, Refused> {
+        match self {
+            Start::After(kept) => layout::base(input, kept),
+            Start::Earliest(kept) => Ok([layout::base(input, kept)?, layout::compacted_through(input)?].into_iter().flatten().max_by_key(|revision| revision.length)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,9 +170,16 @@ fn verify(temporary: &Path, revision: Revision, input: &RecordingFile) -> io::Re
     Ok(())
 }
 
+pub fn copy_file(temporary: &Path) -> io::Result<FileSink> {
+    FileSink::new(fs::OpenOptions::new().read(true).write(true).create_new(true).open(temporary)?)
+}
+
+pub fn synced(sink: FileSink) -> io::Result<()> {
+    sink.into_inner().sync_all()
+}
+
 pub fn compact_path(path: &Path, kept: Option<Revision>, how: &Compacting, stop: &dyn Fn() -> bool) -> Outcome {
-    let create = |temporary: &Path| FileSink::new(fs::OpenOptions::new().read(true).write(true).create_new(true).open(temporary)?);
-    compact_path_with(path, kept, how, stop, create, |sink: FileSink| sink.into_inner().sync_all())
+    compact_path_with(path, kept, how, stop, copy_file, synced)
 }
 
 pub fn compact_path_with<S: Sink>(
@@ -168,11 +190,22 @@ pub fn compact_path_with<S: Sink>(
     create: impl FnOnce(&Path) -> io::Result<S>,
     finish: impl FnOnce(S) -> io::Result<()>,
 ) -> Outcome {
+    compact_path_from(path, Start::After(kept), how, stop, create, finish)
+}
+
+pub fn compact_path_from<S: Sink>(
+    path: &Path,
+    start: Start,
+    how: &Compacting,
+    stop: &dyn Fn() -> bool,
+    create: impl FnOnce(&Path) -> io::Result<S>,
+    finish: impl FnOnce(S) -> io::Result<()>,
+) -> Outcome {
     let temporary = temporary(path);
     if let Err(error) = removed(&temporary) {
         return Outcome::Failed(format!("an earlier copy {} could not be removed: {error}", temporary.display()));
     }
-    let outcome = attempt(path, &temporary, kept, how, stop, create, finish);
+    let outcome = attempt(path, &temporary, start, how, stop, create, finish);
     if !matches!(outcome, Outcome::Compacted { .. }) {
         let _ = removed(&temporary);
     }
@@ -182,7 +215,7 @@ pub fn compact_path_with<S: Sink>(
 fn attempt<S: Sink>(
     path: &Path,
     temporary: &Path,
-    kept: Option<Revision>,
+    start: Start,
     how: &Compacting,
     stop: &dyn Fn() -> bool,
     create: impl FnOnce(&Path) -> io::Result<S>,
@@ -202,7 +235,7 @@ fn attempt<S: Sink>(
         Ok(input) => input,
         Err(refused) => return Outcome::Refused(refused.to_string()),
     };
-    let base = match layout::base(&input, kept) {
+    let base = match start.base(&input) {
         Ok(base) => base,
         Err(refused) => return Outcome::Refused(refused.to_string()),
     };
