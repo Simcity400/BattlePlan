@@ -273,6 +273,11 @@ struct Work {
     requests: Vec<f64>,
     rebuilt: Vec<f64>,
     patch_bytes: Vec<f64>,
+    rows_projected: Vec<f64>,
+    model_ms: Vec<f64>,
+    build_ms: Vec<f64>,
+    chart_lines: Vec<f64>,
+    chart_points: Vec<f64>,
 }
 
 impl Work {
@@ -284,10 +289,27 @@ impl Work {
         self.requests.push(stats.requests as f64);
         self.rebuilt.push(stats.rebuilt as f64);
         self.patch_bytes.push(stats.patch_bytes as f64);
+        self.rows_projected.push(stats.rows_projected as f64);
+        self.model_ms.push(stats.model_ns as f64 / 1e6);
+        self.build_ms.push(stats.build_ns as f64 / 1e6);
+        let charts: Vec<(usize, u64)> = (0..shell.dashboard.widgets().len()).filter_map(|at| shell.dashboard.chart(at)).collect();
+        if !charts.is_empty() {
+            self.chart_lines.push(charts.iter().map(|(lines, _)| *lines as f64).sum());
+            self.chart_points.push(charts.iter().map(|(_, points)| *points as f64).sum());
+        }
     }
 
     fn report(mut self) -> Value {
-        json!({ "requestsPerFrame": spread(&mut self.requests), "modelsRebuiltPerFrame": spread(&mut self.rebuilt), "patchBytesPerFrame": spread(&mut self.patch_bytes) })
+        json!({
+            "requestsPerFrame": spread(&mut self.requests),
+            "modelsRebuiltPerFrame": spread(&mut self.rebuilt),
+            "patchBytesPerFrame": spread(&mut self.patch_bytes),
+            "rowsProjectedPerFrame": spread(&mut self.rows_projected),
+            "modelMsPerFrame": spread(&mut self.model_ms),
+            "buildMsPerFrame": spread(&mut self.build_ms),
+            "chartLinesDrawn": (!self.chart_lines.is_empty()).then(|| spread(&mut self.chart_lines)),
+            "chartPointsDrawn": (!self.chart_points.is_empty()).then(|| spread(&mut self.chart_points)),
+        })
     }
 }
 
