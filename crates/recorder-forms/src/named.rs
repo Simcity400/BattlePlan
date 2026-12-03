@@ -57,6 +57,7 @@ pub struct Naming {
     pub rest: &'static str,
     pub made: &'static [&'static str],
     pub resolver: Option<Resolver>,
+    pub children: bool,
 }
 
 const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
@@ -86,6 +87,7 @@ const CONSTRUCTION: &str = "A project's building and place are named by its buil
 const SERVICE: &str = "A service record entry's title, picture and place come from its kind, medal token and province or state id, which the recorder does not keep per row in this format";
 const UNPLACED: &str = "This ace's country is not placed, and the reason is not kept in this format";
 const EQUIPMENT_PART: &str = "An equipment type, design or cause is named from its token, design or cause, which this row keeps none of";
+const PEACE: &str = "A peace settlement's countries and states are named by the tags that held its sides at the hour it was read and its states' recorded names, which this occurrence keeps none of";
 const BOMBED: &str = "A bombed building type or state is named by its building token or its state's recorded names, which this row keeps none of";
 
 fn every_row(_: &str) -> Row {
@@ -121,7 +123,7 @@ const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: 
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str, made: &'static [&'static str]) -> Naming {
-    Naming { dataset, country, rest, made, resolver: None }
+    Naming { dataset, country, rest, made, resolver: None, children: false }
 }
 
 const fn resolved(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
@@ -207,6 +209,10 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("politics.event-choices", None, EVENT, &[]), Some("event"), &["event", "option", "description", "art"], native_politics::feed_logs::choices_named),
     resolved(naming("production.construction-log", None, CONSTRUCTION, &[]), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
     resolved(naming("land.service-record", None, SERVICE, &[]), Some("title"), &["art", "title", "place"], native_land::service_record::named),
+    Naming {
+        children: true,
+        ..resolved(naming("diplomacy.peace-log", None, PEACE, &[]), Some("winner"), &["winner", "winner-art", "loser", "loser-art", "terms"], native_diplomacy::peace_log::named)
+    },
     resolved(naming("air.bombing", country(owner_or_part, BOMBED, Part::Key, When::Asked, true), BOMBED, &[]), Some(dataset::NAME.key), &PARTS, native_air::bombing::named),
     resolved(naming("production.repairs", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART, &[]), Some(dataset::NAME.key), &PARTS, native_production::repairs::named),
     resolved(naming("production.losses", country(owner_or_part, EQUIPMENT_PART, Part::Key, When::Asked, true), EQUIPMENT_PART, &[]), Some(dataset::NAME.key), &PARTS, native_production::losses::named),
