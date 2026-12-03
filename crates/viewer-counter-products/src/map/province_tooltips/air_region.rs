@@ -92,9 +92,9 @@ pub fn sample_hour(hour: Hour) -> bool {
 pub trait SampleSource: Send + Sync {
     fn span(&self, branch: BranchId, hour: Hour, superseded: &dyn Fn() -> bool) -> Result<Span, String>;
 
-    fn first_hour(&self, replay: &Replay, branch: BranchId, hour: Hour) -> Option<Hour> {
-        let _ = hour;
-        replay.branches.iter().find(|start| start.id == branch).map(|start| start.first_hour)
+    fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Option<Hour>> {
+        let _ = (branch, hour);
+        None
     }
 }
 
@@ -307,7 +307,10 @@ struct Asking<'a>(&'a Sampler, &'a dyn Fn() -> bool);
 
 impl RosterSamples for Asking<'_> {
     fn first_hour(&self, branch: BranchId, hour: Hour) -> Option<Hour> {
-        self.0.source.first_hour(&self.0.replay, branch, hour)
+        match self.0.source.first_hour(branch, hour) {
+            Some(first) => first,
+            None => self.0.replay.branches.iter().find(|start| start.id == branch).map(|start| start.first_hour),
+        }
     }
 
     fn eligible(&self, branch: BranchId, hour: Hour, slot: u32) -> Result<bool, String> {

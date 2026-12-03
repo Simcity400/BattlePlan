@@ -277,3 +277,150 @@ fn script_values_read_through_the_reader_answer_as_today_s_lane() {
         }
     }
 }
+
+#[test]
+fn a_log_table_read_through_the_reader_holds_today_s_listed_rows_at_any_hour() {
+    let table = TableId::NuclearStrikes;
+    let campaign = campaign(91, &[table], HOURS);
+    let kinds = &campaign.kinds[table.index()];
+    let columns: Vec<usize> = (0..kinds.len()).filter(|&column| crate::test_support::dual::logged_number(kinds[column])).collect();
+    assert!(!columns.is_empty(), "the log has number columns to compare");
+    let mut source = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    source.declare(&BTreeMap::from([(table.index(), Read { columns: columns.clone(), watched: Vec::new(), keyed: true, hourly: false })]));
+    assert!(source.interest().is_empty(), "a log keeps no materialised column");
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(92);
+    let (mut hour, mut rows) = (0, 0);
+    for _ in 0..60 {
+        hour = next_hour(&mut rng, hour);
+        let mirrors = source.read(hour, &generation, None).expect("an hour on the line is read");
+        let new = mirrors.get(table).expect("the log has a mirror");
+        let old = campaign.old_mirror(table, &columns, true, hour);
+        assert_eq!(new.head(), Some(hour));
+        assert!(new.complete(), "the log stands complete at hour {hour}");
+        assert_eq!(new.differs_by_key(&old, kinds), None, "the log's rows at hour {hour}");
+        assert_eq!(new.rows().count(), old.rows().count(), "one row per row born by hour {hour}");
+        rows += new.rows().count();
+    }
+    assert!(rows > 100, "the log compared {rows} rows");
+}
+
+struct Mover {
+    province: Option<usize>,
+}
+
+impl crate::layers::Layer for Mover {
+    fn name(&self) -> &'static str {
+        "mover"
+    }
+
+    fn inputs(&mut self, _view: &crate::layers::View, inputs: &mut crate::layers::Inputs<'_>) -> std::io::Result<()> {
+        inputs.table(TableId::Divisions, true)?;
+        let province: crate::layers::Num<u32> = inputs.number(TableId::Divisions, "province")?;
+        self.province = Some(province.column);
+        Ok(())
+    }
+
+    fn compose(&mut self, _mirrors: &crate::playhead_host::mirror::Mirrors) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn apply(&mut self, _step: &playhead::Step, _mirrors: &crate::playhead_host::mirror::Mirrors) {}
+
+    fn settle(&mut self, _mirrors: &crate::playhead_host::mirror::Mirrors, _settling: crate::layers::Settling) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn moving(&self) -> Option<crate::layers::Moving> {
+        Some(crate::layers::Moving { table: TableId::Divisions, province: self.province?, unit: viewer_runtime::unit_handle::Unit::Division })
+    }
+
+    fn carried(&self) -> crate::layers::Carried {
+        crate::layers::Carried { entities: 0 }
+    }
+
+    fn held(&self) -> usize {
+        0
+    }
+
+    fn any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+type Places = BTreeMap<u64, Vec<(Hour, u32)>>;
+
+fn stepped_by_the_hour(campaign: &Campaign, province: usize, from: Hour, to: Hour) -> Option<(Places, usize)> {
+    let mut moved: Places = BTreeMap::new();
+    let mut died = 0;
+    let mut before = campaign.old_mirror(TableId::Divisions, &[province], true, from);
+    for hour in from + 1..=to {
+        let after = campaign.old_mirror(TableId::Divisions, &[province], true, hour);
+        if after.status() != before.status() {
+            return None;
+        }
+        for slot in before.rows() {
+            let key = before.key(slot).expect("a keyed row");
+            let Some(now) = after.slot(key) else {
+                died += 1;
+                continue;
+            };
+            if let crate::playhead_host::mirror::Cell::Value(bits) = after.cell(province, now)
+                && after.cell(province, now) != before.cell(province, slot)
+            {
+                moved.entry(key as u64).or_default().push((hour, bits as u32));
+            }
+        }
+        before = after;
+    }
+    Some((moved, died))
+}
+
+#[test]
+fn the_hours_a_division_moved_between_two_hours_read_through_the_reader_equal_today_s_hourly_steps() {
+    let campaign = campaign(93, &[TableId::Divisions], HOURS);
+    let tables = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let mut composer = super::Composer::new(tables, 0, vec![Box::new(Mover { province: None })], crate::layers::View::default());
+    let province = composer.layers()[0].moving().expect("the mover declared its province column").province;
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(94);
+    let (mut compared, mut places, mut deaths, mut across) = (0, 0, 0, 0);
+    for _ in 0..80 {
+        let from = rng.below(u64::from(HOURS) - 1) as Hour;
+        let to = (from + 1 + rng.below(12) as Hour).min(HOURS as Hour - 1);
+        composer.compose(to, &generation, None).expect("an hour on the line is composed");
+        let moved = composer.moved(from, &generation, None).expect("the moves between two read hours");
+        assert!(moved.task_forces.is_empty());
+        let Some((want, died)) = stepped_by_the_hour(&campaign, province, from, to) else {
+            across += 1;
+            assert!(moved.divisions.is_empty(), "from {from} to {to}: a span whose standing changes notes no place");
+            continue;
+        };
+        assert_eq!(moved.divisions, want, "the places divisions moved through from {from} to {to}");
+        compared += 1;
+        places += want.values().map(Vec::len).sum::<usize>();
+        deaths += died;
+    }
+    assert!(compared > 40 && places > 100 && deaths > 0 && across > 0, "compared {compared} spans, {places} places, {deaths} deaths in a span, {across} spans across a standing change");
+    assert!(composer.moved(HOURS as Hour, &generation, None).is_ok_and(|moved| moved.divisions.is_empty()), "no hour moved after the hour shown");
+}
+
+#[test]
+fn a_late_moves_read_gives_no_place_and_never_a_partial_one() {
+    let campaign = campaign(95, &[TableId::Divisions], HOURS);
+    let clock = Arc::new(Ticking::new(Duration::from_millis(1)));
+    let (reader, line) = campaign.clocked(Arc::clone(&clock) as Arc<dyn Clock>);
+    let mut composer = super::Composer::new(HourTables::new(reader, line, Arc::clone(&campaign.kinds), None), 0, vec![Box::new(Mover { province: None })], crate::layers::View::default());
+    let generation = Generation::new(0);
+    assert_eq!(composer.moved(0, &generation, None).err(), Some(Unread::NotReady), "nothing composed, nothing moved");
+    composer.compose(HOURS as Hour - 1, &generation, None).expect("the last hour is composed with no deadline");
+    assert_eq!(composer.moved(0, &generation, Some(clock.after(0))).err(), Some(Unread::NotReady), "a late read moves no counter");
+    assert_eq!(composer.compose(10, &generation, Some(clock.after(0))), Err(Unread::NotReady));
+    assert_eq!(composer.moved(0, &generation, None).err(), Some(Unread::NotReady), "after a late hour no stale places are given");
+    let province = composer.layers()[0].moving().expect("the mover's province column").province;
+    composer.compose(HOURS as Hour - 1, &generation, None).expect("the last hour is composed again");
+    let moved = composer.moved(HOURS as Hour - 13, &generation, None).expect("moves read in time");
+    if let Some((want, _)) = stepped_by_the_hour(&campaign, province, HOURS as Hour - 13, HOURS as Hour - 1) {
+        assert_eq!(moved.divisions, want);
+    }
+}
