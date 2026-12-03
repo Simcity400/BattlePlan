@@ -1544,3 +1544,15 @@ fn national_spirits_wraps_long_title_onto_two_lines_and_keeps_full_accessible_na
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("spirit:wto"))).unwrap();
     assert_eq!(tip.title, full);
 }
+
+#[test]
+fn a_card_with_nothing_to_show_says_why_through_the_shared_rule() {
+    let kit = Kit::new();
+    let mut b = CardBuilder::new(HOUR, "Since", Format::Integer);
+    b.empty("Ruritania is in no faction at this hour.");
+    let m = b.build().unwrap();
+    assert_eq!(CardModel::from_bytes(&m.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("Ruritania is in no faction at this hour."));
+    let nodes = draw(&kit, &m, 400.0, 200.0).scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "Ruritania is in no faction at this hour."), "{nodes:?}");
+    assert!(!nodes.iter().any(|n| n.role == Role::List), "an empty card draws no empty list: {nodes:?}");
+}

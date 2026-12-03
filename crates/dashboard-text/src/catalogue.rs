@@ -310,6 +310,20 @@ fn localised_with_renderer(
     (text, findings)
 }
 
+pub fn elide_scripted(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let close = rest[open..].find(']')?;
+        out.push_str(&rest[..open]);
+        out.push('\u{2026}');
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    out.chars().any(char::is_alphanumeric).then_some(out)
+}
+
 fn scripted(
     text: &str,
     view: View,

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::{Reason, Text, TextValue};
+use widget_core::{Bound, Reason, Text, TextValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arg<'a> {
@@ -19,6 +19,10 @@ pub trait NameSource: Send + Sync {
             return self.lookup(key);
         }
         Err(format!("These names cannot fill the template {key} with its arguments"))
+    }
+
+    fn elided(&self, _key: &str, _args: &[(&str, Arg<'_>)]) -> Option<String> {
+        None
     }
 
     fn digest(&self, hash: &mut blake3::Hasher);
@@ -113,8 +117,16 @@ impl Names {
                 Err(_) => missing("This recording holds a blank localised name."),
             },
             Ok(None) => missing("This recording holds no localised name."),
-            Err(why) => missing(&why),
+            Err(why) => match self.elided(key, args) {
+                Some(text) => TextValue::Partial { text, reason: Reason::new(why.as_str()).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason")), bound: Bound::Partial },
+                None => missing(&why),
+            },
         }
+    }
+
+    fn elided(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<Text> {
+        let Backing::Source(source) = &self.backing else { return None };
+        source.elided(key, args).and_then(|text| Text::new(text.as_str()).ok())
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {
@@ -211,6 +223,18 @@ mod tests {
             }
             fn digest(&self, _: &mut blake3::Hasher) {}
         }
+        struct Scripted;
+        impl NameSource for Scripted {
+            fn lookup(&self, _: &str) -> Result<Option<String>, String> {
+                Err("localisation ZZ_SCRIPTED holds the scripted expression \"[Root.GetName]\"".to_owned())
+            }
+            fn elided(&self, _: &str, _: &[(&str, Arg<'_>)]) -> Option<String> {
+                Some("\u{2026} Carbine".to_owned())
+            }
+            fn digest(&self, _: &mut blake3::Hasher) {}
+        }
+        let scripted = Names::with_source(Arc::new(Scripted)).text("ZZ_SCRIPTED");
+        assert!(matches!(&scripted, TextValue::Partial { text, reason, .. } if text.as_str() == "\u{2026} Carbine" && reason.as_str().contains("[Root.GetName]")), "the text around a scripted expression shows, partial, never the key: {scripted:?}");
         let plain = Names::with_source(Arc::new(Plain)).text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]);
         assert!(matches!(&plain, TextValue::NotRecorded(reason) if reason.as_str().contains("cannot fill the template")), "a source without a formatter refuses by name: {plain:?}");
     }

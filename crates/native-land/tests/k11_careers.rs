@@ -25,7 +25,7 @@ use replay_data::rows::{
     UnitLeaderTraitRow,
 };
 use timeline::Span;
-use views::{Base, Beside, Gain, OptionValue, Program, Side, Slice, Window};
+use views::{Base, Beside, Followed, Gain, OptionValue, Program, Side, Slice, Window};
 use widget_card::col as card_col;
 use widget_core::model::{Cell, RowKey};
 use widget_core::{TextValue, Value};
@@ -404,9 +404,9 @@ fn leader_choices_tracks_serving_and_retired_commanders_ranks_top_general_and_is
     let inst = LEADER_CHOICES.instance(LEADER_CHOICES.defaults());
     let states = bake::testing::states(&camp, reg, &inst);
 
-    assert_eq!(top_commander_of("K00", &states[&20]), Ok(handle(1).to_string()), "Varo Quill outranks Tarn Vale and admiral Ossa Brine");
-    assert_eq!(top_commander_of("K01", &states[&20]), Err("K01 has no serving army commander at this hour".to_owned()));
-    assert_eq!(top_commander_of("K01", &states[&55]), Ok(handle(4).to_string()), "Mirel Kest serves K01 after hour 50");
+    assert_eq!(top_commander_of("K00", &states[&20]), Ok(Followed::Row(handle(1).to_string())), "Varo Quill outranks Tarn Vale and admiral Ossa Brine");
+    assert_eq!(top_commander_of("K01", &states[&20]), Ok(Followed::Absent("K01 has no serving army commander at this hour.".to_owned())), "no serving commander is a known absence, not an unread fact");
+    assert_eq!(top_commander_of("K01", &states[&55]), Ok(Followed::Row(handle(4).to_string())), "Mirel Kest serves K01 after hour 50");
 
     let two = handle(2).to_string();
     assert_eq!(cell_of(&states[&20], &two, "serving").value().and_then(Value::measured), Some(widget_core::Fixed::integer(1)));

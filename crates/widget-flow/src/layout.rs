@@ -171,6 +171,18 @@ pub fn relayout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, 
     layout_from(model, next, state, body, cx, Some(previous))
 }
 
+#[derive(Clone, Copy, Default)]
+struct Want {
+    named: f32,
+    tagged: f32,
+}
+
+impl Want {
+    fn pick(self, tags: bool) -> f32 {
+        if tags { self.tagged } else { self.named }
+    }
+}
+
 struct Columns {
     left: f32,
     right: f32,
@@ -226,21 +238,22 @@ impl Columns {
             }
         };
 
-        let mut want = [(0.0f32, 0.0f32); 2];
+        let (mut want_left, mut want_right) = (Want::default(), Want::default());
         let mut left_indices = Vec::new();
         let mut right_indices = Vec::new();
         for (i, e) in plan.entries.iter().enumerate() {
-            let side = match e.side {
-                Side::Left => 0,
-                Side::Right => 1,
+            let (want, indices) = match e.side {
+                Side::Left => (&mut want_left, &mut left_indices),
+                Side::Right => (&mut want_right, &mut right_indices),
                 Side::Centre => continue,
             };
             let (flag_w, fig_w, extra, name_partial_w, drawn, missing, tag) = entry_info(i);
             let around = flag_w + name_partial_w + fig_w + extra + st.label_gap + st.label_gap;
             let named = cx.text.width(&drawn, &name_style);
             let tagged = tag.filter(|_| !missing).map_or(named, |t| cx.text.width(t, &name_style));
-            want[side] = (want[side].0.max(around + named), want[side].1.max(around + tagged));
-            if side == 0 { left_indices.push(i) } else { right_indices.push(i) }
+            want.named = want.named.max(around + named);
+            want.tagged = want.tagged.max(around + tagged);
+            indices.push(i);
         }
 
         let total = (body.width() - st.node_bar_width - st.node_bar_width).max(0.0);
@@ -258,8 +271,10 @@ impl Columns {
                 Slot { min: ribbon_min, desired: ribbon_min, max: total, priority: Priority::Secondary, grow: true },
                 side_slot(!right_indices.is_empty(), want_right),
             ];
-            let allocated = allocate(total, &slots);
-            (allocated[0].round(), allocated[2].round())
+            match allocate(total, &slots).as_slice() {
+                [left, _, right] => (left.round(), right.round()),
+                _ => (0.0, 0.0),
+            }
         };
 
         let side_uses_tags = |indices: &[usize], room: f32| {
@@ -284,16 +299,15 @@ impl Columns {
                 },
             )
         };
-        let pick = |side: usize, tags: bool| if tags { want[side].1 } else { want[side].0 };
-        let mut use_tags_left = side_uses_tags(&left_indices, rooms(want[0].0, want[1].1).0);
-        let mut use_tags_right = side_uses_tags(&right_indices, rooms(want[0].1, want[1].0).1);
-        let (mut left_label, mut right_label) = rooms(pick(0, use_tags_left), pick(1, use_tags_right));
+        let mut use_tags_left = side_uses_tags(&left_indices, rooms(want_left.named, want_right.tagged).0);
+        let mut use_tags_right = side_uses_tags(&right_indices, rooms(want_left.tagged, want_right.named).1);
+        let (mut left_label, mut right_label) = rooms(want_left.pick(use_tags_left), want_right.pick(use_tags_right));
         let squeezed_left = !use_tags_left && side_uses_tags(&left_indices, left_label);
         let squeezed_right = !use_tags_right && side_uses_tags(&right_indices, right_label);
         if squeezed_left || squeezed_right {
             use_tags_left |= squeezed_left;
             use_tags_right |= squeezed_right;
-            (left_label, right_label) = rooms(pick(0, use_tags_left), pick(1, use_tags_right));
+            (left_label, right_label) = rooms(want_left.pick(use_tags_left), want_right.pick(use_tags_right));
         }
         let left = body.x0 + left_label;
         let right = (body.x1 - right_label - st.node_bar_width).max(left + st.node_bar_width);
@@ -917,15 +931,7 @@ fn layout_from(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, b
         (marks, stamp)
     });
     let none = plan.entries.is_empty().then(|| {
-        let text = cx.wrap(&model.spec.0.none, st.none_font, body.width().max(0.0));
         let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new() };
-        let line = cx.ty(st.none_font).line_height;
-        let mut y = f32::midpoint(body.y0, body.y1) - f32::midpoint(line * text.len() as f32, 0.0);
-        for t in text {
-            let x = f32::midpoint(body.x0, body.x1) - f32::midpoint(t.width, 0.0);
-            pen.text(x, (y, line), t, cx.ink(st.muted_ink));
-            y += line;
-        }
         pen.shows("flows", Shown::Exact);
         let stamp = match fixed_prev.and_then(|f| f.none.as_ref()) {
             Some((m, s)) if *m == pen.marks => *s,

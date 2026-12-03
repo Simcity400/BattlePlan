@@ -39,6 +39,7 @@ pub struct BreakdownSpec {
     pub count_label: Option<Arc<str>>,
     pub names_in_ring: bool,
     pub unsplit: Option<Arc<str>>,
+    pub empty: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -339,6 +340,7 @@ impl BreakdownBuilder {
                 count_label: None,
                 names_in_ring: true,
                 unsplit: None,
+                empty: None,
             },
             table: Table::new(columns),
             error,
@@ -398,6 +400,11 @@ impl BreakdownBuilder {
 
     pub fn unsplit(&mut self, why: &str) -> &mut Self {
         self.spec.unsplit = Some(why.into());
+        self
+    }
+
+    pub fn empty(&mut self, sentence: &str) -> &mut Self {
+        self.spec.empty = Some(sentence.into());
         self
     }
 
@@ -466,6 +473,7 @@ impl Codec for BreakdownSpec {
         w.opt(&self.count_label, |w, s| w.str(s));
         w.bool(self.names_in_ring);
         w.opt(&self.unsplit, |w, s| w.str(s));
+        w.opt(&self.empty, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -483,6 +491,7 @@ impl Codec for BreakdownSpec {
             count_label: r.opt(Reader::str)?,
             names_in_ring: r.bool()?,
             unsplit: r.opt(Reader::str)?,
+            empty: r.opt(Reader::str)?,
         })
     }
 }

@@ -118,6 +118,22 @@ impl dataset::NameSource for RecordedNames {
         crate::catalogue::localised_with(&self.0, key, &args, crate::catalogue::View::Scripted).map(Some)
     }
 
+    fn elided(&self, key: &str, args: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+        let args: Vec<(&str, localisation::Argument<'_>)> = args
+            .iter()
+            .map(|&(name, arg)| {
+                let arg = match arg {
+                    dataset::Arg::Text(text) => localisation::Argument::Text(text),
+                    dataset::Arg::Int(value) => localisation::Argument::Int32(value),
+                    dataset::Arg::Fixed5(value) => localisation::Argument::Fixed5(value),
+                };
+                (name, arg)
+            })
+            .collect();
+        let text = crate::catalogue::localised_with(&self.0, key, &args, crate::catalogue::View::Plain).ok()?;
+        crate::catalogue::elide_scripted(&text)
+    }
+
     fn digest(&self, hash: &mut blake3::Hasher) {
         hash.update(&(self.0.len() as u64).to_le_bytes());
         for (key, value) in self.0.iter() {

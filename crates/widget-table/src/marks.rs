@@ -1,19 +1,17 @@
 use scene_marks::{ClipId, Color, Key, Node, Point, Rect, RectStyle, Role, SlotId};
 use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::art;
-use widget_core::body::{Body, EmptyReason, Refusal, StateText};
+use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::family::Skeleton;
 use widget_core::out::{Moving, Out};
 use widget_core::paint::{band, focus_ring, hatch};
+use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{CELL, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
 use crate::model::TableModel;
 
-const TOP_EMPTY: &str = "No country is above zero at this date.";
-const TABLE_EMPTY: &str = "Nothing to show at this date.";
-
-fn empty_state(model: &TableModel) -> (Body, StateText) {
+fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let spec = model.spec();
     if let Some(reason) = &spec.refused {
         let refusal = Refusal {
@@ -24,7 +22,7 @@ fn empty_state(model: &TableModel) -> (Body, StateText) {
         };
         let title = spec.title.as_ref().map_or_else(|| "Refused".to_owned(), |t| format!("{t} refused"));
         let text = StateText { title: Some(title), detail: Some(reason.to_string()), ..StateText::default() };
-        return (Body::Refused { refusal }, text);
+        return Some((Body::Refused { refusal }, text));
     }
     if let Some(e) = &spec.empty
         && e.unavailable
@@ -34,18 +32,9 @@ fn empty_state(model: &TableModel) -> (Body, StateText) {
             detail: e.detail.as_ref().map(ToString::to_string),
             ..StateText::default()
         };
-        return (Body::NotApplicable { reason: e.message.to_string() }, text);
+        return Some((Body::NotApplicable { reason: e.message.to_string() }, text));
     }
-    let message = match &spec.empty {
-        Some(e) => e.message.to_string(),
-        None if !model.is_empty() => TOP_EMPTY.to_owned(),
-        None => TABLE_EMPTY.to_owned(),
-    };
-    let detail = spec.empty.as_ref().and_then(|e| e.detail.as_ref().map(ToString::to_string));
-    let partial = detail.is_some() || !spec.warnings.is_empty();
-    let body = Body::Empty { reason: EmptyReason::Nothing { message: Some(message.clone()), partial } };
-    let text = StateText { title: Some(message), detail, ..StateText::default() };
-    (body, text)
+    None
 }
 
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, cx: &Ctx<'_>) {
@@ -113,12 +102,16 @@ fn kind_of(m: &Mark) -> &'static str {
 pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let spec = model.spec();
     if l.nav.is_empty() && l.notice.is_none() {
+        let Some((body, text)) = withheld_state(model) else {
+            let empty = spec.empty.as_ref();
+            let said = Nothing { said: empty.map(|e| &*e.message), detail: empty.and_then(|e| e.detail.as_deref()), ranked: !model.is_empty() };
+            nothing("table", model.hour, &said, (&l.warnings, &spec.warnings), l.body, cx, out);
+            return;
+        };
         out.clock(model.hour);
         widget_core::states::warning_marks("table", &l.warnings, &spec.warnings, None, cx, out);
         let top = l.warnings.last().map_or(l.body.y0, |(r, _)| r.y1);
-        let rect = Rect::new(l.body.x0, top, l.body.x1, l.body.y1);
-        let (body, text) = empty_state(model);
-        widget_core::states::marks(&body, &text, Skeleton::Rows, rect, cx, out);
+        widget_core::states::marks(&body, &text, Skeleton::Rows, Rect::new(l.body.x0, top, l.body.x1, l.body.y1), cx, out);
         return;
     }
     let rows_bottom = l.rows_top + l.viewport;
