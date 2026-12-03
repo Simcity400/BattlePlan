@@ -2,7 +2,7 @@ use super::Replay;
 use replay_recording::records::Records;
 use replay_data::{BranchId, Hour, format::FormatVersion, identity::IdentityCodec, rows::{TABLE_COUNT, TableId}};
 use replay_recording::{capture::Capture, schema::schema, control::ControlRecord};
-use replay_journal::{columnar_file::{FileWriter, HourWriter, Resumed}, columnar_journal::{JournalWriter, Witness}, native_frame::FrameWriter};
+use replay_journal::{columnar_file::{FileWriter, HourWriter, Resumed}, columnar_journal::{JournalWriter, Source, Witness}, native_frame::FrameWriter};
 use replay_settings::compression::Settings;
 use replay_frame::frame::{DecodedFrame, FrameDecoder, FrameInput, TableInput, TableView};
 use replay_capture_spool::spool::{Record, Recovery, encode_record};
