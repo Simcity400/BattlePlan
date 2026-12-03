@@ -18,7 +18,9 @@ It looks, in bytes, UTF-8 and UTF-16, case-insensitively and for each kind on it
 tools/leak-gate.allow exempts path globs from one kind each; term and key kinds are never exempt.
 It prints only `<file>: <kind> xN` and a total, never what matched, and exits 1 on any match.
 
-usage: leak-gate.py PATH...   (folders whole; installers and archives opened with 7-Zip)
+usage: leak-gate.py PATH...   (folders whole; installers, Debian packages and archives opened with
+7-Zip, tar archives in Python, whose links are scanned as the archive's bytes; an AppImage's SquashFS split from its runtime at the ELF's end and opened with unsquashfs where
+it is installed, else 7-Zip)
 """
 import argparse
 import base64
@@ -29,9 +31,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 ALLOW = ROOT / "tools" / "leak-gate.allow"
@@ -55,6 +58,7 @@ NEVER_EXEMPT = {"term", "updater-key", "github-token", "private-key", "aws-key",
 OPENED = {"Nsis", "zip", "7z", "Cab", "Rar", "gzip", "tar", "xz"}
 BINARY = {"PE"}
 ARCHIVES = {".exe", ".zip", ".7z", ".cab", ".gz", ".tar", ".xz"}
+SQUASHFS = b"hsqs"
 
 
 def dev_config():
@@ -185,18 +189,99 @@ def archive_type(tool, path, label):
 def files(paths):
     for path in paths:
         if path.is_dir():
-            yield from (entry for entry in sorted(path.rglob("*")) if entry.is_file())
+            yield from (entry for entry in sorted(path.rglob("*")) if entry.is_file() and not entry.is_symlink())
         elif path.is_file():
             yield path
         else:
             sys.exit(f"{path} does not exist.")
 
 
+def squashfs_offset(path, label):
+    """Where an AppImage's SquashFS starts: the end of its runtime's ELF section headers."""
+    with open(path, "rb") as file:
+        header = file.read(64)
+        if header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
+            sys.exit(f"{label} is not a 64-bit little-endian ELF AppImage, so it was not checked.")
+        offset = int.from_bytes(header[0x28:0x30], "little") + int.from_bytes(header[0x3A:0x3C], "little") * int.from_bytes(header[0x3C:0x3E], "little")
+        file.seek(offset)
+        if file.read(4) != SQUASHFS:
+            sys.exit(f"{label} holds no SquashFS after its runtime, so it was not checked.")
+    return offset
+
+
+def open_appimage(path, label, tool, inside):
+    """The AppImage's SquashFS split from its runtime and extracted into `inside`."""
+    offset = squashfs_offset(path, label)
+    image = inside.parent / f"{inside.name}.squashfs"
+    with open(path, "rb") as source, open(image, "wb") as out:
+        source.seek(offset)
+        shutil.copyfileobj(source, out, 1 << 20)
+    unsquashfs = shutil.which("unsquashfs")
+    command = ([unsquashfs, "-no-xattrs", "-quiet", "-no-progress", "-f", "-d", str(inside), str(image)] if unsquashfs
+               else [tool, "x", "-y", "-tSquashFS", f"-o{inside}", str(image)])
+    opened = subprocess.run(command, capture_output=True)
+    image.unlink()
+    if opened.returncode != 0:
+        sys.exit(f"{label}'s SquashFS could not be opened ({Path(command[0]).name} exit {opened.returncode}), so it was not checked.")
+
+
+def open_deb(path, label, inside):
+    """A Debian package's ar members, control and data archives both, written into `inside`."""
+    with open(path, "rb") as file:
+        if file.read(8) != b"!<arch>\n":
+            sys.exit(f"{label} is not an ar archive, so it was not checked.")
+        while header := file.read(60):
+            if len(header) != 60 or header[58:60] != b"`\n":
+                sys.exit(f"{label} has a damaged ar member header, so it was not checked.")
+            name = header[:16].decode("ascii", "replace").strip().rstrip("/")
+            size = int(header[48:58].decode("ascii").strip() or 0)
+            if not name or "/" in name or "\\" in name or name in (".", ".."):
+                sys.exit(f"{label} has an ar member named {name!r}, so it was not checked.")
+            with open(inside / name, "wb") as out:
+                out.write(file.read(size))
+            file.read(size % 2)
+
+
+def open_tar(path, label, inside, matcher, found):
+    """A tar archive accounted for member by member: each member's header (name, link target,
+    owners, extended records) scanned under its name, and its regular files written into `inside`
+    to be scanned under theirs, with their own exemptions. Links are neither made nor followed."""
+    try:
+        with tarfile.open(path) as tar:
+            for member in tar:
+                parts = [part for part in PurePosixPath(member.name).parts if part != "."]
+                named = f"{label}/{'/'.join(parts)}"
+                header = "\n".join([member.name, member.linkname, member.uname, member.gname,
+                                    *(f"{key}={value}" for key, value in member.pax_headers.items())])
+                found.extend((named, kind, count) for kind, count in matcher.scan_bytes(named, header.encode("utf-8", "surrogateescape")))
+                if not member.isfile():
+                    continue
+                if not parts or member.name.startswith("/") or ".." in parts:
+                    sys.exit(f"{label} has a member named {member.name!r}, so it was not checked.")
+                target = inside.joinpath(*parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(member) as source, open(target, "wb") as out:
+                    shutil.copyfileobj(source, out, 1 << 20)
+    except (tarfile.TarError, OSError) as error:
+        sys.exit(f"{label} could not be opened (tar: {error}), so it was not checked.")
+
+
 def walk(path, label, matcher, tool, scratch, depth, found):
-    found.extend((label, kind, count) for kind, count in matcher.scan_bytes(label, path.read_bytes()))
-    if path.suffix.lower() not in ARCHIVES:
+    suffix = path.suffix.lower()
+    kind = archive_type(tool, path, label) if suffix in ARCHIVES else None
+    if kind != "tar":
+        found.extend((label, kind, count) for kind, count in matcher.scan_bytes(label, path.read_bytes()))
+    if suffix in (".appimage", ".deb"):
+        inside = Path(tempfile.mkdtemp(dir=scratch))
+        if path.suffix.lower() == ".deb":
+            open_deb(path, label, inside)
+        else:
+            open_appimage(path, label, tool, inside)
+        for entry in files([inside]):
+            walk(entry, f"{label}/{entry.relative_to(inside).as_posix()}", matcher, tool, scratch, depth + 1, found)
         return
-    kind = archive_type(tool, path, label)
+    if kind is None:
+        return
     if kind in BINARY and not path.name.lower().endswith("-setup.exe"):
         return
     if kind not in OPENED:
@@ -204,9 +289,12 @@ def walk(path, label, matcher, tool, scratch, depth, found):
     if depth >= 4:
         sys.exit(f"{label} nests archives too deep to open.")
     inside = Path(tempfile.mkdtemp(dir=scratch))
-    opened = subprocess.run([tool, "x", "-y", f"-o{inside}", str(path)], capture_output=True)
-    if opened.returncode != 0:
-        sys.exit(f"{label} could not be opened ({kind}, 7-Zip exit {opened.returncode}), so it was not checked.")
+    if kind == "tar":
+        open_tar(path, label, inside, matcher, found)
+    else:
+        opened = subprocess.run([tool, "x", "-y", f"-o{inside}", str(path)], capture_output=True)
+        if opened.returncode != 0:
+            sys.exit(f"{label} could not be opened ({kind}, 7-Zip exit {opened.returncode}), so it was not checked.")
     for entry in files([inside]):
         walk(entry, f"{label}/{entry.relative_to(inside).as_posix()}", matcher, tool, scratch, depth + 1, found)
 
