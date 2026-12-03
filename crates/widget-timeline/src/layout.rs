@@ -431,7 +431,7 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
             }
             let lane = facts::lane(t, line.index);
             let n = lane.name.text().map_or(0, |s| s.as_str().len());
-            let s = if compact { 0 } else { lane.sub.and_then(TextValue::text).map_or(0, |s| s.as_str().len()) };
+            let s = if compact { 0 } else { lane.sub.map_or(0, |s| said(s, facts::DETAIL).drawn.len()) };
             let p = lane.pair.and_then(TextValue::text).map_or(0, |s| s.as_str().len());
             (n + p).max(s)
         },
@@ -453,7 +453,15 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
                 chrome += st.swatch_size + st.media_gap;
             }
             let name_w = lane.name.text().map_or(0.0, |s| cx.text.width(s.as_str(), &name_style));
-            let sub_w = if compact { 0.0 } else { lane.sub.and_then(TextValue::text).map_or(0.0, |s| cx.text.width(s.as_str(), &sub_style)) };
+            let sub_w = if compact {
+                0.0
+            } else {
+                lane.sub.map_or(0.0, |s| {
+                    let f = said(s, facts::DETAIL);
+                    let stub = if f.look.is_missing() { cx.styles.missing.stub_width + cx.styles.missing.gap } else { 0.0 };
+                    stub + cx.text.width(&f.drawn, &sub_style)
+                })
+            };
             let pair_w = lane.pair.map_or(0.0, |p| {
                 let pf = p.text().map_or(0.0, |s| cx.text.width(s.as_str(), &name_style));
                 let f2 = if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 };
