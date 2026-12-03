@@ -536,10 +536,14 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let gutter = if pane_count > 1 { st.pane_gutter } else { 0.0 };
     let pane_w = ((body.width() - gutter * (pane_count - 1) as f32) / pane_count as f32).floor().max(1.0);
     let same_model = before.as_ref().is_some_and(|b| std::ptr::eq(b.model, model));
-    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c));
+    let top_n = state.top.or(spec.top);
+    let fit_reused = same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && b.state.top == state.top && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c));
     let fit = match old.as_mut() {
         Some(o) if fit_reused => std::mem::take(&mut o.fit),
-        _ => fit::fit(model, pane_w, sorted, cx),
+        _ => {
+            let drawn: Option<Vec<usize>> = order::retained(model, &order, 0..order.lines.len(), top_n).0.map(|pick| pick.iter().filter_map(|&l| order.lines.get(l as usize)).filter(|l| l.is_row()).map(|l| l.row as usize).collect());
+            fit::fit(model, pane_w, sorted, drawn.as_deref(), cx)
+        }
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
     let max_scroll_x = (fit.content - pane_w).max(0.0);
@@ -570,7 +574,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let rows_top = y;
     let viewport = (body.y1 - rows_top - end_note_h).max(1.0);
     let base = row_height(model, st);
-    let top_n = state.top.or(spec.top);
 
     let kept_chrome = match old.as_mut() {
         Some(o) if chrome_kept => {

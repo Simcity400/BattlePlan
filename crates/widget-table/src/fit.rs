@@ -202,7 +202,7 @@ pub fn draws_bar(model: &TableModel, column: usize, sorted: Option<usize>) -> bo
     }
 }
 
-pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, cx: &Ctx<'_>) -> Fit {
+pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<&[usize]>, cx: &Ctx<'_>) -> Fit {
     let st = &cx.styles.table;
     let (rank_w, markers) = rank_width(model, st);
     let candidates: Vec<usize> = (1..model.columns().len()).filter(|&c| !model.look(c).hidden).collect();
@@ -328,7 +328,7 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, cx: &Ctx<'_>) 
             let inner = (width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0);
             let name_style = cx.ty(st.name_font);
             let sample = cx.styles.frame.label_sample_count as usize;
-            let rows: Vec<usize> = (0..model.rows.len()).collect();
+            let rows: Vec<usize> = drawn.map_or_else(|| (0..model.rows.len()).collect(), <[usize]>::to_vec);
             use_alt_for_group_with(
                 &rows,
                 sample,
