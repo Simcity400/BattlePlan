@@ -3,23 +3,23 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use dataset::country_series::CountrySeries;
-use dataset::level::bucket_start;
+use dataset::chart_read::{self, Changes};
+use dataset::level::{Held, RECORDED, bucket_start};
 use dataset::live::Walked;
-use dataset::stream::{Kind, StreamDataset};
+use dataset::stream::{Dark, Kind, StreamDataset};
 use dataset::{Instance, Registration};
 use recorder_forms::back::{self, Route};
 use recorder_forms::decl::Decl;
 use recorder_forms::windows::{self as forms, Walk};
-use recording::{ColumnId, Field, Keys, TableId};
+use recording::{ColumnId, Field, FormId, Keys, TableId};
 use timeline::Span;
 use views::{Base, Gain, Scope, Slice, Window};
 
 use crate::live::{Generation, NOT_LIVE, Place, Refusal, SeriesOf};
 use crate::on_reader::{OnReader, refusal};
-use crate::windows::{Buckets, Charted, Entries, Series, Shut, entries_of, one, pieces_of, shape};
+use crate::windows::{Buckets, Charted, Coverage, Entries, Series, Shut, entries_of, one, pieces_of, shape};
 
 pub const OUTPUT_NOT_STORED: &str = "stream output not stored";
-pub const SUMMARY_NOT_STORED: &str = "series summary not stored";
 
 fn refused(name: &'static str, detail: String) -> Refusal {
     Refusal::Refused { name, detail: Arc::from(detail) }
@@ -27,6 +27,7 @@ fn refused(name: &'static str, detail: String) -> Refusal {
 
 pub(crate) enum Windowed {
     Chart(&'static StreamDataset, CountrySeries),
+    Form(Registration),
     Log(&'static Decl, Registration),
     Spans(Registration),
 }
@@ -49,21 +50,111 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
             }
             (Some(Kind::Log), None) => Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page"))),
             (Some(Kind::History), None) => Ok(Windowed::Spans(registration)),
-            (Some(Kind::Series), None) => Err(refused(
-                SUMMARY_NOT_STORED,
-                format!("{instance} is charted from its form's totals, whose summaries the recording does not keep with their partial marks and reasons, so its chart windows are not read from this recording format"),
-            )),
+            (Some(Kind::Series), None) => Ok(Windowed::Form(registration)),
             (Some(Kind::History | Kind::Series), Some(_)) => Err(refused(NOT_LIVE, format!("{instance} is not a log, and the view asked for a page of one"))),
             (None, _) => Err(refused(NOT_LIVE, format!("{instance} is read at an hour, not as a window"))),
         },
         Route::Rows => match dataset::live::charted(registration, series(instance)).filter(|_| scope.log.is_none()) {
             Some((stream, series)) => Ok(Windowed::Chart(stream, series)),
-            None if stream.is_some() => Err(refused(
-                OUTPUT_NOT_STORED,
-                format!("{instance} is charted from its stream's output, which the recording does not store, so its windows are not read from this recording format"),
-            )),
-            None => Err(refused(NOT_LIVE, format!("{instance} is not read live as a window"))),
+            None => match (stream, recorder_forms::decl::written_of(name), &scope.log) {
+                (Some(Kind::Series), Some(_), None) => Ok(Windowed::Form(registration)),
+                (Some(Kind::History), Some(_), None) => Ok(Windowed::Spans(registration)),
+                (Some(Kind::Log), Some(decl), Some(ask)) => {
+                    back::names_resolve(decl, registration).map_err(refusal)?;
+                    match ask.filter {
+                        Some(_) => Err(refused(forms::FILTER_NOT_STORED, format!("{instance} is read through a filter, and the recording keeps no count of a log's occurrences by the value filtered on"))),
+                        None => Ok(Windowed::Log(decl, registration)),
+                    }
+                }
+                (Some(Kind::Log), _, None) => Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page"))),
+                (Some(Kind::History | Kind::Series), Some(_), Some(_)) => Err(refused(NOT_LIVE, format!("{instance} is not a log, and the view asked for a page of one"))),
+                (Some(_), _, _) => Err(refused(
+                    OUTPUT_NOT_STORED,
+                    format!("{instance} is charted from its stream's output, which the recording does not store, so its windows are not read from this recording format"),
+                )),
+                (None, _, _) => Err(refused(NOT_LIVE, format!("{instance} is not read live as a window"))),
+            },
         },
+    }
+}
+
+pub(crate) struct FromForm<'a> {
+    pub on: &'a OnReader,
+    pub name: String,
+    pub form: FormId,
+    pub generation: &'a Generation,
+    pub span: Span,
+}
+
+fn coverage_of(timeline: &Changes, first: i32, last: i32) -> Coverage {
+    let mut coverage = Coverage { hours: u32::try_from(i64::from(last) - i64::from(first) + 1).unwrap_or(0), ..Coverage::default() };
+    let mut count = |from: i32, to: i32, held: &Held| {
+        let (lo, hi) = (from.max(first), to.min(last));
+        if lo > hi {
+            return;
+        }
+        let hours = u32::try_from(i64::from(hi) - i64::from(lo) + 1).unwrap_or(0);
+        match held {
+            Held::Dark(Dark::Gap(_)) => coverage.gap += hours,
+            Held::Dark(Dark::Blind(_)) => coverage.unrecorded += hours,
+            _ => coverage.recorded += hours,
+        }
+    };
+    let mut light: Option<(i32, &Held)> = None;
+    for (hour, changes) in timeline {
+        if *hour > last {
+            break;
+        }
+        if let Some((_, now)) = changes.iter().find(|(key, _)| *key == RECORDED) {
+            if let Some((since, was)) = light {
+                count(since, hour - 1, was);
+            }
+            light = Some((*hour, now));
+        }
+    }
+    if let Some((since, was)) = light {
+        count(since, last, was);
+    }
+    coverage
+}
+
+impl FromForm<'_> {
+    fn timeline(&self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
+        match forms::series_timeline(self.on.reader(), self.on.line(), self.generation, &self.name, self.form, from, through) {
+            Ok(timeline) => Ok(Some(timeline)),
+            Err(recording::Refusal::Cancelled | recording::Refusal::Late) => Ok(None),
+            Err(other) => Err(format!("{} could not be read: {}", self.name, told(&other))),
+        }
+    }
+}
+
+impl Buckets for FromForm<'_> {
+    fn span(&self) -> Span {
+        self.span
+    }
+
+    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<Vec<Shut>>, String> {
+        if buckets.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let span = self.span;
+        let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
+        let through = start(buckets.end) - 1;
+        let from = chart_read::chunk_first(span, start(buckets.start)).ok_or_else(|| format!("{} asked a window outside its line", self.name))?;
+        let Some(timeline) = self.timeline(from, through)? else { return Ok(None) };
+        self.on.counted(2, 0, 0);
+        if !going() {
+            return Ok(None);
+        }
+        let closed = chart_read::closed_of(span, from, &timeline, shift, buckets.clone()).map_err(|why| format!("{} could not be read: {why}", self.name))?;
+        Ok(Some(closed.into_iter().zip(buckets).map(|(read, bucket)| (read, coverage_of(&timeline, start(bucket), start(bucket + 1) - 1))).collect()))
+    }
+
+    fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
+        let Some(timeline) = self.timeline(from, through)? else { return Err(format!("{} was cancelled", self.name)) };
+        self.on.counted(2, 0, 0);
+        let (first, hours, state) = chart_read::walked_of(&timeline, from, through);
+        Ok(Walked { first, hours, state, standing: recording::Standing::Complete })
     }
 }
 

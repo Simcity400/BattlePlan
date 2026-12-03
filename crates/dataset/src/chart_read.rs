@@ -345,3 +345,123 @@ impl Edge {
         appended
     }
 }
+
+pub type Changes = [(i32, Vec<(u64, Held)>)];
+
+struct Running<'a> {
+    changes: &'a Changes,
+    next: usize,
+    state: BTreeMap<u64, Held>,
+}
+
+impl<'a> Running<'a> {
+    fn new(changes: &'a Changes) -> Self {
+        Self { changes, next: 0, state: BTreeMap::new() }
+    }
+
+    fn hour(&mut self, hour: i32) -> &'a [(u64, Held)] {
+        let mut now: &'a [(u64, Held)] = &[];
+        while let Some((at, changes)) = self.changes.get(self.next).filter(|(at, _)| *at <= hour) {
+            for (key, held) in changes {
+                if *held == Held::Absent {
+                    self.state.remove(key);
+                } else {
+                    self.state.insert(*key, held.clone());
+                }
+            }
+            if *at == hour {
+                now = changes;
+            }
+            self.next += 1;
+        }
+        now
+    }
+
+    fn shown(&self) -> Vec<(u64, Held)> {
+        self.state.iter().map(|(key, held)| (*key, held.clone())).collect()
+    }
+}
+
+fn parts(state: &BTreeMap<u64, Held>) -> BTreeMap<u64, Bucket> {
+    state.iter().map(|(k, h)| (*k, Bucket { sum: Sum::held(h), end: h.clone(), reason: h.missing().cloned(), dark: dark_of(h) })).collect()
+}
+
+pub fn chunk_first(branch: Span, hour: i32) -> Option<i32> {
+    let chunks = crate::chunks(branch);
+    crate::chunk_of(&chunks, hour).map(|chunk| chunks[chunk].first())
+}
+
+pub fn closed_of(branch: Span, from: i32, changes: &Changes, shift: u32, buckets: std::ops::Range<i64>) -> Result<Vec<BTreeMap<u64, Bucket>>, String> {
+    if buckets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let chunks = crate::chunks(branch);
+    let (a, b) = (buckets.start, buckets.end);
+    let window_hour = i32::try_from(bucket_start(a, shift)).unwrap_or(i32::MIN).max(branch.first());
+    let edge_from = i32::try_from(bucket_start(b, shift)).unwrap_or(i32::MIN).max(branch.first());
+    let start = crate::chunk_of(&chunks, window_hour).ok_or("the window starts outside the branch")?;
+    if from > chunks[start].first() {
+        return Err(format!("the change points start at hour {from}, after the window's chunk starts at {}", chunks[start].first()));
+    }
+    let mut cost = Cost::default();
+    let level = level_for(shift);
+    let unit_shift = level.map_or(0, |l| LEVELS[l]);
+    let per = 1usize << (shift - unit_shift);
+    let unit_first = bucket_start(a, shift) >> unit_shift;
+    let skip = usize::try_from((i64::from(branch.first()) >> unit_shift) - unit_first).unwrap_or(0);
+    let mut window = Window { first: unit_first, per, skip, pieces: vec![BTreeMap::new(); usize::try_from(b - a).unwrap_or(0)] };
+    let mut running = Running::new(changes);
+    match level {
+        Some(level) => {
+            let mut reader = LevelReader::only(None);
+            let stop = (bucket_start(b, shift) >> unit_shift) - 1;
+            for chunk in chunks.iter().skip(start) {
+                let units = level_span(*chunk, unit_shift);
+                let through = i64::from(units.last()).min(stop);
+                if through < i64::from(units.first()) {
+                    break;
+                }
+                let last = i64::from(chunk.last()).min(((through + 1) << unit_shift) - 1);
+                let last = i32::try_from(last).unwrap_or(chunk.last());
+                let mut builder = crate::level::LevelBuilder::new(*chunk);
+                for hour in chunk.first()..=last {
+                    let now = running.hour(hour);
+                    builder.changes(hour, if hour == chunk.first() { running.shown() } else { now.to_vec() });
+                }
+                let mut failed: Result<(), String> = Ok(());
+                for (at, bytes) in builder.take(level) {
+                    if failed.is_ok() && i64::from(at) <= through {
+                        failed = reader.entry(i64::from(at), &bytes, |unit, parts| window.put(unit, parts, None, &mut cost)).map_err(|e| e.to_string());
+                    }
+                }
+                failed?;
+            }
+            reader.finish(|unit, parts| window.put(unit, parts, None, &mut cost));
+        }
+        None => {
+            for hour in chunks[start].first()..edge_from {
+                running.hour(hour);
+                if hour >= window_hour {
+                    window.put(i64::from(hour), parts(&running.state), None, &mut cost);
+                }
+            }
+        }
+    }
+    Ok(window.finish())
+}
+
+pub fn walked_of(changes: &Changes, from: i32, through: i32) -> (BTreeMap<u64, Held>, Vec<(i32, Vec<(u64, Held)>)>, BTreeMap<u64, Held>) {
+    let mut running = Running::new(changes);
+    let mut first = BTreeMap::new();
+    let mut hours = Vec::with_capacity(usize::try_from(i64::from(through) - i64::from(from) + 1).unwrap_or(0));
+    for hour in from..=through {
+        let now = running.hour(hour);
+        if hour == from {
+            first = running.state.clone();
+            hours.push((hour, running.shown()));
+        } else {
+            hours.push((hour, now.to_vec()));
+        }
+    }
+    (first, hours, running.state)
+}
