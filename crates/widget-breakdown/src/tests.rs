@@ -1563,6 +1563,16 @@ fn parts_list_reclaims_value_slack_and_switches_country_group_to_tags_on_overflo
     b2.part("unheld", who("Extraordinarily Long Untagged Category Name", 2), known(15));
     let overflow = b2.build().unwrap();
 
+    let mut far = BreakdownBuilder::new(1, Form::Parts, "Controlled", Format::Integer);
+    far.whole(known(2400)).unit("states");
+    for i in 0..40 {
+        far.part(&format!("C{i:02}#{i}"), who(&format!("Land {i}"), 0), known(100 - i64::from(i))).country(&format!("C{i:02}"));
+    }
+    far.part("DRC#99", who(long, 1), known(1)).country("DRC");
+    let far = far.build().unwrap();
+    let top = draw(&kit, &far, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 408.0, 260.0));
+    assert!(!top.layout.list.as_ref().expect("parts list").use_tags, "a long name far below the rows in view does not switch the names in view to tags");
+
     let d2 = draw(&kit, &overflow, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 408.0, 260.0));
     let list2 = d2.layout.list.as_ref().expect("parts list");
     assert!(list2.use_tags, "overflowing country triggers group tag fallback");
