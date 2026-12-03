@@ -10583,13 +10583,18 @@ dependencies = [
  "content-reader-regions",
  "content-reader-save",
  "content-reader-states",
+ "dataset",
  "either",
  "engine-native-land",
  "engine-native-parts",
  "recorder-derive-framework",
  "recorder-oracle-support",
+ "recording",
+ "recording-format",
+ "recording-writer",
  "replay",
  "replay-capture-spool",
+ "replay-columnar",
  "replay-data",
  "replay-derive",
  "replay-frame",
@@ -11842,6 +11847,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "recording-writer"
+version = "0.1.0"
+dependencies = [
+ "engine-allocation",
+ "recording-format",
+ "replay-columnar",
+ "replay-data",
+ "replay-identity",
+ "test-unify",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11916,6 +11933,8 @@ dependencies = [
  "platform",
  "recorder-derive",
  "recorder-derive-framework",
+ "recording-format",
+ "recording-writer",
  "replay",
  "replay-capture-spool",
  "replay-columnar",
