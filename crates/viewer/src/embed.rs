@@ -320,6 +320,12 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn diagnostics(&mut self, shown: bool) {
+        let held = self.held();
+        held.viewer.host_diagnostics(shown);
+        held.ctx.request_repaint();
+    }
+
     pub fn focus_province(&mut self, province: Option<u32>) {
         let held = self.held();
         held.viewer.focus_province(province);

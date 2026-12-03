@@ -909,6 +909,7 @@ fn sidebar_frame(ui: &mut egui::Ui, kit: &Kit, full: egui::Rect, side: &mut Side
     if ui.put(gear, |ui: &mut egui::Ui| crate::icons::button(ui, kit, crate::icons::Icon::Settings, c.gear_size, c.gear_glyph_size, SETTINGS, true)).clicked() {
         acts.push(Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))));
     }
+    crate::update_entry::draw(ui, kit, gear.translate(egui::vec2(c.gear_size + c.button_gap, 0.0)), app, acts);
     if !side.peeking {
         rail(ui, kit, full, app, acts);
     }
@@ -1440,6 +1441,7 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
             && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
         {
             crate::map_controls::camera(ui, kit, camera, acts);
+            crate::map_controls::gear(ui, kit, app, acts);
             if camera.mode == app_state::map::CameraMode::Fly
                 && let Some(aircraft) = &shown.aircraft
             {

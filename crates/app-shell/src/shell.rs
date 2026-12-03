@@ -282,6 +282,8 @@ pub struct Shell {
     window: Option<Window>,
     pub(crate) because: Vec<&'static str>,
     system_dark: bool,
+    system_reduced: bool,
+    display_rate: Option<f64>,
     watcher: Option<crate::watch::Watcher>,
     watching: Option<PathBuf>,
     pub(crate) refreshes: u64,
@@ -418,11 +420,14 @@ fn folder_bytes(folder: &Path, unreadable: &mut Vec<String>) -> u64 {
 
 const ART_HELD_SECONDS: f64 = 1.5;
 
-pub(crate) fn frame_rate(settings: &app_state::settings::Settings) -> f64 {
+pub const UNKNOWN_DISPLAY_RATE: f64 = 60.0;
+
+pub fn frame_rate(settings: &app_state::settings::Settings, display: Option<f64>) -> f64 {
     match settings.appearance.frame_rate {
         app_state::settings::FrameRate::Thirty => 30.0,
-        app_state::settings::FrameRate::Sixty | app_state::settings::FrameRate::Uncapped => 60.0,
+        app_state::settings::FrameRate::Sixty => 60.0,
         app_state::settings::FrameRate::HundredTwenty => 120.0,
+        app_state::settings::FrameRate::Uncapped => display.filter(|hz| hz.is_finite() && *hz > 0.0).unwrap_or(UNKNOWN_DISPLAY_RATE),
     }
 }
 
@@ -490,7 +495,8 @@ impl Shell {
         let grid = start.grid;
         let (app, effects) = App::new(start);
         let settings = app.settings().value();
-        let look = crate::style::Look::of(settings, true, pixels_per_point);
+        let system_reduced = crate::style::system_reduced_motion();
+        let look = crate::style::Look::of(settings, (true, system_reduced), pixels_per_point);
         let ppp = pixels_per_point * zoom(settings);
         let mut refused = None;
         let theme = crate::style::theme(settings, look.mode).unwrap_or_else(|why| {
@@ -498,7 +504,7 @@ impl Shell {
             crate::style::built_in(settings, look.mode)
         });
         let styled = crate::style::styled(&theme, ppp)?;
-        let reduced = crate::style::reduced(settings);
+        let reduced = look.reduced;
         let chrome = Chrome::new(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced);
         let (tokens, styles, mode) = (styled.tokens, styled.styles, look.mode);
         let text = Arc::new(TextSystem::new());
@@ -548,6 +554,8 @@ impl Shell {
             window: None,
             because: Vec::new(),
             system_dark: true,
+            system_reduced,
+            display_rate: None,
             watcher: None,
             watching: None,
             refreshes: 0,
@@ -931,9 +939,14 @@ impl Shell {
         FrameOutput { exit: self.exit, platform: None }
     }
 
+    pub fn display_rate(&mut self, hz: Option<f64>) {
+        self.display_rate = hz;
+    }
+
     pub fn system_theme(&mut self, dark: bool) {
-        if self.system_dark != dark {
-            self.system_dark = dark;
+        let reduced = crate::style::system_reduced_motion();
+        if (self.system_dark, self.system_reduced) != (dark, reduced) {
+            (self.system_dark, self.system_reduced) = (dark, reduced);
             self.redraw = true;
         }
     }
@@ -998,7 +1011,7 @@ impl Shell {
 
     fn restyle(&mut self, window_ppp: f32) {
         let settings = self.previewed();
-        let look = crate::style::Look::of(&settings, self.system_dark, window_ppp);
+        let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), window_ppp);
         if self.look == look {
             return;
         }
@@ -1027,7 +1040,7 @@ impl Shell {
         self.tokens = styled.tokens;
         self.styles = styled.styles;
         self.revision = self.revision.wrapping_add(1);
-        self.chrome.restyle(&styled.logical, &styled.logical_styles, crate::style::reduced(&settings));
+        self.chrome.restyle(&styled.logical, &styled.logical_styles, self.look.reduced);
         self.map.restyle(&styled.logical, &styled.logical_styles);
         self.dress();
         self.redraw = true;
@@ -1915,7 +1928,8 @@ impl Shell {
                 self.lent = None;
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
-                self.map.fog(self.app.map_toggles(MapSurface::Page).fog);
+                self.map.options(&self.app.map_options(MapSurface::Page));
+                self.map.diagnostics(self.app.settings().value().map.diagnostics);
                 (area, window_focused && !covered && matches!(self.app.input().focus(), Surface::Map(_)), sample)
             }
         };
@@ -2044,7 +2058,7 @@ impl Shell {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);
             return;
         }
-        let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value()));
+        let clock = self.dashboard.clock(sample, frame_rate(self.app.settings().value(), self.display_rate));
         let refused = match self.app.campaigns().shown_role().and_then(|role| self.bake_of(role)).map(|launch| &launch.child) {
             Some(app_state::bake::Child::Refused { why }) => Some(why.clone()),
             _ => None,
@@ -2087,7 +2101,7 @@ impl Shell {
                 }, failed(0, asked));
             }
             if let Some(ask) = live_ask {
-                let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value())));
+                let budget = self.answer_wait.unwrap_or_else(|| std::time::Duration::from_secs_f64(0.5 / frame_rate(self.app.settings().value(), self.display_rate)));
                 self.answered_in_frame(ask, budget);
             }
         }
@@ -2111,7 +2125,7 @@ impl Shell {
             }, move |why| panicked("progress", why, Done::Progressed { generation, role, revision: failed_revision, recording: failed, branch, progress: Vec::new(), baked: true, ended: false, measured: 0 }));
         }
         let interval = if clock.playing && clock.speed > 0.0 { (1.0 / clock.speed) as f32 } else { f32::INFINITY };
-        let reduced = self.app.settings().value().appearance.motion == app_state::settings::Motion::Reduced;
+        let reduced = self.look.reduced;
         let fades = if dt > 0.0 && !reduced { app_harness::family_page::fades(&self.tokens, interval) } else { scene_marks::Fades::NONE };
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         if let Err(why) = self.dashboard.update(&cx, &clock, dt as f32, fades, reduced, &mut self.renderer) {
@@ -4760,6 +4774,23 @@ fn preparing(progress: Option<Progress>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    #[test]
+    fn an_uncapped_playback_rate_follows_the_display_and_the_others_are_what_they_say() {
+        use app_state::settings::{FrameRate, Settings};
+        let at = |rate| {
+            let mut settings = Settings::default();
+            settings.appearance.frame_rate = rate;
+            settings
+        };
+        assert_eq!(super::frame_rate(&at(FrameRate::Uncapped), Some(144.0)), 144.0, "Uncapped is the display's own rate, not 60");
+        assert_eq!(super::frame_rate(&at(FrameRate::Uncapped), Some(59.94)), 59.94);
+        assert_eq!(super::frame_rate(&at(FrameRate::Uncapped), None), super::UNKNOWN_DISPLAY_RATE, "a display that names no rate gets the named fallback");
+        assert_eq!(super::frame_rate(&at(FrameRate::Uncapped), Some(0.0)), super::UNKNOWN_DISPLAY_RATE);
+        for (rate, hz) in [(FrameRate::Thirty, 30.0), (FrameRate::Sixty, 60.0), (FrameRate::HundredTwenty, 120.0)] {
+            assert_eq!(super::frame_rate(&at(rate), Some(144.0)), hz, "{rate:?} holds whatever the display");
+        }
+    }
 
     #[test]
     fn the_preparing_notice_reports_unfinished_work_and_goes_when_it_is_done() {

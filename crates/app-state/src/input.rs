@@ -218,7 +218,7 @@ impl Machine for Input {
                 Some(Holder::Shortcut) => Outcome::Ignored(Ignored::Unchanged),
                 None => Outcome::Ignored(Ignored::NotNow),
             },
-            InputEvent::KeyDown { code, key, mods, repeat: false } => match shortcut(key, mods).filter(|_| !self.typing()) {
+            InputEvent::KeyDown { code, key, mods, repeat: false } => match shortcut(key, mods).filter(|found| *found == Shortcut::ToggleDiagnostics || !self.typing()) {
                 Some(found) => {
                     self.keys.insert(code, Holder::Shortcut);
                     let mut out = Vec::new();
@@ -359,6 +359,7 @@ const INPUT_TABLE: &[Transition] = table! {
     "typing", "focus" => "idle";
     "typing", "focus" => "typing";
     "typing", "key-down" => "typing-holding" ["deliver"];
+    "typing", "key-down" => "typing-holding" ["shortcut"];
     "typing", "paste" => "typing" ["deliver"];
     "typing", "pointer-down" => "typing-holding" ["deliver"];
     "typing", "pointer-move" => "typing" ["deliver"];
@@ -369,6 +370,7 @@ const INPUT_TABLE: &[Transition] = table! {
     "typing-holding", "focus" => "typing-holding";
     "typing-holding", "focus-lost" => "typing" ["released"];
     "typing-holding", "key-down" => "typing-holding" ["deliver"];
+    "typing-holding", "key-down" => "typing-holding" ["shortcut"];
     "typing-holding", "key-repeat" => "typing-holding" ["deliver"];
     "typing-holding", "key-up" => "typing" ["deliver"];
     "typing-holding", "key-up" => "typing";

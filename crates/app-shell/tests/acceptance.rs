@@ -2500,7 +2500,7 @@ fn glass_radius_and_chart_motion_restyle_the_app_in_those_values_and_nothing_els
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(2)]]), &[]);
     let settings: Settings = serde_json::from_value(end["documents"]["settings"].clone()).unwrap();
     assert_eq!((settings.appearance.glass, settings.appearance.radius, settings.appearance.chart_motion), (92.0, 12.0, ChartMotion::Cinematic));
-    assert_ne!(app_shell::style::Look::of(&settings, true, 1.0), app_shell::style::Look::of(&defaults, true, 1.0), "the change restyles the window");
+    assert_ne!(app_shell::style::Look::of(&settings, (true, false), 1.0), app_shell::style::Look::of(&defaults, (true, false), 1.0), "the change restyles the window");
 
     let styled = resolved(&settings);
     let (panel, was) = (styled.glass(GlassTier::Full, GlassSurface::Panel), plain.glass(GlassTier::Full, GlassSurface::Panel));
@@ -3177,16 +3177,17 @@ fn glass_drives(tokens: &scene_style::Tokens, surfaces: &[scene_style::GlassSurf
     surfaces.iter().map(|&surface| [GlassTier::Full, GlassTier::Flat].map(|tier| tokens.glass(tier, surface)).map(|g| format!("{:?} {}", g.tint, g.blur)).join(" ")).collect::<Vec<_>>().join(" | ")
 }
 
-const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 10] = {
-    use app_state::settings::{ChartMotion, FrameRate, Motion, Scheme};
+const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str, Driven); 11] = {
+    use app_state::settings::{BackdropKind, ChartMotion, FrameRate, Motion, Scheme};
     use scene_style::{GlassSurface, Mode};
     [
         ("Dark scheme theme", |s| s.appearance.dark_theme = "probe".into(), "the dark theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Dark).map(|t| *t.inputs()))))),
         ("Light scheme theme", |s| s.appearance.light_theme = "probe".into(), "the light theme built, or its refusal by name", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme(s, Mode::Light).map(|t| *t.inputs()))))),
         ("Colour scheme", |s| s.appearance.scheme = Scheme::Light, "the mode drawn", Driven::By(|s| Some(format!("{:?}", app_shell::style::theme_mode(s, true))))),
-        ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s).to_string()))),
+        ("Motion", |s| s.appearance.motion = Motion::Reduced, "whether motion is cut", Driven::By(|s| Some(app_shell::style::reduced(s, false).to_string()))),
         ("Chart motion", |s| s.appearance.chart_motion = ChartMotion::Cinematic, "the chart durations and followers", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| chart_motion_drives(&t)))),
-        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Thirty, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
+        ("Playback frame rate", |s| s.appearance.frame_rate = FrameRate::Uncapped, "the dashboard clock's frame rate (shell::frame_rate)", Driven::Source(include_str!("../src/shell.rs"), "settings.appearance.frame_rate")),
+        ("Backdrop", |s| s.appearance.backdrop.kind = BackdropKind::Ambient, "the backdrop's lights (shell::dress)", Driven::Source(include_str!("../src/shell.rs"), "appearance.backdrop.kind")),
         ("Contrast", |s| s.appearance.contrast = 75.0, "the theme's colours", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| format!("{:?}", t.colour)))),
         ("Glass", |s| s.appearance.glass = 92.0, "the panel and overlay glass tints and blurs", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Panel, GlassSurface::Overlay])))),
         ("Chrome glass", |s| s.appearance.chrome_glass = 95.0, "the chrome glass tint and blur", Driven::By(|s| tokens_of(s, Mode::Dark).map(|t| glass_drives(&t, &[GlassSurface::Chrome])))),
@@ -3197,11 +3198,11 @@ const APPEARANCE_CONTROLS: [(&str, fn(&mut app_state::settings::Settings), &str,
 const VALUE_ROLES: [&str; 7] = ["Slider", "CheckBox", "ComboBox", "TextInput", "MultilineTextInput", "RadioButton", "Switch"];
 
 fn appearance_controls(tree: &[Value]) -> Vec<String> {
-    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, STORE_IMAGE};
+    use app_shell::settings_page::{EDIT_THEME, EXPORT_THEME, IMPORT_THEME, NEW_THEME, RESET, STORE_IMAGE};
     let role = |at: usize| tree.get(at).and_then(|node| node["role"].as_str()).unwrap_or("");
     let depth = |at: usize| tree.get(at).and_then(|node| node["depth"].as_u64()).unwrap_or(0);
     let name = |at: usize| tree[at]["label"].as_str().or(tree[at]["value"].as_str()).unwrap_or("").to_owned();
-    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
+    let action = |label: &str| [NEW_THEME, IMPORT_THEME, STORE_IMAGE, RESET].contains(&label) || [EDIT_THEME, EXPORT_THEME].iter().any(|verb| label.starts_with(&format!("{verb} “")));
     let themes = tree.iter().position(|node| node["value"].as_str() == Some("Themes")).expect("the Appearance page holds its themes");
     let page = (0..themes).rev().find(|&at| depth(at) < depth(themes)).expect("the page's frame holds its themes heading");
     let mut offered = Vec::new();
@@ -3268,6 +3269,10 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "page", PANEL, &[]),
     ("chrome.rs", "detail_modal", PLATE, &[]),
     ("map_controls.rs", "segment", CHROME, &[]),
+    ("map_controls.rs", "gear", PLATE, &[]),
+    ("update_entry.rs", "draw", CHROME, &["warning_mark", "primary_band"]),
+    ("update_entry.rs", "draw", PLATE, &["overlay_ink", "quiet_ink", "primary_ink"]),
+    ("recording_diagnostics.rs", "rows", PANEL, &[]),
     ("arrange.rs", "tool", CHROME, &[]),
     ("arrange.rs", "labelled_tool", CHROME, &[]),
     ("icons.rs", "button", CHROME, &[]),
@@ -3332,6 +3337,7 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("settings_page.rs", "choice_row", PANEL, &[]),
     ("settings_page.rs", "slider_row", PANEL, &[]),
     ("settings_page.rs", "themes", PANEL, &[]),
+    ("settings_page.rs", "appearance", PANEL, &[]),
     ("settings_page.rs", "theme_editor", PAGE_PLATE, &[]),
     ("settings_page.rs", "updates", PANEL, &[]),
     ("settings_page.rs", "diagnostics_page", PANEL, &[]),
@@ -4970,9 +4976,25 @@ fn settings_navigation_lists_updates_and_search_jumps_to_matching_section() {
     let steps = script([
         vec![frames(2), json!({ "snapshot": run.path("nav.json") })],
         vec![json!({ "press": "Updates" }), frames(2), json!({ "snapshot": run.path("updates.json") })],
-        vec![json!({ "press": SEARCH_SETTINGS }), frames(1), json!({ "text": "fog" }), frames(2), json!({ "key": { "name": "Enter" } }), frames(2)],
+        vec![
+            json!({ "press": SEARCH_SETTINGS }),
+            frames(1),
+            json!({ "text": "f" }),
+            frames(1),
+            json!({ "text": "o" }),
+            frames(1),
+            json!({ "text": "g" }),
+            frames(2),
+            json!({ "snapshot": run.path("typed.json") }),
+            json!({ "key": { "name": "Enter" } }),
+            frames(2),
+        ],
     ]);
     let end = run.play(steps, &[]);
+    let typed = run.snapshot("typed.json");
+    let focused = typed["accessibility"].as_array().unwrap().iter().find(|node| node["focused"] == true).unwrap_or_else(|| panic!("something has the keyboard: {:?}", labels(&typed)));
+    assert_eq!((focused["label"].as_str(), focused["value"].as_str()), (Some(SEARCH_SETTINGS), Some("fog")), "the search field keeps the keyboard and the query while results replace the sections: {focused:#}");
+    assert!(labels(&typed).iter().any(|l| l == "Fog of war · Map"), "the matching setting is listed: {:?}", labels(&typed));
     let nav = run.snapshot("nav.json");
     for section in ["Folders", "Appearance", "Map", "Updates", DIAGNOSTICS] {
         assert!(find(&nav, section).is_some(), "settings sidebar lists {section}: {:?}", labels(&nav));

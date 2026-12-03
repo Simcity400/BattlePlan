@@ -475,3 +475,26 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
     let cmd = viewer.capture();
     assert_eq!(viewer.reconcile(&mut app, cmd, false, true), vec![AppEffect::Input(InputEffect::Grab(true))], "closing dialogs lets Fly recapture the cursor");
 }
+
+#[test]
+fn the_map_settings_gear_sets_this_campaigns_fog_and_the_map_is_given_it_with_its_other_options() {
+    use app_shell::map_controls::{FOG, MAP_SETTINGS};
+    use app_state::map::ViewerOptions;
+    let mut chrome = offscreen_chrome();
+    let (mut app, token, generation) = ready_map_app();
+    let picked = ViewerOptions { map_mode: Some("terrain".into()), map_mode_slots: vec!["terrain".into()], ..ViewerOptions::default() };
+    assert!(app.step(AppEvent::Map(MapSurface::Page, MapEvent::Changed { token, generation, change: ViewerChange::Options(picked.clone()) })).applied());
+    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: true, ..picked.clone() });
+    let _ = run_chrome(&mut chrome, &app, None, Vec::new());
+    let gear = click_node(&chrome, MAP_SETTINGS);
+    let opened = run_chrome(&mut chrome, &app, None, vec![gear]);
+    assert!(opened.is_empty(), "opening the gear changes nothing: {opened:?}");
+    let _ = run_chrome(&mut chrome, &app, None, Vec::new());
+    let fog = chrome.tree().into_iter().find(|node| node.role == "CheckBox" && node.label.as_deref() == Some(FOG)).map(|node| node.id).expect("the gear offers Fog of war");
+    let click = egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: fog, data: None });
+    let acts = run_chrome(&mut chrome, &app, None, vec![click]);
+    assert!(matches!(&acts[..], [Act::App(event)] if matches!(**event, AppEvent::Note(NoteEdit::Map(_, app_state::map::MapToggles { fog: Some(false), .. })))), "{acts:?}");
+    apply_acts(&mut app, acts);
+    assert_eq!(app.map_options(MapSurface::Page), ViewerOptions { fog: false, ..picked }, "the campaign's fog reaches the map without resetting its picked mode");
+    assert!(app.settings().value().map.fog, "the setting for every campaign is untouched");
+}
