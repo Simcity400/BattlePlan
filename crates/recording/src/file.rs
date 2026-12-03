@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
@@ -8,11 +7,11 @@ use recording_format::ids::year_of;
 use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, RecordingFile, RunDir, Shape, TableDir};
 
 use crate::facts::{FactPack, Pack};
-use crate::plane::{ABSENT, Changes, MISSING, NONE, Plane, UNRECORDED};
+use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED};
 use crate::source::{
     Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
 };
-use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Refused, Revision, RunId, Scalar, Standing, TableId};
+use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
 
 pub(crate) struct File {
     file: RecordingFile,
@@ -198,93 +197,88 @@ impl File {
     }
 }
 
-fn number(kind: Kind, value: i64) -> Scalar<'static> {
-    match kind {
-        Kind::OptionalI32 | Kind::OptionalU32 if value == OPTIONAL_NONE => Scalar::None,
-        Kind::I8 | Kind::I16 | Kind::I32 | Kind::I64 | Kind::OptionalI32 | Kind::OptionalI64 => Scalar::Int(value),
-        Kind::Bool => Scalar::Bool(value != 0),
-        _ => Scalar::Uint(value as u64),
-    }
+fn damaged(what: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
-fn owned(cell: recording_format::Cell<'_>, kind: Kind) -> Cell<'static> {
-    match cell {
-        recording_format::Cell::Value(recording_format::Value::Number(value)) => Cell::Value(number(kind, value)),
-        recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => match kind {
-            Kind::OptionalI64 | Kind::OptionalU64 => match <[u8; 8]>::try_from(bytes) {
-                Ok(bits) if kind == Kind::OptionalI64 => Cell::Value(Scalar::Int(i64::from_le_bytes(bits))),
-                Ok(bits) => Cell::Value(Scalar::Uint(u64::from_le_bytes(bits))),
-                Err(_) => Cell::Value(Scalar::None),
-            },
-            _ => Cell::Value(Scalar::Bytes(Cow::Owned(bytes.to_vec()))),
-        },
-        recording_format::Cell::Missing(reason) => Cell::Missing(reason),
-        recording_format::Cell::Unrecorded => Cell::Unrecorded,
-        recording_format::Cell::Absent => Cell::Absent,
-    }
+fn optional(kind: Kind) -> bool {
+    matches!(kind, Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64)
 }
 
-fn word(kind: Kind, value: i64) -> u64 {
-    match kind {
-        Kind::OptionalI32 | Kind::OptionalU32 if value == OPTIONAL_NONE => NONE,
-        Kind::OptionalI32 | Kind::OptionalU32 => u64::from(value as u32),
-        _ => value as u64,
-    }
+pub(crate) enum Read<'a> {
+    Number(u64),
+    Bytes(&'a [u8]),
+    State(u8, u32),
 }
 
-fn born(value: i64, run_first: Hour) -> u64 {
-    let hour = match Birth::from_number(value, run_first) {
-        Some(Birth::At(hour)) => hour,
-        Some(Birth::BeforeStretch) | None => run_first,
-    };
-    u64::from(hour as u32)
-}
-
-struct Convert {
-    kind: Kind,
-    alive: bool,
-    run_first: Hour,
+pub(crate) struct Convert {
+    pub kind: Kind,
+    pub alive: bool,
+    pub run_first: Hour,
 }
 
 impl Convert {
-    fn value(&self, value: i64) -> u64 {
-        if self.alive { born(value, self.run_first) } else { word(self.kind, value) }
+    pub(crate) fn read<'a>(&self, cell: recording_format::Cell<'a>) -> io::Result<Read<'a>> {
+        Ok(match cell {
+            recording_format::Cell::Value(recording_format::Value::Number(value)) if self.alive => match Birth::from_number(value, self.run_first) {
+                Some(Birth::At(hour)) => Read::Number(u64::from(hour as u32)),
+                Some(Birth::BeforeStretch) => Read::Number(u64::from(self.run_first as u32)),
+                None => return Err(damaged(format!("an alive value ({value}) names no birth"))),
+            },
+            recording_format::Cell::Value(recording_format::Value::Number(value)) if optional(self.kind) && value == OPTIONAL_NONE => Read::State(MISSING, NONE_REASON.0),
+            recording_format::Cell::Value(recording_format::Value::Number(value)) => match self.kind {
+                Kind::OptionalI32 | Kind::OptionalU32 => Read::Number(u64::from(value as u32)),
+                _ => Read::Number(value as u64),
+            },
+            recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) if matches!(self.kind, Kind::OptionalI64 | Kind::OptionalU64) => match bytes.len() {
+                0 => Read::State(MISSING, NONE_REASON.0),
+                8 => Read::Bytes(bytes),
+                other => return Err(damaged(format!("an optional 64-bit value holds {other} bytes"))),
+            },
+            recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => Read::Bytes(bytes),
+            recording_format::Cell::Missing(reason) => Read::State(MISSING, reason.0),
+            recording_format::Cell::Unrecorded => Read::State(UNRECORDED, 0),
+            recording_format::Cell::Absent => Read::State(ABSENT, 0),
+        })
     }
 
-    fn plane(&self, plane: &mut Plane, cell: recording_format::Cell<'_>) {
-        match cell {
-            recording_format::Cell::Value(recording_format::Value::Number(value)) => plane.push_value(self.value(value)),
-            recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => plane.push_bytes(bytes),
-            recording_format::Cell::Missing(reason) => plane.push_state(MISSING, reason.0),
-            recording_format::Cell::Unrecorded => plane.push_state(UNRECORDED, 0),
-            recording_format::Cell::Absent => plane.push_state(ABSENT, 0),
+    pub(crate) fn plane(&self, plane: &mut Plane, cell: recording_format::Cell<'_>) -> io::Result<()> {
+        match self.read(cell)? {
+            Read::Number(word) => plane.push_value(word),
+            Read::Bytes(bytes) => plane.push_bytes(bytes),
+            Read::State(state, reason) => plane.push_state(state, reason),
         }
+        Ok(())
     }
 
-    fn change(&self, changes: &mut Changes, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) {
-        match cell {
-            recording_format::Cell::Value(recording_format::Value::Number(value)) => changes.push_value(hour, ordinal, self.value(value)),
-            recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => changes.push_bytes(hour, ordinal, bytes),
-            recording_format::Cell::Missing(reason) => changes.push_state(hour, ordinal, MISSING, reason.0),
-            recording_format::Cell::Unrecorded => changes.push_state(hour, ordinal, UNRECORDED, 0),
-            recording_format::Cell::Absent => changes.push_state(hour, ordinal, ABSENT, 0),
+    fn change(&self, changes: &mut Changes, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> io::Result<()> {
+        match self.read(cell)? {
+            Read::Number(word) => changes.push_value(hour, ordinal, word),
+            Read::Bytes(bytes) => changes.push_bytes(hour, ordinal, bytes),
+            Read::State(state, reason) => changes.push_state(hour, ordinal, state, reason),
         }
+        Ok(())
     }
 
-    fn epoch(&self, decoded: &recording_format::Epoch) -> Epoch {
+    pub(crate) fn epoch(&self, decoded: &recording_format::Epoch) -> io::Result<Epoch> {
         let mut snapshot = Plane::new(self.kind);
         for ordinal in 0..decoded.keys() {
-            self.plane(&mut snapshot, decoded.snapshot_cell(ordinal as u32));
+            self.plane(&mut snapshot, decoded.snapshot_cell(ordinal as u32))?;
         }
         let mut changes = Changes::new(self.kind);
         for at in 0..decoded.changes.len() {
             let (hour, ordinal, cell) = decoded.change(at);
-            self.change(&mut changes, hour, ordinal, cell);
+            self.change(&mut changes, hour, ordinal, cell)?;
         }
-        Epoch { first: decoded.first, last: decoded.last, snapshot, changes }
+        Ok(Epoch { first: decoded.first, last: decoded.last, snapshot, changes })
+    }
+
+    fn owned(&self, cell: recording_format::Cell<'_>) -> io::Result<Cell<'static>> {
+        let mut plane = Plane::new(self.kind);
+        self.plane(&mut plane, cell)?;
+        Ok(plane.cell(0).into_owned())
     }
 }
-
 impl Source for File {
     fn revision(&self) -> Revision {
         self.revision
@@ -317,7 +311,7 @@ impl Source for File {
         let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
         let run_first = self.dir(run)?.start.first;
         let decoded = self.file.epoch(entry, chunks.within(entry.chunks()))?;
-        Ok(Convert { kind, alive: column.field == Field::Alive, run_first }.epoch(&decoded))
+        Convert { kind, alive: column.field == Field::Alive, run_first }.epoch(&decoded).map_err(|error| damaged(format!("{} from hour {}: {error}", self.info(run, column.table).map_or_else(|_| format!("{:?}", column.table), |info| info.title.to_string()), entry.first)))
     }
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {
@@ -348,7 +342,7 @@ impl Source for File {
                 }
                 out.rows.push(LogRow { row, key: decoded.keys[at], born: decoded.born[at] });
                 for (field, &kind) in kinds.iter().enumerate() {
-                    out.cells.push(owned(decoded.cell(at, field), kind));
+                    out.cells.push(Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at, field))?);
                 }
             }
         }
@@ -362,7 +356,7 @@ impl Source for File {
                 }
                 let field = decoded.fields[at];
                 let kind = kinds.get(usize::from(field)).copied().unwrap_or(Kind::I64);
-                out.amendments.push(Amendment { hour: decoded.hours[at], row, column: field, cell: owned(decoded.cell(at), kind) });
+                out.amendments.push(Amendment { hour: decoded.hours[at], row, column: field, cell: Convert { kind, alive: false, run_first: 0 }.owned(decoded.cell(at))? });
             }
         }
         out.amendments.sort_by_key(|amendment| amendment.hour);
