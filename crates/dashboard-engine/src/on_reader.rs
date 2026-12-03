@@ -36,7 +36,7 @@ fn refused(name: &'static str, detail: String) -> Refusal {
     Refusal::Refused { name, detail: Arc::from(detail) }
 }
 
-fn refusal(refusal: recording::Refusal) -> Refusal {
+pub(crate) fn refusal(refusal: recording::Refusal) -> Refusal {
     match refusal {
         recording::Refusal::Gap(gap) => Refusal::Gap(gap),
         recording::Refusal::Outside { first, last } => Refusal::Outside { first, last },
@@ -47,12 +47,12 @@ fn refusal(refusal: recording::Refusal) -> Refusal {
     }
 }
 
-enum Way {
+pub(crate) enum Way {
     Rows,
     Form(&'static recorder_forms::decl::Decl),
 }
 
-fn way(registration: Registration) -> Result<Way, Refusal> {
+pub(crate) fn way(registration: Registration) -> Result<Way, Refusal> {
     match back::route(registration) {
         Route::Unwritten(why) => Err(refusal(back::unwritten(registration, why))),
         Route::Form(decl) => Ok(Way::Form(decl)),
@@ -116,7 +116,13 @@ impl OnReader {
         self.line.stretches.iter().find(|stretch| stretch.first <= hour && hour <= stretch.last).filter(|stretch| stretch.first < hour).map(|_| self.at(hour - 1))
     }
 
-    fn declare(&self, registrations: &[Registration]) {
+    pub(crate) fn counted(&self, batches: u64, hours_read: u64, hours_fed: u64) {
+        self.counting.batches.fetch_add(batches, Ordering::Relaxed);
+        self.counting.hours_read.fetch_add(hours_read, Ordering::Relaxed);
+        self.counting.hours_fed.fetch_add(hours_fed, Ordering::Relaxed);
+    }
+
+    pub(crate) fn declare(&self, registrations: &[Registration]) {
         let columns = back::columns_of(registrations);
         let mut declared = self.declared.lock().unwrap_or_else(PoisonError::into_inner);
         if columns.iter().all(|column| declared.binary_search(column).is_ok()) {
@@ -250,26 +256,6 @@ impl OnReader {
         }
         out
     }
-}
-
-pub(crate) fn windows(on: &OnReader, asks: &[crate::live::WindowAsk], generation: &Generation, registered: fn(&str) -> Option<Registration>, series: crate::live::SeriesOf) -> Vec<Result<crate::live::WindowAnswer, Refusal>> {
-    let started = generation.load();
-    let here = on.at(0);
-    asks.iter()
-        .map(|ask| {
-            if (ask.at.revision, ask.at.line) != (here.revision, here.line) {
-                return Err(refused(ANOTHER_LINE, format!("{} was asked of another recording or line than the one opened", ask.instance)));
-            }
-            if generation.load() != started {
-                return Err(Refusal::Cancelled);
-            }
-            let charted = registered(ask.instance.name()).and_then(|registration| dataset::live::charted(registration, series(&ask.instance)));
-            match charted {
-                Some(_) => Err(refused(NOT_LIVE, format!("{} is charted from the recording's stored summaries, which this build reads only through the old format", ask.instance))),
-                None => Err(refused(NOT_LIVE, format!("{} is not read live as a window", ask.instance))),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

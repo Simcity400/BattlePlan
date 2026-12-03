@@ -7,6 +7,7 @@ mod drive;
 pub mod logs;
 mod save;
 pub mod streams;
+pub mod windows;
 
 #[cfg(test)]
 mod tests;

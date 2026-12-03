@@ -333,6 +333,26 @@ impl Carried {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stood {
+    Held { run: RunId, standing: Standing },
+    NotHeld { run: RunId },
+    Gap(Gap),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StandingRun {
+    pub first: Hour,
+    pub last: Hour,
+    pub stood: Stood,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standings {
+    pub table: TableId,
+    pub runs: Vec<StandingRun>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Bucket {
     pub first: Hour,

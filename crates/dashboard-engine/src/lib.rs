@@ -3,6 +3,7 @@ pub mod core;
 pub mod hosted;
 pub mod live;
 mod on_reader;
+mod reader_windows;
 pub mod page;
 pub mod store;
 mod windows;

@@ -329,6 +329,61 @@ fn a_line_follows_the_chosen_parents_and_names_its_gaps_in_a_mode() {
 }
 
 #[test]
+fn a_table_s_standings_over_hours_name_every_hour_s_standing_and_every_gap_from_the_directory_alone() {
+    in_every_mode(a_table_s_standings_over_hours_name_every_hour_s_standing_and_every_gap_from_the_directory_alone_in_a_mode);
+}
+
+fn a_table_s_standings_over_hours_name_every_hour_s_standing_and_every_gap_from_the_directory_alone_in_a_mode() {
+    let (world, memory) = world();
+    let reader = open_reader(memory, Limits::ASSIGNED, wall());
+    let lines = [branch(&reader, 1), branch(&reader, 2)];
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(17);
+    for round in 0..60 {
+        let line = &lines[round % 2];
+        let head = line.stretches.first().map_or(0, |stretch| stretch.first);
+        let tail = line.stretches.last().map_or(0, |stretch| stretch.last);
+        let low = rng.hour(head - 50, tail);
+        let high = if round % 7 == 0 { tail + 50 } else { rng.hour(low, (low + 3_000).min(tail + 50)) };
+        let before = reader.memory().cache;
+        let mut batch = reader.batch(&generation);
+        let slot = batch.standings(line, STATE, low..=high);
+        let got = batch.run(None).take(slot).expect("standings of a held table over a line");
+        assert_eq!(reader.memory().cache, before, "standings read the directory alone: no epoch, page or block enters the cache");
+        assert_eq!(got.table, STATE);
+        let mut covered: Vec<Hour> = Vec::new();
+        for (at, run) in got.runs.iter().enumerate() {
+            assert!(run.first <= run.last, "round {round}: a run of no hours {run:?}");
+            if let Some(next) = got.runs.get(at + 1) {
+                assert_eq!(run.last + 1, next.first, "round {round}: runs follow each other hour by hour");
+                assert_ne!(run.stood, next.stood, "round {round}: two runs that stood alike are one run");
+            }
+            covered.extend(run.first..=run.last);
+            for hour in run.first..=run.last {
+                match (&run.stood, stretch_at(line, hour)) {
+                    (crate::Stood::Held { run: held, standing }, Some((_, stretch))) => {
+                        assert_eq!(*held, stretch.run, "round {round} hour {hour}: the session that holds the hour");
+                        assert_eq!(*standing, world.table(stretch.run, STATE).standing_at(hour), "round {round} hour {hour}: the standing recorded");
+                    }
+                    (crate::Stood::Gap(gap), None) => assert!(gap.first <= hour && hour <= gap.last && !gap.reason.is_empty(), "round {round} hour {hour}: a gap names its hours and its reason"),
+                    (stood, stretch) => panic!("round {round} hour {hour}: {stood:?} where the line holds {stretch:?}"),
+                }
+            }
+        }
+        let want: Vec<Hour> = (low.max(head)..=high.min(tail)).collect();
+        assert_eq!(covered, want, "round {round}: every hour of the line asked is named once, and no hour off it");
+    }
+    let mut batch = reader.batch(&generation);
+    let slot = batch.standings(&lines[0], LOG, 0..=15_999);
+    let log = batch.run(None).take(slot).expect("a log's standings");
+    for run in &log.runs {
+        if let crate::Stood::Held { run: held, standing } = &run.stood {
+            assert!((run.first..=run.last).all(|hour| world.run(*held).log.standing_at(hour) == *standing), "a log's standing runs as recorded");
+        }
+    }
+}
+
+#[test]
 fn every_read_equals_the_generated_history_at_random_hours_both_directions_and_random_batches() {
     in_every_mode(every_read_equals_the_generated_history_at_random_hours_both_directions_and_random_batches_in_a_mode);
 }

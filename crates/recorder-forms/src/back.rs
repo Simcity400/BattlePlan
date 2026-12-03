@@ -63,14 +63,14 @@ pub enum Assembled {
     Fault(String),
 }
 
-struct TableAsk<'r> {
+pub(crate) struct TableAsk<'r> {
     alive: Slot<AliveAt<'r>>,
     columns: Vec<Slot<ColumnAt<'r>>>,
 }
 
-type Took<'r> = Result<(AliveAt<'r>, Vec<ColumnAt<'r>>), String>;
+pub(crate) type Took<'r> = Result<(AliveAt<'r>, Vec<ColumnAt<'r>>), String>;
 
-fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)]) -> Vec<TableAsk<'r>> {
+pub(crate) fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)]) -> Vec<TableAsk<'r>> {
     tables
         .iter()
         .map(|(table, columns, _)| {
@@ -83,7 +83,7 @@ fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<
         .collect()
 }
 
-fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Result<Vec<Took<'r>>, Refusal> {
+pub(crate) fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Result<Vec<Took<'r>>, Refusal> {
     asks.into_iter()
         .map(|ask| {
             let alive = answers.take(ask.alive);
@@ -243,11 +243,11 @@ fn shown_standing(table: RecordedTable, read: &Took<'_>) -> Standing {
     }
 }
 
-fn standing_of<'a, 'r: 'a>(reads: impl Iterator<Item = (RecordedTable, &'a Took<'r>)>) -> Standing {
+pub(crate) fn standing_of<'a, 'r: 'a>(reads: impl Iterator<Item = (RecordedTable, &'a Took<'r>)>) -> Standing {
     reads.map(|(table, read)| shown_standing(table, read)).max_by_key(rank).unwrap_or(Standing::Complete)
 }
 
-fn store() -> io::Result<Store> {
+pub(crate) fn store() -> io::Result<Store> {
     let kinds: Vec<Vec<Stored>> = recording_writer::spec::store_kinds();
     let count = kinds.len();
     let mut store = Store::new(kinds, vec![false; count]);
@@ -274,7 +274,7 @@ fn stored<'c>(store: &mut Store, kind: Stored, cell: &'c Cell<'_>) -> io::Result
     }))
 }
 
-fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut HashMap<u128, u32>, whole: bool) -> io::Result<()> {
+pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut HashMap<u128, u32>, whole: bool) -> io::Result<()> {
     let (alive, columns) = match read {
         Err(reason) => {
             let reason = store.intern(reason.as_bytes())?;
