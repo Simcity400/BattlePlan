@@ -504,3 +504,357 @@ fn a_branch_waits_for_its_load_to_be_decided_and_a_refused_one_is_never_written(
     assert!(host.asked.is_empty(), "{:?}", host.asked);
     assert_eq!(recorded_hours(&newest(&folder.recording()), 1), (100..=108).collect::<Vec<_>>());
 }
+
+#[test]
+fn a_session_facts_file_whose_identity_passes_a_mebibyte_reads_alike_from_memory_and_its_file() {
+    use crate::campaign::{encode_session_facts, session_facts_for, session_facts_place};
+    let folder = Folder::new("large-facts");
+    let Spooled::SessionStart(start) = session() else { unreachable!("the session's start") };
+    let mods = (0..25_000)
+        .map(|at| replay_data::identity::Mod { id: format!("mod-{at:05}"), display_name: format!("A synthetic mod with a long display name, number {at}"), declared_version: "1.0".into(), hash: [4; 32] })
+        .collect();
+    let identity = Identity { mods, ..start.identity.clone() };
+    let pack = b"a session's facts";
+    let bytes = encode_session_facts(&identity, pack).unwrap();
+    assert!(bytes.len() > 2 << 20, "{} bytes", bytes.len());
+    let path = folder.0.join(crate::campaign::SESSION_FACTS_FILE);
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(session_facts_for(&bytes, &identity), Some(&pack[..]));
+    let (offset, length) = session_facts_place(&mut File::open(&path).unwrap(), &identity).unwrap().expect("the file-backed reader admits what the writer wrote");
+    assert_eq!(&bytes[offset as usize..][..length as usize], pack);
+    assert_eq!(session_facts_for(&bytes, &start.identity), None);
+    assert_eq!(session_facts_place(&mut File::open(&path).unwrap(), &start.identity).unwrap(), None);
+
+    let headless = &bytes[..bytes.len() - pack.len()];
+    fs::write(&path, headless).unwrap();
+    assert_eq!(session_facts_for(headless, &identity), None, "a header with no pack after it");
+    assert_eq!(session_facts_place(&mut File::open(&path).unwrap(), &identity).unwrap(), None);
+    let mut overlong = bytes.clone();
+    overlong[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs::write(&path, &overlong).unwrap();
+    assert_eq!(session_facts_for(&overlong, &identity), None, "a header naming more than the file holds");
+    assert_eq!(session_facts_place(&mut File::open(&path).unwrap(), &identity).unwrap(), None);
+    assert!(encode_session_facts(&identity, &[]).is_err(), "the writer admits only what its readers do");
+}
+
+#[test]
+fn a_capture_of_refused_loads_alone_leaves_no_recording() {
+    let folder = Folder::new("refused");
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=103, 19));
+    records.push(detach(103));
+    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
+    let mut host = Deciding { refused: [19].into(), ..Deciding::default() };
+    let (writer, _, progress) = folder.write(0, &mut host);
+    assert_eq!(progress, Progress::Finished);
+    assert!(writer.finished() && !writer.created());
+    assert!(!folder.recording().exists() && folder.segments().is_empty());
+    assert_eq!(host.skipped, [(Some(19), 4)]);
+}
+
+#[test]
+fn an_hour_naming_another_campaign_is_refused_as_it_is_written() {
+    let folder = Folder::new("campaign");
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=103, 19));
+    let mut other = frame(1, 104, 19);
+    other.tables[TableId::Campaign.index()] = TableUpdate::Snapshot(TableRows::Campaign(vec![CampaignRow { id: b"another campaign".to_vec() }]));
+    records.push(Spooled::Frame(other));
+    records.push(detach(104));
+    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
+    let mut writer = folder.open(0);
+    let mut journal = Journal::open(&folder.journal(), 0);
+    journal.start(writer.segments()).unwrap();
+    let error = writer.advance(&mut journal, &mut Deciding::everything(true), &|| false).unwrap_err();
+    assert!(error.to_string().contains("campaign identity differs"), "{error}");
+}
+
+#[test]
+fn unsaved_hours_are_appended_in_place_and_cut_back_to_the_saved_revision() {
+    let folder = Folder::new("saved");
+    let path = folder.recording();
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=105, 19));
+    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
+    let (_, _, progress) = folder.write(0, &mut Deciding::everything(true));
+    assert_eq!(progress, Progress::Finished);
+    let first = super::newest(&path).unwrap();
+    let saved_revision = first.saved.expect("a revision committed while the game saves is saved");
+    assert_eq!(saved_revision, first.revision);
+
+    let mut more = vec![session(), branch(1, 100)];
+    more.extend(hours(1, 106..=109, 19));
+    fixtures::write_journal(&folder.journal(), 1, CAMPAIGN, &[more], true).unwrap();
+    let (_, _, progress) = folder.write(1, &mut Deciding::everything(false));
+    assert_eq!(progress, Progress::Finished);
+    let mut appending = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    io::Write::write_all(&mut appending, &[0x5a; 70_000]).unwrap();
+    drop(appending);
+    let held = super::newest(&path).unwrap();
+    assert_eq!(held.saved, Some(saved_revision), "the unsaved hours keep the saved revision named");
+    assert!(held.revision.number > saved_revision.number);
+    assert_eq!(recorded(&newest(&path)), 10);
+    assert_eq!(newest(&path).records.sessions.len(), 1);
+
+    super::cut_back(&path, saved_revision).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), saved_revision.length);
+    assert_eq!(recorded(&newest(&path)), 6);
+    assert_eq!(super::newest(&path).unwrap().revision, saved_revision);
+}
+
+#[test]
+fn a_capture_its_producer_left_unfinished_ends_where_its_journal_does() {
+    let folder = Folder::new("stopped");
+    let path = folder.recording();
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=102, 19));
+    records.push(branch(2, 200));
+    records.extend(hours(2, 200..=201, 19));
+    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], false).unwrap();
+    let mut host = Deciding::everything(false);
+    let (writer, _, progress) = folder.write(0, &mut host);
+    assert_eq!(progress, Progress::Waiting);
+    drop(writer);
+    let held = newest(&path);
+    assert_eq!(recorded(&held), 3);
+    assert!(held.records.cursors.iter().all(|cursor| !cursor.finished), "the capture is under way");
+
+    let (mut writer, mut journal, progress) = folder.write(0, &mut host);
+    assert_eq!(progress, Progress::Waiting);
+    assert!(!journal.producing().unwrap());
+    writer.finish_stopped(&mut journal, &mut host, "the collector ended before finishing this file").unwrap();
+    assert!(writer.finished() && folder.segments().is_empty());
+    let written = newest(&path);
+    assert_eq!(recorded_hours(&written, 2), [200, 201]);
+    let [stop] = written.records.stops.as_slice() else {
+        panic!("{:?}", written.records.stops);
+    };
+    assert_eq!((stop.branch, stop.last_hour, stop.capture), (2, Some(201), 0));
+    assert!(written.records.cursors.iter().rev().find(|cursor| cursor.capture == 0).is_some_and(|cursor| cursor.finished));
+}
+
+mod definitions {
+    use super::*;
+
+    const FIRST: Hour = 100;
+
+    const SPAN: i32 = 720;
+
+    const LEVEL: recorder_derive_framework::framework::definitions::Define =
+        recorder_derive_framework::framework::definitions::Define { section: "NTest", name: "LEVEL", form: recorder_derive_framework::framework::definitions::Form::Int32 };
+
+    const PACK: &[u8] = b"7";
+
+    fn levels(facts: &recorder_derive_framework::framework::Facts, _: &Identity, _: &[recorder_derive_framework::framework::Definition]) -> recorder_derive_framework::framework::Definitions {
+        let mut pack = vec![0; facts.length as usize];
+        let level = facts.read_at(0, &mut pack).ok().and_then(|()| std::str::from_utf8(&pack).ok()?.parse::<i64>().ok()).ok_or_else(|| "not a level".to_owned());
+        recorder_derive_framework::framework::Definitions::read_none().with_define(LEVEL, level)
+    }
+
+    fn level_table() -> (usize, usize) {
+        let kinds = schema().unwrap();
+        let derived = recorder_derive::writers().keyed();
+        let summarized: Vec<usize> = replay_recording::summaries::registry().unwrap().iter().map(|(table, _)| *table).collect();
+        let logs = replay_data::rows::logs();
+        let keeps = replay_recording::schema::keeps_last();
+        (0..kinds.len())
+            .rev()
+            .filter(|&table| ![TableId::Campaign.index(), TableId::Clock.index()].contains(&table) && !derived.contains(&table) && !summarized.contains(&table) && !logs[table] && !keeps[table])
+            .find_map(|table| kinds[table].iter().position(|&kind| kind == replay_columnar::state::Kind::U64).map(|column| (table, column)))
+            .expect("a state table with a U64 column")
+    }
+
+    struct Leveled {
+        table: &'static [recorder_derive_framework::framework::Output],
+        column: usize,
+        columns: usize,
+    }
+
+    impl recorder_derive_framework::framework::Writer for Leveled {
+        fn name(&self) -> &'static str {
+            "Leveled"
+        }
+
+        fn version(&self) -> u32 {
+            1
+        }
+
+        fn tables(&self) -> &'static [recorder_derive_framework::framework::Output] {
+            self.table
+        }
+
+        fn reads(&self) -> &'static [recorder_derive_framework::framework::Read] {
+            &[]
+        }
+
+        fn hourly(&self) -> bool {
+            true
+        }
+
+        fn definitions(&self) -> &'static [recorder_derive_framework::framework::Uses] {
+            &[recorder_derive_framework::framework::Uses { definition: recorder_derive_framework::framework::Definition::Define(LEVEL), required: true }]
+        }
+
+        fn start(&mut self) {}
+
+        fn hour(&mut self, hour: &recorder_derive_framework::framework::Hour<'_>, out: &mut recorder_derive_framework::framework::Rows) -> io::Result<()> {
+            use recorder_derive_framework::framework::Value as Set;
+            let level = hour.definitions().define(LEVEL.section, LEVEL.name).map_err(|why| invalid(why.to_owned()))?;
+            let mut cells = vec![Set::Unrecorded; self.columns];
+            cells[self.column] = Set::U64(level as u64 * 1_000_000 + hour.hour as u64);
+            out.set(self.table[0].table(), 0, cells);
+            Ok(())
+        }
+
+        fn save(&self, _: &mut Bytes) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn load(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn leveled(mut writers: recorder_derive_framework::framework::Writers) -> recorder_derive_framework::framework::Writers {
+        let (table, column) = level_table();
+        let columns = schema().unwrap()[table].len();
+        writers.push(Box::new(Leveled { table: Box::leak(Box::new([recorder_derive_framework::framework::Output::State(TableId::ALL[table])])), column, columns }));
+        writers.read_definitions_with(levels);
+        writers
+    }
+
+    fn offering(facts: bool) -> Deciding {
+        Deciding { facts: facts.then(|| PACK.to_vec()), ..Deciding::everything(true) }
+    }
+
+    fn open(path: &Path) -> RecordingFile {
+        let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(File::open(path).unwrap());
+        RecordingFile::open(read).unwrap()
+    }
+
+    fn assert_leveled(path: &Path, spans: i32) {
+        let file = open(path);
+        let dir = file.run_dir(RunId(0)).unwrap();
+        let (table, column) = level_table();
+        let at = dir.tables.iter().position(|held| held.spec.table == recording_format::TableId::from(TableId::ALL[table])).expect("the leveled table");
+        let column = dir.tables[at].spec.column(recording_format::Field::Value(column as u16)).expect("the leveled column");
+        for span in 0..spans {
+            let end = FIRST + (span + 1) * SPAN - 1;
+            let cells = recording_format::scan::column_at(&file, &dir, at, column, end).unwrap().unwrap_or_default();
+            let held: Vec<&recording_format::OwnedCell> = cells.iter().filter(|cell| !matches!(cell, recording_format::OwnedCell::Absent)).collect();
+            assert_eq!(held, [&recording_format::OwnedCell::Number(7_000_000 + i64::from(end))], "the leveled row at hour {end}");
+        }
+    }
+
+    fn write(folder: &Folder, host: &mut Deciding, stop: &dyn Fn() -> bool) -> Progress {
+        let mut writer = LiveWriter::open_with(&folder.recording(), SOURCE, 0, leveled(recorder_derive::writers())).unwrap();
+        let mut journal = Journal::open(&folder.journal(), 0);
+        journal.start(writer.segments()).unwrap();
+        writer.advance(&mut journal, host, stop).unwrap()
+    }
+
+    #[test]
+    fn a_killed_writer_reading_a_definition_takes_it_up_from_its_recording() {
+        let whole = Folder::new("defined-unbroken");
+        let folder = Folder::new("defined-killed");
+        let last = FIRST + 3 * SPAN + 49;
+        let mut records = vec![session(), branch(1, FIRST)];
+        records.extend(hours(1, FIRST..=last, 19));
+        records.push(detach(last));
+        for target in [&whole, &folder] {
+            fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+        }
+        assert_eq!(write(&whole, &mut offering(true), &|| false), Progress::Finished);
+        let expected = fs::read(whole.recording()).unwrap();
+        assert_leveled(&whole.recording(), 3);
+
+        let taken = std::cell::Cell::new(0_u32);
+        let stop = || {
+            taken.set(taken.get() + 1);
+            taken.get() >= 1_000
+        };
+        assert_eq!(write(&folder, &mut offering(true), &stop), Progress::Paused);
+        let killed = recorded(&newest(&folder.recording()));
+        assert!(killed > 0 && killed < (last - FIRST + 1) as u64, "killed part way: {killed} hours committed");
+        assert_eq!(write(&folder, &mut offering(false), &|| false), Progress::Finished);
+        let resumed = fs::read(folder.recording()).unwrap();
+        let differs = resumed.iter().zip(&expected).position(|(a, b)| a != b);
+        assert!(resumed == expected, "the resumed file is the unbroken one: {} bytes against {}, first differing at {differs:?}", resumed.len(), expected.len());
+    }
+
+    #[test]
+    fn a_writer_reading_a_definition_waits_for_facts_still_packing_and_derives_its_first_hours_with_them() {
+        let last = FIRST + SPAN + 49;
+        let mut records = vec![session(), branch(1, FIRST)];
+        records.extend(hours(1, FIRST..=last, 19));
+        records.push(detach(last));
+        let (whole, folder) = (Folder::new("packed-from-the-start"), Folder::new("packed-late"));
+        for target in [&whole, &folder] {
+            fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+        }
+        let write_all = |folder: &Folder, host: &mut Deciding| {
+            let mut writer = LiveWriter::open_with(&folder.recording(), SOURCE, 0, leveled(recorder_derive::writers())).unwrap();
+            let mut journal = Journal::open(&folder.journal(), 0);
+            journal.start(writer.segments()).unwrap();
+            let mut waits = 0;
+            while writer.advance(&mut journal, host, &|| false).unwrap() != Progress::Finished {
+                waits += 1;
+                assert!(waits < 100, "the facts landed and the writer still waits");
+            }
+            waits
+        };
+        assert_eq!(write_all(&whole, &mut offering(true)), 0);
+        let expected = fs::read(whole.recording()).unwrap();
+        let waits = write_all(&folder, &mut Deciding { packing: 5, ..offering(true) });
+        assert!(waits > 0, "the first hour waits while the session's facts are packed");
+        let written = fs::read(folder.recording()).unwrap();
+        let differs = written.iter().zip(&expected).position(|(a, b)| a != b);
+        assert!(written == expected, "the first hours are derived with the facts packed after them: {} bytes against {}, first differing at {differs:?}", written.len(), expected.len());
+        assert_leveled(&folder.recording(), 1);
+    }
+
+    fn facts_file(folder: &Folder, pack: &[u8]) -> PathBuf {
+        let Spooled::SessionStart(start) = session() else { unreachable!("the session's start") };
+        let path = folder.0.join(crate::campaign::SESSION_FACTS_FILE);
+        fs::write(&path, crate::campaign::encode_session_facts(&start.identity, pack).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_writer_reading_a_definition_taken_over_reads_the_recording_s_facts_or_the_repacked_file() {
+        let last = FIRST + 3 * SPAN + 49;
+        let mut records = vec![session(), branch(1, FIRST)];
+        records.extend(hours(1, FIRST..=last, 19));
+        records.push(detach(last));
+        let taken = std::cell::Cell::new(0_u32);
+        let stop = || {
+            taken.set(taken.get() + 1);
+            taken.get() >= 1_000
+        };
+        let late = FIRST + 2 * SPAN + 100;
+        for arrives in [None, Some(late)] {
+            let (whole, folder) = (Folder::new("taken-over-unbroken"), Folder::new("taken-over"));
+            for target in [&whole, &folder] {
+                fixtures::write_journal(&target.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
+            }
+            let by_file = |folder: &Folder, pack: &[u8]| Deciding { facts_file: Some(facts_file(folder, pack)), facts_after: arrives, ..Deciding::everything(true) };
+            assert_eq!(write(&whole, &mut by_file(&whole, PACK), &|| false), Progress::Finished);
+            let expected = fs::read(whole.recording()).unwrap();
+
+            taken.set(0);
+            assert_eq!(write(&folder, &mut by_file(&folder, PACK), &stop), Progress::Paused);
+            let killed = recorded(&newest(&folder.recording()));
+            assert!(killed > 0 && killed < (last - FIRST + 1) as u64, "stopped part way: {killed} hours committed");
+            assert_eq!(open(&folder.recording()).fact(SESSION_FACTS).unwrap().is_none(), arrives.is_some());
+            let repacked = if arrives.is_some() { PACK } else { b"9".as_slice() };
+            assert_eq!(write(&folder, &mut by_file(&folder, repacked), &|| false), Progress::Finished);
+            let resumed = fs::read(folder.recording()).unwrap();
+            let differs = resumed.iter().zip(&expected).position(|(a, b)| a != b);
+            assert!(resumed == expected, "facts arriving {arrives:?}: the taken-over file is the unbroken one: {} bytes against {}, first differing at {differs:?}", resumed.len(), expected.len());
+            if arrives.is_none() {
+                assert_leveled(&folder.recording(), 3);
+            }
+        }
+    }
+}
+

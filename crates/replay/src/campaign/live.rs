@@ -9,6 +9,7 @@ use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_
 use recording_format::{CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
 use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, HourWriter, NoForms, Settings as HourSettings, records};
+pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
     envelope,
     leaf::{Reader, Writer as Bytes},
@@ -828,6 +829,7 @@ impl LiveWriter {
         let taken = revision_of(recording.revision());
         let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(NoForms))?;
         let ResumeState { source, capture, at, saved, identity, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
+        let mut refused = None;
         let saved = match saved {
             Saved::No => None,
             Saved::This => Some(taken),
@@ -869,14 +871,27 @@ impl LiveWriter {
                 return Err(invalid(format!("{}: its resume state and its run under way differ", self.path.display())));
             }
             let through = open.next - 1;
-            writer.rebuild(&recording, &mut self.store)?;
-            self.adapter.load(&adapter)?;
-            self.writers.start_run();
-            self.writers.load(&writers, &mut self.store)?;
-            self.writers.prime(&self.store, entry.branch, through);
             let hours = u32::try_from(through - entry.first_hour + 1).map_err(|_| invalid("A run taken up ends before it begins"))?;
-            self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: entry.first_hour, hours, skipped: false, started: true });
-            self.started = Some(entry);
+            match writer.rebuild(&recording, &mut self.store) {
+                Ok(()) => {
+                    self.adapter.load(&adapter)?;
+                    self.writers.start_run();
+                    self.writers.load(&writers, &mut self.store)?;
+                    self.writers.prime(&self.store, entry.branch, through);
+                    self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: entry.first_hour, hours, skipped: false, started: true });
+                    self.started = Some(entry);
+                }
+                Err(error) if not_continued(&error) => {
+                    self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: entry.first_hour, hours, skipped: true, started: false });
+                    refused = Some(RecoveryNote {
+                        session: self.begun.as_ref().map(|(_, session)| session.id),
+                        segment: at.segment,
+                        valid_bytes: 0,
+                        reason: format!("{error}; its run ends at hour {through}, and the hours after it until the next run are not recorded"),
+                    });
+                }
+                Err(error) => return Err(error),
+            }
         }
         drop(recording);
         self.catching = (at.read > 0).then_some(Catching { to: at });
@@ -889,6 +904,15 @@ impl LiveWriter {
             )));
         }
         self.file = Some(writer);
+        if let Some(note) = refused {
+            self.pending.notes.push(note);
+            let chunk = records_chunk(&self.pending, &[])?;
+            let resume = self.resume_state(at, false)?;
+            let file = self.file.as_mut().expect("taken up");
+            records::append(file.file(), &chunk)?;
+            file.finish_run(&resume)?;
+            self.pending = Records::default();
+        }
         Ok(())
     }
 
