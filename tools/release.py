@@ -1059,19 +1059,22 @@ def verification_text(version, public_key, packages):
     return "\n".join(lines) + "\n"
 
 
-def verify_packages(folder, chosen, out, signed_setup):
+def verify_packages(folder, out, signed_setup):
     """The candidate checked again with its signed setup opened and every installed file compared."""
-    pr.verify(folder, out, {WINDOWS: signed_setup}, allow_fixtures=chosen.get("fixture", False))
+    pr.verify(folder, out, {WINDOWS: signed_setup})
 
 
 def publish(args):
     clock = Clock()
-    repo, channel = repository(), args.channel
+    channel = args.channel
     draft = args.draft or channel == "preview"
     if args.public_key and not draft:
         raise Refused("--public-key stands in for the apps' key in a draft only.")
     folder = Path(args.candidate)
     chosen = pr.read_candidate(folder)
+    if chosen.get("fixture"):
+        raise Refused("The candidate was packed from unpinned fixture inputs, which never publish.")
+    repo = repository()
     if chosen["commit"] != args.commit or (args.version and chosen["version"] != args.version):
         raise Refused(f"The candidate is {chosen['version']} of {chosen['commit'][:12]}, not the "
                       f"{args.version or 'release'} of {args.commit[:12]} that was resolved.")
@@ -1094,9 +1097,7 @@ def publish(args):
             raise Refused(f"The candidate is for {chosen['channel']}, not {channel}.")
         if chosen["feed"] != feed_url(channel, repo):
             raise Refused(f"The candidate's apps read the feed at {chosen['feed']}, not {feed_url(channel, repo)}.")
-        if chosen.get("fixture") and not getattr(args, "allow_fixtures", False):
-            raise Refused("The candidate was packed from unpinned fixture inputs, which never publish.")
-        problems = pr.candidate_problems(folder, chosen, index, allow_fixtures=chosen.get("fixture", False))
+        problems = pr.candidate_problems(folder, chosen, index)
         if problems:
             raise Refused("The candidate does not hold together:\n" + "\n".join(f"- {problem}" for problem in problems))
         packages = {}
@@ -1133,7 +1134,7 @@ def publish(args):
         for platform, path in packages.items():
             say(f"Verified {path.name}: signed by key {verify_signature(path, signatures[platform], version, public_key)} "
                 f"for version {version}.")
-        verify_packages(folder, chosen, work / "smoke", packages[WINDOWS])
+        verify_packages(folder, work / "smoke", packages[WINDOWS])
         (dist / "SHA256SUMS").write_text(sums_text(packages.values()), encoding="utf-8", newline="\n")
     date = datetime.datetime.now(datetime.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     with clock.step("Notes and feeds"):
