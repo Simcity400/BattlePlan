@@ -1,0 +1,39 @@
+[package]
+name = "recorder-forms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+dataset.workspace = true
+native-air.workspace = true
+native-economy.workspace = true
+native-intelligence.workspace = true
+native-land.workspace = true
+native-naval.workspace = true
+native-players.workspace = true
+native-politics.workspace = true
+native-production.workspace = true
+native-research.workspace = true
+native-wars.workspace = true
+native-world.workspace = true
+recording-format.workspace = true
+recording-writer.workspace = true
+replay-columnar.workspace = true
+replay-data.workspace = true
+widget-core.workspace = true
+
+[dev-dependencies]
+bake = { workspace = true, features = ["test-support"] }
+dataset = { workspace = true, features = ["test-support"] }
+fold-shapes.workspace = true
+proptest.workspace = true
+recording.workspace = true
+
+[lints]
+workspace = true

@@ -85,6 +85,16 @@ pub trait Fold: Send {
     fn state(&self) -> Arc<State> {
         Arc::new(self.shown().clone())
     }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let _ = out;
+        false
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let _ = records;
+        Err("this fold keeps no state it can hand over".to_owned())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -596,6 +606,15 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn state(&self) -> Arc<State> {
         self.fold.state()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.fold.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.own = None;
+        self.fold.import(records)
     }
 }
 
