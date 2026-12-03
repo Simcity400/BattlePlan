@@ -433,9 +433,30 @@ pub fn holders(recording: &Recording, timeline: &Timeline) -> io::Result<Holders
     }
     out.unknown.sort_unstable_by_key(|(first, ..)| *first);
     for runs in out.tags.values_mut() {
-        *runs = merged(std::mem::take(runs));
+        *runs = merged(one_at_a_time(std::mem::take(runs)));
     }
     Ok(out)
+}
+
+fn one_at_a_time(mut runs: Vec<HolderRun>) -> Vec<HolderRun> {
+    runs.sort_unstable_by_key(|run| (run.first, run.last));
+    if runs.windows(2).all(|pair| pair[0].last < pair[1].first) {
+        return runs;
+    }
+    let rank = |run: &HolderRun| match run.holder {
+        Holder::Found { id, .. } => (0u8, id),
+        Holder::Unresolved => (1u8, 0),
+    };
+    let mut edges: Vec<i64> = runs.iter().flat_map(|run| [i64::from(run.first), i64::from(run.last) + 1]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    edges
+        .windows(2)
+        .filter_map(|pair| {
+            let held = runs.iter().filter(|run| i64::from(run.first) <= pair[0] && pair[0] <= i64::from(run.last)).min_by_key(|&run| rank(run))?;
+            Some(HolderRun { first: pair[0] as i32, last: (pair[1] - 1) as i32, ..*held })
+        })
+        .collect()
 }
 
 fn merged(mut runs: Vec<HolderRun>) -> Vec<HolderRun> {

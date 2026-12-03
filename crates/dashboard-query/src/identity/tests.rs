@@ -18,6 +18,14 @@ fn a_tag_that_changes_holder_starts_a_new_run_and_segment() {
 }
 
 #[test]
+fn two_holders_of_a_tag_at_once_show_the_lowest_linked_id_as_the_one_holder() {
+    const REBEL: Holder = Holder::Found { slot: 9, id: 3 };
+    let runs = merged(one_at_a_time(vec![run(100, 129, GER), run(110, 139, REBEL), run(105, 114, Holder::Unresolved), run(140, 149, Holder::Unresolved)]));
+    assert_eq!(runs, vec![run(100, 109, GER), run(110, 139, REBEL), run(140, 149, Holder::Unresolved)]);
+    assert_eq!(one_at_a_time(vec![run(110, 119, GER_AFTER), run(100, 109, GER)]), vec![run(100, 109, GER), run(110, 119, GER_AFTER)]);
+}
+
+#[test]
 fn the_same_holder_across_a_load_into_a_recorded_hour_is_one_run() {
     let runs = merged(vec![run(200, 299, GER), run(100, 199, GER)]);
     assert_eq!(runs, vec![run(100, 299, GER)]);
