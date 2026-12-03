@@ -651,6 +651,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                                     low: 0.0,
                                     high: f.live_pulse_opacity,
                                     period: crate::pose::seconds(f.pulse_ms),
+                                    phase: 0.0,
                                     only_playing: true,
                                 });
                                 out.b.rect(key.child("halo"), halo, &RectStyle::fill(dot_ink).radius(halo.width()));

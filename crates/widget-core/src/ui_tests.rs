@@ -2,7 +2,7 @@ use scene_marks::{Fades, Point, Rect, Role, Scene, Tween};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 
 use crate::body::{Action, Body, Failure, Refusal, Retry, Span, Subject};
-use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Rest, Skeleton};
+use crate::family::{Button, Family, Hit, Input, Intent, Mods, Nav, Rest};
 use crate::frame::{self, CountryChip, FrameContent, FrameControl, TimeChip, ViewSwitch};
 use crate::list::{ListEvent, ListRules, ListState, Rows};
 use crate::out::{Axis, AxisKey, Moving, Out, Target};
@@ -151,7 +151,7 @@ fn state(body: &Body) -> (Vec<String>, Vec<Target<()>>, bool) {
     let mut out: Out<()> = Out::new();
     let text = body.text(&subject());
     let rect = Rect::new(12.0, 38.0, 588.0, 390.0);
-    states::marks(body, &text, Skeleton::Rows, rect, &cx, &mut out);
+    states::marks(body, &text, rect, &cx, &mut out);
     let (build, picture) = out.finish();
     let mut scene = Scene::new();
     scene.reconcile(build, Fades::NONE);
@@ -170,33 +170,40 @@ fn every_body_state_draws_its_sentence_and_offers_its_actions() {
     assert!(targets.contains(&Target::Action(Action::Retry(Retry::Stream))), "failed always offers retry");
 
     let (spoken, _, hatched) = state(&Body::NotRecorded { reason: Some("spy table absent".into()), span: Some(Span { first: 100, last: 200 }) });
-    assert!(spoken.iter().any(|s| s.starts_with("Not recorded at this time.")));
-    assert!(hatched, "not recorded hatches the body");
+    assert!(spoken.iter().any(|s| s.starts_with("Recording gap · ")), "{spoken:?}");
+    assert!(hatched, "a recording gap hatches the body");
 
-    let (spoken, targets, hatched) = state(&Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) });
-    assert!(spoken.iter().any(|s| s.starts_with("This time is outside the recording.")));
-    assert!(targets.contains(&Target::Action(Action::ChangeTime)));
-    assert!(!hatched, "outside is not missing data");
-
-    let refusal = Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() };
-    let (spoken, targets, _) = state(&Body::Refused { refusal });
-    assert!(spoken.iter().any(|s| s.starts_with("Convoy routes can’t be shown.")));
-    assert!(targets.iter().any(|t| matches!(t, Target::Action(Action::Details { .. }))));
-
-    let (spoken, _, _) = state(&Body::NotApplicable { reason: "Estrel has no navy at this time.".into() });
-    assert_eq!(spoken, vec!["Estrel has no navy at this time.".to_owned()]);
+    let missing = [
+        Body::NotRecorded { reason: Some("spy table absent".into()), span: None },
+        Body::OutsideRecording { covers: Some(Span { first: 0, last: 1000 }) },
+        Body::Refused { refusal: Refusal { subject: Some("convoy routes".into()), cause: None, reason: "Routes are drawn only for vanilla seas.".into(), detail: "sea zone table".into() } },
+        Body::NotApplicable { reason: "Estrel has no navy at this time.".into() },
+    ];
+    for body in missing {
+        let (spoken, targets, hatched) = state(&body);
+        assert_eq!(spoken, vec!["Data missing".to_owned()], "{body:?}");
+        assert_eq!(targets, vec![Target::Action(Action::ChangeTime)], "a pinned widget offers only to change time: {body:?}");
+        assert!(!hatched, "missing data is never a hatched box: {body:?}");
+    }
 
     let (spoken, _, hatched) = state(&Body::Empty { reason: crate::body::EmptyReason::Nothing { message: None, partial: true } });
-    assert!(spoken[0].starts_with("No battles yet."));
-    assert!(hatched, "a partly recorded period shows the hatch swatch");
+    assert_eq!(spoken, vec!["No battles yet.".to_owned()]);
+    assert!(!hatched, "an empty period draws no partial swatch");
 
     let (spoken, targets, _) = state(&Body::Choose { choice: crate::body::Choice::Country { prompt: None } });
     assert_eq!(spoken[0], "Choose a country to see its naval losses.");
     assert!(targets.contains(&Target::Action(Action::ChooseCountry)));
 
     let (spoken, targets, _) = state(&Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: true });
-    assert_eq!(spoken, vec!["Loading naval losses…".to_owned()]);
-    assert!(targets.is_empty());
+    assert!(spoken.is_empty() && targets.is_empty(), "loading says no word: {spoken:?}");
+    let k = kit();
+    let cx = Ctx::new(&k.tokens, &k.styles, &k.text, 0);
+    let mut out: Out<()> = Out::new();
+    let loading = Body::Loading { label: crate::body::LoadingLabel::Loading, label_shown: false };
+    states::marks(&loading, &loading.text(&subject()), Rect::new(12.0, 38.0, 588.0, 390.0), &cx, &mut out);
+    let phases: Vec<f32> = out.picture().pulses.iter().map(|p| p.phase).collect();
+    assert_eq!(phases.len(), k.styles.frame.busy_dot_count as usize, "one pulse a dot, the same for every family");
+    assert!(phases.windows(2).all(|w| w[1] > w[0]) && phases.iter().all(|p| (0.0..1.0).contains(p)), "the dots pulse one after another: {phases:?}");
 
     for picture in [Body::Picture, Body::Waiting, Body::Held { since: 5 }] {
         let (spoken, targets, _) = state(&picture);
@@ -319,8 +326,6 @@ impl Family for Dot {
     type Layout = ();
     type Target = u8;
     type Hover = ();
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(_: &(), _: Option<&()>, _: &(), _: Rect, _: &Ctx<'_>) {}
 
@@ -457,8 +462,6 @@ impl Family for Lit {
     type Target = u8;
     type Hover = ();
 
-    const SKELETON: Skeleton = Skeleton::Rows;
-
     fn layout(_: &(), _: Option<&()>, _: &bool, _: Rect, _: &Ctx<'_>) {}
 
     fn marks(_: &(), _: &(), on: &bool, cx: &Ctx<'_>, out: &mut Out<u8>) {
@@ -554,8 +557,6 @@ impl<const D: u8> Family for Mutant<D> {
     type Layout = MutantLayout;
     type Target = u8;
     type Hover = ();
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(_: &(), _: Option<&()>, _: &MutantState, body: Rect, _: &Ctx<'_>) -> MutantLayout {
         MutantLayout { kept: false, width: body.width(), stamp: scene_marks::Stamp::fresh() }
@@ -664,8 +665,6 @@ impl<const HAND: bool> Family for Stolen<HAND> {
     type Layout = (Rect, scene_marks::Stamp);
     type Target = u8;
     type Hover = ();
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(_: &(), _: Option<&()>, _: &bool, body: Rect, _: &Ctx<'_>) -> (Rect, scene_marks::Stamp) {
         (body, scene_marks::Stamp::fresh())
@@ -815,7 +814,7 @@ fn declarations() -> Vec<(&'static str, Declare)> {
             out.moving(Moving { key: Key::of("m"), x: 1.0, y: 2.0, offset: 0.0, glide: true, axis: Some((AxisKey(Key::of("x")), 1.0)), opacity: 1.0 });
         }),
         ("pulse", |out| {
-            out.pulse(Pulse { key: Key::of("p"), low: 0.4, high: 1.0, period: 1.0, only_playing: true });
+            out.pulse(Pulse { key: Key::of("p"), low: 0.4, high: 1.0, period: 1.0, phase: 0.0, only_playing: true });
         }),
         ("axis", |out| out.axis(Axis { key: AxisKey(Key::of("x")), span: 200.0, target: 50.0, data: Tween::new(40.0, 45.0) })),
         ("domain", |out| out.domain(Domain { key: AxisKey(Key::of("y")), target: (0.0, 10.0), data: Tween::new((0.0, 8.0), (0.0, 9.0)) })),
@@ -905,7 +904,7 @@ fn a_pulse_that_runs_while_paused_is_declared_once_and_waves_by_the_clock_inside
     let mut out: Out<u8> = Out::new();
     out.begin();
     out.begin_body(0.5);
-    out.pulse(Pulse { key: Key::of("skeleton"), low: 0.4, high: 1.0, period: 1.0, only_playing: false });
+    out.pulse(Pulse { key: Key::of("skeleton"), low: 0.4, high: 1.0, period: 1.0, phase: 0.0, only_playing: false });
     out.b.rect(Key::of("bone"), Rect::new(0.0, 0.0, 10.0, 10.0), &scene_marks::RectStyle::fill(scene_marks::Color::hex(0x123456)));
     assert!(out.picture().pulses.iter().all(|p| p.high <= 0.5 && p.low <= 0.2), "{:?}", out.picture().pulses);
     let mut scene = Scene::new();
@@ -1101,8 +1100,6 @@ impl Family for Counted {
     type Target = u8;
     type Hover = ();
 
-    const SKELETON: Skeleton = Skeleton::Rows;
-
     fn layout(_: &Count, _: Option<&Count>, _: &(), _: Rect, _: &Ctx<'_>) {}
 
     fn marks(_: &Count, _: &(), _: &(), _: &Ctx<'_>, _: &mut Out<u8>) {}
@@ -1186,8 +1183,6 @@ impl Family for Stilled {
     type Layout = ();
     type Target = u8;
     type Hover = ();
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(_: &(), _: Option<&()>, _: &(), _: Rect, _: &Ctx<'_>) {}
 
@@ -1363,8 +1358,6 @@ impl Family for Glide {
     type Target = u8;
     type Hover = Option<Hit<u8>>;
 
-    const SKELETON: Skeleton = Skeleton::Rows;
-
     fn layout(_: &(), _: Option<&()>, _: &Option<Hit<u8>>, body: Rect, _: &Ctx<'_>) -> Rect {
         body
     }
@@ -1431,8 +1424,6 @@ impl Family for Stacked {
     type Layout = Rect;
     type Target = u8;
     type Hover = Option<Hit<u8>>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(_: &(), _: Option<&()>, _: &StackedState, body: Rect, _: &Ctx<'_>) -> Rect {
         body
@@ -1554,8 +1545,6 @@ impl Family for Taps {
     type Target = u8;
     type Hover = ();
 
-    const SKELETON: Skeleton = Skeleton::Rows;
-
     fn layout(_: &(), _: Option<&()>, _: &TapsState, body: Rect, _: &Ctx<'_>) -> Rect {
         body
     }
@@ -1664,8 +1653,6 @@ impl<const ONCE: bool> Family for Settles<ONCE> {
     type Target = u8;
     type Hover = ();
 
-    const SKELETON: Skeleton = Skeleton::Rows;
-
     fn layout(_: &(), _: Option<&()>, _: &u8, _: Rect, _: &Ctx<'_>) {}
 
     fn marks(_: &(), _: &(), _: &u8, _: &Ctx<'_>, _: &mut Out<u8>) {}
@@ -1719,8 +1706,6 @@ impl<const MODE: u8> Family for RestLoop<MODE> {
     type Layout = (Rect, scene_marks::Stamp);
     type Target = u8;
     type Hover = Option<u8>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(_: &(), _: Option<&()>, _: &Option<u8>, body: Rect, _: &Ctx<'_>) -> (Rect, scene_marks::Stamp) {
         (body, scene_marks::Stamp::fresh())
@@ -1814,8 +1799,6 @@ impl Family for Colliding {
     type Target = u8;
     type Hover = ();
 
-    const SKELETON: Skeleton = Skeleton::Rows;
-
     fn layout(_: &Count, _: Option<&Count>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
         body
     }
@@ -1896,8 +1879,6 @@ impl Family for ZoomProbe {
     type Layout = ZoomLayout;
     type Target = u8;
     type Hover = ();
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(_: &Count, _: Option<&Count>, _: &(), body: Rect, cx: &Ctx<'_>) -> ZoomLayout {
         ZoomLayout { row_height: cx.styles.table.row_height.normal, accent: cx.ink(scene_style::ColourRole::Accent), body }
@@ -1986,8 +1967,6 @@ impl Family for Opener {
     type Layout = Rect;
     type Target = u8;
     type Hover = ();
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(_: &(), _: Option<&()>, _: &(), body: Rect, _: &Ctx<'_>) -> Rect {
         body

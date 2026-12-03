@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::Cell;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Rows, Shown, Skeleton, TextValue};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Rows, Shown, TextValue};
 
 use crate::lanes::facts;
 use crate::lanes::layout::{self, LaneTarget, LanesLayout, LanesState};
@@ -22,8 +22,6 @@ impl Family for HeatLanes {
     type Layout = LanesLayout;
     type Target = LaneTarget;
     type Hover = Option<LaneTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>) -> LanesLayout {
         layout::layout(model, next, state, body, cx)

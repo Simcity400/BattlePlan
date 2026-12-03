@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::Cell;
 use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton, TextValue};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, TextValue};
 
 use crate::facts;
 use crate::layout::{self, BarTarget, BarsLayout, BarsState, Mark, cell, name_of};
@@ -19,8 +19,6 @@ impl Family for Bars {
     type Layout = BarsLayout;
     type Target = BarTarget;
     type Hover = Option<BarTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn retime(_: &BarsModel, _: &BarsLayout, hour: i32) -> Option<crate::model::BarsDelta> {
         Some(crate::model::BarsDelta { hour: Some(hour), ..crate::model::BarsDelta::default() })

@@ -205,23 +205,28 @@ impl<T: Copy> From<T> for Tween<T> {
 pub struct Wave {
     pub low: f32,
     pub period: f32,
+    pub phase: f32,
 }
 
 impl Wave {
     pub fn between(low: f32, high: f32, period: f32) -> Self {
-        Self { low: if high > 0.0 { (low / high).clamp(0.0, 1.0) } else { 1.0 }, period }
+        Self { low: if high > 0.0 { (low / high).clamp(0.0, 1.0) } else { 1.0 }, period, phase: 0.0 }
+    }
+
+    pub fn phased(self, phase: f32) -> Self {
+        Self { phase: phase.rem_euclid(1.0), ..self }
     }
 
     pub fn at(self, opacity: f32, clock: f32) -> f32 {
         if !(self.period > 0.0) {
             return opacity;
         }
-        let dip = ((clock / self.period).rem_euclid(1.0) * std::f32::consts::PI).sin();
+        let dip = ((clock / self.period + self.phase).rem_euclid(1.0) * std::f32::consts::PI).sin();
         opacity * (1.0 - (1.0 - self.low) * dip * dip)
     }
 
     pub(crate) fn same(a: Option<Wave>, b: Option<Wave>) -> bool {
-        let bits = |w: Option<Wave>| w.map(|w| [w.low.to_bits(), w.period.to_bits()]);
+        let bits = |w: Option<Wave>| w.map(|w| [w.low.to_bits(), w.period.to_bits(), w.phase.to_bits()]);
         bits(a) == bits(b)
     }
 }

@@ -6,7 +6,7 @@ use scene_style::{ColourRole, RadiusRole, RampKind, StrokeRole};
 
 use crate::ctx::{Ctx, baseline};
 use crate::fixed::Fixed;
-use crate::format::{Format, Formatted, Look, format_shown};
+use crate::format::{Format, Formatted, format_shown};
 use crate::out::Out;
 
 pub fn ramp_id(kind: RampKind) -> RampId {
@@ -39,52 +39,24 @@ pub fn focus_ring<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, cx: &
     );
 }
 
-pub fn partial_tab<T: Hash + Clone>(out: &mut Out<T>, key: Key, x: f32, middle: f32, cx: &Ctx<'_>) -> f32 {
-    let t = &cx.styles.table;
-    let r = Rect::from_size(x, (middle - f32::midpoint(t.partial_tab_h, 0.0)).round(), t.partial_tab_w, t.partial_tab_h);
-    out.b.hatch(key, r, &hatch(cx, cx.radius(RadiusRole::Mark).min(t.partial_tab_w)));
-    t.partial_tab_w
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct MissingStub {
-    pub hatch: Option<Rect>,
     pub words: Option<(f32, ShapedText, Color)>,
     pub extent: Rect,
 }
 
 pub fn missing_stub(slot: Rect, label: &Formatted, right: bool, cx: &Ctx<'_>) -> MissingStub {
     let m = &cx.styles.missing;
-    let width = slot.width().max(0.0);
-    if label.look == Look::NotApplicable {
-        let t = cx.shape(&label.drawn, m.not_applicable_font, Some(width));
-        let x = if right { slot.x1 - t.width } else { slot.x0 };
-        let extent = Rect::new(x, slot.y0, x + t.width, slot.y1);
-        return MissingStub { hatch: None, words: Some((x, t, cx.ink(m.not_applicable_ink))), extent };
-    }
-    let stub = m.stub_width.min(width);
-    let h = m.stub_height.min(slot.height());
-    let words = cx.shape(&label.drawn, m.words_font, None);
-    let fits = width - stub - m.gap >= words.width;
-    let run = if fits { stub + m.gap + words.width } else { stub };
-    let x0 = if right { slot.x1 - run } else { slot.x0 };
-    let r = Rect::from_size(x0, (slot.centre().y - f32::midpoint(h, 0.0)).round(), stub, h);
-    if fits {
-        let x = r.x1 + m.gap;
-        let extent = Rect::new(r.x0, slot.y0, x + words.width, slot.y1);
-        return MissingStub { hatch: Some(r), words: Some((x, words, cx.ink(m.words_ink))), extent };
-    }
-    MissingStub { hatch: Some(r), words: None, extent: r }
+    let t = cx.shape(&label.drawn, m.not_applicable_font, Some(slot.width().max(0.0)));
+    let x = if right { slot.x1 - t.width } else { slot.x0 };
+    let extent = Rect::new(x, slot.y0, x + t.width, slot.y1);
+    MissingStub { words: Some((x, t, cx.ink(m.not_applicable_ink))), extent }
 }
 
 pub fn missing<T: Hash + Clone>(out: &mut Out<T>, key: Key, slot: Rect, label: &Formatted, right: bool, cx: &Ctx<'_>) -> Rect {
     let stub = missing_stub(slot, label, right, cx);
-    if let Some(r) = stub.hatch {
-        out.b.hatch(key, r, &hatch(cx, cx.radius(cx.styles.missing.stub_radius)));
-    }
     if let Some((x, t, ink)) = &stub.words {
-        let k = if stub.hatch.is_some() { key.child("words") } else { key };
-        out.b.text(k, Point::new(x.round(), baseline(slot.y0, slot.height(), t)), t, *ink);
+        out.b.text(key, Point::new(x.round(), baseline(slot.y0, slot.height(), t)), t, *ink);
     }
     stub.extent
 }

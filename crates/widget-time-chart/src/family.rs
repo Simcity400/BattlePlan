@@ -2,7 +2,7 @@ use scene_marks::{Point as Point2, Rect};
 use widget_core::list::ListRules;
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, Tooltip};
-use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, Skeleton, TextValue};
+use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, TextValue};
 
 use crate::facts::{said_at, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom, formatted};
@@ -17,8 +17,6 @@ impl Family for TimeChart {
     type Layout = ChartLayout;
     type Target = ChartTarget;
     type Hover = (Option<ChartTarget>, Option<i32>, Option<f32>, Option<f32>);
-
-    const SKELETON: Skeleton = Skeleton::Lines;
 
     fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &ChartState, body: Rect, cx: &Ctx<'_>) -> ChartLayout {
         layout::layout(model, next, state, body, cx)

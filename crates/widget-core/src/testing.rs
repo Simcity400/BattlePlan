@@ -663,7 +663,7 @@ mod tests {
     use super::{MonoMeasure, Poke, poke};
     use crate::body::{Body, Subject};
     use crate::ctx::Ctx;
-    use crate::family::{Family, Input, Intent, Skeleton};
+    use crate::family::{Family, Input, Intent};
     use crate::frame::FrameContent;
     use crate::out::Out;
     use crate::panel::Panel;
@@ -677,8 +677,6 @@ mod tests {
         type Layout = ();
         type Target = u8;
         type Hover = ();
-
-        const SKELETON: Skeleton = Skeleton::Rows;
 
         fn layout(_: &(), _: Option<&()>, _: &Vec<String>, _: Rect, _: &Ctx<'_>) {}
 
