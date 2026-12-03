@@ -13,7 +13,7 @@ pub fn tenures(reader: &Reader, line: &Line) -> Tenures {
     }
 }
 
-fn refused(refusal: Refusal) -> String {
+pub fn refused(refusal: Refusal) -> String {
     match refusal {
         Refusal::Refused { name, detail } => format!("{name}: {detail}"),
         other => format!("{other:?}"),

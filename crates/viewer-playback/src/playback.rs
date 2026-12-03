@@ -1,6 +1,6 @@
 use std::{io, sync::Arc};
 
-use crate::{map_binding::MapBinding, map_source::{Current, gap_reason}};
+use crate::{map_binding::MapBinding, map_source::{Current, ReaderRosters, gap_reason}, on_reader::{Held, OnReader}};
 use replay::campaign::{HourCursor, Replay, SeekResult};
 use replay_data::{BranchId, Hour, SessionId, rows::TableId};
 use replay_frame::{frame::DecodedFrame, frame::TableView};
@@ -34,7 +34,8 @@ impl viewer_counters_naval::air_missions::AirPasses for AirRosters {
 }
 
 pub struct Playback {
-    replay: Arc<Replay>,
+    recording: Held,
+    reader_rosters: Option<ReaderRosters>,
     rosters: std::sync::Mutex<Option<(Arc<Sampler>, Arc<AirRosters>, Kept)>>,
     branch: BranchId,
     hour: Hour,
@@ -72,8 +73,23 @@ impl Playback {
             })?;
         let branch = first.id;
         let hour = first.first_hour;
-        Ok(Self {
-            replay,
+        Ok(Self::held(Held::Replay(replay), branch, hour, None))
+    }
+
+    pub fn reading(on: Arc<OnReader>) -> io::Result<Self> {
+        let branch = on.main();
+        let (hour, _) = on.range(branch).ok_or_else(|| unknown_branch(branch))?;
+        let binding = MapBinding::on_reader(&on);
+        let rosters = ReaderRosters::new(on.reader().clone(), on.choices().clone());
+        let mut playback = Self::held(Held::Reader(on), branch, hour, Some(rosters));
+        playback.map_binding = Some(binding);
+        Ok(playback)
+    }
+
+    fn held(recording: Held, branch: BranchId, hour: Hour, reader_rosters: Option<ReaderRosters>) -> Self {
+        Self {
+            recording,
+            reader_rosters,
             rosters: std::sync::Mutex::new(None),
             branch,
             hour,
@@ -85,25 +101,33 @@ impl Playback {
             map_failure: None,
             native_map: false,
             source_path: None,
-        })
+        }
     }
 
-    pub fn replay(&self) -> &Replay {
-        &self.replay
+    pub fn recording(&self) -> &Held {
+        &self.recording
+    }
+
+    pub fn replay(&self) -> Option<&Replay> {
+        self.recording.replay().map(|replay| &**replay)
+    }
+
+    pub fn older_format(&self) -> io::Result<&Arc<Replay>> {
+        self.recording.replay().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, OLDER_FORMAT_ONLY))
     }
 
     pub fn source(&self) -> Option<&Arc<dashboard_base::Source>> {
-        self.map_binding.as_ref().map(|binding| &binding.source)
+        self.map_binding.as_ref().and_then(|binding| binding.source.as_ref())
     }
 
     pub fn bind_map(&mut self, binding: Arc<MapBinding>) {
-        debug_assert!(Arc::ptr_eq(&binding.replay_handle(), &self.replay));
+        debug_assert_eq!(binding.replay_handle().as_ref().map(Arc::as_ptr), self.recording.replay().map(Arc::as_ptr));
         self.map_binding = Some(binding);
         self.map = None;
         self.map_failure = None;
         self.native_map = false;
         let held = match &self.current {
-            Current::Frame(frame) if leaves_map_to_native(frame, self.replay.capture_mode) => {
+            Current::Frame(frame) if leaves_map_to_native(frame, self.recording.capture_mode()) => {
                 Some((frame.branch, frame.hour))
             }
             _ => None,
@@ -130,7 +154,7 @@ impl Playback {
         let Some(binding) = &self.map_binding else {
             return Ok(());
         };
-        let opened = binding.open(Arc::clone(&self.replay));
+        let opened = binding.open(self.recording.replay());
         match opened {
             Ok(map) => self.map = Some(map),
             Err(error) if interrupted(&error) => return Err(error),
@@ -162,8 +186,8 @@ impl Playback {
         }
     }
 
-    pub fn replay_handle(&self) -> Arc<Replay> {
-        Arc::clone(&self.replay)
+    pub fn replay_handle(&self) -> Option<Arc<Replay>> {
+        self.recording.replay().cloned()
     }
 
     pub fn air_roster_source(&self) -> Option<Arc<replay_recording::columnar_natives::Natives>> {
@@ -180,7 +204,10 @@ impl Playback {
 
     fn rosters_entry(&self) -> (Arc<Sampler>, Arc<AirRosters>) {
         let source = self.air_roster_source();
-        let reading = self.map.as_ref().and_then(crate::map_source::MapSource::roster_reader);
+        let reading = match &self.recording {
+            Held::Reader(_) => self.reader_rosters.clone(),
+            Held::Replay(_) => self.map.as_ref().and_then(crate::map_source::MapSource::roster_reader),
+        };
         let mut held = self
             .rosters
             .lock()
@@ -193,9 +220,13 @@ impl Playback {
         }) {
             return (Arc::clone(sampler), Arc::clone(rosters));
         }
-        let (sampler, kept) = match reading {
-            Some(reading) => (Arc::new(Sampler::new(Arc::clone(&self.replay), Box::new(reading.clone()))), Kept::Reader(reading)),
-            None => (Arc::new(Sampler::today(Arc::clone(&self.replay), source)), Kept::Today),
+        let (sampler, kept) = match (reading, &self.recording) {
+            (Some(reading), held) => (Arc::new(Sampler::new(held.replay().cloned(), Box::new(reading.clone()))), Kept::Reader(reading)),
+            (None, Held::Replay(replay)) => (Arc::new(Sampler::today(Arc::clone(replay), source)), Kept::Today),
+            (None, Held::Reader(on)) => {
+                let reading = ReaderRosters::new(on.reader().clone(), on.choices().clone());
+                (Arc::new(Sampler::new(None, Box::new(reading.clone()))), Kept::Reader(reading))
+            }
         };
         let rosters = Arc::new(AirRosters(RosterHistory::of(Arc::clone(&sampler))));
         *held = Some((Arc::clone(&sampler), Arc::clone(&rosters), kept));
@@ -207,13 +238,15 @@ impl Playback {
     }
 
     pub fn sample_rosters_through(&self, frames: &crate::reader_frames::Frames) {
-        let sampler = Arc::new(Sampler::new(Arc::clone(&self.replay), Box::new(crate::map_source::ReaderRosters::of(frames))));
+        let sampler = Arc::new(Sampler::new(self.recording.replay().cloned(), Box::new(ReaderRosters::of(frames))));
         let rosters = Arc::new(AirRosters(RosterHistory::of(Arc::clone(&sampler))));
         *self.rosters.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((sampler, rosters, Kept::Window));
     }
 
     pub fn read_rosters_of(&self, entry: &viewer_layer_core::playhead_host::Entry) {
-        if let Some(sampler) = entry.rosters(&self.replay) {
+        if let Some(replay) = self.recording.replay()
+            && let Some(sampler) = entry.rosters(replay)
+        {
             let rosters = Arc::new(AirRosters(RosterHistory::of(Arc::clone(&sampler))));
             *self
                 .rosters
@@ -226,13 +259,8 @@ impl Playback {
         self.branch
     }
 
-    pub fn session(&self) -> SessionId {
-        self.replay
-            .branches
-            .iter()
-            .find(|branch| branch.id == self.branch)
-            .expect("selected branch belongs to replay")
-            .session
+    pub fn session(&self) -> Option<SessionId> {
+        self.recording.replay()?.branches.iter().find(|branch| branch.id == self.branch).map(|branch| branch.session)
     }
 
     pub fn hour(&self) -> Hour {
@@ -286,15 +314,17 @@ impl Playback {
     }
 
     pub fn range(&self, branch: BranchId) -> Option<(Hour, Hour)> {
-        let start = self
-            .replay
+        let replay = match &self.recording {
+            Held::Replay(replay) => replay,
+            Held::Reader(on) => return on.range(branch),
+        };
+        let start = replay
             .branches
             .iter()
             .find(|entry| entry.id == branch)?;
         let mut first = start.first_hour;
         let mut last = first;
-        for block in self
-            .replay
+        for block in replay
             .index
             .iter()
             .filter(|block| block.branch == branch)
@@ -302,7 +332,7 @@ impl Playback {
             first = first.min(block.first_hour);
             last = last.max(block.last_hour);
         }
-        for gap in self.replay.gaps.iter().filter(|gap| gap.branch == branch) {
+        for gap in replay.gaps.iter().filter(|gap| gap.branch == branch) {
             first = first.min(gap.first_hour);
             last = last.max(gap.last_hour);
         }
@@ -321,7 +351,10 @@ impl Playback {
     }
 
     pub(crate) fn seek_map_seed(&mut self, branch: BranchId, hour: Hour) -> io::Result<()> {
-        self.cursor = Some(HourCursor::new(Arc::clone(&self.replay), MAP_SEED_TABLES, false));
+        let Held::Replay(replay) = &self.recording else {
+            return self.seek(branch, hour);
+        };
+        self.cursor = Some(HourCursor::new(Arc::clone(replay), MAP_SEED_TABLES, false));
         let read = self.seek(branch, hour);
         self.cursor = None;
         read
@@ -345,7 +378,7 @@ impl Playback {
         mut passed: impl FnMut(&Arc<DecodedFrame>),
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<()> {
-        let mode = self.replay.capture_mode;
+        let mode = self.recording.capture_mode();
         let mut native = false;
         let passed = |frame: &Arc<DecodedFrame>| {
             if leaves_map_to_native(frame, mode) {
@@ -375,7 +408,11 @@ impl Playback {
         if cancelled() {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
-        if !self.replay.branches.iter().any(|entry| entry.id == branch) {
+        let known = match &self.recording {
+            Held::Replay(replay) => replay.branches.iter().any(|entry| entry.id == branch),
+            Held::Reader(on) => on.holds(branch),
+        };
+        if !known {
             return Err(unknown_branch(branch));
         }
         self.refresh_map()?;
@@ -411,20 +448,28 @@ impl Playback {
             self.current = self.unindexed(branch, hour);
             return Ok(());
         }
+        let replay = match &self.recording {
+            Held::Replay(replay) => Arc::clone(replay),
+            Held::Reader(_) => {
+                self.branch = branch;
+                self.hour = hour;
+                self.current = Current::Refused { branch, hour, reason: NO_READER_MAP.into() };
+                return Ok(());
+            }
+        };
         self.note_source(branch, hour, false);
         if cached_output {
             return Ok(());
         }
         self.branch = branch;
         self.hour = hour;
-        if self.replay.block_at(branch, hour).is_none() {
-            self.current = gap(branch, hour, self.gap_reason(branch, hour));
+        if replay.block_at(branch, hour).is_none() {
+            self.current = gap(branch, hour, gap_reason(&replay, branch, hour));
             return Ok(());
         }
-        let replay = &self.replay;
         let cursor = self
             .cursor
-            .get_or_insert_with(|| HourCursor::new(Arc::clone(replay), &TableId::ALL, false));
+            .get_or_insert_with(|| HourCursor::new(replay, &TableId::ALL, false));
         if let Some((_, last)) = cursor.last().filter(|_| cursor.continues(branch, hour))
             && hour - last <= PASSED_HOURS
         {
@@ -455,11 +500,10 @@ impl Playback {
         };
         Ok(())
     }
-
-    fn gap_reason(&self, branch: BranchId, hour: Hour) -> String {
-        gap_reason(&self.replay, branch, hour)
-    }
 }
+
+pub const NO_READER_MAP: &str = "this recording is read through its reader, and no map is bound to read it";
+pub const OLDER_FORMAT_ONLY: &str = "this reads only recordings in the older format, and this recording is read through its reader";
 
 fn leaves_map_to_native(frame: &DecodedFrame, mode: replay_data::scope::CaptureMode) -> bool {
     dashboard_base::map_tables::selected_tables().iter().any(|table| {
@@ -570,7 +614,7 @@ pub mod tests {
 
     #[cfg(test)]
     fn assert_seek_matches_shared(playback: &mut Playback, branch: BranchId, hour: Hour) {
-        let expected = playback.replay().seek(branch, hour).unwrap();
+        let expected = playback.replay().unwrap().seek(branch, hour).unwrap();
         playback.seek(branch, hour).unwrap();
         match (&expected, playback.current()) {
             (SeekResult::Frame(expected), Current::Frame(actual)) => {
@@ -605,7 +649,7 @@ pub mod tests {
         assert!(playback.seek(999, 100).is_err());
         assert_eq!(
             (playback.branch(), playback.session(), playback.hour()),
-            (1, 1, 105)
+            (1, Some(1), 105)
         );
     }
 
@@ -639,7 +683,7 @@ pub mod tests {
     #[cfg(test)]
     fn assert_unreadable(playback: &mut Playback, hour: Hour) {
         playback.seek(1, hour).unwrap();
-        let error = playback.replay().seek(1, hour).unwrap_err().to_string();
+        let error = playback.replay().unwrap().seek(1, hour).unwrap_err().to_string();
         assert!(
             matches!(
                 playback.current(),
@@ -682,13 +726,13 @@ pub mod tests {
         let replay = Replay::from_records(recorder_derive::writers(), b"campaign".to_vec(), &[first, second, third]).unwrap();
         let mut playback = Playback::new(replay).unwrap();
         assert!(matches!(
-            playback.replay().branches[2].parent,
+            playback.replay().unwrap().branches[2].parent,
             Parentage::Probable { branch: 999, .. }
         ));
         playback.select_branch(2).unwrap();
         assert_eq!(
             (playback.branch(), playback.session(), playback.hour()),
-            (2, 2, 101)
+            (2, Some(2), 101)
         );
         assert_eq!(playback.range(2), Some((101, 102)));
     }

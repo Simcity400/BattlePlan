@@ -306,6 +306,18 @@ pub fn recording_with_facts_frames(
     (path, options)
 }
 
+pub fn native_recording_with_facts(root: &std::path::Path, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let (options, identity) = game_folder(root, files);
+    let mut input = records(1, vec![source(1, 100, Some(1))]);
+    let Record::SessionStart(session) = &mut input[0] else {
+        unreachable!("a recording starts with its session")
+    };
+    session.identity = identity.clone();
+    let path = root.join("native.battleplan");
+    write_native_with_facts(&path, &options, &identity, CAMPAIGN, &[input], recorded_tables());
+    path
+}
+
 pub fn recording_with_facts_sessions(
     root: &std::path::Path,
     files: &[(&str, &str)],
@@ -435,7 +447,47 @@ pub fn bakeable_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
 }
 
 pub fn bakeable_native_recording(path: &std::path::Path, campaign: &[u8], hours: i32) {
-    bakeable_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::Native);
+    bakeable_sessions_as(path, campaign, &[(0..hours, 0)], "", &|_, _| {}, Written::Native, &[], false);
+}
+
+pub const IDENTITY_HOURS: i32 = 72;
+pub const IDENTITY_RELOAD: i32 = 30;
+pub const IDENTITY_TAGS: [&str; 6] = ["ZZA", "ZZB", "ZZC", "ZZD", "ZZE", "ZZQ"];
+
+pub fn bakeable_identities_recording(path: &std::path::Path, campaign: &[u8], native: bool) {
+    use replay_data::rows::{TableId, TableRows};
+    use replay_frame::frame::TableView;
+    let names = " ZZA_calm:0 \"Calm Zedland\"\n ZZC:0 \"Cexland\"\n ZZR:0 \"Rexmark\"\n ZZD:0 \"Dorland\"\n ZZE:0 \"[GetDate] Eland\"\n";
+    let country = |slot, id, tag, colour, group| NamedCountry { slot, id, tag, name_tag: "", colour, group, military: 3 };
+    let extra = |hour: i32, frame: &mut DecodedFrame| {
+        let mut countries = vec![
+            country(if hour < 20 { 7 } else { 9 }, 701, "ZZA", if hour < 25 { [0.25, 0.5, 0.75] } else { [0.6, 0.1, 0.2] }, if hour < 25 { "zeal" } else { "calm" }),
+            country(8, 801, "ZZB", [0.75, 0.35, 0.25], "calm"),
+        ];
+        if hour >= 20 {
+            countries.push(country(7, 702, "ZZC", [0.1, 0.8, 0.3], "zeal"));
+        }
+        if hour >= 50 {
+            countries.push(country(10, 1001, "ZZD", [0.9, 0.9, 0.1], "calm"));
+        }
+        if hour >= 10 {
+            countries.push(country(11, 1101, "ZZE", [0.3, 0.3, 0.9], "zeal"));
+        }
+        countries.sort_by_key(|country| country.id);
+        let mut named = named_frame(hour, &countries);
+        if hour >= 40
+            && let TableView::Complete(TableRows::CountryAppearance(rows)) = &mut *named.tables[TableId::CountryAppearance.index()]
+        {
+            for row in rows.iter_mut().filter(|row| row.country == 801) {
+                row.cosmetic_tag = b"ZZR".to_vec();
+            }
+        }
+        for table in [TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance, TableId::Politics, TableId::PoliticalParties] {
+            frame.tables[table.index()] = named.tables[table.index()].clone();
+        }
+    };
+    let sessions = [(0..IDENTITY_HOURS, 0), (IDENTITY_RELOAD..IDENTITY_HOURS, 1)];
+    bakeable_sessions_as(path, campaign, &sessions, names, &extra, if native { Written::Native } else { Written::Old }, &[("common/defines/zz.lua", "NDefines={NGame={MAX_SCRIPTED_LOC_RECURSION=7}}")], true);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -513,10 +565,10 @@ pub fn bakeable_army_recording(path: &std::path::Path, campaign: &[u8], hours: i
 }
 
 fn bakeable_sessions(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame)) {
-    bakeable_sessions_as(path, campaign, sessions, names, extra, Written::Old);
+    bakeable_sessions_as(path, campaign, sessions, names, extra, Written::Old, &[], false);
 }
 
-fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame), written: Written) {
+fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std::ops::Range<i32>, i64)], names: &str, extra: &dyn Fn(i32, &mut DecodedFrame), written: Written, more: &[(&str, &str)], loads: bool) {
     use replay_data::rows::{
         AirBaseRegistrationRow, AirWingGameScoreStatsRow, CampaignRow, CountryFactoriesRow,
         CountryGameScoreInputRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionRow,
@@ -546,6 +598,7 @@ fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(st
             "sub_units = {\n\tzz_walkers = {\n\t\tgroup = zz_foot\n\t}\n}\n",
         ),
     ];
+    let files: Vec<(&str, &str)> = files.iter().chain(more).copied().collect();
     let (options, mut identity) = game_folder(&root.0, &files);
     identity.verification = replay_data::identity::Verification::Verified {
         launcher: Default::default(),
@@ -716,6 +769,16 @@ fn bakeable_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(st
             if id > 1 {
                 session.process_id = u32::try_from(id).unwrap();
                 session.process_start_time = id;
+            }
+            if loads && id > 1 {
+                input.remove(0);
+                let Record::BranchStart(start) = &mut input[0] else {
+                    unreachable!("a session's records start its branch")
+                };
+                start.session = 1;
+                start.reason = replay_frame::branches::BranchReason::LoadSignal;
+                start.loaded_hour = Some(start.first_hour);
+                start.parent = replay_frame::branches::Parentage::Probable { branch: 1, hour: start.first_hour };
             }
             input
         })

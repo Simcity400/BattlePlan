@@ -50,12 +50,35 @@ pub struct Frame {
 
 pub struct Given {
     pub showing: app_state::map::Showing,
-    replay: Arc<replay::campaign::Replay>,
+    pieces: Pieces,
+}
+
+enum Pieces {
+    Replay(Arc<replay::campaign::Replay>),
+    Lines(Vec<(u64, Vec<(u64, i32, i32)>)>),
 }
 
 impl Given {
+    fn of(showing: &app_state::map::Showing, held: &embed::on_reader::Held) -> Self {
+        let pieces = match held {
+            embed::on_reader::Held::Replay(replay) => Pieces::Replay(Arc::clone(replay)),
+            embed::on_reader::Held::Reader(on) => Pieces::Lines(
+                on.reader()
+                    .branches()
+                    .tips(on.choices())
+                    .iter()
+                    .filter_map(|branch| on.line(branch.id).map(|line| (branch.id, line.stretches.iter().map(|stretch| (u64::from(stretch.run.0), stretch.first, stretch.last)).collect())))
+                    .collect(),
+            ),
+        };
+        Self { showing: showing.clone(), pieces }
+    }
+
     pub fn pieces(&self, branch: u64) -> Vec<(u64, i32, i32)> {
-        self.replay.pieces(branch).iter().map(|piece| (piece.segment, piece.first_hour, piece.last_hour)).collect()
+        match &self.pieces {
+            Pieces::Replay(replay) => replay.pieces(branch).iter().map(|piece| (piece.segment, piece.first_hour, piece.last_hour)).collect(),
+            Pieces::Lines(lines) => lines.iter().find(|(id, _)| *id == branch).map_or_else(Vec::new, |(_, pieces)| pieces.clone()),
+        }
     }
 }
 
@@ -65,6 +88,7 @@ pub struct MapView {
     wake: Arc<dyn Fn(Duration) + Send + Sync>,
     style: Option<(scene_style::Tokens, scene_style::FamilyStyles)>,
     pub refused: Option<String>,
+    pub layers_refused: Option<String>,
     pub opened: u64,
     pub destroyed: u64,
 }
@@ -75,8 +99,12 @@ pub struct Showing {
     pub shown: Option<(u64, i32, bool)>,
 }
 
-fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (replay, revision): (Arc<replay::campaign::Replay>, String), place: Option<Place>, folders: &Folders, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
-    let setup = embed::Setup::open(path).map_err(|error| error.to_string())?.replay(replay, revision);
+fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, revision): (embed::on_reader::Held, String), place: Option<Place>, folders: &Folders, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
+    let setup = embed::Setup::open(path).map_err(|error| error.to_string())?;
+    let setup = match held {
+        embed::on_reader::Held::Replay(replay) => setup.replay(replay, revision),
+        embed::on_reader::Held::Reader(on) => setup.reading(on, revision),
+    };
     let setup = match place {
         Some(place) => setup.camera(place.x, place.z, place.height),
         None => setup,
@@ -91,7 +119,7 @@ fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (replay, r
 
 impl MapView {
     pub fn new(wake: Arc<dyn Fn(Duration) + Send + Sync>) -> Self {
-        Self { page: None, given: None, wake, style: None, refused: None, opened: 0, destroyed: 0 }
+        Self { page: None, given: None, wake, style: None, refused: None, layers_refused: None, opened: 0, destroyed: 0 }
     }
 
     pub fn restyle(&mut self, tokens: &scene_style::Tokens, styles: &scene_style::FamilyStyles) {
@@ -102,16 +130,16 @@ impl MapView {
     }
 
     #[expect(clippy::too_many_arguments, reason = "one map's whole making: what it shows, from what, on which device")]
-    pub fn create(&mut self, surface: MapSurface, (token, generation): (Token, u64), (camera, kept): (Camera, &Kept), showing: &app_state::map::Showing, source: Option<(Arc<replay::campaign::Replay>, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
+    pub fn create(&mut self, surface: MapSurface, (token, generation): (Token, u64), (camera, kept): (Camera, &Kept), showing: &app_state::map::Showing, source: Option<(embed::on_reader::Held, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
         if surface != MapSurface::Page {
             return Err(NOT_BUILT.into());
         }
         self.drop_page();
         self.given = None;
-        let (replay, revision) = source.ok_or(NO_SELECTION)?;
-        self.given = Some(Given { showing: showing.clone(), replay: Arc::clone(&replay) });
+        let (held, revision) = source.ok_or(NO_SELECTION)?;
+        self.given = Some(Given::of(showing, &held));
         let recording = &showing.recording;
-        let mut map = opened(gpu, format, &showing.path, (replay, revision), kept.place, folders, &self.wake)?;
+        let mut map = opened(gpu, format, &showing.path, (held, revision), kept.place, folders, &self.wake)?;
         if let Some((tokens, styles)) = &self.style {
             map.restyle(tokens, styles);
         }
@@ -140,6 +168,7 @@ impl MapView {
 
     fn drop_page(&mut self) {
         self.refused = None;
+        self.layers_refused = None;
         if self.page.take().is_some() {
             self.destroyed += 1;
         }
@@ -213,6 +242,7 @@ impl MapView {
             ..Frame::default()
         };
         self.refused = output.clock_refused;
+        self.layers_refused = output.layers_refused;
         let Some(why) = held.map.failure() else { return frame };
         let (token, ever) = (held.token, held.shown.is_some());
         self.drop_page();

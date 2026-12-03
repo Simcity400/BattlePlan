@@ -56,7 +56,6 @@ impl Interests {
         self.union.contains_key(column)
     }
 
-    #[cfg(test)]
     pub fn union(&self) -> Vec<ColumnId> {
         let mut held: Vec<ColumnId> = self.union.keys().copied().collect();
         held.sort_unstable();

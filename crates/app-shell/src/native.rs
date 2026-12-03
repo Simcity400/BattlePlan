@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use app_state::session::{Branch, Evidence, Join, JoinChoice, Joins, Notice, Recording, RecordingId};
 use dashboard_engine::{Live, OnReader};
@@ -10,18 +9,19 @@ use playback_clock::Extent;
 use recording::{Candidate, Choices, Line, Reader, RunId, Stretch};
 use replay::campaign::recorded::Recorded;
 
-static OPEN: AtomicUsize = AtomicUsize::new(0);
+static OPEN: Mutex<Vec<Weak<Recorded>>> = Mutex::new(Vec::new());
 
 pub const NO_CAMPAIGN: &str = "The recording names no campaign, so BattlePlan cannot tell which campaign it belongs to";
-pub const NOT_READ_HERE: &str = "is not read from this recording format yet";
 pub const NOT_BAKED: &str = "This recording format is read directly, not through prepared tables, and what reads prepared tables is not read from it yet";
 pub const NO_BAKE: &str = "The background bake does not read this recording format: its dashboard reads the recording directly";
-pub const NO_MAP: &str = "The map is not drawn from this recording format yet";
+pub const NO_HISTORY: &str = "The recording holds no history the map could show";
 pub const NO_AIRCRAFT: &str = "The aircraft catalogue is not read from this recording format yet";
-pub const NO_ART: &str = "Flags and icons are not read from this recording format yet";
+pub const NO_ICONS: &str = "Icons other than flags are not read from this recording format yet";
 
 pub fn readers_open() -> usize {
-    OPEN.load(Ordering::Acquire)
+    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    open.retain(|held| held.strong_count() > 0);
+    open.len()
 }
 
 pub fn is_native(path: &Path) -> bool {
@@ -44,16 +44,12 @@ fn hex(bytes: &[u8]) -> RecordingId {
 }
 
 pub struct Native {
-    recorded: Recorded,
+    recorded: Arc<Recorded>,
     choices: Choices,
+    main: Option<u64>,
     withheld: Option<String>,
-    lives: Mutex<HashMap<u64, Result<Arc<Live>, String>>>,
-}
-
-impl Drop for Native {
-    fn drop(&mut self) {
-        OPEN.fetch_sub(1, Ordering::AcqRel);
-    }
+    lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
+    map: OnceLock<Result<Arc<viewer::embed::on_reader::OnReader>, String>>,
 }
 
 pub struct Opened {
@@ -106,7 +102,7 @@ fn parting(own: &[Stretch], main: &[Stretch]) -> Option<i32> {
 fn branches(reader: &Reader, choices: &Choices) -> Result<Vec<Branch>, String> {
     let runs = &reader.branches().runs;
     let mut lines: Vec<(u64, Line)> = Vec::new();
-    for branch in &reader.branches().branches {
+    for branch in &reader.branches().tips(choices) {
         let line = reader.line(branch.id, choices).map_err(|refused| format!("Couldn’t read the recording’s history {}: {refused}", branch.id))?;
         if !line.stretches.is_empty() {
             lines.push((branch.id, line));
@@ -179,9 +175,11 @@ impl Native {
         let branches = branches(recorded.reader(), &choices)?;
         let player_slot = player_slot(&recorded, app_state::session::default_branch(&branches));
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        let main = branches.iter().find(|branch| branch.main).map(|branch| branch.id);
         let recording = Recording { id: campaign, revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name, player_slot, branches, notices: notices(&recorded) };
-        OPEN.fetch_add(1, Ordering::AcqRel);
-        Ok(Opened { native: Native { recorded, choices, withheld, lives: Mutex::default() }, recording, identity, choices: chosen_runs })
+        let recorded = Arc::new(recorded);
+        OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
+        Ok(Opened { native: Native { recorded, choices, main, withheld, lives: Mutex::default(), map: OnceLock::new() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -196,7 +194,24 @@ impl Native {
         &self.choices
     }
 
+    pub fn on_reader(&self) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {
+        self.map
+            .get_or_init(|| {
+                let main = self.main.ok_or(NO_HISTORY)?;
+                viewer::embed::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), main).map(Arc::new).map_err(|why| format!("The map couldn’t read this recording: {why}"))
+            })
+            .clone()
+    }
+
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
+        self.held(branch).map(|(live, _)| live)
+    }
+
+    pub fn facts(&self, branch: u64) -> Result<dataset::Facts, String> {
+        self.held(branch).map(|(_, facts)| facts)
+    }
+
+    fn held(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let mut lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(held) = lives.get(&branch) {
             return held.clone();
@@ -206,11 +221,11 @@ impl Native {
         made
     }
 
-    fn make_live(&self, branch: u64) -> Result<Arc<Live>, String> {
+    fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
         let facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref()));
-        let on = Arc::new(OnReader::new(reader, line, facts));
-        Ok(Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)))
+        let on = Arc::new(OnReader::new(reader, line, facts.clone()));
+        Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts))
     }
 }

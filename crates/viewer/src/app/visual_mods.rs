@@ -130,9 +130,8 @@ impl Viewer {
         let loading = self.loading_any_map();
         self.visual_check_after_load.asked(loading);
         let options = self.config.resolve_options().ok();
-        let recorded_mods = |replay: &replay::campaign::Replay| {
-            replay
-                .identity
+        let recorded_mods = |identity: &replay_data::identity::Identity| {
+            identity
                 .mods
                 .iter()
                 .map(|recorded| content_reader_layers::content::visual::RecordedMod {
@@ -148,7 +147,7 @@ impl Viewer {
                 .filter(|mods| !mods.is_empty())?;
             Some((
                 selected,
-                recorded_mods(&document.playback.replay_handle()),
+                recorded_mods(document.playback.recording().identity()),
                 document.visual_revision.clone(),
             ))
         });

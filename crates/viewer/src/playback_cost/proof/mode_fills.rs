@@ -18,7 +18,7 @@ pub(super) fn make(document: &Document) -> Box<dyn Layer> {
 pub(super) fn give(layer: &dyn Layer, side: &crate::playhead_host::MapSide, document: &Document, choice: &Choice) -> io::Result<()> {
     if let Some(fills) = layer.any().downcast_ref::<ModeFills>() {
         let recording = crate::playhead_host::views::Recording { branch: document.playback.branch() };
-        fills.rebuilt().set_source(Arc::clone(side.entry()), recording, (choice.clone(), None))?;
+        fills.rebuilt().set_source(Arc::clone(side.older_playhead()?), recording, (choice.clone(), None))?;
     }
     Ok(())
 }
