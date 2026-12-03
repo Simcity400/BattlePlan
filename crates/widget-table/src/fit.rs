@@ -192,6 +192,24 @@ pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ct
     (content + pad2).max(head).max(floor).ceil()
 }
 
+fn tree_lanes(model: &TableModel, st: &TableStyle) -> f32 {
+    let rows = model.rows();
+    let mut deepest = 0u32;
+    for row in 0..rows.len() {
+        let info = rows.info(row);
+        let mut depth = 1u32;
+        let mut parent = info.parent.as_ref().and_then(|key| rows.position(key));
+        while let Some(at) = parent.filter(|_| depth as usize <= rows.len()) {
+            depth += 1;
+            parent = rows.info(at).parent.as_ref().and_then(|key| rows.position(key));
+        }
+        if info.branch || depth > 1 {
+            deepest = deepest.max(depth);
+        }
+    }
+    st.tree_indent * deepest as f32
+}
+
 pub fn draws_bar(model: &TableModel, column: usize, sorted: Option<usize>) -> bool {
     let look = model.look(column);
     match model.spec().bars {
@@ -205,7 +223,9 @@ pub fn fit(model: &TableModel, width: f32, sorted: Option<usize>, drawn: Option<
     let st = &cx.styles.table;
     let (rank_w, markers) = rank_width(model, st);
     let candidates: Vec<usize> = (1..model.columns().len()).filter(|&c| !model.look(c).hidden).collect();
-    let widths: Vec<(usize, f32)> = candidates.iter().map(|&c| (c, natural(model, c, sorted, cx))).collect();
+    let tree = candidates.iter().copied().find(|&c| model.look(c).kind != Kind::Mark);
+    let lanes = tree_lanes(model, st);
+    let widths: Vec<(usize, f32)> = candidates.iter().map(|&c| (c, natural(model, c, sorted, cx) + if Some(c) == tree { lanes } else { 0.0 })).collect();
     let edges = st.row_margin_x + st.row_margin_x;
     let total = |list: &[(usize, f32)]| rank_w + edges + list.iter().map(|(_, w)| w).sum::<f32>();
     let mut shown = widths;

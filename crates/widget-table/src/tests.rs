@@ -710,6 +710,28 @@ fn a_paged_log_scrolls_over_the_rows_it_does_not_hold_and_says_which_row_is_at_t
 }
 
 #[test]
+fn a_date_in_the_tree_column_keeps_room_beside_its_chevron_and_is_never_cut() {
+    let kit = Kit::new();
+    let at = widget_core::date::engine_hour(widget_core::date::GameDate { year: 2000, month: 7, day: 3, hour: 9 }).unwrap();
+    let whole = widget_core::date::format_day(at);
+    let mut t = TableBuilder::log(at, None);
+    let date = t.date("date", "Date").id();
+    let kind = t.text("kind", "Kind").id();
+    let countries = t.flags("countries", "Countries").id();
+    let event = t.who("event", "Event").id();
+    t.row("e1").at(date, at).label(kind, "Decision removed").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision")).open();
+    t.row("e1/0").parent("e1").at(date, at).label(kind, "Option chosen").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Option"));
+    t.row("e2").at(date, at - 24).label(kind, "Decision selected").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision"));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(410.0, 400.0));
+    for (key, day) in [("e1", whole.clone()), ("e1/0", whole.clone()), ("e2", widget_core::date::format_day(at - 24))] {
+        let row = d.layout.placed(&RowKey::from(key)).unwrap();
+        let drawn: Vec<String> = marks_of(row, 1).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
+        assert_eq!(drawn, [day], "row {key} draws its whole date beside the tree's chevron lanes");
+    }
+}
+
+#[test]
 fn every_cell_kind_draws_and_speaks() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
