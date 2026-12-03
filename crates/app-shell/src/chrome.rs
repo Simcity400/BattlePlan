@@ -189,6 +189,7 @@ pub struct HeaderShown {
     pub pending: bool,
     pub error: Option<String>,
     pub flag: Option<Result<egui::TextureId, String>>,
+    pub campaign_flag: Option<egui::TextureId>,
     pub shield: Option<crate::shield_flag::Shield>,
     pub flag_reasons: BTreeMap<Arc<str>, String>,
     pub list: Arc<[crate::header::Country]>,
@@ -1095,10 +1096,12 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     }
     ui.add_space(c.sidebar_pad);
     nav_group(ui, kit, CAMPAIGNS, None, None);
+    crate::library_controls::edit_line(ui, kit, app, acts);
     let entered = search_row(ui, kit, search);
     campaigns(ui, kit, app, shown.header, shown.recording, acts);
     ui.add_space(c.sidebar_pad);
     library(ui, kit, app, search, entered, acts);
+    crate::library_controls::menus(ui.ctx(), kit, app, shown.header.map_or(&[][..], |header| &header.list), shown.country_flags, acts);
     let rest = (ui.min_rect().bottom() - below).max(0.0);
     if ui.data(|data| data.get_temp::<f32>(rest_id)).is_none_or(|was| (was - rest).abs() >= 1.0) {
         ui.data_mut(|data| data.insert_temp(rest_id, rest));
@@ -1221,15 +1224,44 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShow
         let label = match slot.state() {
             Campaign::Opening { .. } => format!("{name} · opening…"),
             Campaign::Failed { .. } => format!("{name} · couldn’t open"),
-            Campaign::Open { recording, .. } => app.notes().value().name(recording).to_owned(),
+            Campaign::Open { recording, .. } => app.notes().value().of(&recording.id).and_then(|notes| notes.name.clone()).unwrap_or_else(|| name.clone()),
             Campaign::Empty => name.clone(),
         };
         let current = shown == Some(role);
-        let flag = header.filter(|header| current && header.role == role).and_then(|header| header.flag.clone()).and_then(Result::ok);
+        let recording = match slot.state() {
+            Campaign::Open { recording, .. } => Some(recording.id.clone()),
+            _ => slot.path().and_then(|path| app.library().entries().iter().find(|entry| entry.path == *path)).map(|entry| entry.id.clone()),
+        };
+        let chosen_flag = recording.as_ref().and_then(|recording| app.edits().flag(recording));
+        let edit_row = slot.path().map(|path| crate::library_controls::Row {
+            path: path.clone(),
+            name: name.clone(),
+            recording: recording.clone().filter(|recording| !recording.0.is_empty()),
+            role: Some(role),
+            failed: matches!(slot.state(), Campaign::Failed { .. }),
+            opening: matches!(slot.state(), Campaign::Opening { .. }),
+            open: matches!(slot.state(), Campaign::Open { .. }),
+            shown: current,
+            flagged: chosen_flag.is_some(),
+        });
+        if let Some(path) = slot.path()
+            && crate::library_controls::renaming(ui.ctx(), path)
+        {
+            crate::library_controls::rename_field(ui, kit, acts);
+            continue;
+        }
+        let shown_header = header.filter(|header| current && header.role == role);
+        let flag = match chosen_flag {
+            Some(_) => shown_header.and_then(|header| header.campaign_flag),
+            None => shown_header.and_then(|header| header.flag.clone()).and_then(Result::ok),
+        };
         let lead = flag.map_or(Lead::Icon(crate::icons::Icon::Flag), Lead::Flag);
         let spoken = if current { shown_campaign(&label) } else { show_campaign(&label) };
         let row = Two { lead, title: &label, spoken: Some(&spoken), detail: folder.as_deref(), current, dot: current && several, action: Some((crate::icons::Icon::Close, format!("Close {name}"))) };
         let (response, closed) = two_line_row(ui, kit, &row);
+        if let Some(edit_row) = &edit_row {
+            crate::library_controls::row_input(ui, &response, edit_row, app.edits().busy());
+        }
         let response = match slot.path() {
             Some(path) => response.on_hover_text(path.display().to_string()),
             None => response,
@@ -1320,8 +1352,24 @@ fn library(ui: &mut egui::Ui, kit: &Kit, app: &App, search: &str, entered: bool,
             let current = holder.is_some() && holder == app.campaigns().shown_role();
             let text = if holder.is_some() && !current { format!("{label} · {OPEN_ALREADY}") } else { (*label).clone() };
             let folder = entry.path.parent().and_then(|parent| parent.file_name()).map(|name| name.to_string_lossy().into_owned());
+            if crate::library_controls::renaming(ui.ctx(), &entry.path) {
+                crate::library_controls::rename_field(ui, kit, acts);
+                continue;
+            }
             let row = Two { lead: Lead::Icon(crate::icons::Icon::File), title: &text, spoken: None, detail: folder.as_deref(), current, dot: false, action: None };
             let (response, _) = two_line_row(ui, kit, &row);
+            let edit_row = crate::library_controls::Row {
+                path: entry.path.clone(),
+                name: entry.path.file_stem().map_or_else(|| entry.name.clone(), |stem| stem.to_string_lossy().into_owned()),
+                recording: Some(entry.id.clone()).filter(|recording| !recording.0.is_empty()),
+                role: None,
+                failed: false,
+                opening: holder.is_some_and(|role| app.campaigns().slot(role).is_some_and(|slot| matches!(slot.state(), Campaign::Opening { .. }))),
+                open: false,
+                shown: false,
+                flagged: false,
+            };
+            crate::library_controls::row_input(ui, &response, &edit_row, app.edits().busy());
             if response.on_hover_text(entry.path.display().to_string()).clicked() {
                 acts.push(Act::app(AppEvent::Open(entry.path.clone())));
             }
@@ -2381,6 +2429,7 @@ mod tests {
             pending: false,
             error: None,
             flag: Some(Ok(flag_id)),
+            campaign_flag: None,
             shield: None,
             flag_reasons: BTreeMap::new(),
             list: Arc::from([]),
