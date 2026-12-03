@@ -1914,7 +1914,7 @@ impl Shell {
             let (reader, branch, content) = (Arc::clone(&reader), branch.id, self.folders.content_cache.clone());
             let (generation, asked): (u64, Vec<dashboard_engine::Request>) = (asks.generation, asks.asks.iter().map(|(_, request)| request.clone()).collect());
             self.pool.run(move || {
-                let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.iter().cloned().partition(|(instance, request)| dashboard_engine::live::serves(catalogue::dataset, instance, request));
+                let (live, stored): (Vec<(Instance, dashboard_engine::Request)>, Vec<(Instance, dashboard_engine::Request)>) = asks.asks.iter().cloned().partition(|(instance, request)| dashboard_engine::live::serves(catalogue::dataset, catalogue::recorded_series, instance, request));
                 let failed = |asks: &[(Instance, dashboard_engine::Request)], why: &str| asks.iter().map(|(_, request)| Delivery { request: request.clone(), found: dashboard_engine::Found::Failed(why.to_owned()) }).collect::<Vec<_>>();
                 let mut deliveries = match live.is_empty() {
                     true => Vec::new(),

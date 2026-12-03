@@ -333,7 +333,7 @@ mod tests {
                 assert!(::catalogue::dataset(instance.name()).is_some(), "{} reads {instance}, which is registered", view.view);
                 let request = dashboard_engine::Request { source: 0, hour: 0, generation: 0, serial: 0, window: (at == 0 && windowed).then_some(views::Scope { trailing: None, px: 1, zoom: None, log: None }) };
                 reads += 1;
-                if dashboard_engine::live::serves(::catalogue::dataset, instance, &request) {
+                if dashboard_engine::live::serves(::catalogue::dataset, ::catalogue::recorded_series, instance, &request) {
                     live += 1;
                 } else {
                     assert!(baked.contains(&instance.name()), "the {} {} view reads {instance} in a way the live path cannot serve, so the bake plans it", view.kind, view.view);

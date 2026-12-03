@@ -138,7 +138,7 @@ impl Reader {
         let path = self.path();
         crate::revision::follow(&path, &self.revision())?;
         let opened = bake_app::live(&path, &inputs).map_err(|error| format!("Couldn’t open the recording to read it: {error}"))?;
-        let live = Arc::new(Live::new(Arc::new(Opened(opened)), catalogue::dataset));
+        let live = Arc::new(Live::new(Arc::new(Opened(opened)), catalogue::dataset, catalogue::recorded_series));
         lives.insert(branch, Arc::clone(&live));
         Ok(live)
     }
@@ -473,7 +473,7 @@ pub fn deliver(store: &Mutex<Store>, asks: &[(Instance, Request)], wanted: &Want
 }
 
 pub fn live(instance: &Instance) -> bool {
-    catalogue::dataset(instance.name()).is_some_and(dataset::live::whole)
+    catalogue::dataset(instance.name()).is_some_and(catalogue::read_live)
 }
 
 pub fn deliver_live(live: &Live, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
