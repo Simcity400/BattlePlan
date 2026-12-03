@@ -26,11 +26,11 @@ pub enum Delivered {
 impl Job {
     pub fn run(self) -> Delivered {
         match self {
-            Job::Research(want) => Delivered::Research { id: want.id, result: research::read(&want.handle, want.kind, &want.subject, want.hour) },
+            Job::Research(want) => Delivered::Research { id: want.id, result: research::read(want.handle.as_deref(), want.kind, &want.subject, want.hour) },
             Job::Production(production::Wanted::Produced { id, seq, subject, hour, measure, from_hour, handle }) => {
-                Delivered::Produced { id, seq, result: production::read_produced_detail(&handle, &subject, hour, measure, from_hour) }
+                Delivered::Produced { id, seq, result: production::read_produced_detail(handle.as_deref(), &subject, hour, measure, from_hour) }
             }
-            Job::Production(production::Wanted::Line { id, seq, subject, hour, handle }) => Delivered::Line { id, seq, result: production::read_line_detail(&handle, &subject, hour) },
+            Job::Production(production::Wanted::Line { id, seq, subject, hour, handle }) => Delivered::Line { id, seq, result: production::read_line_detail(handle.as_deref(), &subject, hour) },
         }
     }
 
@@ -89,6 +89,10 @@ impl TableWindows {
         self.research.has(id) || self.production.has(id)
     }
 
+    pub fn handle(&self, id: DetailId) -> Option<&Arc<Handle>> {
+        self.research.get(id).and_then(research::Held::handle).or_else(|| self.production.handle(id))
+    }
+
     pub fn research(&self) -> &ResearchWindows {
         &self.research
     }
@@ -97,9 +101,9 @@ impl TableWindows {
         &self.production
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, handle: &dyn Fn(&Window) -> Option<Handle>) -> Vec<Job> {
-        let mut jobs: Vec<Job> = self.research.follow(details, renderer, handle).into_iter().map(Job::Research).collect();
-        jobs.extend(self.production.follow(details, renderer, handle).into_iter().map(Job::Production));
+    pub fn follow(&mut self, details: &Details, retired: &mut Vec<WidgetId>, handle: &dyn Fn(&Window) -> Option<Handle>) -> Vec<Job> {
+        let mut jobs: Vec<Job> = self.research.follow(details, retired, handle).into_iter().map(Job::Research).collect();
+        jobs.extend(self.production.follow(details, retired, handle).into_iter().map(Job::Production));
         jobs
     }
 
@@ -295,5 +299,169 @@ impl TableWindows {
     pub fn drop_all(&mut self, renderer: &mut Renderer) {
         self.research.drop_all(renderer);
         self.production.drop_all(renderer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use app_state::Machine;
+    use app_state::details::{Area, DetailsEvent, Opening, Origin, Shown};
+    use app_state::session::{Joins, RecordingId};
+    use dashboard_engine::live::{Ask, Generation};
+    use native_production::lines::LINES;
+    use native_research::doctrine::{COL_BANK, COL_DAILY, COL_EFFECTIVE_DAILY, COL_MASTERY, COL_SUB_NAME, COL_UNLOCKED};
+    use native_research::slots::{COL_BANKED_DAYS, COL_DAYS_LEFT, COL_PROGRESS, COL_TOKEN, SLOTS};
+    use widget_core::TextValue;
+    use widget_core::model::{Cell, RowKey};
+
+    use super::*;
+
+    const SLOT: &str = "ZZA#7/s/0";
+    const TRACK: &str = "ZZA#7/f/0/t/0";
+    const LINE: &str = "ZZA#7/9001";
+    const COUNTRY: &str = "ZZA#7";
+    const HOURS: [i32; 5] = [1, 23, 30, 49, 71];
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder(name: &str) -> Folder {
+        let folder = Folder(std::env::temp_dir().join(format!("bp-{name}-{}", std::process::id())));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        folder
+    }
+
+    fn written(folder: &Path, native: bool) -> PathBuf {
+        let path = folder.join(if native { "native.battleplan" } else { "old.battleplan" });
+        dashboard_base::test_fixtures::bakeable_details_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, native);
+        path
+    }
+
+    fn opened(folder: &Path) -> crate::native::Opened {
+        let path = written(folder, true);
+        crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &Joins::new()).unwrap()
+    }
+
+    fn opening(endpoint: &str, subject: &str, hour: i32, shown: &Shown) -> Opening {
+        let spec = crate::details::spec(endpoint).unwrap();
+        Opening { endpoint: endpoint.to_owned(), subject: subject.to_owned(), title: subject.to_owned(), from: Origin::Chrome, source: None, size: spec.size, fit: spec.fit, shown: shown.clone(), hour, stamp: 1, parent: None, pauses: false, playing: false }
+    }
+
+    fn cell(state: &dataset::State, key: &str, column: &str) -> Option<Cell> {
+        let at = state.table.position(&RowKey::from(key))?;
+        Some(state.table.cell(at, state.table.column(column)?).clone())
+    }
+
+    fn units(state: &dataset::State, key: &str, column: &str, scale: u8) -> Option<i64> {
+        let fixed = cell(state, key, column)?.value()?.measured()?;
+        let units = match fixed.scale().cmp(&scale) {
+            std::cmp::Ordering::Equal => fixed.units(),
+            std::cmp::Ordering::Less => fixed.units() * 10_i128.pow(u32::from(scale - fixed.scale())),
+            std::cmp::Ordering::Greater => fixed.units() / 10_i128.pow(u32::from(fixed.scale() - scale)),
+        };
+        i64::try_from(units).ok()
+    }
+
+    fn known(state: &dataset::State, key: &str, column: &str) -> Option<String> {
+        match cell(state, key, column)?.text()? {
+            TextValue::Known(text) | TextValue::Partial { text, .. } => Some(text.as_str().to_owned()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn each_window_asks_the_reader_once_for_its_first_picture_and_leaves_no_interest_when_closed() {
+        let held = folder("detail-asks");
+        let opened = opened(&held.0);
+        let branch = opened.recording.branches[0].id;
+        let live = opened.native.live(branch).unwrap();
+        let before = opened.native.reader().interest_held();
+        let shown = Shown { recording: RecordingId("campaign".to_owned()), revision: "r".to_owned(), branch };
+        for (endpoint, subject) in [(research::SLOT, SLOT), (research::DOCTRINE, TRACK), (production::LINE, LINE), (production::PRODUCED, COUNTRY)] {
+            let mut details = Details::default();
+            let _ = details.step(DetailsEvent::Viewport(Area::new(0.0, 0.0, 1600.0, 900.0)));
+            let _ = details.step(DetailsEvent::Shown(Some(shown.clone())));
+            let _ = details.step(DetailsEvent::Open(opening(endpoint, subject, 30, &shown)));
+            let id = details.top().unwrap().id;
+            let mut windows = TableWindows::default();
+            let handle = |_: &Window| Handle::over(&live);
+            let jobs = windows.follow(&details, &mut Vec::new(), &handle);
+            assert_eq!(jobs.len(), 1, "{endpoint}: one ask for the first picture");
+            for job in jobs {
+                windows.delivered(job.run());
+            }
+            let counts = windows.handle(id).unwrap().counts();
+            assert_eq!(counts.batches, 1, "{endpoint}: the first picture is one batch through the reader");
+            assert!(opened.native.reader().interest_held().len() > before.len(), "{endpoint}: an open window declares its own tables");
+            assert!(windows.follow(&details, &mut Vec::new(), &handle).is_empty(), "{endpoint}: nothing is asked again for the same hour");
+            assert_eq!(windows.handle(id).unwrap().counts(), counts, "{endpoint}: a repaint reads nothing");
+            let _ = details.step(DetailsEvent::Close(id));
+            let _ = windows.follow(&details, &mut Vec::new(), &handle);
+            assert!(!windows.has(id), "{endpoint}: a closed window is dropped");
+            assert_eq!(opened.native.reader().interest_held(), before, "{endpoint}: a closed window leaves no interest");
+        }
+        assert_eq!(crate::details::withheld_from_rows(false), crate::details::NATIVE_ONLY, "an older-format recording offers none of these windows from a row");
+        assert!(crate::details::withheld_from_rows(true).is_empty(), "a new-format recording offers every row's window");
+        assert!(research::ENDPOINTS.into_iter().chain(production::ENDPOINTS).all(|endpoint| crate::details::NATIVE_ONLY.contains(&endpoint)));
+    }
+
+    #[test]
+    fn every_value_a_window_shows_equals_the_dashboard_dataset_it_comes_from_on_the_older_format_at_a_spread_of_hours() {
+        let held = folder("detail-dual");
+        let opened = opened(&held.0);
+        let handle = Handle::over(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
+        let old_path = written(&held.0, false);
+        let cache = held.0.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let (recording, reader) = crate::io::open(&old_path, &cache, &Joins::new()).unwrap();
+        let old = reader.live(recording.branches[0].id, &cache).unwrap();
+        let ask = |instance: dataset::Instance, hour: i32| old.answer(&[Ask { instance, at: old.at(hour), sort: None, rows: None }], &Generation::new(0)).remove(0).map(|answer| answer.state);
+        let (mut tracks, mut slots, mut lines) = (0, 0, 0);
+        for hour in HOURS {
+            let doctrine = ask(native_research::detail::doctrine::instance(), hour).unwrap_or_else(|why| panic!("{hour}: the older format answers the doctrine dataset: {why:?}"));
+            match research::read(Some(&handle), research::Kind::Doctrine, TRACK, hour) {
+                Ok(research::Data::Doctrine(detail)) => {
+                    assert_eq!(detail.mastery_fixed5.ok(), units(&doctrine, TRACK, COL_MASTERY, 5), "{hour}: mastery");
+                    assert_eq!(detail.bank_fixed5.ok(), units(&doctrine, TRACK, COL_BANK, 5), "{hour}: banked mastery");
+                    assert_eq!(detail.daily_fixed5.ok(), units(&doctrine, TRACK, COL_DAILY, 5), "{hour}: daily gain of the units");
+                    assert_eq!(detail.effective_daily_fixed5.ok(), units(&doctrine, TRACK, COL_EFFECTIVE_DAILY, 5), "{hour}: effective daily gain");
+                    assert_eq!(detail.unlocked_count.ok().map(i64::from), units(&doctrine, TRACK, COL_UNLOCKED, 0), "{hour}: unlocked steps");
+                    assert_eq!(detail.sub_name.as_ref().and_then(|name| name.display_text()).map(str::to_owned), known(&doctrine, TRACK, COL_SUB_NAME), "{hour}: subdoctrine");
+                    tracks += 1;
+                }
+                other => panic!("{hour}: the doctrine window reads its track: {other:?}"),
+            }
+            let research_slots = ask(SLOTS.instance(SLOTS.defaults()), hour);
+            match (research::read(Some(&handle), research::Kind::Slot, SLOT, hour), research_slots) {
+                (Ok(research::Data::Slot(detail)), Ok(state)) => {
+                    assert_eq!(detail.progress_percent_thousandths, units(&state, SLOT, COL_PROGRESS, 3), "{hour}: progress");
+                    assert_eq!(detail.days_left_at_hour.map(i64::from), units(&state, SLOT, COL_DAYS_LEFT, 0), "{hour}: days left");
+                    assert_eq!(detail.banked_days_raw, units(&state, SLOT, COL_BANKED_DAYS, 5), "{hour}: saved days");
+                    assert_eq!(Some(detail.token.clone()), known(&state, SLOT, COL_TOKEN), "{hour}: technology");
+                    slots += 1;
+                }
+                (Err(_), Ok(state)) => assert!(units(&state, SLOT, COL_PROGRESS, 3).is_none(), "{hour}: the slot window refuses only what the dashboard does not show"),
+                (_, Err(why)) => panic!("{hour}: the older format answers research slots: {why:?}"),
+                (Ok(other), _) => panic!("{hour}: the slot window read {other:?}"),
+            }
+            let production_lines = ask(LINES.instance(LINES.defaults()), hour).unwrap_or_else(|why| panic!("{hour}: the older format answers production lines: {why:?}"));
+            if let Ok(line) = production::read_line_detail(Some(&handle), LINE, hour) {
+                assert_eq!(Some(i64::from(line.run.active_factories)), units(&production_lines, LINE, "active", 0), "{hour}: active factories");
+                assert_eq!(Some(i64::from(line.run.max_factories)), units(&production_lines, LINE, "max", 0), "{hour}: maximum factories");
+                assert_eq!(Some((line.run.efficiency_raw + 16_384) >> 15), units(&production_lines, LINE, "efficiency", 0), "{hour}: the witnessed efficiency rounds to the row");
+                assert_eq!(line.line_name, known(&production_lines, LINE, dataset::NAME.key), "{hour}: design name");
+                lines += 1;
+            }
+            let _ = production::read_produced_detail(Some(&handle), COUNTRY, hour, game_model::production_detail::ProducedMeasure::Total, None);
+        }
+        assert_eq!(tracks, HOURS.len(), "the doctrine window was compared at every hour");
+        assert!(slots > 0 && lines > 0, "the slot and line windows were compared: {slots} slots, {lines} lines");
     }
 }

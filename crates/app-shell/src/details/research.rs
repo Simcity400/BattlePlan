@@ -88,10 +88,11 @@ pub struct WantedData {
     pub kind: Kind,
     pub subject: String,
     pub hour: i32,
-    pub handle: Arc<Handle>,
+    pub handle: Option<Arc<Handle>>,
 }
 
-pub fn read(handle: &Handle, kind: Kind, subject: &str, hour: i32) -> Result<Data, Missing> {
+pub fn read(handle: Option<&Handle>, kind: Kind, subject: &str, hour: i32) -> Result<Data, Missing> {
+    let handle = handle.ok_or_else(|| Missing::Refused(super::reading::NO_READER.to_owned()))?;
     match kind {
         Kind::Slot => {
             let query = &native_research::detail::slot::SLOT_DETAILS;
@@ -203,14 +204,14 @@ impl ResearchWindows {
         self.held.keys().copied().collect()
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, handle: &dyn Fn(&Window) -> Option<Handle>) -> Vec<WantedData> {
+    pub fn follow(&mut self, details: &Details, retired: &mut Vec<WidgetId>, handle: &dyn Fn(&Window) -> Option<Handle>) -> Vec<WantedData> {
         let open: Vec<&Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
         for id in gone {
             if let Some(held) = self.held.remove(&id)
                 && let Some(widget) = held.widget
             {
-                let _ = renderer.remove_widget(widget);
+                retired.push(widget);
             }
         }
         let mut wanted = Vec::new();
@@ -221,13 +222,8 @@ impl ResearchWindows {
                 continue;
             }
             held.version += 1;
-            match &held.handle {
-                Some(handle) => {
-                    held.data = LoadState::Asked;
-                    wanted.push(WantedData { id: window.id, kind, subject: held.subject.clone(), hour: held.hour, handle: Arc::clone(handle) });
-                }
-                None => held.data = LoadState::Failed(Missing::Refused(super::reading::NO_READER.to_owned())),
-            }
+            held.data = LoadState::Asked;
+            wanted.push(WantedData { id: window.id, kind, subject: held.subject.clone(), hour: held.hour, handle: held.handle.clone() });
         }
         wanted
     }

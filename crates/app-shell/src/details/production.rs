@@ -64,8 +64,9 @@ fn produced_at(handle: &Handle, subject: &str, hours: &[i32]) -> Result<Vec<Opti
     Ok(out)
 }
 
-pub fn read_produced_detail(handle: &Handle, subject: &str, hour: i32, measure: ProducedMeasure, from_hour: Option<i32>) -> Result<ProducedRead, Missing> {
+pub fn read_produced_detail(handle: Option<&Handle>, subject: &str, hour: i32, measure: ProducedMeasure, from_hour: Option<i32>) -> Result<ProducedRead, Missing> {
     let before_hour = if measure == ProducedMeasure::Total { from_hour } else { window_back(measure, hour) };
+    let handle = handle.ok_or_else(|| Missing::Refused(super::reading::NO_READER.to_owned()))?;
     let hours: Vec<i32> = std::iter::once(hour).chain(before_hour).collect();
     let mut read = produced_at(handle, subject, &hours)?.into_iter();
     let now = read.next().flatten();
@@ -73,7 +74,8 @@ pub fn read_produced_detail(handle: &Handle, subject: &str, hour: i32, measure: 
     Ok(ProducedRead { now, before, before_hour })
 }
 
-pub fn read_line_detail(handle: &Handle, subject: &str, hour: i32) -> Result<LineBreakdownInputs, Missing> {
+pub fn read_line_detail(handle: Option<&Handle>, subject: &str, hour: i32) -> Result<LineBreakdownInputs, Missing> {
+    let handle = handle.ok_or_else(|| Missing::Refused(super::reading::NO_READER.to_owned()))?;
     let query = &line_breakdown::LINE_BREAKDOWN;
     let state = handle.read(&[query.instance(query.defaults())], hour).remove(0)?;
     line_breakdown::read_line_breakdown_inputs(&state, subject, hour).map_err(Missing::Refused)
@@ -105,8 +107,8 @@ pub fn key(hit: Hit) -> Key {
 }
 
 pub enum Wanted {
-    Produced { id: DetailId, seq: u64, subject: String, hour: i32, measure: ProducedMeasure, from_hour: Option<i32>, handle: Arc<Handle> },
-    Line { id: DetailId, seq: u64, subject: String, hour: i32, handle: Arc<Handle> },
+    Produced { id: DetailId, seq: u64, subject: String, hour: i32, measure: ProducedMeasure, from_hour: Option<i32>, handle: Option<Arc<Handle>> },
+    Line { id: DetailId, seq: u64, subject: String, hour: i32, handle: Option<Arc<Handle>> },
 }
 
 enum Load<T> {
@@ -279,14 +281,14 @@ impl ProductionDetails {
         self.held.get(&id)?.handle.as_ref()
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, handle: &dyn Fn(&Window) -> Option<Handle>) -> Vec<Wanted> {
+    pub fn follow(&mut self, details: &Details, retired: &mut Vec<WidgetId>, handle: &dyn Fn(&Window) -> Option<Handle>) -> Vec<Wanted> {
         let open: Vec<DetailId> = details.windows().iter().filter(|w| is_production(&w.endpoint)).map(|w| w.id).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.contains(id)).copied().collect();
         for id in gone {
             if let Some(held) = self.held.remove(&id)
                 && let Some(widget) = held.widget
             {
-                let _ = renderer.remove_widget(widget);
+                retired.push(widget);
             }
         }
         let mut wanted = Vec::new();
@@ -309,14 +311,7 @@ impl ProductionDetails {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             held.needs_read = false;
             held.bump();
-            let Some(reader) = held.handle.clone() else {
-                let missing = Missing::Refused(super::reading::NO_READER.to_owned());
-                match &mut held.kind {
-                    Kind::Produced { state, .. } => *state = Load::Error { seq: state.seq(), missing },
-                    Kind::Line { state, .. } => *state = Load::Error { seq: state.seq(), missing },
-                }
-                continue;
-            };
+            let reader = held.handle.clone();
             wanted.push(match &held.kind {
                 Kind::Produced { measure, from_hour, state, .. } => {
                     Wanted::Produced { id: window.id, seq: state.seq(), subject: held.subject.clone(), hour: held.hour, measure: *measure, from_hour: *from_hour, handle: reader }
