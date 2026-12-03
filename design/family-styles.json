@@ -217,7 +217,9 @@
   "notApplicableFont": "type-data",
   "notApplicableInk": "text-tertiary",
   "hatchLine": "missing-hatch",
-  "hatchGround": "missing-fill"
+  "hatchGround": "missing-fill",
+  "cellHatchPitch": 3,
+  "cellHatchMin": 6
  },
  "table": {
   "rowHeight": {
