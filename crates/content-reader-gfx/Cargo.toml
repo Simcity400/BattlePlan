@@ -17,6 +17,7 @@ content-reader-script.workspace = true
 [dev-dependencies]
 content-reader-gui = { workspace = true, features = ["test-support"] }
 content-reader-layers = { workspace = true, features = ["layer-fixtures", "test-support"] }
+content-reader-parser.workspace = true
 content-reader-script = { workspace = true, features = ["layer-fixtures", "test-support"] }
 
 [features]
