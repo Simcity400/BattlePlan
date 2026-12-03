@@ -36,6 +36,15 @@ pub struct CloseRule {
 impl CloseRule {
     pub const START: CloseRule = CloseRule { r: 8, floor: 24, ceiling: HOURS_A_YEAR };
 
+    pub const LEAST_LIVE: u64 = crate::epoch::CHUNK as u64;
+
+    pub fn live_for(kind: crate::cell::ColumnKind, live: u64) -> u64 {
+        match kind {
+            crate::cell::ColumnKind::Number => live.max(Self::LEAST_LIVE),
+            crate::cell::ColumnKind::Bytes => live,
+        }
+    }
+
     pub fn closes(&self, first: Hour, hour: Hour, changes: u64, live: u64) -> bool {
         let span = hour - first + 1;
         span >= self.floor.max(1) && (span >= self.ceiling.min(HOURS_A_YEAR) || changes >= u64::from(self.r) * live.max(1))
