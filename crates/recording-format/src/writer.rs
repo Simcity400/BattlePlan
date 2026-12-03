@@ -22,10 +22,16 @@ use crate::read_at::Sink;
 use crate::standing::Standing;
 use crate::summary::{Bucket, LEVELS, Pyramid, SummaryBlock};
 
+mod resume;
+
 pub const LOG_BLOCK_ROWS: usize = 4_096;
 
 const VALUE: u8 = State::Value as u8;
 const ABSENT: u8 = State::Absent as u8;
+
+const UNTOLD: u8 = 0;
+const BORN: u8 = 1;
+const DIED: u8 = 2;
 
 fn put<S: Sink>(sink: &mut S, codec: Codec, raw: Vec<u8>) -> io::Result<Extent> {
     let raw_length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
@@ -277,6 +283,8 @@ pub struct StateTable {
     seen: Vec<u32>,
     stamp: u32,
     births: Vec<Ordinal>,
+    fate: Vec<u8>,
+    fated: Vec<Ordinal>,
     first: Option<Hour>,
     blind: bool,
 }
@@ -303,9 +311,22 @@ impl StateTable {
             seen: Vec::new(),
             stamp: 0,
             births: Vec::new(),
+            fate: Vec::new(),
+            fated: Vec::new(),
             first: None,
             blind: false,
         }
+    }
+
+    fn mark(&mut self, ordinal: Ordinal, fate: u8) {
+        let at = ordinal as usize;
+        if self.fate.len() <= at {
+            self.fate.resize(at + 1, UNTOLD);
+        }
+        if self.fate[at] == UNTOLD {
+            self.fated.push(ordinal);
+        }
+        self.fate[at] = fate;
     }
 
     pub fn spec(&self) -> &TableSpec {
@@ -333,6 +354,14 @@ impl StateTable {
     }
 
     pub fn is_alive(&self, ordinal: Ordinal) -> bool {
+        match self.fate.get(ordinal as usize).copied().unwrap_or(UNTOLD) {
+            BORN => true,
+            DIED => false,
+            _ => self.was_alive(ordinal),
+        }
+    }
+
+    pub fn was_alive(&self, ordinal: Ordinal) -> bool {
         self.columns[0].states.get(ordinal as usize) == Some(&VALUE)
     }
 
@@ -362,6 +391,7 @@ impl StateTable {
         if self.is_alive(ordinal) {
             return ordinal;
         }
+        self.mark(ordinal, BORN);
         self.births.push(ordinal);
         for (at, column) in self.columns.iter_mut().enumerate().skip(1) {
             let cell = match self.spec.columns[at].field {
@@ -374,6 +404,7 @@ impl StateTable {
     }
 
     pub fn died(&mut self, ordinal: Ordinal) {
+        self.mark(ordinal, DIED);
         for column in &mut self.columns {
             column.set(ordinal, Cell::Absent);
         }
@@ -467,7 +498,12 @@ impl StateTable {
         }
         let birth = if hour == first { Birth::BeforeStretch } else { Birth::At(hour) };
         for ordinal in std::mem::take(&mut self.births) {
-            self.columns[0].set(ordinal, Cell::number(birth.alive_value(run_first)));
+            if self.fate.get(ordinal as usize) == Some(&BORN) {
+                self.columns[0].set(ordinal, Cell::number(birth.alive_value(run_first)));
+            }
+        }
+        for ordinal in std::mem::take(&mut self.fated) {
+            self.fate[ordinal as usize] = UNTOLD;
         }
         let keys = self.keys.len();
         let blind = self.blind;
