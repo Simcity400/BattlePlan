@@ -31,12 +31,12 @@ fn a_part_kept_behind_is_given_at_once_and_read_in_place_once_its_write_has_fini
     let (expected, noted) = localisation_build();
     let expected = expected.unwrap();
     let before = built();
-    let (part, diagnostics, writing) = kept_behind(Some(place()), localisation_build);
+    let (part, diagnostics) = kept_behind(Some(place()), localisation_build);
     assert_eq!((part.unwrap(), diagnostics), (expected.clone(), noted.clone()), "the built part is given without waiting for its write");
-    writing.expect("a built part is kept").join().unwrap();
-    let (part, diagnostics, writing) = kept_behind(Some(place()), localisation_build);
+    settle();
+    assert!(place().path.exists(), "the part is kept once its write has finished");
+    let (part, diagnostics) = kept_behind(Some(place()), localisation_build);
     assert_eq!((part.unwrap(), diagnostics), (expected, noted));
-    assert!(writing.is_none(), "a part read in place is not written again");
     assert_eq!(built() - before, 1, "built once, then read from what was kept");
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -272,7 +272,8 @@ fn a_cold_source_reads_the_kept_catalogue_as_it_was_built() {
     let before = built();
     let (written, written_noted) = diagnostics::capture(|| catalogue(&first, &options).unwrap());
     assert_eq!(built() - before, 2, "both parts built and kept");
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    settle();
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "the localisation is written behind the open; once its write has finished both parts are kept");
     drop(first);
     let same = |catalogue: &Catalogue, noted: &Diagnostics| {
         assert_eq!(*catalogue.localisation, *made.localisation);

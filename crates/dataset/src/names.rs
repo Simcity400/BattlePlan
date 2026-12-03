@@ -144,7 +144,7 @@ impl Names {
     }
 
     fn elided(&self, key: &str, args: &[(&str, Arg<'_>)]) -> Option<Text> {
-        let Backing::Source(source) = &self.backing else { return None };
+        let Backing::Source(source) = &self.held().backing else { return None };
         source.elided(key, args).and_then(|text| Text::new(text.as_str()).ok())
     }
 

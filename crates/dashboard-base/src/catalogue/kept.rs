@@ -213,35 +213,45 @@ pub(crate) fn kept<P: Part>(
     (built, diagnostics)
 }
 
+static KEEPING: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn settle() {
+    let writes = std::mem::take(&mut *KEEPING.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    for write in writes {
+        let _ = write.join();
+    }
+}
+
 pub(crate) fn kept_behind<P: Part + Clone + Send + 'static>(
     place: Option<Place>,
     build: impl FnOnce() -> (io::Result<P>, Diagnostics),
-) -> (io::Result<P>, Diagnostics, Option<std::thread::JoinHandle<()>>) {
+) -> (io::Result<P>, Diagnostics) {
     let Some(place) = place else {
-        let (built, diagnostics) = build();
-        return (built, diagnostics, None);
+        return build();
     };
-    if let Some((read, diagnostics)) = read(&place) {
-        return (read, diagnostics, None);
+    if let Some(read) = read(&place) {
+        return read;
     }
     #[cfg(test)]
     BUILT.with(|built| built.set(built.get() + 1));
     let (built, diagnostics) = crate::stamps::span(&format!("kept: {} build", P::NAME), build);
-    let writing = match &built {
-        Ok(part) if !diagnostics.has_uncovered() => {
-            let (part, noted) = (part.clone(), diagnostics.clone());
-            std::thread::Builder::new()
-                .name(format!("battleplan keep {}", P::NAME))
-                .spawn(move || {
-                    if let Err(why) = crate::stamps::span(&format!("kept: {} write", P::NAME), || write(&place, &part, &noted)) {
-                        eprintln!("The content catalogue's {} is not kept in {}: {why}; each new source of the recording builds it again.", P::NAME, place.path.display());
-                    }
-                })
-                .ok()
+    if let Ok(part) = &built
+        && !diagnostics.has_uncovered()
+    {
+        let (part, noted) = (part.clone(), diagnostics.clone());
+        let writing = std::thread::Builder::new().name(format!("battleplan keep {}", P::NAME)).spawn(move || {
+            if let Err(why) = crate::stamps::span(&format!("kept: {} write", P::NAME), || write(&place, &part, &noted)) {
+                eprintln!("The content catalogue's {} is not kept in {}: {why}; each new source of the recording builds it again.", P::NAME, place.path.display());
+            }
+        });
+        if let Ok(writing) = writing {
+            let mut keeping = KEEPING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            keeping.retain(|held| !held.is_finished());
+            keeping.push(writing);
         }
-        _ => None,
-    };
-    (built, diagnostics, writing)
+    }
+    (built, diagnostics)
 }
 
 fn checksum(bytes: &[u8], parallel: bool) -> [u8; CHECKSUM] {
