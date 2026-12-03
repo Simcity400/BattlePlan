@@ -57,6 +57,18 @@ const IDEA: &str = "An idea is named and pictured by its token, character, categ
 const TECHNOLOGY: &str = "A technology is named and pictured by its token and database index, and the recorder keeps only the token in this format";
 const PROJECT: &str = "A special project is named and pictured by its definition token, which the recorder does not keep per row in this format";
 const ACE: &str = "An ace's name, portrait, aircraft and killer come from its recorded names, presentation, wing and death, which the recorder does not keep in this format";
+const MARKET: &str = "A market entry's equipment is named and pictured by its design, whose variant id the recorder does not keep per row in this format";
+const OPERATION: &str = "An operation is named, pictured and described by its definition token and its completion, which the recorder does not keep per row in this format";
+const RAID: &str = "A raid's type and place are named by its raid type token and its target's province, state or region id, which the recorder does not keep per row in this format";
+const LAND_PLACE: &str = "A battle's place and terrain are named from its kept province through the recording's place tables, map definitions and localisation, which the reader does not look up yet";
+const LAND_LOG_PLACE: &str = "A battle's place is named from its province through the recording's place tables; the battles log does not keep that province";
+const SEA_PLACE: &str = "A naval battle's place is named from its sea zone's province through the recording's strategic regions and localisation; the battles log does not keep that province";
+const SEA_DETAIL_PLACE: &str = "A naval battle's place is named from its kept province and port strike through the recording's strategic regions and localisation, which the reader does not look up yet";
+const SINKING: &str = "A sunk ship's name, class, picture, sea zone and cause come from its recorded name, class token, province and killer, which the recorder does not keep per row in this format";
+const DECISION: &str = "A decision and its category are named by its token with the deciding country's tag, cosmetic tag and ruling group at the hour, which the recorder does not keep per row in this format";
+const EVENT: &str = "An event's title, option, description and picture are named by its event token and option, which the recorder does not keep per row in this format";
+const CONSTRUCTION: &str = "A project's building and place are named by its building type token and state ids, which the recorder does not keep per row in this format";
+const SERVICE: &str = "A service record entry's title, picture and place come from its kind, medal token and province or state id, which the recorder does not keep per row in this format";
 const UNPLACED: &str = "This ace's country is not placed, and the reason is not kept in this format";
 
 fn every_row(_: &str) -> Row {
@@ -108,6 +120,18 @@ pub const NAMINGS: &[Naming] = &[
         ACE,
         &[],
     ),
+    naming("economy.market-ledger", None, MARKET, &[]),
+    naming("intelligence.operations-log", None, OPERATION, &[]),
+    naming("intelligence.raid-log", None, RAID, &[]),
+    naming("land.battles-log", None, LAND_LOG_PLACE, &[]),
+    naming("land.battle-details", None, LAND_PLACE, &[]),
+    naming("naval.battles-log", None, SEA_PLACE, &[]),
+    naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]),
+    naming("naval.sinkings-log", None, SINKING, &[]),
+    naming("politics.decisions", None, DECISION, &[]),
+    naming("politics.event-choices", None, EVENT, &[]),
+    naming("production.construction-log", None, CONSTRUCTION, &[]),
+    naming("land.service-record", None, SERVICE, &[]),
 ];
 
 pub fn naming_of(name: &str) -> Option<&'static Naming> {
