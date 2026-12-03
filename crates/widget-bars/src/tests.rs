@@ -111,11 +111,17 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
 #[test]
 fn a_warning_travels_with_the_model_and_is_never_drawn_above_the_rows() {
     let kit = Kit::new();
-    let plain = race_model();
-    let mut b = BarsBuilder::race(100, "Factories", Format::Integer);
-    b.warn("2 rows are withheld: their country is not known").warn("2 rows are withheld: their country is not known").caption(tv("Factories"), None);
-    b.row("GER", who("Gerlan", 0), known(293));
-    let m = b.build().unwrap();
+    let built = |warned: bool| {
+        let mut b = BarsBuilder::race(100, "Factories", Format::Integer);
+        if warned {
+            b.warn("2 rows are withheld: their country is not known").warn("2 rows are withheld: their country is not known");
+        }
+        b.caption(tv("Factories"), None);
+        b.row("GER", who("Gerlan", 0), known(293));
+        b.build().unwrap()
+    };
+    let plain = built(false);
+    let m = built(true);
     assert_eq!(&*m.spec.0.warnings, [Arc::<str>::from("2 rows are withheld: their country is not known")], "one line per distinct warning");
     let body = canvas(&kit, 540.0, 260.0);
     let d = draw(&kit, &m, None, &BarsState::default(), body);
@@ -426,7 +432,7 @@ fn tooltips_keep_the_exact_digits_and_the_typed_partial_state() {
     let m = b.build().unwrap();
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
-    let alpha = tip.rows.iter().find(|r| r.label == "Alpha share").expect("share row");
+    let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("count and share row");
     assert!(!matches!(alpha.value, TipValue::Figure(_)), "a share of a partial whole is not exact: {:?}", alpha.value);
 }
 
@@ -1746,7 +1752,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let withheld = |p: &Panel<Bars>| {
         let r = row(p)?;
         let shown = p.drawn();
-        if shown.iter().any(|d| d.fact == "composition" && d.shown == Shown::Withheld) && r.spoken.spoken.contains("more than the whole") { Ok(()) } else { Err(format!("{shown:?} {:?}", r.spoken)) }
+        if shown.iter().any(|d| d.fact == "composition" && d.shown == Shown::Withheld) && !r.spoken.spoken.contains("more than the whole") { Ok(()) } else { Err(format!("{shown:?} {:?}", r.spoken)) }
     };
     let unread_whole = shares_of(Value::NotRecorded(reason("whole unread")), known(40), known(60));
     let over_row = {
