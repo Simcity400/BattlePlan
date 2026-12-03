@@ -25,6 +25,23 @@ fn localisation_build() -> (io::Result<Localisation>, Diagnostics) {
 }
 
 #[test]
+fn a_part_kept_behind_is_given_at_once_and_read_in_place_once_its_write_has_finished() {
+    let root = scratch("behind");
+    let place = || Place { path: root.join("catalogue").join("facts-localisation-test.bin"), key: [9; KEY] };
+    let (expected, noted) = localisation_build();
+    let expected = expected.unwrap();
+    let before = built();
+    let (part, diagnostics, writing) = kept_behind(Some(place()), localisation_build);
+    assert_eq!((part.unwrap(), diagnostics), (expected.clone(), noted.clone()), "the built part is given without waiting for its write");
+    writing.expect("a built part is kept").join().unwrap();
+    let (part, diagnostics, writing) = kept_behind(Some(place()), localisation_build);
+    assert_eq!((part.unwrap(), diagnostics), (expected, noted));
+    assert!(writing.is_none(), "a part read in place is not written again");
+    assert_eq!(built() - before, 1, "built once, then read from what was kept");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_kept_part_is_rebuilt_when_missing_stale_cut_or_damaged() {
     let root = scratch("lifecycle");
     let place = |key: u8| Place {
