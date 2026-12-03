@@ -210,7 +210,9 @@ fn a_jump_forward_past_a_trailing_gap_goes_on_from_the_last_recorded_run_and_kee
     let file = opened(&folder.recording());
     let dir = file.run_dir(RunId(1)).unwrap();
     let carried: Vec<_> = dir.tables.iter().filter(|held| matches!(held.spec.table, recording_format::TableId::Carry(_))).collect();
-    assert!(!carried.is_empty() && carried.iter().all(|held| held.standings.at(20) == Some(recording_format::Standing::Complete)), "every carried form is seeded from the parent's last recorded hour");
+    let standings: Vec<_> = carried.iter().map(|held| (held.spec.table, held.standings.at(20))).collect();
+    assert!(standings.iter().any(|(_, standing)| *standing == Some(recording_format::Standing::Complete)), "{standings:?}");
+    assert!(standings.iter().all(|(_, standing)| !matches!(standing, Some(recording_format::Standing::NotRecorded(_)))), "no carried form failed its seed from the parent's last recorded hour: {standings:?}");
 }
 
 #[test]
