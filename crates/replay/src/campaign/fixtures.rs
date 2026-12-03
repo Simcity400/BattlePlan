@@ -250,6 +250,49 @@ impl Replay {
     }
 }
 
+struct Everything;
+
+impl super::live::Host for Everything {
+    fn admit(&mut self, _: &super::live::Asked) -> super::live::Admit {
+        super::live::Admit::Write
+    }
+
+    fn saves(&mut self) -> bool {
+        true
+    }
+}
+
+pub fn record(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<Record>]) -> io::Result<()> {
+    let journal = path.with_extension("journal");
+    let _ = std::fs::remove_dir_all(&journal);
+    write_journal(&journal, 0, campaign_id, segments, true)?;
+    let mut writer = super::live::LiveWriter::open_with(path, "fixture", 0, writers)?;
+    let mut source = replay_journal::columnar_journal::Journal::open(&journal, 0);
+    source.start(writer.segments())?;
+    let progress = writer.advance(&mut source, &mut Everything, &|| false)?;
+    drop(source);
+    drop(writer);
+    std::fs::remove_dir_all(&journal)?;
+    match progress {
+        super::live::Progress::Finished => Ok(()),
+        other => Err(io::Error::other(format!("the fixture's journal was not written to its end: {other:?}"))),
+    }
+}
+
+impl super::recorded::Recorded {
+    pub fn from_records(writers: Writers, campaign_id: Vec<u8>, segments: &[Vec<Record>]) -> io::Result<Self> {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let folder = std::env::temp_dir().join(format!("battleplan-recorded-{}-{made}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join("recording.battleplan");
+        let written = record(&path, writers, &campaign_id, segments).and_then(|()| std::fs::read(&path));
+        let _ = std::fs::remove_dir_all(&folder);
+        Self::from_bytes(written?, campaign_id)
+    }
+}
+
 pub fn write_journal(
     directory: &Path,
     capture: u32,
