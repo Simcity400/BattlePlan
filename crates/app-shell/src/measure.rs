@@ -831,6 +831,34 @@ impl Session {
     }
 }
 
+pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
+    shell.confine(path, false)?;
+    let views: Vec<Value> = ::catalogue::views()
+        .map(|view| {
+            let options: Vec<Value> = view
+                .options
+                .iter()
+                .map(|option| {
+                    let kind = match option.kind {
+                        views::OptionKind::Choice { .. } => "choice",
+                        views::OptionKind::Toggle { .. } => "toggle",
+                        views::OptionKind::Count { .. } => "count",
+                        views::OptionKind::Country => "country",
+                        views::OptionKind::Countries => "countries",
+                        views::OptionKind::Row(_) => "row",
+                        views::OptionKind::Rows(_) => "rows",
+                    };
+                    json!({ "name": option.name, "kind": kind })
+                })
+                .collect();
+            json!({ "kind": view.kind, "view": view.view, "title": view.title, "group": view.group, "options": options })
+        })
+        .collect();
+    let countries: Vec<Value> = shell.countries_shown().map(|((_, list), _)| list.iter().map(|country| json!({ "tag": country.tag, "slot": country.slot, "name": country.name })).collect()).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&json!({ "views": views, "countries": countries })).map_err(|error| error.to_string())?;
+    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 pub fn timeline() -> Value {
     let since_start = dashboard_base::stamps::start().elapsed().as_nanos() as f64;
     let offset = imp::process_age_ns().map(|age| age as f64 - since_start);

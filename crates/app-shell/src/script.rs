@@ -71,6 +71,7 @@ pub enum Step {
     Seeks { name: String, at: Vec<f64>, seconds: f64 },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
+    Catalogue(PathBuf),
 }
 
 pub fn down(at: egui::Pos2) -> Vec<egui::Event> {
@@ -126,6 +127,7 @@ pub enum Measure {
     Seeks { name: String, at: Vec<f64>, seconds: f64 },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
     Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
+    Catalogue(PathBuf),
 }
 
 pub const CONFINED: &str = "A script step only touches files under the data folder or the scratch folder its script names first";
@@ -255,6 +257,7 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::Seeks { name, at, seconds } => Action::Measure(Measure::Seeks { name, at, seconds }),
         Step::Drag { name, sweeps, seconds } => Action::Measure(Measure::Drag { name, sweeps, seconds }),
         Step::Play { name, speeds, from, seconds } => Action::Measure(Measure::Play { name, speeds, from, seconds }),
+        Step::Catalogue(path) => Action::Measure(Measure::Catalogue(path)),
         Step::Wheel { x, y, dx, dy, unit } => {
             let unit = match unit.unwrap_or(WheelUnit::Point) {
                 WheelUnit::Point => egui::MouseWheelUnit::Point,
