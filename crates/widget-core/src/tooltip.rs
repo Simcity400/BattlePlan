@@ -5,7 +5,7 @@ use crate::format::{Formatted, Look};
 use crate::model::Paint;
 use crate::value::{NO_VALUE, Reason};
 
-pub const EXACT_VALUE: &str = "Exact value";
+pub const EXACT_VALUE: &str = "";
 pub const PINNED: &str = "Pinned";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

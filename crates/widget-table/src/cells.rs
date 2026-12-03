@@ -63,10 +63,6 @@ fn fraction(bar: Option<&Value>, value: Option<&Value>, kind: Kind, scale: Optio
     Some(((v / max) as f32).clamp(0.0, 1.0))
 }
 
-fn drawn_text(f: &Formatted) -> &str {
-    if f.look == Look::AtLeast { &f.exact } else { &f.drawn }
-}
-
 impl CellCx<'_, '_> {
     fn mid(&self) -> f32 {
         f32::midpoint(self.height, 0.0)
@@ -120,94 +116,52 @@ impl CellCx<'_, '_> {
         left + self.text_at(left, t, ink)
     }
 
-    fn hatch_chip(&mut self, f: &Formatted, end: bool, left: f32, right: f32) -> f32 {
-        let stub = widget_core::paint::missing_stub(Rect::new(left, 0.0, right, self.height), f, end, self.cx);
-        if let Some(r) = stub.hatch {
-            self.marks.push(Mark::Hatch { rect: r });
-        }
-        if let Some((x, words, _)) = stub.words {
-            let ink = self.ink(self.cx.styles.table.missing_ink);
-            self.text_at(x, words, ink);
-        }
-        stub.extent.x0
-    }
-
     fn missing(&mut self, field: Field, f: &Formatted, end: bool, left: f32, right: f32) -> f32 {
         self.shown(field, facts::shown(f));
         let st = &self.cx.styles.table;
         let need = match f.look {
-            Look::NotApplicable => self.shape(&f.drawn, st.figure_font, None).width,
             Look::Pending => self.cx.styles.frame.skeleton_figure_width,
-            _ => self.cx.styles.missing.stub_width,
+            _ => self.shape(&f.drawn, st.figure_font, None).width,
         };
         if right - left < need {
             return self.missing_in_cell(f);
         }
-        match f.look {
-            Look::NotApplicable => {
-                let (role, ink) = (st.figure_font, self.ink(st.tertiary_ink));
-                if end {
-                    self.right_text(right, &f.drawn, role, ink, right - left)
-                } else {
-                    self.left_text(left, &f.drawn, role, ink, right - left);
-                    left
-                }
-            }
-            Look::Pending => {
-                let fr = &self.cx.styles.frame;
-                let w = fr.skeleton_figure_width.min((right - left).max(0.0));
-                let x = if end { right - w } else { left };
-                let r = Rect::from_size(x, (self.mid() - f32::midpoint(fr.skeleton_bar_height, 0.0)).round(), w, fr.skeleton_bar_height);
-                self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(self.cx.styles.table.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark) });
-                x
-            }
-            _ => self.hatch_chip(f, end, left, right),
+        if f.look == Look::Pending {
+            let fr = &self.cx.styles.frame;
+            let w = fr.skeleton_figure_width.min((right - left).max(0.0));
+            let x = if end { right - w } else { left };
+            let r = Rect::from_size(x, (self.mid() - f32::midpoint(fr.skeleton_bar_height, 0.0)).round(), w, fr.skeleton_bar_height);
+            self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(st.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark) });
+            return x;
+        }
+        let (role, ink) = (st.figure_font, self.ink(st.tertiary_ink));
+        if end {
+            self.right_text(right, &f.drawn, role, ink, right - left)
+        } else {
+            self.left_text(left, &f.drawn, role, ink, right - left);
+            left
         }
     }
 
     fn missing_in_cell(&mut self, f: &Formatted) -> f32 {
         let st = &self.cx.styles.table;
         let cell = Rect::new(self.cell_x0, 0.0, self.cell_x1, self.height);
-        match f.look {
-            Look::NotApplicable => {
-                let dash = self.shape(&f.drawn, st.figure_font, None);
-                let x = cell.centre().x - f32::midpoint(dash.width, 0.0);
-                let ink = self.ink(st.tertiary_ink);
-                self.text_at(x, dash, ink);
-            }
-            Look::Pending => {
-                let h = self.cx.styles.frame.skeleton_bar_height.min(self.height);
-                let r = Rect::new(cell.x0, (self.mid() - f32::midpoint(h, 0.0)).round(), cell.x1, (self.mid() + f32::midpoint(h, 0.0)).round());
-                self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(st.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark) });
-            }
-            _ => self.marks.push(Mark::Hatch { rect: cell }),
+        if f.look == Look::Pending {
+            let h = self.cx.styles.frame.skeleton_bar_height.min(self.height);
+            let r = Rect::new(cell.x0, (self.mid() - f32::midpoint(h, 0.0)).round(), cell.x1, (self.mid() + f32::midpoint(h, 0.0)).round());
+            self.marks.push(Mark::Fill { rect: Tween::from(r), colour: self.ink(st.skeleton_ground), radius: self.cx.radius(RadiusRole::Mark) });
+        } else {
+            let dash = self.shape(&f.drawn, st.figure_font, None);
+            let x = cell.centre().x - f32::midpoint(dash.width, 0.0);
+            let ink = self.ink(st.tertiary_ink);
+            self.text_at(x, dash, ink);
         }
         cell.x0
     }
 
-    fn partial_tab(&mut self, f: &Formatted, right: f32) {
-        if !matches!(f.look, Look::Partial | Look::AtLeast) {
-            return;
-        }
-        let st = &self.cx.styles.table;
-        let r = Rect::from_size(right + st.split_gap, (self.mid() - f32::midpoint(st.partial_tab_h, 0.0)).round(), st.partial_tab_w, st.partial_tab_h);
-        self.marks.push(Mark::Hatch { rect: r });
-    }
-
     fn figure_in(&mut self, field: Field, f: &Formatted, right: f32, room: f32, role: TypeRole, ink: Color) -> f32 {
         self.shown(field, facts::shown(f));
-        let x = self.right_text(right, drawn_text(f), role, ink, room);
-        let x = if f.look == Look::AtLeast {
-            let lead = self.shape("\u{2265} ", role, None);
-            let lw = lead.width;
-            let lead_ink = self.ink(self.cx.styles.table.tertiary_ink);
-            self.text_at(x - lw, lead, lead_ink);
-            x - lw
-        } else {
-            x
-        };
-        self.partial_tab(f, right);
-        x
+        self.right_text(right, &f.drawn, role, ink, room)
     }
 
     fn operand(&mut self, field: Field, f: &Formatted, right: f32, room: f32, ink: Color) -> f32 {
@@ -269,11 +223,8 @@ impl CellCx<'_, '_> {
             let share = (s.share.approx_f64() as f32).clamp(0.0, 1.0);
             let w = (width * share - if k + 1 < n { gap } else { 0.0 }).max(0.0);
             let r = Rect::from_size(x, y, w, h);
-            if s.hatched {
-                self.marks.push(Mark::Hatch { rect: r });
-            } else {
-                self.marks.push(Mark::Fill { rect: Tween::from(r), colour: s.paint.resolve(self.cx.tokens), radius: 0.0 });
-            }
+            let colour = if s.hatched { self.ink(self.cx.styles.table.tertiary_mark) } else { s.paint.resolve(self.cx.tokens) };
+            self.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: 0.0 });
             x += width * share;
         }
     }
@@ -343,7 +294,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         right_edge = x - slash.width;
         let ink = cc.secondary();
         cc.text_at(right_edge, slash, ink);
-        tail = format!(" / {}{}", if o.look == Look::AtLeast { "\u{2265} " } else { "" }, drawn_text(o));
+        tail = format!(" / {}", o.drawn);
     }
     if let Some(note) = &f.note {
         let ink = cc.secondary();
@@ -445,7 +396,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let ink = if v.look == Look::Zero && kind == Kind::Shaded { cc.ink(st.tertiary_ink) } else { cc.primary() };
         let role = cc.figure_font();
         cc.figure_in(Field::Value, v, right_edge, room, role, ink);
-        format!("{}{}", if v.look == Look::AtLeast { "\u{2265} " } else { "" }, drawn_text(v))
+        v.drawn.clone()
     };
     format!("{head}{value}{tail}")
 }
@@ -496,13 +447,11 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     } else {
         cc.left_text(x, &f.drawn, role, ink, right - x)
     };
-    cc.partial_tab(f, end);
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
         let ink = cc.secondary();
         let s = if who.is_some() { format!(" \u{b7} {}", n.text().drawn) } else { format!(" {}", n.text().drawn) };
-        let tab = if matches!(f.look, Look::Partial | Look::AtLeast) { st.split_gap + st.partial_tab_w } else { 0.0 };
-        cc.left_text(end + tab, &s, st.note_font, ink, right - end - tab);
+        cc.left_text(end, &s, st.note_font, ink, right - end);
         cc.shown(Field::Note, Shown::Exact);
         printed.push_str(&s);
     }
@@ -516,8 +465,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
     if l.items.is_empty() {
         let ink = cc.ink(st.tertiary_ink);
         cc.shown(Field::Value, facts::shown(whole));
-        let end = cc.left_text(left, &whole.drawn, st.figure_font, ink, right - left);
-        cc.partial_tab(whole, end);
+        cc.left_text(left, &whole.drawn, st.figure_font, ink, right - left);
         return facts::NONE.to_owned();
     }
     let mut x = left;
@@ -558,12 +506,10 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
             let label = format!("+{}", n - shown);
             let ink = cc.secondary();
             cc.left_text(x, &label, st.note_font, ink, (right - x).max(0.0));
-            x += more(shown);
             drawn.push(label);
         }
     }
     cc.shown(Field::Value, facts::shown(whole));
-    cc.partial_tab(whole, (x - st.split_gap - st.partial_tab_w).max(left));
     drawn.join(", ")
 }
 
@@ -576,14 +522,12 @@ fn date(cc: &mut CellCx<'_, '_>, i: &Item<'_>, hour: &Value) -> String {
         return f.drawn.clone();
     }
     let day = day_of(hour).unwrap_or_else(|| f.drawn.clone());
-    let lead = if f.look == Look::AtLeast { "\u{2265} " } else { "" };
     if cc.show_date {
         let ink = cc.secondary();
-        let end = cc.left_text(left, &format!("{lead}{day}"), st.figure_font, ink, right - left);
+        cc.left_text(left, &day, st.figure_font, ink, right - left);
         cc.shown(Field::Value, facts::shown(f));
-        cc.partial_tab(f, end);
     }
-    format!("{lead}{day}")
+    day
 }
 
 fn win_rate(cc: &mut CellCx<'_, '_>, won: &Item<'_>, lost: &Item<'_>, rate: &Item<'_>) -> String {
@@ -595,18 +539,12 @@ fn win_rate(cc: &mut CellCx<'_, '_>, won: &Item<'_>, lost: &Item<'_>, rate: &Ite
         cc.missing(field, f, true, left, right);
         return f.drawn.clone();
     }
-    let lead = |f: &Formatted| if f.look == Look::AtLeast { "\u{2265} " } else { "" };
-    let text = format!("{}{}\u{2013}{}{}", lead(fw), drawn_text(fw), lead(fl), drawn_text(fl));
+    let text = format!("{}\u{2013}{}", fw.drawn, fl.drawn);
     let role = cc.figure_font();
     let ink = cc.primary();
     let tx = cc.right_text(right, &text, role, ink, cc.room());
     cc.shown(Field::Won, facts::shown(fw));
     cc.shown(Field::Lost, facts::shown(fl));
-    if !facts::exact(fw) {
-        cc.partial_tab(fw, right);
-    } else {
-        cc.partial_tab(fl, right);
-    }
     let tw = (tx - left - st.bar_gap).min(st.track_width);
     if tw > 0.0 {
         let y = (cc.mid() - f32::midpoint(st.track_height, 0.0)).round();
@@ -648,9 +586,6 @@ fn stock(cc: &mut CellCx<'_, '_>, form: StockForm, operands: &[Item<'_>], ai: bo
                 cc.marks.push(Mark::Rule { rect: Rect::new(centre, y, centre + cc.cx.hairline(), y + h), role: st.axis_rule });
                 cc.marks.push(Mark::Fill { rect: Tween::from(r), colour, radius: cc.cx.radius(RadiusRole::Mark) });
                 cc.shown(b.field, b.shown());
-                if !facts::exact(f) {
-                    cc.partial_tab(f, right - st.split_gap - st.partial_tab_w);
-                }
             }
             String::new()
         }
@@ -661,7 +596,7 @@ fn stock(cc: &mut CellCx<'_, '_>, form: StockForm, operands: &[Item<'_>], ai: bo
                 let r = left + slot * (k as f32 + 1.0) - st.operator_slot;
                 let ink = if short(o) { cc.ink(st.negative_ink) } else { cc.primary() };
                 cc.operand(o.field, o.text(), r, slot - st.operator_slot, ink);
-                printed.push(drawn_text(o.text()).to_owned());
+                printed.push(o.text().drawn.clone());
                 let op = match k {
                     0 => Some("\u{2212}"),
                     1 => Some("="),
@@ -688,7 +623,7 @@ fn stock(cc: &mut CellCx<'_, '_>, form: StockForm, operands: &[Item<'_>], ai: bo
                 cc.missing(o.field, f, true, left, right);
                 return f.drawn.clone();
             }
-            let words = if ai { format!("{} produced a day", drawn_text(f)) } else { format!("{} a day", drawn_text(f)) };
+            let words = if ai { format!("{} produced a day", f.drawn) } else { format!("{} a day", f.drawn) };
             let ink = if short(o) { cc.ink(st.negative_ink) } else { cc.primary() };
             let shown = Formatted { drawn: words.clone(), exact: words.clone(), ..f.clone() };
             cc.figure_in(o.field, &shown, right, right - left, TypeRole::FigureStrong, ink);
@@ -710,8 +645,7 @@ fn pair(cc: &mut CellCx<'_, '_>, a: &Item<'_>, b: &Item<'_>, (la, lb): (&str, &s
         let y = (cc.height - st.pair_bar_gap - st.pair_bar_height).round();
         cc.split(left, right - left, y, st.pair_bar_height, split);
     }
-    let shown = |i: &Item<'_>| format!("{}{}", if i.text().look == Look::AtLeast { "\u{2265} " } else { "" }, drawn_text(i.text()));
-    format!("{la} {}, {lb} {}", shown(a), shown(b))
+    format!("{la} {}, {lb} {}", a.text().drawn, b.text().drawn)
 }
 
 fn action(cc: &mut CellCx<'_, '_>, i: &Item<'_>) -> String {

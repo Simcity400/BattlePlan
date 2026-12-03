@@ -118,8 +118,7 @@ pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ct
         let label_w = cx.text.width(&col.label, &cx.ty(st.head_font));
         let unit_w = crate::layout::head_unit(&col.label, look.unit.as_deref()).map_or(0.0, |u| cx.text.width(u, &cx.ty(TypeRole::Label)));
         let arrow = if look.sortable && look.kind.sortable() { st.sort_arrow_width } else { 0.0 };
-        let tab = if look.missing.is_some() || look.partial.is_some() { st.partial_tab_w + st.bar_gap } else { 0.0 };
-        label_w.max(unit_w) + arrow + tab + pad2
+        label_w.max(unit_w) + arrow + pad2
     } else {
         0.0
     };
@@ -145,7 +144,7 @@ pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ct
             w + w + cx.text.width(" / ", &figure)
         }
         Kind::Track => widest(&sample) + st.track_width + st.bar_gap,
-        Kind::Share => st.share_figure_slot + st.partial_tab_w + if sorted == Some(column) { st.share_track_width + st.bar_gap } else { 0.0 },
+        Kind::Share => st.share_figure_slot + if sorted == Some(column) { st.share_track_width + st.bar_gap } else { 0.0 },
         Kind::TwoWay => widest(&sample) + st.two_way_slot + st.bar_gap,
         Kind::Shaded => widest(&sample) + st.bar_gap,
         Kind::Skill => (st.skill_width - pad2).max(widest(&sample) + st.icon_size + st.icon_gap),

@@ -3,7 +3,6 @@ use scene_style::{RadiusRole, TypeRole};
 use widget_core::art::art;
 use widget_core::body::{Body, Refusal, StateText};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::family::Skeleton;
 use widget_core::out::{Moving, Out};
 use widget_core::paint::{band, focus_ring, hatch};
 use widget_core::states::{Nothing, nothing};
@@ -13,28 +12,15 @@ use crate::model::TableModel;
 
 fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
     let spec = model.spec();
-    if let Some(reason) = &spec.refused {
-        let refusal = Refusal {
-            subject: spec.title.as_ref().map(ToString::to_string),
-            cause: None,
-            reason: reason.to_string(),
-            detail: reason.to_string(),
-        };
-        let title = spec.title.as_ref().map_or_else(|| "Refused".to_owned(), |t| format!("{t} refused"));
-        let text = StateText { title: Some(title), detail: Some(reason.to_string()), ..StateText::default() };
-        return Some((Body::Refused { refusal }, text));
+    let body = match (&spec.refused, &spec.empty) {
+        (Some(reason), _) => Body::Refused { refusal: Refusal { subject: spec.title.as_ref().map(ToString::to_string), cause: None, reason: reason.to_string(), detail: reason.to_string() } },
+        (None, Some(e)) if e.unavailable => Body::NotApplicable { reason: e.message.to_string() },
+        _ => return None,
+    };
+    if let Body::Refused { refusal: Refusal { reason, .. } } | Body::NotApplicable { reason } = &body {
+        widget_core::missing::met(reason, None, Some(model.hour));
     }
-    if let Some(e) = &spec.empty
-        && e.unavailable
-    {
-        let text = StateText {
-            title: Some(e.message.to_string()),
-            detail: e.detail.as_ref().map(ToString::to_string),
-            ..StateText::default()
-        };
-        return Some((Body::NotApplicable { reason: e.message.to_string() }, text));
-    }
-    None
+    Some((body, StateText { title: Some(widget_core::missing::DATA_MISSING.to_owned()), ..StateText::default() }))
 }
 
 fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, cx: &Ctx<'_>) {
@@ -104,25 +90,19 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
     if l.nav.is_empty() && l.notice.is_none() {
         let Some((body, text)) = withheld_state(model) else {
             let empty = spec.empty.as_ref();
-            let said = Nothing { said: empty.map(|e| &*e.message), detail: empty.and_then(|e| e.detail.as_deref()), ranked: !model.is_empty() };
-            nothing("table", model.hour, &said, (&l.warnings, &spec.warnings), l.body, cx, out);
+            let said = Nothing { said: empty.map(|e| &*e.message), ranked: !model.is_empty() };
+            nothing("table", model.hour, &said, l.body, cx, out);
             return;
         };
         out.clock(model.hour);
-        widget_core::states::warning_marks("table", &l.warnings, &spec.warnings, None, cx, out);
-        let top = l.warnings.last().map_or(l.body.y0, |(r, _)| r.y1);
-        widget_core::states::marks(&body, &text, Skeleton::Rows, Rect::new(l.body.x0, top, l.body.x1, l.body.y1), cx, out);
+        widget_core::states::marks(&body, &text, l.body, cx, out);
         return;
     }
     let rows_bottom = l.rows_top + l.viewport;
     let table_rect = Rect::new(l.body.x0, l.head.map_or(l.rows_top, |h| h.y0), l.body.x1, rows_bottom);
     let title = spec.title.as_deref().unwrap_or("Table");
     out.clock(model.hour);
-    let mut table = Node::new(table_key(), Role::Table, table_rect).name(title).clocked();
-    if let Some(why) = l.order.unranked.as_deref().filter(|_| l.fit.rank_w > 0.0) {
-        table = table.value(String::new(), why);
-    }
-    out.node(table);
+    out.node(Node::new(table_key(), Role::Table, table_rect).name(title).clocked());
     let head_clips: Vec<(Rect, Rect)> = match l.head {
         Some(h) => l.panes.iter().map(|p| (Rect::new(p.x, h.y0, p.x + p.width, h.y1), Rect::new(p.x + l.fit.pinned_w, h.y0, p.x + p.width, h.y1))).collect(),
         None => Vec::new(),
@@ -168,7 +148,6 @@ pub fn marks(model: &TableModel, l: &TableLayout, _state: &TableState, cx: &Ctx<
 fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
     let spec = model.spec();
-    widget_core::states::warning_marks("table", &l.warnings, &spec.warnings, Some(table_key()), cx, out);
     if let Some((r, text, name)) = &l.notice {
         let key = Key::of(("table", "notice"));
         let band = Rect::new(r.x0 + st.row_margin_x, r.y0 + cx.hairline(), r.x1 - st.row_margin_x, r.y1 - cx.hairline());
@@ -223,9 +202,6 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
                 out.b.line(key.child("arrow-a"), (Point::new(ax - s, back), Point::new(ax, tip)), w, ink);
                 out.b.line(key.child("arrow-b"), (Point::new(ax, tip), Point::new(ax + s, back)), w, ink);
             }
-            if let Some(r) = head.hatch {
-                out.b.hatch(key.child("hatch"), r, &hatch(cx, cx.radius(RadiusRole::Mark)));
-            }
             for (k, (x, t)) in head.parts.iter().enumerate() {
                 out.b.text(key.child(("part", k)), Point::new(*x, h.y1 - t.descent - cx.hairline()), t, cx.ink(st.tertiary_ink));
             }
@@ -242,18 +218,8 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
                 None => "",
             };
             let mut said: Vec<String> = Vec::new();
-            if let Some(r) = &look.missing {
-                said.push(format!("not recorded: {r}"));
-            } else if let Some(r) = &look.partial {
-                said.push(format!("partial: {r}"));
-            }
             if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
-                for part in parts.iter() {
-                    match &part.missing {
-                        Some(r) => said.push(format!("{} not recorded: {r}", part.label)),
-                        None => said.push(part.label.to_string()),
-                    }
-                }
+                said.extend(parts.iter().map(|part| part.label.to_string()));
             }
             if !sort.is_empty() {
                 said.push(sort.to_owned());
