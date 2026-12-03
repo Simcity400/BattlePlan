@@ -361,6 +361,12 @@ impl recording_format::EpochSink for Sink {
         self.convert.change(&mut epoch.changes, hour, ordinal, cell).map_err(format_damage)
     }
 
+    fn snapshot_absent(&mut self, _from: u32, count: usize) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        epoch.snapshot.grow(epoch.snapshot.len() + count);
+        Ok(())
+    }
+
     fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
         let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
         if self.convert.bulk(&epoch.snapshot.words) {

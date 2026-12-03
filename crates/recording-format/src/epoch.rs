@@ -263,6 +263,10 @@ pub trait EpochSink {
 
     fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: Cell<'_>) -> Result<(), Refused>;
 
+    fn snapshot_absent(&mut self, from: Ordinal, count: usize) -> Result<(), Refused> {
+        (from..from + count as Ordinal).try_for_each(|ordinal| self.snapshot(ordinal, Cell::Absent))
+    }
+
     fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), Refused> {
         states.iter().zip(numbers).enumerate().try_for_each(|(ordinal, (&state, &number))| self.snapshot(ordinal as Ordinal, number_cell(state, number)))
     }
@@ -535,8 +539,16 @@ pub fn decode_parts_into<S: EpochSink + ?Sized>(parts: &[&[u8]], chunks: ChunkRa
     match kind {
         ColumnKind::Number => sink.snapshot_numbers(&prior.states, &prior.numbers)?,
         ColumnKind::Bytes => {
-            for ordinal in 0..keys {
-                sink.snapshot(ordinal as Ordinal, prior.cell(ordinal))?;
+            let mut ordinal = 0;
+            while ordinal < keys {
+                let absent = prior.states[ordinal..].iter().take_while(|&&state| state == ABSENT).count();
+                if absent > 0 {
+                    sink.snapshot_absent(ordinal as Ordinal, absent)?;
+                    ordinal += absent;
+                } else {
+                    sink.snapshot(ordinal as Ordinal, prior.cell(ordinal))?;
+                    ordinal += 1;
+                }
             }
         }
     }
