@@ -7,7 +7,8 @@ use dataset::stream_out::Light;
 use recording::{AMENDED_CELLS, At, Choices, Generation, Line, Reader as LineReader, Refusal};
 use recording_format::{Cell as FileCell, ColumnKind, FormId, Hour, Key, RecordingFile, RunId, TableId};
 use recording_writer::FormTables;
-use widget_core::model::{Cell, CodecError, Reader, Writer};
+use dataset::keyed::{Keyed, NameKey};
+use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 
 use crate::save;
 
@@ -109,22 +110,45 @@ pub fn fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
         .collect()
 }
 
-pub fn kinds(fields: &[Option<u16>]) -> Vec<ColumnKind> {
+pub fn keyed(decl: &Decl) -> bool {
+    crate::named::naming_of(decl.name).and_then(crate::named::Naming::key).is_some()
+}
+
+pub fn key_field(fields: &[Option<u16>]) -> u16 {
+    u16::try_from(fields.iter().flatten().count()).unwrap_or(u16::MAX)
+}
+
+pub fn kinds(fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
     let mut kinds = vec![ColumnKind::Number, ColumnKind::Bytes, ColumnKind::Number];
     kinds.extend(fields.iter().flatten().map(|_| ColumnKind::Bytes));
+    if keyed {
+        kinds.push(ColumnKind::Bytes);
+    }
     kinds
 }
 
-pub fn amended_kinds(fields: &[Option<u16>]) -> Vec<ColumnKind> {
+pub fn amended_kinds(fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
     let mut kinds = vec![ColumnKind::Number, ColumnKind::Number];
-    kinds.extend(self::kinds(fields));
+    kinds.extend(self::kinds(fields, keyed));
     kinds
 }
 
-pub fn child_kinds(fields: &[Option<u16>]) -> Vec<ColumnKind> {
+pub fn child_fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
+    if keyed(decl) { (0..descriptor.columns.len()).map(|at| u16::try_from(at).ok()).collect() } else { fields(descriptor, decl) }
+}
+
+pub fn child_kinds(child_fields: &[Option<u16>]) -> Vec<ColumnKind> {
     let mut kinds = vec![ColumnKind::Number, ColumnKind::Number];
-    kinds.extend(fields.iter().flatten().map(|_| ColumnKind::Bytes));
+    kinds.extend(child_fields.iter().flatten().map(|_| ColumnKind::Bytes));
     kinds
+}
+
+fn kept_cells(fields: &[Option<u16>], cells: &[Cell]) -> Vec<Vec<u8>> {
+    fields.iter().zip(cells).filter(|(field, _)| field.is_some()).map(|(_, cell)| cells::bytes(cell)).collect()
+}
+
+fn key_bytes(key: Option<&NameKey>) -> Vec<u8> {
+    key.map_or_else(Vec::new, NameKey::bytes)
 }
 
 struct Held {
@@ -209,6 +233,8 @@ pub(crate) struct LogWriter {
     table: u32,
     children: u32,
     fields: Vec<Option<u16>>,
+    child_fields: Vec<Option<u16>>,
+    keyed: bool,
     held: BTreeMap<(i32, u64), Held>,
     light: Light,
     name: &'static str,
@@ -222,7 +248,7 @@ fn invalid(what: String) -> io::Error {
 
 impl LogWriter {
     pub(crate) fn new(table: u32, children: u32, descriptor: &'static Descriptor, decl: &'static Decl) -> LogWriter {
-        LogWriter { table, children, fields: fields(descriptor, decl), held: BTreeMap::new(), light: Light::Never, name: decl.name, inherit: None, counts: None }
+        LogWriter { table, children, fields: fields(descriptor, decl), child_fields: child_fields(descriptor, decl), keyed: keyed(decl), held: BTreeMap::new(), light: Light::Never, name: decl.name, inherit: None, counts: None }
     }
 
     pub(crate) fn counted(mut self, counts: Option<u32>) -> LogWriter {
@@ -248,7 +274,7 @@ impl LogWriter {
     }
 
     fn file_cells(&self, cells: &[Cell]) -> Vec<Vec<u8>> {
-        self.fields.iter().zip(cells).filter(|(field, _)| field.is_some()).map(|(_, cell)| cells::bytes(cell)).collect()
+        kept_cells(&self.fields, cells)
     }
 
     fn child(&self, tables: &mut FormTables<'_>, row: u64, child: &Child) {
@@ -256,22 +282,27 @@ impl LogWriter {
     }
 
     fn child_keyed(&self, tables: &mut FormTables<'_>, key: Key, row: u64, child: &Child) {
-        let encoded = self.file_cells(&child.cells);
+        let encoded = kept_cells(&self.child_fields, &child.cells);
         let mut file = vec![FileCell::number(row as i64), FileCell::number(i64::from(child.hour))];
         file.extend(encoded.iter().map(|bytes| FileCell::bytes(bytes)));
         tables.log(self.children).born(key, &file);
     }
 
-    fn amend_inherited(&mut self, tables: &mut FormTables<'_>, hour: i32, amendment: &log::Amendment) -> io::Result<bool> {
+    fn named<'k>(keys: Option<&'k Keyed>, row: &RowKey) -> Option<&'k NameKey> {
+        keys.and_then(|keys| keys.get(row))
+    }
+
+    fn amend_inherited(&mut self, tables: &mut FormTables<'_>, hour: i32, amendment: &log::Amendment, keys: Option<&Keyed>) -> io::Result<bool> {
         let Some(mut inherit) = self.inherit.take() else { return Ok(false) };
-        let done = self.amend_through(&mut inherit, tables, hour, amendment);
+        let done = self.amend_through(&mut inherit, tables, hour, amendment, keys);
         self.inherit = Some(inherit);
         let (done, gained) = done?;
         self.count(tables, &gained);
         Ok(done)
     }
 
-    fn amend_through(&self, inherit: &mut Inherit, tables: &mut FormTables<'_>, hour: i32, amendment: &log::Amendment) -> io::Result<(bool, Vec<(u8, u64)>)> {
+    fn amend_through(&self, inherit: &mut Inherit, tables: &mut FormTables<'_>, hour: i32, amendment: &log::Amendment, keys: Option<&Keyed>) -> io::Result<(bool, Vec<(u8, u64)>)> {
+        let name = Self::named(keys, &RowKey::new(amendment.id.to_string()));
         let occurrence = (amendment.born, amendment.id);
         let amended = inherit.given.table;
         let gained = match inherit.amended.get_mut(&occurrence) {
@@ -283,6 +314,8 @@ impl LogWriter {
                 let index_cell = index_bytes(&index);
                 let mut file = vec![FileCell::number(i64::from(origin.run.0)), FileCell::number(origin.row as i64), FileCell::number(amendment.id as i64), FileCell::bytes(&index_cell), FileCell::number(i64::from(hour))];
                 file.extend(encoded.iter().map(|bytes| FileCell::bytes(bytes)));
+                let name_cell = self.keyed.then(|| key_bytes(name));
+                file.extend(name_cell.iter().map(|bytes| FileCell::bytes(bytes)));
                 let row = tables.log(amended).born(Key::from(origin.row) | (Key::from(origin.run.0) << 64), &file);
                 inherit.amended.insert(occurrence, (origin, Held { row, cells: amendment.cells.clone(), index }));
                 gained
@@ -302,6 +335,9 @@ impl LogWriter {
                 if !gained.is_empty() {
                     log.amend(held.row, AMENDED_CELLS + INDEX, FileCell::bytes(&index_bytes(&held.index)));
                 }
+                if let Some(name) = name.filter(|_| self.keyed) {
+                    log.amend(held.row, AMENDED_CELLS + FIRST_CELL + key_field(&self.fields), FileCell::bytes(&name.bytes()));
+                }
                 gained
             }
         };
@@ -314,11 +350,13 @@ impl LogWriter {
         Ok((true, gained))
     }
 
-    fn born(&mut self, tables: &mut FormTables<'_>, hour: i32, birth: Birth) {
+    fn born(&mut self, tables: &mut FormTables<'_>, hour: i32, birth: Birth, keys: Option<&Keyed>) {
         let encoded = self.file_cells(&birth.cells);
         let index = index_bytes(&birth.index);
         let mut file = vec![FileCell::number(birth.id as i64), FileCell::bytes(&index), FileCell::Missing(tables.lexicon().id(NEVER_AMENDED))];
         file.extend(encoded.iter().map(|bytes| FileCell::bytes(bytes)));
+        let name = self.keyed.then(|| key_bytes(Self::named(keys, &RowKey::new(birth.id.to_string()))));
+        file.extend(name.iter().map(|bytes| FileCell::bytes(bytes)));
         let row = tables.log(self.table).born(Key::from(birth.id), &file);
         for child in &birth.children {
             self.child(tables, row, child);
@@ -327,10 +365,12 @@ impl LogWriter {
         self.held.insert((hour, birth.id), Held { row, cells: birth.cells, index: birth.index });
     }
 
-    fn amend(&mut self, tables: &mut FormTables<'_>, hour: i32, amendment: log::Amendment) -> io::Result<()> {
-        if !self.held.contains_key(&(amendment.born, amendment.id)) && self.amend_inherited(tables, hour, &amendment)? {
+    fn amend(&mut self, tables: &mut FormTables<'_>, hour: i32, amendment: log::Amendment, keys: Option<&Keyed>) -> io::Result<()> {
+        if !self.held.contains_key(&(amendment.born, amendment.id)) && self.amend_inherited(tables, hour, &amendment, keys)? {
             return Ok(());
         }
+        let key_at = FIRST_CELL + key_field(&self.fields);
+        let keyed = self.keyed;
         let held = self.held.get_mut(&(amendment.born, amendment.id)).ok_or_else(|| invalid(format!("{}: an amendment at hour {hour} of occurrence {} born at hour {}, which this run never saw born", self.name, amendment.id, amendment.born)))?;
         let row = held.row;
         let log = tables.log(self.table);
@@ -347,6 +387,9 @@ impl LogWriter {
         if !gained.is_empty() {
             log.amend(row, INDEX, FileCell::bytes(&index_bytes(&held.index)));
         }
+        if let Some(name) = Self::named(keys, &RowKey::new(amendment.id.to_string())).filter(|_| keyed) {
+            log.amend(row, key_at, FileCell::bytes(&name.bytes()));
+        }
         for child in &amendment.children {
             self.child(tables, row, child);
         }
@@ -358,7 +401,7 @@ impl LogWriter {
         self.held.remove(&(born, id));
     }
 
-    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8], keys: Option<&Keyed>) -> io::Result<()> {
         let entries = log::decode(hour, bytes).map_err(|why| invalid(format!("{}: the log hour does not read: {why:?}", self.name)))?;
         let mut light = self.light.clone();
         for entry in entries {
@@ -366,8 +409,8 @@ impl LogWriter {
                 Entry::Seed => {}
                 Entry::Sight => light = Light::Lit,
                 Entry::Dark(dark) => light = Light::Dark(dark),
-                Entry::Born(birth) => self.born(tables, hour, birth),
-                Entry::Amend(amendment) => self.amend(tables, hour, amendment)?,
+                Entry::Born(birth) => self.born(tables, hour, birth, keys),
+                Entry::Amend(amendment) => self.amend(tables, hour, amendment, keys)?,
             }
         }
         if light != self.light {

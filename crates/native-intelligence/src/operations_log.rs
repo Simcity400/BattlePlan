@@ -4,12 +4,13 @@ use std::sync::Arc;
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept, Scalars};
+use dataset::keyed::{Keyed, NameKey, Named, Spelled};
 use dataset::log::{Amendment, Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape};
 use replay_data::rows::{OperationCompletionRow, TableId};
-use widget_core::model::{Cell, Codec, CodecError, Reader, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
@@ -197,6 +198,118 @@ struct OpEpisode {
     completions_complete: bool,
     went_blind: bool,
     last_cells: Vec<Cell>,
+    named: NameKey,
+}
+
+const NONE: u8 = 0;
+const FORMATTED: u8 = 1;
+const NOT_YET: u8 = 2;
+const REFUSED: u8 = 3;
+const TEXT_OK: u8 = 0;
+const TEXT_REFUSED: u8 = 1;
+const FLAG_NONE: u8 = 10;
+
+fn op_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<(Cell, Cell)> {
+    let spelled = match key {
+        NameKey::Code(NONE) => return Some((Cell::Text(TextValue::NotRecorded(reason(NO_DEF_TOKEN))), Cell::Empty)),
+        other => other.spelled()?,
+    };
+    Some(match spelled {
+        Spelled::Spelling(spelling) => match definitions.operation(spelling) {
+            Ok(Some(def)) => {
+                let name = match names.text(&def.name_key) {
+                    TextValue::Known(t) => TextValue::Known(t),
+                    TextValue::Partial { text, reason, bound } => TextValue::Partial { text, reason, bound },
+                    TextValue::Pending(why) => TextValue::Pending(why),
+                    TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => match Text::new(spelling) {
+                        Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
+                        Err(_) => TextValue::NotRecorded(why),
+                    },
+                };
+                let art = def.icon.as_deref().filter(|s| !s.is_empty()).map_or(Cell::Empty, |icon| Cell::Art(dataset::art::sprite(icon, spelling)));
+                (Cell::Text(name), art)
+            }
+            Ok(None) => {
+                let why = format!("Operation {spelling} is absent from recorded content");
+                let name = match Text::new(spelling) {
+                    Ok(text) => TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
+                    Err(_) => TextValue::NotRecorded(reason(&why)),
+                };
+                (Cell::Text(name), Cell::Empty)
+            }
+            Err(why) => {
+                let name = match Text::new(spelling) {
+                    Ok(text) => TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
+                    Err(_) => TextValue::NotRecorded(reason(&why)),
+                };
+                (Cell::Text(name), Cell::Empty)
+            }
+        },
+        Spelled::Unspelled(token) => (Cell::Text(TextValue::NotRecorded(reason(&format!("Lexical tokens lack operation definition token {token}")))), Cell::Empty),
+        Spelled::Unread(why) => (Cell::Text(TextValue::NotRecorded(reason(why))), Cell::Empty),
+    })
+}
+
+fn text_result_key(result: &Result<String, String>) -> NameKey {
+    match result {
+        Ok(text) => NameKey::List(vec![NameKey::Code(TEXT_OK), NameKey::Recorded(Arc::from(text.as_str()))]),
+        Err(why) => NameKey::List(vec![NameKey::Code(TEXT_REFUSED), NameKey::Recorded(Arc::from(why.as_str()))]),
+    }
+}
+
+fn flag_key(flag: &Result<Option<bool>, String>) -> NameKey {
+    match flag {
+        Ok(None) => NameKey::Code(FLAG_NONE),
+        Ok(Some(value)) => NameKey::Code(FLAG_NONE + 1 + u8::from(*value)),
+        Err(why) => NameKey::Recorded(Arc::from(why.as_str())),
+    }
+}
+
+fn flag_of(key: &NameKey) -> Option<Result<Option<bool>, String>> {
+    Some(match key {
+        NameKey::Code(FLAG_NONE) => Ok(None),
+        NameKey::Code(code) if *code == FLAG_NONE + 1 || *code == FLAG_NONE + 2 => Ok(Some(*code == FLAG_NONE + 2)),
+        NameKey::Recorded(why) => Err(why.to_string()),
+        _ => return None,
+    })
+}
+
+fn outcome_key(desc: &Result<String, String>, bonus: &Result<Option<bool>, String>, detected: &Result<Option<bool>, String>) -> NameKey {
+    NameKey::List(vec![NameKey::Code(FORMATTED), text_result_key(desc), flag_key(bonus), flag_key(detected)])
+}
+
+fn refused_outcome(why: &str) -> NameKey {
+    NameKey::List(vec![NameKey::Code(REFUSED), NameKey::Recorded(Arc::from(why))])
+}
+
+fn outcome_cell(key: &NameKey) -> Option<Cell> {
+    Some(Cell::Text(match key.list() {
+        [NameKey::Code(FORMATTED), desc, bonus, detected] => {
+            let desc = match desc.list() {
+                [NameKey::Code(TEXT_OK), NameKey::Recorded(text)] => Ok(text.to_string()),
+                [NameKey::Code(TEXT_REFUSED), NameKey::Recorded(why)] => Err(why.to_string()),
+                _ => return None,
+            };
+            format_outcome(desc, flag_of(bonus)?, flag_of(detected)?)
+        }
+        [NameKey::Code(NOT_YET)] => TextValue::NotApplicable(reason(NOT_COMPLETED)),
+        [NameKey::Code(REFUSED), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),
+        _ => return None,
+    }))
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let [operation, outcome] = key?.list() else { return None };
+    let (operation, art) = op_cells(&facts.names, &facts.definitions, operation)?;
+    Some(Named::Cells(vec![operation, art, outcome_cell(outcome)?]))
+}
+
+fn renamed(ep: &mut OpEpisode, operation: Option<NameKey>, outcome: Option<NameKey>) {
+    let [kept_operation, kept_outcome] = match ep.named.list() {
+        [a, b] => [a.clone(), b.clone()],
+        _ => [NameKey::Code(NONE), NameKey::List(vec![NameKey::Code(NOT_YET)])],
+    };
+    ep.named = NameKey::List(vec![operation.unwrap_or(kept_operation), outcome.unwrap_or(kept_outcome)]);
 }
 
 impl OpEpisode {
@@ -234,6 +347,7 @@ pub struct OperationsLog {
     seen_completions: Kept<u128, ()>,
     next_id: u64,
     told: Scalars,
+    keyed: Keyed,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -253,6 +367,7 @@ fn put_episode(ep: &OpEpisode, w: &mut Writer) {
     }
     w.bool(ep.completions_complete);
     w.bool(ep.went_blind);
+    ep.named.put(w);
 }
 
 fn episode_of(r: &mut Reader<'_>) -> Result<OpEpisode, CodecError> {
@@ -263,7 +378,8 @@ fn episode_of(r: &mut Reader<'_>) -> Result<OpEpisode, CodecError> {
         [Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?];
     let completions_complete = r.bool()?;
     let went_blind = r.bool()?;
-    let mut ep = OpEpisode { born, log_id, date, operation, art, owner, target, status, preparation, start_hour, duration_days, outcome, completions_complete, went_blind, last_cells: Vec::new() };
+    let named = NameKey::take(r)?;
+    let mut ep = OpEpisode { born, log_id, date, operation, art, owner, target, status, preparation, start_hour, duration_days, outcome, completions_complete, went_blind, last_cells: Vec::new(), named };
     ep.last_cells = ep.cells();
     Ok(ep)
 }
@@ -293,6 +409,7 @@ impl OperationsLog {
             seen_completions: Kept::new(),
             next_id: 0,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -374,44 +491,16 @@ impl OperationsLog {
         }
     }
 
-    fn resolve_operation(&self, def_token: Option<u32>, tokens: &In<'_>) -> (Cell, Cell) {
-        let Some(token) = def_token else {
-            return (Cell::Text(TextValue::NotRecorded(reason(NO_DEF_TOKEN))), Cell::Empty);
+    fn resolve_operation(&self, def_token: Option<u32>, tokens: &In<'_>) -> (Cell, Cell, NameKey) {
+        let key = match def_token {
+            None => NameKey::Code(NONE),
+            Some(token) => {
+                let found = self.lexicon.spelling(tokens, token);
+                Spelled::of(&found, token).key()
+            }
         };
-        match self.lexicon.spelling(tokens, token) {
-            Ok(Some(spelling)) => match self.definitions.operation(spelling) {
-                Ok(Some(def)) => {
-                    let name = match self.names.text(&def.name_key) {
-                        TextValue::Known(t) => TextValue::Known(t),
-                        TextValue::Partial { text, reason, bound } => TextValue::Partial { text, reason, bound },
-                        TextValue::Pending(why) => TextValue::Pending(why),
-                        TextValue::NotRecorded(why) | TextValue::NotApplicable(why) => match Text::new(spelling) {
-                            Ok(text) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
-                            Err(_) => TextValue::NotRecorded(why),
-                        },
-                    };
-                    let art = def.icon.as_deref().filter(|s| !s.is_empty()).map_or(Cell::Empty, |icon| Cell::Art(dataset::art::sprite(icon, spelling)));
-                    (Cell::Text(name), art)
-                }
-                Ok(None) => {
-                    let why = format!("Operation {spelling} is absent from recorded content");
-                    let name = match Text::new(spelling) {
-                        Ok(text) => TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
-                        Err(_) => TextValue::NotRecorded(reason(&why)),
-                    };
-                    (Cell::Text(name), Cell::Empty)
-                }
-                Err(why) => {
-                    let name = match Text::new(spelling) {
-                        Ok(text) => TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
-                        Err(_) => TextValue::NotRecorded(reason(&why)),
-                    };
-                    (Cell::Text(name), Cell::Empty)
-                }
-            },
-            Ok(None) => (Cell::Text(TextValue::NotRecorded(reason(&format!("Lexical tokens lack operation definition token {token}")))), Cell::Empty),
-            Err(why) => (Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty),
-        }
+        let (operation, art) = op_cells(&self.names, &self.definitions, &key).unwrap_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_DEF_TOKEN))), Cell::Empty));
+        (operation, art, key)
     }
 
     fn read_op(&self, ops: &In<'_>, slot: u32) -> Option<RawOp> {
@@ -462,17 +551,23 @@ impl OperationsLog {
         }
     }
 
-    fn emit_if_changed(out: &mut LogOut, ep: &mut OpEpisode) {
+    fn emit_if_changed(out: &mut LogOut, keyed: &mut Keyed, ep: &mut OpEpisode) {
         let cells = ep.cells();
         if cells != ep.last_cells {
             ep.last_cells.clone_from(&cells);
+            keyed.set(&RowKey::new(ep.log_id.to_string()), ep.named.clone());
             out.amend(Amendment { index: Vec::new(), born: ep.born, id: ep.log_id, cells, children: Vec::new() });
         }
     }
 }
 
 impl Stream for OperationsLog {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.reset();
@@ -498,7 +593,7 @@ impl Stream for OperationsLog {
                     ep.went_blind = true;
                     ep.completions_complete = false;
                     ep.status = Cell::Text(TextValue::NotRecorded(reason(&why)));
-                    Self::emit_if_changed(&mut self.out, &mut ep);
+                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
                     self.keep(op_id, ep);
                 }
             }
@@ -535,6 +630,7 @@ impl Stream for OperationsLog {
                 let bonus = flag_byte("bonus", comps.number(c_bonus, slot));
                 let detected = flag_byte("detection", comps.number(c_detected, slot));
                 let desc = completion_description(comps.number(c_desc_err, slot), comps.text(c_desc, slot));
+                let outcome_named = outcome_key(&desc, &bonus, &detected);
                 let outcome = Cell::Text(format_outcome(desc, bonus, detected));
                 let op_id = comps.number(c_id, slot).and_then(|v| u64::try_from(v).ok());
 
@@ -546,7 +642,8 @@ impl Stream for OperationsLog {
                     ep.status = Cell::Text(known_text(STATUS_COMPLETED));
                     ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
                     ep.outcome = outcome;
-                    Self::emit_if_changed(&mut self.out, &mut ep);
+                    renamed(&mut ep, None, Some(outcome_named));
+                    Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
                     self.out.close(ep.born, ep.log_id);
                     continue;
                 }
@@ -556,7 +653,7 @@ impl Stream for OperationsLog {
                 }
                 let (owner_cell, owner_slot) = self.resolve_party(holding, owner_raw);
                 let (target_cell, target_slot) = self.resolve_party(holding, target_raw);
-                let (op_cell, art_cell) = self.resolve_operation(def_token, &tokens);
+                let (op_cell, art_cell, op_named) = self.resolve_operation(def_token, &tokens);
                 let log_id = self.next_id;
                 self.next_id += 1;
                 let index: Vec<(u8, u64)> = [owner_slot, target_slot].into_iter().flatten().map(|s| (COUNTRY as u8, s)).collect();
@@ -573,6 +670,7 @@ impl Stream for OperationsLog {
                     outcome,
                     Cell::Empty,
                 ];
+                self.keyed.set(&RowKey::new(log_id.to_string()), NameKey::List(vec![op_named, outcome_named]));
                 self.out.born_closed(Birth { id: log_id, index, cells, children: Vec::new() });
             }
         }
@@ -612,7 +710,7 @@ impl Stream for OperationsLog {
             } else {
                 Cell::Empty
             };
-            let (op_cell, art_cell) = self.resolve_operation(raw.def_token, &tokens);
+            let (op_cell, art_cell, op_named) = self.resolve_operation(raw.def_token, &tokens);
 
             if let Some(held) = self.open.get(&op_id) {
                 let mut ep = held.clone();
@@ -623,12 +721,13 @@ impl Stream for OperationsLog {
                 }
                 ep.operation = op_cell;
                 ep.art = art_cell;
+                renamed(&mut ep, Some(op_named), None);
                 ep.status = Cell::Text(status);
                 ep.preparation = preparation;
                 ep.start_hour = start_cell;
                 ep.duration_days = duration_cell;
                 ep.went_blind = false;
-                Self::emit_if_changed(&mut self.out, &mut ep);
+                Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
                 if raw.terminal {
                     self.open.remove(&op_id);
                     self.out.close(ep.born, ep.log_id);
@@ -658,9 +757,11 @@ impl Stream for OperationsLog {
                     completions_complete: comps_complete,
                     went_blind: false,
                     last_cells: Vec::new(),
+                    named: NameKey::List(vec![op_named, NameKey::List(vec![NameKey::Code(NOT_YET)])]),
                 };
                 let cells = ep.cells();
                 ep.last_cells.clone_from(&cells);
+                self.keyed.set(&RowKey::new(log_id.to_string()), ep.named.clone());
                 self.out.born(Birth { id: log_id, index, cells, children: Vec::new() });
                 self.open.insert(op_id, ep);
             }
@@ -677,14 +778,16 @@ impl Stream for OperationsLog {
                 let why = reason(BLIND_DISAPPEARED);
                 ep.status = Cell::Text(TextValue::NotRecorded(why.clone()));
                 ep.outcome = Cell::Text(TextValue::NotRecorded(why));
+                renamed(&mut ep, None, Some(refused_outcome(BLIND_DISAPPEARED)));
             } else if ep.completions_complete {
                 ep.status = Cell::Text(known_text(STATUS_ENDED));
             } else {
                 let why = reason(NO_COMP_OUTCOME);
                 ep.status = Cell::Text(TextValue::NotRecorded(why.clone()));
                 ep.outcome = Cell::Text(TextValue::NotRecorded(why));
+                renamed(&mut ep, None, Some(refused_outcome(NO_COMP_OUTCOME)));
             }
-            Self::emit_if_changed(&mut self.out, &mut ep);
+            Self::emit_if_changed(&mut self.out, &mut self.keyed, &mut ep);
         }
     }
 

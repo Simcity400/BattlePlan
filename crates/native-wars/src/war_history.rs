@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::{LEXICON, Lexicon, NamingLook};
 use dataset::fold::{self, Dataset, Facts, Fold, Holder, Holders, Hour, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars, StateKey};
+use dataset::keyed::{self, Keyed, NameKey};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
@@ -491,6 +492,13 @@ pub struct WarLabels {
     capitulation_rows: Kept<u64, Arc<str>>,
     previous: Option<i32>,
     told: Scalars,
+    keyed: Keyed,
+}
+
+pub fn named(_: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<keyed::Named> {
+    let (_, country) = row.strip_prefix("c:")?.split_once(':')?;
+    let (part, _) = country.rsplit_once('@')?;
+    Some(keyed::Named::CountryAt { part: part.to_owned(), hour: key?.hour()? })
 }
 
 fn columns() -> Vec<Column> {
@@ -526,6 +534,7 @@ impl WarLabels {
             capitulation_rows: Kept::new(),
             previous: None,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -534,6 +543,7 @@ impl WarLabels {
     }
 
     fn settle_kept(&mut self) {
+        self.keyed.settle();
         self.watch.settle();
         self.named.settle();
         self.spans.settle();
@@ -820,7 +830,9 @@ impl WarLabels {
                 cells.extend(country.cells.iter().cloned());
                 cells.push(integer(slot));
                 cells.push(integer(hour));
-                self.shown.set(id, RowKey::from(row.as_str()), cells);
+                let row = RowKey::from(row.as_str());
+                self.keyed.set(&row, NameKey::Hour(at.hour));
+                self.shown.set(id, row, cells);
             }
         }
     }
@@ -901,10 +913,11 @@ impl Fold for WarLabels {
             && self.capitulations.since.export(SINCE_PART, out, put_since)
             && self.capitulations.seen.export(SEEN_PART, out, put_keys)
             && self.capitulation_rows.export(ROWS_PART, out, |row, w| w.str(row))
+            && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let mut parts = vec![handover::SHOWN, LABELS_FIELDS_PART, NAMED_PART, SPANS_PART, SINCE_PART, SEEN_PART, ROWS_PART];
+        let mut parts = vec![handover::SHOWN, LABELS_FIELDS_PART, NAMED_PART, SPANS_PART, SINCE_PART, SEEN_PART, ROWS_PART, handover::KEYS];
         parts.extend(Watch::parts(LABELS_WATCH_PART));
         handover::claimed(records, &parts)?;
         self.previous = one_record(records, LABELS_FIELDS_PART, "war labels' fields", |r| r.opt(hour_of))?;
@@ -916,6 +929,7 @@ impl Fold for WarLabels {
         self.capitulations.since.import(SINCE_PART, records, since_of)?;
         self.capitulations.seen.import(SEEN_PART, records, keys_of)?;
         self.capitulation_rows.import(ROWS_PART, records, |r| r.str())?;
+        self.keyed.import(records)?;
         self.capitulation_ids = self.capitulation_rows.iter().map(|(&id, row)| (row.to_string(), id)).collect();
         if self.capitulation_ids.len() != self.capitulation_rows.len() || self.capitulation_rows.keys().enumerate().any(|(at, &id)| id != at as u64) {
             return Err("the handed-over capitulation rows are not numbered from zero without a gap, each once".to_owned());
@@ -932,6 +946,15 @@ impl Fold for WarLabels {
         let since = self.capitulations.since.changed(SINCE_PART, out, put_since);
         let seen = self.capitulations.seen.changed(SEEN_PART, out, put_keys);
         let rows = self.capitulation_rows.changed(ROWS_PART, out, |row, w| w.str(row));
-        scalars && shown && watch && named && spans && since && seen && rows
+        let keyed = self.keyed.changed(out);
+        scalars && shown && watch && named && spans && since && seen && rows && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

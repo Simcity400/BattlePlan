@@ -1,4 +1,5 @@
-use dataset::{CellKind, Descriptor, Identities, Identity};
+use dataset::keyed::{NameKey, Named};
+use dataset::{CellKind, Descriptor, Facts, Identities, Identity};
 use widget_core::TextValue;
 use widget_core::model::Cell;
 
@@ -9,11 +10,13 @@ pub enum Row {
     Country,
     Empty,
     Refused,
+    Resolved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Key,
+    Last,
     AfterColon,
     Cell(&'static str),
 }
@@ -37,19 +40,29 @@ pub struct Country {
     pub slots: bool,
 }
 
+pub type Resolve = fn(&Facts, &str, Option<&NameKey>, i32) -> Option<Named>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Resolver {
+    pub key: Option<&'static str>,
+    pub columns: &'static [&'static str],
+    pub resolve: Resolve,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Naming {
     pub dataset: &'static str,
     pub country: Option<Country>,
     pub rest: &'static str,
     pub made: &'static [&'static str],
+    pub resolver: Option<Resolver>,
 }
 
-const BREAKDOWN_PARTS: &str = "A war or enemy row is named by the fold's own text or by the hour the enemy last fought, which the recorder does not keep in this format";
-const CAPITULATED: &str = "A capitulated country is named by who held its slot at the hour its row was first seen, which the recorder does not keep in this format";
+const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
+const CAPITULATED: &str = "A capitulated country is named by who held its slot at the hour its row was first seen, and this row keeps no such hour";
 const WAR_LABEL: &str = "A war's label is made from its name rule and the names of its sides, whose keys the recorder does not keep in this format";
-const FACTION_NAME: &str = "A faction's name is its stored name or its template's, which the recorder does not keep per name run in this format";
-const FACTION_RULE: &str = "A faction rule, doctrine, programme or upgrade is named by its token, which the recorder does not keep per row in this format";
+const FACTION_NAME: &str = "A faction's name is its stored name or its template's, and this row keeps neither";
+const FACTION_RULE: &str = "A faction rule, doctrine, programme or upgrade is named by its token, and this row keeps none";
 const LEADER: &str = "A commander is named, pictured and ranked by its character token and kind, which the recorder does not keep per row in this format";
 const DIVISION: &str = "A division is named and pictured by its name parts, template and icon fields, which the recorder does not keep per row in this format";
 const COMMAND: &str = "A formation or trait is named by its token, which the recorder does not keep per row in this format";
@@ -61,8 +74,8 @@ const ACE: &str = "An ace's name, portrait, aircraft and killer come from its re
 const MARKET: &str = "A market entry's equipment is named and pictured by its design, whose variant id the recorder does not keep per row in this format";
 const OPERATION: &str = "An operation is named, pictured and described by its definition token and its completion, which the recorder does not keep per row in this format";
 const RAID: &str = "A raid's type and place are named by its raid type token and its target's province, state or region id, which the recorder does not keep per row in this format";
-const LAND_PLACE: &str = "A battle's place and terrain are named from its kept province through the recording's place tables, map definitions and localisation, which the reader does not look up yet";
-const LAND_LOG_PLACE: &str = "A battle's place is named from its province through the recording's place tables; the battles log does not keep that province";
+const LAND_PLACE: &str = "A battle's place and terrain are named from its province through the recording's place tables, map definitions and localisation, and this occurrence keeps no place query";
+const LAND_LOG_PLACE: &str = "A battle's place is named from its province through the recording's place tables, and this occurrence keeps none";
 const SEA_PLACE: &str = "A naval battle's place is named from its sea zone's province through the recording's strategic regions and localisation; the battles log does not keep that province";
 const SEA_DETAIL_PLACE: &str = "A naval battle's place is named from its kept province and port strike through the recording's strategic regions and localisation, which the reader does not look up yet";
 const SINKING: &str = "A sunk ship's name, class, picture, sea zone and cause come from its recorded name, class token, province and killer, which the recorder does not keep per row in this format";
@@ -80,12 +93,16 @@ fn owner_or_pair(key: &str) -> Row {
     if key.contains('>') { Row::Empty } else { Row::Country }
 }
 
-fn owner_only(key: &str) -> Row {
-    if key.contains('/') || key.starts_with('~') { Row::Refused } else { Row::Country }
+fn owner_war_or_enemy(key: &str) -> Row {
+    match key.matches('/').count() {
+        0 if !key.starts_with('~') => Row::Country,
+        0..=2 => Row::Resolved,
+        _ => Row::Refused,
+    }
 }
 
 fn war_or_capitulation(key: &str) -> Row {
-    if key.starts_with("c:") { Row::Refused } else { Row::Empty }
+    if key.starts_with("c:") { Row::Resolved } else { Row::Empty }
 }
 
 const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: When, slots: bool) -> Option<Country> {
@@ -93,28 +110,67 @@ const fn country(row: fn(&str) -> Row, refused: &'static str, part: Part, hour: 
 }
 
 const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str, made: &'static [&'static str]) -> Naming {
-    Naming { dataset, country, rest, made }
+    Naming { dataset, country, rest, made, resolver: None }
+}
+
+const fn resolved(naming: Naming, key: Option<&'static str>, columns: &'static [&'static str], resolve: Resolve) -> Naming {
+    Naming { resolver: Some(Resolver { key, columns, resolve }), ..naming }
 }
 
 pub const NAMINGS: &[Naming] = &[
     naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), "", &[]),
     naming("wars.casualty-pairs", country(owner_or_pair, "", Part::Key, When::Asked, true), "", &[]),
-    naming("wars.casualty-breakdown", country(owner_only, BREAKDOWN_PARTS, Part::Key, When::Asked, true), BREAKDOWN_PARTS, &[]),
+    resolved(
+        naming("wars.casualty-breakdown", country(owner_war_or_enemy, BREAKDOWN_PARTS, Part::Last, When::Asked, true), BREAKDOWN_PARTS, &[]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
+        native_wars::casualty_breakdown::named,
+    ),
     naming("wars.territory-transfers", country(every_row, "", Part::Key, When::AtMost("read-hour"), false), "", &[]),
     naming("wars.contributions", country(every_row, "", Part::AfterColon, When::Cell("as-of"), true), "", &[]),
-    naming("wars.war-labels", country(war_or_capitulation, CAPITULATED, Part::Key, When::Asked, true), WAR_LABEL, &[]),
-    naming("wars.faction-names", None, FACTION_NAME, &[]),
-    naming("wars.faction-rules", None, FACTION_RULE, &[]),
-    naming("land.leader-choices", None, LEADER, &[]),
-    naming("land.leader-career", None, LEADER, &[]),
-    naming("land.division-choices", None, DIVISION, &["template"]),
-    naming("land.leader-command-names", None, COMMAND, &[]),
-    naming("politics.focus", None, FOCUS, &[]),
-    naming("politics.idea-names", None, IDEA, &[]),
-    naming("politics.active-ideas", None, IDEA, &[]),
-    naming("research.technologies", None, TECHNOLOGY, &["folder-name"]),
-    naming("research.projects", None, PROJECT, &[]),
-    naming("research.project-names", None, PROJECT, &["specialization"]),
+    resolved(
+        naming("wars.war-labels", country(war_or_capitulation, CAPITULATED, Part::Key, When::Asked, true), WAR_LABEL, &[]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
+        native_wars::war_history::named,
+    ),
+    resolved(naming("wars.faction-names", None, FACTION_NAME, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
+    resolved(naming("wars.faction-rules", None, FACTION_RULE, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::faction_rules::named),
+    resolved(naming("land.leader-choices", None, LEADER, &[]), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_land::leader_choices::named),
+    resolved(
+        naming("land.leader-career", None, LEADER, &[]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::ART.key, "rank", "flag"],
+        native_land::leader_career::named,
+    ),
+    resolved(
+        naming("land.division-choices", None, DIVISION, &["template"]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::ART.key, "flag", "template", "level-name"],
+        native_land::division_choices::named,
+    ),
+    resolved(naming("land.leader-command-names", None, COMMAND, &[]), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_land::leader_commands::named),
+    resolved(naming("politics.focus", None, FOCUS, &[]), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_politics::focus::named),
+    resolved(naming("politics.idea-names", None, IDEA, &[]), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_politics::ideas::names_named),
+    resolved(
+        naming("politics.active-ideas", None, IDEA, &[]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::ART.key, "category", "slot", "description"],
+        native_politics::ideas::held_named,
+    ),
+    resolved(
+        naming("research.technologies", None, TECHNOLOGY, &["folder-name"]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "folder-name"],
+        native_research::history::technologies_named,
+    ),
+    resolved(naming("research.projects", None, PROJECT, &[]), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key, "scientist-art"], native_research::projects::projects_named),
+    resolved(
+        naming("research.project-names", None, PROJECT, &["specialization"]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key, "specialization"],
+        native_research::projects::project_names_named,
+    ),
     naming(
         "air.aces",
         Some(Country { name: "country", paint: "", art: "flag", row: every_row, refused: "", part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
@@ -122,17 +178,17 @@ pub const NAMINGS: &[Naming] = &[
         &[],
     ),
     naming("economy.market-ledger", None, MARKET, &[]),
-    naming("intelligence.operations-log", None, OPERATION, &[]),
-    naming("intelligence.raid-log", None, RAID, &[]),
-    naming("land.battles-log", None, LAND_LOG_PLACE, &[]),
-    naming("land.battle-details", None, LAND_PLACE, &[]),
-    naming("naval.battles-log", None, SEA_PLACE, &[]),
-    naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]),
-    naming("naval.sinkings-log", None, SINKING, &[]),
+    resolved(naming("intelligence.operations-log", None, OPERATION, &[]), Some("operation"), &["operation", "art", "outcome"], native_intelligence::operations_log::named),
+    resolved(naming("intelligence.raid-log", None, RAID, &[]), Some("raid-type"), &["raid-type", "place"], native_intelligence::raid_log::named),
+    resolved(naming("land.battles-log", None, LAND_LOG_PLACE, &[]), Some("place"), &["place"], native_land::battles_log::named),
+    resolved(naming("land.battle-details", None, LAND_PLACE, &[]), Some("place"), &["place", "terrain"], native_land::detail::land_battle::named),
+    resolved(naming("naval.battles-log", None, SEA_PLACE, &[]), Some("battle"), &["battle"], native_naval::battles_log::named),
+    resolved(naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]), Some("place"), &["place"], native_naval::detail::naval_battle::named),
+    resolved(naming("naval.sinkings-log", None, SINKING, &[]), Some("ship"), &["ship", "class", "art", "sea_zone", "cause"], native_naval::sinkings_log::named),
     naming("politics.decisions", None, DECISION, &[]),
     naming("politics.event-choices", None, EVENT, &[]),
-    naming("production.construction-log", None, CONSTRUCTION, &[]),
-    naming("land.service-record", None, SERVICE, &[]),
+    resolved(naming("production.construction-log", None, CONSTRUCTION, &[]), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
+    resolved(naming("land.service-record", None, SERVICE, &[]), Some("title"), &["art", "title", "place"], native_land::service_record::named),
 ];
 
 pub fn naming_of(name: &str) -> Option<&'static Naming> {
@@ -150,6 +206,14 @@ impl Naming {
 
     pub fn needs_countries(&self) -> bool {
         self.country.is_some_and(|country| country.slots)
+    }
+
+    pub fn key(&self) -> Option<&'static str> {
+        self.resolver.and_then(|resolver| resolver.key)
+    }
+
+    pub fn resolves(&self, key: &str) -> bool {
+        self.resolver.is_some_and(|resolver| resolver.columns.contains(&key))
     }
 }
 
@@ -191,6 +255,7 @@ pub struct Columns {
     hour: Option<usize>,
     refused: Vec<(usize, Cell)>,
     row_refused: Cell,
+    resolved: Vec<Option<usize>>,
 }
 
 impl Columns {
@@ -203,7 +268,7 @@ impl Columns {
                 at(country.art),
                 match country.part {
                     Part::Cell(key) => at(key),
-                    Part::Key | Part::AfterColon => None,
+                    Part::Key | Part::Last | Part::AfterColon => None,
                 },
                 match country.hour {
                     When::Cell(key) | When::AtMost(key) => at(key),
@@ -219,18 +284,45 @@ impl Columns {
             .map(|(at, &key)| (at, refused_cell(descriptor.column(key).map_or(CellKind::Text, |spec| spec.kind), naming.rest)))
             .collect();
         let row_refused = refused_cell(CellKind::Text, naming.country.map_or("", |country| country.refused));
-        Columns { name, paint, art, part, hour, refused, row_refused }
+        let resolved = naming.resolver.map_or_else(Vec::new, |resolver| resolver.columns.iter().map(|&key| at(key)).collect());
+        Columns { name, paint, art, part, hour, refused, row_refused, resolved }
     }
 
-    pub fn fill(&self, naming: &Naming, key: &str, cells: &mut [Cell], asked: i32, identities: &Identities, shared: Option<&dyn Shared>) {
+    #[expect(clippy::too_many_arguments, reason = "a row is filled from its key, its kept name key, its cells, the hour asked, the recording's facts and the countries held at that hour together")]
+    pub fn fill(&self, naming: &Naming, key: &str, name_key: Option<&NameKey>, cells: &mut [Cell], asked: i32, facts: &Facts, shared: Option<&dyn Shared>) {
         for (at, cell) in &self.refused {
             cells[*at] = cell.clone();
         }
+        let row = naming.country.map(|country| (country.row)(key));
+        let answer = naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved))).and_then(|resolver| (resolver.resolve)(facts, key, name_key, asked));
+        let by_country = match answer {
+            Some(Named::Cells(found)) => {
+                for (at, cell) in self.resolved.iter().zip(found) {
+                    if let Some(at) = at {
+                        cells[*at] = cell;
+                    }
+                }
+                return;
+            }
+            Some(Named::Country) => true,
+            Some(Named::CountryAt { part, hour }) => {
+                let tag = part.split_once('#').map_or("", |(tag, _)| tag);
+                let named = named(&part, hour, asked, naming.needs_countries(), &facts.identities, shared).unwrap_or_else(|why| unnamed(tag, &why));
+                for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
+                    if let Some(at) = at {
+                        cells[at] = cell;
+                    }
+                }
+                return;
+            }
+            None => false,
+        };
         let Some(country) = naming.country else { return };
         let named = match (country.row)(key) {
             Row::Empty => [Cell::Empty, Cell::Empty, Cell::Empty],
-            Row::Refused => [self.row_refused.clone(), Cell::Empty, Cell::Empty],
-            Row::Country => self.country(country, key, cells, asked, identities, shared),
+            Row::Resolved if by_country => self.country(country, key, cells, asked, &facts.identities, shared),
+            Row::Refused | Row::Resolved => [self.row_refused.clone(), Cell::Empty, Cell::Empty],
+            Row::Country => self.country(country, key, cells, asked, &facts.identities, shared),
         };
         for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
             if let Some(at) = at {
@@ -242,6 +334,7 @@ impl Columns {
     fn country(&self, country: Country, key: &str, cells: &[Cell], asked: i32, identities: &Identities, shared: Option<&dyn Shared>) -> [Cell; 3] {
         let part = match country.part {
             Part::Key => Some(key),
+            Part::Last => key.rsplit('/').next(),
             Part::AfterColon => key.split_once(':').map(|(_, part)| part),
             Part::Cell(_) => self.part.and_then(|at| text_of(&cells[at])),
         };

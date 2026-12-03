@@ -407,6 +407,24 @@ pub(crate) struct TechResolution {
     pub folder_ordinal: Option<usize>,
 }
 
+pub(crate) struct PaintedTech {
+    pub name: TextValue,
+    pub paint: Cell,
+    pub art: Cell,
+    pub folder_key: Cell,
+    pub folder_name: Cell,
+}
+
+impl TechResolution {
+    pub(crate) fn painted(self, id: u32) -> PaintedTech {
+        let paint = match self.folder_ordinal {
+            Some(ord) => Paint::Series((ord % 10) as u8),
+            None => Paint::Series((id % 10) as u8),
+        };
+        PaintedTech { name: self.name, paint: Cell::Paint(paint), art: self.art, folder_key: self.folder_key, folder_name: self.folder_name }
+    }
+}
+
 pub(crate) fn folder_ordinals(definitions: &Definitions) -> HashMap<String, usize> {
     let Ok(list) = definitions.research_folders() else {
         return HashMap::new();

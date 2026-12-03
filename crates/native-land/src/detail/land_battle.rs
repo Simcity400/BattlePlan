@@ -6,6 +6,7 @@ use dataset::definitions::{Definitions, province_terrain_name};
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, Filter, LogOut, Occurrence};
 use dataset::log_read::{self, Ask, Page};
 use dataset::rows::reason;
@@ -22,7 +23,7 @@ use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Text, TextValue};
 
 use crate::battles_log::{ATTACKER_WON, DEFENDER_WON, ONGOING};
-use crate::division_log::{PlaceTables, resolve_place};
+use crate::division_log::{PlaceQuery, PlaceTables, place_key, place_name, place_of_key, place_query};
 use crate::template;
 
 pub const COL_KEY: usize = 0;
@@ -347,6 +348,23 @@ fn decode_equipment_cell(cell: &Cell) -> Result<Vec<EquipmentEntry>, String> {
         Cell::Text(TextValue::NotRecorded(why)) => Err(why.as_str().to_owned()),
         _ => Err(NO_EQUIPMENT_READ.to_owned()),
     }
+}
+
+const NO_PROVINCE: u8 = 0;
+
+fn detail_key(query: Option<&PlaceQuery>, province: Option<u32>) -> NameKey {
+    NameKey::List(vec![place_key(query), province.map_or(NameKey::Code(NO_PROVINCE), |province| NameKey::Id(u64::from(province)))])
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let [place, province] = key?.list() else { return None };
+    let province = match province {
+        NameKey::Code(NO_PROVINCE) => None,
+        NameKey::Id(province) => Some(u32::try_from(*province).ok()?),
+        _ => return None,
+    };
+    let place = place_name(place_of_key(place)?.as_ref(), &facts.names, &facts.definitions);
+    Some(Named::Cells(vec![Cell::Text(place), resolve_terrain_cell(province, &facts.names, &facts.definitions)]))
 }
 
 fn resolve_terrain_cell(province: Option<u32>, names: &Names, definitions: &Definitions) -> Cell {
@@ -756,6 +774,7 @@ struct LandBattleDetailsFold {
     active_result_only: Kept<(u64, i32), ()>,
     last_lit_hour: Option<i32>,
     told: handover::Scalars,
+    keyed: Keyed,
 }
 
 impl LandBattleDetailsFold {
@@ -775,6 +794,7 @@ impl LandBattleDetailsFold {
             active_result_only: Kept::new(),
             last_lit_hour: None,
             told: handover::Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -830,7 +850,12 @@ impl LandBattleDetailsFold {
 }
 
 impl Stream for LandBattleDetailsFold {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.reset();
@@ -931,8 +956,11 @@ impl Stream for LandBattleDetailsFold {
                 state_custom_col: self.fields.state_custom,
                 state_owner_col: self.fields.state_owner,
             };
-            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
+            let query = place_query(province, &place_tables);
+            let place = place_name(query.as_ref(), &self.names, &self.definitions);
             let terrain = resolve_terrain_cell(province, &self.names, &self.definitions);
+            let named = detail_key(query.as_ref(), province);
+            let created = !self.tracked.contains_key(&tracked_key(key));
 
             let map_country = |id: u32| -> Option<u32> {
                 if !links.complete() {
@@ -991,6 +1019,9 @@ impl Stream for LandBattleDetailsFold {
                 state.province = province;
                 state.place = place;
                 state.terrain = terrain;
+                self.keyed.set(&RowKey::new(state.id.to_string()), named);
+            } else if created {
+                self.keyed.set(&RowKey::new(state.id.to_string()), named);
             }
             if peak_a.is_some() {
                 state.peak_divisions[0] = peak_a;
@@ -1090,8 +1121,11 @@ impl Stream for LandBattleDetailsFold {
                 state_custom_col: self.fields.state_custom,
                 state_owner_col: self.fields.state_owner,
             };
-            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
+            let query = place_query(province, &place_tables);
+            let place = place_name(query.as_ref(), &self.names, &self.definitions);
             let terrain = resolve_terrain_cell(province, &self.names, &self.definitions);
+            let named = detail_key(query.as_ref(), province);
+            let created = !self.tracked.contains_key(&tracked_key(key));
 
             let end_cell = match (kind, end_hour) {
                 (None, _) => Cell::Text(TextValue::NotRecorded(reason(ENDING_KIND_MISSING))),
@@ -1170,6 +1204,9 @@ impl Stream for LandBattleDetailsFold {
             state.result = result_text;
             state.attackers = slots_cell(&att_slots, att_unk);
             state.defenders = slots_cell(&def_slots, def_unk);
+            if province.is_some() || created {
+                self.keyed.set(&RowKey::new(state.id.to_string()), named);
+            }
             if province.is_some() {
                 state.province = province;
                 state.place = place;

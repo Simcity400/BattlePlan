@@ -4,15 +4,16 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{ResearchAssignmentRow, TableId};
-use widget_core::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Writer};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Text, TextValue};
 
-use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, folder_ordinals, resolve_technology};
+use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, PaintedTech, folder_ordinals, resolve_technology};
 
 pub const COL_TOKEN: &str = "token";
 
@@ -279,10 +280,29 @@ pub struct Technologies {
     seen: Kept<u32, (Option<u32>, String)>,
     refused: bool,
     told: Scalars,
+    keyed: Keyed,
 }
 
 const SCALARS: u8 = handover::OWN;
 const SEEN: u8 = handover::OWN + 1;
+const NO_INDEX: u8 = 0;
+
+fn technology_cells(names: &Names, definitions: &Definitions, folder_order: &HashMap<String, usize>, id: u32, token: &str, db_idx: Option<u32>) -> PaintedTech {
+    resolve_technology(names, definitions, folder_order, token, db_idx).painted(id)
+}
+
+pub fn technologies_named(facts: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let id: u32 = row.strip_prefix('#')?.parse().ok()?;
+    let [NameKey::Spelling(token), index] = key?.list() else { return None };
+    let db_idx = match index {
+        NameKey::Id(index) => Some(u32::try_from(*index).ok()?),
+        NameKey::Code(NO_INDEX) => None,
+        _ => return None,
+    };
+    let folder_order = folder_ordinals(&facts.definitions);
+    let tech = technology_cells(&facts.names, &facts.definitions, &folder_order, id, token, db_idx);
+    Some(Named::Cells(vec![Cell::Text(tech.name), tech.paint, tech.art, tech.folder_name]))
+}
 
 fn put_seen((db_idx, token): &(Option<u32>, String), w: &mut Writer) {
     w.opt(db_idx, |w, db_idx| w.u64(u64::from(*db_idx)));
@@ -306,6 +326,7 @@ impl Technologies {
             seen: Kept::new(),
             refused: false,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -318,17 +339,12 @@ impl Technologies {
             return;
         }
         self.seen.insert(id, (db_idx, token.to_owned()));
-        let tech = resolve_technology(&self.names, &self.definitions, &self.folder_order, token, db_idx);
-        let paint = match tech.folder_ordinal {
-            Some(ord) => Paint::Series((ord % 10) as u8),
-            None => Paint::Series((id % 10) as u8),
-        };
+        let tech = technology_cells(&self.names, &self.definitions, &self.folder_order, id, token, db_idx);
         let token_cell = if token.is_empty() { Cell::Empty } else { Cell::Text(known_text(token)) };
-        self.shown.set(
-            id,
-            RowKey::new(format!("#{id}")),
-            vec![Cell::Text(tech.name), Cell::Paint(paint), tech.art, token_cell, tech.folder_key, tech.folder_name],
-        );
+        let row = RowKey::new(format!("#{id}"));
+        let index = db_idx.map_or(NameKey::Code(NO_INDEX), |index| NameKey::Id(u64::from(index)));
+        self.keyed.set(&row, NameKey::List(vec![NameKey::Spelling(Arc::from(token)), index]));
+        self.shown.set(id, row, vec![Cell::Text(tech.name), tech.paint, tech.art, token_cell, tech.folder_key, tech.folder_name]);
     }
 }
 
@@ -336,6 +352,7 @@ impl Fold for Technologies {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
             self.seen.clear();
+            self.keyed.retain(|_| false);
             self.shown.clear();
             self.shown.refuse(None);
             self.refused = false;
@@ -363,6 +380,7 @@ impl Fold for Technologies {
 
     fn gap(&mut self, reason: &str) {
         self.seen.clear();
+        self.keyed.retain(|_| false);
         self.shown.clear();
         self.shown.refuse(Some(Arc::from(reason)));
         self.refused = true;
@@ -370,11 +388,13 @@ impl Fold for Technologies {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.seen.settle();
+        self.keyed.settle();
         self.shown.take(out)
     }
 
     fn settle(&mut self) -> bool {
         self.seen.settle();
+        self.keyed.settle();
         self.shown.settle()
     }
 
@@ -392,11 +412,11 @@ impl Fold for Technologies {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.seen.export(SEEN, out, put_seen)
+        self.shown.export(handover::SHOWN, out) && self.seen.export(SEEN, out, put_seen) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, SEEN])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, SEEN, handover::KEYS])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the research technologies' loose fields are not one record".to_owned());
@@ -404,14 +424,24 @@ impl Fold for Technologies {
         self.refused = handover::read("research technologies' fields", bytes, |r| r.bool())?;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
-        self.seen.import(SEEN, records, seen_of)
+        self.seen.import(SEEN, records, seen_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let seen = self.seen.changed(SEEN, out, put_seen);
-        scalars && shown && seen
+        let keyed = self.keyed.changed(out);
+        scalars && shown && seen && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
 

@@ -1,0 +1,250 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use widget_core::model::{CodecError, Reader, RowKey, Writer};
+
+use crate::handover::{self, Kept};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NameKey {
+    Code(u8),
+    Hour(i32),
+    Id(u64),
+    Spelling(Arc<str>),
+    Recorded(Arc<str>),
+    List(Vec<NameKey>),
+    Bytes(Arc<[u8]>),
+}
+
+const CODE: u8 = 0;
+const HOUR: u8 = 1;
+const ID: u8 = 2;
+const SPELLING: u8 = 3;
+const RECORDED: u8 = 4;
+const LIST: u8 = 5;
+const BYTES: u8 = 6;
+
+impl NameKey {
+    pub fn put(&self, w: &mut Writer) {
+        match self {
+            NameKey::Code(code) => {
+                w.u8(CODE);
+                w.u8(*code);
+            }
+            NameKey::Hour(hour) => {
+                w.u8(HOUR);
+                w.i64(i64::from(*hour));
+            }
+            NameKey::Id(id) => {
+                w.u8(ID);
+                w.u64(*id);
+            }
+            NameKey::Spelling(text) => {
+                w.u8(SPELLING);
+                w.str(text);
+            }
+            NameKey::Recorded(text) => {
+                w.u8(RECORDED);
+                w.str(text);
+            }
+            NameKey::List(keys) => {
+                w.u8(LIST);
+                w.list(keys, |w, key| key.put(w));
+            }
+            NameKey::Bytes(bytes) => {
+                w.u8(BYTES);
+                w.list(bytes, |w, byte| w.u8(*byte));
+            }
+        }
+    }
+
+    pub fn take(r: &mut Reader<'_>) -> Result<NameKey, CodecError> {
+        Ok(match r.u8()? {
+            CODE => NameKey::Code(r.u8()?),
+            HOUR => NameKey::Hour(i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?),
+            ID => NameKey::Id(r.u64()?),
+            SPELLING => NameKey::Spelling(r.str()?),
+            RECORDED => NameKey::Recorded(r.str()?),
+            LIST => NameKey::List(r.list(NameKey::take)?),
+            BYTES => NameKey::Bytes(r.list(|r| r.u8())?.into()),
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        self.put(&mut w);
+        w.bytes
+    }
+
+    pub fn of(bytes: &[u8]) -> Result<NameKey, CodecError> {
+        let mut r = Reader::new(bytes);
+        let key = NameKey::take(&mut r)?;
+        if r.is_done() { Ok(key) } else { Err(CodecError::BadNumber) }
+    }
+
+    pub fn code(&self) -> Option<u8> {
+        match self {
+            NameKey::Code(code) => Some(*code),
+            _ => None,
+        }
+    }
+
+    pub fn hour(&self) -> Option<i32> {
+        match self {
+            NameKey::Hour(hour) => Some(*hour),
+            _ => None,
+        }
+    }
+
+    pub fn id(&self) -> Option<u64> {
+        match self {
+            NameKey::Id(id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            NameKey::Spelling(text) | NameKey::Recorded(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub fn bytes_of(&self) -> Option<&[u8]> {
+        match self {
+            NameKey::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    pub fn list(&self) -> &[NameKey] {
+        match self {
+            NameKey::List(keys) => keys,
+            other => std::slice::from_ref(other),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spelled<'k> {
+    Spelling(&'k str),
+    Unspelled(u64),
+    Unread(&'k str),
+}
+
+const UNSPELLED: u8 = 0;
+const UNREAD: u8 = 1;
+
+impl<'k> Spelled<'k> {
+    pub fn of(found: &'k Result<Option<&'k str>, String>, token: u32) -> Spelled<'k> {
+        match found {
+            Ok(Some(spelling)) => Spelled::Spelling(spelling),
+            Ok(None) => Spelled::Unspelled(u64::from(token)),
+            Err(why) => Spelled::Unread(why),
+        }
+    }
+
+    pub fn key(&self) -> NameKey {
+        match self {
+            Spelled::Spelling(spelling) => NameKey::Spelling(Arc::from(*spelling)),
+            Spelled::Unspelled(token) => NameKey::List(vec![NameKey::Code(UNSPELLED), NameKey::Id(*token)]),
+            Spelled::Unread(why) => NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(*why))]),
+        }
+    }
+}
+
+impl NameKey {
+    pub fn spelled(&self) -> Option<Spelled<'_>> {
+        match self {
+            NameKey::Spelling(spelling) => Some(Spelled::Spelling(spelling)),
+            NameKey::List(keys) => match keys.as_slice() {
+                [NameKey::Code(UNSPELLED), NameKey::Id(token)] => Some(Spelled::Unspelled(*token)),
+                [NameKey::Code(UNREAD), NameKey::Recorded(why)] => Some(Spelled::Unread(why)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Named {
+    Cells(Vec<widget_core::model::Cell>),
+    Country,
+    CountryAt { part: String, hour: i32 },
+}
+
+#[derive(Default)]
+pub struct Keyed {
+    keys: Kept<u128, (Arc<str>, NameKey)>,
+    changed: BTreeSet<RowKey>,
+}
+
+fn row_hash(row: &RowKey) -> u128 {
+    let hash = blake3::hash(row.as_str().as_bytes());
+    u128::from_le_bytes(hash.as_bytes()[..16].try_into().expect("sixteen bytes"))
+}
+
+fn put_keyed((row, key): &(Arc<str>, NameKey), w: &mut Writer) {
+    w.str(row);
+    key.put(w);
+}
+
+fn keyed_of(r: &mut Reader<'_>) -> Result<(Arc<str>, NameKey), CodecError> {
+    Ok((r.str()?, NameKey::take(r)?))
+}
+
+impl Keyed {
+    pub fn set(&mut self, row: &RowKey, key: NameKey) {
+        let hash = row_hash(row);
+        if self.keys.get(&hash).is_some_and(|(held, was)| **held == *row.as_str() && *was == key) {
+            return;
+        }
+        self.keys.insert(hash, (Arc::clone(&row.0), key));
+        self.changed.insert(row.clone());
+    }
+
+    pub fn get(&self, row: &RowKey) -> Option<&NameKey> {
+        self.keys.get(&row_hash(row)).filter(|(held, _)| **held == *row.as_str()).map(|(_, key)| key)
+    }
+
+    pub fn take_changed(&mut self) -> Vec<RowKey> {
+        std::mem::take(&mut self.changed).into_iter().collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.keys.clear();
+        self.changed.clear();
+    }
+
+    pub fn forget(&mut self, row: &RowKey) {
+        let hash = row_hash(row);
+        if self.keys.get(&hash).is_some_and(|(held, _)| **held == *row.as_str()) {
+            self.keys.remove(&hash);
+        }
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.keys.retain(|_, (row, _)| keep(row));
+    }
+
+    pub fn settle(&mut self) {
+        self.keys.settle();
+    }
+
+    pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.keys.export(handover::KEYS, out, put_keyed)
+    }
+
+    pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        if handover::of(records, handover::KEYS).next().is_none() {
+            return Ok(());
+        }
+        self.keys.import(handover::KEYS, records, keyed_of)
+    }
+
+    pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.keys.changed(handover::KEYS, out, put_keyed)
+    }
+}
