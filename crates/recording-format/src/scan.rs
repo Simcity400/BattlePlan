@@ -1,7 +1,8 @@
 use crate::cell::OwnedCell;
 use crate::directory::RunDir;
 use crate::file::RecordingFile;
-use crate::ids::{Hour, Key};
+use crate::forms::{SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
+use crate::ids::{Field, Hour, Key};
 use crate::refused::Refused;
 
 pub fn column_at(file: &RecordingFile, dir: &RunDir, table: usize, column: usize, hour: Hour) -> Result<Option<Vec<OwnedCell>>, Refused> {
@@ -40,4 +41,40 @@ pub fn log_at(file: &RecordingFile, dir: &RunDir, table: usize, hour: Hour) -> R
         }
     }
     Ok(rows)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenSpan {
+    pub key: Key,
+    pub from: Hour,
+    pub began: bool,
+    pub values: Vec<OwnedCell>,
+}
+
+pub fn spans_at(file: &RecordingFile, dir: &RunDir, table: usize, hour: Hour) -> Result<Option<Vec<OpenSpan>>, Refused> {
+    let held = dir.tables.get(table).ok_or_else(|| Refused::damaged("a run directory", "has no such table"))?;
+    let column = |field: u16| held.spec.column(Field::Value(field)).ok_or_else(|| Refused::damaged("a span form", "lacks a field"));
+    let Some(alive) = column_at(file, dir, table, 0, hour)? else { return Ok(None) };
+    let from = column_at(file, dir, table, column(SPAN_FROM)?, hour)?.unwrap_or_default();
+    let began = column_at(file, dir, table, column(SPAN_BEGAN)?, hour)?.unwrap_or_default();
+    let mut values = Vec::new();
+    for field in SPAN_VALUES..held.spec.fields() as u16 {
+        values.push(column_at(file, dir, table, column(field)?, hour)?.unwrap_or_default());
+    }
+    let keys = file.keys(held)?;
+    let mut open = Vec::new();
+    for (ordinal, cell) in alive.iter().enumerate() {
+        if *cell != OwnedCell::Number(1) {
+            continue;
+        }
+        let key = keys.key(ordinal as u32).ok_or_else(|| Refused::damaged("a key block", "lacks an ordinal a column holds"))?;
+        let from = match from.get(ordinal) {
+            Some(OwnedCell::Number(from)) => Hour::try_from(*from).map_err(|_| Refused::damaged("a span form", "holds a start out of range"))?,
+            _ => return Err(Refused::damaged("a span form", "holds a span without its start")),
+        };
+        let began = began.get(ordinal) == Some(&OwnedCell::Number(1));
+        let cells = values.iter().map(|column| column.get(ordinal).cloned().unwrap_or(OwnedCell::Absent)).collect();
+        open.push(OpenSpan { key, from, began, values: cells });
+    }
+    Ok(Some(open))
 }
