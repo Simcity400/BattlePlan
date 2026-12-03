@@ -110,6 +110,34 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_load_starts_no_further_task_and_its_helpers_see_the_stop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let stop = crate::stop::Stop::default();
+        let _entered = stop.enter();
+        let ran = AtomicUsize::new(0);
+        let mut dag = super::dag::Dag::default();
+        let first = dag.add(&[], || {
+            ran.fetch_add(1, Ordering::SeqCst);
+            stop.request();
+            Ok(())
+        });
+        let second = dag.add(&[first.id()], || {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        dag.add(&[second.id()], || {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        dag.run();
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "only the task in flight finishes");
+        assert!(crate::stop::requested());
+        let seen = std::thread::scope(|scope| super::join(super::spawn(scope, crate::stop::requested)));
+        assert!(seen, "a helper thread sees its load's stop");
+        assert!(super::map(&[0, 1, 2, 3], |_| crate::stop::requested()).into_iter().all(|seen| seen));
+    }
+
+    #[test]
     fn strict_setting_reaches_workers_and_restores_on_return_and_panic() {
         let items = [0usize, 1, 2, 3];
 
