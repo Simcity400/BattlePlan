@@ -28,7 +28,6 @@ use crate::input::Routed;
 use crate::io::{self, Documents, Reader};
 use crate::pool::{InFrame, Pool};
 
-pub const EXPORT_NOT_BUILT: &str = "Video export isn’t built in the native app yet.";
 pub const UPDATES_NOT_BUILT: &str = "Updates aren’t built in the native app yet.";
 pub const DEVICE: &str = "graphics device";
 pub const DASHBOARD: &str = "dashboard";
@@ -185,7 +184,34 @@ pub enum Done {
     GameComposed(crate::details::game::Reply),
     LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
+    ExportPicked { token: Token, path: Option<PathBuf> },
+    ExportPreviewed { token: Token, result: Result<(app_harness::Shot, u64, f64), String> },
+    Exported { token: Token, result: Result<crate::export::Finished, (String, Option<Box<crate::export::Held>>)> },
+    ExportPartial { token: Token, result: Result<crate::publish::MediaPublished, String> },
+    ExportProbed(Option<String>),
+    ExportRevealed(Result<(), String>),
 }
+
+pub struct Exporting {
+    token: Token,
+    control: crate::export::Control,
+    progress: Arc<Mutex<Option<app_state::export::Progress>>>,
+}
+
+struct Progressing {
+    latest: Arc<Mutex<Option<app_state::export::Progress>>>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl crate::export::Watch for Progressing {
+    fn progress(&mut self, progress: app_state::export::Progress) {
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(progress);
+        (self.wake)();
+    }
+}
+
+pub const EXPORT: &str = "Video export";
+pub const NOT_OPEN: &str = "The recording to export is no longer open";
 
 fn panicked(job: &'static str, why: String, then: Done) -> Done {
     Done::Panicked { job, why, then: Box::new(then) }
@@ -290,6 +316,13 @@ pub struct Shell {
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
     pub(crate) published: crate::publish::Shared,
+    exporting: Option<Exporting>,
+    export_held: Option<(Token, Box<crate::export::Held>)>,
+    export_shot: Option<(Token, app_harness::Shot, u64, f64)>,
+    export_texture: Option<(Token, egui::TextureHandle, [u32; 2])>,
+    export_encoder: Option<Option<String>>,
+    export_jobs: u64,
+    export_counts: Option<(u64, f64)>,
     dispatched: Vec<(app_state::snapshot::Request, Token, Arc<std::sync::atomic::AtomicBool>)>,
     held_pool: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     finish_budget: std::time::Duration,
@@ -556,6 +589,13 @@ impl Shell {
             wake: Arc::clone(&wake),
             lane: crate::lane::Lane::default(),
             published: Arc::default(),
+            exporting: None,
+            export_held: None,
+            export_shot: None,
+            export_texture: None,
+            export_encoder: None,
+            export_jobs: 0,
+            export_counts: None,
             dispatched: Vec::new(),
             held_pool: None,
             finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
@@ -1148,6 +1188,8 @@ impl Shell {
 
     fn chrome_pass(&mut self, dt: f64, focused: bool) -> egui::PlatformOutput {
         let events = std::mem::take(&mut self.routing.chrome);
+        let (export_preview, export_counts) = self.export_shown();
+        let export_encoder = self.export_encoder.clone().flatten();
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
         let mut header = self.header_shown();
         let recording_presets = self
@@ -1185,6 +1227,7 @@ impl Shell {
             Vec::new()
         };
         let shown = crate::chrome::Shown {
+            export: crate::export::dialog::Shown { preview: export_preview, counts: export_counts, encoder: export_encoder.as_deref() },
             grid_height,
             semantics: &semantics,
             app: &self.app,
@@ -1977,8 +2020,6 @@ impl Shell {
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
         let catalogue = self.app.pages().catalogue();
         let placements = self.app.pages().placements().to_vec();
-        let mut effective_options = BTreeMap::new();
-        let mut presentations = BTreeMap::new();
         let lookup = |tag: &str| {
             let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
             let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
@@ -1986,48 +2027,8 @@ impl Shell {
             let present = countries_list.as_ref().is_none_or(|list| list.is_empty() || entry.is_some());
             (name, art, present)
         };
-        for placement in &placements {
-            let header_role = self.app.role_for(placement.reads);
-            let effective = catalogue.effective_options(placement, self.app.followed(header_role), player_tag.as_deref());
-            effective_options.insert(placement.id, effective);
-            let display_title = placement
-                .title
-                .as_deref()
-                .or_else(|| crate::catalogue::find(&placement.view).map(|view| view.title))
-                .unwrap_or(&placement.view.kind);
-            let country = match self.app.resolve_country(placement, player_tag.as_deref()).map(|resolved| resolved.bound) {
-                Some(app_state::layout::BoundCountry::Following(tag)) => {
-                    let (name, art, present) = lookup(&tag);
-                    let label = if present { name } else { format!("{name} · Not at this date") };
-                    Some(widget_core::CountryChip { label, art: if present { art } else { None } })
-                }
-                Some(app_state::layout::BoundCountry::Pinned(tag)) => {
-                    let (name, art, present) = lookup(&tag);
-                    let label = if present { format!("{name} · Pinned") } else { format!("{name} · Not at this date") };
-                    Some(widget_core::CountryChip { label, art: if present { art } else { None } })
-                }
-                Some(app_state::layout::BoundCountry::Gone(tag)) => {
-                    let (name, _, _) = lookup(&tag);
-                    Some(widget_core::CountryChip { label: format!("{name} · Not at this date"), art: None })
-                }
-                Some(app_state::layout::BoundCountry::Unset) => Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None }),
-                None => multi_country_chip(catalogue, placement, &lookup),
-            };
-            let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
-            presentations.insert(
-                placement.id,
-                dashboard_engine::Presentation {
-                    title: placement.title.clone(),
-                    icon: Some(crate::catalogue::icon(&placement.view).art()),
-                    country,
-                    views: crate::catalogue::switch(&placement.view, display_title),
-                    zoom: placement.zoom,
-                    editing: crate::arrange::editing(&self.app).is_some(),
-                    time_static,
-                },
-            );
-        }
-        let unavailable = placements.iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect();
+        let followed = |placement: &app_state::layout::Placement| self.app.followed(self.app.role_for(placement.reads));
+        let (effective_options, presentations, unavailable) = crate::export::presented(catalogue, &placements, &followed, player_tag.as_deref(), &lookup, crate::arrange::editing(&self.app).is_some());
         let content = Content {
             page: self.app.pages().shown().clone(),
             placements,
@@ -3528,6 +3529,162 @@ impl Shell {
         self.pool.run(move || Done::Backdrop { result: crate::theme_file::image_state(&data, &name, largest), name }, move |why| Done::Backdrop { name: failed, result: Err(why) });
     }
 
+    fn export_inputs(&self, job: &app_state::export::Job) -> Result<crate::export::Inputs, String> {
+        let role = self.app.campaigns().shown_role().unwrap_or(Role(0));
+        let chosen = crate::export::Chosen {
+            pages: self.app.pages(),
+            settings: self.app.settings().value(),
+            mode: self.look.mode,
+            follow: crate::export::Follow::of(self.app.followed(role)),
+            player: self.app.campaigns().shown().and_then(|(recording, _)| recording.player_slot),
+            role,
+            grid: self.grid,
+            overwrite: crate::publish::Overwrite::Confirmed,
+            profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
+        };
+        crate::export::Inputs::of(job, &chosen)
+    }
+
+    fn export_reader(&self, job: &app_state::export::Job) -> Option<Arc<Reader>> {
+        self.readers.values().find(|reader| reader.id == job.recording).map(Arc::clone)
+    }
+
+    fn export_effect(&mut self, effect: ExportEffect, queue: &mut VecDeque<AppEvent>) {
+        match effect {
+            ExportEffect::Pick { token, name, output } => {
+                let title = match output {
+                    app_state::export::Output::Video => crate::export::dialog::TITLE_VIDEO,
+                    app_state::export::Output::Picture => crate::export::dialog::TITLE_PICTURE,
+                };
+                self.pool.run(move || Done::ExportPicked { token, path: crate::io::pick_media(title, &name, output.extension()) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
+            }
+            ExportEffect::RenderPreview { token, job } => {
+                let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
+                    (Ok(inputs), Some(reader)) => (inputs, reader),
+                    (Err(why), _) => return queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),
+                    (_, None) => return queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: NOT_OPEN.into() })),
+                };
+                let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+                let at = match job.config.output {
+                    app_state::export::Output::Picture => job.config.at.floor() as i32,
+                    app_state::export::Output::Video => job.config.from,
+                };
+                self.export_jobs += 1;
+                let work = video_export::Work { job: self.export_jobs, generation: 1 };
+                self.pool.run_named(
+                    "export preview".to_owned(),
+                    move || {
+                        let previewed = (|| {
+                            let recipe = crate::export::freeze(inputs, &reader)?;
+                            let summary = crate::export::plan(&recipe, &reader)?.summary().schedule.clone();
+                            let control = crate::export::Control::default();
+                            let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &control, work };
+                            let shot = crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(at))?;
+                            Ok((shot, summary.total_frames, summary.output_seconds))
+                        })();
+                        Done::ExportPreviewed { token, result: previewed }
+                    },
+                    move |why| Done::ExportPreviewed { token, result: Err(why) },
+                );
+            }
+            ExportEffect::Start { token, job } => {
+                self.export_held = None;
+                let (inputs, reader) = match (self.export_inputs(&job), self.export_reader(&job)) {
+                    (Ok(inputs), Some(reader)) => (inputs, reader),
+                    (Err(why), _) => return queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
+                    (_, None) => return queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: NOT_OPEN.into(), partial: None })),
+                };
+                let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.art.loader(), Arc::clone(&self.published));
+                let control = crate::export::Control::default();
+                let progress = Arc::new(Mutex::new(None));
+                let mut watch = Progressing { latest: Arc::clone(&progress), wake: Arc::clone(&self.wake) };
+                self.exporting = Some(Exporting { token, control: control.clone(), progress });
+                self.export_jobs += 1;
+                let work = video_export::Work { job: self.export_jobs, generation: 1 };
+                self.pool.run_named(
+                    "video export".to_owned(),
+                    move || {
+                        let result = crate::export::freeze(inputs, &reader).map_err(|why| (why, None)).and_then(|recipe| {
+                            let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: video_export::WorkerCommand::this_executable().ok(), control: &control, work };
+                            crate::export::run(&run, &mut watch).map_err(|stopped| match stopped {
+                                crate::export::Stopped::Cancelled => (crate::export::CANCELLED.to_owned(), None),
+                                crate::export::Stopped::Failed { why, partial } => (why, partial),
+                            })
+                        });
+                        Done::Exported { token, result }
+                    },
+                    move |why| Done::Exported { token, result: Err((why, None)) },
+                );
+            }
+            ExportEffect::Cancel { token } => {
+                if let Some(running) = self.exporting.as_ref().filter(|running| running.token == token) {
+                    running.control.cancel();
+                }
+            }
+            ExportEffect::SavePartial { token, .. } => match self.export_held.take() {
+                Some((held_token, held)) if held_token == token => {
+                    let published = Arc::clone(&self.published);
+                    self.pool.run(move || Done::ExportPartial { token, result: (*held).publish(&published) }, move |why| Done::ExportPartial { token, result: Err(why) });
+                }
+                other => {
+                    self.export_held = other;
+                    queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: crate::publish::STOPPED.into(), partial: None }));
+                }
+            },
+            ExportEffect::Forget { token } => {
+                if self.export_held.as_ref().is_some_and(|(held, _)| *held == token) {
+                    self.export_held = None;
+                }
+            }
+            ExportEffect::Reveal { path } => self.pool.run(move || Done::ExportRevealed(crate::export::reveal(&path)), |why| Done::ExportRevealed(Err(why))),
+        }
+    }
+
+    fn export_probe(&mut self) {
+        self.export_encoder = Some(None);
+        let (choice, ffmpeg) = crate::export::backend(self.app.settings().value());
+        self.pool.run(
+            move || {
+                let found = video_export::probe_backends(ffmpeg.as_deref());
+                let tried: Vec<String> = video_export::candidates(choice)
+                    .into_iter()
+                    .filter_map(|backend| match backend {
+                        video_export::Backend::MediaFoundation => found.media_foundation.clone().err(),
+                        video_export::Backend::Ffmpeg => found.ffmpeg.clone().err(),
+                    })
+                    .collect();
+                let usable = tried.len() < video_export::candidates(choice).len();
+                Done::ExportProbed((!usable).then(|| tried.join(" ")))
+            },
+            |why| Done::ExportProbed(Some(why)),
+        );
+    }
+
+    fn export_shown(&mut self) -> (Option<(egui::TextureId, [u32; 2])>, Option<(u64, f64)>) {
+        let configuring = match self.app.export().state() {
+            app_state::export::Exporting::Configuring { job, preview, .. } => Some((job.config.output, matches!(preview, app_state::export::Preview::Shown))),
+            _ => None,
+        };
+        let Some((output, shown)) = configuring else {
+            self.export_shot = None;
+            self.export_texture = None;
+            self.export_counts = None;
+            self.export_encoder = None;
+            return (None, None);
+        };
+        if output == app_state::export::Output::Video && self.export_encoder.is_none() {
+            self.export_probe();
+        }
+        if let Some((token, shot, frames, seconds)) = self.export_shot.take() {
+            let image = egui::ColorImage::from_rgba_unmultiplied([shot.width as usize, shot.height as usize], &shot.rgba);
+            let texture = self.chrome.context().load_texture(format!("export preview {token:?}"), image, egui::TextureOptions::LINEAR);
+            self.export_texture = Some((token, texture, [shot.width, shot.height]));
+            self.export_counts = Some((frames, seconds));
+        }
+        let preview = self.export_texture.as_ref().filter(|_| shown).map(|(_, texture, size)| (texture.id(), *size));
+        (preview, self.export_counts)
+    }
+
     fn protection(&self) -> crate::publish::Protection {
         crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots)
     }
@@ -3893,9 +4050,7 @@ impl Shell {
                 self.pool.run(move || Done::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) }, move |why| Done::FoldersChecked { token, refused: Some(why) });
             }
             AppEffect::Notes(SaveEffect::Write { token, document }) => self.write(Doc::Notes, token, *document),
-            AppEffect::Export(ExportEffect::RenderPreview { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why: EXPORT_NOT_BUILT.into() })),
-            AppEffect::Export(ExportEffect::Start { token, .. }) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why: EXPORT_NOT_BUILT.into(), partial: None })),
-            AppEffect::Export(ExportEffect::Cancel { .. }) => {}
+            AppEffect::Export(effect) => self.export_effect(effect, queue),
             AppEffect::Update(effect) => self.updates.handle(effect, self.app.settings().value().channel),
             AppEffect::Input(InputEffect::Deliver { to, .. }) => {
                 if let Some(event) = self.routing.event.clone() {
@@ -3929,6 +4084,10 @@ impl Shell {
     }
 
     fn replies(&mut self) {
+        let progressed = self.exporting.as_ref().and_then(|running| running.progress.lock().unwrap_or_else(PoisonError::into_inner).take().map(|progress| (running.token, progress)));
+        if let Some((token, progress)) = progressed {
+            self.drain([AppEvent::Export(ExportEvent::Progress { token, progress })].into());
+        }
         let mut done = std::mem::take(&mut self.held);
         done.extend(self.pool.finished());
         done.extend(self.children.exited().into_iter().map(|(token, exit)| Done::BakeExited { token, exit }));
@@ -4178,6 +4337,37 @@ impl Shell {
             }
             Done::Moved { role, event } => self.step(AppEvent::Campaign(role, event), &mut queue).map_or((), drop),
             Done::FoldersChecked { token, refused } => self.step(AppEvent::FoldersChecked { token, refused }, &mut queue).map_or((), drop),
+            Done::ExportPicked { token, path } => queue.push_back(AppEvent::Export(ExportEvent::Picked { token, path })),
+            Done::ExportPreviewed { token, result } => match result {
+                Ok((shot, frames, seconds)) => {
+                    self.export_shot = Some((token, shot, frames, seconds));
+                    queue.push_back(AppEvent::Export(ExportEvent::PreviewShown { token }));
+                }
+                Err(why) => queue.push_back(AppEvent::Export(ExportEvent::PreviewFailed { token, why })),
+            },
+            Done::Exported { token, result } => {
+                if self.exporting.as_ref().is_some_and(|running| running.token == token) {
+                    self.exporting = None;
+                }
+                match result {
+                    Ok(finished) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, output: finished.path, warnings: finished.warnings })),
+                    Err((why, held)) => {
+                        let partial = held.as_ref().map(|held| held.through());
+                        self.export_held = held.map(|held| (token, held));
+                        queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial }));
+                    }
+                }
+            }
+            Done::ExportPartial { token, result } => match result {
+                Ok(saved) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, output: saved.path, warnings: saved.warning.into_iter().collect() })),
+                Err(why) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
+            },
+            Done::ExportProbed(note) => self.export_encoder = Some(note),
+            Done::ExportRevealed(result) => {
+                if let Err(why) = result {
+                    self.post(About::Fact(EXPORT.into()), why, Dismissal::ByUser);
+                }
+            }
             Done::Panicked { job, why, then } => {
                 self.post(About::Fact(format!("{job} job")), why, Dismissal::ByUser);
                 self.reply(*then);
@@ -4369,7 +4559,7 @@ impl crate::headless::draw::PreparedPass for Lent<'_> {
     }
 }
 
-fn multi_country_chip(
+pub(crate) fn multi_country_chip(
     catalogue: &app_state::layout::Catalogue,
     placement: &app_state::layout::Placement,
     lookup: &dyn Fn(&str) -> (String, Option<widget_core::Art>, bool),

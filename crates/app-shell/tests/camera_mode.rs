@@ -127,6 +127,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         aircraft: None,
         prepared: None,
         recording: None,
+        export: app_shell::export::dialog::Shown::default(),
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }

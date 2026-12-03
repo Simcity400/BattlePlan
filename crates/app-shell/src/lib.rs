@@ -11,6 +11,7 @@ pub mod console;
 pub mod dashboard;
 pub mod detect;
 pub mod details;
+pub mod export;
 pub mod export_nv12;
 pub mod header;
 pub mod headless;
