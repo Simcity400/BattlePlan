@@ -3,13 +3,12 @@ use scene_style::TypeRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
 use widget_core::out::{Axis, AxisKey, Moving, Out};
-use widget_core::paint::{band, focus_ring, hatch, legend};
+use widget_core::paint::{band, focus_ring, legend};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
 use crate::model::{BarsModel, Form};
 
-const UNRANKED: &str = "Ranking incomplete";
 
 fn list_key() -> Key {
     Key::of(("bars", "list"))
@@ -22,8 +21,8 @@ pub fn axis_key(i: usize) -> AxisKey {
 pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let spec = &model.spec.0;
     if l.visible.is_empty() {
-        let said = Nothing { said: spec.empty.as_deref(), detail: None, ranked: spec.top.is_some() };
-        nothing("bars", model.hour, &said, (&l.warnings, &spec.warnings), l.body, cx, out);
+        let said = Nothing { said: spec.empty.as_deref(), ranked: spec.top.is_some() };
+        nothing("bars", model.hour, &said, l.body, cx, out);
         return;
     }
     for (i, a) in l.axes.iter().enumerate() {
@@ -43,7 +42,7 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>
     }
     out.clock(model.hour);
     let mut node = Node::new(list_key(), Role::List, Rect::new(l.body.x0, l.rows_top, l.body.x1, rows_bottom)).clocked();
-    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).chain(spec.unranked.iter().map(|w| w.to_string())).collect();
+    let named: Vec<String> = spec.caption.iter().map(|c| crate::layout::name_of(c).spoken).collect();
     if !named.is_empty() {
         node = node.name(named.join(", "));
     }
@@ -79,7 +78,6 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
     let ink = cx.ink(st.primary_ink);
     let muted = cx.ink(st.secondary_ink);
     let rows_bottom = l.rows_top + l.viewport;
-    widget_core::states::warning_marks("bars", &l.warnings, &spec.warnings, None, cx, out);
     if let Some(c) = l.caption {
         let row = (c.y0, c.height());
         match spec.form {
@@ -110,15 +108,8 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                     let f = crate::layout::name_of(text);
                     let t = cx.shape(&f.drawn, TypeRole::Data, Some(c.width()));
                     out.b.text(Key::of(("bars", "caption")), Point::new(c.x0, baseline(row.0, row.1, &t)), &t, if f.look.is_missing() { muted } else { ink });
-                    if matches!(f.look, widget_core::Look::Partial | widget_core::Look::AtLeast) {
-                        let x = c.x0 + t.width + cx.styles.bars.partial_tab_gap;
-                        widget_core::paint::partial_tab(out, Key::of(("bars", "caption-tab")), x, f32::midpoint(row.0, row.0 + row.1), cx);
-                    }
                 }
-                if spec.unranked.is_some() {
-                    let t = cx.shape(UNRANKED, TypeRole::Label, None);
-                    out.b.text(Key::of(("bars", "unranked")), Point::new((c.x1 - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
-                } else if let Some(text) = &spec.caption_right {
+                if let Some(text) = &spec.caption_right {
                     let t = cx.shape(text, TypeRole::Label, None);
                     out.b.text(Key::of(("bars", "caption-right")), Point::new((c.x1 - t.width).round(), baseline(row.0, row.1, &t)), &t, muted);
                 }
@@ -171,7 +162,6 @@ fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>
         Mark::Focus { rect } => focus_ring(out, next_key("focus"), *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(next_key("rule"), *rect, &RectStyle::fill(cx.ink(*role))),
         Mark::Art { rect, art: a } => art(out, next_key("art"), *rect, a, cx.styles.bars.flag_radius, cx),
-        Mark::Hatch { axis: None, rect } => out.b.hatch(next_key("hatch"), *rect, &hatch(cx, cx.radius(scene_style::RadiusRole::Mark))),
         Mark::Text { axis: None, origin, text, ink } => out.b.text(next_key("text"), *origin, text, *ink),
         _ => {}
     }
@@ -256,9 +246,6 @@ fn on_axis(l: &BarsLayout, ai: usize, m: &Mark, rows: Rect, next_key: &mut impl 
         Mark::Tick { axis, x, y0, y1, width, colour } if *axis == ai => {
             let ends = Tween::new((Point::new(x.from, *y0), Point::new(x.from, *y1)), (Point::new(x.to, *y0), Point::new(x.to, *y1)));
             out.b.line(next_key("tick"), ends, *width, *colour);
-        }
-        Mark::Hatch { axis: Some(x), rect } if *x == ai => {
-            out.b.hatch(next_key("hatch"), *rect, &hatch(cx, cx.radius(scene_style::RadiusRole::Mark)));
         }
         Mark::Text { axis: Some(x), origin, text, ink } if *x == ai => out.b.text(next_key("label"), *origin, text, *ink),
         _ => {}
