@@ -2360,7 +2360,7 @@ fn compose_aggregated_bonuses(
                                 match line {
                                     Ok(text) => rows.bonus(text)?,
                                     Err(reason) => {
-                                        let missing = format!("This bonus cannot be described: {reason}.");
+                                        let missing = format!("Not shown: this bonus cannot be described ({reason}).");
                                         rows.modifier(
                                             NOT_RECORDED_VALUE.to_owned(),
                                             Some(GameWindowTooltip {
@@ -2381,7 +2381,7 @@ fn compose_aggregated_bonuses(
                         loc.get("INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES"),
                     )?;
                     let missing = format!(
-                        "The initial trait and equipment bonuses cannot be shown: {reason}."
+                        "Not shown: the initial trait and equipment bonuses ({reason})."
                     );
                     rows.modifier(
                         NOT_RECORDED_VALUE.to_owned(),

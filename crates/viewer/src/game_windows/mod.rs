@@ -58,7 +58,7 @@ pub const STEADY_TICK: Tick = Tick {
 };
 pub const DEFAULT_VIEWPORT: [u32; 2] = [2752, 1152];
 pub const DASH: &str = "\u{2014}";
-const REASON_OPENINGS: [&str; 3] = ["Not recorded", "Not decided", "Not shown"];
+const REASON_OPENINGS: [&str; 4] = ["Not recorded", "Not decided", "Not shown", "Not available"];
 pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
