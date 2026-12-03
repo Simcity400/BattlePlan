@@ -271,3 +271,7 @@ pub(crate) fn windows(on: &OnReader, asks: &[crate::live::WindowAsk], generation
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "on_reader_tests.rs"]
+mod tests;
