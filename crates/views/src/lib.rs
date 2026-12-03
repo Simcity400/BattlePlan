@@ -1,4 +1,4 @@
-mod army_size;
+pub mod army_size;
 pub mod breakdown;
 pub mod choices;
 pub mod common;

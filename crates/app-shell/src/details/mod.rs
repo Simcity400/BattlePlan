@@ -1,4 +1,5 @@
 pub mod aircraft;
+pub mod army;
 pub mod battle;
 pub mod flow;
 pub mod game;
@@ -23,7 +24,7 @@ pub struct Spec {
     pub facts: bool,
 }
 
-pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC];
+pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, army::SIZE_SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))

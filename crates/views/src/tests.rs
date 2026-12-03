@@ -2183,6 +2183,15 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let stacked_opts = race_view.options([("byType".to_owned(), OptionValue::Toggle(true))]).unwrap();
     let stacked = widget_bars::project(&race_bind(&stacked_opts), &army_state.table, 5).unwrap();
     assert_eq!(parts_of(&stacked).len(), 2, "byType splits battalion race bars by unit group");
+    let action_col = stacked.rows.column(widget_bars::col::ACTION).unwrap();
+    assert_eq!(stacked.rows.cell(0, action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::army_size::DETAIL));
+
+    let mix_view = find("army-size", "mix").unwrap();
+    let Program::Bars(mix_bind) = mix_view.program else { panic!("army-size/mix is Bars") };
+    let mix_opts = mix_view.options(Vec::new()).unwrap();
+    let mix_model = widget_bars::project(&mix_bind(&mix_opts), &army_state.table, 5).unwrap();
+    let mix_action_col = mix_model.rows.column(widget_bars::col::ACTION).unwrap();
+    assert_eq!(mix_model.rows.cell(0, mix_action_col).text().and_then(TextValue::text).map(|t| t.as_str()), Some(crate::army_size::DETAIL));
 
     let army_lines = find("army-size", "lines").unwrap();
     let host_opts = army_lines.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("host"))), ("measure".to_owned(), OptionValue::Choice(Arc::from("strength")))]).unwrap();
@@ -2202,6 +2211,7 @@ fn army_size_and_factories_views_select_all_measures_modes_and_attribution() {
     let played = Played::open(&mut army_src, 0, 10, 0);
     let m_str = (army_step.project)(&host_opts, &played.slice(10), &beside, 10).unwrap();
     assert_eq!(m_str.spec().measure.as_ref(), "Strength");
+    assert!(m_str.spec().detail.is_none(), "army-size/lines does not open the army size detail");
     match m_str.answer(&RowKey::from("KAA"), 10) {
         Some(widget_time_chart::Answer::At { value, .. }) => assert_eq!(value.measured(), Some(Fixed::new(1_250_000, 5).unwrap())),
         other => panic!("unexpected strength answer: {other:?}"),
