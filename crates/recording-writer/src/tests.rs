@@ -1265,3 +1265,25 @@ fn a_compaction_in_its_own_thread_reports_when_done_and_a_stop_or_a_drop_leaves_
     let finished = crate::compact::Running::finished(Outcome::Nothing);
     assert_eq!(finished.wait(), Outcome::Nothing, "an outcome reached without a thread is reported as one");
 }
+
+#[test]
+fn a_compaction_holds_at_most_a_window_of_pieces_a_thread_whatever_the_recording_s_length() {
+    use recording_format::writer::compact::{Compaction, Resident, WINDOW_A_THREAD, compact};
+    use std::sync::atomic::Ordering;
+    for (seed, threads) in [(13, 1), (14, 2), (15, 4)] {
+        let settings = daily(seed, RULES[0]);
+        let bytes = written_runs(&campaign(seed), &settings, true);
+        let file = RecordingFile::open(Arc::new(bytes)).expect("the recording opens");
+        let resident = Resident::default();
+        let how = Compaction { codec: settings.codec, rules: settings.rules, threads, stop: &|| false, resident: Some(&resident) };
+        let mut named = |_: &mut recording_format::FileWriter<Vec<u8>>, _: &RecordingFile, _: &recording_format::Root, _: u64| Ok(());
+        compact(&file, None, Vec::new(), &how, &mut named).expect("the recording compacts").expect("a tail to compact");
+        let window = threads * WINDOW_A_THREAD;
+        let (pieces, bytes) = (resident.peak_pieces.load(Ordering::Acquire), resident.peak_bytes.load(Ordering::Acquire));
+        let (largest, total, count) = (resident.largest.load(Ordering::Acquire), resident.total.load(Ordering::Acquire), resident.count.load(Ordering::Acquire));
+        assert!(count > 4 * window, "seed {seed}: {count} pieces, many more than a window of {window}");
+        assert!(pieces <= window, "seed {seed}, {threads} threads: {pieces} pieces held at once, more than {window}");
+        assert!(bytes <= window as u64 * largest, "seed {seed}: {bytes} epoch bytes held at once, more than {window} pieces of at most {largest}");
+        assert!(bytes < total, "seed {seed}: never all {total} bytes at once");
+    }
+}

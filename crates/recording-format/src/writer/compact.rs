@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use super::{ColumnWriter, FileWriter, LOG_BLOCK_ROWS, Pending, Piece};
 use crate::bits::{Out, check};
@@ -22,6 +23,8 @@ use crate::summary::{LEVELS, SummaryBlock};
 
 const PIECES_A_THREAD: usize = 8;
 
+pub const WINDOW_A_THREAD: usize = 2;
+
 const COPY_BYTES: usize = 1 << 20;
 
 pub struct Compaction<'a> {
@@ -29,6 +32,38 @@ pub struct Compaction<'a> {
     pub rules: CloseRules,
     pub threads: usize,
     pub stop: &'a dyn Fn() -> bool,
+    pub resident: Option<&'a Resident>,
+}
+
+#[derive(Debug, Default)]
+pub struct Resident {
+    pieces: AtomicUsize,
+    bytes: AtomicU64,
+    pub peak_pieces: AtomicUsize,
+    pub peak_bytes: AtomicU64,
+    pub largest: AtomicU64,
+    pub total: AtomicU64,
+    pub count: AtomicUsize,
+}
+
+impl Resident {
+    fn taken(&self) {
+        let pieces = self.pieces.fetch_add(1, Ordering::AcqRel) + 1;
+        self.peak_pieces.fetch_max(pieces, Ordering::AcqRel);
+    }
+
+    fn prepared(&self, held: u64) {
+        let bytes = self.bytes.fetch_add(held, Ordering::AcqRel) + held;
+        self.peak_bytes.fetch_max(bytes, Ordering::AcqRel);
+        self.largest.fetch_max(held, Ordering::AcqRel);
+        self.total.fetch_add(held, Ordering::AcqRel);
+        self.count.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn written(&self, held: u64) {
+        self.bytes.fetch_sub(held, Ordering::AcqRel);
+        self.pieces.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 pub type Named<'n, S> = dyn FnMut(&mut FileWriter<S>, &RecordingFile, &Root, u64) -> io::Result<()> + 'n;
@@ -134,12 +169,14 @@ struct Stored {
     bytes: Vec<u8>,
     raw: u32,
     codec: Codec,
+    held: u64,
 }
 
-fn compressed(codec: Codec, raw: Vec<u8>) -> io::Result<Stored> {
+fn compressed(codec: Codec, raw: Vec<u8>, read: u64) -> io::Result<Stored> {
     let length = u32::try_from(raw.len()).map_err(|_| io::Error::other("a recording section of 4 GiB or more"))?;
     let (codec, bytes) = codec.compress(raw);
-    Ok(Stored { bytes, raw: length, codec })
+    let held = read + u64::from(length) + bytes.len() as u64;
+    Ok(Stored { bytes, raw: length, codec, held })
 }
 
 enum Work {
@@ -189,7 +226,7 @@ impl EpochSink for Merge {
     }
 }
 
-fn merged(input: &RecordingFile, entry: &EpochEntry, kind: ColumnKind) -> Result<(Merge, Vec<u8>), Refused> {
+fn merged(input: &RecordingFile, entry: &EpochEntry, kind: ColumnKind) -> Result<(Merge, Vec<u8>, u64), Refused> {
     let mut raws = Vec::new();
     input.parts_into(entry, &mut raws)?;
     let head = raws.first().ok_or_else(|| Refused::damaged("an epoch", "names no parts"))?;
@@ -200,7 +237,8 @@ fn merged(input: &RecordingFile, entry: &EpochEntry, kind: ColumnKind) -> Result
         return Err(Refused::damaged("an epoch", format!("of hour {} holds {} changes where its entry names {}", entry.first, merge.run.len(), entry.changes)));
     }
     let raw = encode_epoch(kind, entry.first, entry.last, entry.keys as usize, head_snapshot(head)?, &merge.run);
-    Ok((merge, raw))
+    let read = raws.iter().map(|part| part.len() as u64).sum();
+    Ok((merge, raw, read))
 }
 
 fn summary(input: &RecordingFile, level: u8, columns: &[u32], entries: &[SummaryEntry]) -> Result<Vec<u8>, Refused> {
@@ -224,11 +262,14 @@ fn prepare(input: &RecordingFile, codec: Codec, work: Work) -> io::Result<Stored
         Work::Copy(extent) => {
             let mut bytes = vec![0; extent.stored as usize];
             extent.read_stored(&**input.reader(), input.revision().length, &mut bytes)?;
-            Ok(Stored { bytes, raw: extent.raw, codec: extent.codec })
+            Ok(Stored { held: bytes.len() as u64, bytes, raw: extent.raw, codec: extent.codec })
         }
-        Work::Merge { entry, kind } => compressed(codec, merged(input, &entry, kind)?.1),
-        Work::Raw(raw) => compressed(codec, raw),
-        Work::Summary { level, columns, entries } => compressed(codec, summary(input, level, &columns, &entries)?),
+        Work::Merge { entry, kind } => {
+            let (_, raw, read) = merged(input, &entry, kind)?;
+            compressed(codec, raw, read)
+        }
+        Work::Raw(raw) => compressed(codec, raw, 0),
+        Work::Summary { level, columns, entries } => compressed(codec, summary(input, level, &columns, &entries)?, 0),
     }
 }
 
@@ -293,13 +334,26 @@ impl<S: Sink> Writing<'_, '_, S> {
         }
         let (works, pendings): (Vec<Work>, Vec<Pending>) = std::mem::take(&mut self.jobs).into_iter().map(|job| (job.work, job.pending)).unzip();
         let (input, codec) = (self.input, self.how.codec);
-        let stored = parallel(self.threads, works, |work| prepare(input, codec, work))?;
+        let resident = self.how.resident;
+        let stored = parallel(self.threads, works, |work| {
+            if let Some(resident) = resident {
+                resident.taken();
+            }
+            let stored = prepare(input, codec, work);
+            if let (Some(resident), Ok(stored)) = (resident, &stored) {
+                resident.prepared(stored.held);
+            }
+            stored
+        })?;
         for (pending, stored) in pendings.into_iter().zip(stored) {
             let stored = stored?;
             let offset = self.out.sink.len();
             self.out.sink.append(&stored.bytes)?;
             let extent = Extent { offset, stored: stored.bytes.len() as u32, raw: stored.raw, codec: stored.codec, check: check(&stored.bytes) };
             self.out.runs[self.at].place(pending, Some(extent));
+            if let Some(resident) = resident {
+                resident.written(stored.held);
+            }
         }
         Ok(())
     }
@@ -468,7 +522,7 @@ fn last_hour_closes(input: &RecordingFile, dir: &RunDir, finals: &[(u32, u32, Co
     let wanted: Vec<usize> = (0..finals.len()).filter(|&at| finals[at].1 == 0 || finals[at].2 == ColumnKind::Bytes).collect();
     let decoded = parallel(threads, wanted.clone(), |at| {
         let (_, _, kind, entry) = &finals[at];
-        merged(input, entry, *kind).map(|(merge, _)| (merge.column.values, merge.column.held, merge.applied))
+        merged(input, entry, *kind).map(|(merge, _, _)|(merge.column.values, merge.column.held, merge.applied))
     })?;
     let mut states: HashMap<(u32, u32), (u64, u64, u64)> = HashMap::new();
     for (at, state) in wanted.into_iter().zip(decoded) {

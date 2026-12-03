@@ -94,7 +94,7 @@ impl Relink {
 }
 
 pub fn compact_into<S: Sink>(input: &RecordingFile, base: Option<Revision>, sink: S, how: &Compacting, stop: &dyn Fn() -> bool) -> io::Result<Option<(S, Revision)>> {
-    let compaction = Compaction { codec: how.codec, rules: how.rules, threads: how.threads, stop };
+    let compaction = Compaction { codec: how.codec, rules: how.rules, threads: how.threads, stop, resident: None };
     let mut relink = Relink::default();
     let mut named = |out: &mut FileWriter<S>, input: &RecordingFile, root: &Root, base: u64| relink.write(out, input, root, base);
     Ok(layout::compact(input, base, sink, &compaction, &mut named)?.map(|(writer, revision)| (writer.into_sink(), revision)))
