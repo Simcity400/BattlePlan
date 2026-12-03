@@ -19,8 +19,10 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage
 
 [dev-dependencies]
 recorder-derive.workspace = true
+recording-format.workspace = true
 replay = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
+replay-frame.workspace = true
 replay-journal = { workspace = true, features = ["test-support"] }
 replay-recording.workspace = true
 
