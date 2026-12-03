@@ -278,8 +278,10 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
                 }
             }
             None => {
-                pen.marks.push(Mark::Track { rect: track, radius, ink: cx.ink(st.track) });
-                pen.shows(Field::Fill, shown_of(&facts.fill));
+                let shown = shown_of(&facts.fill);
+                let ground = if shown == Shown::Missing { cx.styles.missing.hatch_ground } else { st.track };
+                pen.marks.push(Mark::Track { rect: track, radius, ink: cx.ink(ground) });
+                pen.shows(Field::Fill, shown);
             }
         }
         if spec.ends {
