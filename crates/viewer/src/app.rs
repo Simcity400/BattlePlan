@@ -2,7 +2,6 @@
 pub(crate) use viewer_playback::presentation::MAP_LINES_LOADING;
 use crate::map_views::CounterView;
 use dashboard_core::protocol::CameraMode;
-use job_priority::SpawnCarried as _;
 use std::path::Path;
 use std::sync::OnceLock;
 use viewer_combat as combat;
@@ -58,6 +57,7 @@ use viewer_map_text::name_pass::{LayerFade, StrategicNames};
 use viewer_world::scene::{Overlay, Request};
 
 mod air_orders;
+mod content_load;
 mod residency;
 pub(crate) mod combat_rows;
 mod drop;
@@ -709,7 +709,7 @@ pub struct Viewer {
     config: Config,
     options: Options,
     document: Option<Document>,
-    loading: Option<mpsc::Receiver<Result<LoadedReplay, String>>>,
+    loading: Option<content_load::Load<LoadedReplay>>,
     startup_content: Option<content_reader_layers::content::Loading>,
     error: Option<String>,
     scene: Option<Scene>,
@@ -2862,13 +2862,13 @@ impl Viewer {
             content.retain(|(_, content)| content.visual_revision != stale);
         }
         let fallbacks = Arc::clone(&self.visual_fallbacks);
-        let (sender, receiver) = mpsc::channel();
         let wake = ctx.clone();
         let startup_content = self.startup_content.take();
         let video_preload = self.video_preload.take();
-        let spawned = std::thread::Builder::new()
-            .name("native map content".into())
-            .spawn_carried(move || {
+        let spawned = content_load::start(
+            &content_load::LANE,
+            move || viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint()),
+            move || {
                 viewer_runtime::worker_priority::background_priority();
                 let _stage = viewer_runtime::load_record::stage("load");
                 let _generation = startup_content.as_ref().map_or_else(
@@ -2999,23 +2999,22 @@ impl Viewer {
                         config,
                     })
                 });
-                let result = std::panic::catch_unwind(load).unwrap_or_else(|stopped| {
+                std::panic::catch_unwind(load).unwrap_or_else(|stopped| {
                     Err(stopped
                         .downcast_ref::<String>()
                         .cloned()
                         .or_else(|| stopped.downcast_ref::<&str>().map(|said| (*said).to_owned()))
                         .unwrap_or_else(|| "Replay loader stopped before returning a result".into()))
-                });
-                let _ = sender.send(result);
-                viewer_runtime::worker_priority::at_least(Some(0), || wake.request_repaint());
-            });
+                })
+            },
+        );
         match spawned {
-            Ok(_) => self.begin_open(receiver),
+            Ok(loading) => self.begin_open(loading),
             Err(error) => self.failed_load(error.to_string(), ctx),
         }
     }
 
-    fn begin_open(&mut self, loading: mpsc::Receiver<Result<LoadedReplay, String>>) {
+    fn begin_open(&mut self, loading: content_load::Load<LoadedReplay>) {
         self.loading = Some(loading);
         self.opened = Some(Instant::now());
         self.combat.close();
@@ -3146,7 +3145,7 @@ impl Viewer {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        let result = self.loading.as_ref().map(|receiver| receiver.try_recv());
+        let result = self.loading.as_ref().map(content_load::Load::try_recv);
         if self.options.replay.is_none()
             && result
                 .as_ref()
@@ -9008,7 +9007,7 @@ pub(crate) mod tests {
                     None,
                 );
                 let (send, receive) = mpsc::channel();
-                viewer.loading = Some(receive);
+                viewer.loading = Some(content_load::Load::of(receive));
                 let expected = if disconnected {
                     "Replay loader stopped before returning a result"
                 } else {
