@@ -1,5 +1,4 @@
 use replay::campaign::live::Progress;
-use replay_settings::compression::Settings;
 use replay::campaign::encode_report::{self, Everything};
 use replay_journal::{columnar_journal::Source, multiplied::{Factors, Multiplied, Start}};
 use serde_json::json;
@@ -13,7 +12,7 @@ engine_allocation::counting_system_allocator!();
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--level=N] [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file>");
+    let usage = || io::Error::new(io::ErrorKind::InvalidInput, "journal-encode <session directory> <capture> <out.battleplan> [--facts=<file>] [--memory] [--timed] [--pace=<hours a second>,<from hour>] [--times=<factors>] [--start=<block> --start-file=<file>] [--hours=N] [--stop-after=<block of the capture, from 0>] | journal-encode --preroll <session directory> <capture> <block> <file>");
     if let [flag, directory, capture, block, file] = args.as_slice()
         && flag == "--preroll"
     {
@@ -26,13 +25,10 @@ fn main() -> io::Result<()> {
         return Err(usage());
     };
     let capture: u32 = capture.parse().map_err(|_| usage())?;
-    let mut settings = Settings::HIGH;
     let (mut facts, mut memory, mut timed, mut pace, mut times) = (None, false, false, None, None);
     let (mut limit, mut start, mut stop_after, mut start_file) = (u64::MAX, None, None, None);
     for option in rest {
-        if let Some(level) = option.strip_prefix("--level=") {
-            settings.level = level.parse().map_err(|_| usage())?;
-        } else if let Some(given) = option.strip_prefix("--pace=") {
+        if let Some(given) = option.strip_prefix("--pace=") {
             let (rate, from) = given.split_once(',').ok_or_else(usage)?;
             pace = Some((rate.parse().map_err(|_| usage())?, from.parse().map_err(|_| usage())?));
         } else if let Some(given) = option.strip_prefix("--hours=") {
@@ -60,7 +56,6 @@ fn main() -> io::Result<()> {
     eprintln!("{}", json!({ "facts": facts.as_ref().map(|(path, pack)| json!({ "file": path, "pack_bytes": pack.len() })) }));
     let facts = facts.map(|(_, pack)| pack);
     let out = Path::new(out);
-    let state = out.with_extension("state");
     if let (Some(start), Some(block)) = (start, stop_after)
         && block <= u64::from(start)
     {
@@ -85,8 +80,7 @@ fn main() -> io::Result<()> {
     }
     let multiplied = times.as_ref().is_some_and(|times| times.factor.iter().any(|&factor| factor > 1));
     let encoded_as = encode_report::encoder_source(multiplied, start.as_ref().map(|start| start.block));
-    let mut writer = encode_report::open_encoded(out, &state, capture, settings, &encoded_as, recorder_derive::writers())?;
-    writer.time(timed);
+    let mut writer = encode_report::open_encoded(out, capture, &encoded_as, recorder_derive::writers())?;
     let multiplication_enabled = replay_journal::FEATURES.contains(&"multiplied");
     if (times.is_some() || start.is_some()) && !multiplication_enabled {
         return Err(io::Error::other("--times and --start need a build with the feature recorder-replay/multiplied"));
