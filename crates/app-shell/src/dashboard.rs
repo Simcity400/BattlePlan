@@ -27,6 +27,7 @@ pub struct Content {
     pub branch: u64,
     pub extent: Extent,
     pub revision: u64,
+    pub native: bool,
 }
 
 enum Drawn {
@@ -275,6 +276,7 @@ impl Dashboard {
         let (placements, presentations, times) = self.build(&content, rects, renderer)?;
         let mut page = Page::new(placements, span).map_err(|error| error.to_string())?;
         page.set_late(LATE_FRAMES);
+        page.offer_beside_windows(content.native);
         present(&mut page, presentations, times);
         self.page = Some(page);
         self.content = Some(content);

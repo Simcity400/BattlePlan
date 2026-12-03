@@ -2021,6 +2021,7 @@ impl Shell {
             branch: branch.id,
             extent: branch.extent,
             revision: self.revision,
+            native: reader.native().is_some(),
         };
         if let Err(why) = self.dashboard.show(content, &rects, area, arrangement.height * ppp, &mut self.renderer) {
             self.post(About::Fact(DASHBOARD.into()), why, Dismissal::ByUser);

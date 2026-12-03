@@ -93,6 +93,7 @@ pub struct Page {
     reduced: bool,
     sides: Vec<(SourceId, Sided)>,
     window_sides: Vec<(SourceId, WindowSided)>,
+    beside_windows: bool,
     refilter_all: bool,
 }
 
@@ -223,7 +224,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true };
+        let mut page = Self { engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, beside_windows: false };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -389,8 +390,16 @@ impl Page {
     fn hush(&mut self) {
         let live: Vec<SourceId> = self.engine.live().collect();
         for source in live {
-            let heard = self.widgets.iter().any(|w| (w.source() == source || w.sides().contains(&source)) && !self.hidden.contains(&w.placement().key));
+            let offered = self.beside_windows || side_scope(self.engine.instance(source)).is_none() || self.widgets.iter().any(|w| w.source() == source);
+            let heard = offered && self.widgets.iter().any(|w| (w.source() == source || w.sides().contains(&source)) && !self.hidden.contains(&w.placement().key));
             self.engine.quiet(source, !heard);
+        }
+    }
+
+    pub fn offer_beside_windows(&mut self, offered: bool) {
+        if self.beside_windows != offered {
+            self.beside_windows = offered;
+            self.hush();
         }
     }
 
