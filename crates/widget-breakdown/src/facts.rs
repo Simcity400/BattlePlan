@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use widget_core::art::ART_UNSHOWN;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Table};
 use widget_core::tooltip::{TipRow, TipValue};
@@ -20,13 +19,9 @@ pub const SPLIT_UNREAD: &str = "This part is not recorded, so its sub-parts cann
 pub const BELOW_ZERO: &str = "This part is below zero, so no slice or tile can show it.";
 pub const NO_CELL: &str = "This reading holds no value for this part.";
 pub const REST: &str = "Not accounted for";
-pub const NOT_DRAWN: &str = "Not drawn";
-pub const UNDRAWN: &str = "Nothing here can be drawn to scale.";
 pub const REST_REASON: &str = "No recorded part accounts for this much of the whole.";
 const SHARE: &str = "Share";
-const PICTURE: &str = "Picture";
 const NAME: &str = "Name";
-const COVERAGE: &str = "Coverage";
 
 pub fn reason(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -235,7 +230,6 @@ impl Whole<'_> {
     pub fn speech(&self, unit: Option<&str>) -> String {
         let mut said = vec![spoken_as(&self.value)];
         said.extend(unit.map(str::to_owned));
-        said.extend(self.withheld.iter().chain(&self.unsplit).map(|r| r.as_str().to_owned()));
         if let Some(rest) = &self.rest {
             said.push(format!("{REST} {}", Fact::new("", Cow::Borrowed(rest), self.value.format()).text().spoken));
         }
@@ -246,10 +240,10 @@ impl Whole<'_> {
     pub fn tip_rows(&self, note: Option<&str>) -> Vec<TipRow> {
         let mut rows = vec![TipRow::of(self.value.label, self.value.text())];
         if let Some(r) = &self.withheld {
-            rows.push(TipRow::new(SHARE, TipValue::NotApplicable(r.as_str().to_owned())));
+            rows.push(TipRow::new(SHARE, TipValue::NotApplicable(r.clone())));
         }
         if let Some(r) = &self.unsplit {
-            rows.push(TipRow::new(SHARE, TipValue::NotRecorded(r.as_str().to_owned())));
+            rows.push(TipRow::new(SHARE, TipValue::NotRecorded(r.clone())));
         }
         if let Some(rest) = &self.rest {
             rows.push(TipRow::of(REST, Fact::new("", Cow::Borrowed(rest), self.value.format()).text()));
@@ -281,17 +275,7 @@ impl Item<'_> {
             said.push(format!("{} of {}", s.text().spoken, name_of(of).spoken));
         }
         said.extend(self.count.iter().map(spoken_as));
-        if self.below_zero {
-            said.push(BELOW_ZERO.to_owned());
-        }
-        if let Split::Withheld(r) = &self.split {
-            said.push(r.as_str().to_owned());
-        }
-        if let Value::Partial { reason, .. } = &*self.value.value() {
-            said.push(reason.as_str().to_owned());
-        }
         said.extend(self.note.map(str::to_owned));
-        said.extend(self.art.as_ref().map(|a| format!("{a} {ART_UNSHOWN}")));
         said.join(", ")
     }
 
@@ -300,7 +284,7 @@ impl Item<'_> {
         if self.value.value().measured().is_some() {
             match (&self.share, withheld) {
                 (Some(s), _) => rows.push(TipRow::of(SHARE, s.text())),
-                (None, Some(r)) => rows.push(TipRow::new(SHARE, TipValue::NotApplicable(r.as_str().to_owned()))),
+                (None, Some(r)) => rows.push(TipRow::new(SHARE, TipValue::NotApplicable(r.clone()))),
                 (None, None) => {}
             }
             if let Some((s, of)) = &self.within {
@@ -313,20 +297,11 @@ impl Item<'_> {
         if let n @ (TextValue::Partial { .. } | TextValue::NotRecorded(_) | TextValue::Pending(_) | TextValue::NotApplicable(_)) = self.name {
             rows.push(TipRow::of(NAME, &name_of(n)));
         }
-        if let Value::Partial { reason, .. } = &*self.value.value() {
-            rows.push(TipRow::new(COVERAGE, TipValue::Text(reason.as_str().to_owned())));
-        }
-        if self.below_zero {
-            rows.push(TipRow::new(PICTURE, TipValue::NotApplicable(BELOW_ZERO.to_owned())));
-        }
         if let Split::Withheld(r) = &self.split {
-            rows.push(TipRow::new(SHARE, TipValue::NotApplicable(r.as_str().to_owned())));
+            rows.push(TipRow::new(SHARE, TipValue::NotApplicable(r.clone())));
         }
         if let Some(n) = self.note {
             rows.push(TipRow::new("", TipValue::Text(n.to_owned())));
-        }
-        if let Some(a) = &self.art {
-            rows.push(TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}"))));
         }
         rows
     }
