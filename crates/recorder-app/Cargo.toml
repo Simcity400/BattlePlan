@@ -18,7 +18,7 @@ content-reader-defines.workspace = true
 content-reader-gui.workspace = true
 content-reader-layers.workspace = true
 replay.workspace = true
-replay-files.workspace = true
+replay-files = { workspace = true, features = ["recording"] }
 replay-settings.workspace = true
 app-update.workspace = true
 content-reader-country-names.workspace = true
@@ -45,6 +45,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphic
 [dev-dependencies]
 replay = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
+replay-frame.workspace = true
 replay-journal = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
 replay-identity = { workspace = true, features = ["test-support"] }

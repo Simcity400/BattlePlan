@@ -85,7 +85,7 @@ engine-native-politics.workspace = true
 engine-native-air.workspace = true
 replay.workspace = true
 replay-capture-spool = { workspace = true, features = ["journal"] }
-replay-files.workspace = true
+replay-files = { workspace = true, features = ["recording"] }
 replay-journal = { workspace = true, features = ["journal"] }
 replay-recording.workspace = true
 collector-capture.workspace = true

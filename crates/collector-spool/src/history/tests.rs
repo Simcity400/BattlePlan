@@ -127,7 +127,7 @@ fn an_older_layout_recording_is_left_as_it_is_and_the_campaign_records_anew() {
     fs::create_dir_all(&root).unwrap();
     let session = session();
     let replay =
-        replay::campaign::fixtures::written(recorder_derive::writers(), id.into(), &[vec![Record::SessionStart(session.clone())]]).unwrap();
+        replay::campaign::fixtures::written(recorder_derive::writers(), id.into(), &[opened(session.clone())]).unwrap();
     let session = SessionStart { id: 2, ..session };
     let path = root.join(format!("{id}.battleplan"));
     let older = [b"H4RP".as_slice(), &94_u16.to_le_bytes(), id.as_bytes()].concat();
@@ -161,7 +161,7 @@ fn a_campaigns_recording_is_found_by_its_header_whatever_its_name() {
     fs::create_dir_all(&root).unwrap();
     let session = session();
     let replay =
-        replay::campaign::fixtures::written(recorder_derive::writers(), id.into(), &[vec![Record::SessionStart(session.clone())]]).unwrap();
+        replay::campaign::fixtures::written(recorder_derive::writers(), id.into(), &[opened(session.clone())]).unwrap();
     let session = SessionStart { id: 2, ..session };
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
     fs::write(root.join("Germany 1936.battleplan"), replay.bytes()).unwrap();
@@ -197,7 +197,7 @@ fn only_a_campaigns_own_unambiguous_unsaved_recording_stands_in_for_its_saved_on
         replay::campaign::fixtures::written(
             recorder_derive::writers(),
             campaign.into(),
-            &[vec![Record::SessionStart(session.clone())]],
+            &[opened(session.clone())],
         )
         .unwrap()
     };
@@ -248,6 +248,19 @@ fn only_a_campaigns_own_unambiguous_unsaved_recording_stands_in_for_its_saved_on
     let error = prepared.take(other, &session).err().unwrap().to_string();
     assert!(error.contains(&fresh.display().to_string()), "{error}");
     fs::remove_dir_all(&root).unwrap();
+}
+
+fn opened(session: SessionStart) -> Vec<Record> {
+    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    let branch = BranchStart {
+        id: 1,
+        session: session.id,
+        loaded_hour: None,
+        first_hour: 100,
+        parent: Parentage::Unknown,
+        reason: BranchReason::SessionStart,
+    };
+    vec![Record::SessionStart(session), Record::BranchStart(branch)]
 }
 
 fn session() -> SessionStart {
