@@ -455,13 +455,17 @@ impl<'r> Ctx<'r> {
 
     pub fn epoch_chunks(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, through: Hour) -> Result<Arc<Epoch>, Refusal> {
         let key = (run, column, entry.first, chunks);
-        let holds = |held: &Result<Arc<Epoch>, Refusal>| held.as_ref().map_or(true, |epoch| epoch.through >= through);
-        if let Some(held) = self.held().get(&key).filter(|held| holds(held)) {
-            return held.clone();
-        }
-        let result = match self.inner.cached_epoch(run, column, entry.first, chunks).filter(|epoch| epoch.through >= through) {
+        let held = self.held().get(&key).cloned();
+        let revisited = match held {
+            Some(Ok(epoch)) if epoch.through < through => true,
+            Some(held) => return held,
+            None => false,
+        };
+        let cached = self.inner.cached_epoch(run, column, entry.first, chunks);
+        let upto = if revisited || cached.is_some() { entry.last } else { through };
+        let result = match cached.filter(|epoch| epoch.through >= through) {
             Some(epoch) => Ok(epoch),
-            None => self.admit().and_then(|()| self.inner.decode(run, column, entry, chunks, through).map_err(|error| unreadable(&error).into())),
+            None => self.admit().and_then(|()| self.inner.decode(run, column, entry, chunks, upto).map_err(|error| unreadable(&error).into())),
         };
         self.held().insert(key, result.clone());
         result
