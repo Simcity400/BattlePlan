@@ -1,4 +1,8 @@
+use engine_allocation::zstd::{Decompressor, Holder};
+
 use crate::refused::Refused;
+
+static ZSTD_READ: Holder = Holder::new("zstd: recording read");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Codec {
@@ -46,12 +50,21 @@ impl Codec {
             Codec::Packed => stored,
             Codec::Lz4 => lz4_flex::block::decompress(&stored, raw)
                 .map_err(|error| Refused::damaged("a section", format!("does not decompress: {error}")))?,
-            Codec::Zstd => zstd::bulk::decompress(&stored, raw)
-                .map_err(|error| Refused::damaged("a section", format!("does not decompress: {error}")))?,
+            Codec::Zstd => zstd_read(&stored, raw)?,
         };
         if out.len() != raw {
             return Err(Refused::damaged("a section", format!("decompresses to {} bytes, not {raw}", out.len())));
         }
         Ok(out)
     }
+}
+
+fn zstd_read(stored: &[u8], raw: usize) -> Result<Vec<u8>, Refused> {
+    let mut out = Vec::with_capacity(raw);
+    let mut context = Decompressor::new(&ZSTD_READ)?;
+    context.decompress_append(stored, &mut out).map_err(|error| match error.refused(|held| held) {
+        held if held.kind() == std::io::ErrorKind::InvalidData => Refused::damaged("a section", format!("does not decompress: {held}")),
+        held => Refused::from(held),
+    })?;
+    Ok(out)
 }

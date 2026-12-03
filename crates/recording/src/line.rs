@@ -32,6 +32,7 @@ pub struct Run {
     pub parent: Option<Candidate>,
     pub carried: bool,
     pub candidates: Vec<Candidate>,
+    pub spool_branch: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +68,7 @@ impl Branches {
                 parent: run.parent.as_ref().map(candidate),
                 carried: run.parent.as_ref().is_some_and(|parent| parent.carried),
                 candidates: run.candidates.iter().map(candidate).collect(),
+                spool_branch: run.spool_branch,
             })
             .collect();
         let branches = summaries

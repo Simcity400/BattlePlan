@@ -9,9 +9,10 @@ use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, Record
 use crate::facts::{FactPack, Pack};
 use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED};
 use crate::source::{
-    Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
+    Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Marks, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
 };
-use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
+use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
+use recording_format::marks::{READ, READS};
 
 pub(crate) struct File {
     file: RecordingFile,
@@ -54,6 +55,13 @@ fn form(table: TableId, forms: &[FormDecl]) -> Option<&FormDecl> {
         TableId::Form(id) | TableId::Carry(id) => forms.get(usize::from(id.0)),
         TableId::Recorded(_) => None,
     }
+}
+
+fn changed(table: &TableDir) -> Option<Refused> {
+    let recorded = table.spec.table.recorded()?;
+    let values = table.spec.columns.iter().filter(|column| matches!(column.field, Field::Value(_))).count();
+    let schema = recorded.schema().len();
+    (values != schema).then(|| Refused::new("changed table", format!("{recorded:?} was recorded with {values} columns; this build's schema has {schema}")))
 }
 
 fn kinds(table: &TableDir) -> Vec<Kind> {
@@ -110,6 +118,7 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
                 standing: table.standings.runs().iter().map(|&(hour, held)| (hour, standing(held, lexicon))).collect(),
                 summaries,
                 years: table.columns.iter().map(|column| column.years.len() as u32).max().unwrap_or(0).max(last_year),
+                refused: changed(table),
             }
         })
         .collect();
@@ -124,6 +133,7 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
         segments: vec![Segment { first: dir.start.first, last: dir.through, gap_after: None }],
         parent,
         candidates,
+        spool_branch: dir.start.branch,
         tables,
     }
 }
@@ -412,4 +422,35 @@ impl Source for File {
         let _ = (run, table);
         Ok(self.file.summary(entry)?)
     }
+
+    fn marks(&self, run: RunId) -> io::Result<Option<Marks>> {
+        crate::file::marks(&self.file, self.dir(run)?)
+    }
+
+    fn file(&self) -> Option<&RecordingFile> {
+        Some(&self.file)
+    }
+}
+
+fn marks(file: &RecordingFile, dir: &RunDir) -> io::Result<Option<Marks>> {
+    let Some(form) = file.root().forms.iter().position(|form| form.name == READS) else { return Ok(None) };
+    let form = u16::try_from(form).map_err(|_| damaged("the recorder's read marks name a form past the last"))?;
+    let Some(held) = dir.table(TableId::Carry(FormId(form))) else { return Ok(None) };
+    if !held.amendments.is_empty() {
+        return Err(damaged("the recorder's read marks were amended"));
+    }
+    let mut rows = Vec::new();
+    for block in &held.log_blocks {
+        let decoded = file.log_rows(block)?;
+        for at in 0..decoded.rows() {
+            let table = u16::try_from(decoded.keys[at]).map(TableId::Recorded).map_err(|_| damaged(format!("a read mark names table key {}", decoded.keys[at])))?;
+            let read = match decoded.cell(at, usize::from(READ)) {
+                recording_format::Cell::Value(recording_format::Value::Number(0)) => false,
+                recording_format::Cell::Value(recording_format::Value::Number(1)) => true,
+                other => return Err(damaged(format!("a read mark of {table:?} at hour {} holds {other:?}", decoded.born[at]))),
+            };
+            rows.push((table, decoded.born[at], read));
+        }
+    }
+    Marks::of_rows(rows).map(Some).map_err(damaged)
 }
