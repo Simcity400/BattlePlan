@@ -34,7 +34,7 @@ pub fn map_entering<T: Sync, R: Send>(
                 let diagnostics = &diagnostics;
                 job_priority::spawn_in(
                     scope,
-                    crate::content::generation::carry(cpu::carry(move || {
+                    crate::content::generation::carry(crate::stop::carry(cpu::carry(move || {
                         let _memory = engine_allocation::labels::resume(memory);
                         let _strict = crate::content::enter_strict(strict);
                         diagnostics.enter(|| {
@@ -49,7 +49,7 @@ pub fn map_entering<T: Sync, R: Send>(
                                 done.push((index, work(item)));
                             }
                         })
-                    })),
+                    }))),
                 )
             })
             .collect();
@@ -79,7 +79,7 @@ fn carried<T>(work: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
     let diagnostics = crate::content::diagnostics::Context::capture();
     let memory = engine_allocation::labels::current();
     let strict = crate::content::is_strict();
-    crate::content::generation::carry(cpu::carry(move || {
+    crate::content::generation::carry(crate::stop::carry(cpu::carry(move || {
         let _memory = engine_allocation::labels::resume(memory);
         let _strict = crate::content::enter_strict(strict);
         diagnostics.enter(|| {
@@ -87,7 +87,7 @@ fn carried<T>(work: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
             caller.enter();
             work()
         })
-    }))
+    })))
 }
 
 pub fn join<T>(task: std::thread::ScopedJoinHandle<'_, T>) -> T {
@@ -107,6 +107,34 @@ mod tests {
             items.iter().map(|item| item * 2).collect::<Vec<_>>()
         );
         assert!(super::map(&[] as &[u8], |_| 0).is_empty());
+    }
+
+    #[test]
+    fn a_stopped_load_starts_no_further_task_and_its_helpers_see_the_stop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let stop = crate::stop::Stop::default();
+        let _entered = stop.enter();
+        let ran = AtomicUsize::new(0);
+        let mut dag = super::dag::Dag::default();
+        let first = dag.add(&[], || {
+            ran.fetch_add(1, Ordering::SeqCst);
+            stop.request();
+            Ok(())
+        });
+        let second = dag.add(&[first.id()], || {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        dag.add(&[second.id()], || {
+            ran.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        assert_eq!(dag.run().map_err(|error| error.kind()), Err(std::io::ErrorKind::Interrupted));
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "only the task in flight finishes");
+        assert!(crate::stop::requested());
+        let seen = std::thread::scope(|scope| super::join(super::spawn(scope, crate::stop::requested)));
+        assert!(seen, "a helper thread sees its load's stop");
+        assert!(super::map(&[0, 1, 2, 3], |_| crate::stop::requested()).into_iter().all(|seen| seen));
     }
 
     #[test]
@@ -135,7 +163,7 @@ mod tests {
             let mut dag = super::dag::Dag::default();
             let first = dag.add(&[], || Ok(crate::content::is_strict()));
             let second = dag.add(&[], || Ok(crate::content::is_strict()));
-            dag.run();
+            dag.run().expect("no stop was requested");
             (
                 first.take().expect("first dag task succeeded"),
                 second.take().expect("second dag task succeeded"),

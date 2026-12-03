@@ -82,7 +82,7 @@ impl<'a> Dag<'a> {
         Task { id, value }
     }
 
-    pub fn run(self) {
+    pub fn run(self) -> io::Result<()> {
         struct State<'a> {
             nodes: Vec<Node<'a>>,
             ready: VecDeque<usize>,
@@ -111,7 +111,7 @@ impl<'a> Dag<'a> {
                 let (id, work) = {
                     let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
                     loop {
-                        if state.failed || state.remaining == 0 {
+                        if state.failed || state.remaining == 0 || crate::stop::requested() {
                             return;
                         }
                         if let Some(id) = state.ready.pop_front() {
@@ -145,5 +145,11 @@ impl<'a> Dag<'a> {
                 changed.notify_all();
             }
         });
+        let state = state.into_inner().unwrap_or_else(|error| error.into_inner());
+        if state.remaining == 0 {
+            Ok(())
+        } else {
+            Err(crate::stop::stopped())
+        }
     }
 }
