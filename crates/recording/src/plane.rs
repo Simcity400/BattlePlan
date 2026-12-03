@@ -216,6 +216,52 @@ impl Plane {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.words.resize(0);
+        self.states.clear();
+        self.reasons.clear();
+        self.heap.clear();
+        self.garbage = 0;
+    }
+
+    fn put(&mut self, ordinal: usize, state: u8) {
+        self.grow(ordinal + 1);
+        if std::mem::replace(&mut self.states[ordinal], state) == MISSING && state != MISSING {
+            clear_reason(&mut self.reasons, ordinal as u32);
+        }
+    }
+
+    pub fn put_word(&mut self, ordinal: usize, word: u64) {
+        self.put(ordinal, VALUE);
+        self.words.set(ordinal, word);
+    }
+
+    pub fn put_bytes(&mut self, ordinal: usize, bytes: &[u8]) {
+        self.put(ordinal, VALUE);
+        self.set_bytes(ordinal, bytes);
+    }
+
+    pub fn put_state(&mut self, ordinal: usize, state: u8, reason: u32) {
+        self.put(ordinal, state);
+        if state == MISSING {
+            set_reason(&mut self.reasons, ordinal as u32, reason);
+        }
+    }
+
+    pub fn put_numbers(&mut self, ordinals: &[u32], states: &[u8], values: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
+        if let Some(top) = ordinals.iter().copied().max() {
+            self.grow(top as usize + 1);
+        }
+        let Plane { words, states: to_states, reasons, .. } = self;
+        match words {
+            Words::One(to) => put_fixed(to, to_states, reasons, ordinals, states, values, |value| word(value) as u8, &missing),
+            Words::Two(to) => put_fixed(to, to_states, reasons, ordinals, states, values, |value| word(value) as u16, &missing),
+            Words::Four(to) => put_fixed(to, to_states, reasons, ordinals, states, values, |value| word(value) as u32, &missing),
+            Words::Eight(to) => put_fixed(to, to_states, reasons, ordinals, states, values, &word, &missing),
+            Words::Var(_) => {}
+        }
+    }
+
     pub fn assign(&mut self, from: &Plane) {
         #[cfg(test)]
         crate::counts::reset();
@@ -250,16 +296,11 @@ impl Plane {
     }
 
     fn set_reason(&mut self, ordinal: u32, reason: u32) {
-        match self.reasons.binary_search_by_key(&ordinal, |&(held, _)| held) {
-            Ok(at) => self.reasons[at].1 = reason,
-            Err(at) => self.reasons.insert(at, (ordinal, reason)),
-        }
+        set_reason(&mut self.reasons, ordinal, reason);
     }
 
     fn clear_reason(&mut self, ordinal: u32) {
-        if let Ok(at) = self.reasons.binary_search_by_key(&ordinal, |&(held, _)| held) {
-            self.reasons.remove(at);
-        }
+        clear_reason(&mut self.reasons, ordinal);
     }
 
     pub fn push_value(&mut self, word: u64) {
@@ -384,6 +425,51 @@ impl Plane {
 
     pub fn held(&self) -> usize {
         self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.capacity() * 8 + std::mem::size_of::<Self>()
+    }
+}
+
+fn set_reason(reasons: &mut Vec<(u32, u32)>, ordinal: u32, reason: u32) {
+    match reasons.binary_search_by_key(&ordinal, |&(held, _)| held) {
+        Ok(at) => reasons[at].1 = reason,
+        Err(at) => reasons.insert(at, (ordinal, reason)),
+    }
+}
+
+fn clear_reason(reasons: &mut Vec<(u32, u32)>, ordinal: u32) {
+    if let Ok(at) = reasons.binary_search_by_key(&ordinal, |&(held, _)| held) {
+        reasons.remove(at);
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "the plane's three parts and a change run's three parts, split so each is borrowed once")]
+fn put_fixed<T: Copy>(
+    to: &mut [T],
+    to_states: &mut [u8],
+    reasons: &mut Vec<(u32, u32)>,
+    ordinals: &[u32],
+    states: &[u8],
+    values: &[i64],
+    word: impl Fn(i64) -> T,
+    missing: impl Fn(u8, i64) -> Option<u32>,
+) {
+    for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+        let at = ordinal as usize;
+        let before = to_states[at];
+        match missing(state, value) {
+            Some(reason) => {
+                to_states[at] = MISSING;
+                set_reason(reasons, ordinal, reason);
+            }
+            None => {
+                to_states[at] = state;
+                if state == VALUE {
+                    to[at] = word(value);
+                }
+                if before == MISSING {
+                    clear_reason(reasons, ordinal);
+                }
+            }
+        }
     }
 }
 

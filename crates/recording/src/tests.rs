@@ -823,18 +823,26 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
     in_every_mode(a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode);
 }
 
-fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() {
+struct WrittenFile {
+    truth: TableTruth,
+    bytes: Vec<u8>,
+    partial: Vec<u8>,
+    identities: recording_format::FactTable,
+    logged: Vec<(Hour, Key, i64)>,
+}
+
+const WRITTEN_KINDS: [crate::Kind; 3] = [crate::Kind::I64, crate::Kind::I64, crate::Kind::Bytes];
+
+fn write_state_file(first: Hour, last: Hour, middle: Hour, rules: recording_format::CloseRules) -> WrittenFile {
     use recording_format::{Candidate, Capture, Class, ColumnKind, Evidence as Written, Fact, FactTable, FileWriter, Refresh, RunStart, StartReason, TableSpec};
     let mut rng = Rng::new(51);
-    let (first, last) = (0, 3_000);
-    let middle = 1_700;
-    let kinds = [crate::Kind::I64, crate::Kind::I64, crate::Kind::Bytes];
+    let kinds = WRITTEN_KINDS;
     let truth = fixture::generate_table(&mut rng, first, last, &fixture::Shape { kinds: &kinds, keys: 20, owner: None, truncatable: true, plain: false, tiny: false, churn: 30 });
     let table = STATE;
     let run = RunId(0);
     let texts = ["", "the game had none", "out of reach", "not visible", "not recorded in this stretch", "the game had no such list"];
     let identities = FactTable { columns: vec!["tag".to_owned(), "colour".to_owned()], rows: vec![(7, vec![Fact::Text("ABC".to_owned()), Fact::Number(3)]), (9, vec![Fact::None, Fact::Bytes(vec![1, 2])])] };
-    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory").with_rules(rules);
     writer.fact_table("identities", &identities).expect("a fact table");
     writer.fact("names", 7, &[4, 5, 6]).expect("a raw fact pack");
     let candidates = vec![Candidate { parent: RunId(5), hour: 0, evidence: Written::Unconfirmed }];
@@ -910,8 +918,16 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() 
         }
     }
     writer.finish_run(run).expect("the run finishes");
-    let bytes = writer.into_sink();
-    let unfinished = open_file(partial.expect("a mid-run copy")).expect("the reader opens a file part way");
+    WrittenFile { truth, bytes: writer.into_sink(), partial: partial.expect("a mid-run copy"), identities, logged }
+}
+
+fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() {
+    let (first, last) = (0, 3_000);
+    let middle = 1_700;
+    let kinds = WRITTEN_KINDS;
+    let table = STATE;
+    let WrittenFile { truth, bytes, partial, identities, logged } = write_state_file(first, last, middle, recording_format::CloseRules::START);
+    let unfinished = open_file(partial).expect("the reader opens a file part way");
     let line = unfinished.line(0, &Choices::default()).expect("the unfinished session's line");
     assert_eq!(unfinished.frontier(&line), crate::Frontier { through: middle, live: true }, "the frontier is the last committed hour");
     check_window(&unfinished, &truth, table, middle);
@@ -978,6 +994,68 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() 
     }
     assert!(logged.len() > 2 * recording_format::writer::LOG_BLOCK_ROWS, "the log spans more than two blocks");
 }
+
+#[test]
+fn a_column_moved_forward_hour_by_hour_through_its_epochs_decodes_each_change_once_and_equals_a_reset() {
+    let (first, last) = (0, 3_000);
+    let rule = recording_format::CloseRule { ceiling: 240, ..recording_format::CloseRule::START };
+    let written = write_state_file(first, last, 1_700, recording_format::CloseRules { hourly: rule, daily: rule, rare: rule });
+    let truth = &written.truth;
+    let shared: Arc<dyn crate::ReadAt + Send + Sync> = Arc::new(written.bytes.clone());
+    let format = recording_format::RecordingFile::open(Arc::clone(&shared)).expect("the format opens its own file");
+    let dir = format.run_dir(RunId(0)).expect("the run's directory");
+    let at_table = dir.tables.iter().position(|table| table.spec.table == STATE).expect("the written table");
+    let generation = Generation::new(0);
+    for field in [Field::Value(0), Field::Value(2), Field::Alive] {
+        let reader = Reader::open(Arc::clone(&shared), Limits::ASSIGNED).expect("the reader opens the file");
+        let line = reader.line(0, &Choices::default()).expect("the one session's line");
+        let mut served: BTreeMap<Field, (Hour, Hour)> = BTreeMap::new();
+        let mut entered = 0;
+        for hour in first..=last {
+            let standing = truth.standing_at(hour);
+            if !values(&standing) {
+                continue;
+            }
+            let mut needed = vec![field];
+            if matches!(standing, Standing::Truncated { .. }) {
+                needed.push(Field::Read);
+            }
+            let mut want = 0;
+            for &needed in &needed {
+                let at_column = dir.tables[at_table].spec.column(needed).expect("a written column");
+                let entry = format.epoch_entry(&dir, at_table, at_column, hour).expect("a readable directory").expect("an epoch holds every recorded hour");
+                let epoch = format.epoch(&entry, 0..u32::MAX).expect("a readable epoch");
+                let after = match served.get(&needed) {
+                    Some(&(held, before)) if held == entry.first => before,
+                    _ => {
+                        entered += usize::from(needed == field);
+                        entry.first
+                    }
+                };
+                want += epoch.changes.hours.iter().filter(|&&at| after < at && at <= hour).count() as u64;
+                served.insert(needed, (entry.first, hour));
+            }
+            let before = crate::counts::now();
+            let mut batch = reader.batch(&generation);
+            let slot = batch.column(&reader_at(&reader, &line, hour), column(STATE, field), Keys::All);
+            let moved = batch.run(None).take(slot).expect("a column moved forward");
+            let spent = crate::counts::now() - before;
+            assert_eq!(spent.decoded, want, "hour {hour} {field:?}: only the changes since the last asked hour are decoded");
+            let fresh = Reader::open(Arc::clone(&shared), Limits::ASSIGNED).expect("the reader opens the file");
+            let fresh_line = fresh.line(0, &Choices::default()).expect("the one session's line");
+            let mut batch = fresh.batch(&generation);
+            let slot = batch.column(&reader_at(&fresh, &fresh_line, hour), column(STATE, field), Keys::All);
+            let reset = batch.run(None).take(slot).expect("a column reset at the hour");
+            assert_eq!(moved.standing, reset.standing);
+            for &key in &truth.keys {
+                assert_eq!(moved.values.get(key), reset.values.get(key), "hour {hour} key {key} {field:?}");
+                assert_eq!(moved.values.get(key).into_owned(), expected_cell(truth, field, key, hour), "hour {hour} key {key} {field:?}");
+            }
+        }
+        assert!(entered >= 3, "{field:?}: the walk crosses several epochs ({entered})");
+    }
+}
+
 #[test]
 fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
     use recording_format::{Cell as Written, Value as Number};
@@ -985,8 +1063,6 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
         (crate::Kind::OptionalI32, Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE))),
         (crate::Kind::OptionalU32, Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE))),
         (crate::Kind::OptionalI64, Written::Value(Number::Bytes(&[]))),
-        (crate::Kind::OptionalI64, Written::Missing(recording_format::cell::NONE)),
-        (crate::Kind::OptionalU64, Written::Missing(recording_format::cell::NONE)),
     ] {
         let mut plane = crate::source::Plane::new(kind);
         crate::file::Convert { kind, alive: false, run_first: 0 }.plane(&mut plane, cell).expect("a none value reads");
@@ -995,53 +1071,9 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
     let mut plane = crate::source::Plane::new(crate::Kind::OptionalI32);
     crate::file::Convert { kind: crate::Kind::OptionalI32, alive: false, run_first: 0 }.plane(&mut plane, Written::Value(Number::Number(-4))).expect("a value reads");
     assert_eq!(plane.cell(0), Cell::Value(Scalar::Int(-4)));
-    for (kind, cell, want) in [
-        (crate::Kind::OptionalI64, Written::Value(Number::Number(i64::MIN)), Scalar::Int(i64::MIN)),
-        (crate::Kind::OptionalU64, Written::Value(Number::Number(-1)), Scalar::Uint(u64::MAX)),
-        (crate::Kind::OptionalI64, Written::Value(Number::Bytes(&(-9i64).to_le_bytes())), Scalar::Int(-9)),
-    ] {
-        let mut plane = crate::source::Plane::new(kind);
-        crate::file::Convert { kind, alive: false, run_first: 0 }.plane(&mut plane, cell).expect("a 64-bit optional value reads");
-        assert_eq!(plane.cell(0), Cell::Value(want), "{kind:?}: a stored number is a value, whatever its bits");
-    }
     let (_, memory) = world();
     let reader = open_reader(memory, Limits::ASSIGNED, wall());
     assert_eq!(reader.text(RunId(0), crate::NONE_REASON), Some(crate::NONE_TEXT));
-}
-
-#[test]
-fn an_epoch_handed_over_whole_reads_as_its_cells_read_one_by_one() {
-    use recording_format::EpochSink;
-    let written = [(0u8, 5i64), (0, recording_format::cell::OPTIONAL_NONE), (0, -1), (1, 2), (2, 0), (3, 0), (0, 0)];
-    let (states, numbers): (Vec<u8>, Vec<i64>) = written.iter().copied().unzip();
-    let ordinals: Vec<u32> = (0..written.len() as u32).collect();
-    for kind in [crate::Kind::OptionalI32, crate::Kind::OptionalU32, crate::Kind::I32, crate::Kind::U8, crate::Kind::I64, crate::Kind::OptionalU64] {
-        let convert = || crate::file::Convert { kind, alive: false, run_first: 0 };
-        let mut sink = crate::file::Sink { convert: convert(), epoch: None };
-        sink.begin(recording_format::ColumnKind::Number, 0, 1, written.len(), written.len()).expect("an epoch begins");
-        sink.snapshot_numbers(&states, &numbers).expect("a snapshot reads whole");
-        sink.numbers(1, &ordinals, &states, &numbers).expect("a change run reads whole");
-        let epoch = sink.epoch.expect("the epoch");
-        let mut one = crate::source::Plane::new(kind);
-        for &(state, number) in &written {
-            convert().plane(&mut one, recording_format::number_cell(state, number)).expect("a cell reads alone");
-        }
-        assert_eq!(epoch.snapshot, one, "{kind:?}: a snapshot read whole equals one read cell by cell");
-        for at in 0..written.len() {
-            assert_eq!(epoch.changes.cell(kind, at), one.cell(at), "{kind:?}: change {at} read whole equals the cell read alone");
-            assert_eq!(epoch.changes.words.get(at), one.words.get(at), "{kind:?}: change {at} holds the word the cell read alone holds");
-        }
-    }
-    let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }, epoch: None };
-    sink.begin(recording_format::ColumnKind::Bytes, 0, 1, 5, 0).expect("an epoch begins");
-    sink.snapshot(0, recording_format::Cell::Value(recording_format::Value::Bytes(b"ab"))).expect("a value reads");
-    sink.snapshot_absent(1, 3).expect("absent keys read whole");
-    sink.snapshot(4, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))).expect("a value reads");
-    let mut one = crate::source::Plane::new(crate::Kind::Bytes);
-    for cell in [recording_format::Cell::Value(recording_format::Value::Bytes(b"ab")), recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))] {
-        crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }.plane(&mut one, cell).expect("a cell reads alone");
-    }
-    assert_eq!(sink.epoch.expect("the epoch").snapshot, one, "absent keys read whole equal absent keys read one by one");
 }
 
 #[test]

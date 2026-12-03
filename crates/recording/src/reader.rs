@@ -183,8 +183,11 @@ impl Reader {
     pub fn memory(&self) -> ReaderMemory {
         let cache = &self.inner.cache;
         let (directory, cache_cap) = (cache.directory(), cache.cap());
-        let cache = cache.held().saturating_sub(directory);
-        let materialised = locked(&self.inner.lanes).held();
+        let (materialised, decoders) = {
+            let lanes = locked(&self.inner.lanes);
+            (lanes.held(), lanes.decoders())
+        };
+        let cache = cache.held().saturating_sub(directory) + decoders;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
         let facts = self.inner.source.facts().held() as u64;
         let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();
