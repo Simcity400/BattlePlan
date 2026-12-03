@@ -37,7 +37,7 @@ struct Recorded {
 }
 
 fn start(first: Hour) -> RunStart {
-    RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new() }
+    RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1) }
 }
 
 fn tables<'w>(writer: &'w mut FileWriter<Vec<u8>>, run: RunId) -> FormTables<'w> {
