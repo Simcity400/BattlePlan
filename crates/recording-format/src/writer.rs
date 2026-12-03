@@ -860,6 +860,22 @@ impl RunWriter {
     }
 }
 
+pub struct FormRegistry<'a>(&'a mut Vec<FormDecl>);
+
+impl FormRegistry<'_> {
+    pub fn form(&mut self, decl: FormDecl) -> FormId {
+        if let Some(at) = self.0.iter().position(|held| held.name == decl.name) {
+            return FormId(at as u16);
+        }
+        self.0.push(decl);
+        FormId(u16::try_from(self.0.len() - 1).expect("fewer than 65,536 forms"))
+    }
+
+    pub fn declared(&self) -> &[FormDecl] {
+        self.0
+    }
+}
+
 pub struct FileWriter<S: Sink> {
     sink: S,
     codec: Codec,
@@ -939,11 +955,13 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn form(&mut self, decl: FormDecl) -> FormId {
-        if let Some(at) = self.forms.iter().position(|held| held.name == decl.name) {
-            return FormId(at as u16);
-        }
-        self.forms.push(decl);
-        FormId(u16::try_from(self.forms.len() - 1).expect("fewer than 65,536 forms"))
+        FormRegistry(&mut self.forms).form(decl)
+    }
+
+    pub fn run_with_forms(&mut self, run: RunId) -> Option<(FormRegistry<'_>, &mut RunWriter)> {
+        let FileWriter { forms, runs, .. } = self;
+        let held = runs.iter_mut().find(|held| held.run() == run)?;
+        Some((FormRegistry(forms), held))
     }
 
     pub fn begin_run(&mut self, run: RunId, start: RunStart) -> io::Result<&mut RunWriter> {
