@@ -3423,10 +3423,10 @@ impl Shell {
                 None => queue.push_back(AppEvent::Header(role, app_state::country::HeaderEvent::Resolved { token, holder: None })),
             },
             AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
-            AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing }) => {
+            AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
                 let folders = self.map_folders();
                 let source = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins)).and_then(|reader| reader.replay());
-                let made = self.map.create(surface, (token, generation), camera, &showing, source, &self.gpu.map, self.gpu.format, &folders);
+                let made = self.map.create(surface, (token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, &folders);
                 queue.push_back(AppEvent::Map(surface, match made {
                     Ok(()) => MapEvent::Created { token },
                     Err(why) => MapEvent::NotCreated { token, why },
