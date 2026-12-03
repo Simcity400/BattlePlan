@@ -775,6 +775,11 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     for reason in look.missing.iter().chain(&look.partial) {
         widget_core::missing::met_as(&col.label, reason.as_str(), reason.cause(), Some(model.hour));
     }
+    if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
+        for (part, reason) in parts.iter().filter_map(|p| Some((p, p.missing.as_ref()?))) {
+            widget_core::missing::met_as(&part.label, reason.as_str(), reason.cause(), Some(model.hour));
+        }
+    }
     let text = cx.shape(&col.label, st.head_font, Some((x1 - x0 - arrow).max(0.0)));
     let ink = cx.ink(st.primary_ink);
     let lead = if sorted.is_some() { arrow } else { 0.0 };

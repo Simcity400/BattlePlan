@@ -11,7 +11,7 @@ use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, S
 use crate::facts::{self, name_of};
 use crate::layout::{self, Mark, TableLayout, TableState, TableTarget};
 use crate::marks;
-use crate::model::{HeadGroup, Kind, TableCell, TableModel};
+use crate::model::{Kind, TableCell, TableModel};
 use crate::order;
 
 pub struct TableFamily;
@@ -312,13 +312,6 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
 fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Tooltip> {
     let look = model.spec().looks.get(column)?;
     let label = model.columns()[column].label.to_string();
-    if let Some(HeadGroup::Parts(parts)) = &look.head {
-        for p in parts.iter() {
-            if let Some(r) = &p.missing {
-                widget_core::missing::met_as(&p.label, r.as_str(), r.cause(), Some(model.hour));
-            }
-        }
-    }
     let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
     let title = match crate::layout::head_unit(&label, look.unit.as_deref()) {
         Some(u) => format!("{label} ({u})"),

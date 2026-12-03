@@ -214,7 +214,10 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             };
             let mut said: Vec<String> = Vec::new();
             if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
-                said.extend(parts.iter().map(|part| part.label.to_string()));
+                said.extend(parts.iter().map(|part| match &part.missing {
+                    Some(_) => format!("{}, {}", part.label, widget_core::missing::DATA_MISSING),
+                    None => part.label.to_string(),
+                }));
             }
             if !sort.is_empty() {
                 said.push(sort.to_owned());
