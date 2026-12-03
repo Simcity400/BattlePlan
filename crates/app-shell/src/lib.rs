@@ -10,6 +10,7 @@ pub mod components;
 pub mod console;
 pub mod dashboard;
 pub mod detect;
+pub mod groups;
 pub mod details;
 pub mod export_nv12;
 pub mod header;

@@ -370,7 +370,7 @@ pub fn build() -> Catalogue {
             min: MIN,
             size: SIZE,
             options: view.options.iter().map(option).collect(),
-            times: time_kinds(view.program),
+            times: time_kinds(view),
             map: false,
         })
         .collect();
@@ -391,21 +391,49 @@ pub fn build() -> Catalogue {
     Catalogue { views, presets: crate::presets::static_presets(), pages }
 }
 
-fn time_kinds(program: views::Program) -> Vec<TimeKind> {
-    match program {
-        views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)) => {
-            vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin, TimeKind::Range]
-        }
-        views::Program::Bars(_)
-        | views::Program::BarsAt(_)
-        | views::Program::Table(_)
-        | views::Program::Meter(_)
-        | views::Program::Breakdown(_)
-        | views::Program::Card(_)
-        | views::Program::Flow(_)
-        | views::Program::HeatMatrix(_)
-        | views::Program::Stamped(_) => vec![TimeKind::Follow, TimeKind::Campaign, TimeKind::Pin],
+const RANGED: &[&str] = &[
+    "air-force-size", "air-kills-losses", "air-superiority-timeline", "apm-graph", "apm-table", "army-losses-by-month", "army-size", "autonomy", "balance-of-power",
+    "bombing-damage", "campaign-clock", "casualties", "civil-wars", "command-power", "construction-log", "convoy-health", "decisions", "decryption",
+    "diplomatic-pacts", "division-log", "dockyard-spending", "equipment-produced", "equipment-stockpile", "espionage-log", "event-choices", "event-feed",
+    "experience", "faction-strength", "faction-upgrades", "factions", "factories", "fuel-branches", "fuel", "game-score", "idea-timeline", "land-battles",
+    "lend-lease-balance", "market-ledger", "military-factory-spending", "naval-battles", "naval-losses", "naval-supremacy", "navy-size", "nuclear-arsenal",
+    "occupation-reserve-manpower", "occupation-trend", "peace-deals", "political-power", "production-spending", "raid-log", "raid-tally", "resource-balance",
+    "ruling-party", "ships-sunk", "special-projects", "spirit-history", "stability", "subjects", "supply-health", "territory", "war-contribution", "wars",
+    "weather-by-region", "world-tension",
+];
+
+const FOLLOW_AND_PIN: &[&str] = &[
+    "agency-comparison", "air-missions", "air-superiority-region", "command-power-spending", "diplomatic-relations", "equipment-designs", "faction-goals",
+    "faction-pooled-strength", "governments-in-exile", "industrial-organisations", "international-market", "lend-lease-agreements", "next-elections",
+    "operatives-roster", "political-power-spending", "production-licences", "production-lines", "scoreboard", "territory-transfers", "war-goals",
+];
+
+fn old_kind(view: &views::View) -> &str {
+    match (view.kind, view.view) {
+        ("air-superiority", "region") => "air-superiority-region",
+        ("air-superiority", _) => "air-superiority-timeline",
+        ("eapm", "graph") => "apm-graph",
+        ("eapm", _) => "apm-table",
+        ("admirals", _) => "generals",
+        (kind, _) => kind,
     }
+}
+
+fn spans_time(program: views::Program) -> bool {
+    matches!(program, views::Program::TimeChart(_) | views::Program::Timeline(_) | views::Program::HeatLanes(_) | views::Program::Log(_) | views::Program::Stamped(views::Stamped::Log(_)))
+}
+
+pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
+    let kind = old_kind(view);
+    let mut kinds = vec![TimeKind::Follow];
+    if !FOLLOW_AND_PIN.contains(&kind) {
+        kinds.push(TimeKind::Campaign);
+    }
+    kinds.push(TimeKind::Pin);
+    if RANGED.contains(&kind) || spans_time(view.program) {
+        kinds.push(TimeKind::Range);
+    }
+    kinds
 }
 
 fn page_id(group: &str) -> PageId {
@@ -476,6 +504,24 @@ mod tests {
             assert_eq!(cells.len(), page.views.len(), "{}: no two views share a cell", page.label);
         }
         assert_eq!(built.pages.iter().map(|page| page.views.len()).sum::<usize>(), built.views.len(), "every view is placed once");
+    }
+
+    #[test]
+    fn each_view_offers_its_old_widget_s_time_modes_and_date_range_where_the_old_app_did() {
+        use app_state::layout::TimeKind::{Campaign, Follow, Pin, Range};
+        let built = super::build();
+        let times = |kind: &str, view: &str| built.views.iter().find(|entry| entry.view.kind == kind && entry.view.view == view).map(|entry| entry.times.clone()).unwrap_or_else(|| panic!("{kind}/{view} is catalogued"));
+        for (kind, view) in [("army-size", "race"), ("army-size", "mix"), ("casualties", "butterfly"), ("casualties", "race"), ("air-force-size", "race"), ("air-kills-losses", "paired"), ("air-kills-losses", "breakdown"), ("bombing-damage", "default"), ("navy-size", "race"), ("naval-losses", "mix"), ("naval-supremacy", "shares"), ("territory", "race"), ("territory", "share"), ("occupation-trend", "race"), ("occupation-reserve-manpower", "main"), ("decryption", "ciphers"), ("decryption", "matrix"), ("raid-tally", "race")] {
+            assert_eq!(times(kind, view), [Follow, Campaign, Pin, Range], "{kind}/{view}: the old time menu offered Date range");
+        }
+        for (kind, view) in [("agency-comparison", "default"), ("air-missions", "default"), ("operatives-roster", "default"), ("air-superiority", "region")] {
+            assert_eq!(times(kind, view), [Follow, Pin], "{kind}/{view}: the old time menu offered Live and Pinned only");
+        }
+        assert_eq!(times("aces", "default"), [Follow, Campaign, Pin], "the old Aces had no Date range");
+        assert_eq!(times("general-career", "timeline"), [Follow, Campaign, Pin, Range], "a view that draws a stretch of time keeps its range: Pin as widget opens one");
+        for entry in &built.views {
+            assert_eq!(entry.times[0], Follow, "{:?}: the old app's default time was Live", entry.view);
+        }
     }
 
     #[test]

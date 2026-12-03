@@ -158,6 +158,7 @@ pub enum Done {
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
+    Groups { role: Role, reader: std::sync::Weak<io::Reader>, branch: u64, result: crate::groups::Held },
     Progressed { generation: u64, role: Role, revision: String, recording: RecordingId, branch: u64, progress: Vec<(Instance, Progress)>, baked: bool, ended: bool, measured: u64 },
     Rebaked { token: Token, damage: dashboard_engine::Damage, result: Result<io::Rebuilt, String> },
     BakeStarted { token: Token, child: Result<platform::child::Tied, String> },
@@ -313,6 +314,8 @@ pub struct Shell {
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: Option<CountryScope>,
+    pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, crate::groups::Held)>,
+    groups_asked: Option<(Role, u64)>,
     choice_rows: BTreeMap<(app_state::layout::PlacementId, &'static str), (Arc<dataset::State>, Arc<[views::choices::Listed]>)>,
     replace_on_open: Option<PathBuf>,
     scratch: Option<PathBuf>,
@@ -579,6 +582,8 @@ impl Shell {
             countries: BTreeMap::new(),
             countries_failed: BTreeMap::new(),
             countries_asked: None,
+            groups: BTreeMap::new(),
+            groups_asked: None,
             choice_rows: BTreeMap::new(),
             replace_on_open: None,
             scratch: None,
@@ -1461,6 +1466,19 @@ impl Shell {
         Some((CountryScope { role, reader: Arc::downgrade(&reader), branch: branch.id, hour }, reader))
     }
 
+    fn ask_groups(&mut self, role: Role, reader: &Arc<io::Reader>, branch: u64) {
+        if self.groups_of(role, reader, branch).is_some() || self.groups_asked == Some((role, branch)) {
+            return;
+        }
+        self.groups_asked = Some((role, branch));
+        let (held, weak, failed) = (Arc::clone(reader), Arc::downgrade(reader), Arc::downgrade(reader));
+        self.pool.run(move || Done::Groups { role, reader: weak, branch, result: held.groups(branch) }, move |why| Done::Groups { role, reader: failed, branch, result: Err(why) });
+    }
+
+    pub(crate) fn groups_of(&self, role: Role, reader: &Arc<io::Reader>, branch: u64) -> Option<&crate::groups::Held> {
+        self.groups.get(&role).filter(|(held, at, _)| held.ptr_eq(&Arc::downgrade(reader)) && *at == branch).map(|(_, _, groups)| groups)
+    }
+
     pub(crate) fn countries_shown(&self) -> Option<(&(CountryScope, Arc<[crate::header::Country]>), i32)> {
         let (scope, _) = self.country_scope()?;
         read_for(self.countries.get(&scope.role), &scope).map(|stored| (stored, scope.hour))
@@ -1586,7 +1604,15 @@ impl Shell {
             };
             options.insert(spec.name.to_owned(), listed);
         }
-        Some(crate::arrange::RowChoices { placement, options })
+        let role = self.app.campaigns().shown_role();
+        let shown = self.app.campaigns().shown().map(|(_, branch)| (branch.id, branch.extent));
+        let groups = role.zip(shown).and_then(|(role, (branch, _))| self.readers.get(&role).and_then(|reader| self.groups_of(role, reader, branch)).cloned());
+        let time = self.app.pages().placement(placement).map(|placed| placed.time);
+        let hour = match (time, self.app.sample(), shown) {
+            (Some(time), Some(sample), Some((_, extent))) => crate::groups::shown_hour(time, sample.hour(), extent),
+            (_, sample, _) => sample.map_or(0, |sample| sample.hour()),
+        };
+        Some(crate::arrange::RowChoices { placement, options, groups, hour })
     }
 
     fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> (BTreeMap<Arc<str>, egui::TextureId>, BTreeMap<Arc<str>, String>) {
@@ -1976,10 +2002,17 @@ impl Shell {
         }
         let countries_list = self.countries_shown().map(|((_, list), _)| Arc::clone(list));
         let player_tag = player_slot.and_then(|slot| countries_list.as_ref().and_then(|list| list.iter().find(|country| country.slot == slot).map(|country| country.tag.clone())));
-        let catalogue = self.app.pages().catalogue();
         let placements = self.app.pages().placements().to_vec();
+        let picking = matches!(self.app.frames(), app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, .. });
+        if picking || placements.iter().any(|placement| crate::groups::wants(self.app.pages().catalogue(), placement)) {
+            self.ask_groups(role, &reader, branch.id);
+        }
+        let held_groups = self.groups_of(role, &reader, branch.id).cloned();
+        let catalogue = self.app.pages().catalogue();
         let mut effective_options = BTreeMap::new();
         let mut presentations = BTreeMap::new();
+        let mut waiting = std::collections::BTreeSet::new();
+        let mut grouped_out = BTreeMap::new();
         let lookup = |tag: &str| {
             let entry = countries_list.as_ref().and_then(|list| list.iter().find(|country| country.tag == tag));
             let name = entry.and_then(crate::header::Country::display_name).unwrap_or(tag).to_owned();
@@ -1990,6 +2023,18 @@ impl Shell {
         for placement in &placements {
             let header_role = self.app.role_for(placement.reads);
             let effective = catalogue.effective_options(placement, self.app.followed(header_role), player_tag.as_deref());
+            let shown_hour = crate::groups::shown_hour(placement.time, sample.hour(), branch.extent);
+            let effective = match crate::groups::resolve(catalogue, placement, effective, held_groups.as_ref(), shown_hour) {
+                crate::groups::Resolved::Options(options) => options,
+                crate::groups::Resolved::Waiting => {
+                    waiting.insert(placement.id);
+                    placement.options.clone()
+                }
+                crate::groups::Resolved::Without(why) => {
+                    grouped_out.insert(placement.id, why);
+                    placement.options.clone()
+                }
+            };
             effective_options.insert(placement.id, effective);
             let display_title = placement
                 .title
@@ -2012,7 +2057,10 @@ impl Shell {
                     Some(widget_core::CountryChip { label: format!("{name} · Not at this date"), art: None })
                 }
                 Some(app_state::layout::BoundCountry::Unset) => Some(widget_core::CountryChip { label: widget_core::body::Action::ChooseCountry.label().to_owned(), art: None }),
-                None => multi_country_chip(catalogue, placement, &lookup),
+                None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(app_state::layout::Catalogue::countries_option).is_some()) {
+                    Some(group) => Some(widget_core::CountryChip { label: crate::groups::label(group, held_groups.as_ref(), shown_hour, &|tag| lookup(tag).0), art: None }),
+                    None => multi_country_chip(catalogue, placement, &lookup),
+                },
             };
             let time_static = catalogue.view(&placement.view).is_some_and(|entry| entry.times.len() <= 1);
             presentations.insert(
@@ -2028,13 +2076,18 @@ impl Shell {
                 },
             );
         }
-        let unavailable = placements.iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect();
+        let mut unavailable: BTreeMap<_, _> = placements.iter().filter_map(|placement| catalogue.unavailable(placement).map(|why| (placement.id, why))).collect();
+        for (id, why) in grouped_out {
+            unavailable.entry(id).or_insert(why);
+        }
+        waiting.retain(|id| !unavailable.contains_key(id));
         let content = Content {
             page: self.app.pages().shown().clone(),
             placements,
             effective_options,
             presentations,
             unavailable,
+            waiting,
             recording: recording.clone(),
             role,
             branch: branch.id,
@@ -4115,6 +4168,15 @@ impl Shell {
             }
             Done::CacheSize { .. } => {}
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
+            Done::Groups { role, reader, branch, result } => {
+                if self.groups_asked == Some((role, branch)) {
+                    self.groups_asked = None;
+                }
+                if self.readers.get(&role).is_some_and(|current| reader.ptr_eq(&Arc::downgrade(current))) {
+                    self.groups.insert(role, (reader, branch, result));
+                }
+                self.redraw = true;
+            }
             Done::Countries { scope, result } => {
                 if self.countries_asked.as_ref() == Some(&scope) {
                     self.countries_asked = None;
