@@ -413,6 +413,16 @@ fn layout_from(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &Br
         Form::Parts => crate::list::layout(&c, body, prior.as_mut()),
     };
     l.composition = c.composition();
+    if crate::marks::says_nothing(model) {
+        l.picture.clear();
+        l.entries.clear();
+        l.unlisted.clear();
+        l.list = None;
+        l.ring = None;
+        l.open.clear();
+        l.expandable.clear();
+        l.whole_rect = Rect::new(body.x0, body.y0, body.x0, body.y0);
+    }
     l.index = index_of(&l.entries, &l.unlisted);
     l.picture_stamp = match &prior {
         Some(p) if p.layout.picture == l.picture && p.layout.ring == l.ring && p.layout.entries == l.entries => p.layout.picture_stamp,
