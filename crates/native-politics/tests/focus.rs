@@ -316,5 +316,6 @@ fn politics_focus_holds_the_bakes_property_and_its_pin() {
     let instance = FOCUS.instance(FOCUS.defaults());
     bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
+    bake::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
     bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11], 1, "6973 bytes 14f858cfa6619fdd9462af282323617156dc9c1211c7e464532046806b61e85d");
 }
