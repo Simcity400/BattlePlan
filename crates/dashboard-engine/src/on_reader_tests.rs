@@ -239,7 +239,7 @@ fn named_differs(registration: Registration, old: &State, new: &State) -> Option
         if old_row.key != new_row.key {
             return Some(format!("row {} today, {} through the reader", old_row.key.as_str(), new_row.key.as_str()));
         }
-        let row_refused = naming.country.is_some_and(|country| matches!((country.row)(new_row.key.as_str()), recorder_forms::named::Row::Refused(_)));
+        let row_refused = naming.country.is_some_and(|country| matches!((country.row)(new_row.key.as_str()), recorder_forms::named::Row::Refused));
         for ((column, was), now) in old.table.columns().iter().zip(&old_row.cells).zip(&new_row.cells) {
             let named = refused.iter().any(|key| *key == &*column.key) || (row_refused && naming.country_cell(&column.key));
             let missing_today = naming.country_cell(&column.key) && matches!(was, Cell::Text(TextValue::NotRecorded(_)));
