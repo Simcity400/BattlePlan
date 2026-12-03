@@ -81,6 +81,7 @@ dataset = { path = "crates/dataset" }
 fold-shapes = { path = "crates/fold-shapes" }
 recording-format = { path = "crates/recording-format" }
 recording-writer = { path = "crates/recording-writer" }
+branch-links = { path = "crates/branch-links" }
 views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
 dashboard-engine = { path = "crates/dashboard-engine" }
