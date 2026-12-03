@@ -1336,3 +1336,11 @@ fn a_recording_whose_game_ran_every_score_multiplier_at_zero_says_so_in_the_scor
         assert_eq!(rows.spec().empty.as_ref().is_some_and(|e| e.message.contains("multipliers at 0")), said, "and so does the table");
     }
 }
+
+#[test]
+fn score_multipliers_open_without_holders_and_fold_the_recorded_singleton() {
+    let registration = Registration::Chain(&crate::score_multipliers::DATASET);
+    let descriptor = &crate::score_multipliers::SCORE_MULTIPLIERS;
+    let instance = descriptor.instance(descriptor.defaults());
+    bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
+}
