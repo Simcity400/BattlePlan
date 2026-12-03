@@ -87,6 +87,7 @@ pub const STREAMS: &[Decl] = &[
     decl("politics.command-power", Shape::Total, Carry::Local, &[]),
     decl("production.produced", Shape::Total, Carry::Local, &[]),
     decl("wars.occupiers", Shape::Total, Carry::Local, &[]),
+    decl("wars.faction-strength", Shape::Total, Carry::Local, &[]),
 ];
 
 pub fn decl_of(name: &str) -> Option<&'static Decl> {
