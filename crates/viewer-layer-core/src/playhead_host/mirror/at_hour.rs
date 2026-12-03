@@ -3,7 +3,7 @@ use std::io;
 use std::sync::OnceLock;
 
 use playhead::changes::{Changes, Written};
-use recording::{AliveAt, Cell as Read, ColumnAt, ColumnId, Field, Key, Sampled, Scalar, Standing};
+use recording::{AliveAt, Cell as Read, ColumnAt, ColumnId, Field, Key, LogAt, Sampled, Scalar, Standing};
 use replay_columnar::{manifest::Status, state::Kind, store::Value};
 use replay_data::{Hour, rows::TableId, scope::CaptureMode};
 
@@ -305,34 +305,80 @@ impl Mirror {
             for bits in [&mut column.missing, &mut column.unrecorded].into_iter().flatten() {
                 bits.0.iter_mut().for_each(|word| *word = 0);
             }
-            let Column { cells, missing, unrecorded, lists, .. } = column;
+            let mut put = Put { column, text, names: &mut *names, texts: &mut *texts, texts_bytes: &mut *texts_bytes };
             for slot in live.ones() {
-                let at = slot as usize;
-                match answer.values.at(slot) {
-                    Read::Value(scalar) => match (&mut *cells, &scalar) {
-                        (Cells::Lists(held), Scalar::Bytes(bytes)) => {
-                            let cell = &mut held[at];
-                            *lists -= cell.capacity();
-                            cell.clear();
-                            cell.extend_from_slice(bytes);
-                            *lists += cell.capacity();
-                        }
-                        (Cells::Lists(held), _) => held[at].clear(),
-                        (cells, Scalar::Bytes(bytes)) if text => {
-                            let id = names.id(bytes);
-                            cells.put(at, u64::from(id));
-                            if let std::collections::hash_map::Entry::Vacant(slot) = texts.entry(id) {
-                                *texts_bytes += bytes.len() + 40;
-                                slot.insert(Box::from(&**bytes));
-                            }
-                        }
-                        (_, Scalar::Bytes(_)) => mark(unrecorded, at, true),
-                        (cells, scalar) => cells.put(at, bits(scalar)),
-                    },
-                    Read::Missing(_) => mark(missing, at, true),
-                    Read::Unrecorded | Read::Absent => mark(unrecorded, at, true),
-                }
+                put.cell(slot as usize, &answer.values.at(slot));
             }
+        }
+    }
+
+    pub(crate) fn fill_log(&mut self, kinds: &[Kind], log: &LogAt, hour: Hour, names: &mut Names) {
+        self.fill_standing(&log.standing, None, names);
+        (self.gap, self.head, self.rows_from) = (false, Some(hour), Some(hour));
+        let slots = log.rows.len();
+        self.live.0.clear();
+        self.live.0.resize(slots.div_ceil(64), 0);
+        for slot in 0..slots {
+            self.live.set(slot, true);
+        }
+        if let Some(keys) = &mut self.keys {
+            keys.clear();
+            keys.extend(log.rows.iter().map(|row| row.key));
+            if let Some(index) = self.index.get_mut() {
+                index.clear();
+                index.extend(keys.iter().enumerate().map(|(slot, &key)| (key, slot as u32)));
+            }
+        }
+        let Mirror { columns: held, texts, texts_bytes, .. } = self;
+        for column in held.iter_mut() {
+            let text = kinds.get(column.index) == Some(&Kind::Bytes);
+            let at = column.index;
+            column.cells.grow(slots);
+            for bits in [&mut column.missing, &mut column.unrecorded].into_iter().flatten() {
+                bits.0.iter_mut().for_each(|word| *word = 0);
+            }
+            let mut put = Put { column, text, names: &mut *names, texts: &mut *texts, texts_bytes: &mut *texts_bytes };
+            for slot in 0..slots {
+                put.cell(slot, log.cells.get(slot * log.columns + at).unwrap_or(&Read::Unrecorded));
+            }
+        }
+    }
+}
+
+struct Put<'a> {
+    column: &'a mut Column,
+    text: bool,
+    names: &'a mut Names,
+    texts: &'a mut HashMap<u32, Box<[u8]>, Keys>,
+    texts_bytes: &'a mut usize,
+}
+
+impl Put<'_> {
+    fn cell(&mut self, at: usize, read: &Read<'_>) {
+        let Column { cells, missing, unrecorded, lists, .. } = &mut *self.column;
+        match read {
+            Read::Value(scalar) => match (&mut *cells, scalar) {
+                (Cells::Lists(held), Scalar::Bytes(bytes)) => {
+                    let cell = &mut held[at];
+                    *lists -= cell.capacity();
+                    cell.clear();
+                    cell.extend_from_slice(bytes);
+                    *lists += cell.capacity();
+                }
+                (Cells::Lists(held), _) => held[at].clear(),
+                (cells, Scalar::Bytes(bytes)) if self.text => {
+                    let id = self.names.id(bytes);
+                    cells.put(at, u64::from(id));
+                    if let std::collections::hash_map::Entry::Vacant(slot) = self.texts.entry(id) {
+                        *self.texts_bytes += bytes.len() + 40;
+                        slot.insert(Box::from(&**bytes));
+                    }
+                }
+                (_, Scalar::Bytes(_)) => mark(unrecorded, at, true),
+                (cells, scalar) => cells.put(at, bits(scalar)),
+            },
+            Read::Missing(_) => mark(missing, at, true),
+            Read::Unrecorded | Read::Absent => mark(unrecorded, at, true),
         }
     }
 }

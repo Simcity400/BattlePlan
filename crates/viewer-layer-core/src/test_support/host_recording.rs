@@ -74,7 +74,7 @@ pub fn record(tables: usize, hours: u32, hour: impl FnMut(u32, usize, &mut Store
 pub fn record_with(settings: Writing, tables: usize, hours: u32, hour: impl FnMut(u32, usize, &mut Store)) -> (Arc<Recording>, Vec<Vec<TableState>>) {
     let mut states = vec![Vec::new(); tables];
     let every: Vec<usize> = (0..tables).collect();
-    let recording = written(settings, vec![KINDS.to_vec(); tables], &every, hours, hour, |store| {
+    let recording = written(settings, vec![KINDS.to_vec(); tables], &every, &[], hours, hour, |store| {
         for (table, held) in states.iter_mut().enumerate() {
             held.push(store.table_state(table).unwrap().clone());
         }
@@ -83,12 +83,17 @@ pub fn record_with(settings: Writing, tables: usize, hours: u32, hour: impl FnMu
 }
 
 pub fn record_schema(kinds: Vec<Vec<Kind>>, tables: &[usize], hours: u32, hour: impl FnMut(u32, usize, &mut Store)) -> Arc<Recording> {
-    written(Writing::at(3), kinds, tables, hours, hour, |_| {})
+    let logs: Vec<usize> = tables.iter().copied().filter(|&table| replay_data::rows::LOGS.contains(&TableId::ALL[table])).collect();
+    written(Writing::at(3), kinds, tables, &logs, hours, hour, |_| {})
 }
 
-fn written(settings: Writing, kinds: Vec<Vec<Kind>>, tables: &[usize], hours: u32, mut hour: impl FnMut(u32, usize, &mut Store), mut after: impl FnMut(&Store)) -> Arc<Recording> {
+fn written(settings: Writing, kinds: Vec<Vec<Kind>>, tables: &[usize], logs: &[usize], hours: u32, mut hour: impl FnMut(u32, usize, &mut Store), mut after: impl FnMut(&Store)) -> Arc<Recording> {
     let mut store = Store::new(kinds.clone(), vec![false; kinds.len()]);
     store.attach(Encoder::new(&kinds, settings).unwrap());
+    if !logs.is_empty() {
+        let declared: Vec<bool> = (0..kinds.len()).map(|table| logs.contains(&table)).collect();
+        store.declare_logs(&declared).unwrap();
+    }
     let mut memory = Memory::default();
     store.begin_run(0);
     for at in 0..hours {

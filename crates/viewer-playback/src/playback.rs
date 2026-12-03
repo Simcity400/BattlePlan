@@ -20,6 +20,12 @@ const MAP_SEED_TABLES: &[TableId] = &[
 
 pub struct AirRosters(RosterHistory);
 
+enum Kept {
+    Today,
+    Lanes,
+    Reader(crate::map_source::ReaderRosters),
+}
+
 impl viewer_counters_naval::air_missions::AirPasses for AirRosters {
     fn visited(&self, branch: BranchId, pass: Hour, slot: u32) -> Result<bool, String> {
         self.0.visited(branch, pass, slot)
@@ -28,7 +34,7 @@ impl viewer_counters_naval::air_missions::AirPasses for AirRosters {
 
 pub struct Playback {
     replay: Arc<Replay>,
-    rosters: std::sync::Mutex<Option<(Arc<Sampler>, Arc<AirRosters>, bool)>>,
+    rosters: std::sync::Mutex<Option<(Arc<Sampler>, Arc<AirRosters>, Kept)>>,
     branch: BranchId,
     hour: Hour,
     current: Current,
@@ -173,18 +179,25 @@ impl Playback {
 
     fn rosters_entry(&self) -> (Arc<Sampler>, Arc<AirRosters>) {
         let source = self.air_roster_source();
+        let reading = self.map.as_ref().and_then(crate::map_source::MapSource::roster_reader);
         let mut held = self
             .rosters
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((sampler, rosters, _)) = held.as_ref().filter(|(sampler, _, lanes)| {
-            *lanes || sampler.columnar().map(Arc::as_ptr) == source.as_ref().map(Arc::as_ptr)
+        if let Some((sampler, rosters, _)) = held.as_ref().filter(|(sampler, _, kept)| match (kept, &reading) {
+            (Kept::Lanes, _) => true,
+            (Kept::Reader(kept), Some(now)) => kept.same(now),
+            (Kept::Reader(_), None) | (Kept::Today, Some(_)) => false,
+            (Kept::Today, None) => sampler.columnar().map(Arc::as_ptr) == source.as_ref().map(Arc::as_ptr),
         }) {
             return (Arc::clone(sampler), Arc::clone(rosters));
         }
-        let sampler = Arc::new(Sampler::today(Arc::clone(&self.replay), source));
+        let (sampler, kept) = match reading {
+            Some(reading) => (Arc::new(Sampler::new(Arc::clone(&self.replay), Box::new(reading.clone()))), Kept::Reader(reading)),
+            None => (Arc::new(Sampler::today(Arc::clone(&self.replay), source)), Kept::Today),
+        };
         let rosters = Arc::new(AirRosters(RosterHistory::of(Arc::clone(&sampler))));
-        *held = Some((Arc::clone(&sampler), Arc::clone(&rosters), false));
+        *held = Some((Arc::clone(&sampler), Arc::clone(&rosters), kept));
         (sampler, rosters)
     }
 
@@ -194,7 +207,7 @@ impl Playback {
             *self
                 .rosters
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((sampler, rosters, true));
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((sampler, rosters, Kept::Lanes));
         }
     }
 

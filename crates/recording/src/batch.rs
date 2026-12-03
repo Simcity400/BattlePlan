@@ -17,7 +17,7 @@ use crate::reader::{Inner, unreadable};
 use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
 use crate::{
     AliveAt, At, Births, Buckets, CarriedAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Line, LineId, LogAt,
-    OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SpansAt, Standing, Stretch, TableId, Upcoming,
+    Moves, OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SpansAt, Standing, Stretch, TableId, Upcoming,
 };
 
 pub const INLINE_LANES: usize = 16;
@@ -75,6 +75,7 @@ pub(crate) enum Ask {
     Alive { at: At, table: TableId, scope: Scope },
     Rows { at: At, tables: Vec<TableId> },
     Changed { from: At, to: At, columns: Vec<ColumnId> },
+    Moves { from: At, to: At, column: ColumnId },
     Next { at: At, columns: Vec<ColumnId>, scope: Scope },
     History { line: Line, column: ColumnId, key: Key, hours: RangeInclusive<Hour> },
     Born { line: Line, table: TableId, hours: RangeInclusive<Hour> },
@@ -90,7 +91,7 @@ impl Ask {
             Ask::Column { at, .. } | Ask::Alive { at, .. } | Ask::Rows { at, .. } | Ask::Next { at, .. } | Ask::Log { at, .. } | Ask::Spans { at, .. } | Ask::Carried { at, .. } => {
                 [Some(at.line), None]
             }
-            Ask::Changed { from, to, .. } => [Some(from.line), Some(to.line)],
+            Ask::Changed { from, to, .. } | Ask::Moves { from, to, .. } => [Some(from.line), Some(to.line)],
             Ask::History { line, .. } | Ask::Born { line, .. } | Ask::Window { line, .. } => [Some(line.id), None],
         }
     }
@@ -233,6 +234,10 @@ impl<'r> Batch<'r> {
 
     pub fn changed(&mut self, from: &At, to: &At, columns: &[ColumnId]) -> Slot<Changed> {
         self.ask(Ask::Changed { from: *from, to: *to, columns: columns.to_vec() })
+    }
+
+    pub fn moves(&mut self, from: &At, to: &At, column: ColumnId) -> Slot<Moves> {
+        self.ask(Ask::Moves { from: *from, to: *to, column })
     }
 
     pub fn next(&mut self, at: &At, columns: &[ColumnId], keys: Keys<'_>) -> Slot<Vec<(Key, Upcoming)>> {
@@ -744,7 +749,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
-        Ask::Changed { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Log { .. } | Ask::Window { .. } => Ok(Planned::Later),
+        Ask::Changed { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Log { .. } | Ask::Window { .. } => Ok(Planned::Later),
     }
 }
 
@@ -836,6 +841,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         }
         (Ask::Carried { at, .. }, Planned::Carried(plan)) => crate::carry::answer(ctx, at, plan, planes).map(Answer::Carried),
         (Ask::Changed { from, to, columns }, Planned::Later) => crate::scan::changed(ctx, from, to, columns).map(Answer::Changed),
+        (Ask::Moves { from, to, column }, Planned::Later) => crate::scan::moves(ctx, from, to, *column).map(Answer::Moves),
         (Ask::History { line, column, key, hours }, Planned::Later) => crate::scan::history(ctx, line, *column, *key, hours.clone()).map(Answer::History),
         (Ask::Born { line, table, hours }, Planned::Later) => born(ctx, line, *table, hours.clone()).map(Answer::Born),
         (Ask::Log { at, table, rows }, Planned::Later) => log(ctx, at, *table, rows.clone()).map(Answer::Log),
@@ -891,5 +897,5 @@ fn log(ctx: &Ctx<'_>, at: &At, table: TableId, rows: Range<u64>) -> Result<LogAt
         kept_rows.push(*row);
         kept_cells.extend(cells[index * columns..(index + 1) * columns].iter().cloned());
     }
-    Ok(LogAt { at: *at, run, columns, rows: kept_rows, cells: kept_cells })
+    Ok(LogAt { at: *at, run, standing: info.standing_at(at.hour), columns, rows: kept_rows, cells: kept_cells })
 }
