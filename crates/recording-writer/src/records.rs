@@ -63,6 +63,23 @@ fn split(body: &[u8]) -> Result<(Option<Extent>, &[u8]), Refused> {
     Ok((Some(extent), &rest[EXTENT_BYTES..]))
 }
 
+pub(crate) fn chain_after(file: &RecordingFile, latest: Extent, done: impl Fn(&Extent) -> bool) -> Result<Vec<Vec<u8>>, Refused> {
+    let mut chunks = Vec::new();
+    let mut next = Some(latest);
+    while let Some(extent) = next {
+        let raw = file.section(&extent)?;
+        let body = match raw.split_first() {
+            Some((&tag, rest)) if tag == SectionKind::Named.tag() => rest,
+            _ => return Err(damaged(format!("link to a section at {} that is not theirs", extent.offset))),
+        };
+        let (previous, chunk) = split(body)?;
+        chunks.push(chunk.to_vec());
+        next = previous.filter(|link| !done(link));
+    }
+    chunks.reverse();
+    Ok(chunks)
+}
+
 pub fn read(file: &RecordingFile) -> Result<Vec<Vec<u8>>, Refused> {
     let Some(latest) = file.named(RECORDS)? else { return Ok(Vec::new()) };
     let mut chunks = Vec::new();
