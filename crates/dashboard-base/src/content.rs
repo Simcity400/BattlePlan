@@ -989,25 +989,6 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
         Ok(buildings.by_token(token).map_err(|error| error.to_string())?.map(building_of))
     }
 
-    fn rocket_building(&self) -> Result<Option<dataset::definitions::Building>, String> {
-        let buildings = self.buildings()?;
-        let keys: Vec<&String> = buildings
-            .declaration_order
-            .iter()
-            .filter(|key| buildings.factory_flags.get(*key).is_some_and(|flags| flags.rocket()) || buildings.ambiguous_factory_types.contains(*key))
-            .collect();
-        match keys.as_slice() {
-            [] => Ok(None),
-            [key] => {
-                if buildings.ambiguous_factory_types.contains(*key) || buildings.repeated_types.contains_key(*key) {
-                    return Err(format!("{key}: repeated Rocket building definition is ambiguous"));
-                }
-                Ok(buildings.types.get(*key).map(building_of))
-            }
-            many => Err(format!("{} content building definitions can classify Rocket production; the source name is not known", many.len())),
-        }
-    }
-
     fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
         self.defines()?.fixed5(section, name).map_err(|error| error.to_string())
     }
@@ -2035,8 +2016,6 @@ mod tests {
         let rail = defs.building("rail_way").unwrap().unwrap();
         assert_eq!((rail.name_key.as_str(), rail.icon_frame, rail.special_icon.as_deref()), ("rail_way", Some(6), None));
         assert_eq!(defs.building("zz_absent").unwrap(), None);
-        let rocket = defs.rocket_building().unwrap().unwrap();
-        assert_eq!((rocket.name_key.as_str(), rocket.icon_frame, rocket.special_icon.as_deref()), ("zz_rocket_pad", Some(3), Some("GFX_zz_rocket")));
 
         assert_eq!(defs.define_fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO"), Ok(73_000));
         assert_eq!(defs.define_i32("NOperatives", "OPERATIVE_CAPTURE_DURATION_IN_DAYS"), Ok(47));

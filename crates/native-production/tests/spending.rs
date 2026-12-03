@@ -83,10 +83,6 @@ impl DefinitionSource for BuildingDefs {
         }
     }
 
-    fn rocket_building(&self) -> Result<Option<Building>, String> {
-        Ok(Some(Building { name_key: "zz_rocket_pad".to_owned(), icon_frame: Some(5), special_icon: None }))
-    }
-
     fn digest(&self, hash: &mut dataset::definitions::Hasher) {
         hash.update(b"native-production-test-buildings-v2");
     }
@@ -239,16 +235,15 @@ fn name(state: &State, key: &str) -> TextValue {
 }
 
 #[test]
-fn military_production_splits_land_air_and_rocket_sites_by_type_and_design_and_names_every_gap() {
+fn military_production_splits_what_military_factories_spent_by_land_and_air_type_and_design_with_no_rocket_sites() {
     let campaign = campaign();
     let by_hour = scope(&campaign, "military");
     let h2 = &by_hour[&2];
     assert_eq!(value(h2, "KRR#0/land/t7/v1001"), &ic(640_000), "new and unrecorded-purpose output of one design add up");
     assert_eq!(value(h2, "KRR#0/land/t7"), &ic(640_000));
     assert_eq!(value(h2, "KRR#0/air/t8/v1002"), &ic(400_000), "converted output counts towards military production");
-    assert_eq!(value(h2, "KRR#0/rocket/t10/v1005"), &ic(50_000));
-    assert_eq!(name(h2, "KRR#0/rocket"), TextValue::Known(Text::new("Zeqq Rocket Pad").unwrap()));
-    assert_eq!(value(h2, "KRR#0"), &ic(1_090_000));
+    assert!(!keys(h2).iter().any(|k| k.contains("/rocket")), "rocket sites are not military factories: the view shows only what its factories spent");
+    assert_eq!(value(h2, "KRR#0"), &ic(1_040_000), "land and air output only, though the recording holds rocket site spending");
     assert!(!keys(h2).iter().any(|k| k.contains("v1003")), "naval designs are not military production");
     assert_eq!(name(h2, "KRR#0/land/t7"), TextValue::Known(Text::new("Zeqq rifle kit").unwrap()));
     assert_eq!(name(h2, "KRR#0/land/t7/v1001"), TextValue::Known(Text::new("Zarvel").unwrap()));
@@ -262,10 +257,9 @@ fn military_production_splits_land_air_and_rocket_sites_by_type_and_design_and_n
     assert!(says(value(h3, "KRR#0"), "which factories spent their IC is not known"));
 
     let h4 = &by_hour[&UNKNOWN_HOUR];
-    assert!(says(value(h4, "KRR#0/~equipment"), "publication was missed"));
-    assert_eq!(value(h4, "KRR#0/rocket"), &ic(50_000), "rocket sites stay known while factory spending is not");
-    assert!(matches!(value(h4, "KRR#0"), Value::Partial { bound: Bound::AtLeast, .. }));
-    assert!(says(value(h4, "MNN#1"), "publication was missed"), "with no rocket output the whole is not recorded");
+    assert!(matches!(cell(h4, "KRR#0", COMPOSITION.key), Cell::Text(_)), "the whole says why it is not split");
+    assert!(says(value(h4, "KRR#0"), "publication was missed"), "factory spending not recorded leaves the whole not recorded");
+    assert!(says(value(h4, "MNN#1"), "publication was missed"));
     assert!(matches!(cell(h4, "MNN#1", COMPOSITION.key), Cell::Text(_)), "and says why it is not split");
 
     assert!(by_hour[&REFUSED_HOUR].missing.as_deref().is_some_and(|why| why.contains("Production totals")), "{:?}", by_hour[&REFUSED_HOUR].missing);
@@ -275,7 +269,7 @@ fn military_production_splits_land_air_and_rocket_sites_by_type_and_design_and_n
     let mut bare = self::campaign();
     bare.facts.definitions = Arc::new(Definitions::default());
     let bare_h2 = &scope(&bare, "military")[&2];
-    assert!(matches!(name(bare_h2, "KRR#0/rocket"), TextValue::Partial { text, reason, .. } if text.as_str() == "Rocket sites" && reason.as_str().contains("definitions")));
+    assert!(!keys(bare_h2).iter().any(|k| k.contains("/rocket")), "no rocket part, with or without the recorded definitions");
 }
 
 #[test]
@@ -422,8 +416,8 @@ fn dockyard_spending_adds_repairs_read_beside_and_says_when_they_are_not_baked()
 fn production_spending_stored_bytes_and_version_pins() {
     let campaign = campaign();
     for (dataset, params, version, digest) in [
-        (&spending::DATASET, vec![("scope", "military")], 2, "12718 bytes e242a59f8ffe4ea9b364c6a3c3b1176d39767845a7cf44afa7fc6ed470bc5766"),
-        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 2, "7733 bytes 227af63f4f1d7593d0a51ec87f3656f4e28f00b4be6406f2834007c0f8da46a5"),
+        (&spending::DATASET, vec![("scope", "military")], 3, "9928 bytes 0dae0691c4f7f148c285ef0b1af9056b6243a8640ef6aedbdcf8f641f3433705"),
+        (&spending::DATASET, vec![("scope", "dockyard-purposes")], 3, "7733 bytes 227af63f4f1d7593d0a51ec87f3656f4e28f00b4be6406f2834007c0f8da46a5"),
         (&repairs::DATASET, vec![], 1, "7597 bytes f23a1952dec488287854c9580b79dec7595808b5f37c2118a30e363eaf6817db"),
         (&construction::DATASET, vec![], 2, "7994 bytes 6ff93432d5cdf4b2bde24ced282db40420b5266b77c9e777ceb63ef4678f4abe"),
     ] {
