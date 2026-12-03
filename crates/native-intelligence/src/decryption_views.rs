@@ -158,7 +158,6 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
         (Bucket::Broken, "broken", "Cipher broken"),
     ];
     let max = Value::known(Fixed::integer(100));
-    let mut emitted = 0usize;
     for (kind, key, title) in sections {
         let mut group: Vec<&Row> = rows.iter().filter(|r| r.bucket == kind).collect();
         if group.is_empty() {
@@ -182,13 +181,8 @@ pub fn project_ciphers(options: &Options, state: &State, _population: &Populatio
                 meter.note(note.clone());
             }
         }
-        emitted += 1;
     }
 
-    if emitted == 0 {
-        b.section("ciphers", TextValue::Known(Text::new("Decryption").expect("fixed title")))
-            .count(TextValue::Known(Text::new("0 ciphers").expect("fixed count")));
-    }
     b.build().map_err(|e| e.to_string())
 }
 

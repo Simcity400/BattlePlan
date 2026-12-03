@@ -68,7 +68,7 @@ fn a_live_table_read_equals_the_baked_read_at_every_hour() {
     let baked: Vec<BTreeMap<i32, State>> = units.iter().map(|(registration, instance)| bake::testing::states(&campaign, *registration, instance)).collect();
     let instances: Vec<Instance> = units.into_iter().map(|(_, instance)| instance).collect();
     let span = campaign.span;
-    let live = Live::new(Arc::new(Held(campaign, None)), catalogue::dataset);
+    let live = Live::new(Arc::new(Held(campaign, None)), catalogue::dataset, catalogue::recorded_series);
     for hour in span.first()..=span.last() {
         for ((state, instance), baked) in read(&live, &instances, hour).iter().zip(&instances).zip(&baked) {
             assert!(**state == baked[&hour], "{instance} at hour {hour}: the live read differs from the baked read");
@@ -76,7 +76,7 @@ fn a_live_table_read_equals_the_baked_read_at_every_hour() {
     }
     for hour in [1_500, 3, 800, 799, 1_599, 720, 0, 1_440, 30, 31, 1_000] {
         for (instance, baked) in instances.iter().zip(&baked) {
-            let alone = read(&Live::new(Arc::clone(live.recorded()), catalogue::dataset), std::slice::from_ref(instance), hour).remove(0);
+            let alone = read(&Live::new(Arc::clone(live.recorded()), catalogue::dataset, catalogue::recorded_series), std::slice::from_ref(instance), hour).remove(0);
             assert!(*alone == baked[&hour], "{instance} at hour {hour}: read alone after a far seek, live differs from the baked read");
         }
     }
@@ -87,7 +87,7 @@ fn every_answer_is_stamped_with_what_was_asked_and_says_why_when_there_is_nothin
     let campaign = bake::testing::countries_campaign(4, 48);
     let factories = dataset::factories::DATASET.descriptor.instance(dataset::factories::DATASET.descriptor.defaults());
     let army = dataset::army::DATASET.descriptor.instance(dataset::army::DATASET.descriptor.defaults());
-    let live = Live::new(Arc::new(Held(campaign, None)), catalogue::dataset);
+    let live = Live::new(Arc::new(Held(campaign, None)), catalogue::dataset, catalogue::recorded_series);
     let elsewhere = Ask { at: crate::live::At { line: crate::live::LineId(live.at(0).line.0 ^ 1), ..live.at(30) }, ..ask(&live, &factories, 30) };
     let asks = [ask(&live, &factories, 30), ask(&live, &army, 5), ask(&live, &factories, 48), elsewhere, ask(&live, &army, 30)];
     let answers = live.answer(&asks, &Generation::new(3));
@@ -107,7 +107,7 @@ fn an_hour_between_stretches_is_a_named_gap_never_an_empty_table() {
     let mut campaign = bake::testing::countries_campaign(4, 48);
     campaign.stretches = vec![(0, 0, 19), (0, 30, 47)];
     let factories = dataset::factories::DATASET.descriptor.instance(dataset::factories::DATASET.descriptor.defaults());
-    let live = Live::new(Arc::new(Held(campaign, None)), catalogue::dataset);
+    let live = Live::new(Arc::new(Held(campaign, None)), catalogue::dataset, catalogue::recorded_series);
     match live.answer(&[ask(&live, &factories, 25)], &Generation::default()).remove(0) {
         Err(Refusal::Gap(gap)) => assert_eq!((gap.first, gap.last, &*gap.reason), (20, 29, dataset::live::GAP)),
         other => panic!("hour 25 lies between stretches: {other:?}"),
@@ -118,7 +118,7 @@ fn an_hour_between_stretches_is_a_named_gap_never_an_empty_table() {
 #[test]
 fn work_is_cancelled_once_the_askers_generation_moves() {
     let moving = Generation::new(1);
-    let live = Live::new(Arc::new(Held(bake::testing::countries_campaign(4, 48), Some(moving.clone()))), catalogue::dataset);
+    let live = Live::new(Arc::new(Held(bake::testing::countries_campaign(4, 48), Some(moving.clone()))), catalogue::dataset, catalogue::recorded_series);
     let army = dataset::army::DATASET.descriptor.instance(dataset::army::DATASET.descriptor.defaults());
     let answers = live.answer(&[ask(&live, &army, 9), ask(&live, &army, 4)], &moving);
     assert!(matches!(&answers[1], Ok(Answer { generation: 1, .. })), "the first hour's work ran at the generation it started with: {answers:?}");

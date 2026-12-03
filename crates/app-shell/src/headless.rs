@@ -70,6 +70,7 @@ pub fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Result<app_harness::Shot, Str
 pub const PRESS_FRAMES: u32 = 8;
 
 pub struct Run<'a> {
+    pub woken: &'a Woken,
     pub script: &'a Path,
     pub shot: Option<&'a Path>,
     pub snapshot: Option<&'a Path>,
@@ -113,11 +114,13 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let drawing = std::cell::Cell::new(true);
     let mut pointer = egui::Pos2::ZERO;
     let mut writers = Vec::new();
+    let mut measured = crate::measure::Session::default();
+    let peak = measured.peak();
     let turn = |shell: &mut Shell, target: &mut Offscreen, window: &Window, dt: f64, app: &mut Vec<_>, events: &mut Vec<egui::Event>| -> Result<(), String> {
         let mut dt = dt;
         loop {
             let end = crate::input::turn_end(events);
-            let input = FrameInput { dt, redraw: false, pixels_per_point: run.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
+            let input = FrameInput { dt, redraw: run.woken.take(), pixels_per_point: run.pixels_per_point, events: events.drain(..end).collect(), app: std::mem::take(app), focused: true };
             let turned = if failing.get() > 0 {
                 failing.set(failing.get() - 1);
                 shell.turn(input, window, |_| None).0
@@ -238,6 +241,21 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
             Action::DeviceLost => shell.mark_device_lost("the script reported the device lost"),
             Action::Shot(path) => write_shot(&shell, &target.shot(shell.gpu())?, &path)?,
             Action::Snapshot(path) => write_snapshot(&shell, &path)?,
+            Action::Measure(step) => {
+                let mut paced = |shell: &mut Shell, dt: f64, more: Vec<app_state::app::AppEvent>| {
+                    app.extend(more);
+                    let turned = turn(shell, &mut target, &window, dt, &mut app, &mut events);
+                    crate::measure::sample_memory(&peak);
+                    turned
+                };
+                match step {
+                    script::Measure::Start { name, beside } => measured.start(&shell, name, beside),
+                    script::Measure::UntilPictured { name, seconds } => measured.until_pictured(&mut shell, &mut paced, name, seconds)?,
+                    script::Measure::Seeks { name, at, seconds } => measured.seeks(&mut shell, &mut paced, name, &at, seconds)?,
+                    script::Measure::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
+                    script::Measure::Play { name, speeds, from, seconds } => measured.play(&mut shell, &mut paced, name, &speeds, from, seconds)?,
+                }
+            }
         }
         if shell.exiting() {
             break;
@@ -248,7 +266,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     }
     Ok(())
     };
-    let played = play();
+    let played = play().and_then(|()| measured.print());
     let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     let shot = run.shot.map_or(Ok(()), |path| target.shot(shell.gpu()).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));
@@ -257,6 +275,16 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }
 
-pub fn quiet() -> Arc<dyn Fn() + Send + Sync> {
-    Arc::new(|| {})
+#[derive(Default)]
+pub struct Woken(Arc<std::sync::atomic::AtomicBool>);
+
+impl Woken {
+    pub fn wake(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let woken = Arc::clone(&self.0);
+        Arc::new(move || woken.store(true, std::sync::atomic::Ordering::Release))
+    }
+
+    fn take(&self) -> bool {
+        self.0.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
 }

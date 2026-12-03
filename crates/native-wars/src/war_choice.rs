@@ -165,7 +165,7 @@ fn read_meta(beside: &Beside<'_>) -> HashMap<String, WarMeta> {
     out
 }
 
-pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<SelectedWar, String> {
+pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<views::Followed<SelectedWar>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -216,10 +216,10 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
                 None => wars.iter().collect(),
             };
             if candidates.is_empty() {
-                return Err(match viewpoint_tag {
+                return Ok(views::Followed::Absent(match viewpoint_tag {
                     Some(wanted) => format!("{wanted} took part in no war of the recording client's overview through this hour."),
                     None => NO_WAR.to_owned(),
-                });
+                }));
             }
             let main = war_overview::main_war(candidates.iter().map(|(id, grouped)| Candidate {
                 active: grouped.active,
@@ -257,7 +257,7 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         let lead = war_overview::side_lead(&joined, viewpoint_slot, representative)?;
         sides[pos].members.iter().position(|m| m.slot == lead)
     });
-    Ok(SelectedWar {
+    Ok(views::Followed::Row(SelectedWar {
         id: war_id,
         label,
         active: grouped.active,
@@ -266,5 +266,5 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         leads,
         side_titles,
         partial_group: group_coverage_reason(grouped.outside),
-    })
+    }))
 }

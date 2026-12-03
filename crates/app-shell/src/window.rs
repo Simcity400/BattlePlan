@@ -18,6 +18,7 @@ pub const LONGEST_WAIT: f64 = 1.0;
 pub const ZOOM_NOT_DRAWN: &str = "The drawn interface zoom did not reach the setting, so the native click was not sent";
 pub const CLICK_LOST: &str = "A native click did not come back to the window";
 pub const DRAWS_ALWAYS: &str = "A “draw” step is for the headless driver; a window draws and presents every frame it turns";
+pub const MEASURES_HEADLESS: &str = "A measurement step runs only with --headless, where the script paces the frames it times.";
 const DELIVERY_FRAMES: u64 = 120;
 
 pub type Build = Box<dyn FnOnce(Gpu, [u32; 2], f32, Arc<dyn Fn() + Send + Sync>) -> Result<Shell, String> + Send>;
@@ -153,6 +154,7 @@ impl Driver {
                 Action::Scramble(seed) => shell.scramble(seed),
                 Action::Timeout(_) => {}
                 Action::Draw(_) => return Err(DRAWS_ALWAYS.into()),
+                Action::Measure(_) => return Err(MEASURES_HEADLESS.into()),
                 Action::Damage(recording) => drop(shell.damage_unit(&recording)?),
                 Action::HoldWriter(recording) => self.writers.push(shell.hold_writer(&recording)?),
                 Action::Until { label, frames } => {

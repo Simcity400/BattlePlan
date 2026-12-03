@@ -128,6 +128,9 @@ fn a_battle_whose_attacker_country_is_not_recorded_names_why_and_asks_for_no_win
     let held = bench.battles.get(id).unwrap();
     assert!(!held.wants_view());
     assert_eq!(held.battle_note().as_deref(), Some(game_model::battle_link::LEAD_TAG_NOT_RECORDED));
+    bench.sync();
+    let faults = bench.battles.faults(id).expect("the window is held");
+    assert!(faults.is_empty(), "the window draws its note beside its body, and neither mark is dropped: {faults}");
     let mut read = links(Some("ATT"));
     let refused = battle::resolve(BattleKind::Land, "not a battle", &Scope::new("r1", 1), 200, HourSpan { first: 0, last: 1000 }, &mut read).unwrap();
     assert_eq!(refused.unwrap_err(), battle::NOT_A_BATTLE);

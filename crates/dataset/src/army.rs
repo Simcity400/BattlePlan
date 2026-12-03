@@ -80,6 +80,7 @@ pub static DATASET: Dataset = Dataset {
 pub struct Part {
     pub key: String,
     pub label: String,
+    pub missing: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -88,16 +89,21 @@ pub struct Groups {
     pub order: BTreeMap<String, u32>,
 }
 
-const UNAVAILABLE: &str = "Unit group name unavailable";
+pub const GROUP_NAME_MISSING: &str = "This unit group's name is not in this recording.";
+const UNIT_GROUP_NOT_RECORDED: &str = "Unit group not recorded";
 
 impl Groups {
     pub fn part(&self, name: &str) -> Part {
-        self.parts.get(name).cloned().unwrap_or_else(|| Part { key: format!("unknown:{name}"), label: UNAVAILABLE.to_owned() })
+        self.parts.get(name).cloned().unwrap_or_else(|| Part {
+            key: format!("unknown:{name}"),
+            label: String::new(),
+            missing: Some(GROUP_NAME_MISSING.to_owned()),
+        })
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {
         for (name, part) in &self.parts {
-            for text in [name, &part.key, &part.label] {
+            for text in [name.as_str(), part.key.as_str(), part.label.as_str(), part.missing.as_deref().unwrap_or("")] {
                 hash.update(&(text.len() as u64).to_le_bytes());
                 hash.update(text.as_bytes());
             }
@@ -295,7 +301,8 @@ impl Army {
         let mut out = columns(&ARMY);
         for (i, part) in self.parts.iter().enumerate() {
             let slot = self.groups.order.get(&part.key).copied().unwrap_or(u32::try_from(i).unwrap_or(0));
-            out.push(Column::new(format!("{PART}{}", part.key), part.label.as_str()).format(Format::Integer).paint(Paint::Series(u8::try_from(slot % 256).unwrap_or(0))));
+            let label = if part.missing.is_some() || part.label.trim().is_empty() { UNIT_GROUP_NOT_RECORDED } else { part.label.as_str() };
+            out.push(Column::new(format!("{PART}{}", part.key), label).format(Format::Integer).paint(Paint::Series(u8::try_from(slot % 256).unwrap_or(0))));
         }
         out
     }

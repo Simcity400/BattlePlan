@@ -364,6 +364,9 @@ impl Source {
         if failed || self.verdict_for(hour, generation).is_some() {
             self.picture.take_if(|r| r.generation != generation);
         }
+        if let Some(later) = self.picture.take_if(|r| r.generation == generation && r.shows > clock) {
+            self.ahead.push(later);
+        }
         let (due, ahead): (Vec<Reading>, Vec<Reading>) = std::mem::take(&mut self.ahead).into_iter().partition(|r| r.shows <= clock);
         self.ahead = ahead;
         let Some(best) = due.iter().max_by_key(|r| r.rank()) else { return due };

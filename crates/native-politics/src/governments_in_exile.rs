@@ -26,6 +26,7 @@ const TABLE_LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no exile reading for this country at this hour.",
     missing: "The dataset holds no exile readings",
+    empty: "No governments in exile at this date.",
 };
 
 fn exiles_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

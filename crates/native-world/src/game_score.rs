@@ -186,7 +186,7 @@ fn scores(options: &Options, state: &State, population: &Population, _: &Beside<
     for &(key, label, hint) in &COLUMNS {
         let at = t.column(key).ok_or_else(|| TABLE_MISSING.to_owned())?;
         let format = t.columns()[at].format.clone();
-        let id = b.figure(key, label, format).unit("points").hint(hint).bars().absent(absent.clone()).id();
+        let id = b.figure(key, label, format).hint(hint).bars().absent(absent.clone()).id();
         cols.push((at, key, id));
     }
     let (sort_key, _) = score_key(options);
@@ -225,6 +225,9 @@ fn scores(options: &Options, state: &State, population: &Population, _: &Beside<
             r = r.value(id, Value::NotRecorded(none.clone()));
         }
         r.country(tag);
+    }
+    if found.rows.is_empty() && found.missing.is_empty() {
+        b.empty("No countries scored at this date.", None);
     }
     b.build().map_err(|e| e.to_string())
 }

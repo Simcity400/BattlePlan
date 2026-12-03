@@ -305,8 +305,8 @@ impl LookTracker {
             }
             return match definitions.decision_name_key(token, tag, cosmetic, ruling) {
                 Ok(Some(key)) => names.text(&key),
-                Ok(None) => partial(token, "The decision is not defined in the recording's content"),
-                Err(why) => partial(token, &why),
+                Ok(None) => TextValue::NotRecorded(reason("The decision is not defined in the recording's content")),
+                Err(why) => TextValue::NotRecorded(reason(&why)),
             };
         }
         let missing_why = missing.unwrap_or_else(|| "Decision naming inputs were unavailable at this hour".to_owned());
@@ -319,8 +319,8 @@ impl LookTracker {
                 },
                 other => other,
             },
-            Ok(None) => partial(token, "The decision is not defined in the recording's content"),
-            Err(why) => partial(token, &why),
+            Ok(None) => TextValue::NotRecorded(reason("The decision is not defined in the recording's content")),
+            Err(why) => TextValue::NotRecorded(reason(&why)),
         }
     }
 }
@@ -454,8 +454,8 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
         Ok(Some(ev)) => {
             let title = match ev.title_key {
                 Ok(Some(key)) => names.text(&key),
-                Ok(None) => partial(token, "The event has no title in the recording's content"),
-                Err(why) => partial(token, &why),
+                Ok(None) => TextValue::NotRecorded(reason("The event has no title in the recording's content")),
+                Err(why) => TextValue::NotRecorded(reason(&why)),
             };
             let description = match ev.description_key {
                 Ok(Some(key)) => Some(names.text(&key)),
@@ -483,16 +483,16 @@ pub(crate) fn resolve_event(definitions: &Definitions, names: &Names, token: &st
             ResolvedEvent { title, description, art, options }
         }
         Ok(None) => {
-            let why = format!("Event {token} is absent from the recording's content");
+            let why = "This event is absent from the recording's content".to_owned();
             ResolvedEvent {
-                title: partial(token, &why),
+                title: TextValue::NotRecorded(reason(&why)),
                 description: Some(TextValue::NotRecorded(reason(&why))),
                 art: Cell::Empty,
                 options: Err(why),
             }
         }
         Err(why) => ResolvedEvent {
-            title: partial(token, &why),
+            title: TextValue::NotRecorded(reason(&why)),
             description: Some(TextValue::NotRecorded(reason(&why))),
             art: Cell::Empty,
             options: Err(why),
@@ -813,7 +813,7 @@ impl FeedLog {
                     Some(token) => {
                         let resolved = match (appearance, parties) {
                             (Some(appearance), Some(parties)) => self.look.decision_name(&self.definitions, &self.names, &self.holding, appearance, parties, actor_u32, edge.actor, token),
-                            _ => partial(token, "Decision naming tables were not opened"),
+                            _ => TextValue::NotRecorded(reason("Decision naming tables were not opened")),
                         };
                         let art = decision_art(&self.definitions, token, &resolved);
                         (Cell::Text(resolved), art)

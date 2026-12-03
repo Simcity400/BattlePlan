@@ -909,7 +909,8 @@ impl TableModel {
         if empty.is_some_and(|e| e.unavailable) {
             return Some(widget_core::Body::NotApplicable { reason: empty.map_or_else(String::new, |e| e.message.to_string()) });
         }
-        Some(widget_core::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()), partial: false } })
+        let partial = empty.is_some_and(|e| e.detail.is_some()) || !spec.warnings.is_empty();
+        Some(widget_core::Body::Empty { reason: EmptyReason::Nothing { message: empty.map(|e| e.message.to_string()), partial } })
     }
 }
 

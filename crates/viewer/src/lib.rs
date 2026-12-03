@@ -24,7 +24,6 @@ mod dump_head;
 use viewer_runtime::errors::invalid;
 pub mod battle;
 pub mod embed;
-pub mod follow;
 use viewer_playback::engaged_index;
 pub mod game_windows;
 pub mod host;
@@ -41,7 +40,6 @@ mod playhead_host {
         pub use viewer_layer_core::playhead_host::views::*;
         pub mod combat;
         pub mod proof;
-        pub mod roster;
         pub mod window;
         #[cfg(test)]
         pub mod tests {

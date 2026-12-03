@@ -127,6 +127,13 @@ fn a_top_is_not_filled_with_zeros_and_a_nameless_row_never_wins_a_tie() {
     bind.followed = None;
     let signed = table(&[("ZZD#1", unnamed, 0), ("KQA#2", name("Korr"), 0), ("KQB#3", name("Vexx"), -2), ("KQC#4", name("Qarr"), 5)]);
     assert_eq!(keys(&project(&bind, &signed, 1).unwrap()), ["KQC#4", "KQA#2", "ZZD#1"], "above a value below zero, zero is a place");
+
+    let mut balance = Table::new(vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art"), Column::new("received", "Received"), Column::new("sent", "Sent")]);
+    for (key, n, received, sent) in [("KQA#2", "Korr", 0, 0), ("KQB#3", "Vexx", 0, 6), ("KQC#4", "Qarr", 4, 0)] {
+        balance.push(RowKey::from(key), vec![name(n), Cell::Paint(Paint::Series(0)), Cell::Empty, known(received), known(sent)]).unwrap();
+    }
+    let paired = Bind { top: Some(3), ..Bind::paired("received", "sent") };
+    assert_eq!(keys(&project(&paired, &balance, 1).unwrap()), ["KQC#4", "KQB#3"], "a pair keeps a country that only sent: zero on the ranked side is a fact while the other side holds a value");
 }
 
 fn army_read() -> Table {

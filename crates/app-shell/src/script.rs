@@ -66,6 +66,11 @@ pub enum Step {
     MoveBy { dx: f32, dy: f32 },
     UpHere,
     Draw(bool),
+    Measure { name: String, #[serde(default)] beside: Option<PathBuf> },
+    UntilPictured { name: String, seconds: f64 },
+    Seeks { name: String, at: Vec<f64>, seconds: f64 },
+    Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
+    Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
 }
 
 pub fn down(at: egui::Pos2) -> Vec<egui::Event> {
@@ -111,6 +116,16 @@ pub enum Action {
     Shot(PathBuf),
     Snapshot(PathBuf),
     Draw(bool),
+    Measure(Measure),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Measure {
+    Start { name: String, beside: Option<PathBuf> },
+    UntilPictured { name: String, seconds: f64 },
+    Seeks { name: String, at: Vec<f64>, seconds: f64 },
+    Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
+    Play { name: String, speeds: Vec<u8>, from: f64, seconds: f64 },
 }
 
 pub const CONFINED: &str = "A script step only touches files under the data folder or the scratch folder its script names first";
@@ -152,7 +167,8 @@ impl Action {
             | Action::Resize(_)
             | Action::Shot(_)
             | Action::Snapshot(_)
-            | Action::Draw(_) => None,
+            | Action::Draw(_)
+            | Action::Measure(_) => None,
         }
     }
 }
@@ -234,6 +250,11 @@ pub fn action(step: Step) -> Result<Action, String> {
         Step::MoveBy { dx, dy } => Action::MoveBy { dx, dy },
         Step::UpHere => Action::UpHere,
         Step::Draw(on) => Action::Draw(on),
+        Step::Measure { name, beside } => Action::Measure(Measure::Start { name, beside }),
+        Step::UntilPictured { name, seconds } => Action::Measure(Measure::UntilPictured { name, seconds }),
+        Step::Seeks { name, at, seconds } => Action::Measure(Measure::Seeks { name, at, seconds }),
+        Step::Drag { name, sweeps, seconds } => Action::Measure(Measure::Drag { name, sweeps, seconds }),
+        Step::Play { name, speeds, from, seconds } => Action::Measure(Measure::Play { name, speeds, from, seconds }),
         Step::Wheel { x, y, dx, dy, unit } => {
             let unit = match unit.unwrap_or(WheelUnit::Point) {
                 WheelUnit::Point => egui::MouseWheelUnit::Point,

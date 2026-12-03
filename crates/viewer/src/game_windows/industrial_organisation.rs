@@ -4629,7 +4629,7 @@ pub fn render(
     })?;
 
     let frame = service.frame_at(
-        source,
+        source.replay_ref(),
         &request,
         admitted_gen,
         branch_id,

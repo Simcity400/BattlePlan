@@ -113,6 +113,17 @@ fn write_segments_with_facts(
     segments: &[Vec<Record>],
     tables: engine_executable::executable_tables::Tables,
 ) {
+    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), campaign.into(), segments).unwrap();
+    write_replay_with_facts(path, options, identity, &replay, tables);
+}
+
+fn write_replay_with_facts(
+    path: &std::path::Path,
+    options: &crate::products::ContentOptions,
+    identity: &replay_data::identity::Identity,
+    replay: &replay::campaign::Replay,
+    tables: engine_executable::executable_tables::Tables,
+) {
     let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
         game_dir: options.options.game_dir.clone(),
         user_dir: options.options.user_dir.clone(),
@@ -132,7 +143,6 @@ fn write_segments_with_facts(
         content_reader_key_names::equipment_facts::gather,
     )
     .unwrap();
-    let replay = replay::campaign::Replay::from_records(recorder_derive::writers(), campaign.into(), segments).unwrap();
     std::fs::write(path, replay.bytes()).unwrap();
     replay::campaign::writer::revise(
         path,
@@ -297,6 +307,104 @@ pub fn recording_with_facts_sessions(
         .collect();
     let path = root.join("campaign.battleplan");
     write_segments_with_facts(&path, &options, &identity, CAMPAIGN, &segments, recorded_tables());
+    path
+}
+
+pub const SYNTHETIC_FIRST_HOUR: i32 = 1936 * 365 * 24;
+
+pub fn synthetic_tag(at: u32) -> String {
+    let letter = char::from(b'A' + u8::try_from(at / 100 % 26).unwrap_or(0));
+    format!("{letter}{:02}", at % 100)
+}
+
+pub fn countries_recording(root: &std::path::Path, countries: u32, hours: i32) -> std::path::PathBuf {
+    use replay_data::rows::{
+        CampaignRow, CountryAppearanceRow, CountryFactoriesRow, CountryLinkRow, CountryRow, PoliticalPartyRow, PoliticsRow,
+        Recorded, RowCodec, TableId,
+    };
+    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    use replay_journal::synthetic::{Input, Sample, Synthetic};
+
+    fn put<R: RowCodec>(synthetic: &mut Synthetic, table: TableId, rows: &[R], changed: bool) -> std::io::Result<()> {
+        let (read, sample) = (true, Sample::FromReadBit);
+        synthetic.table(table, if changed { Input::Snapshot { rows, partial: None, read, sample } } else { Input::Same { read, sample } })
+    }
+
+    game::enter();
+    let names: String = (0..countries).map(|at| format!(" {}:0 \"Synthetic {at}\"\n", synthetic_tag(at))).collect();
+    let localisation = format!("\u{feff}l_english:\n{names}");
+    let (options, mut identity) = game_folder(root, &[("localisation/english/zz_synthetic_l_english.yml", &localisation)]);
+    identity.verification = replay_data::identity::Verification::Verified { launcher: Default::default(), memory: Default::default() };
+    let mut session = session(1);
+    session.identity = identity.clone();
+    let first = SYNTHETIC_FIRST_HOUR;
+    let branch = BranchStart { id: 1, session: 1, loaded_hour: None, first_hour: first, parent: Parentage::Unknown, reason: BranchReason::SessionStart };
+    let id = |at: u32| 10_000 + at;
+    let tags: Vec<Vec<u8>> = (0..countries).map(|at| synthetic_tag(at).into_bytes()).collect();
+    let campaign = vec![CampaignRow { id: CAMPAIGN.into() }];
+    let links: Vec<CountryLinkRow> = (0..countries).map(|at| CountryLinkRow { id: id(at), canonical_slot: at }).collect();
+    let appearance: Vec<CountryAppearanceRow> = (0..countries)
+        .map(|at| {
+            let shade = |k: u32| ((at * k) % 97) as f32 / 97.0;
+            CountryAppearanceRow {
+                country: id(at),
+                red: shade(13).to_bits(),
+                green: shade(29).to_bits(),
+                blue: shade(53).to_bits(),
+                name_tag: Vec::new(),
+                original_tag: Recorded::Value(None),
+                original_tag_reference: Recorded::Value(Some(0)),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let politics: Vec<PoliticsRow> = (0..countries).map(|at| PoliticsRow { country: id(at), ruling_party: Some(1), ..Default::default() }).collect();
+    let parties: Vec<PoliticalPartyRow> = (0..countries)
+        .map(|at| PoliticalPartyRow { country: id(at), id: 1, is_ruling: 1, token: if at % 2 == 0 { b"zeal".to_vec() } else { b"calm".to_vec() }, ..Default::default() })
+        .collect();
+    let daily = |day: i64| {
+        let countries_rows: Vec<CountryRow> = (0..countries)
+            .map(|at| CountryRow {
+                border_land_doctrine_level: Recorded::Value(None),
+                id: id(at),
+                canonical_slot: at,
+                tag: tags[at as usize].clone(),
+                political_power_raw: Some((day * 7 + i64::from(at)) % 50_000 * 1_000),
+                ..Default::default()
+            })
+            .collect();
+        let factories: Vec<CountryFactoriesRow> = (0..countries)
+            .map(|at| {
+                let week = (day + i64::from(at % 7)) / 7;
+                CountryFactoriesRow {
+                    country: id(at),
+                    military_total_raw: (5 + (week + i64::from(at)) % 120) * 100_000,
+                    civilian_total_raw: (10 + (week / 2 + i64::from(at)) % 90) * 100_000,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        (countries_rows, factories)
+    };
+    let mut today = daily(0);
+    let replay = replay::campaign::Replay::from_synthetic_runs(recorder_derive::writers(), CAMPAIGN.into(), session, branch, &[first..=first + hours - 1], |synthetic, hour| {
+        let at = hour - first;
+        let opening = at == 0;
+        let dawn = at % 24 == 0;
+        if dawn && !opening {
+            today = daily(i64::from(at / 24));
+        }
+        put(synthetic, TableId::Campaign, &campaign, opening)?;
+        put(synthetic, TableId::CountryLinks, &links, opening)?;
+        put(synthetic, TableId::CountryAppearance, &appearance, opening)?;
+        put(synthetic, TableId::Politics, &politics, opening)?;
+        put(synthetic, TableId::PoliticalParties, &parties, opening)?;
+        put(synthetic, TableId::Countries, &today.0, dawn)?;
+        put(synthetic, TableId::CountryFactories, &today.1, dawn)
+    })
+    .unwrap();
+    let path = root.join(format!("synthetic-{countries}-countries-{hours}-hours.battleplan"));
+    write_replay_with_facts(&path, &options, &identity, &replay, recorded_tables());
     path
 }
 

@@ -66,7 +66,7 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
     let pad = tokens.space.get(SpaceRole::Sm);
     let mut b = SceneBuilder::new();
     let frame = Rect::new(0.0, 0.0, w, h);
-    b.rect(Key::of("detail panel"), frame, &RectStyle::fill(ink(ColourRole::GlassPanelFlat)).radius(pad).stroke(ppp.max(1.0), ink(ColourRole::HairlineStrong)));
+    super::panel(&mut b, Key::of("detail panel"), frame, pad, ppp.max(1.0), tokens);
     b.rect(Key::of("detail header"), Rect::new(0.0, 0.0, w, header), &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));
     let close = Rect::new(w - header, 0.0, w, header);
     let title_style = tokens.type_scale.get(TypeRole::BodyStrong);

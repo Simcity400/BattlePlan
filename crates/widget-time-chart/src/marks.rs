@@ -2,6 +2,7 @@ use scene_marks::{Area, AreaPaint, BandEdges, BandStyle, ClipId, Color, Key, Nod
 use scene_style::RadiusRole;
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
+use widget_core::states::{Nothing, nothing};
 use widget_core::model::series::{Summary, flag};
 use widget_core::paint::{LegendEntry, hatch, legend};
 use widget_core::{Drawn, Fade, Out, Projection, Shown, Stack, StackItem, Window};
@@ -225,6 +226,11 @@ fn tlabel_key(hour: i32) -> Key {
 }
 
 pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    if l.lines.is_empty() && l.gaps.is_empty() {
+        let said = Nothing { said: model.spec().empty.as_deref(), detail: None, ranked: false };
+        nothing("time-chart", model.hour(), &said, (&[], &[]), l.body, cx, out);
+        return;
+    }
     let slots = declare_all(l, cx, out);
     let plot = l.plot;
     let stamps = &l.stamps;

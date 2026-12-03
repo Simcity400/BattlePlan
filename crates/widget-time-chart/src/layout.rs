@@ -769,7 +769,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         })
         .collect::<Vec<GapPlace>>();
     let (lo, hi) = (model.hour_of(window.0.max(0.0).floor() as u64), model.hour_of(window.1.max(0.0).ceil() as u64).min(model.hour()));
-    let unread = (gaps.is_empty() && !keys.iter().any(|k| model.shows(k, lo, hi))).then(|| {
+    let unread = (!keys.is_empty() && gaps.is_empty() && !keys.iter().any(|k| model.shows(k, lo, hi))).then(|| {
         let reason = widget_core::value::Reason::new(crate::facts::UNREAD).expect("a fixed reason");
         prior.as_ref().and_then(|p| p.layout.unread.clone()).unwrap_or_else(|| cx.shape(&formatted(&Value::NotRecorded(reason), model).drawn, TypeRole::Micro, None))
     });

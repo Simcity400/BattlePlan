@@ -207,11 +207,11 @@ impl SinkingsFold {
                     Ok(Some(localised)) => known_text(&localised, CLASS_MISSING),
                     Ok(None) => match recorded {
                         Some(text) => partial_text(&text, SUB_UNIT_FALLBACK),
-                        None => partial_text(spelling, &format!("The recording holds no localised name for ship class {spelling}")),
+                        None => TextValue::NotRecorded(reason("This recording holds no localised name for this ship class.")),
                     },
                     Err(why) => match recorded {
                         Some(text) => partial_text(&text, &why),
-                        None => partial_text(spelling, &why),
+                        None => TextValue::NotRecorded(reason(&why)),
                     },
                 };
                 (label, art)
