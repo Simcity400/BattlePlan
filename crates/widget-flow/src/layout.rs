@@ -381,6 +381,7 @@ struct Label<'a> {
     tag: Option<&'a str>,
     use_tags: bool,
     figure: Formatted,
+    amount: Option<(widget_core::Fixed, &'a widget_core::Format)>,
     art: Option<&'a Art>,
     muted: bool,
 }
@@ -395,7 +396,18 @@ fn label(pen: &mut Pen<'_, '_>, side: Side, bar_x: f32, row: (f32, f32), room: f
     let room_beside = |figure: &ShapedText| (avail - figure.width).max(0.0);
     let figure = {
         let raw = cx.shape(&figure_text(&l.figure), st.figure_font, None);
-        if raw.width <= fig_max { raw } else { cx.fit_label(&figure_text(&l.figure), st.figure_font, fig_max) }
+        if raw.width <= fig_max || l.figure.look.is_missing() {
+            raw
+        } else {
+            let mut shortest = raw;
+            for form in l.amount.map(|(value, format)| widget_core::format::shorter_forms(value, format)).unwrap_or_default() {
+                shortest = cx.shape(&form, st.figure_font, None);
+                if shortest.width <= fig_max {
+                    break;
+                }
+            }
+            shortest
+        }
     };
     let name_room = room_beside(&figure);
     let name_ink = if l.muted { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
@@ -505,6 +517,8 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
         Unaccounted::None => {}
     }
     let m = c.model;
+    let format = crate::facts::format_of(m, c.cols);
+    let mut amount = read.figure.measured().map(|value| (value, &format));
     let (name, tag, art, spoken, printed) = match &e.end {
         End::Others(_) => {
             let label_text = others_label(m, e.members.len());
@@ -525,6 +539,8 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             let j = m.nodes.position(k).expect("a planned node");
             let f = compose_node(m, c.cols, c.ix, j);
             let printed = f.figure().text().clone();
+            let figure_format = f.figure().format();
+            amount = f.figure().value().measured().map(|value| (value, figure_format));
             let art = if e.side == Side::Centre { None } else { f.art };
             let mut facts = f;
             facts.unshown = art.and_then(|a| unshown(a, cx)).into_iter().collect();
@@ -549,7 +565,7 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             x,
             row,
             c.columns.label_room(e.side),
-            &Label { name: name.clone(), tag, use_tags: c.columns.use_tags(e.side), figure: printed.clone(), art, muted: muted || name.look.is_missing() },
+            &Label { name: name.clone(), tag, use_tags: c.columns.use_tags(e.side), figure: printed.clone(), amount, art, muted: muted || name.look.is_missing() },
         );
     }
     let slot = Rect::new(

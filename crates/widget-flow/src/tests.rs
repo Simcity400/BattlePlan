@@ -1422,6 +1422,41 @@ fn a_growing_unattributed_share_paints_the_rest_of_the_pickable_ribbon() {
 }
 
 #[test]
+fn a_figure_without_room_takes_a_shorter_form_and_is_never_cut() {
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let format = Format::Number(widget_core::NumberFormat::new(5));
+    let amount = |raw: i128| Fixed::new(raw, 5).unwrap();
+    assert_eq!(widget_core::format::shorter_forms(amount(83_321_047), &format), ["833.2104", "833.21", "833.2", "833"], "each shorter form drops decimals, never rounds up");
+    let mut b = FlowBuilder::bipartite(1, "Trade", format);
+    for (key, name, tag) in [("l:usa", "United States", "USA"), ("l:sov", "Soviet Union", "SOV"), ("l:chi", "China", "CHI")] {
+        b.node(key, Side::Left, Who::named(name)).country(text(tag));
+    }
+    b.node("r:raj", Side::Right, Who::named("British Raj")).country(text("RAJ"));
+    b.edge("l:usa", "r:raj", Value::known(amount(83_321_047)));
+    b.edge("l:sov", "r:raj", Value::known(amount(28_702_431)));
+    b.edge("l:chi", "r:raj", Value::known(amount(19_402_455)));
+    let mut p = panel((330.0, 220.0));
+    p.set_model(b.build().unwrap(), None);
+    p.rebuild(&cx, Fades::NONE);
+    let l = p.layout().unwrap();
+    for (key, exact) in [("l:usa", "833.21047"), ("l:sov", "287.02431"), ("l:chi", "194.02455")] {
+        let drawn: Vec<String> = placed(l, &node(key))
+            .marks
+            .iter()
+            .filter_map(|mk| match mk {
+                Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+                _ => None,
+            })
+            .collect();
+        let whole = exact.split('.').next().unwrap();
+        let figure = drawn.iter().find(|s| s.starts_with(whole)).unwrap_or_else(|| panic!("{key} draws its figure: {drawn:?}"));
+        assert!(!figure.contains('…') && exact.starts_with(figure.as_str()), "{key} draws a shorter exact form of {exact}, never a cut one: {drawn:?}");
+        assert_eq!(placed(l, &node(key)).sem.printed, exact, "the exact figure stays with the node for its hover and speech");
+    }
+}
+
+#[test]
 fn flow_expands_label_columns_and_falls_back_to_country_tags_per_side_with_full_accessible_name() {
     let kit = Kit::new();
     let cx = kit.cx();

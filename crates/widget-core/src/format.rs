@@ -732,6 +732,36 @@ pub fn format_compact(value: Fixed, format: &Format) -> Result<Compact, FormatEr
     })
 }
 
+pub fn shorter_forms(value: Fixed, format: &Format) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Format::Number(number) = format
+        && number.percent == Percent::No
+    {
+        let decimal = Decimal::of(value);
+        let suffix = number.suffix();
+        for decimals in (0..usize::from(number.decimals)).rev() {
+            candidates.push(render(decimal.cut(decimals), Style { decimals, fixed: number.fixed, signed: number.signed, percent: false, suffix: &suffix }));
+        }
+    }
+    if let Ok(compact) = format_compact(value, format)
+        && compact.compacted
+    {
+        candidates.push(compact.text);
+    }
+    let mut longest = format_shown(value, format).map_or(usize::MAX, |shown| shown.chars().count());
+    candidates
+        .into_iter()
+        .filter(|form| {
+            let length = form.chars().count();
+            let shorter = length < longest;
+            if shorter {
+                longest = length;
+            }
+            shorter
+        })
+        .collect()
+}
+
 fn met(reason: &Reason, options: &FormatOptions<'_>) {
     crate::missing::met_reason(reason, None);
     if let Some(figure) = options.figure {
