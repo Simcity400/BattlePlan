@@ -11,7 +11,8 @@ doctest = false
 
 [features]
 default = ["recording"]
-recording = ["dep:recorder-derive-framework", "dep:recorder-forms", "dep:recording", "dep:recording-facts", "dep:recording-format", "dep:recording-writer", "dep:replay-journal", "replay-capture-spool/journal", "replay-journal/recording"]
+recorded = ["dep:recording", "dep:recording-format", "dep:recording-writer"]
+recording = ["recorded", "dep:recorder-derive-framework", "dep:recorder-forms", "dep:recording-facts", "dep:replay-journal", "replay-capture-spool/journal", "replay-journal/recording"]
 test-support = ["recording", "replay-journal/test-support", "replay-frame/test-support"]
 
 [dependencies]
@@ -74,7 +75,7 @@ engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recording", "test-support"] }
+replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
@@ -100,7 +101,7 @@ engagement-fold = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
-replay = { workspace = true, features = ["default", "recording", "test-support"] }
+replay = { workspace = true, features = ["default", "recorded", "recording", "test-support"] }
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
