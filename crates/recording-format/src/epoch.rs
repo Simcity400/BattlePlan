@@ -221,6 +221,9 @@ impl Epoch {
         let keys = bytes.count()?;
         let count = bytes.count()?;
         let snapshot_bytes = bytes.count()?;
+        if keys > snapshot_bytes.saturating_mul(CHUNK).saturating_add(CHUNK) || count > bytes.remaining().saturating_mul(8) {
+            return Err(Refused::damaged("an epoch", "counts more keys or changes than its bytes can hold"));
+        }
         let mut epoch = Epoch {
             kind,
             first,
@@ -326,6 +329,9 @@ impl Epoch {
             let at = Hour::try_from(hour).map_err(|_| bad("names an hour out of range"))?;
             if at <= self.first || at > self.last {
                 return Err(bad("holds a change outside its epoch"));
+            }
+            if self.changes.hours.len() + held > count {
+                return Err(bad("holds more changes than its entry"));
             }
             self.changes.hours.extend(std::iter::repeat_n(at, held));
         }

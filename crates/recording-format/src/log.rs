@@ -271,7 +271,7 @@ impl LogBlockWriter {
         self.born.push(hour);
         self.keys.push(key);
         for (field, column) in self.cells.iter_mut().enumerate() {
-            column.push(cells.get(field).map_or(OwnedCell::Unrecorded, Cell::to_owned));
+            column.push(cells.get(field).map_or(OwnedCell::Unrecorded, Cell::owned));
         }
         self.first_row + self.born.len() as u64 - 1
     }
@@ -311,7 +311,7 @@ impl AmendWriter {
 
     pub fn push(&mut self, hour: Hour, row: u64, field: u16, cell: Cell<'_>) {
         debug_assert!(self.entries.last().is_none_or(|&(last, ..)| last <= hour), "amendments arrive in hour order");
-        self.entries.push((hour, row, field, cell.to_owned()));
+        self.entries.push((hour, row, field, cell.owned()));
     }
 
     pub fn span(&self) -> Option<(Hour, Hour, u64, u64)> {

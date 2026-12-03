@@ -95,7 +95,7 @@ impl Extent {
         })
     }
 
-    pub fn read_from(&self, file: &(impl ReadAt + ?Sized), committed: u64) -> Result<Vec<u8>, Refused> {
+    pub fn read_from<R: ReadAt + ?Sized>(&self, file: &R, committed: u64) -> Result<Vec<u8>, Refused> {
         if self.offset < HEADER_BYTES as u64 || self.end() > committed {
             return Err(Refused::damaged("an extent", format!("at {} lies outside the committed file", self.offset)));
         }
@@ -159,7 +159,7 @@ pub fn read_footer(bytes: &[u8; FOOTER_BYTES], end: u64) -> Option<Footer> {
     fits.then_some(Footer { root, stored, digest, end })
 }
 
-pub fn last_footer(file: &(impl ReadAt + ?Sized)) -> Result<(Footer, Vec<u8>), Refused> {
+pub fn last_footer<R: ReadAt + ?Sized>(file: &R) -> Result<(Footer, Vec<u8>), Refused> {
     const WINDOW: u64 = 1 << 16;
     let length = file.len()?;
     let lowest = (HEADER_BYTES + FOOTER_BYTES) as u64;
@@ -191,7 +191,7 @@ pub fn last_footer(file: &(impl ReadAt + ?Sized)) -> Result<(Footer, Vec<u8>), R
     Err(Refused::NoRevision)
 }
 
-fn verified_root(file: &(impl ReadAt + ?Sized), footer: &Footer) -> Result<Option<Vec<u8>>, Refused> {
+fn verified_root<R: ReadAt + ?Sized>(file: &R, footer: &Footer) -> Result<Option<Vec<u8>>, Refused> {
     let Ok(stored) = usize::try_from(footer.stored) else { return Ok(None) };
     let mut root = vec![0; stored];
     file.read_at(footer.root, &mut root)?;

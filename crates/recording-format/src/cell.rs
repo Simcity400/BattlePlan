@@ -96,7 +96,7 @@ impl<'a> Cell<'a> {
         }
     }
 
-    pub fn to_owned(&self) -> OwnedCell {
+    pub fn owned(&self) -> OwnedCell {
         match *self {
             Cell::Value(Value::Number(value)) => OwnedCell::Number(value),
             Cell::Value(Value::Bytes(value)) => OwnedCell::Bytes(value.to_vec()),
