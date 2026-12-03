@@ -1,4 +1,4 @@
-use std::io;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -10,14 +10,14 @@ use dataset::stream::{Dark, Kind, StreamDataset};
 use dataset::{Instance, Registration};
 use recorder_forms::back::{self, Route};
 use recorder_forms::decl::Decl;
-use recorder_forms::windows::{self as forms, Walk};
+use recorder_forms::windows::{self as forms, Timeline};
 use recording::{ColumnId, Field, FormId, Keys, TableId};
 use timeline::Span;
 use views::{Base, Gain, Scope, Slice, Window};
 
-use crate::live::{Generation, NOT_LIVE, Place, Refusal, SeriesOf};
+use crate::live::{Generation, NOT_LIVE, Refusal, SeriesOf};
 use crate::on_reader::{OnReader, refusal};
-use crate::windows::{Buckets, Charted, Coverage, Entries, Series, Shut, entries_of, one, pieces_of, shape};
+use crate::windows::{Buckets, Charted, Coverage, Kind as PieceKind, Series, Shut, pieces_of, shape, shown};
 
 pub const OUTPUT_NOT_STORED: &str = "stream output not stored";
 
@@ -147,7 +147,7 @@ impl Buckets for FromForm<'_> {
             return Ok(None);
         }
         let closed = chart_read::closed_of(span, from, &timeline, shift, buckets.clone()).map_err(|why| format!("{} could not be read: {why}", self.name))?;
-        Ok(Some(closed.into_iter().zip(buckets).map(|(read, bucket)| (read, coverage_of(&timeline, start(bucket), start(bucket + 1) - 1))).collect()))
+        Ok(Some(closed.into_iter().zip(buckets).map(|(read, bucket)| (shown(read), coverage_of(&timeline, start(bucket), start(bucket + 1) - 1))).collect()))
     }
 
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
@@ -172,10 +172,126 @@ fn told(refusal: &recording::Refusal) -> String {
     }
 }
 
+fn number(cell: &recording::Cell<'_>) -> Option<i64> {
+    match *cell {
+        recording::Cell::Value(recording::Scalar::Int(value)) => Some(value),
+        recording::Cell::Value(recording::Scalar::Uint(value)) => i64::try_from(value).ok(),
+        recording::Cell::Value(recording::Scalar::Bool(value)) => Some(i64::from(value)),
+        _ => None,
+    }
+}
+
 impl FromReader<'_> {
     fn column(&self) -> Result<ColumnId, String> {
         let field = u16::try_from(self.series.source).map_err(|_| format!("{} charts a column this format cannot name", self.series.instance))?;
         Ok(ColumnId { table: TableId::from(self.series.table), field: Field::Value(field) })
+    }
+
+    fn held(&self, cell: &recording::Cell<'_>) -> Held {
+        match number(cell) {
+            Some(value) => Held::Value(value),
+            None => Held::Missing(Arc::clone(&self.series.unrecorded)),
+        }
+    }
+
+    fn timeline(&self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
+        let (on, series) = (self.on, self.series);
+        let unreadable = |why: &recording::Refusal| format!("{} could not be read: {}", series.instance, told(why));
+        let (reader, line) = (on.reader(), on.line());
+        let column = self.column()?;
+        let at = |hour: i32| recording::At { revision: reader.revision(), line: line.id, hour };
+        let standings = {
+            let mut batch = reader.batch(self.generation);
+            let slot = batch.standings(line, column.table, from..=through);
+            batch.run(None).take(slot)
+        };
+        let standings = match standings {
+            Ok(standings) => standings,
+            Err(recording::Refusal::Cancelled | recording::Refusal::Late) => return Ok(None),
+            Err(other) => return Err(unreadable(&other)),
+        };
+        let pieces = pieces_of(&standings, series.table);
+        let alive = ColumnId { table: column.table, field: Field::Alive };
+        let mut batch = reader.batch(self.generation);
+        let planned: Vec<_> = pieces
+            .iter()
+            .map(|piece| {
+                matches!(piece.kind, PieceKind::Read(_)).then(|| {
+                    let (first, last) = (at(piece.first), at(piece.last));
+                    let moves = (piece.last > piece.first).then(|| [batch.moves(&first, &last, alive), batch.moves(&first, &last, column)]);
+                    (batch.alive(&first, column.table, Keys::All), batch.column(&first, column, Keys::All), moves)
+                })
+            })
+            .collect();
+        let mut answers = batch.run(None);
+        let mut timeline = Timeline::default();
+        let refused = |why: recording::Refusal| match why {
+            recording::Refusal::Cancelled | recording::Refusal::Late => Ok(None),
+            other => Err(unreadable(&other)),
+        };
+        let mut cells: BTreeMap<u64, Held> = BTreeMap::new();
+        for (piece, asked) in pieces.iter().zip(planned) {
+            let Some((alive, values, moves)) = asked else {
+                if let PieceKind::Dark(dark) = &piece.kind {
+                    timeline.whole(piece.first, BTreeMap::from([(RECORDED, Held::Dark(dark.clone()))]));
+                }
+                continue;
+            };
+            let alive = match answers.take(alive) {
+                Ok(alive) => alive,
+                Err(why) => return refused(why),
+            };
+            let values = match answers.take(values) {
+                Ok(values) => values,
+                Err(why) => return refused(why),
+            };
+            cells.clear();
+            for (key, _) in alive.keys.iter() {
+                let line = key as u64;
+                if !series.skip.contains(&line) {
+                    cells.insert(line, self.held(&values.values.get(key)));
+                }
+            }
+            let mut now = cells.clone();
+            now.insert(RECORDED, Held::Value(1));
+            timeline.whole(piece.first, now);
+            let Some([lives, moved]) = moves else { continue };
+            let mut changes: Vec<(i32, usize, u64, recording::Cell<'static>)> = Vec::new();
+            for (at, slot) in [lives, moved].into_iter().enumerate() {
+                match answers.take(slot) {
+                    Ok(recording::Moves::Set(set)) => changes.extend(set.into_iter().map(|(hour, key, cell)| (hour, at, key as u64, cell))),
+                    Ok(recording::Moves::Whole(why)) => return Err(format!("{} moved as a whole ({why:?}) inside hours of one standing", series.instance)),
+                    Err(why) => return refused(why),
+                }
+            }
+            changes.retain(|(_, _, line, _)| !series.skip.contains(line));
+            changes.sort_by_key(|&(hour, at, ..)| (hour, at));
+            let mut next = 0;
+            while next < changes.len() {
+                let hour = changes[next].0;
+                let mut moved: Vec<(u64, Held)> = Vec::new();
+                while next < changes.len() && changes[next].0 == hour {
+                    let (_, at, line, cell) = &changes[next];
+                    match (*at, cell) {
+                        (0, recording::Cell::Absent) => {
+                            cells.remove(line);
+                        }
+                        (0, _) => {
+                            cells.entry(*line).or_insert_with(|| Held::Missing(Arc::clone(&series.unrecorded)));
+                        }
+                        (_, cell) => {
+                            if let Some(held) = cells.get_mut(line) {
+                                *held = self.held(cell);
+                            }
+                        }
+                    }
+                    moved.push((*line, cells.get(line).cloned().unwrap_or(Held::Absent)));
+                    next += 1;
+                }
+                timeline.put(hour, moved);
+            }
+        }
+        Ok(Some(timeline.finish()))
     }
 }
 
@@ -185,88 +301,27 @@ impl Buckets for FromReader<'_> {
     }
 
     fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<Vec<Shut>>, String> {
-        let (on, series) = (self.on, self.series);
-        let unreadable = |why: String| format!("{} could not be read: {why}", series.instance);
-        let first = self.span.first();
-        let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(first);
         if buckets.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let (reader, line) = (on.reader(), on.line());
-        let column = self.column()?;
-        let standings = {
-            let mut batch = reader.batch(self.generation);
-            let slot = batch.standings(line, column.table, start(buckets.start)..=start(buckets.end) - 1);
-            batch.run(None).take(slot)
-        };
-        let standings = match standings {
-            Ok(standings) => standings,
-            Err(recording::Refusal::Cancelled | recording::Refusal::Late) => return Ok(None),
-            Err(other) => return Err(unreadable(told(&other))),
-        };
-        let pieces = pieces_of(&standings, series.table);
-        let mut asked: Vec<(i32, i32, bool)> = Vec::new();
-        for bucket in buckets.clone() {
-            one(series, &pieces, start(bucket), start(bucket + 1) - 1, &mut |_: u32, lo: i32, hi: i32, single: bool| -> io::Result<Entries> {
-                asked.push((lo, hi, single));
-                Ok(Vec::new())
-            })
-            .map_err(|why| unreadable(why.to_string()))?;
-        }
+        let (span, instance) = (self.span, &self.series.instance);
+        let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
+        let through = start(buckets.end) - 1;
+        let from = chart_read::chunk_first(span, start(buckets.start)).ok_or_else(|| format!("{instance} asked a window outside its line"))?;
+        let Some(timeline) = self.timeline(from, through)? else { return Ok(None) };
+        self.on.counted(2, 0, 0);
         if !going() {
             return Ok(None);
         }
-        let answered: Vec<Entries> = {
-            let mut batch = reader.batch(self.generation);
-            let slots: Vec<_> = asked.iter().map(|&(lo, hi, _)| batch.window(line, column, Keys::All, lo..=hi, 1)).collect();
-            let mut answers = batch.run(None);
-            let mut out = Vec::with_capacity(asked.len());
-            for (slot, &(lo, hi, single)) in slots.into_iter().zip(&asked) {
-                match answers.take(slot) {
-                    Ok(read) => out.push(entries_of(&read, series, i64::from(hi) - i64::from(lo) + 1, single)),
-                    Err(recording::Refusal::Cancelled | recording::Refusal::Late) => return Ok(None),
-                    Err(other) => return Err(unreadable(told(&other))),
-                }
-            }
-            out
-        };
-        on.counted(2, 0, 0);
-        let mut read = answered.into_iter();
-        let mut out = Vec::new();
-        for bucket in buckets {
-            if !going() {
-                return Ok(None);
-            }
-            let mut next = |_: u32, _: i32, _: i32, _: bool| -> io::Result<Entries> { read.next().ok_or_else(|| io::Error::other("a part of the window was not read")) };
-            out.push(one(series, &pieces, start(bucket), start(bucket + 1) - 1, &mut next).map_err(|why| unreadable(why.to_string()))?);
-        }
-        Ok(Some(out))
+        let closed = chart_read::closed_of(span, from, &timeline, shift, buckets.clone()).map_err(|why| format!("{instance} could not be read: {why}"))?;
+        Ok(Some(closed.into_iter().zip(buckets).map(|(read, bucket)| (shown(read), coverage_of(&timeline, start(bucket), start(bucket + 1) - 1))).collect()))
     }
 
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
-        let (on, series) = (self.on, self.series);
-        let unreadable = |why: String| format!("{} could not be read: {why}", series.instance);
-        let registration = Registration::Stream(series.stream);
-        on.declare(&[registration]);
-        let mut walk = Walk::new(registration, &series.instance, on.facts(), on.reader());
-        for hour in from..=through {
-            let walked = match on.place(hour) {
-                Place::Recorded { .. } => {
-                    let mut batch = on.reader().batch(self.generation);
-                    let asks = walk.plan(&mut batch, &on.at(hour));
-                    let mut answers = batch.run(None);
-                    on.counted(1, 1, 1);
-                    walk.hour(&mut answers, asks, hour)
-                }
-                Place::Gap(_) => {
-                    on.counted(0, 0, 1);
-                    walk.gap(hour)
-                }
-                Place::Outside { .. } | Place::Beyond { .. } => return Err(unreadable(format!("hour {hour} of its open bucket is not on the line"))),
-            };
-            walked.map_err(|why| unreadable(told(&why)))?;
-        }
-        Ok(walk.walked())
+        let Some(timeline) = self.timeline(from, through)? else { return Err(format!("{} was cancelled", self.series.instance)) };
+        self.on.counted(2, 0, 0);
+        let (first, hours, state) = chart_read::walked_of(&timeline, from, through);
+        Ok(Walked { first, hours, state, standing: recording::Standing::Complete })
     }
 }
 

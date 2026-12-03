@@ -138,26 +138,6 @@ pub(crate) fn pieces_of(standings: &recording::Standings, table: TableId) -> Vec
         .collect()
 }
 
-pub(crate) fn entries_of(buckets: &recording::Buckets, series: &Series, hours: i64, single: bool) -> Entries {
-    let hours = u64::try_from(hours).unwrap_or(0);
-    buckets
-        .keys
-        .iter()
-        .enumerate()
-        .filter_map(|(at, &key)| {
-            let line = key as u64;
-            if series.skip.contains(&line) {
-                return None;
-            }
-            let summary = buckets.of_key(at).first()?.summary;
-            let valued = u64::from(summary.recorded);
-            let lived = valued + u64::from(summary.missing) + u64::from(summary.unrecorded);
-            let held = summary.values.filter(|_| valued > 0).map(|values| (values.first, values.last, values.min, values.max));
-            summed(series, line, held, valued, lived, hours, single)
-        })
-        .collect()
-}
-
 fn summed(series: &Series, line: u64, held: Option<(i64, i64, i64, i64)>, valued: u64, lived: u64, hours: u64, single: bool) -> Option<(u64, Sum, Held)> {
     if held.is_none() && lived == 0 {
         return None;
@@ -299,6 +279,11 @@ fn ranged(line: &Line<'_>, series: &Series, run: u32, first: i32, last: i32) -> 
 
 fn content(sum: &Sum) -> bool {
     sum.flags & !(flag::ABSENT | flag::BREAK_BEFORE | flag::BREAK_AFTER) != 0
+}
+
+pub(crate) fn shown(mut buckets: BTreeMap<u64, Bucket>) -> BTreeMap<u64, Bucket> {
+    buckets.retain(|_, bucket| content(&bucket.sum));
+    buckets
 }
 
 pub(crate) fn one(series: &Series, pieces: &[Piece], first: i32, last: i32, read: &mut Part<'_>) -> io::Result<(BTreeMap<u64, Bucket>, Coverage)> {
