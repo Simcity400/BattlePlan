@@ -412,7 +412,7 @@ impl Stream for ServiceRecord {
 
         let mut pending: Vec<((i32, u8, u64, u128), Vec<(u8, u64)>, Vec<Cell>)> = Vec::new();
 
-        let combat_keys: Vec<u128> = if rescan || combats.whole || combats.moved || battles.whole || battles.moved {
+        let combat_keys: Vec<u128> = if rescan || (combats.whole && !combats.resumed) || combats.moved || (battles.whole && !battles.resumed) || battles.moved {
             combats.rows().into_iter().map(|(_, k)| k).collect()
         } else {
             let mut set: BTreeSet<u128> = combats.touched().into_iter().map(|(_, k)| k).collect();
@@ -482,7 +482,7 @@ impl Stream for ServiceRecord {
             }
         }
 
-        if !rescan && !history.whole && !history.moved && !history.deleted().is_empty() {
+        if !rescan && (!history.whole || history.resumed) && !history.moved && !history.deleted().is_empty() {
             let available_summaries: BTreeSet<u64> = history
                 .rows()
                 .into_iter()
@@ -496,7 +496,7 @@ impl Stream for ServiceRecord {
                 }
             }
         }
-        let history_candidates: Vec<(u32, u128)> = if rescan || history.whole || history.moved { history.rows() } else { history.touched() };
+        let history_candidates: Vec<(u32, u128)> = if rescan || (history.whole && !history.resumed) || history.moved { history.rows() } else { history.touched() };
         for (slot, key) in history_candidates {
             let list = history_list(key);
             if list == HISTORY_SUMMARY {

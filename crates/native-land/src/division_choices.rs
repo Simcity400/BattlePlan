@@ -703,7 +703,7 @@ impl Fold for DivisionChoices {
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
 
         if divisions.complete() {
-            if divisions.whole {
+            if divisions.whole && !divisions.resumed {
                 let old_ids: Vec<u64> = self.active.keys().copied().collect();
                 self.active.clear();
                 self.by_template.clear();
@@ -730,7 +730,7 @@ impl Fold for DivisionChoices {
         }
 
         if history.complete() {
-            if history.whole {
+            if history.whole && !history.resumed {
                 self.medals.clear();
                 self.awards.clear();
                 for (slot, key) in history.rows() {
