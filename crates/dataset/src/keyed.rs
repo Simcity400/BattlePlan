@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use widget_core::model::{CodecError, Reader, RowKey, Writer};
@@ -177,7 +178,7 @@ pub enum Named {
 #[derive(Default)]
 pub struct Keyed {
     keys: Kept<u128, (Arc<str>, NameKey)>,
-    changed: Vec<RowKey>,
+    changed: BTreeSet<RowKey>,
 }
 
 fn row_hash(row: &RowKey) -> u128 {
@@ -201,7 +202,7 @@ impl Keyed {
             return;
         }
         self.keys.insert(hash, (Arc::clone(&row.0), key));
-        self.changed.push(row.clone());
+        self.changed.insert(row.clone());
     }
 
     pub fn get(&self, row: &RowKey) -> Option<&NameKey> {
@@ -209,10 +210,12 @@ impl Keyed {
     }
 
     pub fn take_changed(&mut self) -> Vec<RowKey> {
-        let mut changed = std::mem::take(&mut self.changed);
-        changed.sort_unstable();
-        changed.dedup();
-        changed
+        std::mem::take(&mut self.changed).into_iter().collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.keys.clear();
+        self.changed.clear();
     }
 
     pub fn forget(&mut self, row: &RowKey) {

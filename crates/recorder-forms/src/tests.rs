@@ -725,7 +725,7 @@ impl Lab {
                 dataset.writer = Writer::Log(taken);
             }
             let Writer::Log(log) = &mut dataset.writer else { panic!("the service record is a log") };
-            log.hour(&mut tables(&mut self.writer, id), now, &dataset::log::encoded(entries))?;
+            log.hour(&mut tables(&mut self.writer, id), now, &dataset::log::encoded(entries), None)?;
             self.writer.end_hour(id, now)?;
         }
         self.writer.finish_run(id).map(drop)

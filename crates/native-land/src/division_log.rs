@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dataset::definitions::{Definitions, ProvinceNameQuery};
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
 use dataset::log::{Birth, LogOut};
+use dataset::keyed::NameKey;
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
@@ -138,10 +139,112 @@ pub struct PlaceTables<'a> {
     pub state_owner_col: usize,
 }
 
-pub fn resolve_place(province: Option<u32>, tables: &PlaceTables<'_>, names: &Names, definitions: &Definitions) -> TextValue {
-    let Some(province) = province.filter(|&p| p != 0) else {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaceQuery {
+    province: u32,
+    rename: Option<Vec<u8>>,
+    vp_tag: Option<String>,
+    state: Option<u32>,
+    state_custom: Option<Vec<u8>>,
+    state_owner: Option<Vec<u8>>,
+    provinces_refusal: Option<String>,
+}
+
+const NONE: u8 = 0;
+
+fn bytes_key(bytes: Option<&[u8]>) -> NameKey {
+    bytes.map_or(NameKey::Code(NONE), |bytes| NameKey::Bytes(bytes.into()))
+}
+
+fn text_key(text: Option<&str>) -> NameKey {
+    text.map_or(NameKey::Code(NONE), |text| NameKey::Recorded(Arc::from(text)))
+}
+
+fn number_key(number: Option<u32>) -> NameKey {
+    number.map_or(NameKey::Code(NONE), |number| NameKey::Id(u64::from(number)))
+}
+
+fn kept_bytes(key: &NameKey) -> Option<Option<Vec<u8>>> {
+    match key {
+        NameKey::Code(NONE) => Some(None),
+        NameKey::Bytes(bytes) => Some(Some(bytes.to_vec())),
+        _ => None,
+    }
+}
+
+fn kept_text(key: &NameKey) -> Option<Option<String>> {
+    match key {
+        NameKey::Code(NONE) => Some(None),
+        NameKey::Recorded(text) => Some(Some(text.to_string())),
+        _ => None,
+    }
+}
+
+fn kept_number(key: &NameKey) -> Option<Option<u32>> {
+    match key {
+        NameKey::Code(NONE) => Some(None),
+        NameKey::Id(number) => u32::try_from(*number).ok().map(Some),
+        _ => None,
+    }
+}
+
+pub fn place_key(query: Option<&PlaceQuery>) -> NameKey {
+    let Some(query) = query else { return NameKey::Code(NONE) };
+    NameKey::List(vec![
+        NameKey::Id(u64::from(query.province)),
+        bytes_key(query.rename.as_deref()),
+        text_key(query.vp_tag.as_deref()),
+        number_key(query.state),
+        bytes_key(query.state_custom.as_deref()),
+        bytes_key(query.state_owner.as_deref()),
+        text_key(query.provinces_refusal.as_deref()),
+    ])
+}
+
+pub fn place_of_key(key: &NameKey) -> Option<Option<PlaceQuery>> {
+    match key {
+        NameKey::Code(NONE) => Some(None),
+        NameKey::List(parts) => match parts.as_slice() {
+            [NameKey::Id(province), rename, vp_tag, state, custom, owner, refusal] => Some(Some(PlaceQuery {
+                province: u32::try_from(*province).ok()?,
+                rename: kept_bytes(rename)?,
+                vp_tag: kept_text(vp_tag)?,
+                state: kept_number(state)?,
+                state_custom: kept_bytes(custom)?,
+                state_owner: kept_bytes(owner)?,
+                provinces_refusal: kept_text(refusal)?,
+            })),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn place_name(query: Option<&PlaceQuery>, names: &Names, definitions: &Definitions) -> TextValue {
+    let Some(query) = query else {
         return TextValue::NotRecorded(reason(NO_PLACE));
     };
+    dataset::definitions::province_name(
+        ProvinceNameQuery {
+            province: query.province,
+            rename: query.rename.as_deref(),
+            vp_tag: query.vp_tag.as_deref(),
+            state: query.state,
+            state_custom: query.state_custom.as_deref(),
+            state_owner: query.state_owner.as_deref(),
+            provinces_refusal: query.provinces_refusal.as_deref(),
+        },
+        names,
+        definitions,
+    )
+}
+
+pub fn resolve_place(province: Option<u32>, tables: &PlaceTables<'_>, names: &Names, definitions: &Definitions) -> TextValue {
+    place_name(place_query(province, tables).as_ref(), names, definitions)
+}
+
+pub fn place_query(province: Option<u32>, tables: &PlaceTables<'_>) -> Option<PlaceQuery> {
+    let province = province.filter(|&p| p != 0)?;
     let rename = tables
         .province_names
         .complete()
@@ -187,19 +290,15 @@ pub fn resolve_place(province: Option<u32>, tables: &PlaceTables<'_>, names: &Na
         (None, None, None)
     };
     let provinces_refusal = (!tables.provinces.complete()).then(|| tables.provinces.refusal(TableId::Provinces));
-    dataset::definitions::province_name(
-        ProvinceNameQuery {
-            province,
-            rename,
-            vp_tag,
-            state,
-            state_custom,
-            state_owner,
-            provinces_refusal: provinces_refusal.as_deref(),
-        },
-        names,
-        definitions,
-    )
+    Some(PlaceQuery {
+        province,
+        rename: rename.map(<[u8]>::to_vec),
+        vp_tag: vp_tag.map(str::to_owned),
+        state,
+        state_custom: state_custom.map(<[u8]>::to_vec),
+        state_owner: state_owner.map(<[u8]>::to_vec),
+        provinces_refusal,
+    })
 }
 
 fn division_name(
