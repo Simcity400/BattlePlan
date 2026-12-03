@@ -720,7 +720,15 @@ impl LiveWriter {
     fn take_up(&mut self) -> io::Result<()> {
         let file = super::writer::open_for_writing(&held(), &self.path)?;
         let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(&self.path)?);
-        let recording = RecordingFile::open(read)?;
+        let recording = match RecordingFile::open(read) {
+            Ok(recording) => recording,
+            Err(recording_format::Refused::NoRevision) => {
+                drop(file);
+                fs::remove_file(&self.path)?;
+                return Ok(());
+            }
+            Err(refused) => return Err(refused.into()),
+        };
         let length = recording.revision().length;
         file.set_len(length)?;
         let (records, runs) = read_records(&recording)?;
@@ -938,13 +946,16 @@ impl LiveWriter {
                 source.advance();
                 continue;
             }
+            let ends_segment = matches!(record, Record::Next | Record::Finish { .. });
             let taken = self.take(record, host)?;
             match taken {
                 Taken::Waits(asked) => return Ok(Progress::Undecided(asked)),
                 Taken::AwaitsFacts => return Ok(Progress::AwaitsFacts),
                 Taken::Moved => {
                     source.advance();
-                    self.read += 1;
+                    if !ends_segment {
+                        self.read += 1;
+                    }
                 }
                 Taken::Settled => {
                     source.advance();
@@ -1375,6 +1386,9 @@ impl LiveWriter {
         let at = self.position();
         self.finished = finish.is_some();
         self.publish(host, at, false)?;
+        if self.finished {
+            self.file = None;
+        }
         Ok(match finish {
             Some(_) => Taken::Finished,
             None => Taken::Settled,
