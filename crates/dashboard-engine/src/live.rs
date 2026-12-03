@@ -326,6 +326,7 @@ impl Live {
                         charted
                     }
                     Windowed::Log(decl, registration) => crate::reader_windows::log(on, decl, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
+                    Windowed::Raw(registration) => crate::reader_windows::raw_log(on, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
                     Windowed::Spans(registration) => crate::reader_windows::history(on, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
                 };
                 let charted = match charted {

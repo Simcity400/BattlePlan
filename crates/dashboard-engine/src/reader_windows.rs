@@ -16,7 +16,7 @@ use recording::{ColumnId, Field, FormId, Keys, TableId};
 use timeline::Span;
 use views::{Base, Gain, Scope, Slice, Window};
 
-use crate::live::{Generation, NOT_LIVE, Refusal, SeriesOf};
+use crate::live::{Generation, NOT_LIVE, Refusal, SeriesOf, UNREADABLE};
 use crate::on_reader::{OnReader, refusal};
 use crate::windows::{Buckets, Charted, Coverage, Kind as PieceKind, Piece, Shut, pieces_of, shape, shown};
 
@@ -30,6 +30,7 @@ pub(crate) enum Windowed {
     Chart(CountrySeries),
     Form(Registration),
     Log(&'static Decl, Registration),
+    Raw(Registration),
     Spans(Registration),
 }
 
@@ -65,6 +66,10 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
             None => match (stream, recorder_forms::decl::written_of(name), &scope.log) {
                 (Some(Kind::Series), Some(_), None) => Ok(Windowed::Form(registration)),
                 (Some(Kind::History), Some(_), None) => Ok(Windowed::Spans(registration)),
+                (Some(Kind::Log), Some(decl), Some(ask)) if matches!(decl.shape, recorder_forms::decl::Shape::Counts) => match ask.filter {
+                    Some(_) => Err(refused(forms::FILTER_NOT_STORED, format!("{instance} is read through a filter, and the recording keeps no count of a log's occurrences by the value filtered on"))),
+                    None => Ok(Windowed::Raw(registration)),
+                },
                 (Some(Kind::Log), Some(decl), Some(ask)) => {
                     back::names_resolve(decl, registration).map_err(refusal)?;
                     match ask.filter {
@@ -340,28 +345,6 @@ fn joint<'p>(sets: &[&'p [Piece]]) -> Vec<(i32, i32, Vec<&'p PieceKind>)> {
 }
 
 impl FromReader<'_> {
-    fn light(&self, kinds: &[&PieceKind]) -> Option<Dark> {
-        let dark = |kind: &PieceKind| match kind {
-            PieceKind::Dark(dark) => Some(dark.clone()),
-            PieceKind::Read(_) => None,
-        };
-        let holders = |kind: &PieceKind| {
-            dark(kind).map(|dark| match dark {
-                Dark::Blind(why) => Dark::Blind(Arc::from(Holding::refusal(&why))),
-                gap => gap,
-            })
-        };
-        let source = kinds.first().copied().and_then(dark);
-        let Some(held) = kinds.get(1).copied() else { return source };
-        if let Some(gap) = kinds.iter().filter_map(|kind| dark(kind)).find(|dark| matches!(dark, Dark::Gap(_))) {
-            return Some(gap);
-        }
-        match self.cells.series.holders_first {
-            true => holders(held).or(source),
-            false => source.or_else(|| holders(held)),
-        }
-    }
-
     fn timeline(&self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
         let (on, cells) = (self.on, &self.cells);
         let unreadable = |why: &recording::Refusal| format!("{} could not be read: {}", cells.instance, told(why));
@@ -397,7 +380,7 @@ impl FromReader<'_> {
         let planned: Vec<_> = pieces
             .iter()
             .map(|(first, last, kinds)| {
-                self.light(kinds).is_none().then(|| {
+                light_of(kinds, cells.series.holders_first).is_none().then(|| {
                     let (first, last) = (at(*first), at(*last));
                     let values: Vec<_> = cells.fields.iter().map(|&field| batch.column(&first, column(cells.table, Field::Value(field)), Keys::All)).collect();
                     let alive = batch.alive(&first, cells.table, Keys::All);
@@ -421,7 +404,7 @@ impl FromReader<'_> {
         let mut slots: BTreeSet<u32> = BTreeSet::new();
         for ((first, _, kinds), asked) in pieces.iter().zip(planned) {
             let Some((alive, values, held, moves)) = asked else {
-                if let Some(dark) = self.light(kinds) {
+                if let Some(dark) = light_of(kinds, cells.series.holders_first) {
                     timeline.whole(*first, BTreeMap::from([(RECORDED, Held::Dark(dark))]));
                 }
                 continue;
@@ -575,4 +558,167 @@ pub(crate) fn history(on: &OnReader, registration: Registration, instance: &Inst
     let gains = gains.into_iter().map(|(hour, records)| (hour, Gain::History { hour, records })).collect();
     let window = Window::new(Base::History { from: first }, first, last, gains);
     Ok(Charted { first, last, shift, slice: Slice { window, through: last }, coverage: Vec::new() })
+}
+
+fn light_of(kinds: &[&PieceKind], holders_first: bool) -> Option<Dark> {
+    let dark = |kind: &PieceKind| match kind {
+        PieceKind::Dark(dark) => Some(dark.clone()),
+        PieceKind::Read(_) => None,
+    };
+    let holders = |kind: &PieceKind| {
+        dark(kind).map(|dark| match dark {
+            Dark::Blind(why) => Dark::Blind(Arc::from(Holding::refusal(&why))),
+            gap => gap,
+        })
+    };
+    let source = kinds.first().copied().and_then(dark);
+    let Some(held) = kinds.get(1).copied() else { return source };
+    if let Some(gap) = kinds.iter().filter_map(|kind| dark(kind)).find(|dark| matches!(dark, Dark::Gap(_))) {
+        return Some(gap);
+    }
+    match holders_first {
+        true => holders(held).or(source),
+        false => source.or_else(|| holders(held)),
+    }
+}
+
+fn unread(name: &str, why: &recording::Refusal) -> Refusal {
+    refused(UNREADABLE, format!("{name} could not be read: {}", told(why)))
+}
+
+fn taken<T>(name: &str, answer: Result<T, recording::Refusal>) -> Result<T, Refusal> {
+    answer.map_err(|why| match why {
+        recording::Refusal::Cancelled => Refusal::Cancelled,
+        recording::Refusal::Late => Refusal::Late,
+        other => unread(name, &other),
+    })
+}
+
+fn position_of(lit: &[(recording::Stretch, Range<u64>)], stretch: recording::Stretch, row: u64) -> Option<u64> {
+    let mut at = 0u64;
+    for (held, rows) in lit {
+        if *held == stretch && rows.contains(&row) {
+            return Some(at + row - rows.start);
+        }
+        at += rows.end - rows.start;
+    }
+    None
+}
+
+fn raw_page(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, generation: &Generation) -> Result<dataset::log_read::Page, Refusal> {
+    let (reader, line) = (on.reader(), on.line());
+    let name = instance.to_string();
+    let inputs = registration.inputs();
+    let source = inputs.last().map(|input| input.table).ok_or_else(|| refused(UNREADABLE, format!("{name} reads no table")))?;
+    let held_by = dataset::fold::HOLDER_TABLES[0].table;
+    let log = TableId::from(source);
+    let mut tables = vec![(log, source)];
+    if inputs.contains(&dataset::fold::HOLDER_TABLES[0]) {
+        tables.push((TableId::from(held_by), held_by));
+    }
+    let head = line.stretches.first().map_or(hour, |stretch| stretch.first);
+    let at = |hour: i32| recording::At { revision: reader.revision(), line: line.id, hour };
+    let standings = {
+        let mut batch = reader.batch(generation);
+        let slots: Vec<_> = tables.iter().map(|&(table, _)| batch.standings(line, table, head..=hour)).collect();
+        let mut answers = batch.run(None);
+        slots.into_iter().zip(&tables).map(|(slot, &(_, table))| taken(&name, answers.take(slot)).map(|standings| pieces_of(&standings, table))).collect::<Result<Vec<_>, _>>()?
+    };
+    let sets: Vec<&[Piece]> = standings.iter().map(Vec::as_slice).collect();
+    let pieces = joint(&sets);
+    let mut gaps: Vec<dataset::log::Run> = Vec::new();
+    let mut lit: Vec<(i32, i32)> = Vec::new();
+    for (first, last, kinds) in &pieces {
+        match light_of(kinds, true) {
+            Some(dark) => match gaps.last_mut() {
+                Some(held) if held.last + 1 == *first && held.dark == dark => held.last = *last,
+                _ => gaps.push(dataset::log::Run { first: *first, last: *last, dark }),
+            },
+            None => lit.push((*first, *last)),
+        }
+    }
+    let lit: Vec<(recording::Stretch, Range<u64>)> = {
+        let mut batch = reader.batch(generation);
+        let slots: Vec<_> = lit.iter().map(|&(first, last)| batch.born(line, log, first..=last)).collect();
+        let mut answers = batch.run(None);
+        let mut out = Vec::new();
+        for slot in slots {
+            out.extend(taken(&name, answers.take(slot))?.stretches.into_iter().filter(|(_, rows)| rows.start < rows.end));
+        }
+        out
+    };
+    let bounded = !gaps.is_empty();
+    let total: u64 = lit.iter().map(|(_, rows)| rows.end - rows.start).sum();
+    let hi = total.saturating_sub(ask.offset);
+    let lo = hi.saturating_sub(u64::from(ask.limit));
+    let mut wanted: Vec<(recording::Stretch, Range<u64>)> = Vec::new();
+    let mut position = 0u64;
+    for (stretch, rows) in &lit {
+        let count = rows.end - rows.start;
+        let (from, to) = (lo.max(position), hi.min(position + count));
+        if from < to {
+            wanted.push((*stretch, rows.start + (from - position)..rows.start + (to - position)));
+        }
+        position += count;
+    }
+    let mut hours: Vec<i32> = Vec::new();
+    if !wanted.is_empty() {
+        let mut batch = reader.batch(generation);
+        let slots: Vec<_> = wanted.iter().map(|(stretch, rows)| batch.log(&at(stretch.last.min(hour)), log, rows.clone())).collect();
+        let mut answers = batch.run(None);
+        for slot in slots {
+            hours.extend(taken(&name, answers.take(slot))?.rows.iter().map(|row| row.born));
+        }
+    }
+    hours.sort_unstable();
+    hours.dedup();
+    let mut found: Vec<(u64, dataset::log::Occurrence)> = Vec::new();
+    if !hours.is_empty() {
+        on.declare(&[registration]);
+        let mut batch = reader.batch(generation);
+        let planned: Vec<_> = hours.iter().map(|&hour| (hour, batch.born(line, log, hour..=hour), back::Rows::plan(&mut batch, reader, &[(registration, instance)], on.facts(), None, &at(hour)))).collect();
+        let mut answers = batch.run(None);
+        for (hour, born, rows) in planned {
+            let births = taken(&name, answers.take(born))?;
+            let Some((stretch, rows_born)) = births.stretches.into_iter().find(|(_, rows)| rows.start < rows.end) else {
+                return Err(refused(UNREADABLE, format!("{name} holds no row born at hour {hour}, where a row of its page was born")));
+            };
+            let first = position_of(&lit, stretch, rows_born.start).ok_or_else(|| refused(UNREADABLE, format!("{name}'s rows born at hour {hour} lie outside its lit hours")))?;
+            let entries = taken(&name, rows.logged(&mut answers, on.facts()))?.into_iter().next().unwrap_or_else(|| Err(format!("{name} was not folded")));
+            let entries = entries.map_err(|why| refused(UNREADABLE, format!("{name} could not be read at hour {hour}: {why}")))?;
+            let births: Vec<dataset::log::Birth> = entries
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    dataset::log::Entry::Born(birth) => Some(birth),
+                    _ => None,
+                })
+                .collect();
+            if births.len() as u64 != rows_born.end - rows_born.start {
+                return Err(refused(UNREADABLE, format!("{name} bears {} occurrences at hour {hour}, where {} rows of its log were born", births.len(), rows_born.end - rows_born.start)));
+            }
+            for (at, birth) in births.into_iter().enumerate() {
+                let position = first + at as u64;
+                if (lo..hi).contains(&position) {
+                    found.push((position, dataset::log::Occurrence::of(hour, birth)));
+                }
+            }
+        }
+    }
+    found.sort_by_key(|(position, _)| *position);
+    let from = if lo == 0 { head } else { found.first().map_or(hour, |(_, occurrence)| occurrence.born) };
+    gaps.retain(|run| run.last >= from);
+    let light = gaps.last().filter(|run| run.last == hour).map(|run| run.dark.clone());
+    let rows = found.into_iter().rev().map(|(position, occurrence)| dataset::log_read::Row { position, occurrence }).collect();
+    on.counted(4, hours.len() as u64, hours.len() as u64);
+    Ok(dataset::log_read::Page { hour, ask: ask.clone(), total, bounded, rows, gaps, light, cost: dataset::log_read::Cost::default() })
+}
+
+pub(crate) fn raw_log(on: &OnReader, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span) -> Result<Charted, Refusal> {
+    let Some(ask) = scope.log.as_ref().map(views::LogAsk::ask) else {
+        return Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page")));
+    };
+    let page = raw_page(on, registration, instance, hour, &ask, generation)?;
+    let first = span.first();
+    let window = Window::new(Base::Log(Box::new(page)), first, hour, Vec::new());
+    Ok(Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() })
 }

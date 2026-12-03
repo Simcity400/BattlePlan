@@ -398,6 +398,7 @@ fn window_today(registration: Registration, instance: &Instance) -> WindowToday 
         Ok(crate::reader_windows::Windowed::Chart(series)) if dataset::live::charted(registration, Some(series)).is_some() => WindowToday::Charted,
         Ok(crate::reader_windows::Windowed::Chart(_) | crate::reader_windows::Windowed::Form(_)) => WindowToday::Baked,
         Ok(crate::reader_windows::Windowed::Log(decl, held)) if back::names_resolve(decl, held).is_ok() => WindowToday::Paged,
+        Ok(crate::reader_windows::Windowed::Raw(_)) => WindowToday::Paged,
         Ok(crate::reader_windows::Windowed::Spans(_)) => WindowToday::Spanned,
         Ok(crate::reader_windows::Windowed::Log(..)) | Err(_) => WindowToday::Refused,
     }

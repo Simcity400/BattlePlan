@@ -5,11 +5,11 @@ use std::sync::Arc;
 use dataset::level::{Held, Population};
 use dataset::stream::{Decoder, Kind};
 use dataset::{Facts, Instance, Registration, Seed, State};
-use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Keys, Reader, Refusal, RunId, Scalar, Slot, Standing, StringId, TableId};
+use recording::{AliveAt, Answers, At, Batch, Carried, CarriedAt, Cell, ColumnAt, ColumnId, Field, Keys, LogAt, Reader, Refusal, RunId, Scalar, Slot, Standing, StringId, TableId};
 use recording_format::{FormKind, Key};
 use recording_format::forms::{total_number, total_status};
 use replay_columnar::manifest::Status;
-use replay_columnar::state::Kind as Stored;
+use replay_columnar::state::{Cell as StoredCell, Kind as Stored};
 use replay_columnar::store::{Store, Value};
 use replay_data::rows::{LOGS, TableId as RecordedTable};
 use widget_core::TextValue;
@@ -64,21 +64,38 @@ pub enum Assembled {
     Fault(String),
 }
 
-pub(crate) struct TableAsk<'r> {
-    alive: Slot<AliveAt<'r>>,
-    columns: Vec<Slot<ColumnAt<'r>>>,
+pub(crate) enum TableAsk<'r> {
+    Table { alive: Slot<AliveAt<'r>>, columns: Vec<Slot<ColumnAt<'r>>> },
+    Log(Slot<LogAt>),
 }
 
-pub(crate) type Took<'r> = Result<(AliveAt<'r>, Vec<ColumnAt<'r>>), String>;
+pub(crate) enum Read<'r> {
+    Table(AliveAt<'r>, Vec<ColumnAt<'r>>),
+    Log(LogAt),
+}
+
+impl Read<'_> {
+    fn standing(&self) -> &Standing {
+        match self {
+            Read::Table(alive, _) => &alive.standing,
+            Read::Log(log) => &log.standing,
+        }
+    }
+}
+
+pub(crate) type Took<'r> = Result<Read<'r>, String>;
 
 pub(crate) fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)]) -> Vec<TableAsk<'r>> {
     tables
         .iter()
         .map(|(table, columns, _)| {
             let id = TableId::from(*table);
-            TableAsk {
-                alive: batch.alive(at, id, Keys::All),
-                columns: columns.iter().map(|&column| batch.column(at, ColumnId { table: id, field: Field::Value(column as u16) }, Keys::All)).collect(),
+            match LOGS.contains(table) {
+                true => TableAsk::Log(batch.appended(at, id)),
+                false => TableAsk::Table {
+                    alive: batch.alive(at, id, Keys::All),
+                    columns: columns.iter().map(|&column| batch.column(at, ColumnId { table: id, field: Field::Value(column as u16) }, Keys::All)).collect(),
+                },
             }
         })
         .collect()
@@ -87,9 +104,15 @@ pub(crate) fn ask_tables<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(Recorded
 pub(crate) fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Result<Vec<Took<'r>>, Refusal> {
     asks.into_iter()
         .map(|ask| {
-            let alive = answers.take(ask.alive);
-            let columns: Vec<Result<ColumnAt<'r>, Refusal>> = ask.columns.into_iter().map(|slot| answers.take(slot)).collect();
-            match alive.and_then(|alive| columns.into_iter().collect::<Result<Vec<_>, _>>().map(|columns| (alive, columns))) {
+            let read = match ask {
+                TableAsk::Table { alive, columns } => {
+                    let alive = answers.take(alive);
+                    let columns: Vec<Result<ColumnAt<'r>, Refusal>> = columns.into_iter().map(|slot| answers.take(slot)).collect();
+                    alive.and_then(|alive| columns.into_iter().collect::<Result<Vec<_>, _>>().map(|columns| Read::Table(alive, columns)))
+                }
+                TableAsk::Log(slot) => answers.take(slot).map(Read::Log),
+            };
+            match read {
                 Ok(held) => Ok(Ok(held)),
                 Err(Refusal::Refused { name, detail }) => Ok(Err(format!("{name}: {detail}"))),
                 Err(refusal) => Err(refusal),
@@ -159,6 +182,43 @@ impl<'r> Rows<'r> {
     }
 
     pub fn assemble(self, answers: &mut Answers<'r>, facts: &Facts) -> Result<Vec<Assembled>, Refusal> {
+        let asked: Vec<Registration> = self.asked.iter().map(|(registration, _)| *registration).collect();
+        let (folds, settled, standings) = self.settle(answers, facts)?;
+        Ok(folds
+            .into_iter()
+            .zip(settled)
+            .zip(standings)
+            .zip(&asked)
+            .map(|(((fold, settled), standing), registration)| match fold {
+                Folding::Chain(fold) => match fold.fault() {
+                    Some(why) => Assembled::Fault(why.to_owned()),
+                    None => Assembled::Table { state: fold.state(), standing },
+                },
+                Folding::Stream(_) => match settled.fault {
+                    Some(why) => Assembled::Fault(why),
+                    None => Assembled::Readings { held: settled.population.state.into_iter().filter(|(_, held)| *held != Held::Absent).collect(), standing },
+                },
+                Folding::Off => Assembled::Fault(format!("{} was not opened", registration.name())),
+            })
+            .collect())
+    }
+
+    pub fn logged(self, answers: &mut Answers<'r>, facts: &Facts) -> Result<Vec<Result<Vec<dataset::log::Entry>, String>>, Refusal> {
+        let asked: Vec<Registration> = self.asked.iter().map(|(registration, _)| *registration).collect();
+        let (folds, settled, _) = self.settle(answers, facts)?;
+        Ok(folds
+            .into_iter()
+            .zip(settled)
+            .zip(&asked)
+            .map(|((fold, settled), registration)| match (fold, settled.fault) {
+                (_, Some(why)) => Err(why),
+                (Folding::Stream(_), None) if registration.streams() == Some(Kind::Log) => Ok(settled.entries),
+                _ => Err(format!("{} is not a log", registration.name())),
+            })
+            .collect())
+    }
+
+    fn settle(self, answers: &mut Answers<'r>, facts: &Facts) -> Result<(Vec<Folding>, Vec<Settled>, Vec<Standing>), Refusal> {
         let Rows { mut driver, asked, before, at } = self;
         let tables = driver.tables().to_vec();
         let before = match before {
@@ -168,7 +228,7 @@ impl<'r> Rows<'r> {
         let (hour, now) = took_hour(answers, at)?;
         let mut store = store().map_err(|error| refused(NOT_ASSEMBLED, error.to_string()))?;
         let mut folds: Vec<Folding> = asked.iter().map(|(registration, instance)| Folding::open(*registration, instance, facts)).collect();
-        let mut settled: Vec<Settled> = asked.iter().map(|_| Settled::default()).collect();
+        let mut settled: Vec<Settled> = asked.iter().map(|(registration, _)| Settled { log: registration.streams() == Some(Kind::Log), ..Settled::default() }).collect();
         let mut slots: Vec<HashMap<u128, u32>> = vec![HashMap::new(); tables.len()];
         store.begin_run(before.as_ref().map_or(hour, |(first, _)| *first));
         let mut fed = |store: &mut Store, step: i32, read: &HourRead<'r>, first: bool| -> io::Result<()> {
@@ -192,25 +252,8 @@ impl<'r> Rows<'r> {
         for (step, read, first) in steps {
             fed(&mut store, step, read, first).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {step} could not be assembled from its rows: {error}")))?;
         }
-        Ok(folds
-            .into_iter()
-            .zip(settled)
-            .zip(&asked)
-            .map(|((fold, settled), (registration, _))| {
-                let standing = standing_of(registration.inputs().iter().filter_map(|input| tables.iter().position(|(table, ..)| *table == input.table)).map(|at| (tables[at].0, &now.tables[at])));
-                match fold {
-                    Folding::Chain(fold) => match fold.fault() {
-                        Some(why) => Assembled::Fault(why.to_owned()),
-                        None => Assembled::Table { state: fold.state(), standing },
-                    },
-                    Folding::Stream(_) => match settled.fault {
-                        Some(why) => Assembled::Fault(why),
-                        None => Assembled::Readings { held: settled.population.state.into_iter().filter(|(_, held)| *held != Held::Absent).collect(), standing },
-                    },
-                    Folding::Off => Assembled::Fault(format!("{} was not opened", registration.name())),
-                }
-            })
-            .collect())
+        let standings = asked.iter().map(|(registration, _)| standing_of(registration.inputs().iter().filter_map(|input| tables.iter().position(|(table, ..)| *table == input.table)).map(|at| (tables[at].0, &now.tables[at])))).collect();
+        Ok((folds, settled, standings))
     }
 }
 
@@ -220,6 +263,8 @@ struct Settled {
     population: Population,
     bytes: Vec<u8>,
     fault: Option<String>,
+    log: bool,
+    entries: Vec<dataset::log::Entry>,
 }
 
 impl Settled {
@@ -234,6 +279,13 @@ impl Settled {
                     stream.seed(&mut self.bytes);
                 } else {
                     stream.take(&mut self.bytes);
+                }
+                if self.log {
+                    match dataset::log::decode(hour, &self.bytes) {
+                        Ok(entries) => self.entries = entries,
+                        Err(error) => self.fault = Some(format!("the log does not decode at hour {hour}: {error:?}")),
+                    }
+                    return Ok(());
                 }
                 match self.decoder.hour(hour, &self.bytes) {
                     Ok(records) => {
@@ -261,7 +313,7 @@ fn rank(standing: &Standing) -> u8 {
 fn shown_standing(table: RecordedTable, read: &Took<'_>) -> Standing {
     match read {
         Err(reason) => Standing::Unavailable(Arc::from(format!("{table:?}: {reason}"))),
-        Ok((alive, _)) => match &alive.standing {
+        Ok(read) => match read.standing() {
             Standing::NotRecorded(_) => Standing::NotRecorded(Arc::from(format!("{table:?} is not recorded at this hour"))),
             Standing::Unavailable(reason) if reason.is_empty() => Standing::Unavailable(Arc::from(format!("{table:?} is not available at this hour"))),
             Standing::Unavailable(reason) => Standing::Unavailable(Arc::from(format!("{table:?}: {reason}"))),
@@ -307,14 +359,14 @@ fn recorded_slot(recorded: &ColumnAt<'_>, alive: &AliveAt<'_>, table: usize, key
 }
 
 pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut HashMap<u128, u32>, recorded: Option<&ColumnAt<'_>>, whole: bool) -> io::Result<()> {
-    let (alive, columns) = match read {
+    let read = match read {
         Err(reason) => {
             let reason = store.intern(reason.as_bytes())?;
             return store.status(index, Status::Unavailable { reason }, true, None, false);
         }
         Ok(held) => held,
     };
-    let status = match &alive.standing {
+    let status = match read.standing() {
         Standing::Complete => Status::Complete,
         Standing::Truncated { missing } => Status::Truncated { missing: *missing },
         Standing::NotRecorded(_) => Status::NotRecorded,
@@ -324,6 +376,10 @@ pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &T
     if !matches!(status, Status::Complete | Status::Truncated { .. }) {
         return Ok(());
     }
+    let (alive, columns) = match read {
+        Read::Table(alive, columns) => (alive, columns),
+        Read::Log(log) => return append(store, index, declared, log),
+    };
     let gone: Vec<(u128, u32)> = slots.iter().filter(|(key, _)| alive.keys.get(**key).is_none()).map(|(&key, &slot)| (key, slot)).collect();
     for (key, slot) in gone {
         store.table(index)?.delete(slot)?;
@@ -372,6 +428,81 @@ pub(crate) fn fill(store: &mut Store, index: usize, declared: &[usize], read: &T
         if !whole {
             table.read_done();
         }
+    }
+    Ok(())
+}
+
+enum Owned<'c> {
+    Cell(StoredCell<'c>),
+    U32s(Vec<u32>),
+    U64s(Vec<u64>),
+}
+
+fn owned<'c>(store: &mut Store, kind: Stored, cell: &'c Cell<'_>) -> io::Result<Option<Owned<'c>>> {
+    let number = match cell {
+        Cell::Absent | Cell::Unrecorded => return Ok(None),
+        Cell::Missing(_) => {
+            return Ok(Some(Owned::Cell(match kind {
+                Stored::OptionalI32 => StoredCell::OptionalI32(None),
+                Stored::OptionalU32 => StoredCell::OptionalU32(None),
+                Stored::OptionalI64 => StoredCell::OptionalI64(None),
+                Stored::OptionalU64 => StoredCell::OptionalU64(None),
+                _ => return Ok(None),
+            })));
+        }
+        Cell::Value(Scalar::Bytes(bytes)) => {
+            let words = |width: usize| bytes.len() % width == 0;
+            return Ok(Some(match kind {
+                Stored::Bytes => Owned::Cell(StoredCell::Bytes(store.intern(bytes)?)),
+                Stored::Opaque => Owned::Cell(StoredCell::Opaque(bytes)),
+                Stored::U32List if words(4) => Owned::U32s(bytes.chunks_exact(4).map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect()),
+                Stored::U64List if words(8) => Owned::U64s(bytes.chunks_exact(8).map(|word| u64::from_le_bytes(std::array::from_fn(|at| word[at]))).collect()),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bytes read for a {kind:?} column"))),
+            }));
+        }
+        Cell::Value(Scalar::Int(value)) => *value as u64,
+        Cell::Value(Scalar::Uint(value)) => *value,
+        Cell::Value(Scalar::Bool(value)) => u64::from(*value),
+    };
+    Ok(Some(Owned::Cell(match kind {
+        Stored::U8 => StoredCell::U8(number as u8),
+        Stored::I8 => StoredCell::I8(number as i8),
+        Stored::U16 => StoredCell::U16(number as u16),
+        Stored::I16 => StoredCell::I16(number as i16),
+        Stored::U32 => StoredCell::U32(number as u32),
+        Stored::I32 => StoredCell::I32(number as i32),
+        Stored::U64 => StoredCell::U64(number),
+        Stored::I64 => StoredCell::I64(number as i64),
+        Stored::Bool => StoredCell::Bool(number != 0),
+        Stored::OptionalI32 => StoredCell::OptionalI32(Some(number as i32)),
+        Stored::OptionalU32 => StoredCell::OptionalU32(Some(number as u32)),
+        Stored::OptionalI64 => StoredCell::OptionalI64(Some(number as i64)),
+        Stored::OptionalU64 => StoredCell::OptionalU64(Some(number)),
+        Stored::Bytes | Stored::U32List | Stored::U64List | Stored::Opaque => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a number read for a {kind:?} column"))),
+    })))
+}
+
+fn append(store: &mut Store, index: usize, declared: &[usize], log: &LogAt) -> io::Result<()> {
+    let kinds = store.kinds(index).to_vec();
+    for at in 0..log.rows.len() {
+        let Some((row, cells)) = log.row(at) else { continue };
+        let mut held: Vec<Option<Owned<'_>>> = (0..kinds.len()).map(|_| None).collect();
+        for &column in declared {
+            if let (Some(&kind), Some(cell)) = (kinds.get(column), cells.get(column)) {
+                held[column] = owned(store, kind, cell)?;
+            }
+        }
+        let cells: Vec<Option<StoredCell<'_>>> = held
+            .iter()
+            .map(|held| {
+                held.as_ref().map(|held| match held {
+                    Owned::Cell(cell) => *cell,
+                    Owned::U32s(items) => StoredCell::U32List(items),
+                    Owned::U64s(items) => StoredCell::U64List(items),
+                })
+            })
+            .collect();
+        store.table(index)?.append(row.key, &cells)?;
     }
     Ok(())
 }
