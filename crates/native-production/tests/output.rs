@@ -40,9 +40,15 @@ fn identities() -> Identities {
     ids
 }
 
-struct LossDefs;
+struct LossDefs {
+    type_icons: bool,
+}
 
 impl DefinitionSource for LossDefs {
+    fn equipment_type_icon(&self, archetype: &str, _: Option<&str>) -> Result<Option<String>, String> {
+        Ok((self.type_icons && archetype == "zq_cannon_arch").then(|| "GFX_zq_cannon_type".to_owned()))
+    }
+
     fn idea(&self, _: &str) -> Result<Option<Idea>, String> {
         Ok(None)
     }
@@ -277,7 +283,7 @@ fn output_campaign() -> Campaign {
         }
         snapshot(synthetic, TableId::ShipLosses, &ship_rows);
     });
-    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs))), ..Facts::default() };
+    let facts = Facts { identities: Arc::new(identities()), names: Arc::new(names()), definitions: Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: true }))), ..Facts::default() };
     Campaign { recording, stretches: vec![(0, 0, 6), (0, 10, 14)], span: Span::new(0, 14).unwrap(), facts, witnessed: BTreeMap::new() }
 }
 
@@ -486,6 +492,27 @@ fn equipment_stockpile_table_and_time_lines_sum_variants_compute_logistics_and_n
         .collect();
     assert!(line_names.contains(&"Zeqq Carbines"), "part 41 is named from production.stockpile beside: {line_names:?}");
     assert!(line_names.contains(&"Zeqq Cannons"), "part 42 is named from production.stockpile beside: {line_names:?}");
+}
+
+#[test]
+fn a_stockpile_type_with_no_design_this_hour_carries_the_types_own_icon_or_its_named_placeholder() {
+    use dataset::art::{EquipmentIcon, equipment};
+    let reg = Registration::Chain(&stockpile::DATASET);
+    let instance = stockpile::STOCKPILE.instance(stockpile::STOCKPILE.defaults());
+    let art_of = |state: &State, key: &str| -> Cell {
+        let row = state.table.position(&RowKey::new(key)).unwrap_or_else(|| panic!("missing row {key}"));
+        state.table.cell(row, state.table.column(dataset::ART.key).unwrap()).clone()
+    };
+    let campaign = output_campaign();
+    let states = bake::testing::states(&campaign, reg, &instance);
+    let no_design = BASE_HOUR + 5;
+    assert_eq!(art_of(&states[&no_design], "KQA#0/t#42"), Cell::Art(equipment(EquipmentIcon::Sprite("GFX_zq_cannon_type"), "Zeqq Cannons")), "with no stock or line this hour, the cannon row is the logistics balance alone and draws the type's own icon");
+    assert!(matches!(art_of(&states[&BASE_HOUR], "KQA#0/t#42"), Cell::Art(art) if art.handle.contains("GFX_zq_boomer")), "a row with a design keeps its design's picture");
+
+    let mut bare = output_campaign();
+    bare.facts.definitions = Arc::new(Definitions::with_source(Arc::new(LossDefs { type_icons: false })));
+    let states = bake::testing::states(&bare, reg, &instance);
+    assert_eq!(art_of(&states[&no_design], "KQA#0/t#42"), Cell::Art(equipment(EquipmentIcon::Unresolved(dataset::art::EQUIPMENT_TYPE_ABSENT_REASON), "Zeqq Cannons")), "an installation without the type's icon gives the named placeholder, never an empty cell");
 }
 
 #[test]
