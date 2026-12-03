@@ -40,7 +40,13 @@ pub(crate) fn windowed(registered: fn(&str) -> Option<Registration>, series: Ser
     match back::route(registration) {
         Route::Unwritten(why) => Err(refusal(back::unwritten(registration, why))),
         Route::Form(decl) => match (stream, &scope.log) {
-            (Some(Kind::Log), Some(_)) => Ok(Windowed::Log(decl, registration)),
+            (Some(Kind::Log), Some(ask)) => {
+                back::names_resolve(decl, registration).map_err(refusal)?;
+                match ask.filter {
+                    Some(_) => Err(refused(forms::FILTER_NOT_STORED, format!("{instance} is read through a filter, and the recording keeps no count of a log's occurrences by the value filtered on"))),
+                    None => Ok(Windowed::Log(decl, registration)),
+                }
+            }
             (Some(Kind::Log), None) => Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page"))),
             (Some(Kind::History), None) => Ok(Windowed::Spans(registration)),
             (Some(Kind::Series), None) => Err(refused(
