@@ -2562,6 +2562,10 @@ impl Viewer {
         self.overlay_hour.filter(|_| self.overlay_missed.is_empty())
     }
 
+    pub(crate) fn map_loading(&self) -> bool {
+        self.live_map().and_then(|side| side.on_screen()).is_some_and(|on| on.loading())
+    }
+
     fn live_map(&self) -> Option<&viewer_playback::side::SideThread> {
         self.playhead_map.as_ref().filter(|side| side.failure().is_none())
     }
@@ -7850,6 +7854,7 @@ pub(crate) mod tests {
             lagging_layers_at: drawn,
             furthest: None,
             resets: 0,
+            late_frames: 0,
         };
         let whole = |overlay: Option<i32>, hour: i32, playing: bool| super::whole_picture(&on(Some(8), None), overlay, hour, playing);
         assert!(whole(Some(8), 8, true), "the overlay of the layers' own hour");
