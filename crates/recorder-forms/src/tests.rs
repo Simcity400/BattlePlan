@@ -411,6 +411,7 @@ fn fold_shapes_names() -> Vec<&'static str> {
 }
 
 const HANDED_OVER: &[&str] = &[
+    "land.battle-details",
     "land.battle-links",
     "land.battles-log",
     "land.division-choices",
