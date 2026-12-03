@@ -5,7 +5,7 @@ use dataset::fold::{self, Hour, In, Input, Seed};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, State, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, State, Stream, StreamDataset, handover};
 use replay_data::rows::TableId;
 use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::series::{self, HOLDERS, KEY, LABELS, Labels, Lines, Look, OPTIONS, part_key, split};
@@ -193,7 +193,7 @@ impl Stream for WorldTensionStream {
             self.contributions.clear();
             return;
         }
-        let lit_or_whole = self.out.lit() || agg.whole;
+        let lit_or_whole = self.out.lit() || (agg.whole && !agg.resumed);
         let mut changed = lit_or_whole;
         if lit_or_whole {
             let listed = agg.rows();
@@ -206,6 +206,9 @@ impl Stream for WorldTensionStream {
                 self.set_contribution(&agg, row, key);
             }
         } else {
+            if agg.resumed {
+                self.contributions = agg.rows().into_iter().map(|(row, key)| (u64::from(key as u32), agg.number(self.agg_total, row))).collect();
+            }
             for &(_, key) in agg.deleted() {
                 self.remove(u64::from(key as u32));
                 changed = true;
@@ -240,6 +243,19 @@ impl Stream for WorldTensionStream {
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::SERIES, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SERIES])?;
+        self.out.import(handover::SERIES, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::SERIES, out)
     }
 }
 
