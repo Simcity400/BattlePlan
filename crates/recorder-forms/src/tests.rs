@@ -537,6 +537,15 @@ fn a_chain_withheld_for_its_fold_s_fault_reads_as_today_s_fold_faulting() {
 }
 
 #[test]
+fn bombing_damage_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_960366955423656003() {
+    let mut hours = recorded_hours(10);
+    hours[7].coverage[6] = dataset::testing::Coverage::Truncated;
+    hours[8].coverage[0] = dataset::testing::Coverage::Unavailable;
+    let plan = Plan { start: 19, begin: Begin::Held, content: None, runs: vec![RunPlan::new(hours)] };
+    stopped_and_loaded(&plan, 960_366_955_423_656_003, 9).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
 fn faction_rules_name_when_a_programme_began_as_today_s_fold_names_it_in_the_case_of_coverage_seed_8262026864292862574() {
     let plan = Plan { start: 7, begin: Begin::Held, content: Some(Content { renamed: 0, unknown: Some(32) }), runs: vec![RunPlan::new(recorded_hours(7))] };
     check(&record(&plan, &covering(8_262_026_864_292_862_574), None, None)).unwrap_or_else(|why| panic!("{why}"));
