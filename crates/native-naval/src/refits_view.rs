@@ -2,11 +2,15 @@ use dataset::State;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
 use widget_core::model::Valid;
-use widget_core::{Direction, Format};
-use widget_table::{TableBuilder, TableModel};
+use widget_core::{Direction, Format, NumberFormat};
+use widget_table::{TableBuilder, TableModel, TipLine};
 
 use crate::refits::REFITS;
-use crate::yards_view::{absent, bar_figure, chosen, columns, number, plural, tree, value, who, withheld};
+use crate::yards_view::{SHIP_KEYS, absent, bar_figure, chosen, columns, number, plural, ship_tips, tree, value, who, withheld};
+
+fn ic() -> Format {
+    Format::Number(NumberFormat::new(2).unit("IC"))
+}
 
 pub const CHOOSE: &str = "Choose a country to see its refits.";
 const MISSING: &str = "The dataset holds no refits";
@@ -15,6 +19,8 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
     let tag = options.country(COUNTRY.name).ok_or_else(|| CHOOSE.to_owned())?;
     let t = &state.table;
     let c = columns(t, &["country", "parent", "name", "art", "progress", "strength", "dockyards"], MISSING)?;
+    let amounts = columns(t, &["done", "cost", "remaining", "ships"], MISSING)?;
+    let ship = columns(t, &SHIP_KEYS, MISSING)?;
     let rows = tree(t, &chosen(t, c[0], tag)?, c[1], |_| true);
     let mut b = TableBuilder::new(hour);
     let name = b.who("name", "Refit to").pinned().id();
@@ -40,9 +46,15 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
             .figure(progress, bar_figure(value(t, row, c[4])))
             .figure(strength, bar_figure(value(t, row, c[5])))
             .value(dockyards, value(t, row, c[6]));
-        if let Some(line) = under {
-            r = r.parent(&line);
-        }
+        r = match under {
+            Some(line) => r.parent(&line).tips(ship_tips(t, row, &ship)),
+            None => r.tips(vec![
+                TipLine::value("Work done", value(t, row, amounts[0]), ic()).divider(),
+                TipLine::value("Cost", value(t, row, amounts[1]), ic()),
+                TipLine::value("Remaining cost", value(t, row, amounts[2]), ic()),
+                TipLine::value("Ships", value(t, row, amounts[3]), Format::Integer),
+            ]),
+        };
         r.country(tag);
     }
     b.build().map_err(|e| e.to_string())
