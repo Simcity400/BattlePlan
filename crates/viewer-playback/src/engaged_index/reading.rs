@@ -1,9 +1,11 @@
-use super::{History, Pass, core, pass_tables};
+use super::{History, Pass, core, pass_tables, viewer_slot};
 use crate::reader_frames::{Framed, Frames};
 use replay_data::{BranchId, Hour, rows::{TableId, tables}};
+use engagement_fold::fold::whole_core;
 use replay_frame::frame::DecodedFrame;
 use std::{sync::Arc, time::Instant};
 use viewer_foundation::perspective::Country;
+use viewer_layer_core::playhead_host::engaged_form::EngagedForm;
 
 const FOLDED_PER_BATCH: Hour = 24;
 
@@ -21,6 +23,7 @@ pub struct Reading {
     held: Option<Held>,
     folded: u64,
     interest: Option<(BranchId, usize)>,
+    form: Option<EngagedForm>,
 }
 
 struct Held {
@@ -33,7 +36,8 @@ struct Held {
 
 impl Reading {
     pub fn new(frames: Arc<Frames>, tables: &[TableId], campaign: Vec<u8>) -> Self {
-        let mut reading = Self { frames, tables: pass_tables(), campaign, held: None, folded: 0, interest: None };
+        let form = EngagedForm::of(frames.reader());
+        let mut reading = Self { frames, tables: pass_tables(), campaign, held: None, folded: 0, interest: None, form };
         reading.declare(tables);
         reading
     }
@@ -65,18 +69,33 @@ impl Reading {
     }
 
     pub fn read(&mut self, branch: BranchId, hour: Hour, country: &Country, first: Option<Hour>, deadline: Option<Instant>) -> Read {
-        let history = match first {
-            None => None,
-            Some(first) => match self.fold(branch, hour, country, first, deadline) {
-                Ok(history) => Some(history),
-                Err(unread) => return unread,
-            },
+        let frame = match self.frames.at(branch, hour, &self.tables, deadline) {
+            Framed::Frame(frame) => frame,
+            Framed::Gap(why) => return Read::Gap(why),
+            Framed::Refused(why) => return Read::Refused(why),
+            Framed::NotReady => return Read::NotReady,
         };
-        match self.frames.at(branch, hour, &self.tables, deadline) {
-            Framed::Frame(frame) => Read::Frame(frame, history),
-            Framed::Gap(why) => Read::Gap(why),
-            Framed::Refused(why) => Read::Refused(why),
-            Framed::NotReady => Read::NotReady,
+        let Some(first) = first else {
+            return Read::Frame(frame, None);
+        };
+        if let Some(form) = &self.form {
+            let line = match self.frames.line(branch) {
+                Ok(line) => line,
+                Err(why) => return Read::Refused(why),
+            };
+            if form.fill(self.frames.reader(), &line, branch, hour, self.frames.generation(), deadline).is_err() {
+                return Read::NotReady;
+            }
+            let links = whole_core::<tables::CountryLinks, DecodedFrame>(&frame).map(|links| links.iter().map(|link| (link.id, link.canonical_slot)).collect());
+            if let Ok(slot) = links.and_then(|links| viewer_slot(frame.as_ref(), country, &links))
+                && form.history().recording_player(branch, hour, slot)
+            {
+                return Read::Frame(frame, Some(Arc::clone(form.history())));
+            }
+        }
+        match self.fold(branch, hour, country, first, deadline) {
+            Ok(history) => Read::Frame(frame, Some(history)),
+            Err(unread) => unread,
         }
     }
 

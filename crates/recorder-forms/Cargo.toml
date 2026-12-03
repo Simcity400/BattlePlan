@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 blake3.workspace = true
 dataset.workspace = true
+engagement-fold.workspace = true
 native-air.workspace = true
 native-economy.workspace = true
 native-intelligence.workspace = true
@@ -28,11 +29,13 @@ recording-format.workspace = true
 recording-writer.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
+replay-frame.workspace = true
 widget-core.workspace = true
 
 [dev-dependencies]
 bake = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
+engagement-fold = { workspace = true, features = ["test-support"] }
 fold-shapes.workspace = true
 proptest.workspace = true
 

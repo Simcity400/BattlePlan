@@ -471,6 +471,7 @@ pub struct Composer {
     composed: u64,
     hour: Option<Hour>,
     pending: Option<Hour>,
+    engaged: Option<super::engaged_form::EngagedForm>,
 }
 
 impl Composer {
@@ -478,7 +479,7 @@ impl Composer {
         let names = layers.iter().map(|layer| layer.name()).collect();
         let views = Store::reading(tables.reading());
         let viewed: Vec<Option<String>> = layers.iter_mut().map(|layer| layer.views(&views).err().map(|error| error.to_string())).collect();
-        let mut composer = Self { tables, views, branch, declared: BTreeMap::new(), layers, names, view, reads: Vec::new(), upstream: Vec::new(), ready: Vec::new(), composed: 0, hour: None, pending: None, layers_union: BTreeMap::new() };
+        let mut composer = Self { tables, views, branch, declared: BTreeMap::new(), layers, names, view, reads: Vec::new(), upstream: Vec::new(), ready: Vec::new(), composed: 0, hour: None, pending: None, layers_union: BTreeMap::new(), engaged: None };
         composer.declare();
         for (at, why) in viewed.into_iter().enumerate() {
             if let Some(why) = why {
@@ -505,6 +506,11 @@ impl Composer {
             self.tables.declare_interest();
             self.declared = union;
         }
+    }
+
+    pub fn with_engaged(mut self, engaged: Option<super::engaged_form::EngagedForm>) -> Self {
+        self.engaged = engaged;
+        self
     }
 
     pub fn set_view(&mut self, view: View) {
@@ -604,7 +610,7 @@ impl Composer {
             self.tables.forget();
         }
         let awake = awake_mask(&self.declared);
-        let Self { tables, views, branch, layers, names, reads, upstream, ready, composed, hour: shown, pending, .. } = self;
+        let Self { tables, views, branch, layers, names, reads, upstream, ready, composed, hour: shown, pending, engaged, .. } = self;
         let moved = tables.advance(hour, generation, deadline, &mut views.noting(&awake));
         let moved = match moved {
             Ok(moved) => moved,
@@ -613,6 +619,12 @@ impl Composer {
                 return Err(unread);
             }
         };
+        if let Some(engaged) = engaged.as_ref()
+            && let Err(unread) = engaged.fill(tables.reader(), tables.line(), *branch, hour, generation, deadline)
+        {
+            *pending = Some(hour);
+            return Err(unread);
+        }
         *composed += 1;
         let step = match moved {
             Moved::Whole => {
