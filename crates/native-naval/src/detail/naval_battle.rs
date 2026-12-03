@@ -46,7 +46,7 @@ const NO_PROVINCE_OR_ROSTER: &str = "Fleet identities not recorded";
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "naval.battle-details",
-    version: 1,
+    version: 2,
     title: "Naval battle details",
     shape: Shape::Log,
     key: "One occurrence per live naval combat incarnation or standalone naval result per stretch, with dated course, country, fleet-roster and named-ship children",
@@ -63,7 +63,7 @@ pub static BATTLE_DETAILS: Descriptor = Descriptor {
         ColumnSpec::new("status", CellKind::Text, "Battle status: Ongoing, Attacker won, Defender won, or Ended"),
         ColumnSpec::new("attackers", CellKind::Text, "Encoded attacker canonical country slots and missing reason"),
         ColumnSpec::new("defenders", CellKind::Text, "Encoded defender canonical country slots and missing reason"),
-        ColumnSpec::new("ship_read", CellKind::Value, "Latest hour at or after battle start where SunkShips was complete"),
+        ColumnSpec::new("ship_read", CellKind::Value, "First hour at or after battle start where SunkShips was complete; set once, empty until then"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -701,6 +701,8 @@ struct NavalBattleDetailsFold {
     active_live: Kept<(u64, i32), ()>,
     seen_sinkings: Kept<i32, Vec<SunkShipEntry>>,
     emitted_ships: Kept<ShipKey, Vec<Vec<u8>>>,
+    unread: BTreeSet<u64>,
+    by_combat: HashMap<u64, BTreeSet<u64>>,
     told: handover::Scalars,
 }
 
@@ -719,6 +721,8 @@ impl NavalBattleDetailsFold {
             active_live: Kept::new(),
             seen_sinkings: Kept::new(),
             emitted_ships: Kept::new(),
+            unread: BTreeSet::new(),
+            by_combat: HashMap::new(),
             told: handover::Scalars::default(),
         }
     }
@@ -744,6 +748,8 @@ impl NavalBattleDetailsFold {
         self.active_live.clear();
         self.seen_sinkings.clear();
         self.emitted_ships.clear();
+        self.unread.clear();
+        self.by_combat.clear();
         self.lexicon.forget();
     }
 
@@ -971,6 +977,8 @@ impl Stream for NavalBattleDetailsFold {
                     let id = self.next_id;
                     self.next_id += 1;
                     self.live_ids.insert(live_key, id);
+                    self.unread.insert(id);
+                    self.by_combat.entry(combat).or_default().insert(id);
                     let mut desired_combats = BTreeSet::new();
                     desired_combats.insert(combat);
                     self.battles.insert(
@@ -1230,6 +1238,7 @@ impl Stream for NavalBattleDetailsFold {
                 let id = self.next_id;
                 self.next_id += 1;
                 self.result_ids.insert(result_id, id);
+                self.unread.insert(id);
                 let mut desired_results = BTreeSet::new();
                 desired_results.insert(result_id);
                 self.battles.insert(
@@ -1316,6 +1325,7 @@ impl Stream for NavalBattleDetailsFold {
                 if let Some(srcs) = sources_by_result.get(&result_id) {
                     for &(combat, created) in srcs {
                         state.desired_combats.insert(combat);
+                        self.by_combat.entry(combat).or_default().insert(id);
                         state.source_combats.entry(combat).and_modify(|(s, e)| {
                             *s = (*s).min(created);
                             *e = (*e).max(result_hour);
@@ -1375,13 +1385,9 @@ impl Stream for NavalBattleDetailsFold {
                     newly_seen.push(entry);
                 }
             }
-            let reading: Vec<u64> = self
-                .battles
-                .iter()
-                .filter(|(_, state)| state.start_hour <= at.hour && state.ship_read.is_none_or(|prev| at.hour > prev))
-                .map(|(&id, _)| id)
-                .collect();
+            let reading: Vec<u64> = self.unread.iter().copied().filter(|id| self.battles.get(id).is_some_and(|state| state.start_hour <= at.hour)).collect();
             for id in reading {
+                self.unread.remove(&id);
                 if let Some(state) = self.battles.get_mut(&id) {
                     state.ship_read = Some(at.hour);
                     touched_ids.insert(id);
@@ -1395,8 +1401,11 @@ impl Stream for NavalBattleDetailsFold {
                 let class_name = self.resolve_class_label(&tokens_in, entry.class_token, &entry.class_name);
                 let cause = self.resolve_cause(&tokens_in, entry);
                 let matching: Vec<u64> = self
-                    .battles
-                    .iter()
+                    .by_combat
+                    .get(&entry.battle)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| self.battles.get(id).map(|state| (id, state)))
                     .filter(|(_, state)| match state.key {
                         NavalBattleKey::Live { combat, first_hour } => {
                             combat == entry.battle
@@ -1475,7 +1484,21 @@ impl Stream for NavalBattleDetailsFold {
         self.battles.import(BATTLES, records, battle_of)?;
         self.active_live.import(ACTIVE_LIVE, records, unit_of)?;
         self.seen_sinkings.import(SEEN_SINKINGS, records, sinkings_of)?;
-        self.emitted_ships.import(EMITTED_SHIPS, records, ship_names_of)
+        self.emitted_ships.import(EMITTED_SHIPS, records, ship_names_of)?;
+        self.unread.clear();
+        self.by_combat.clear();
+        for (&id, state) in self.battles.iter() {
+            if state.ship_read.is_none() {
+                self.unread.insert(id);
+            }
+            if let NavalBattleKey::Live { combat, .. } = state.key {
+                self.by_combat.entry(combat).or_default().insert(id);
+            }
+            for &combat in state.source_combats.keys() {
+                self.by_combat.entry(combat).or_default().insert(id);
+            }
+        }
+        Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
