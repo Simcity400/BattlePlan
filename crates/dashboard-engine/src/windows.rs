@@ -383,7 +383,7 @@ impl Buckets for FromRecording<'_> {
             return Ok(Some(Vec::new()));
         }
         let pieces = pieces(line, series.table, start(buckets.start), start(buckets.end) - 1).map_err(unreadable)?;
-        let mut read = |run: u32, lo: i32, hi: i32, single: bool| if single { walked(line, series, run, lo) } else { ranged(line, series, run, lo, hi) };
+        let mut read = |run: u32, lo: i32, hi: i32, single: bool| -> io::Result<Entries> { if single { walked(line, series, run, lo) } else { ranged(line, series, run, lo, hi) } };
         let mut out = Vec::new();
         for bucket in buckets {
             if !going() {
