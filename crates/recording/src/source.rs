@@ -9,6 +9,20 @@ use crate::{Bucket, Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Ki
 
 pub const YEAR: Hour = 8760;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Chunks {
+    pub first: u32,
+    pub end: u32,
+}
+
+impl Chunks {
+    pub const ALL: Chunks = Chunks { first: 0, end: u32::MAX };
+
+    pub fn of(range: &Range<u32>) -> Chunks {
+        Chunks { first: range.start, end: range.end.max(range.start) }
+    }
+}
+
 pub trait Source: Send + Sync {
     fn revision(&self) -> Revision;
 
@@ -18,7 +32,7 @@ pub trait Source: Send + Sync {
 
     fn year(&self, run: RunId, column: ColumnId, year: u32) -> io::Result<YearPage>;
 
-    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> io::Result<Epoch>;
+    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch>;
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>>;
 

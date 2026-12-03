@@ -12,7 +12,7 @@ use crate::cells::{AliveRef, ColumnRef, Filter};
 use crate::line::Resolved;
 use crate::plane::{Plane, VALUE};
 use crate::reader::{Inner, unreadable};
-use crate::source::{Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
+use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
 use crate::{
     AliveAt, At, Births, Buckets, CarriedAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Line, LogAt, OpenSpan,
     Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SpansAt, Standing, Stretch, TableId, Upcoming,
@@ -179,25 +179,30 @@ pub(crate) struct Need {
     pub column: ColumnId,
     pub kind: Kind,
     pub hour: Hour,
+    pub chunks: Chunks,
     pub entry: Result<EpochEntry, Refusal>,
 }
 
 #[derive(Default)]
 pub(crate) struct Needs {
     pub list: Vec<Need>,
-    index: HashMap<(RunId, ColumnId, Hour), usize>,
+    index: HashMap<(RunId, ColumnId, Hour, Chunks), usize>,
 }
 
 impl Needs {
     pub fn need(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour) -> Result<usize, Refusal> {
+        self.need_chunks(run, table, field, hour, Chunks::ALL)
+    }
+
+    pub fn need_chunks(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks) -> Result<usize, Refusal> {
         let column = ColumnId { table: table.table, field };
         let kind = table.kind(field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {field:?}", table.title)))?;
-        if let Some(&at) = self.index.get(&(run, column, hour)) {
+        if let Some(&at) = self.index.get(&(run, column, hour, chunks)) {
             return Ok(at);
         }
-        self.list.push(Need { run, table: table.table, column, kind, hour, entry: Err(Refusal::Late) });
+        self.list.push(Need { run, table: table.table, column, kind, hour, chunks, entry: Err(Refusal::Late) });
         let at = self.list.len() - 1;
-        self.index.insert((run, column, hour), at);
+        self.index.insert((run, column, hour, chunks), at);
         Ok(at)
     }
 }
@@ -212,7 +217,7 @@ pub(crate) struct Placed {
 
 impl Placed {
     pub fn frontier(&self) -> Option<Hour> {
-        self.line.live.then(|| self.line.frontier().through)
+        Some(self.line.frontier().through)
     }
 }
 
@@ -220,6 +225,7 @@ pub(crate) struct Moved {
     pub run: RunId,
     pub table: TableId,
     pub column: ColumnId,
+    pub chunks: Chunks,
     pub entry: EpochEntry,
     pub direction: i8,
 }
@@ -229,7 +235,7 @@ pub(crate) struct Ctx<'r> {
     generation: Generation,
     expected: u64,
     deadline: Option<Instant>,
-    held: Mutex<HashMap<(RunId, ColumnId, Hour), Result<Arc<Epoch>, Refusal>>>,
+    held: Mutex<HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>>,
 }
 
 pub(crate) fn has_values(standing: &Standing) -> bool {
@@ -311,13 +317,17 @@ impl<'r> Ctx<'r> {
     }
 
     pub fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> Result<Arc<Epoch>, Refusal> {
-        let key = (run, column, entry.first);
+        self.epoch_chunks(run, column, entry, Chunks::ALL)
+    }
+
+    pub fn epoch_chunks(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> Result<Arc<Epoch>, Refusal> {
+        let key = (run, column, entry.first, chunks);
         if let Some(held) = self.held().get(&key) {
             return held.clone();
         }
-        let result = match self.inner.cached_epoch(run, column, entry.first) {
+        let result = match self.inner.cached_epoch(run, column, entry.first, chunks) {
             Some(epoch) => Ok(epoch),
-            None => self.admit().and_then(|()| self.inner.decode(run, column, entry).map_err(|error| unreadable(&error).into())),
+            None => self.admit().and_then(|()| self.inner.decode(run, column, entry, chunks).map_err(|error| unreadable(&error).into())),
         };
         self.held().insert(key, result.clone());
         result
@@ -328,7 +338,7 @@ impl<'r> Ctx<'r> {
         Ok((entry, self.epoch(run.id, column, &entry)?))
     }
 
-    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<(RunId, ColumnId, Hour), Result<Arc<Epoch>, Refusal>>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>> {
         self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -347,19 +357,19 @@ impl<'r> Ctx<'r> {
     }
 
     fn warm(&self, needs: &[Need]) {
-        let mut wanted: Vec<(RunId, ColumnId, EpochEntry)> = Vec::new();
+        let mut wanted: Vec<(RunId, ColumnId, Chunks, EpochEntry)> = Vec::new();
         {
             let mut seen = std::collections::HashSet::new();
             for need in needs {
                 let Ok(entry) = need.entry else { continue };
-                if seen.insert((need.run, need.column, entry.first)) {
-                    wanted.push((need.run, need.column, entry));
+                if seen.insert((need.run, need.column, need.chunks, entry.first)) {
+                    wanted.push((need.run, need.column, need.chunks, entry));
                 }
             }
         }
         wanted.sort_unstable_by_key(|(.., entry)| crate::source::stored(entry));
-        wanted.par_iter().with_max_len(1).for_each(|(run, column, entry)| {
-            let _ = self.epoch(*run, *column, entry);
+        wanted.par_iter().with_max_len(1).for_each(|(run, column, chunks, entry)| {
+            let _ = self.epoch_chunks(*run, *column, entry, *chunks);
         });
     }
 
@@ -370,8 +380,8 @@ impl<'r> Ctx<'r> {
             let mut lanes = self.inner.lanes();
             for (at, need) in needs.iter().enumerate() {
                 let Ok(entry) = need.entry else { continue };
-                match self.epoch(need.run, need.column, &entry) {
-                    Ok(epoch) => jobs.push((at, lanes.take(need.run, need.column, need.kind, entry.first, need.hour), epoch, entry, need.hour)),
+                match self.epoch_chunks(need.run, need.column, &entry, need.chunks) {
+                    Ok(epoch) => jobs.push((at, lanes.take(need.run, need.column, need.chunks, need.kind, entry.first, need.hour), epoch, entry, need.hour)),
                     Err(refusal) => planes[at] = Err(refusal),
                 }
             }
@@ -381,7 +391,7 @@ impl<'r> Ctx<'r> {
         let mut lanes = Vec::with_capacity(jobs.len());
         for (at, lane, _, entry, _) in jobs {
             planes[at] = Ok(Arc::clone(&lane.plane));
-            moved.push(Moved { run: needs[at].run, table: needs[at].table, column: needs[at].column, entry, direction: lane.direction });
+            moved.push(Moved { run: needs[at].run, table: needs[at].table, column: needs[at].column, chunks: needs[at].chunks, entry, direction: lane.direction });
             lanes.push(lane);
         }
         self.inner.lanes().put_back(lanes);
@@ -392,7 +402,7 @@ impl<'r> Ctx<'r> {
         if self.deadline.is_none() {
             return;
         }
-        let mut next: Vec<(RunId, ColumnId, EpochEntry)> = Vec::new();
+        let mut next: Vec<(RunId, ColumnId, Chunks, EpochEntry)> = Vec::new();
         for item in moved {
             if self.admit().is_err() {
                 return;
@@ -403,18 +413,18 @@ impl<'r> Ctx<'r> {
                 continue;
             }
             if let Ok(entry) = self.entry(run, table, item.column, hour)
-                && !self.inner.has_epoch(item.run, item.column, entry.first)
+                && !self.inner.has_epoch(item.run, item.column, entry.first, item.chunks)
             {
-                next.push((item.run, item.column, entry));
+                next.push((item.run, item.column, item.chunks, entry));
             }
         }
         next.sort_unstable_by_key(|(.., entry)| crate::source::stored(entry));
-        next.dedup_by_key(|(run, column, entry)| (*run, *column, entry.first));
-        for (run, column, entry) in next {
+        next.dedup_by_key(|(run, column, chunks, entry)| (*run, *column, *chunks, entry.first));
+        for (run, column, chunks, entry) in next {
             if self.admit().is_err() {
                 return;
             }
-            match self.inner.decode_if_room(run, column, &entry) {
+            match self.inner.decode_if_room(run, column, &entry, chunks) {
                 Ok(true) => {}
                 Ok(false) | Err(_) => return,
             }
@@ -453,9 +463,13 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             if !has_values(&standing) {
                 return Ok(Planned::Column { placed, standing, value: None, read: None, owner: None });
             }
-            let value = Some(needs.need(run, table, column.field, at.hour)?);
+            let chunks = match scope {
+                Scope::Chunks(range) => Chunks::of(range),
+                Scope::All | Scope::Owned(_) | Scope::Listed(_) => Chunks::ALL,
+            };
+            let value = Some(needs.need_chunks(run, table, column.field, at.hour, chunks)?);
             let read = match standing {
-                Standing::Truncated { .. } if table.truncatable && column.field != Field::Read => Some(needs.need(run, table, Field::Read, at.hour)?),
+                Standing::Truncated { .. } if table.truncatable && column.field != Field::Read => Some(needs.need_chunks(run, table, Field::Read, at.hour, chunks)?),
                 _ => None,
             };
             let owner = owner_need(needs, run, table, scope, at.hour)?;

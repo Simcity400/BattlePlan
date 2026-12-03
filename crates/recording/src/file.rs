@@ -9,7 +9,7 @@ use recording_format::{ColumnKind, FormDecl, FormKind, RecordingFile, RunDir, Sh
 use replay_data::scope::CaptureMode;
 
 use crate::plane::{ABSENT, Changes, MISSING, NONE, Plane, UNRECORDED};
-use crate::source::{Amendment, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryRows, TableInfo, YearPage, kind_of};
+use crate::source::{Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryRows, TableInfo, YearPage, kind_of};
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Refused, Revision, RunId, Scalar, Standing, TableId};
 
 pub(crate) struct File {
@@ -264,7 +264,8 @@ impl Source for File {
         Ok(YearPage { epochs })
     }
 
-    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> io::Result<Epoch> {
+    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
+        let _ = chunks;
         let kind = self.info(run, column.table)?.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
         let decoded = self.file.epoch(entry)?;
         Ok(convert(&decoded, kind, column.field == Field::Alive))

@@ -2,13 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::plane::Plane;
-use crate::source::Epoch;
+use crate::source::{Chunks, Epoch};
 use crate::{ColumnId, Hour, Kind, RunId};
 
 #[derive(Clone, Debug)]
 pub struct Lane {
     pub run: RunId,
     pub column: ColumnId,
+    pub chunks: Chunks,
     pub hour: Hour,
     pub epoch: Option<Hour>,
     pub cursor: usize,
@@ -18,8 +19,8 @@ pub struct Lane {
 }
 
 impl Lane {
-    fn fresh(run: RunId, column: ColumnId, kind: Kind) -> Self {
-        Self { run, column, hour: Hour::MIN, epoch: None, cursor: 0, plane: Arc::new(Plane::new(kind)), used: 0, direction: 0 }
+    fn fresh(run: RunId, column: ColumnId, chunks: Chunks, kind: Kind) -> Self {
+        Self { run, column, chunks, hour: Hour::MIN, epoch: None, cursor: 0, plane: Arc::new(Plane::new(kind)), used: 0, direction: 0 }
     }
 
     pub fn move_to(&mut self, epoch: &Epoch, hour: Hour) {
@@ -61,7 +62,7 @@ impl Lane {
 #[derive(Default)]
 pub struct Lanes {
     tick: u64,
-    held: HashMap<(RunId, ColumnId), Vec<Lane>>,
+    held: HashMap<(RunId, ColumnId, Chunks), Vec<Lane>>,
     interest: HashSet<ColumnId>,
 }
 
@@ -75,10 +76,10 @@ impl Lanes {
         self.interest = columns.into_iter().collect();
     }
 
-    pub fn take(&mut self, run: RunId, column: ColumnId, kind: Kind, epoch: Hour, hour: Hour) -> Lane {
+    pub fn take(&mut self, run: RunId, column: ColumnId, chunks: Chunks, kind: Kind, epoch: Hour, hour: Hour) -> Lane {
         let tick = self.tick;
-        let Some(lanes) = self.held.get_mut(&(run, column)) else {
-            let mut lane = Lane::fresh(run, column, kind);
+        let Some(lanes) = self.held.get_mut(&(run, column, chunks)) else {
+            let mut lane = Lane::fresh(run, column, chunks, kind);
             lane.used = tick;
             return lane;
         };
@@ -89,10 +90,10 @@ impl Lanes {
             .map(|(at, _)| at);
         let mut lane = match best {
             Some(at) => lanes.swap_remove(at),
-            None => Lane::fresh(run, column, kind),
+            None => Lane::fresh(run, column, chunks, kind),
         };
         if lanes.is_empty() {
-            self.held.remove(&(run, column));
+            self.held.remove(&(run, column, chunks));
         }
         lane.used = tick;
         lane
@@ -100,7 +101,7 @@ impl Lanes {
 
     pub fn put_back(&mut self, lanes: impl IntoIterator<Item = Lane>) {
         for lane in lanes {
-            self.held.entry((lane.run, lane.column)).or_default().push(lane);
+            self.held.entry((lane.run, lane.column, lane.chunks)).or_default().push(lane);
         }
     }
 
@@ -114,25 +115,25 @@ impl Lanes {
             return;
         }
         let tick = self.tick;
-        let mut order: Vec<(bool, u64, RunId, ColumnId, usize)> = self
+        let mut order: Vec<(bool, u64, (RunId, ColumnId, Chunks), usize)> = self
             .held
             .iter()
-            .flat_map(|(&(run, column), lanes)| lanes.iter().map(move |lane| (run, column, lane)))
-            .filter(|(_, _, lane)| lane.used != tick)
-            .map(|(run, column, lane)| (self.interest.contains(&column), lane.used, run, column, lane.plane.held()))
+            .flat_map(|(&key, lanes)| lanes.iter().map(move |lane| (key, lane)))
+            .filter(|(_, lane)| lane.used != tick)
+            .map(|(key, lane)| (self.interest.contains(&key.1), lane.used, key, lane.plane.held()))
             .collect();
         order.sort_unstable_by_key(|&(interest, used, ..)| (interest, used));
-        for (_, used, run, column, bytes) in order {
+        for (_, used, key, bytes) in order {
             if total <= cap {
                 break;
             }
-            if let Some(lanes) = self.held.get_mut(&(run, column))
+            if let Some(lanes) = self.held.get_mut(&key)
                 && let Some(at) = lanes.iter().position(|lane| lane.used == used)
             {
                 lanes.swap_remove(at);
                 total = total.saturating_sub(bytes as u64);
                 if lanes.is_empty() {
-                    self.held.remove(&(run, column));
+                    self.held.remove(&key);
                 }
             }
         }

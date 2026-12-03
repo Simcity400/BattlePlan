@@ -11,7 +11,7 @@ use replay_data::scope::CaptureMode;
 
 use crate::clock::Clock;
 use crate::plane::{ABSENT, MISSING, NONE, Plane, UNRECORDED};
-use crate::source::{Amendment, Changes, Epoch, EpochEntry, Lexicon, LogRows, Parent, Refresh, RunInfo, Segment, Source, SummaryRows, TableInfo, YEAR, YearPage};
+use crate::source::{Amendment, Changes, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, Refresh, RunInfo, Segment, Source, SummaryRows, TableInfo, YEAR, YearPage};
 use crate::{
     Bucket, Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Generation, Hour, Key, Kind, LogRow, Revision, RunId, Scalar, Standing, StringId, Summary, TableId,
 };
@@ -532,7 +532,8 @@ impl Source for Memory {
         Ok(self.pages.get(&(run, column, year)).cloned().unwrap_or_default())
     }
 
-    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> io::Result<Epoch> {
+    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
+        let _ = chunks;
         let decoded = self.decodes.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some((ticks, step)) = &self.ticks {
             ticks.advance(*step);

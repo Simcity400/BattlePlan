@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
 
-use crate::source::{Epoch, YearPage};
+use crate::source::{Chunks, Epoch, YearPage};
 use crate::{ColumnId, Hour, Key, RunId, TableId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Page { run: RunId, column: ColumnId, year: u32 },
-    Epoch { run: RunId, column: ColumnId, first: Hour },
+    Epoch { run: RunId, column: ColumnId, first: Hour, chunks: Chunks },
     Keys { run: RunId, table: TableId },
 }
 

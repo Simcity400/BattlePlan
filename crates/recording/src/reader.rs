@@ -6,7 +6,7 @@ use crate::cache::{Cache, Held, Item, KeyMap};
 use crate::clock::{Clock, Wall};
 use crate::lanes::Lanes;
 use crate::line::{self, Branches, Choices, Resolved};
-use crate::source::{Epoch, EpochEntry, Lexicon, RunInfo, Source, YearPage};
+use crate::source::{Chunks, Epoch, EpochEntry, Lexicon, RunInfo, Source, YearPage};
 use crate::{Batch, BranchId, ColumnId, Facts, Frontier, Generation, Hour, Interest, Line, LineId, Place, ReadAt, Refused, Revision, RunId, StringId, TableId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,32 +192,32 @@ impl Inner {
         Ok(page)
     }
 
-    pub fn cached_epoch(&self, run: RunId, column: ColumnId, first: Hour) -> Option<Arc<Epoch>> {
-        match self.cache().get(&Item::Epoch { run, column, first }) {
+    pub fn cached_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> Option<Arc<Epoch>> {
+        match self.cache().get(&Item::Epoch { run, column, first, chunks }) {
             Some(Held::Epoch(epoch)) => Some(epoch),
             _ => None,
         }
     }
 
-    pub fn decode(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> io::Result<Arc<Epoch>> {
-        let epoch = Arc::new(self.source.epoch(run, column, entry)?);
+    pub fn decode(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Arc<Epoch>> {
+        let epoch = Arc::new(self.source.epoch(run, column, entry, chunks)?);
         let bytes = epoch.held() as u64;
-        self.cache().insert(Item::Epoch { run, column, first: entry.first }, Held::Epoch(Arc::clone(&epoch)), bytes);
+        self.cache().insert(Item::Epoch { run, column, first: entry.first, chunks }, Held::Epoch(Arc::clone(&epoch)), bytes);
         Ok(epoch)
     }
 
-    pub fn has_epoch(&self, run: RunId, column: ColumnId, first: Hour) -> bool {
-        self.cache().contains(&Item::Epoch { run, column, first })
+    pub fn has_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> bool {
+        self.cache().contains(&Item::Epoch { run, column, first, chunks })
     }
 
-    pub fn decode_if_room(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> io::Result<bool> {
-        let epoch = self.source.epoch(run, column, entry)?;
+    pub fn decode_if_room(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<bool> {
+        let epoch = self.source.epoch(run, column, entry, chunks)?;
         let bytes = epoch.held() as u64;
         let mut cache = self.cache();
         if !cache.room(bytes) {
             return Ok(false);
         }
-        cache.insert(Item::Epoch { run, column, first: entry.first }, Held::Epoch(Arc::new(epoch)), bytes);
+        cache.insert(Item::Epoch { run, column, first: entry.first, chunks }, Held::Epoch(Arc::new(epoch)), bytes);
         Ok(true)
     }
 
