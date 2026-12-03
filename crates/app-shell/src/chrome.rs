@@ -546,7 +546,12 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
         ),
         Some(country) => match country.display_name() {
             Some(name) => (name, None, None),
-            None => (country.tag.as_str(), None, None),
+            None => {
+                if let Some(why) = &country.name_missing {
+                    crate::missing::met("Country names", why, None);
+                }
+                (country.tag.as_str(), None, None)
+            }
         },
         None => (PLAYER, None, None),
     };

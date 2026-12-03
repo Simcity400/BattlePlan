@@ -241,10 +241,14 @@ pub fn lay_sides(
 
         let who_room = (role_x - inner_x - gap).max(0.0);
         let (who_text, who_missing) = match &countries {
-            Some(who) => countries_summary(&who[side], resolve_country),
+            Some(who) => countries_summary(&who[side], resolve_country, local_hour),
             None => match detail {
                 DetailState::Wanted | DetailState::Loading => (BUSY.to_owned(), true),
-                DetailState::Missing(_) | DetailState::Failed(_) => (DASH.to_owned(), true),
+                DetailState::Missing(why) => {
+                    crate::missing::met("Naval battle details", why, Some(local_hour));
+                    (DASH.to_owned(), true)
+                }
+                DetailState::Failed(_) => (DASH.to_owned(), true),
                 DetailState::Ready(_) => unreachable!(),
             },
         };
@@ -263,11 +267,11 @@ pub fn lay_sides(
             Some(figs) => {
                 let s = &figs[side];
                 [
-                    figure_display("Ships", &s.ships, format_u32, None),
-                    figure_display("Convoys", &s.convoys, format_u32, None),
-                    figure_display("Ships sunk", &s.ships_sunk, format_u32, None),
-                    figure_display("Convoys sunk", &s.convoys_sunk, format_u32, None),
-                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5)),
+                    figure_display("Ships", &s.ships, format_u32, None, local_hour),
+                    figure_display("Convoys", &s.convoys, format_u32, None, local_hour),
+                    figure_display("Ships sunk", &s.ships_sunk, format_u32, None, local_hour),
+                    figure_display("Convoys sunk", &s.convoys_sunk, format_u32, None, local_hour),
+                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5), local_hour),
                 ]
             }
             None => {
@@ -635,8 +639,11 @@ pub fn lay_details(
         NavalResultAt::UnderWay => ("Under way at this hour".to_owned(), false),
         NavalResultAt::AttackerWon => ("Attacker won".to_owned(), false),
         NavalResultAt::DefenderWon => ("Defender won".to_owned(), false),
-        NavalResultAt::Missing { label, .. } if label == game_model::naval_battle::RESULT_NOT_RECORDED => (crate::missing::RESULT_UNKNOWN.to_owned(), true),
-        NavalResultAt::Missing { .. } => (DASH.to_owned(), true),
+        NavalResultAt::Missing { label, reason } => {
+            crate::missing::met(RESULT_LABEL, &reason, Some(local_hour));
+            let shown = if label == game_model::naval_battle::RESULT_NOT_RECORDED { crate::missing::RESULT_UNKNOWN } else { DASH };
+            (shown.to_owned(), true)
+        }
     };
     let as_of_text = widget_core::date::format_date_time(if settled { as_of } else { local_hour.min(as_of) });
     let facts = [

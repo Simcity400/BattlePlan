@@ -1002,6 +1002,7 @@ impl Shell {
     fn frame(&mut self, input: FrameInput, target: Option<&wgpu::Texture>) -> FrameOutput {
         let cpu = cpu_now();
         let _in = InFrame::enter();
+        let _unheld = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| reader.unheld.enter());
         self.counts.frames += 1;
         let dt = self.resting + input.dt;
         self.time += input.dt;

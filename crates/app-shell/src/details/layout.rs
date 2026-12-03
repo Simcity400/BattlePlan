@@ -90,6 +90,7 @@ pub fn lay(title: &str, facts: &Tooltip, size: (f32, f32), scroll: f32, focused:
         let rh = c.detail_row_height;
         let line = Rect::new(0.0, y, w, y + rh);
         let (value, missing) = value_text(&row.value);
+        crate::missing::met_value(&row.label, &row.value, row.hour.or(facts.hour));
         if line.y1 > body.y0 && line.y0 < body.y1 {
             let left = pad + if row.indent { indent } else { 0.0 };
             let shaped_value = text.shape(&value, &value_style, None);

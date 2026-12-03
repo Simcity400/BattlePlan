@@ -535,6 +535,9 @@ fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, fl
             }
         }
         None => {
+            if let Some(why) = entry.name_missing {
+                crate::missing::met("Country names", why, None);
+            }
             let fallback = entry.tag.unwrap_or(entry.key);
             let code_galley = ui.painter().layout_no_wrap(fallback.to_owned(), kit.font(TypeRole::BodyStrong), primary_ink);
             ui.painter().galley(egui::pos2(left, rect.center().y - f32::midpoint(code_galley.size().y, 0.0)), code_galley, primary_ink);
