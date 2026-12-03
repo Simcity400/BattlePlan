@@ -664,9 +664,6 @@ fn compose_branches(
             if let Err(why) = &frame {
                 let rect = unknown.map(|region| holder.place_regions(place, &pip_holder.place_regions(pip_place, &[region]))[0].rect);
                 plan.placeholder(&path, rect, &format!("{name} level marker"), "its level marker", why);
-                if let Some(text) = plan.text.last_mut() {
-                    (text.value, text.missing) = (Some(why.clone()), None);
-                }
             }
             plan.sub_windows.push(ComposedSubWindow {
                 before_part: holder.before,
@@ -796,7 +793,7 @@ fn compose_operations(
         let country = target.clone().unwrap_or_else(|_| "Unrecorded target country".to_owned());
         stand_in(OPERATION_TARGET_FLAG, country.clone(), "the target's flag", UNBOUND_TARGET_FLAG);
         if let Some(text) = plan.text.last_mut() {
-            (text.label, text.value, text.missing) = (format!("Target flag for {country}"), Some(UNBOUND_TARGET_FLAG.to_owned()), None);
+            text.label = format!("Target flag for {country}");
         }
         plan.warnings.push(format!("Could not draw the operation target flag for {country}: {UNBOUND_TARGET_FLAG}"));
         let mut overrides = BTreeMap::new();
