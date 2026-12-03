@@ -106,6 +106,65 @@ fn a_staggered_table_shows_the_refresh_hour_of_its_slot() {
 }
 
 #[test]
+fn a_value_packed_at_any_width_reads_back_one_at_a_time_and_all_together() {
+    let mut random = 0x9e37_79b9_7f4a_7c15u64;
+    for width in 0..=64u32 {
+        let mask = if width == 0 { 0 } else { u64::MAX >> (64 - width) };
+        let values: Vec<u64> = (0..37)
+            .map(|_| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                random & mask
+            })
+            .collect();
+        let mut stream = vec![width as u8];
+        let (mut acc, mut held) = (0u128, 0u32);
+        for &value in &values {
+            acc |= u128::from(value) << held;
+            held += width;
+            while held >= 8 {
+                stream.push(acc as u8);
+                acc >>= 8;
+                held -= 8;
+            }
+        }
+        if held > 0 {
+            stream.push(acc as u8);
+        }
+        let mut all = Vec::new();
+        crate::bits::Bytes::new(&stream).unpack(values.len(), &mut all).expect("a packed run reads");
+        assert_eq!(all, values, "width {width}: unpacked together");
+        let one_by_one: Vec<u64> = (0..values.len()).map(|at| crate::bits::packed(&stream[1..], width, at)).collect();
+        assert_eq!(one_by_one, values, "width {width}: read one at a time");
+    }
+}
+
+#[test]
+fn a_64_bit_optional_is_written_as_a_number_and_its_none_as_missing() {
+    assert_eq!(ColumnKind::of(replay_data::rows::Kind::OptionalI64), ColumnKind::Number);
+    assert_eq!(ColumnKind::of(replay_data::rows::Kind::OptionalU64), ColumnKind::Number);
+    let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
+    let index = writer.begin_run(RUN, start(0)).expect("the run begins").declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+    let written: [&[u8]; 4] = [&7i64.to_le_bytes(), &[], &i64::MIN.to_le_bytes(), &(-2i64).to_le_bytes()];
+    for (hour, bytes) in written.iter().enumerate() {
+        let table = writer.run(RUN).expect("the run is open").state(index).expect("a state table");
+        let ordinal = table.born(key_of(0));
+        table.set(ordinal, 0, Cell::Value(crate::cell::Value::Bytes(bytes)));
+        writer.end_hour(RUN, hour as Hour).expect("the hour ends");
+    }
+    writer.finish_run(RUN).expect("the run finishes");
+    let file = RecordingFile::open(Arc::new(writer.into_sink())).expect("the file opens");
+    let dir = file.run_dir(RUN).expect("the run's directory");
+    let column = dir.tables[index as usize].spec.column(Field::Value(0)).expect("the field");
+    let want = [OwnedCell::Number(7), OwnedCell::Missing(crate::cell::NONE), OwnedCell::Number(i64::MIN), OwnedCell::Number(-2)];
+    for (hour, want) in want.iter().enumerate() {
+        let cells = column_at(&file, &dir, index as usize, column, hour as Hour).expect("the column reads").expect("an epoch holds the hour");
+        assert_eq!(&cells[0], want, "hour {hour}");
+    }
+}
+
+#[test]
 fn a_spatial_order_is_a_permutation_that_keeps_each_quadrant_together() {
     let centres: Vec<(f32, f32)> = (0..64).map(|at| ((at % 8) as f32, (at / 8) as f32)).collect();
     let order = crate::spatial::spatial_order(&centres);
@@ -462,7 +521,7 @@ proptest! {
         for pair in entries.windows(2) {
             prop_assert_eq!(pair[1].first, pair[0].last + 1, "epochs cover every hour once");
         }
-        let threshold = u64::from(rule.r) * KEYS;
+        let threshold = u64::from(rule.r) * CloseRule::held_for(KEYS * CloseRule::NUMBER_BYTES) / CloseRule::NUMBER_BYTES;
         prop_assert!(entries.iter().all(|entry| entry.closed), "a finished run closes every epoch");
         prop_assert_eq!(entries.iter().map(|entry| entry.parts.iter().map(|part| part.changes).sum::<u32>()).collect::<Vec<_>>(), entries.iter().map(|entry| entry.changes).collect::<Vec<_>>());
         for entry in &entries[..entries.len() - 1] {

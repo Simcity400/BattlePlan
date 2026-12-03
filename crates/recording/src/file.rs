@@ -1,13 +1,14 @@
+use std::collections::HashMap;
 use std::io;
 use std::ops::{Range, RangeInclusive};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
-use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, RecordingFile, RunDir, Shape, TableDir};
+use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
 
 use crate::facts::{FactPack, Pack};
-use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED};
+use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, VALUE, Words};
 use crate::source::{
     Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
 };
@@ -19,7 +20,10 @@ pub(crate) struct File {
     runs: Vec<RunInfo>,
     dirs: Vec<RunDir>,
     facts: Facts,
+    touched: Mutex<HashMap<(RunId, TableId), Vec<Touched>>>,
 }
+
+type Touched = (u64, Arc<recording_format::LogRows>);
 
 fn refused(error: recording_format::Refused) -> Refused {
     Refused::new(error.name(), error.to_string())
@@ -162,7 +166,7 @@ impl File {
             dirs.push(dir);
         }
         let facts = facts(&file)?;
-        Ok(File { file, revision, runs, dirs, facts })
+        Ok(File { file, revision, runs, dirs, facts, touched: Mutex::new(HashMap::new()) })
     }
 
     fn dir(&self, run: RunId) -> io::Result<&RunDir> {
@@ -180,21 +184,45 @@ impl File {
         self.runs[at].table(table).ok_or_else(|| io::Error::other(format!("session {} holds no table {table:?}", run.0)))
     }
 
-    fn row_bound(&self, table: &TableDir, hour: Hour, through: bool) -> io::Result<u64> {
-        for block in &table.log_blocks {
-            let after = if through { block.first > hour } else { block.first >= hour };
-            if after {
-                return Ok(block.first_row);
-            }
-            let inside = if through { block.last > hour } else { block.last >= hour };
-            if inside {
-                let rows = self.file.log_rows(block)?;
-                let within = if through { rows.born.partition_point(|&born| born <= hour) } else { rows.born.partition_point(|&born| born < hour) };
-                return Ok(rows.first_row + within as u64);
-            }
+    fn blocks(&self, run: RunId, table: TableId, wanted: &[&LogBlockEntry]) -> io::Result<Vec<Arc<recording_format::LogRows>>> {
+        let held = self.touched.lock().unwrap_or_else(PoisonError::into_inner).get(&(run, table)).cloned().unwrap_or_default();
+        let mut now: Vec<Touched> = Vec::with_capacity(wanted.len());
+        for block in wanted {
+            let offset = block.extent.offset;
+            let rows = match held.iter().find(|(at, _)| *at == offset) {
+                Some((_, rows)) => Arc::clone(rows),
+                None => Arc::new(self.file.log_rows(block)?),
+            };
+            now.push((offset, rows));
         }
-        Ok(table.rows())
+        let rows = now.iter().map(|(_, rows)| Arc::clone(rows)).collect();
+        self.touched.lock().unwrap_or_else(PoisonError::into_inner).insert((run, table), now);
+        Ok(rows)
     }
+}
+
+enum Bound {
+    Row(u64),
+    Inside(usize),
+}
+
+fn bound(table: &TableDir, hour: Hour, through: bool) -> Bound {
+    for (at, block) in table.log_blocks.iter().enumerate() {
+        let after = if through { block.first > hour } else { block.first >= hour };
+        if after {
+            return Bound::Row(block.first_row);
+        }
+        let inside = if through { block.last > hour } else { block.last >= hour };
+        if inside {
+            return Bound::Inside(at);
+        }
+    }
+    Bound::Row(table.rows())
+}
+
+fn bound_in(rows: &recording_format::LogRows, hour: Hour, through: bool) -> u64 {
+    let within = if through { rows.born.partition_point(|&born| born <= hour) } else { rows.born.partition_point(|&born| born < hour) };
+    rows.first_row + within as u64
 }
 
 fn damaged(what: impl Into<String>) -> io::Error {
@@ -202,7 +230,7 @@ fn damaged(what: impl Into<String>) -> io::Error {
 }
 
 fn optional(kind: Kind) -> bool {
-    matches!(kind, Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64)
+    matches!(kind, Kind::OptionalI32 | Kind::OptionalU32)
 }
 
 pub(crate) enum Read<'a> {
@@ -232,7 +260,7 @@ impl Convert {
             },
             recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) if matches!(self.kind, Kind::OptionalI64 | Kind::OptionalU64) => match bytes.len() {
                 0 => Read::State(MISSING, NONE_REASON.0),
-                8 => Read::Bytes(bytes),
+                8 => Read::Number(u64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
                 other => return Err(damaged(format!("an optional 64-bit value holds {other} bytes"))),
             },
             recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => Read::Bytes(bytes),
@@ -260,6 +288,10 @@ impl Convert {
         Ok(())
     }
 
+    fn bulk(&self, words: &Words) -> bool {
+        !self.alive && !matches!(words, Words::Var(_))
+    }
+
     fn owned(&self, cell: recording_format::Cell<'_>) -> io::Result<Cell<'static>> {
         let mut plane = Plane::new(self.kind);
         self.plane(&mut plane, cell)?;
@@ -269,6 +301,32 @@ impl Convert {
 pub(crate) struct Sink {
     pub(crate) convert: Convert,
     pub(crate) epoch: Option<Epoch>,
+}
+
+const _: () = assert!(
+    VALUE == recording_format::State::Value as u8
+        && MISSING == recording_format::State::Missing as u8
+        && UNRECORDED == recording_format::State::Unrecorded as u8
+        && ABSENT == recording_format::State::Absent as u8
+);
+
+fn plain_word(number: i64) -> u64 {
+    number as u64
+}
+
+fn optional_word(number: i64) -> u64 {
+    u64::from(number as u32)
+}
+
+fn plain_missing(state: u8, number: i64) -> Option<u32> {
+    (state == MISSING).then(|| recording_format::cell::reason_of(number).0)
+}
+
+fn optional_missing(state: u8, number: i64) -> Option<u32> {
+    match state {
+        VALUE if number == OPTIONAL_NONE => Some(NONE_REASON.0),
+        _ => plain_missing(state, number),
+    }
 }
 
 fn format_damage(error: io::Error) -> recording_format::Refused {
@@ -301,6 +359,42 @@ impl recording_format::EpochSink for Sink {
     fn change(&mut self, hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
         let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a change before its epoch began"))) };
         self.convert.change(&mut epoch.changes, hour, ordinal, cell).map_err(format_damage)
+    }
+
+    fn snapshot_absent(&mut self, _from: u32, count: usize) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        epoch.snapshot.grow(epoch.snapshot.len() + count);
+        Ok(())
+    }
+
+    fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        if self.convert.bulk(&epoch.snapshot.words) {
+            match optional(self.convert.kind) {
+                true => epoch.snapshot.extend_numbers(states, numbers, optional_word, optional_missing),
+                false => epoch.snapshot.extend_numbers(states, numbers, plain_word, plain_missing),
+            }
+            return Ok(());
+        }
+        for (&state, &number) in states.iter().zip(numbers) {
+            self.convert.plane(&mut epoch.snapshot, recording_format::number_cell(state, number)).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a change before its epoch began"))) };
+        if self.convert.bulk(&epoch.changes.words) {
+            match optional(self.convert.kind) {
+                true => epoch.changes.extend_numbers(hour, ordinals, states, values, optional_word, optional_missing),
+                false => epoch.changes.extend_numbers(hour, ordinals, states, values, plain_word, plain_missing),
+            }
+            return Ok(());
+        }
+        for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+            self.convert.change(&mut epoch.changes, hour, ordinal, recording_format::number_cell(state, value)).map_err(format_damage)?;
+        }
+        Ok(())
     }
 
     fn end(&mut self, last: Hour) -> Result<(), recording_format::Refused> {
@@ -371,8 +465,8 @@ impl Source for File {
         let kinds = &self.info(run, table)?.kinds;
         let columns = kinds.len();
         let mut out = LogRows { columns, rows: Vec::new(), cells: Vec::new(), amendments: Vec::new() };
-        for block in held.log_blocks.iter().filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start) {
-            let decoded = self.file.log_rows(block)?;
+        let wanted: Vec<&LogBlockEntry> = held.log_blocks.iter().filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start).collect();
+        for decoded in self.blocks(run, table, &wanted)? {
             for at in 0..decoded.rows() {
                 let row = decoded.first_row + at as u64;
                 if !rows.contains(&row) {
@@ -403,8 +497,20 @@ impl Source for File {
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>> {
         let (_, held) = self.table(run, table)?;
-        let low = self.row_bound(held, *hours.start(), false)?;
-        let high = self.row_bound(held, *hours.end(), true)?;
+        let bounds = [bound(held, *hours.start(), false), bound(held, *hours.end(), true)];
+        let mut wanted: Vec<&LogBlockEntry> = Vec::new();
+        for bound in &bounds {
+            if let Bound::Inside(at) = *bound
+                && !wanted.iter().any(|block| block.first_row == held.log_blocks[at].first_row)
+            {
+                wanted.push(&held.log_blocks[at]);
+            }
+        }
+        let decoded = self.blocks(run, table, &wanted)?;
+        let [low, high] = [(0, false), (1, true)].map(|(side, through)| match bounds[side] {
+            Bound::Row(row) => row,
+            Bound::Inside(at) => decoded.iter().find(|rows| rows.first_row == held.log_blocks[at].first_row).map_or(held.log_blocks[at].first_row, |rows| bound_in(rows, if through { *hours.end() } else { *hours.start() }, through)),
+        });
         Ok(low..high.max(low))
     }
 

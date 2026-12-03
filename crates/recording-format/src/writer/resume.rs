@@ -1,6 +1,6 @@
 use super::{FileWriter, LogTable, OpenEpoch, RunWriter, StateTable, TableWriter};
 use crate::cell::{Cell, OPTIONAL_NONE, State, Value};
-use crate::close::CloseRules;
+use crate::close::{CloseRule, CloseRules};
 use crate::codec::Codec;
 use crate::directory::{DirectoryPage, RunDir, RunRef, Shape, TableDir, decode_run_list};
 use crate::epoch::{ChangeRun, Column, Epoch};
@@ -140,7 +140,8 @@ impl Place<'_> {
             writer.grow(keys);
             writer.open = (!entry.closed).then(|| {
                 let written = entry.parts.last().map_or(entry.first, |part| part.through);
-                OpenEpoch { first: entry.first, keys: entry.keys as usize, snapshot: None, run: ChangeRun::new(written), written, committed: entry.changes }
+                let applied = (0..epoch.changes.len()).map(|at| CloseRule::cost_of(epoch.change(at).2)).sum();
+                OpenEpoch { first: entry.first, keys: entry.keys as usize, snapshot: None, run: ChangeRun::new(written), written, committed: entry.changes, applied }
             });
         }
         for at in held.spec.summarised() {
