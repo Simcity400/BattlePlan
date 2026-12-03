@@ -693,6 +693,7 @@ pub const LINKED: [TableId; 17] = [
 pub const LATE: [TableId; 4] = [TableId::NavalResults, TableId::NavalResultCountries, TableId::NavalResultObservations, TableId::LandBattleEnds];
 pub const BLIND_EARLY: [TableId; 1] = [TableId::Operations];
 pub const EARLY: u32 = 3;
+const WHOLE_ROWS: [TableId; 1] = [TableId::ProducedValues];
 const LINK_WORDS: [&str; 4] = ["combat", "result", "battle", "operation"];
 
 fn link(rng: &mut Rng) -> u128 {
@@ -812,6 +813,10 @@ impl Generating {
         }
         let hour = u128::try_from(hour).unwrap_or(0);
         let x = u128::from(rng.pick(&[0u8, 1, 2, 100]));
+        if WHOLE_ROWS.contains(&self.table) {
+            let part = if rng.chance(60) { u128::from(u32::MAX) } else { 1 + slot };
+            return compose(bits, x, 100 + slot, part);
+        }
         if self.log {
             let y = if rng.chance(70) { hour } else { slot };
             return compose(bits, x, y, self.counter);
