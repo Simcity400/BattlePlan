@@ -54,7 +54,8 @@ pub enum NavalResultAt {
     UnderWay,
     AttackerWon,
     DefenderWon,
-    Missing { label: String, reason: String },
+    Unknown { reason: String },
+    Gap { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -270,10 +271,7 @@ impl NavalBattleDetail {
 
     pub fn result_at(&self, local_hour: i32, settled: bool, as_of: i32) -> NavalResultAt {
         if !settled && self.in_gap(local_hour) {
-            return NavalResultAt::Missing {
-                label: NOT_AT_THIS_HOUR.to_owned(),
-                reason: GAP_RESULT_REASON.to_owned(),
-            };
+            return NavalResultAt::Gap { reason: GAP_RESULT_REASON.to_owned() };
         }
         if !settled {
             return match self.read_at(local_hour, false, as_of) {
@@ -281,27 +279,18 @@ impl NavalBattleDetail {
                     NavalBattleStatus::AttackerWon => NavalResultAt::AttackerWon,
                     NavalBattleStatus::DefenderWon => NavalResultAt::DefenderWon,
                     NavalBattleStatus::Ongoing => NavalResultAt::Ongoing,
-                    NavalBattleStatus::Unknown => NavalResultAt::Missing {
-                        label: RESULT_NOT_RECORDED.to_owned(),
-                        reason: RESULT_NOT_RECORDED.to_owned(),
-                    },
+                    NavalBattleStatus::Unknown => NavalResultAt::Unknown { reason: RESULT_NOT_RECORDED.to_owned() },
                 },
                 Some(_) if self.status == NavalBattleStatus::Ongoing => NavalResultAt::Ongoing,
                 Some(_) => NavalResultAt::UnderWay,
-                None => NavalResultAt::Missing {
-                    label: NOT_AT_THIS_HOUR.to_owned(),
-                    reason: GAP_RESULT_REASON.to_owned(),
-                },
+                None => NavalResultAt::Gap { reason: GAP_RESULT_REASON.to_owned() },
             };
         }
         match self.status {
             NavalBattleStatus::Ongoing => NavalResultAt::Ongoing,
             NavalBattleStatus::AttackerWon => NavalResultAt::AttackerWon,
             NavalBattleStatus::DefenderWon => NavalResultAt::DefenderWon,
-            NavalBattleStatus::Unknown => NavalResultAt::Missing {
-                label: RESULT_NOT_RECORDED.to_owned(),
-                reason: RESULT_NOT_RECORDED.to_owned(),
-            },
+            NavalBattleStatus::Unknown => NavalResultAt::Unknown { reason: RESULT_NOT_RECORDED.to_owned() },
         }
     }
 
@@ -505,7 +494,7 @@ mod tests {
         let detail = sample_detail();
         let gap_figs = detail.figures_at(110, false, 200);
         assert_eq!(gap_figs[0].ships, Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
-        assert!(matches!(detail.result_at(110, false, 200), NavalResultAt::Missing { .. }));
+        assert!(matches!(detail.result_at(110, false, 200), NavalResultAt::Gap { .. }));
 
         let (_, ships_early) = detail.named_ships_at(105, false, 200);
         assert!(ships_early.is_empty(), "ship known at 106 is not revealed at 105");
@@ -523,7 +512,7 @@ mod tests {
         detail.result_hour = None;
         assert!(matches!(
             detail.result_at(120, true, 200),
-            NavalResultAt::Missing { ref label, .. } if label == RESULT_NOT_RECORDED
+            NavalResultAt::Unknown { ref reason } if reason == RESULT_NOT_RECORDED
         ));
     }
 

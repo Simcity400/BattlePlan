@@ -101,7 +101,8 @@ pub enum ResultAt {
     UnderWay,
     AttackerWon,
     DefenderWon,
-    Missing { label: String, reason: String },
+    Unknown { reason: String },
+    Gap { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -387,10 +388,7 @@ impl LandBattleCourse {
     pub fn result_at(&self, local_hour: i32, settled: bool) -> ResultAt {
         let gap = !settled && self.run_covering(local_hour).is_none();
         if gap {
-            return ResultAt::Missing {
-                label: NOT_AT_THIS_HOUR.to_owned(),
-                reason: GAP_RESULT_REASON.to_owned(),
-            };
+            return ResultAt::Gap { reason: GAP_RESULT_REASON.to_owned() };
         }
         if self.result == BattleResult::Ongoing {
             return ResultAt::Ongoing;
@@ -402,10 +400,7 @@ impl LandBattleCourse {
             BattleResult::Ongoing => ResultAt::Ongoing,
             BattleResult::AttackerWon => ResultAt::AttackerWon,
             BattleResult::DefenderWon => ResultAt::DefenderWon,
-            BattleResult::Unknown => ResultAt::Missing {
-                label: RESULT_NOT_RECORDED.to_owned(),
-                reason: self.result_missing.clone().unwrap_or_else(|| RESULT_NOT_RECORDED.to_owned()),
-            },
+            BattleResult::Unknown => ResultAt::Unknown { reason: self.result_missing.clone().unwrap_or_else(|| RESULT_NOT_RECORDED.to_owned()) },
         }
     }
 
@@ -745,7 +740,7 @@ mod tests {
         let gap_figs = course.figures_at(107, false, 200, |h| format!("h{h}"));
         assert_eq!(gap_figs[0].divisions, Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
         assert_eq!(gap_figs[0].casualties, Figure::Missing(NOT_AT_THIS_HOUR.to_owned()));
-        assert_eq!(course.result_at(107, false), ResultAt::Missing { label: NOT_AT_THIS_HOUR.to_owned(), reason: GAP_RESULT_REASON.to_owned() });
+        assert_eq!(course.result_at(107, false), ResultAt::Gap { reason: GAP_RESULT_REASON.to_owned() });
         assert_eq!(course.countries_at(107, false)[0].missing_reason.as_deref(), Some(COUNTRIES_GAP));
 
         let divs = course.division_series(120);
