@@ -80,6 +80,7 @@ pub struct TableInfo {
     pub log: bool,
     pub truncatable: bool,
     pub carry: Carry,
+    pub added: Vec<u16>,
     pub refresh: Refresh,
     pub standing: Vec<(Hour, Standing)>,
     pub years: u32,
@@ -240,4 +241,26 @@ impl SummaryRows {
 pub fn open(file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, crate::Refused> {
     let _ = file;
     Err(crate::Refused::new("format not in this build", "This BattlePlan cannot read recordings in the new format yet"))
+}
+pub fn kind_of(kind: replay_data::rows::Kind) -> Kind {
+    use replay_data::rows::Kind as Row;
+    match kind {
+        Row::U8 => Kind::U8,
+        Row::I8 => Kind::I8,
+        Row::U16 => Kind::U16,
+        Row::I16 => Kind::I16,
+        Row::U32 => Kind::U32,
+        Row::I32 => Kind::I32,
+        Row::U64 => Kind::U64,
+        Row::I64 => Kind::I64,
+        Row::Bool => Kind::Bool,
+        Row::OptionalI32 => Kind::OptionalI32,
+        Row::OptionalU32 => Kind::OptionalU32,
+        Row::OptionalI64 => Kind::OptionalI64,
+        Row::OptionalU64 => Kind::OptionalU64,
+        Row::Bytes => Kind::Bytes,
+        Row::U32List => Kind::U32List,
+        Row::U64List => Kind::U64List,
+        Row::Opaque => Kind::Opaque,
+    }
 }
