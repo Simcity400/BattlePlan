@@ -1607,6 +1607,7 @@ fn play_button(ui: &mut egui::Ui, kit: &Kit, playing: bool, enabled: bool) -> eg
     kit_ui::on_hover_tooltip(response, kit, name, false)
 }
 
+pub const RECORDING_GAPS: &str = "Recording gaps";
 pub const PLAYBACK: &str = "Playback";
 pub const PLAYBACK_CONTROLS: &str = "Playback controls";
 pub const PLAYBACK_HELP: &str = "Dates are in the shown campaign’s game calendar. A date picked in the calendar is a draft until Go to date, or Enter on a day. Only views following playback move with these controls.";
@@ -1731,9 +1732,12 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
         None => crate::components::calendar::NO_CAMPAIGN.to_owned(),
         Some(sample) => {
             let hour = sample.hour();
-            let in_gap = state.marks.iter().any(|(from, to, _, gap)| *gap && (*from..=*to).contains(&hour));
+            let gap = state.marks.iter().find(|(from, to, _, gap)| *gap && (*from..=*to).contains(&hour));
             let date = widget_core::date::format_date_time(hour);
-            if in_gap { format!("{date} · {RECORDING_GAP}") } else { date }
+            match gap {
+                Some((_, _, text, _)) => format!("{date} · {text}"),
+                None => date,
+            }
         }
     };
     response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
@@ -1820,6 +1824,13 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
     let halo_radius = egui::CornerRadius::same((c.timeline_gap_radius + c.timeline_gap_halo).round().clamp(0.0, f32::from(u8::MAX)) as u8);
     let half_hour = f64::from(f32::midpoint(1.0, 0.0));
     let mut hovering_mark = false;
+    let gaps = ui.new_child(egui::UiBuilder::new().id_salt("recording gaps").max_rect(rect));
+    if state.marks.iter().any(|(.., gap)| *gap) {
+        ui.ctx().accesskit_node_builder(gaps.unique_id(), |node| {
+            node.set_role(egui::accesskit::Role::List);
+            node.set_label(RECORDING_GAPS);
+        });
+    }
     for (at_index, (from, to, text, gap)) in state.marks.iter().enumerate() {
         let gap = *gap;
         let (start, end) = if gap {
@@ -1840,8 +1851,12 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
         } else {
             ui.painter().rect_filled(area, mark_radius, kit.ink(c.quiet_ink));
         }
-        let mark = ui.interact(area, ui.id().with(("timeline mark", at_index, from, to)), egui::Sense::hover());
+        let owner = if gap { &gaps } else { &*ui };
+        let mark = owner.interact(area, ui.id().with(("timeline mark", at_index, from, to)), egui::Sense::hover());
         mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
+        if gap {
+            ui.ctx().accesskit_node_builder(mark.id, |node| node.set_role(egui::accesskit::Role::ListItem));
+        }
         if mark.hovered() && !response.dragged() {
             hovering_mark = true;
         }
@@ -2632,10 +2647,24 @@ mod tests {
             .find_map(|(_, node)| (node.role() == egui::accesskit::Role::Slider && node.label() == Some(TIMELINE)).then_some(node))
             .expect("timeline slider accessibility node");
         assert!(
-            slider_node.value().is_some_and(|v| v.ends_with(&format!(" · {RECORDING_GAP}"))),
-            "aria-valuetext marks a gap as a recording gap: {:?}",
+            slider_node.value().is_some_and(|v| v.ends_with(&format!(" · {RECORDING_GAP} · Hour 120–Hour 130"))),
+            "aria-valuetext marks a gap as a recording gap and says the gap's dates: {:?}",
             slider_node.value()
         );
+        let list = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == egui::accesskit::Role::List && node.label() == Some(RECORDING_GAPS))
+            .map(|(_, node)| node)
+            .expect("the gaps are a list a screen reader can reach");
+        let items: Vec<&str> = list
+            .children()
+            .iter()
+            .filter_map(|child| update.nodes.iter().find(|(id, _)| id == child))
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::ListItem)
+            .filter_map(|(_, node)| node.label().or(node.value()))
+            .collect();
+        assert_eq!(items, [gap_marks[0].2.as_str()], "each gap is an item named Recording gap with its dates and nothing else");
 
         let hover_pt = egui::pos2(450.0, 20.0);
         ctx.run_ui(
