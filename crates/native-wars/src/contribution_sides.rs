@@ -191,7 +191,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
             total = total.value(cols[m_idx], value);
         }
     }
-
+    b.empty("No war contribution at this date.", None);
     b.build().map_err(|e| e.to_string())
 }
 

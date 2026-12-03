@@ -164,6 +164,7 @@ pub struct Head {
     pub rect: Rect,
     pub text: ShapedText,
     pub x: f32,
+    pub unit: Option<(f32, ShapedText)>,
     pub ink: Color,
     pub sorted: Option<Direction>,
     pub sortable: bool,
@@ -738,6 +739,28 @@ pub fn titles_top(l: &TableLayout) -> f32 {
     l.rows_top - st_h
 }
 
+fn unit_in_label(label: &str, unit: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    let unit = unit.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = label[from..].find(&unit) {
+        let start = from + at;
+        let end = start + unit.len();
+        let before_ok = label[..start].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
+        let after_ok = label[end..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + label[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+pub(crate) fn head_unit<'a>(label: &str, unit: Option<&'a str>) -> Option<&'a str> {
+    let u = unit?.trim();
+    if u.is_empty() || unit_in_label(label, u) { None } else { Some(u) }
+}
+
 fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u16, Direction)>, scroll_x: f32, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.table;
     let look = model.look(c.column);
@@ -747,14 +770,18 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let (x0, x1) = (pane_x + x0 - shift, pane_x + x1 - shift);
     let sorted = sort.filter(|(s, _)| usize::from(*s) == c.column).map(|(_, d)| d);
     let sortable = order::sortable(model.spec(), c.column);
-    let label = if let Some(u) = &look.unit { format!("{} {u}", col.label) } else { col.label.to_string() };
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
     let declared = look.missing.is_some() || look.partial.is_some();
     let tab = if declared { st.partial_tab_w + st.bar_gap } else { 0.0 };
-    let text = cx.shape(&label, st.head_font, Some((x1 - x0 - arrow - tab).max(0.0)));
+    let text = cx.shape(&col.label, st.head_font, Some((x1 - x0 - arrow - tab).max(0.0)));
     let ink = cx.ink(st.primary_ink);
     let lead = if sorted.is_some() { arrow } else { 0.0 };
     let x = if c.end { x1 - text.width } else { x0 + lead };
+    let unit = head_unit(&col.label, look.unit.as_deref()).map(|u| {
+        let t = cx.shape(u, TypeRole::Label, Some((x1 - x0).max(0.0)));
+        let ux = if c.end { x1 - t.width } else { x0 + lead };
+        (ux.round(), t)
+    });
     let hatch = declared.then(|| {
         let hx = if c.end { x - lead - st.bar_gap - st.partial_tab_w } else { x + text.width + st.bar_gap };
         let mid = f32::midpoint(h.y0, h.y1);
@@ -779,7 +806,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    Head { column: c.column, rect, text, x: x.round(), ink, sorted, sortable, parts, hatch, scrolled: !c.pinned }
+    Head { column: c.column, rect, text, x: x.round(), unit, ink, sorted, sortable, parts, hatch, scrolled: !c.pinned }
 }
 
 pub const ROW: u16 = u16::MAX;

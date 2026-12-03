@@ -8,7 +8,7 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, Stat
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, RowKey};
 use widget_core::model::Column;
-use widget_core::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
+use widget_core::{Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 
 use crate::factions::{FACTION, key, text};
 
@@ -130,14 +130,18 @@ impl FactionGoals {
             Ok(None) => return GoalCells::missing(TextValue::NotRecorded(reason(NO_SPELLING))),
             Err(why) => return GoalCells::missing(TextValue::NotRecorded(reason(&why))),
         };
-        let unnamed = |why: &str| Text::new(spelling).map_or_else(|_| TextValue::NotRecorded(reason(why)), |text| TextValue::Partial { text, reason: reason(why), bound: Bound::Partial });
+        let unnamed = |why: &str| TextValue::NotRecorded(reason(why));
         let (name, term, description) = match self.definitions.faction_goal_details(spelling, &mut self.lexicon, tokens) {
             Ok(Some(FactionGoalDetails { name, description, term, term_name })) => {
                 let name = match name {
                     Ok(name) => Text::new(name).map_or_else(|_| unnamed(NO_NAME), TextValue::Known),
                     Err(why) => unnamed(&why),
                 };
-                let term = term_name.or(term).filter(|s| !s.is_empty()).map_or(Cell::Empty, |s| text(&s));
+                let term = match term_name.filter(|s| !s.is_empty()) {
+                    Some(s) => text(&s),
+                    None if term.as_deref().is_some_and(|s| !s.is_empty()) => Cell::Text(TextValue::NotRecorded(reason("This goal's term name is not in this recording."))),
+                    None => Cell::Empty,
+                };
                 let description = match description {
                     Ok(Some(desc)) => Text::new(desc).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t))),
                     Ok(None) => Cell::Empty,

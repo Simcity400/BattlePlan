@@ -2458,3 +2458,22 @@ fn paired_bars_expand_name_column_and_switch_group_to_tags_when_a_country_overfl
     let tip = crate::tooltip(&overflow, &l2, &BarTarget::Row(RowKey::from("long"))).unwrap();
     assert_eq!(tip.title, long, "tooltip remains the full country name");
 }
+
+#[test]
+fn empty_bars_draws_sentence_instead_of_blank_axes() {
+    let kit = Kit::new();
+    let mut b = BarsBuilder::race(1, "Total score", Format::Integer);
+    b.top(10);
+    let m = b.build().unwrap();
+    let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 240.0));
+    let nodes = d.scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No country is above zero at this date."), "empty top race states why: {nodes:?}");
+    assert!(!nodes.iter().any(|n| n.role == Role::List), "empty bars omits empty list chrome: {nodes:?}");
+
+    let mut custom = BarsBuilder::race(1, "Contributions", Format::Integer);
+    custom.empty("No threat contributions yet at this date.");
+    let cm = custom.build().unwrap();
+    assert_eq!(BarsModel::from_bytes(&cm.to_bytes()).unwrap().spec.0.empty.as_deref(), Some("No threat contributions yet at this date."));
+    let cd = draw(&kit, &cm, None, &BarsState::default(), canvas(&kit, 600.0, 240.0));
+    assert!(cd.scene.semantics().iter().any(|n| n.role == Role::Status && n.name == "No threat contributions yet at this date."));
+}

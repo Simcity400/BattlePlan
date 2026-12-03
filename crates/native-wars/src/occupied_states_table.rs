@@ -20,6 +20,7 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no figure for this state at this hour.",
     missing: "The dataset holds no occupied states",
+    empty: "No occupied states at this date.",
 };
 
 fn states(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

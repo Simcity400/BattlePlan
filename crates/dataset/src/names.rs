@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use widget_core::{Bound, Reason, Text, TextValue};
+use widget_core::{Reason, Text, TextValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arg<'a> {
@@ -54,12 +54,8 @@ impl Default for Names {
     }
 }
 
-fn missing(key: &str, why: &str) -> TextValue {
-    let reason = Reason::new(why).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason"));
-    match Text::new(key) {
-        Ok(text) => TextValue::Partial { text, reason, bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason),
-    }
+fn missing(why: &str) -> TextValue {
+    TextValue::NotRecorded(Reason::new(why).unwrap_or_else(|_| Reason::new("not recorded").expect("fixed reason")))
 }
 
 fn hash_text(hash: &mut blake3::Hasher, text: &str) {
@@ -114,16 +110,10 @@ impl Names {
         match self.format(key, args) {
             Ok(Some(name)) => match Text::new(name.as_str()) {
                 Ok(text) => TextValue::Known(text),
-                Err(_) => missing(key, &format!("The recording holds an empty localised name for {key}")),
+                Err(_) => missing("This recording holds a blank localised name."),
             },
-            Ok(None) => {
-                if key.is_empty() {
-                    missing(key, "The recording holds no localised name for this key")
-                } else {
-                    missing(key, &format!("The recording holds no localised name for {key}"))
-                }
-            }
-            Err(why) => missing(key, &why),
+            Ok(None) => missing("This recording holds no localised name."),
+            Err(why) => missing(&why),
         }
     }
 
@@ -154,20 +144,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_returns_known_or_key_with_reason_and_digests_changes() {
+    fn names_returns_known_or_not_recorded_with_reason_and_digests_changes() {
         let mut names = Names::default();
         names.insert("zz_carbine", "Zed Carbine");
         assert_eq!(names.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()));
 
         let absent = names.text("zz_missing");
-        assert!(matches!(&absent, TextValue::Partial { text, reason, .. } if text.as_str() == "zz_missing" && reason.as_str().contains("zz_missing")), "{absent:?}");
+        assert!(matches!(&absent, TextValue::NotRecorded(reason) if reason.as_str().contains("no localised name") && !reason.as_str().contains("zz_missing")), "{absent:?}");
 
         let empty_key = names.text("");
         assert!(matches!(empty_key, TextValue::NotRecorded(_)), "{empty_key:?}");
 
         let unavailable = Names::unavailable("localisation withheld");
         let withheld = unavailable.text("zz_carbine");
-        assert!(matches!(&withheld, TextValue::Partial { text, reason, .. } if text.as_str() == "zz_carbine" && reason.as_str() == "localisation withheld"), "{withheld:?}");
+        assert!(matches!(&withheld, TextValue::NotRecorded(reason) if reason.as_str() == "localisation withheld"), "{withheld:?}");
 
         let digest_of = |n: &Names| {
             let mut h = blake3::Hasher::new();
@@ -203,15 +193,15 @@ mod tests {
         let names = Names::with_source(Arc::new(Templates));
         assert_eq!(names.text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]), TextValue::Known(Text::new("Held by Quorl").unwrap()));
         let refused = names.text_with("ZZ_HELD_BY", &[("WHO", Arg::Int(3))]);
-        assert!(matches!(&refused, TextValue::Partial { text, reason, .. } if text.as_str() == "ZZ_HELD_BY" && reason.as_str().contains("takes WHO")), "{refused:?}");
+        assert!(matches!(&refused, TextValue::NotRecorded(reason) if reason.as_str().contains("takes WHO")), "{refused:?}");
         let absent = names.text_with("ZZ_ABSENT", &[("WHO", Arg::Text("Quorl"))]);
-        assert!(matches!(&absent, TextValue::Partial { reason, .. } if reason.as_str().contains("no localised name for ZZ_ABSENT")), "{absent:?}");
+        assert!(matches!(&absent, TextValue::NotRecorded(reason) if reason.as_str().contains("no localised name")), "{absent:?}");
         assert!(matches!(names.text_with("", &[("WHO", Arg::Text("Quorl"))]), TextValue::NotRecorded(_)));
 
         let mut finished = Names::default();
         finished.insert("ZZ_HELD_BY", "Held by $WHO$");
         let unformatted = finished.text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]);
-        assert!(matches!(&unformatted, TextValue::Partial { text, reason, .. } if text.as_str() == "ZZ_HELD_BY" && reason.as_str().contains("not templates")), "a finished name is never passed off as the filled template: {unformatted:?}");
+        assert!(matches!(&unformatted, TextValue::NotRecorded(reason) if reason.as_str().contains("not templates")), "a finished name is never passed off as the filled template: {unformatted:?}");
         assert_eq!(finished.text_with("ZZ_HELD_BY", &[]), finished.text("ZZ_HELD_BY"));
 
         struct Plain;
@@ -222,6 +212,6 @@ mod tests {
             fn digest(&self, _: &mut blake3::Hasher) {}
         }
         let plain = Names::with_source(Arc::new(Plain)).text_with("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]);
-        assert!(matches!(&plain, TextValue::Partial { reason, .. } if reason.as_str().contains("cannot fill the template")), "a source without a formatter refuses by name: {plain:?}");
+        assert!(matches!(&plain, TextValue::NotRecorded(reason) if reason.as_str().contains("cannot fill the template")), "a source without a formatter refuses by name: {plain:?}");
     }
 }

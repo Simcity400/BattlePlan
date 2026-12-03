@@ -133,6 +133,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
             r.country(&owner);
         }
     }
+    b.empty("No commanders at this date.", None);
     b.build().map_err(|e| e.to_string())
 }
 

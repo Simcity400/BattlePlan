@@ -192,7 +192,7 @@ fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_i
     assert_eq!(known(cell(at, &alpha, "name")).as_deref(), Some("Alpha Knack"), "a trait is named from the recording's localisation");
     assert!(matches!(cell(at, &alpha, "art"), Cell::Art(art) if &*art.handle == "sprite/1/0/GFX_trait_ztrait_alpha"), "a trait's art is its sprite handle: {:?}", cell(at, &alpha, "art"));
     let beta = cell(at, &format!("{one}/1"), "name");
-    assert!(matches!(beta, Cell::Text(TextValue::Partial { .. })), "a trait the recording does not name shows its key with the reason: {beta:?}");
+    assert!(matches!(beta, Cell::Text(TextValue::NotRecorded(_))), "a trait the recording does not name is not recorded with the reason: {beta:?}");
     assert_eq!(missing(cell(at, &two, "skill")).as_deref(), Some("The commander's skill was not recorded at this hour"), "a skill not recorded is missing, never zero");
     assert_eq!(missing(cell(at, &two, "name")).as_deref(), Some("The commander's character is not recorded at this hour"));
     assert_eq!((number(cell(at, &two, "won")), number(cell(at, &two, "lost"))), (whole(0), whole(0)), "a commander without a battle row has fought none in this run");
@@ -219,7 +219,7 @@ fn a_rank_or_name_the_table_cannot_give_says_why() {
     assert!(matches!(leaders::rank(&names, ARMY, 7), TextValue::NotRecorded(why) if why.as_str() == "Rank category 7 is not one this table names"));
     assert!(matches!(leaders::rank(&names, NAVY, 0), TextValue::NotRecorded(_)), "a navy commander is never a field marshal");
     assert!(matches!(leaders::person(&names, Some(b"")), TextValue::NotRecorded(why) if why.as_str().contains("character's definition")));
-    assert!(matches!(leaders::person(&names, Some(b"KZ_unknown")), TextValue::Partial { .. }), "a name key the recording does not localise is shown with its reason");
+    assert!(matches!(leaders::person(&names, Some(b"KZ_unknown")), TextValue::NotRecorded(_)), "a name key the recording does not localise is not recorded with its reason");
     assert!(matches!(leaders::person(&names, Some(&[0xff, 0xfe])), TextValue::NotRecorded(_)));
 }
 

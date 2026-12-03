@@ -610,7 +610,8 @@ fn layout_from(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, b
             .iter()
             .map(|&c| {
                 let column = &t.columns()[c];
-                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(Color::TRANSPARENT, |p| p.resolve(cx.tokens)), hatched: false }
+                let hatched = &*column.label == widget_core::format::NOT_RECORDED_LABEL || column.label.ends_with("not recorded");
+                LegendEntry { label: column.label.to_string(), colour: column.paint.map_or(Color::TRANSPARENT, |p| p.resolve(cx.tokens)), hatched }
             })
             .collect()
     } else {

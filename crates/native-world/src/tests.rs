@@ -1173,7 +1173,7 @@ fn game_score_race_and_table_rank_by_every_domain_split_total_and_exclude_zero_u
     assert_eq!(ind_model.spec().sort, Some((u16::try_from(ind_col).unwrap(), widget_core::Direction::Descending)));
     for key in ["total", "army", "navy", "air", "industry", "land"] {
         let look = &ind_model.spec().looks[ind_model.column(key).unwrap()];
-        assert_eq!(look.unit.as_deref(), Some("points"));
+        assert_eq!(look.unit.as_deref(), None);
         assert!(look.hint.is_some(), "{key} column carries a hint");
         assert!(look.bars, "{key} column shows play bars");
     }

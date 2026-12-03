@@ -1,4 +1,4 @@
-use scene_style::TableStyle;
+use scene_style::{TableStyle, TypeRole};
 use widget_core::Ctx;
 use widget_core::fit::{longest_indices, use_alt_for_group_with};
 use widget_core::format::widest_sample;
@@ -110,10 +110,11 @@ pub fn natural(model: &TableModel, column: usize, sorted: Option<usize>, cx: &Ct
     let pad2 = st.cell_pad_x + st.cell_pad_x;
     let figure = cx.ty(st.figure_font);
     let head = if model.spec().head {
-        let label = if let Some(u) = &look.unit { format!("{} {u}", col.label) } else { col.label.to_string() };
+        let label_w = cx.text.width(&col.label, &cx.ty(st.head_font));
+        let unit_w = crate::layout::head_unit(&col.label, look.unit.as_deref()).map_or(0.0, |u| cx.text.width(u, &cx.ty(TypeRole::Label)));
         let arrow = if look.sortable && look.kind.sortable() { st.sort_arrow_width } else { 0.0 };
         let tab = if look.missing.is_some() || look.partial.is_some() { st.partial_tab_w + st.bar_gap } else { 0.0 };
-        cx.text.width(&label, &cx.ty(st.head_font)) + arrow + tab + pad2
+        label_w.max(unit_w) + arrow + tab + pad2
     } else {
         0.0
     };
