@@ -880,31 +880,38 @@ impl History {
         }
         let mut index = usize::try_from(lo >> BLOCK_SHIFT).unwrap_or(usize::MAX);
         let mut at = lo;
+        let mut run: Option<(u64, Option<Reading>)> = None;
+        let mut hold = |from: u64, state: Option<Reading>, point: bool| match &run {
+            Some((_, held)) if !point && *held == state => {}
+            Some((start, held)) => {
+                f(*start, from, held.as_ref());
+                run = Some((from, state));
+            }
+            None => run = Some((from, state)),
+        };
         while at < hi && index <= self.sealed.len() {
-            let block_end = ((index as u64) + 1) << BLOCK_SHIFT;
-            let end = block_end.min(hi);
+            let end = (((index as u64) + 1) << BLOCK_SHIFT).min(hi);
             if let Some(b) = self.sealed.get(index)
                 && b.count == 0
             {
-                f(at, end, b.enter.as_ref().map(|p| &p.reading));
+                hold(at, b.enter.map(|p| p.reading), false);
             } else {
                 let (enter, pts) = self.block_points(index);
                 let pts = pts.slice();
                 let i = pts.partition_point(|p| u64::from(p.at) <= at);
-                let mut state = if i == 0 { enter.map(|p| p.reading) } else { Some(pts[i - 1].reading) };
-                for p in &pts[i..] {
-                    let pa = u64::from(p.at);
-                    if pa >= end {
-                        break;
-                    }
-                    f(at, pa, state.as_ref());
-                    at = pa;
-                    state = Some(p.reading);
+                match i.checked_sub(1).map(|j| pts[j]) {
+                    Some(p) => hold(at, Some(p.reading), u64::from(p.at) == at),
+                    None => hold(at, enter.map(|p| p.reading), false),
                 }
-                f(at, end, state.as_ref());
+                for p in pts[i..].iter().take_while(|p| u64::from(p.at) < end) {
+                    hold(u64::from(p.at), Some(p.reading), true);
+                }
             }
             at = end;
             index += 1;
+        }
+        if let Some((start, held)) = run {
+            f(start, at, held.as_ref());
         }
     }
 
