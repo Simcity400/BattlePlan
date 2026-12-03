@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Holders, Hour, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars, StateKey};
-use dataset::keyed::NameKey;
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::rows::{Population, count, reason};
 use dataset::{COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Identities, Shape, Shown, State};
@@ -318,13 +318,38 @@ fn war_name(key: &str) -> TextValue {
     }
 }
 
-pub fn named(_: &Facts, row: &str, _: Option<&NameKey>) -> Option<Vec<Cell>> {
+const LIVE_ENEMY: u8 = 0;
+const UNNAMED: u8 = 1;
+
+fn enemy_named(identities: &Identities, key: &NameKey) -> Option<[Cell; 3]> {
+    match key.list() {
+        [NameKey::Recorded(tag), NameKey::Hour(hour)] => {
+            let [name, paint, art] = identities.at(tag, *hour).cells();
+            let name = match name {
+                Cell::Text(text) => text,
+                _ => TextValue::NotRecorded(reason(UNNAMED_ENEMY)),
+            };
+            Some([Cell::Text(name), paint, art])
+        }
+        [NameKey::Code(UNNAMED)] => Some([Cell::Text(TextValue::NotRecorded(reason(UNNAMED_ENEMY))), Cell::Empty, Cell::Empty]),
+        _ => None,
+    }
+}
+
+pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>) -> Option<Named> {
     let name = match row.split('/').collect::<Vec<&str>>().as_slice() {
         [STATUS_OWNER] => known_text(STATUS_NAME),
         [_, war] => war_name(war),
+        [_, _, _] => {
+            let key = key?;
+            if key.code() == Some(LIVE_ENEMY) {
+                return Some(Named::Country);
+            }
+            return enemy_named(&facts.identities, key).map(|cells| Named::Cells(cells.into()));
+        }
         _ => return None,
     };
-    Some(vec![Cell::Text(name), Cell::Empty, Cell::Empty])
+    Some(Named::Cells(vec![Cell::Text(name), Cell::Empty, Cell::Empty]))
 }
 
 fn parts_key(owner: &str, part: Option<&str>, parent: Option<&str>) -> RowKey {
@@ -351,6 +376,7 @@ pub struct CasualtyBreakdownFold {
     refused: Option<String>,
     seen: u64,
     told: Scalars,
+    keyed: Keyed,
 }
 
 impl CasualtyBreakdownFold {
@@ -371,6 +397,7 @@ impl CasualtyBreakdownFold {
             refused: None,
             seen: u64::MAX,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -623,39 +650,43 @@ impl CasualtyBreakdownFold {
                         },
                         Err(why) => Value::NotRecorded(reason(why)),
                     };
-                    let (enemy_row_id, enemy_part, enemy_name, enemy_paint, enemy_art, enemy_last_hour) = match self.book.get(enemy_id) {
+                    let (enemy_row_id, enemy_part, name_key, [name_cell, paint_cell, art_cell], enemy_last_hour) = match self.book.get(enemy_id) {
                         Some(enemy_rec) => {
                             let enemy_key = self.book.row_key(enemy_id, held).map_or_else(|| format!("#{}", enemy_id.0), |k| k.as_str().to_owned());
                             let at_hour = ended_last.unwrap_or(hour);
-                            let [name_cell, paint_cell, art_cell] = if enemy_rec.live && ended_last.is_none() {
-                                match self.book.cells(enemy_id, held, &self.identities, hour) {
+                            let (name_key, cells) = if enemy_rec.live && ended_last.is_none() {
+                                let cells = match self.book.cells(enemy_id, held, &self.identities, hour) {
                                     Some([n, p, a, _]) => [n, p, a],
                                     None => self.identities.at(&enemy_rec.tag, at_hour).cells(),
-                                }
+                                };
+                                (NameKey::Code(LIVE_ENEMY), cells)
                             } else {
-                                self.identities.at(&enemy_rec.tag, at_hour.min(if enemy_rec.live { hour } else { enemy_rec.last_hour })).cells()
-                            };
-                            let name = match name_cell {
-                                Cell::Text(t) => t,
-                                _ => TextValue::NotRecorded(reason(UNNAMED_ENEMY)),
+                                let at = at_hour.min(if enemy_rec.live { hour } else { enemy_rec.last_hour });
+                                let name_key = NameKey::List(vec![NameKey::Recorded(Arc::from(&*enemy_rec.tag)), NameKey::Hour(at)]);
+                                let cells = enemy_named(&self.identities, &name_key).unwrap_or_else(|| self.identities.at(&enemy_rec.tag, at).cells());
+                                (name_key, cells)
                             };
                             let departed_hour = (!enemy_rec.live).then_some(enemy_rec.last_hour);
-                            (EnemyId::Witnessed(enemy_rec.slot, enemy_rec.ordinal), enemy_key, name, paint_cell.paint(), art_cell.art().cloned(), departed_hour)
+                            (EnemyId::Witnessed(enemy_rec.slot, enemy_rec.ordinal), enemy_key, name_key, cells, departed_hour)
                         }
-                        None => (
-                            EnemyId::Unnamed(enemy_id.0),
-                            format!("#{}", enemy_id.0),
-                            TextValue::NotRecorded(reason(UNNAMED_ENEMY)),
-                            None,
-                            None,
-                            *ended_last,
-                        ),
+                        None => {
+                            let name_key = NameKey::Code(UNNAMED);
+                            let cells = enemy_named(&self.identities, &name_key).unwrap_or([Cell::Empty, Cell::Empty, Cell::Empty]);
+                            (EnemyId::Unnamed(enemy_id.0), format!("#{}", enemy_id.0), name_key, cells, *ended_last)
+                        }
                     };
+                    let enemy_name = match name_cell {
+                        Cell::Text(t) => t,
+                        _ => TextValue::NotRecorded(reason(UNNAMED_ENEMY)),
+                    };
+                    let (enemy_paint, enemy_art) = (paint_cell.paint(), art_cell.art().cloned());
                     let comp = ended_last.map(|h| known_text(&format!("Last fought {}", format_day(h))));
                     let rid = RowId::Enemy(owner_rec.slot, owner_rec.ordinal, *bucket, enemy_row_id);
                     next.insert(rid);
                     let cells = parts_cells(&owner_str, Some(&enemy_part), Some(&war_key), enemy_name, enemy_paint, enemy_art, enemy_val, comp, enemy_last_hour);
-                    self.shown.set(rid, parts_key(&owner_str, Some(&enemy_part), Some(&war_key)), cells);
+                    let row_key = parts_key(&owner_str, Some(&enemy_part), Some(&war_key));
+                    self.keyed.set(&row_key, name_key);
+                    self.shown.set(rid, row_key, cells);
                 }
 
                 match (&mut whole_sum, &war_sum) {
@@ -843,6 +874,14 @@ impl Fold for CasualtyBreakdownFold {
         let watch = self.watch.changed(WATCH_PART, out);
         let book = self.book.changed(BOOK_PART, out);
         scalars && shown && lives && watch && book
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
 
