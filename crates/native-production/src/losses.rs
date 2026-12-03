@@ -3,18 +3,20 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
-use dataset::fold::{self, Country, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::handover;
-use dataset::parts::{self, Row};
+use dataset::parts;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{
     EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, ShipLossRow, TableId,
 };
 use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
-use widget_core::{Art, Bound, Fixed, Format, NumberFormat, Reason, Text, TextValue, Value};
+use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::organisations::{known_text, spell_token, stirred};
+use crate::tree::{self, Id, Part, Tree};
 
 pub const SOURCE: ParamSpec = ParamSpec {
     name: "source",
@@ -125,7 +127,40 @@ enum Cause {
     Destruction(u8),
 }
 
+const CAUSE_KEY: u8 = 16;
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let key = key?;
+    if let Some(cause) = Cause::of_key(key) {
+        return Some(Named::Cells(vec![Cell::Text(cause_text(&facts.names, cause)), Cell::Paint(Paint::Series(cause.paint_slot())), Cell::Empty]));
+    }
+    tree::part_cells(facts, key).map(Named::Cells)
+}
+
 impl Cause {
+    fn name_key(self) -> NameKey {
+        let (kind, n) = match self {
+            Self::CombatLog(n) => (0, n),
+            Self::SunkShips => (1, 0),
+            Self::SunkConvoys => (2, 0),
+            Self::LendLeaseSunk => (3, 0),
+            Self::Destruction(n) => (4, n),
+        };
+        NameKey::List(vec![NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)])
+    }
+
+    fn of_key(key: &NameKey) -> Option<Self> {
+        let [NameKey::Code(CAUSE_KEY), NameKey::Code(kind), NameKey::Code(n)] = key.list() else { return None };
+        Some(match kind {
+            0 => Self::CombatLog(*n),
+            1 => Self::SunkShips,
+            2 => Self::SunkConvoys,
+            3 => Self::LendLeaseSunk,
+            4 => Self::Destruction(*n),
+            _ => return None,
+        })
+    }
+
     fn from_source(code: u8) -> Option<Self> {
         match code {
             0..=3 => Some(Self::CombatLog(code)),
@@ -282,140 +317,6 @@ fn cause_text(names: &Names, cause: Cause) -> TextValue {
             None => known_text("Equipment destruction"),
         },
     }
-}
-
-#[derive(Clone, Debug, Default)]
-struct Sum {
-    total: Option<Fixed>,
-    measured: u32,
-    missing: Option<Reason>,
-    partial: Option<Reason>,
-}
-
-impl Sum {
-    fn add(&mut self, value: &Value) {
-        let total = self.total.unwrap_or(Fixed::ZERO);
-        match value {
-            Value::Known(v) => {
-                self.total = total.checked_add(v.get()).ok();
-                self.measured += 1;
-            }
-            Value::Zero => {
-                self.total.get_or_insert(Fixed::ZERO);
-                self.measured += 1;
-            }
-            Value::Partial { value, reason, bound } => {
-                self.total = total.checked_add(*value).ok();
-                self.measured += 1;
-                match bound {
-                    Bound::Partial => self.partial.get_or_insert_with(|| reason.clone()),
-                    Bound::AtLeast => self.missing.get_or_insert_with(|| reason.clone()),
-                };
-            }
-            Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => {
-                self.missing.get_or_insert_with(|| why.clone());
-            }
-        }
-        if self.total.is_none() && self.measured > 0 {
-            self.missing = Some(reason(TOO_LARGE));
-        }
-    }
-
-    fn value(&self) -> Value {
-        let total = self.total.unwrap_or(Fixed::ZERO);
-        match (&self.missing, &self.partial) {
-            (Some(why), _) if self.measured == 0 || self.total.is_none() => Value::NotRecorded(why.clone()),
-            (Some(why), _) => Value::partial(total, why.clone(), Bound::AtLeast),
-            (None, Some(why)) => Value::partial(total, why.clone(), Bound::Partial),
-            (None, None) => Value::known(total),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct Part {
-    code: u64,
-    key: String,
-    name: TextValue,
-    paint: Option<Paint>,
-    art: Option<Art>,
-}
-
-struct Branch {
-    part: Part,
-    sum: Sum,
-    kids: BTreeMap<u64, Branch>,
-}
-
-#[derive(Default)]
-struct Tree {
-    whole: Sum,
-    tops: BTreeMap<u64, Branch>,
-}
-
-impl Tree {
-    fn add(&mut self, path: &[Part], value: &Value) {
-        self.whole.add(value);
-        let mut level = &mut self.tops;
-        for part in path {
-            let branch = level.entry(part.code).or_insert_with(|| Branch { part: part.clone(), sum: Sum::default(), kids: BTreeMap::new() });
-            branch.sum.add(value);
-            level = &mut branch.kids;
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.tops.is_empty()
-    }
-}
-
-type Id = (u32, u64, u64, u64);
-
-fn emit_tree(shown: &mut Shown<Id>, slot: u32, country: &Country, tree: &Tree) -> Vec<Id> {
-    let owner = country.key.as_str();
-    let text = |cell: &Cell| match cell {
-        Cell::Text(t) => t.clone(),
-        _ => TextValue::NotRecorded(reason("The recording holds no name for this country")),
-    };
-    let paint = match &country.cells[1] {
-        Cell::Paint(p) => Some(*p),
-        _ => None,
-    };
-    let art = match &country.cells[2] {
-        Cell::Art(a) => Some(a.clone()),
-        _ => None,
-    };
-    let whole_val = tree.whole.value();
-    let composition = match &whole_val {
-        Value::Zero if tree.is_empty() => Some(known_text(NOTHING)),
-        Value::NotRecorded(why) if tree.is_empty() => Some(known_text(why.as_str())),
-        _ => None,
-    };
-    let mut ids = Vec::new();
-    let row = Row { owner, parent: None, part: None, name: text(&country.cells[0]), paint, art, value: whole_val, composition };
-    let id = (slot, 0, 0, 0);
-    shown.set(id, row.key(), row.cells());
-    ids.push(id);
-    for top in tree.tops.values() {
-        let row = Row { owner, parent: None, part: Some(&top.part.key), name: top.part.name.clone(), paint: top.part.paint, art: top.part.art.clone(), value: top.sum.value(), composition: None };
-        let id = (slot, top.part.code, 0, 0);
-        shown.set(id, row.key(), row.cells());
-        ids.push(id);
-        for mid in top.kids.values() {
-            let row = Row { owner, parent: Some(&top.part.key), part: Some(&mid.part.key), name: mid.part.name.clone(), paint: mid.part.paint, art: mid.part.art.clone(), value: mid.sum.value(), composition: None };
-            let id = (slot, top.part.code, mid.part.code, 0);
-            shown.set(id, row.key(), row.cells());
-            ids.push(id);
-            let parent = format!("{}/{}", top.part.key, mid.part.key);
-            for leaf in mid.kids.values() {
-                let row = Row { owner, parent: Some(&parent), part: Some(&leaf.part.key), name: leaf.part.name.clone(), paint: leaf.part.paint, art: leaf.part.art.clone(), value: leaf.sum.value(), composition: None };
-                let id = (slot, top.part.code, mid.part.code, leaf.part.code);
-                shown.set(id, row.key(), row.cells());
-                ids.push(id);
-            }
-        }
-    }
-    ids
 }
 
 fn table_columns() -> Vec<Column> {
@@ -635,6 +536,7 @@ pub struct Losses {
     used: HashMap<u32, Vec<u32>>,
     wakes: BTreeSet<(i32, u32)>,
     records: Records,
+    keyed: Keyed,
 }
 
 impl Losses {
@@ -663,6 +565,7 @@ impl Losses {
             used: HashMap::new(),
             wakes: BTreeSet::new(),
             records: Records { reset: true, dirty: BTreeSet::new() },
+            keyed: Keyed::default(),
         }
     }
 
@@ -692,6 +595,7 @@ impl Losses {
         self.emitted.clear();
         self.unplaced.clear();
         self.refused = true;
+        self.keyed.clear();
     }
 
     fn ingest_ships(&mut self, at: &Hour<'_>, dirty: &mut Dirty) {
@@ -941,27 +845,26 @@ impl Losses {
             .and_then(|t| u32::try_from(t).ok())
             .unwrap_or(0);
         if token == 0 {
-            return Part { code: 2 << 40, key: "~type".to_owned(), name: known_text(TYPE_NOT_RECORDED), paint: None, art: None };
+            return Part::named(2 << 40, "~type", TYPE_NOT_RECORDED, None);
         }
-        let name = match spell_token(lexical, self.fields.literal, token) {
-            Ok(Some(spelled)) => self.names.text(&spelled),
-            Ok(None) => TextValue::NotRecorded(reason(&format!("Lexical tokens lack equipment type token {token}"))),
-            Err(why) => TextValue::NotRecorded(reason(&why)),
-        };
-        Part { code: (1 << 40) | u64::from(token), key: format!("t{token}"), name, paint: None, art: None }
+        let (code, key) = ((1 << 40) | u64::from(token), format!("t{token}"));
+        match spell_token(lexical, self.fields.literal, token) {
+            Ok(Some(spelled)) => Part::looked(code, key, &self.names, &spelled),
+            Ok(None) => Part::missing(code, key, &format!("Lexical tokens lack equipment type token {token}")),
+            Err(why) => Part::missing(code, key, &why),
+        }
     }
 
     fn design_part(&mut self, at: &Hour<'_>, holders: &Holders, variant: u32) -> Part {
         if let Some(&handle) = self.variant_handles.get(&variant) {
-            let d = self.designs.design(at, holders, handle);
-            Part { code: u64::from(variant) + 1, key: format!("v{variant}"), name: d.name, paint: None, art: Some(d.art) }
+            Part::designed(u64::from(variant) + 1, format!("v{variant}"), self.designs.design_keyed(at, holders, handle))
         } else {
-            Part { code: u64::from(variant) + 1, key: format!("v{variant}"), name: TextValue::NotRecorded(reason(designs::NOT_NAMED)), paint: None, art: None }
+            Part::missing(u64::from(variant) + 1, format!("v{variant}"), designs::NOT_NAMED)
         }
     }
 
     fn cause_part(&self, cause: Cause) -> Part {
-        Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None }
+        Part { code: cause.code(), key: cause.key(), name: cause_text(&self.names, cause), paint: Some(Paint::Series(cause.paint_slot())), art: None, named: Some(cause.name_key()) }
     }
 
     fn build_whole(&mut self, at: &Hour<'_>, ctx: &Context, defs: &In<'_>, totals: &In<'_>) {
@@ -1026,7 +929,7 @@ impl Losses {
         let mut variants = Vec::new();
         if let Some(country) = country.filter(|_| !ids.is_empty()) {
             let tree = self.tree(at, ctx, slot, &ids, &mut variants);
-            shown_ids = emit_tree(&mut self.shown, slot, country, &tree);
+            tree::emit(&mut self.shown, slot, country, tree::whole_of(&tree, NOTHING), &tree, &mut shown_ids, Some(&mut self.keyed));
             shown_ids.sort_unstable();
         }
         for id in old {
@@ -1190,7 +1093,7 @@ impl Losses {
                 && let Some(ref why) = land_issue
                 && !combat_log_qualified
             {
-                let part = Part { code: 901, key: "~combat-log-unread".to_owned(), name: known_text("Unread land losses"), paint: None, art: None };
+                let part = Part::named(901, "~combat-log-unread", "Unread land losses", None);
                 tree.add(&[part], &Value::NotRecorded(reason(why)));
                 combat_log_qualified = true;
             }
@@ -1199,7 +1102,7 @@ impl Losses {
         if let Some(ref why) = ctx.destruction_reason
             && !destruction_qualified
         {
-            let part = Part { code: 900, key: "~destruction-unread".to_owned(), name: known_text("Unread destruction losses"), paint: None, art: None };
+            let part = Part::named(900, "~destruction-unread", "Unread destruction losses", None);
             tree.add(&[part], &Value::NotRecorded(reason(why)));
         }
         tree
@@ -1341,6 +1244,7 @@ impl Fold for Losses {
                 self.build(at, &ctx, slot);
             }
         }
+        tree::kept_to_shown(&mut self.keyed, &self.shown);
         self.populate(holders);
     }
 
@@ -1350,10 +1254,12 @@ impl Fold for Losses {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.keyed.settle();
         self.shown.take(out)
     }
 
     fn settle(&mut self) -> bool {
+        self.keyed.settle();
         self.shown.settle()
     }
 
@@ -1382,14 +1288,15 @@ impl Fold for Losses {
                 out(SHIP_RECORD | u128::from(entry.record), &Self::ship_bytes(pair, listing, entry));
             }
         }
-        true
+        self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2, handover::KEYS])?;
         self.reset();
         self.shown.import(handover::SHOWN, records)?;
-        for (key, bytes) in records.iter().filter(|(key, _)| handover::part(*key) != handover::SHOWN) {
+        self.keyed.import(records)?;
+        for (key, bytes) in records.iter().filter(|(key, _)| ![handover::SHOWN, handover::KEYS].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.records = Records::default();
@@ -1398,6 +1305,7 @@ impl Fold for Losses {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let shown = self.shown.changed(handover::SHOWN, out);
+        let keyed = self.keyed.changed(out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
@@ -1405,6 +1313,14 @@ impl Fold for Losses {
         for key in std::mem::take(&mut self.records.dirty) {
             out(key, self.record(key).as_deref());
         }
-        shown
+        shown && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

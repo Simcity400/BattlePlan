@@ -220,7 +220,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
     let table = table_of(file, dir, name).expect("the form is declared");
     let (alive, values) = fields(file, dir, table, hour);
     let keys = file.keys(&dir.tables[table]).expect("keys read");
-    let name_key = crate::named::naming_of(name.split('?').next().unwrap_or(name)).and_then(crate::named::Naming::key).filter(|_| !totals).map(column_id);
+    let name_key = crate::named::naming_of(name.split('?').next().unwrap_or(name)).and_then(crate::named::Naming::key).map(column_id);
     let mut rows: BTreeMap<Key, HeldRow> = BTreeMap::new();
     for (ordinal, living) in alive.iter().enumerate() {
         if !matches!(living, OwnedCell::Number(_)) {
@@ -228,7 +228,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
         }
         let key: Key = keys.key(ordinal as u32).expect("an assigned ordinal");
         if Some(column_of(key)) == name_key {
-            dataset::keyed::NameKey::of(bytes_of(&values[0][ordinal])).expect("a kept name key reads");
+            dataset::keyed::NameKey::of(bytes_of(&values[if totals { total_status(0) as usize } else { 0 }][ordinal])).expect("a kept name key reads");
             continue;
         }
         let rank = || if totals { number_of(&values[total_number(0) as usize][ordinal]).expect("a rank") as u64 } else { i64::from_le_bytes(bytes_of(&values[0][ordinal]).try_into().expect("a rank")) as u64 };

@@ -647,14 +647,15 @@ impl Formed {
         let population = bytes_of(&attr_row[usize::from(ATTR_POPULATION)]).ok_or_else(|| damaged(name, "no population")).and_then(|bytes| cells::population_of(bytes).map_err(|why| damaged(name, format!("{why:?}"))))?;
         let at_column: HashMap<&str, usize> = columns.iter().enumerate().map(|(at, column)| (&*column.key, at)).collect();
         let by_id: HashMap<u32, usize> = columns.iter().enumerate().map(|(at, column)| (column_id(&column.key), at)).collect();
-        let name_key = self.naming.and_then(Naming::key).filter(|_| !self.totals).map(column_id);
+        let name_key = self.naming.and_then(Naming::key).map(column_id);
+        let key_field = usize::from(if self.totals { total_status(0) } else { 0 });
         let mut rows: BTreeMap<Key, (u64, Option<RowKey>, Vec<Shown>, Option<NameKey>)> = BTreeMap::new();
         for at in 0.. {
             let Some((key, held)) = cells.body.row(at) else { break };
             let row = rows.entry(row_of(key)).or_insert_with(|| (0, None, vec![Shown::Empty; columns.len()], None));
             let column = column_of(key);
             if Some(column) == name_key {
-                let bytes = bytes_of(&held[0]).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
+                let bytes = bytes_of(&held[key_field]).ok_or_else(|| damaged(name, "a name key with no bytes"))?;
                 row.3 = Some(NameKey::of(bytes).map_err(|why| damaged(name, format!("a name key that does not read: {why:?}")))?);
                 continue;
             }
