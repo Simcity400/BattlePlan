@@ -119,13 +119,14 @@ impl Line {
             let playhead = entry.playhead();
             playhead.declare(Vec::new(), None).map(|reader| (reader, playhead.consumer(reader), (Vec::new(), Vec::new()), BTreeMap::new()))
         });
+        let older = Arc::clone(document.playback.older_format()?);
         let rosters = (!timing && !families.is_empty())
-            .then(|| Lanes::of(entry, document.playback.replay()))
+            .then(|| Lanes::of(entry, &older))
             .flatten()
             .map(|lanes| {
                 let lanes = Arc::new(lanes);
-                let replay = document.playback.replay_handle();
-                (Arc::clone(&lanes), RosterHistory::of(Arc::new(Sampler::new(Arc::clone(&replay), Box::new(Shared(lanes))))), RosterHistory::of(Arc::new(Sampler::today(replay, None))))
+                let replay = Arc::clone(&older);
+                (Arc::clone(&lanes), RosterHistory::of(Arc::new(Sampler::new(Some(Arc::clone(&replay)), Box::new(Shared(lanes))))), RosterHistory::of(Arc::new(Sampler::today(replay, None))))
             });
         let scan = if which == "scan-naval" { Some(scan_naval(document)?) } else { None };
         let mut line = Self { views, readers, hovers: None, steps: steps.transpose()?, entry: Arc::clone(entry), geometry: ProvinceGeometry::build(&document.map), caches: Caches::default(), today_caches: Caches::default(), totals: BTreeMap::new(), cycle_hz, rosters, scan };
@@ -177,7 +178,7 @@ impl Line {
         if self.readers.is_empty() || self.hovers.is_some() {
             return Ok(());
         }
-        let today: Arc<DecodedFrame> = match document.playback.replay().seek_selected(document.playback.branch(), hour, None)? {
+        let today: Arc<DecodedFrame> = match document.playback.older_format()?.seek_selected(document.playback.branch(), hour, None)? {
             SeekResult::Frame(frame) => Arc::new(*frame),
             SeekResult::Gap { reason, .. } => return Err(io::Error::other(format!("Today's reader finds a gap at {hour}: {reason}"))),
         };
@@ -407,7 +408,7 @@ fn scan_naval(document: &Document) -> io::Result<Value> {
         regions: BTreeSet<u32>,
         statuses: BTreeMap<String, u64>,
     }
-    let replay = document.playback.replay();
+    let replay = document.playback.older_format()?;
     let (mut mines, mut accidents) = (Seen::default(), Seen::default());
     let began = Instant::now();
     let note = |seen: &mut Seen, hour: Hour, view: &replay_frame::frame::TableView, regions: Vec<u32>| {

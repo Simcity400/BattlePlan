@@ -1,6 +1,7 @@
 use super::{
-    ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender,
-    GameWindowRequest, GameWindowTooltip, Prepared, RenderParams, Service, WindowCacheKey,
+    ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender,
+    GameWindowRequest, GameWindowTooltip, Made, NO_FRAMES, Prepared, RenderParams, Service, Wanted, WindowCacheKey,
+    facts::{Art as WindowArt, Facts, Intelligence, View as WindowView, Window, context_of, request_of, subject_of},
     compose::{
         collect_template_assets, disable_by_name, find_direct, hide_by_name, set_frame_by_name,
         set_sprite_by_name, set_text_by_name,
@@ -192,16 +193,71 @@ fn operation(operation: &OperationUnderWay, content: Result<&OperativeContent, &
     }
 }
 
-pub fn render(
+pub const SUBJECT: &str = "agency:";
+
+pub struct AgencyWindow;
+
+pub const AGENCY: AgencyWindow = AgencyWindow;
+
+impl Window for AgencyWindow {
+    fn compose(&self, service: &Service, art: &WindowArt, facts: &Facts, view: &WindowView, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+        let country: u32 = subject_of(facts, SUBJECT, "country's intelligence agency")?.parse().map_err(|_| GameWindowError::refused("That row names no country's intelligence agency."))?;
+        compose(service, context_of(service, art, facts)?, request_of(facts, view, serde_json::json!({ "country": country })), cancel)
+    }
+}
+
+pub fn render(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<GameWindowRender, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Bitmap)?.bitmap()
+}
+
+pub fn compose(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Panel)?.panel()
+}
+
+pub fn read_intelligence(content: &std::sync::Arc<content_reader_layers::content::ResolvedContent>, language: &str, decode: content_reader_image::native::Decode) -> Intelligence {
+    use content_reader_localisation::localisation;
+    use dashboard_base::products::politics_content::PoliticsContent;
+    use std::sync::Arc;
+    let catalogue = localisation::read_shared(&content.layers, language, |layers, language| localisation::read(layers, language).and_then(Localisation::packed))
+        .map_err(|error| format!("the recorded localisation could not be read: {error}"))
+        .and_then(|localisation| {
+            let sprites = content.layers.artwork("interface sprites", content_reader_gfx::gfx::read).map_err(|error| format!("the interface sprites could not be read: {error}"))?;
+            Ok(Arc::new(dashboard_base::catalogue::Catalogue::from_parts(
+                Arc::clone(content),
+                dashboard_core::presentation::Presentation::default(),
+                localisation,
+                sprites,
+                Vec::new(),
+                Vec::new(),
+                language.to_owned(),
+                Ok(decode),
+                Some(dashboard_effects::effect_describer),
+            )))
+        });
+    match catalogue {
+        Err(why) => (Err(why.clone()), Err(why)),
+        Ok(catalogue) => {
+            let agency = Ok(Arc::new(agency_content::AgencyContent::load(Arc::clone(&catalogue))));
+            let operatives = PoliticsContent::load(catalogue)
+                .and_then(|politics| OperativeContent::load(Arc::new(politics)))
+                .map(Arc::new)
+                .map_err(|error| error.to_string());
+            (agency, operatives)
+        }
+    }
+}
+
+fn made(
     service: &Service,
     ctx: RenderContext<'_>,
     request: GameWindowRequest,
     cancel: &AtomicBool,
-) -> Result<GameWindowRender, GameWindowError> {
+    wanted: Wanted,
+) -> Result<Made, GameWindowError> {
     let RenderContext {
         source,
         frames,
-        content: _,
+        content: recorded,
         layers,
         resolve,
         visual_revision,
@@ -209,6 +265,7 @@ pub fn render(
         decode,
         admitted_gen,
         mut extra_warnings,
+        intelligence,
     } = ctx;
     let target: Target = serde_json::from_value(request.target.clone())
         .map_err(|error| GameWindowError::refused(format!("Invalid intelligence agency target: {error}")))?;
@@ -216,12 +273,19 @@ pub fn render(
         .branch_id
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
-    let frame = match frames {
-        Some(frames) => service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
-        None => service.frame_at(source.replay_ref(), &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
+    let frame = match (frames, source) {
+        (Some(frames), _) => service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
+        (None, Some(source)) => service.frame_at(source.replay_ref(), &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
+        (None, None) => return Err(GameWindowError::refused(NO_FRAMES)),
     };
-    let load = LoadContext { content: source.admit_resolved(Work::Ahead) };
-    let content = agency_content::content(source, &load);
+    let (content, operatives) = match (source, intelligence) {
+        (Some(source), _) => {
+            let load = LoadContext { content: source.admit_resolved(Work::Ahead) };
+            (agency_content::content(source, &load), operative_content::content(source, &load))
+        }
+        (None, Some(kept)) => kept.get_or_init(|| read_intelligence(recorded, language, decode)).clone(),
+        (None, None) => (Err(NO_FRAMES.to_owned()), Err(NO_FRAMES.to_owned())),
+    };
     match &content {
         Ok(content) => extra_warnings.extend(content.warnings.iter().cloned()),
         Err(why) => extra_warnings.push(why.clone()),
@@ -268,7 +332,6 @@ pub fn render(
         }),
     };
 
-    let operatives = operative_content::content(source, &load);
     let operations = espionage::under_way(&frame, |tags, row| tags.slot(row.owner).is_some() && tags.slot(row.owner) == tags.slot(target.country))
         .map(|(running, warnings)| {
             extra_warnings.extend(warnings);
@@ -295,7 +358,7 @@ pub fn render(
         art_stack: layers.art_stack_key(),
         window: WINDOW_NAME.to_owned(),
     };
-    render_view(service, layers, key, view, request.scale, &request.scroll, admitted_gen, cancel)
+    render_view(service, layers, key, view, (request.scale, &request.scroll), admitted_gen, cancel, wanted)
 }
 
 fn fingerprint(view: &AgencyView) -> Option<[u8; 32]> {
@@ -309,13 +372,14 @@ fn render_view(
     layers: &content_reader_layers::ResolvedLayers,
     key: WindowCacheKey,
     view: AgencyView,
-    scale: f32,
-    scroll: &BTreeMap<String, f32>,
+    (scale, scroll): (f32, &BTreeMap<String, f32>),
     admitted_gen: (u64, u64),
     cancel: &AtomicBool,
-) -> Result<GameWindowRender, GameWindowError> {
+    wanted: Wanted,
+) -> Result<Made, GameWindowError> {
     let print = fingerprint(&view);
-    service.render_composed_from_layers(
+    service.made_from_layers(
+        wanted,
         key,
         layers,
         RenderParams {

@@ -104,7 +104,13 @@ pub struct View {
     pub scroll: BTreeMap<String, f32>,
 }
 
+pub type Intelligence = (
+    Result<Arc<dashboard_intelligence::products::intelligence::agency_content::AgencyContent>, String>,
+    Result<Arc<dashboard_intelligence::products::intelligence::operative_content::OperativeContent>, String>,
+);
+
 pub struct Art {
+    pub intelligence: std::sync::OnceLock<Intelligence>,
     pub source_id: String,
     pub revision: String,
     pub content: Arc<ResolvedContent>,
@@ -152,6 +158,7 @@ impl Art {
             warnings.extend(plan.warnings);
         }
         Ok(Self {
+            intelligence: std::sync::OnceLock::new(),
             source_id: source_id.to_owned(),
             revision: revision.to_owned(),
             content,
@@ -200,6 +207,50 @@ impl Art {
             scroll: &view.scroll,
         }
     }
+}
+
+pub struct Reads(pub Arc<viewer_playback::reader_frames::Frames>);
+
+impl Hash for Reads {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
+}
+
+pub fn request_of(facts: &Facts, view: &View, target: serde_json::Value) -> super::GameWindowRequest {
+    let asked = facts.asked();
+    super::GameWindowRequest {
+        source_id: asked.recording.clone(),
+        revision: asked.revision.clone(),
+        branch_id: asked.branch.to_string(),
+        hour: asked.hour,
+        kind: asked.kind.clone(),
+        target,
+        scale: view.scale,
+        sub_view: view.sub_view.clone(),
+        scroll: view.scroll.clone(),
+    }
+}
+
+pub fn context_of<'a>(service: &Service, art: &'a Art, facts: &'a Facts) -> Result<super::equipment_designer::RenderContext<'a>, GameWindowError> {
+    let frames = &facts.get::<Reads>()?.0;
+    let mut extra_warnings = art.warnings.clone();
+    extra_warnings.extend(facts.notes().iter().cloned());
+    Ok(super::equipment_designer::RenderContext {
+        source: None,
+        frames: Some(frames),
+        content: &art.content,
+        layers: &art.layers,
+        resolve: &art.resolve,
+        visual_revision: &art.visual_revision,
+        language: &art.language,
+        decode: art.decode,
+        admitted_gen: service.capture_generation(&facts.asked().recording),
+        extra_warnings,
+        intelligence: Some(&art.intelligence),
+    })
+}
+
+pub fn subject_of<'a>(facts: &'a Facts, prefix: &str, what: &str) -> Result<&'a str, GameWindowError> {
+    facts.asked().subject.strip_prefix(prefix).filter(|id| !id.is_empty()).ok_or_else(|| GameWindowError::refused(format!("That row names no {what}.")))
 }
 
 pub trait Window: Send + Sync {

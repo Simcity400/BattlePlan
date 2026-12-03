@@ -150,6 +150,20 @@ impl Reader {
         self.replay.clone()
     }
 
+    pub fn logs(&self, branch: u64) -> Result<crate::details::battle::Logs, String> {
+        match &self.native {
+            Some(native) => native.live(branch).map(crate::details::battle::Logs::Live),
+            None => self.store(branch).map_err(|why| why.to_string())?.map(crate::details::battle::Logs::Store).ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()),
+        }
+    }
+
+    pub fn map_source(&self) -> Result<Option<(viewer::embed::on_reader::Held, String)>, String> {
+        match &self.native {
+            Some(native) => native.on_reader().map(|on| Some((viewer::embed::on_reader::Held::Reader(on), self.revision()))),
+            None => Ok(self.replay.clone().map(|(replay, revision)| (viewer::embed::on_reader::Held::Replay(replay), revision))),
+        }
+    }
+
     pub fn source(&self) -> Option<Arc<dashboard_base::Source>> {
         self.source.clone()
     }
@@ -169,16 +183,22 @@ impl Reader {
         {
             return countries.clone();
         }
-        let countries = self
-            .opened(branch, content_cache)
+        let countries = match &self.native {
+            Some(native) => native.facts(branch).and_then(|facts| dashboard_base::stamps::span("header: countries", || crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities), crate::presets::idea_category_presets(&facts.definitions, &facts.names)))).map(Arc::new),
+            None => self.old_countries(branch, content_cache),
+        };
+        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
+        countries
+    }
+
+    fn old_countries(&self, branch: u64, content_cache: &Path) -> Result<Arc<crate::header::Countries>, String> {
+        self.opened(branch, content_cache)
             .and_then(|opened| {
                 dashboard_base::stamps::span("header: countries", || {
                     crate::header::Countries::read(&opened.held.source, opened.held.branch, Arc::clone(&opened.held.facts.identities), crate::presets::idea_category_presets(&opened.held.facts.definitions, &opened.held.facts.names))
                 })
             })
-            .map(Arc::new);
-        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
-        countries
+            .map(Arc::new)
     }
 
     pub fn live(&self, branch: u64, content_cache: &Path) -> Result<Arc<Live>, String> {
@@ -209,7 +229,7 @@ impl Reader {
 
     fn open_branch(&self, branch: u64, content_cache: &Path) -> Result<Arc<Opened>, String> {
         if self.native.is_some() {
-            return Err(format!("The countries and holders in the header {}", crate::native::NOT_READ_HERE));
+            return Err(crate::native::NOT_BAKED.to_owned());
         }
         let source = self.source.as_ref().ok_or_else(|| NOT_OPENED.to_owned())?;
         let load = dashboard_base::opened::recorded(content_cache);

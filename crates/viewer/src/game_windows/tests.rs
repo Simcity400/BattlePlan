@@ -2037,3 +2037,48 @@ fn a_game_window_opened_at_an_hour_never_visited_asks_the_reader_once_and_then_r
     assert_eq!(frames.asks(), 1);
     assert_eq!(first.hour, 97);
 }
+#[test]
+fn each_game_window_composed_through_the_reader_asks_it_once_and_withdraws_its_interest_when_closed() {
+    use viewer_layer_core::test_support::dual::{campaign, state_tables};
+    use viewer_playback::reader_frames::Frames;
+    let recorded = state_tables();
+    let mut tables: Vec<TableId> = intelligence_agency::REQUIRED_TABLES
+        .iter()
+        .chain(equipment_designer::REQUIRED_TABLES)
+        .chain(industrial_organisation::SubView::Traits.required_tables())
+        .copied()
+        .filter(|table| recorded.contains(table))
+        .collect();
+    tables.sort_unstable();
+    tables.dedup();
+    let written = campaign(341, &tables, 120);
+    let fixture = SyntheticModFixture::create(SYNTHETIC_BUTTON_SHADER);
+    let content = Arc::new(content_reader_layers::content::ResolvedContent { layers: fixture.layers.clone(), stats: Default::default(), changed: Vec::new(), notes: Vec::new() });
+    let resolve = content_reader_layers::ResolveOptions { game_dir: fixture.root_dir.join("base"), user_dir: fixture.root_dir.join("user"), cache_dir: fixture.root_dir.join("cache") };
+    let art = facts::Art::resolve(facts::Recorded { source_id: "a campaign", revision: "one", content, resolve, mods: &[], language: "english".to_owned() }, &[], &AtomicBool::new(false)).unwrap();
+    let service = Service::default();
+    let windows: [(&str, &dyn facts::Window, String); 3] = [
+        ("equipment designer", &equipment_designer::DESIGNER, format!("{}7", equipment_designer::SUBJECT)),
+        ("military industrial organisation", &industrial_organisation::ORGANISATION, format!("{}3", industrial_organisation::SUBJECT)),
+        ("intelligence agency", &intelligence_agency::AGENCY, format!("{}2", intelligence_agency::SUBJECT)),
+    ];
+    for (hour, (name, window, subject)) in [90, 60, 30].into_iter().zip(windows) {
+        let frames = Arc::new(Frames::new(&written.reader, Default::default()));
+        let asked = facts::Asked { kind: name.to_owned(), subject, recording: "a campaign".to_owned(), revision: "one".to_owned(), branch: 0, hour };
+        let facts = facts::Facts::new(asked, None, facts::Reads(Arc::clone(&frames)), Vec::new());
+        let view = facts::View { scale: 1.0, ..facts::View::default() };
+        let first = window.compose(&service, &art, &facts, &view, &AtomicBool::new(false));
+        assert!(!matches!(first, Err(GameWindowError::Cancelled)), "{name}: the first picture is not left waiting");
+        if let Err(why) = &first {
+            assert!(!why.to_string().is_empty(), "{name}: a picture it cannot draw is refused by name");
+        }
+        assert_eq!(frames.asks(), 1, "{name}: the first picture asks the reader once and replays no hour");
+        assert!(!written.reader.interest_held().is_empty(), "{name}: the open window's tables are its interest");
+        let again = window.compose(&service, &art, &facts, &view, &AtomicBool::new(false));
+        assert_eq!(again.is_ok(), first.is_ok(), "{name}: the same hour composes the same way");
+        assert_eq!(frames.asks(), 1, "{name}: the same hour again reads the kept frame");
+        drop(facts);
+        drop(frames);
+        assert!(written.reader.interest_held().is_empty(), "{name}: a closed window withdraws its interest");
+    }
+}

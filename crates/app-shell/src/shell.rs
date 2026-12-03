@@ -1364,15 +1364,15 @@ impl Shell {
         let folders = self.app.folders();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.art.show(Some(set)) {
-            let (token, choices, cache, guard, revision, source, native) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision(), reader.source(), reader.native().is_some());
+            let (token, choices, cache, guard, revision, source, held) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision(), reader.source(), Arc::clone(reader));
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
                 let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
-                    (Some(_), Some(_), None) if native => Err(crate::native::NO_ART.to_owned()),
-                    (Some(game), Some(user), None) => match source {
-                        Some(source) => crate::art::read_from(source, game, user, &cache),
-                        None => crate::art::read(&set.recording, &choices, game, user, &cache),
+                    (Some(game), Some(user), None) => match (held.native(), source) {
+                        (Some(native), _) => Ok(crate::art::read_native(native.recorded(), game, user, &cache)),
+                        (None, Some(source)) => crate::art::read_from(source, game, user, &cache),
+                        (None, None) => crate::art::read(&set.recording, &choices, game, user, &cache),
                     },
                     (_, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
                 };
@@ -2293,11 +2293,7 @@ impl Shell {
         let (branch, subject, hour) = (branch.id, hovered.subject.to_string(), hovered.hour);
         self.pool.run(
             move || {
-                let read = match reader
-                    .store(branch)
-                    .map_err(|why| why.to_string())
-                    .and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()))
-                    .and_then(|store| {
+                let read = match reader.logs(branch).and_then(|store| {
                         let descriptor = &native_naval::detail::naval_battle::BATTLE_DETAILS;
                         let mut read_page = |h: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, h, ask);
                         crate::details::battle::read_naval_detail(&subject, hour, &mut read_page)
@@ -2321,11 +2317,7 @@ impl Shell {
         if want.sinking {
             self.pool.run(
                 move || {
-                    let resolved = reader
-                        .store(branch)
-                        .map_err(|why| why.to_string())
-                        .and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()))
-                        .and_then(|store| {
+                    let resolved = reader.logs(branch).and_then(|store| {
                             let sinkings_desc = &native_naval::sinkings_log::SINKINGS_LOG;
                             let links_desc = &native_naval::battle_link::BATTLE_LINKS;
                             let mut read_sinkings = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, sinkings_desc, hour, ask);
@@ -2340,7 +2332,7 @@ impl Shell {
         }
         self.pool.run(
             move || {
-                let linked = reader.store(branch).map_err(|why| why.to_string()).and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned())).and_then(|store| {
+                let linked = reader.logs(branch).and_then(|store| {
                     let descriptor = crate::details::battle::links(want.kind);
                     let mut read = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, hour, ask);
                     crate::details::battle::resolve(want.kind, &want.subject, &scope, want.as_of, span, &mut read)
@@ -2360,11 +2352,7 @@ impl Shell {
             game_model::battle_link::BattleKind::Land => {
                 self.pool.run(
                     move || {
-                        let course = reader
-                            .store(branch)
-                            .map_err(|why| why.to_string())
-                            .and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()))
-                            .and_then(|store| {
+                        let course = reader.logs(branch).and_then(|store| {
                                 let descriptor = &native_land::detail::land_battle::BATTLE_DETAILS;
                                 let mut read = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, hour, ask);
                                 crate::details::battle::read_land_course(&want.subject, want.as_of, &mut read)
@@ -2377,11 +2365,7 @@ impl Shell {
             game_model::battle_link::BattleKind::Naval => {
                 self.pool.run(
                     move || {
-                        let detail = reader
-                            .store(branch)
-                            .map_err(|why| why.to_string())
-                            .and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()))
-                            .and_then(|store| {
+                        let detail = reader.logs(branch).and_then(|store| {
                                 let descriptor = &native_naval::detail::naval_battle::BATTLE_DETAILS;
                                 let mut read = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, hour, ask);
                                 crate::details::battle::read_naval_detail(&want.subject, want.as_of, &mut read)
@@ -2820,7 +2804,8 @@ impl Shell {
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
-        let Some(spec) = crate::details::spec(&endpoint) else {
+        let native = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).is_some_and(|reader| reader.native().is_some());
+        let Some(spec) = crate::details::spec(&endpoint).filter(|_| native || crate::details::game::kind(&endpoint).is_none()) else {
             self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
             return;
         };
@@ -3842,8 +3827,10 @@ impl Shell {
             AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
                 let folders = self.map_folders();
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
-                let source = holder.and_then(|reader| reader.replay());
-                let made = if holder.is_some_and(|reader| reader.native().is_some()) { Err(crate::native::NO_MAP.to_owned()) } else { self.map.create(surface, (token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, &folders) };
+                let made = match holder.map(|reader| reader.map_source()).transpose() {
+                    Ok(source) => self.map.create(surface, (token, generation), (camera, &kept), &showing, source.flatten(), &self.gpu.map, self.gpu.format, &folders),
+                    Err(why) => Err(why),
+                };
                 queue.push_back(AppEvent::Map(surface, match made {
                     Ok(()) => MapEvent::Created { token },
                     Err(why) => MapEvent::NotCreated { token, why },
@@ -4550,7 +4537,10 @@ impl Shell {
         let service = self.games.bind(&device, &queue, format);
         let campaign = self.app.sample().map(|sample| sample.hour());
         let shown = self.app.campaigns().shown().map(|(recording, branch)| (recording.id.0.clone(), recording.revision.clone(), branch.id));
-        let steps = self.games.follow(self.app.details(), &mut self.renderer, campaign, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)));
+        let reading = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).and_then(|reader| reader.native()).and_then(|native| native.on_reader().ok());
+        let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
+        let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
+        let steps = self.games.follow(self.app.details(), &mut self.renderer, campaign, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
         for step in steps {
             match step {
                 Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -4585,8 +4575,12 @@ impl Shell {
         self.pool.run(
             move || {
                 let result = guard.check(&cache).map_err(GameWindowError::refused).and_then(|()| {
-                    let store = reader.store(job.asked.branch).map_err(|why| GameWindowError::failed(why.to_string()))?;
-                    let inputs = Inputs { path: reader.path(), replay: reader.replay().map(|(replay, _)| replay), store, game: game_dir, user: user_dir, cache, service, art };
+                    let reading = reader.native().map(crate::native::Native::on_reader).transpose().map_err(GameWindowError::refused)?;
+                    let store = match reading {
+                        Some(_) => None,
+                        None => reader.store(job.asked.branch).map_err(|why| GameWindowError::failed(why.to_string()))?,
+                    };
+                    let inputs = Inputs { path: reader.path(), replay: reader.replay().map(|(replay, _)| replay), reading, store, game: game_dir, user: user_dir, cache, service, art };
                     game::run(&job, &inputs, kind)
                 });
                 Done::GameComposed(Reply { id, epoch, hour, scale, result })

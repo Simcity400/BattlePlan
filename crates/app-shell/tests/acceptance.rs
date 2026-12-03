@@ -252,9 +252,8 @@ fn shown_values(snapshot: &Value) -> Vec<(String, String, Vec<(String, String)>)
         .collect()
 }
 
-fn by_tag(values: &[(String, String)]) -> Vec<(String, String)> {
-    let tagged = |text: &str| text.replace("Zedland", "ZZA").replace("Bexmark", "ZZB");
-    let mut values: Vec<(String, String)> = values.iter().map(|(name, value)| (tagged(name), tagged(value))).collect();
+fn sorted(values: &[(String, String)]) -> Vec<(String, String)> {
+    let mut values = values.to_vec();
     values.sort();
     values
 }
@@ -276,11 +275,13 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
     let far = last - 3;
     let scrubbed = |name: &str| vec![app(json!({ "Playback": { "Seek": far } })), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path(name) })];
     run.play(script([opened(&old), scrubbed("old-far.json")]), &[]);
+    let on_the_map = |name: &str| vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(1)];
+    run.play(script([opened(&old), on_the_map("old-map.json")]), &[]);
     let steps = script([
         opened(&native),
         vec![json!({ "snapshot": run.path("native.json") })],
         scrubbed("native-far.json"),
-        vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("native-map.json") }), app(json!({ "Go": "Analytics" })), frames(1)],
+        on_the_map("native-map.json"),
         vec![app(json!({ "Campaign": [0, "Close"] })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("closed.json") })],
         opened(&old),
         vec![json!({ "snapshot": run.path("beside.json") })],
@@ -302,21 +303,32 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
             match body.as_str() {
                 "loading" | "waiting" | "held" => panic!("{view} is still pending after the app settled: {body}"),
                 _ if body == today_body => {
-                    assert_eq!(by_tag(values), by_tag(today_values), "{view} shows the values the recording holds, as the old format of the same campaign does, with each country shown by its tag");
+                    assert_eq!(sorted(values), sorted(today_values), "{view} shows the values and country names the recording holds, as the old format of the same campaign does");
                     if body == "picture" {
-                        agreed.push(view.clone());
+                        agreed.push((view.clone(), values.clone()));
                     }
                 }
                 _ => assert!(refusal(shot, at).is_some_and(|why| why.contains(" is not read live ")), "{view} is refused by name where today's path draws it ({today_body}): {body} {:?}", refusal(shot, at)),
             }
         }
-        assert!(agreed.iter().any(|view| view.ends_with("/table")), "a table widget shows the recording's values: {ours:#?}");
-        assert!(agreed.iter().any(|view| view.ends_with("/race")), "a chart widget shows the recording's values: {ours:#?}");
+        assert!(agreed.iter().any(|(view, values)| view.ends_with("/table") && values.iter().any(|(name, value)| [name, value].iter().any(|text| text.contains("Zedland")))), "a table widget shows the recording's values with its countries' names: {ours:#?}");
+        assert!(agreed.iter().any(|(view, _)| view.ends_with("/race")), "a chart widget shows the recording's values: {ours:#?}");
+        let countries = |shot: &Value| shot["countries"]["list"].clone();
+        assert!(countries(shot).as_array().is_some_and(|list| list.iter().any(|country| country["name"] == "Zedland")), "the header lists the countries by name: {:#}", shot["countries"]);
+        assert_eq!(countries(shot), countries(reference), "the header and the picker list the same countries, names and flags as the old format");
     }
     let race = |shot: &Value| shown_values(shot).into_iter().find(|(view, ..)| view == "factories/race").map(|(_, _, values)| values);
     assert_ne!(race(&opened_native), race(&native_far), "the hour scrubbed to shows that hour's values, not the first hour's");
-    let map = run.snapshot("native-map.json");
-    assert!(map.to_string().contains(app_shell::native::NO_MAP), "the map is refused by name on this format: {:#}", map["app"]["notices"]);
+    let (map, old_map) = (run.snapshot("native-map.json"), run.snapshot("old-map.json"));
+    assert_eq!(map["map"]["opened"], 1, "the map page is made for the new format: {:#}", map["map"]);
+    for key in ["opened", "destroyed", "refused", "layersRefused", "showing"] {
+        assert_eq!(map["map"][key], old_map["map"][key], "the map's {key} on the new format is the old format's");
+    }
+    let hours = |shot: &Value| shot["map"]["given"]["pieces"].as_array().map(|pieces| pieces.iter().map(|piece| (piece[1].clone(), piece[2].clone())).collect::<Vec<_>>());
+    assert!(hours(&map).is_some_and(|hours| !hours.is_empty()), "the map is given the history it shows: {:#}", map["map"]);
+    assert_eq!(hours(&map), hours(&old_map), "the map is given the same hours of the campaign's history as the old format's");
+    let map_notices = |shot: &Value| notices(shot).into_iter().filter(|text| text.to_lowercase().contains("map")).collect::<Vec<_>>();
+    assert_eq!(map_notices(&map), map_notices(&old_map), "the map says on the new format what it says on the old one");
     let closed = run.snapshot("closed.json");
     assert_eq!(closed["resources"]["readers"], 0);
     assert_eq!(closed["resources"]["recordingReaders"], 0, "closing the recording leaves no reader alive");
