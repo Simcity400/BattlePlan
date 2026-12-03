@@ -99,7 +99,7 @@ fn chrome(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarg
                 let entries: Vec<widget_core::paint::LegendEntry> = [&spec.right_header, &spec.left_header]
                     .into_iter()
                     .flatten()
-                    .map(|label| widget_core::paint::LegendEntry { label: label.to_string(), colour: ink, hatched: false })
+                    .map(|label| widget_core::paint::LegendEntry { label: label.to_string(), colour: ink, hatched: false, dash: None })
                     .collect();
                 legend(out, Key::of(("bars", "pair-legend")), Rect::new(l.geo.name_x, c.y0, c.x1, c.y1), &entries, None, cx);
             }

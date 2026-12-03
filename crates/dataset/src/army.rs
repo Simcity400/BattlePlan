@@ -13,6 +13,7 @@ use crate::rows::{Population, count, reason};
 use crate::state::{Shown, State};
 
 pub const PART: &str = "part:";
+pub const UNORDERED: Paint = Paint::Role(scene_style::ColourRole::Missing);
 pub const PART_BATTALIONS: u32 = 0;
 pub const PART_DIVISIONS: u32 = 1;
 pub const PART_MANPOWER: u32 = 2;
@@ -24,7 +25,7 @@ const fn part_key(slot: u32, part: u32) -> u64 {
 
 pub static ARMY: Descriptor = Descriptor {
     name: "land.army",
-    version: 9,
+    version: 10,
     title: "Army size by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the companion series keys each measure by (slot << 32) | measure (0 battalions, 1 divisions, 2 manpower, 3 strength)",
@@ -334,10 +335,10 @@ impl Army {
 
     fn columns(&self) -> Vec<Column> {
         let mut out = columns(&ARMY);
-        for (i, part) in self.parts.iter().enumerate() {
-            let slot = self.groups.ordinal(&part.key).unwrap_or(u32::try_from(i).unwrap_or(0));
+        for part in &self.parts {
+            let paint = self.groups.ordinal(&part.key).map_or(UNORDERED, |slot| Paint::Series(u8::try_from(slot % 256).unwrap_or(0)));
             let label = if part.missing.is_some() || part.label.trim().is_empty() { UNIT_GROUP_NOT_RECORDED } else { part.label.as_str() };
-            out.push(Column::new(format!("{PART}{}", part.key), label).format(Format::Integer).paint(Paint::Series(u8::try_from(slot % 256).unwrap_or(0))));
+            out.push(Column::new(format!("{PART}{}", part.key), label).format(Format::Integer).paint(paint));
         }
         out
     }

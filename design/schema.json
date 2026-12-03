@@ -479,6 +479,8 @@
    "secondaryOpacity",
    "stackFillOpacity",
    "stackEdge",
+   "reuseDash",
+   "reuseGap",
    "hoverHalo",
    "stripHeight",
    "stripLift",

@@ -642,6 +642,10 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
         Ok(buildings.by_token(token).map_err(|error| error.to_string())?.map(building_of))
     }
 
+    fn factory_buildings(&self) -> Result<Vec<dataset::definitions::FactoryBuilding>, String> {
+        self.decoded.factory_buildings(self)
+    }
+
     fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
         self.decoded.define_fixed5(self, section, name)
     }
