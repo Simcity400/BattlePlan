@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use dataset::chart_read::Source;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, Input, Seed};
+use dataset::handover::{self, Kept};
 use dataset::log::{Amendment, Birth, Filter, LogOut, Occurrence};
 use dataset::log_read::{self, Ask};
 use dataset::rows::reason;
@@ -14,7 +15,7 @@ use game_model::battle_link::{
     merge_spans, parse_spans,
 };
 use replay_data::rows::{LandBattleEndRow, TableId, TagHolderRow};
-use widget_core::model::{Cell, RowKey};
+use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Text, TextValue};
 
 pub const COL_KEY: usize = 0;
@@ -104,6 +105,7 @@ impl Fields {
     }
 }
 
+#[derive(Clone, PartialEq)]
 struct TrackedLink {
     key: LandBattleKey,
     born: i32,
@@ -170,16 +172,100 @@ impl TrackedLink {
     }
 }
 
+type TrackedKey = (u64, i32, u8, i32);
+
+fn tracked_key(key: LandBattleKey) -> TrackedKey {
+    match key.result_only_hour {
+        None => (key.combat, key.start_hour, 0, 0),
+        Some(hour) => (key.combat, key.start_hour, 1, hour),
+    }
+}
+
+const SCALARS: u8 = handover::OWN;
+const TRACKED: u8 = handover::OWN + 1;
+const LIVE_KEYS: u8 = handover::OWN + 2;
+const SEEN_ENDS: u8 = handover::OWN + 3;
+const ACTIVE_RESULT_ONLY: u8 = handover::OWN + 4;
+
+fn put_i32(w: &mut Writer, value: &i32) {
+    w.i64(i64::from(*value));
+}
+
+fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_u32(w: &mut Writer, value: &u32) {
+    w.u64(u64::from(*value));
+}
+
+fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn string_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
+    Ok(r.str()?.to_string())
+}
+
+fn cells_of(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
+    r.list(Cell::decode)
+}
+
+fn put_link(link: &TrackedLink, w: &mut Writer) {
+    w.u64(link.key.combat);
+    put_i32(w, &link.key.start_hour);
+    w.opt(&link.key.result_only_hour, put_i32);
+    put_i32(w, &link.born);
+    w.u64(link.id);
+    w.opt(&link.province, put_u32);
+    w.opt(&link.lead_slot, put_u32);
+    w.opt(&link.lead_tag, |w, tag| w.str(tag));
+    w.opt(&link.lead_missing, |w, why| w.str(why));
+    w.list(&link.closed_spans, |w, span| {
+        put_i32(w, &span.first);
+        put_i32(w, &span.last);
+    });
+    w.opt(&link.open_from, put_i32);
+    w.opt(&link.end_hour, put_i32);
+    w.bool(link.end_seen);
+    w.opt(&link.last_cells, |w, cells| w.list(cells, |w, cell| cell.encode(w)));
+}
+
+fn link_of(r: &mut Reader<'_>) -> Result<TrackedLink, CodecError> {
+    let key = LandBattleKey { combat: r.u64()?, start_hour: i32_of(r)?, result_only_hour: r.opt(i32_of)? };
+    Ok(TrackedLink {
+        key,
+        born: i32_of(r)?,
+        id: r.u64()?,
+        province: r.opt(u32_of)?,
+        lead_slot: r.opt(u32_of)?,
+        lead_tag: r.opt(string_of)?,
+        lead_missing: r.opt(string_of)?,
+        closed_spans: r.list(|r| Ok(HourSpan { first: i32_of(r)?, last: i32_of(r)? }))?,
+        open_from: r.opt(i32_of)?,
+        end_hour: r.opt(i32_of)?,
+        end_seen: r.bool()?,
+        last_cells: r.opt(cells_of)?,
+    })
+}
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
+}
+
 struct LandBattleLinksFold {
     out: LogOut,
     holding: Holding,
     fields: Fields,
     next_id: u64,
-    tracked: HashMap<LandBattleKey, TrackedLink>,
-    live_keys: BTreeSet<(u64, i32)>,
-    seen_ends: HashSet<(u64, i32)>,
-    active_result_only: HashSet<(u64, i32)>,
+    tracked: Kept<TrackedKey, TrackedLink>,
+    live_keys: Kept<(u64, i32), ()>,
+    seen_ends: Kept<(u64, i32), ()>,
+    active_result_only: Kept<(u64, i32), ()>,
     last_lit_hour: Option<i32>,
+    told: handover::Scalars,
 }
 
 impl LandBattleLinksFold {
@@ -189,12 +275,27 @@ impl LandBattleLinksFold {
             holding: Holding::default(),
             fields: Fields::new(),
             next_id: 0,
-            tracked: HashMap::new(),
-            live_keys: BTreeSet::new(),
-            seen_ends: HashSet::new(),
-            active_result_only: HashSet::new(),
+            tracked: Kept::new(),
+            live_keys: Kept::new(),
+            seen_ends: Kept::new(),
+            active_result_only: Kept::new(),
             last_lit_hour: None,
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.u64(self.next_id);
+            w.opt(&self.last_lit_hour, put_i32);
+        })
+    }
+
+    fn settle_kept(&mut self) {
+        self.tracked.settle();
+        self.live_keys.settle();
+        self.seen_ends.settle();
+        self.active_result_only.settle();
     }
 
     fn reset(&mut self) {
@@ -208,18 +309,26 @@ impl LandBattleLinksFold {
     }
 
     fn publish(&mut self, key: LandBattleKey) {
-        let Some(state) = self.tracked.get_mut(&key) else { return };
+        let tracked = tracked_key(key);
+        let Some(state) = self.tracked.get(&tracked) else { return };
         let cells = state.cells();
         if state.last_cells.as_ref() == Some(&cells) {
             return;
         }
-        let is_new = state.last_cells.is_none();
-        state.last_cells = Some(cells.clone());
+        let (is_new, born, id) = (state.last_cells.is_none(), state.born, state.id);
+        if let Some(state) = self.tracked.get_mut(&tracked) {
+            state.last_cells = Some(cells.clone());
+        }
         if is_new {
             let index = vec![(COL_COMBAT as u8, key.combat)];
-            self.out.born(Birth { id: state.id, index, cells, children: Vec::new() });
+            let birth = Birth { id, index, cells, children: Vec::new() };
+            if key.result_only_hour.is_some() {
+                self.out.born_closed(birth);
+            } else {
+                self.out.born(birth);
+            }
         } else {
-            self.out.amend(Amendment { index: Vec::new(), born: state.born, id: state.id, cells, children: Vec::new() });
+            self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
         }
     }
 }
@@ -239,8 +348,11 @@ impl Stream for LandBattleLinksFold {
 
         if !battles.complete() || !ends.complete() {
             let prev = self.last_lit_hour.take();
-            for state in self.tracked.values_mut() {
-                state.close_open(prev);
+            let open: Vec<TrackedKey> = self.tracked.iter().filter(|(_, state)| state.open_from.is_some()).map(|(&key, _)| key).collect();
+            for key in open {
+                if let Some(state) = self.tracked.get_mut(&key) {
+                    state.close_open(prev);
+                }
             }
             let why = if !battles.complete() {
                 battles.refusal(TableId::LandBattles)
@@ -266,14 +378,19 @@ impl Stream for LandBattleLinksFold {
             let (combat, result_only, start) = decode_end_key(key);
             if result_only {
                 current_result_only.insert((combat, start));
-                if !self.active_result_only.contains(&(combat, start)) {
+                if !self.active_result_only.contains_key(&(combat, start)) {
                     new_ends.insert((combat, true, start), row);
                 }
-            } else if !self.seen_ends.contains(&(combat, start)) {
+            } else if !self.seen_ends.contains_key(&(combat, start)) {
                 new_ends.insert((combat, false, start), row);
             }
         }
-        self.active_result_only = current_result_only;
+        self.active_result_only.retain(|key, _| current_result_only.contains(key));
+        for key in current_result_only {
+            if !self.active_result_only.contains_key(&key) {
+                self.active_result_only.insert(key, ());
+            }
+        }
 
         let ended_live_this_hour: HashSet<(u64, i32)> = new_ends
             .keys()
@@ -288,7 +405,7 @@ impl Stream for LandBattleLinksFold {
                 continue;
             }
             let key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
-            let state = self.tracked.entry(key).or_insert_with(|| {
+            let state = self.tracked.get_or_insert_with(tracked_key(key), || {
                 let id = self.next_id;
                 self.next_id += 1;
                 TrackedLink {
@@ -372,15 +489,15 @@ impl Stream for LandBattleLinksFold {
         }
 
         for ((combat, result_only, start), row) in new_ends {
-            if !result_only {
-                self.seen_ends.insert((combat, start));
+            if !result_only && !self.seen_ends.contains_key(&(combat, start)) {
+                self.seen_ends.insert((combat, start), ());
             }
             let key = LandBattleKey {
                 combat,
                 start_hour: start,
                 result_only_hour: result_only.then_some(at.hour),
             };
-            let state = self.tracked.entry(key).or_insert_with(|| {
+            let state = self.tracked.get_or_insert_with(tracked_key(key), || {
                 let id = self.next_id;
                 self.next_id += 1;
                 TrackedLink {
@@ -413,11 +530,17 @@ impl Stream for LandBattleLinksFold {
             touched.insert(key);
         }
 
-        let prev_live = std::mem::replace(&mut self.live_keys, current_live.keys().copied().collect());
+        let prev_live: Vec<(u64, i32)> = self.live_keys.keys().copied().collect();
+        self.live_keys.retain(|key, _| current_live.contains_key(key));
+        for &key in current_live.keys() {
+            if !self.live_keys.contains_key(&key) {
+                self.live_keys.insert(key, ());
+            }
+        }
         for (combat, start) in prev_live {
-            if !self.live_keys.contains(&(combat, start)) && !ended_live_this_hour.contains(&(combat, start)) {
+            if !self.live_keys.contains_key(&(combat, start)) && !ended_live_this_hour.contains(&(combat, start)) {
                 let key = LandBattleKey { combat, start_hour: start, result_only_hour: None };
-                if let Some(state) = self.tracked.get_mut(&key) {
+                if let Some(state) = self.tracked.get_mut(&tracked_key(key)) {
                     state.close_open(prev_lit);
                     state.end_seen = true;
                     touched.insert(key);
@@ -438,11 +561,52 @@ impl Stream for LandBattleLinksFold {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out)
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out)
+            && self.tracked.export(TRACKED, out, put_link)
+            && self.live_keys.export(LIVE_KEYS, out, put_unit)
+            && self.seen_ends.export(SEEN_ENDS, out, put_unit)
+            && self.active_result_only.export(ACTIVE_RESULT_ONLY, out, put_unit)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the land battle links' loose fields are not one record".to_owned());
+        };
+        let (next_id, last_lit_hour) = handover::read("land battle links' fields", bytes, |r| Ok((r.u64()?, r.opt(i32_of)?)))?;
+        self.next_id = next_id;
+        self.last_lit_hour = last_lit_hour;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.tracked.import(TRACKED, records, link_of)?;
+        self.live_keys.import(LIVE_KEYS, records, unit_of)?;
+        self.seen_ends.import(SEEN_ENDS, records, unit_of)?;
+        self.active_result_only.import(ACTIVE_RESULT_ONLY, records, unit_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let tracked = self.tracked.changed(TRACKED, out, put_link);
+        let live_keys = self.live_keys.changed(LIVE_KEYS, out, put_unit);
+        let seen_ends = self.seen_ends.changed(SEEN_ENDS, out, put_unit);
+        let active_result_only = self.active_result_only.changed(ACTIVE_RESULT_ONLY, out, put_unit);
+        scalars && log && tracked && live_keys && seen_ends && active_result_only
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }
 

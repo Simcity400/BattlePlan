@@ -4,11 +4,12 @@ use std::sync::Arc;
 use dataset::catalogue::PART;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, ParamSpec, Shape, Shown, State, TAG};
 use game_model::naval_losses::{CONVOYS, SHIPS};
 use replay_data::rows::{NavalLossTotalRow, SunkShipEntry, TableId};
-use widget_core::model::{Cell, Column, Paint};
+use widget_core::model::{Cell, CodecError, Column, Paint, Reader, Writer};
 use widget_core::{Bound, Fixed, Format, TextValue, Value};
 
 use crate::losses::{Count, FIELDS, Holder, LOST, LossTracker, NOT_COUNTING, PERIOD_PARAM, Period, SUNK_BY};
@@ -160,10 +161,158 @@ fn build_multiset(entries: Vec<SunkShipEntry>) -> SeenShips {
     out
 }
 
-fn count_in(seen: &SeenShips, hash: u64, entry: &SunkShipEntry) -> u32 {
+fn count_in(seen: &Kept<u64, Vec<(SunkShipEntry, u32)>>, hash: u64, entry: &SunkShipEntry) -> u32 {
     seen.get(&hash)
         .and_then(|bucket| bucket.iter().find(|(held, _)| held == entry))
         .map_or(0, |(_, count)| *count)
+}
+
+fn adopt(seen: &mut Kept<u64, Vec<(SunkShipEntry, u32)>>, now: SeenShips) {
+    let gone: Vec<u64> = seen.keys().filter(|hash| !now.contains_key(*hash)).copied().collect();
+    for hash in gone {
+        seen.remove(&hash);
+    }
+    for (hash, bucket) in now {
+        if seen.get(&hash) != Some(&bucket) {
+            seen.insert(hash, bucket);
+        }
+    }
+}
+
+fn copy_counts(from: &Kept<Holder, BTreeMap<u32, i64>>, to: &mut Kept<Holder, BTreeMap<u32, i64>>) {
+    let gone: Vec<Holder> = to.keys().filter(|holder| !from.contains_key(holder)).copied().collect();
+    for holder in gone {
+        to.remove(&holder);
+    }
+    for (&holder, counts) in from.iter() {
+        if to.get(&holder) != Some(counts) {
+            to.insert(holder, counts.clone());
+        }
+    }
+}
+
+fn note_incomplete(incomplete: &mut Kept<u32, Arc<str>>, slot: u32, why: &str) {
+    if incomplete.get(&slot).map(|held| &**held) != Some(why) {
+        incomplete.insert(slot, Arc::from(why));
+    }
+}
+
+const SCALARS: u8 = handover::OWN;
+const TRACKER: u8 = handover::OWN + 1;
+const SEEN_SHIPS: u8 = handover::OWN + 4;
+const CLASS_COUNTS: u8 = handover::OWN + 5;
+const OPENING_CLASSES: u8 = handover::OWN + 6;
+const INCOMPLETE: u8 = handover::OWN + 7;
+const PARTS: u8 = handover::OWN + 8;
+
+fn put_i32(w: &mut Writer, value: &i32) {
+    w.i64(i64::from(*value));
+}
+
+fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_u32(w: &mut Writer, value: &u32) {
+    w.u64(u64::from(*value));
+}
+
+fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_bytes(w: &mut Writer, bytes: &[u8]) {
+    w.list(bytes, |w, byte| w.u8(*byte));
+}
+
+fn bytes_of(r: &mut Reader<'_>) -> Result<Vec<u8>, CodecError> {
+    r.list(|r| r.u8())
+}
+
+pub(crate) fn put_sunk(w: &mut Writer, entry: &SunkShipEntry) {
+    put_bytes(w, &entry.ship_name);
+    put_bytes(w, &entry.attribution_name);
+    put_bytes(w, &entry.class_name);
+    put_bytes(w, &entry.attribution_class_name);
+    put_u32(w, &entry.victim_country);
+    put_u32(w, &entry.attacker_country);
+    put_i32(w, &entry.sink_hour);
+    put_u32(w, &entry.class_token);
+    put_u32(w, &entry.attribution_class_token);
+    w.u8(entry.attribution_class_present);
+    put_i32(w, &entry.model_level);
+    w.u64(entry.victim_equipment_variant);
+    w.u64(entry.damage_source_reference);
+    put_u32(w, &entry.province);
+    w.u8(entry.province_present);
+    w.u64(entry.battle);
+    w.u8(entry.cause_record);
+    w.u8(entry.assisted_kill);
+}
+
+pub(crate) fn sunk_of(r: &mut Reader<'_>) -> Result<SunkShipEntry, CodecError> {
+    Ok(SunkShipEntry {
+        ship_name: bytes_of(r)?,
+        attribution_name: bytes_of(r)?,
+        class_name: bytes_of(r)?,
+        attribution_class_name: bytes_of(r)?,
+        victim_country: u32_of(r)?,
+        attacker_country: u32_of(r)?,
+        sink_hour: i32_of(r)?,
+        class_token: u32_of(r)?,
+        attribution_class_token: u32_of(r)?,
+        attribution_class_present: r.u8()?,
+        model_level: i32_of(r)?,
+        victim_equipment_variant: r.u64()?,
+        damage_source_reference: r.u64()?,
+        province: u32_of(r)?,
+        province_present: r.u8()?,
+        battle: r.u64()?,
+        cause_record: r.u8()?,
+        assisted_kill: r.u8()?,
+    })
+}
+
+fn put_bucket(bucket: &Vec<(SunkShipEntry, u32)>, w: &mut Writer) {
+    w.list(bucket, |w, (entry, count)| {
+        put_sunk(w, entry);
+        put_u32(w, count);
+    });
+}
+
+fn bucket_of(r: &mut Reader<'_>) -> Result<Vec<(SunkShipEntry, u32)>, CodecError> {
+    r.list(|r| Ok((sunk_of(r)?, u32_of(r)?)))
+}
+
+fn put_counts(counts: &BTreeMap<u32, i64>, w: &mut Writer) {
+    w.usize(counts.len());
+    for (token, n) in counts {
+        put_u32(w, token);
+        w.i64(*n);
+    }
+}
+
+fn counts_of(r: &mut Reader<'_>) -> Result<BTreeMap<u32, i64>, CodecError> {
+    Ok(r.list(|r| Ok((u32_of(r)?, r.i64()?)))?.into_iter().collect())
+}
+
+fn put_why(why: &Arc<str>, w: &mut Writer) {
+    w.str(why);
+}
+
+fn why_of(r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
+    r.str()
+}
+
+fn put_part(part: &ClassPart, w: &mut Writer) {
+    w.str(&part.key);
+    w.str(&part.label);
+    w.opt(&part.order, put_u32);
+    w.bool(part.unresolved);
+}
+
+fn part_of(r: &mut Reader<'_>) -> Result<ClassPart, CodecError> {
+    Ok(ClassPart { key: r.str()?.to_string(), label: r.str()?.to_string(), order: r.opt(u32_of)?, unresolved: r.bool()? })
 }
 
 fn sinking_refused(entry: &SunkShipEntry, hour: i32) -> bool {
@@ -188,9 +337,9 @@ pub struct SunkClasses {
     col_literal: usize,
     ships_baselined: bool,
     ships_counted_from: Option<i32>,
-    seen_ships: SeenShips,
-    class_counts: HashMap<Holder, BTreeMap<u32, i64>>,
-    opening_classes: HashMap<Holder, BTreeMap<u32, i64>>,
+    seen_ships: Kept<u64, Vec<(SunkShipEntry, u32)>>,
+    class_counts: Kept<Holder, BTreeMap<u32, i64>>,
+    opening_classes: Kept<Holder, BTreeMap<u32, i64>>,
     opening_classes_ok: bool,
     last_sunk_ok: bool,
     sunk_unread: bool,
@@ -198,7 +347,9 @@ pub struct SunkClasses {
     resolved: HashMap<u32, Arc<ClassPart>>,
     parts: Vec<Arc<ClassPart>>,
     index: HashMap<String, usize>,
-    incomplete: BTreeMap<u32, Arc<str>>,
+    incomplete: Kept<u32, Arc<str>>,
+    kept_parts: Kept<u32, ClassPart>,
+    told: handover::Scalars,
 }
 
 impl SunkClasses {
@@ -227,9 +378,9 @@ impl SunkClasses {
             col_literal: fold::column(TableId::LexicalTokens, "literal"),
             ships_baselined: false,
             ships_counted_from: None,
-            seen_ships: HashMap::new(),
-            class_counts: HashMap::new(),
-            opening_classes: HashMap::new(),
+            seen_ships: Kept::new(),
+            class_counts: Kept::new(),
+            opening_classes: Kept::new(),
             opening_classes_ok: false,
             last_sunk_ok: false,
             sunk_unread: false,
@@ -237,10 +388,61 @@ impl SunkClasses {
             resolved: HashMap::new(),
             parts: Vec::new(),
             index: HashMap::new(),
-            incomplete: BTreeMap::new(),
+            incomplete: Kept::new(),
+            kept_parts: Kept::new(),
+            told: handover::Scalars::default(),
         };
         fold.shown = Shown::new(fold.columns());
         fold
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.bool(self.refused);
+            w.opt(&self.mix_refused, |w, why| w.str(why));
+            w.bool(self.ships_baselined);
+            w.opt(&self.ships_counted_from, put_i32);
+            w.bool(self.opening_classes_ok);
+            w.bool(self.last_sunk_ok);
+            w.bool(self.sunk_unread);
+            w.opt(&self.sunk_decode_err, |w, why| w.str(why));
+            self.tracker.put_scalars(w);
+        })
+    }
+
+    fn take_scalars(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
+        self.refused = r.bool()?;
+        self.mix_refused = r.opt(|r| Ok(r.str()?.to_string()))?;
+        self.ships_baselined = r.bool()?;
+        self.ships_counted_from = r.opt(i32_of)?;
+        self.opening_classes_ok = r.bool()?;
+        self.last_sunk_ok = r.bool()?;
+        self.sunk_unread = r.bool()?;
+        self.sunk_decode_err = r.opt(|r| Ok(r.str()?.to_string()))?;
+        self.tracker.take_scalars(r)
+    }
+
+    fn settle_kept(&mut self) {
+        self.tracker.settle();
+        self.seen_ships.settle();
+        self.class_counts.settle();
+        self.opening_classes.settle();
+        self.incomplete.settle();
+        self.kept_parts.settle();
+    }
+
+    fn mirror_parts(&mut self) {
+        let len = u32::try_from(self.parts.len()).unwrap_or(u32::MAX);
+        let gone: Vec<u32> = self.kept_parts.keys().filter(|&&at| at >= len).copied().collect();
+        for at in gone {
+            self.kept_parts.remove(&at);
+        }
+        for (at, part) in self.parts.iter().enumerate() {
+            let at = u32::try_from(at).unwrap_or(u32::MAX);
+            if self.kept_parts.get(&at) != Some(&**part) {
+                self.kept_parts.insert(at, ClassPart::clone(part));
+            }
+        }
     }
 
     fn reset_ships(&mut self) {
@@ -342,7 +544,7 @@ impl SunkClasses {
         if !self.ships_baselined {
             self.ships_baselined = true;
             self.ships_counted_from = Some(self.tracker.run_counted_from(SHIPS).unwrap_or(hour));
-            self.seen_ships = now;
+            adopt(&mut self.seen_ships, now);
             self.sunk_unread = false;
             return true;
         }
@@ -370,18 +572,18 @@ impl SunkClasses {
                 let Some(slot) = links.number(self.col_link_slot, link_row).and_then(|v| u32::try_from(v).ok()) else { continue };
                 let ids: Vec<u32> = holders.holding().ids_of_slot(slot).collect();
                 if ids.is_empty() {
-                    let count = self.class_counts.entry((slot, NavalLossTotalRow::NONE)).or_default().entry(entry.class_token).or_insert(0);
+                    let count = self.class_counts.get_or_insert_with((slot, NavalLossTotalRow::NONE), BTreeMap::new).entry(entry.class_token).or_insert(0);
                     *count = count.saturating_add(rise);
                 } else {
                     for id in ids {
-                        let count = self.class_counts.entry((slot, id)).or_default().entry(entry.class_token).or_insert(0);
+                        let count = self.class_counts.get_or_insert_with((slot, id), BTreeMap::new).entry(entry.class_token).or_insert(0);
                         *count = count.saturating_add(rise);
                     }
                 }
                 added = true;
             }
         }
-        self.seen_ships = now;
+        adopt(&mut self.seen_ships, now);
         self.sunk_unread = false;
         added
     }
@@ -465,7 +667,7 @@ impl SunkClasses {
         let mut pop = self.tracker.unplaced(holders);
         pop.breakdown = match (&self.mix_refused, self.parts.is_empty()) {
             (Some(why), _) => Some(reason(why)),
-            (None, true) => self.incomplete.values().next().map(|why| reason(why)),
+            (None, true) => self.incomplete.iter().next().map(|(_, why)| reason(why)),
             (None, false) => None,
         };
         pop
@@ -493,12 +695,12 @@ impl SunkClasses {
                 }
                 Count::Known(ship_total, ship_partial) => {
                     if let Some(why) = &self.mix_refused {
-                        self.incomplete.insert(slot, Arc::from(why.as_str()));
+                        note_incomplete(&mut self.incomplete, slot, why);
                         (Cell::Text(TextValue::NotRecorded(reason(why))), vec![Cell::Value(Value::NotRecorded(reason(why))); groups])
                     } else {
                         match self.period_tokens(holder, hour) {
                             Err(why) => {
-                                self.incomplete.insert(slot, Arc::from(why));
+                                note_incomplete(&mut self.incomplete, slot, why);
                                 (Cell::Text(TextValue::NotRecorded(reason(why))), vec![Cell::Value(Value::NotRecorded(reason(why))); groups])
                             }
                             Ok(token_counts) => {
@@ -517,7 +719,7 @@ impl SunkClasses {
                                     }
                                 }
                                 if unmapped || sum != i128::from(*ship_total) {
-                                    self.incomplete.insert(slot, Arc::from(NOT_RECONCILED));
+                                    note_incomplete(&mut self.incomplete, slot, NOT_RECONCILED);
                                     (
                                         Cell::Text(TextValue::NotRecorded(reason(NOT_RECONCILED))),
                                         vec![Cell::Value(Value::NotRecorded(reason(NOT_RECONCILED))); groups],
@@ -554,6 +756,7 @@ impl SunkClasses {
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.parts.clear();
+        self.mirror_parts();
         self.index.clear();
         self.incomplete.clear();
         self.shown.reset(self.columns());
@@ -582,7 +785,7 @@ impl Fold for SunkClasses {
         let roll = self.tracker.advance_month_before(at.hour, at.fresh);
         if roll.rolled {
             if roll.snapshotted_ships_from_prev {
-                self.opening_classes = self.class_counts.clone();
+                copy_counts(&self.class_counts, &mut self.opening_classes);
                 self.opening_classes_ok = self.last_sunk_ok;
             } else {
                 self.opening_classes.clear();
@@ -599,7 +802,7 @@ impl Fold for SunkClasses {
         let sunk_ok = self.ships_baselined && sunk_in.complete() && self.sunk_decode_err.is_none();
         let after = self.tracker.update_after(at.hour, totals_in.complete());
         if after.snapshotted_ships_now {
-            self.opening_classes = self.class_counts.clone();
+            copy_counts(&self.class_counts, &mut self.opening_classes);
             self.opening_classes_ok = sunk_ok;
             changed = true;
         }
@@ -646,6 +849,7 @@ impl Fold for SunkClasses {
             if parts != self.parts {
                 self.index = parts.iter().enumerate().map(|(i, p)| (p.key.clone(), i)).collect();
                 self.parts = parts;
+                self.mirror_parts();
                 self.shown.clear();
                 self.shown.reset(self.columns());
             }
@@ -665,12 +869,14 @@ impl Fold for SunkClasses {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.settle_kept();
         self.shown.settle()
 
     }
@@ -685,5 +891,52 @@ impl Fold for SunkClasses {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out)
+            && self.tracker.export(TRACKER, out)
+            && self.seen_ships.export(SEEN_SHIPS, out, put_bucket)
+            && self.class_counts.export(CLASS_COUNTS, out, put_counts)
+            && self.opening_classes.export(OPENING_CLASSES, out, put_counts)
+            && self.incomplete.export(INCOMPLETE, out, put_why)
+            && self.kept_parts.export(PARTS, out, put_part)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let [entries, ships, convoys] = LossTracker::parts(TRACKER);
+        handover::claimed(records, &[SCALARS, handover::SHOWN, entries, ships, convoys, SEEN_SHIPS, CLASS_COUNTS, OPENING_CLASSES, INCOMPLETE, PARTS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the sunk ship classes' loose fields are not one record".to_owned());
+        };
+        handover::read("sunk ship classes' fields", bytes, |r| self.take_scalars(r))?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.tracker.import(TRACKER, records)?;
+        self.seen_ships.import(SEEN_SHIPS, records, bucket_of)?;
+        self.class_counts.import(CLASS_COUNTS, records, counts_of)?;
+        self.opening_classes.import(OPENING_CLASSES, records, counts_of)?;
+        self.incomplete.import(INCOMPLETE, records, why_of)?;
+        self.kept_parts.import(PARTS, records, part_of)?;
+        if self.kept_parts.keys().enumerate().any(|(at, &held)| usize::try_from(held).ok() != Some(at)) {
+            return Err("the handed-over ship class columns are not numbered from 0 without a gap".to_owned());
+        }
+        self.parts = self.kept_parts.iter().map(|(_, part)| Arc::new(part.clone())).collect();
+        self.index = self.parts.iter().enumerate().map(|(i, p)| (p.key.clone(), i)).collect();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let tracker = self.tracker.changed(TRACKER, out);
+        let seen_ships = self.seen_ships.changed(SEEN_SHIPS, out, put_bucket);
+        let class_counts = self.class_counts.changed(CLASS_COUNTS, out, put_counts);
+        let opening_classes = self.opening_classes.changed(OPENING_CLASSES, out, put_counts);
+        let incomplete = self.incomplete.changed(INCOMPLETE, out, put_why);
+        let parts = self.kept_parts.changed(PARTS, out, put_part);
+        scalars && shown && tracker && seen_ships && class_counts && opening_classes && incomplete && parts
     }
 }

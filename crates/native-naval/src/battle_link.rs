@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::chart_read::Source;
 use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept};
 use dataset::log::{Amendment, Birth, Filter, IndexAdd, LogOut, Occurrence};
 use dataset::log_read::{self, Ask, Page};
 use dataset::rows::reason;
@@ -15,7 +16,7 @@ use game_model::battle_link::{
     parse_source_spans, parse_spans, proven_deletion_hour, resolve_sinking,
 };
 use replay_data::rows::{NavalResultObservationRow, TableId, TagHolderRow};
-use widget_core::model::{Cell, RowKey};
+use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Text, TextValue};
 
 pub const COL_KEY: usize = 0;
@@ -141,6 +142,7 @@ impl Fields {
     }
 }
 
+#[derive(Clone, PartialEq)]
 struct TrackedNavalLink {
     key: NavalBattleKey,
     born: i32,
@@ -243,19 +245,160 @@ impl TrackedNavalLink {
     }
 }
 
+const SCALARS: u8 = handover::OWN;
+const LIVE_IDS: u8 = handover::OWN + 1;
+const RESULT_IDS: u8 = handover::OWN + 2;
+const TRACKED: u8 = handover::OWN + 3;
+const ACTIVE_LIVE: u8 = handover::OWN + 4;
+const SEEN_SOURCES: u8 = handover::OWN + 5;
+const SOURCES_BY_RESULT: u8 = handover::OWN + 6;
+
+fn put_i32(w: &mut Writer, value: &i32) {
+    w.i64(i64::from(*value));
+}
+
+fn i32_read(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_u32(w: &mut Writer, value: &u32) {
+    w.u64(u64::from(*value));
+}
+
+fn u32_read(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_u64(w: &mut Writer, value: &u64) {
+    w.u64(*value);
+}
+
+fn string_read(r: &mut Reader<'_>) -> Result<String, CodecError> {
+    Ok(r.str()?.to_string())
+}
+
+fn put_id(id: &u64, w: &mut Writer) {
+    w.u64(*id);
+}
+
+fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
+    r.u64()
+}
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
+}
+
+fn put_sources(sources: &BTreeSet<(u64, i32, i32)>, w: &mut Writer) {
+    w.usize(sources.len());
+    for (combat, created, game_hour) in sources {
+        w.u64(*combat);
+        put_i32(w, created);
+        put_i32(w, game_hour);
+    }
+}
+
+fn sources_of(r: &mut Reader<'_>) -> Result<BTreeSet<(u64, i32, i32)>, CodecError> {
+    Ok(r.list(|r| Ok((r.u64()?, i32_read(r)?, i32_read(r)?)))?.into_iter().collect())
+}
+
+fn put_link(link: &TrackedNavalLink, w: &mut Writer) {
+    match link.key {
+        NavalBattleKey::Live { combat, first_hour } => {
+            w.u8(0);
+            w.u64(combat);
+            put_i32(w, &first_hour);
+        }
+        NavalBattleKey::Result { id } => {
+            w.u8(1);
+            w.u64(id);
+        }
+    }
+    put_i32(w, &link.born);
+    w.u64(link.id);
+    put_i32(w, &link.start_hour);
+    w.opt(&link.end_hour, put_i32);
+    w.bool(link.end_seen);
+    w.opt(&link.province, put_u32);
+    w.opt(&link.lead_slot, put_u32);
+    w.opt(&link.lead_tag, |w, tag| w.str(tag));
+    w.opt(&link.lead_missing, |w, why| w.str(why));
+    w.list(&link.closed_live_spans, |w, span| {
+        put_i32(w, &span.first);
+        put_i32(w, &span.last);
+    });
+    w.opt(&link.open_live_from, put_i32);
+    w.opt(&link.battle_last, put_i32);
+    w.opt(&link.battle_open_from, put_i32);
+    w.opt(&link.deletion_hour, put_i32);
+    w.opt(&link.result_ref, |w, res| {
+        w.u64(res.id);
+        put_i32(w, &res.from_hour);
+        put_i32(w, &res.result_hour);
+    });
+    w.usize(link.source_spans.len());
+    for span in &link.source_spans {
+        w.u64(span.combat);
+        put_i32(w, &span.start_hour);
+        put_i32(w, &span.end_hour);
+    }
+    w.usize(link.desired_combats.len());
+    link.desired_combats.iter().for_each(|combat| put_u64(w, combat));
+    w.usize(link.desired_results.len());
+    link.desired_results.iter().for_each(|result| put_u64(w, result));
+    w.list(&link.indexed_combats, put_u64);
+    w.list(&link.indexed_results, put_u64);
+    w.opt(&link.last_cells, |w, cells| w.list(cells, |w, cell| cell.encode(w)));
+}
+
+fn link_of(r: &mut Reader<'_>) -> Result<TrackedNavalLink, CodecError> {
+    let key = match r.u8()? {
+        0 => NavalBattleKey::Live { combat: r.u64()?, first_hour: i32_read(r)? },
+        1 => NavalBattleKey::Result { id: r.u64()? },
+        tag => return Err(CodecError::BadTag(tag)),
+    };
+    Ok(TrackedNavalLink {
+        key,
+        born: i32_read(r)?,
+        id: r.u64()?,
+        start_hour: i32_read(r)?,
+        end_hour: r.opt(i32_read)?,
+        end_seen: r.bool()?,
+        province: r.opt(u32_read)?,
+        lead_slot: r.opt(u32_read)?,
+        lead_tag: r.opt(string_read)?,
+        lead_missing: r.opt(string_read)?,
+        closed_live_spans: r.list(|r| Ok(HourSpan { first: i32_read(r)?, last: i32_read(r)? }))?,
+        open_live_from: r.opt(i32_read)?,
+        battle_last: r.opt(i32_read)?,
+        battle_open_from: r.opt(i32_read)?,
+        deletion_hour: r.opt(i32_read)?,
+        result_ref: r.opt(|r| Ok(ResultRef { id: r.u64()?, from_hour: i32_read(r)?, result_hour: i32_read(r)? }))?,
+        source_spans: r.list(|r| Ok(SourceSpan { combat: r.u64()?, start_hour: i32_read(r)?, end_hour: i32_read(r)? }))?.into_iter().collect(),
+        desired_combats: r.list(|r| r.u64())?.into_iter().collect(),
+        desired_results: r.list(|r| r.u64())?.into_iter().collect(),
+        indexed_combats: r.list(|r| r.u64())?,
+        indexed_results: r.list(|r| r.u64())?,
+        last_cells: r.opt(|r| r.list(Cell::decode))?,
+    })
+}
+
 struct NavalBattleLinksFold {
     out: LogOut,
     holding: Holding,
     fields: Fields,
     next_id: u64,
-    live_ids: HashMap<(u64, i32), u64>,
-    result_ids: HashMap<u64, u64>,
-    tracked: BTreeMap<u64, TrackedNavalLink>,
-    active_live: BTreeSet<(u64, i32)>,
-    seen_sources: HashSet<u64>,
-    sources_by_result: BTreeMap<u64, BTreeSet<(u64, i32, i32)>>,
+    live_ids: Kept<(u64, i32), u64>,
+    result_ids: Kept<u64, u64>,
+    tracked: Kept<u64, TrackedNavalLink>,
+    active_live: Kept<(u64, i32), ()>,
+    seen_sources: Kept<u64, ()>,
+    sources_by_result: Kept<u64, BTreeSet<(u64, i32, i32)>>,
     last_lit_hour: Option<i32>,
     prev_combats_complete: bool,
+    told: handover::Scalars,
 }
 
 impl NavalBattleLinksFold {
@@ -265,15 +408,33 @@ impl NavalBattleLinksFold {
             holding: Holding::default(),
             fields: Fields::new(),
             next_id: 0,
-            live_ids: HashMap::new(),
-            result_ids: HashMap::new(),
-            tracked: BTreeMap::new(),
-            active_live: BTreeSet::new(),
-            seen_sources: HashSet::new(),
-            sources_by_result: BTreeMap::new(),
+            live_ids: Kept::new(),
+            result_ids: Kept::new(),
+            tracked: Kept::new(),
+            active_live: Kept::new(),
+            seen_sources: Kept::new(),
+            sources_by_result: Kept::new(),
             last_lit_hour: None,
             prev_combats_complete: false,
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.u64(self.next_id);
+            w.opt(&self.last_lit_hour, put_i32);
+            w.bool(self.prev_combats_complete);
+        })
+    }
+
+    fn settle_kept(&mut self) {
+        self.live_ids.settle();
+        self.result_ids.settle();
+        self.tracked.settle();
+        self.active_live.settle();
+        self.seen_sources.settle();
+        self.sources_by_result.settle();
     }
 
     fn reset(&mut self) {
@@ -396,9 +557,17 @@ impl Stream for NavalBattleLinksFold {
         if !battles_in.complete() || !results_in.complete() {
             let prev = self.last_lit_hour.take();
             self.prev_combats_complete = false;
-            for state in self.tracked.values_mut() {
-                state.close_live(prev);
-                state.close_battle(prev);
+            let open: Vec<u64> = self
+                .tracked
+                .iter()
+                .filter(|(_, state)| state.open_live_from.is_some() || state.battle_open_from.is_some())
+                .map(|(&id, _)| id)
+                .collect();
+            for id in open {
+                if let Some(state) = self.tracked.get_mut(&id) {
+                    state.close_live(prev);
+                    state.close_battle(prev);
+                }
             }
             let why = if !battles_in.complete() {
                 format!("Naval battles are not known at this hour: {}", battles_in.refusal(TableId::NavalBattles))
@@ -417,9 +586,10 @@ impl Stream for NavalBattleLinksFold {
             let candidates = if res_sources_in.whole { res_sources_in.rows() } else { res_sources_in.touched() };
             for (slot, key) in candidates {
                 let row_id = key as u64;
-                if !self.seen_sources.insert(row_id) {
+                if self.seen_sources.contains_key(&row_id) {
                     continue;
                 }
+                self.seen_sources.insert(row_id, ());
                 let Some(game_hour) = res_sources_in.number(self.fields.src_game_hour, slot).and_then(|v| i32::try_from(v).ok()) else {
                     continue;
                 };
@@ -433,7 +603,9 @@ impl Stream for NavalBattleLinksFold {
                     continue;
                 };
                 if combat != 0 && game_hour <= at.hour {
-                    self.sources_by_result.entry(result_id).or_default().insert((combat, created_hour, game_hour));
+                    if !self.sources_by_result.get(&result_id).is_some_and(|sources| sources.contains(&(combat, created_hour, game_hour))) {
+                        self.sources_by_result.get_or_insert_with(result_id, BTreeSet::new).insert((combat, created_hour, game_hour));
+                    }
                     if let Some(&existing_id) = self.result_ids.get(&result_id)
                         && let Some(state) = self.tracked.get_mut(&existing_id)
                         && let Some(res) = state.result_ref
@@ -557,7 +729,7 @@ impl Stream for NavalBattleLinksFold {
             touched_ids.insert(id);
         }
 
-        let ended_live: Vec<(u64, i32)> = self.active_live.difference(&current_live).copied().collect();
+        let ended_live: Vec<(u64, i32)> = self.active_live.keys().filter(|live_key| !current_live.contains(*live_key)).copied().collect();
         let consecutive = prev_lit == Some(at.hour - 1);
         for live_key @ (combat, _) in ended_live {
             if let Some(&id) = self.live_ids.get(&live_key)
@@ -582,7 +754,15 @@ impl Stream for NavalBattleLinksFold {
                 touched_ids.insert(id);
             }
         }
-        self.active_live = current_live;
+        let gone: Vec<(u64, i32)> = self.active_live.keys().filter(|live_key| !current_live.contains(*live_key)).copied().collect();
+        for live_key in gone {
+            self.active_live.remove(&live_key);
+        }
+        for &live_key in &current_live {
+            if !self.active_live.contains_key(&live_key) {
+                self.active_live.insert(live_key, ());
+            }
+        }
 
         let mut rc_attacker_by_result: HashMap<u64, Vec<(u32, u32)>> = HashMap::new();
         if res_countries_in.complete() {
@@ -749,11 +929,59 @@ impl Stream for NavalBattleLinksFold {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out)
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out)
+            && self.live_ids.export(LIVE_IDS, out, put_id)
+            && self.result_ids.export(RESULT_IDS, out, put_id)
+            && self.tracked.export(TRACKED, out, put_link)
+            && self.active_live.export(ACTIVE_LIVE, out, put_unit)
+            && self.seen_sources.export(SEEN_SOURCES, out, put_unit)
+            && self.sources_by_result.export(SOURCES_BY_RESULT, out, put_sources)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, LIVE_IDS, RESULT_IDS, TRACKED, ACTIVE_LIVE, SEEN_SOURCES, SOURCES_BY_RESULT])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the naval battle links' loose fields are not one record".to_owned());
+        };
+        let (next_id, last_lit_hour, prev_combats_complete) = handover::read("naval battle links' fields", bytes, |r| Ok((r.u64()?, r.opt(i32_read)?, r.bool()?)))?;
+        self.next_id = next_id;
+        self.last_lit_hour = last_lit_hour;
+        self.prev_combats_complete = prev_combats_complete;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.live_ids.import(LIVE_IDS, records, id_of)?;
+        self.result_ids.import(RESULT_IDS, records, id_of)?;
+        self.tracked.import(TRACKED, records, link_of)?;
+        self.active_live.import(ACTIVE_LIVE, records, unit_of)?;
+        self.seen_sources.import(SEEN_SOURCES, records, unit_of)?;
+        self.sources_by_result.import(SOURCES_BY_RESULT, records, sources_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let live_ids = self.live_ids.changed(LIVE_IDS, out, put_id);
+        let result_ids = self.result_ids.changed(RESULT_IDS, out, put_id);
+        let tracked = self.tracked.changed(TRACKED, out, put_link);
+        let active_live = self.active_live.changed(ACTIVE_LIVE, out, put_unit);
+        let seen_sources = self.seen_sources.changed(SEEN_SOURCES, out, put_unit);
+        let sources_by_result = self.sources_by_result.changed(SOURCES_BY_RESULT, out, put_sources);
+        scalars && log && live_ids && result_ids && tracked && active_live && seen_sources && sources_by_result
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }
 
