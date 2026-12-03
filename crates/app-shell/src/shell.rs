@@ -69,6 +69,7 @@ pub struct Folders {
     pub baker: crate::bake::Baker,
     pub roots: Vec<PathBuf>,
     pub explicit_data: bool,
+    pub recorder_settings: PathBuf,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -152,6 +153,8 @@ impl Doc {
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<Box<(Recording, Reader)>, String> },
     Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
+    Edited { token: Token, result: Result<app_state::library::Finished, String> },
+    Flags(Result<app_state::library::Flags, String>),
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String> },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
@@ -632,6 +635,8 @@ impl Shell {
         if let app_state::settings::BackdropKind::Image(name) = &shell.app.settings().value().appearance.backdrop.kind {
             shell.check_backdrop(name.clone());
         }
+        let settings = shell.folders.recorder_settings.clone();
+        shell.pool.run(move || Done::Flags(crate::library_controls::flags(&settings)), |why| Done::Flags(Err(why)));
         Ok(shell)
     }
 
@@ -1241,6 +1246,16 @@ impl Shell {
                 Act::App(event) => self.act(*event),
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
                 Act::RetryBake => self.retry_bake(),
+                Act::RetryCountries => {
+                    if let Some(role) = self.app.campaigns().shown_role() {
+                        self.countries_failed.remove(&role);
+                        if let Some(reader) = self.readers.get(&role) {
+                            reader.forget_failed_countries();
+                        }
+                    }
+                    self.act(AppEvent::Library(LibraryEvent::Refresh));
+                    self.redraw = true;
+                }
                 Act::CopyDiagnostics => {
                     let text = self.diagnostics();
                     self.chrome.context().copy_text(text.clone());
@@ -1495,7 +1510,9 @@ impl Shell {
             Some(None) if self.art.loader().is_none() => Some(Err(crate::art::NO_GAME_FOLDER.to_owned())),
             Some(None) => Some(Err(crate::header::NO_FLAG.to_owned())),
         };
-        Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, shield, flag_reasons: BTreeMap::new(), list })
+        let chosen_flag = self.app.campaigns().shown().and_then(|(recording, _)| self.app.edits().flag(&recording.id)).map(str::to_owned);
+        let campaign_flag = chosen_flag.and_then(|tag| list.iter().find(|country| country.tag == tag).and_then(|country| country.art.clone())).and_then(|art| self.chrome_texture(&art)).and_then(Result::ok);
+        Some(crate::chrome::HeaderShown { role, chosen, player, gone, pending, error: failed_here, flag, campaign_flag, shield, flag_reasons: BTreeMap::new(), list })
     }
 
     fn header_shield(&mut self, art: &Arc<str>) -> Option<crate::shield_flag::Shield> {
@@ -1573,7 +1590,8 @@ impl Shell {
 
     fn country_flags(&mut self, header: Option<&crate::chrome::HeaderShown>, rows: Option<&crate::arrange::RowChoices>) -> (BTreeMap<Arc<str>, egui::TextureId>, BTreeMap<Arc<str>, String>) {
         let widget_open = matches!(self.app.frames(), app_state::frame::Frames::Open { popover: app_state::frame::Popover::Countries, .. });
-        let header_open = header.is_some_and(|header| crate::components::popover_is_open(self.chrome.context(), crate::chrome::header_country_popover_id(header.role)));
+        let header_open = header.is_some_and(|header| crate::components::popover_is_open(self.chrome.context(), crate::chrome::header_country_popover_id(header.role)))
+            || crate::components::popover_is_open(self.chrome.context(), crate::library_controls::flag_popover_id());
         if !widget_open && !header_open {
             return (BTreeMap::new(), BTreeMap::new());
         }
@@ -3861,6 +3879,10 @@ impl Shell {
                 }));
             }
             AppEffect::Library(LibraryEffect::List { token, folder }) => self.lists_run(token, folder),
+            AppEffect::Edits(app_state::library::EditsEffect::Run { token, job }) => {
+                let settings = self.folders.recorder_settings.clone();
+                self.pool.run(move || Done::Edited { token, result: crate::library_controls::run(&job, &settings) }, move |why| Done::Edited { token, result: Err(why) });
+            }
             AppEffect::Layouts(SaveEffect::Write { token, document }) => self.write(Doc::Layouts, token, *document),
             AppEffect::Settings(SaveEffect::Write { token, document }) => {
                 self.updates.sync_channel(document.0.channel);
@@ -3961,6 +3983,9 @@ impl Shell {
                 };
                 self.step(AppEvent::Library(event), &mut queue);
             }
+            Done::Edited { token, result } => self.step(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result }), &mut queue).map_or((), drop),
+            Done::Flags(Ok(flags)) => self.step(AppEvent::Edits(app_state::library::EditsEvent::Loaded(flags)), &mut queue).map_or((), drop),
+            Done::Flags(Err(why)) => self.post(About::Fact(crate::library_controls::FLAGS.into()), why, Dismissal::ByUser),
             Done::Filed { destination, event, warning } => {
                 self.lane.done(&destination);
                 if let Some(warning) = warning {

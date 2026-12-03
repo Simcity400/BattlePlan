@@ -200,6 +200,7 @@ mod tests {
             pending: false,
             error: None,
             flag: Some(Ok(plain)),
+            campaign_flag: None,
             shield: Some(Shield { texture: shield, size }),
             flag_reasons: BTreeMap::new(),
             list: Arc::from([country.clone()]),

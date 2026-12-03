@@ -176,6 +176,13 @@ impl Reader {
         *self.path.write().unwrap_or_else(PoisonError::into_inner) = path;
     }
 
+    pub fn forget_failed_countries(&self) {
+        let mut held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.as_ref().is_some_and(|(_, countries)| countries.is_err()) {
+            *held = None;
+        }
+    }
+
     pub fn countries(&self, branch: u64, content_cache: &Path) -> Result<Arc<crate::header::Countries>, String> {
         off_frame();
         if let Some((held, countries)) = self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
