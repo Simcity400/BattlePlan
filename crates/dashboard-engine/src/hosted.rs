@@ -926,6 +926,17 @@ where
                         (Body::NotRecorded { reason: Some(reason), span: None }, decision.chip, decision.generation)
                     }
                 },
+                (Body::Held { since }, Some(now)) if self.kept.as_ref().is_none_or(|k| !k.content.same(now)) && decision.generation.is_some() => {
+                    let (since, generation) = (*since, decision.generation);
+                    match self.draw(&now.clone(), since, None) {
+                        Ok(b) => {
+                            built = b;
+                            self.kept = generation.map(|generation| Kept { content: now.clone(), shows: since, rank: (since, 2), generation, model: None });
+                            (Body::Held { since }, TimeChip::Held { hour: since }, generation)
+                        }
+                        Err(_) => (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None),
+                    }
+                }
                 (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. }, _) => {
                     self.clear();
                     (decision.body.clone(), decision.chip, decision.generation)
