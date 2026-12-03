@@ -284,11 +284,6 @@ impl RecordedForms {
                         let rekeyed = fold.keys_mut().map(dataset::keyed::Keyed::take_changed).unwrap_or_default();
                         let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
                         chain.hour(tables, fold.shown(), keys, changed, first)?;
-                        if let Some(keyed) = fold.keys_mut() {
-                            for gone in chain.gone() {
-                                keyed.forget(gone);
-                            }
-                        }
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::{self, Definitions, Lexicon, NOT_OPENED};
@@ -682,6 +682,9 @@ impl Fold for FactionRules {
         for id in gone {
             self.shown.remove(id);
         }
+        let present: HashSet<&str> = rows.values().map(|(key, ..)| key.as_str()).collect();
+        self.keyed.retain(|row| present.contains(row));
+        drop(present);
         for (id, (key, cells, name_key)) in rows {
             self.keyed.set(&key, name_key);
             self.shown.set(id, key, cells);

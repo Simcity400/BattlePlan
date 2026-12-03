@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
+use dataset::keyed::NameKey;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
@@ -152,19 +153,30 @@ pub fn trait_cells(names: &Names, token: &[u8], parent: &str) -> Vec<Cell> {
     cells
 }
 
-pub fn portrait_cell(portraits: &In<'_>, col: usize, character: u32, kind: u8, short: &str) -> Cell {
+pub fn portrait_key(portraits: &In<'_>, col: usize, character: u32, kind: u8) -> Option<NameKey> {
     if !portraits.complete() {
-        return Cell::Empty;
+        return None;
     }
-    let Some(slot) = portraits.find(u128::from(character)) else { return Cell::Empty };
-    let Some(Ok(list)) = portraits.opaque::<Vec<CharacterPortrait>>(col, slot) else { return Cell::Empty };
+    let slot = portraits.find(u128::from(character))?;
+    let Some(Ok(list)) = portraits.opaque::<Vec<CharacterPortrait>>(col, slot) else { return None };
     match portrait_entry(&list, portrait_category(kind), PORTRAIT_LARGE) {
         Some(entry) if entry.is_set != 0 => match std::str::from_utf8(&entry.identity) {
-            Ok(identity) if !identity.is_empty() => Cell::Art(dataset::art::portrait(entry.kind, identity, short)),
-            _ => Cell::Empty,
+            Ok(identity) if !identity.is_empty() => Some(NameKey::List(vec![NameKey::Id(u64::from(entry.kind)), NameKey::Spelling(Arc::from(identity))])),
+            _ => None,
         },
+        _ => None,
+    }
+}
+
+pub fn portrait_of(key: &NameKey, short: &str) -> Cell {
+    match key.list() {
+        [NameKey::Id(kind), NameKey::Spelling(identity)] => u32::try_from(*kind).map_or(Cell::Empty, |kind| Cell::Art(dataset::art::portrait(kind, identity, short))),
         _ => Cell::Empty,
     }
+}
+
+pub fn portrait_cell(portraits: &In<'_>, col: usize, character: u32, kind: u8, short: &str) -> Cell {
+    portrait_key(portraits, col, character, kind).map_or(Cell::Empty, |key| portrait_of(&key, short))
 }
 
 fn skill_icons(force: u8, definitions: &Definitions) -> [Option<Art>; 5] {

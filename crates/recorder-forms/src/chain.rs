@@ -143,7 +143,6 @@ pub(crate) struct ChainWriter {
     key: Option<u32>,
     rows: Vec<Row>,
     ids: HashSet<Key>,
-    gone: Vec<RowKey>,
     fault: Option<String>,
     out: Vec<u8>,
 }
@@ -156,11 +155,7 @@ pub(crate) struct Keys<'k> {
 impl ChainWriter {
     pub(crate) fn new(cells: u32, attrs: u32, totals: bool, descriptor: &'static Descriptor, decl: &'static Decl) -> ChainWriter {
         let key = crate::named::naming_of(decl.name).and_then(crate::named::Naming::key).filter(|_| !totals).map(column_id);
-        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, rows: Vec::new(), ids: HashSet::new(), gone: Vec::new(), fault: None, out: Vec::new() }
-    }
-
-    pub(crate) fn gone(&self) -> &[RowKey] {
-        &self.gone
+        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, rows: Vec::new(), ids: HashSet::new(), fault: None, out: Vec::new() }
     }
 
     fn rekey(&self, hour: &mut Hour<'_>, keys: Option<&Keys<'_>>, born: &[usize]) {
@@ -236,7 +231,6 @@ impl ChainWriter {
     }
 
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, state: &State, keys: Option<Keys<'_>>, changed: bool, first: bool) -> io::Result<()> {
-        self.gone.clear();
         if first {
             self.whole(tables, state, keys.as_ref())?;
         } else if changed {
@@ -275,7 +269,6 @@ impl ChainWriter {
             let row = self.rows.remove(at);
             self.ids.remove(&row.id);
             hour.kill_row(&row, &self.columns, self.key);
-            self.gone.push(row.key);
         }
         let mut relabel = false;
         for (&at, &id) in delta.inserted.iter().zip(&ids) {
@@ -322,7 +315,6 @@ impl ChainWriter {
         }
         self.rekey(&mut hour, keys, &delta.inserted);
         hour.settle();
-        self.gone.retain(|key| !self.ids.contains(&row_id(key.as_str())));
         Ok(())
     }
 
@@ -334,7 +326,6 @@ impl ChainWriter {
         for row in &self.rows {
             hour.kill_row(row, &self.columns, self.key);
         }
-        self.gone.extend(self.rows.iter().map(|row| row.key.clone()));
         self.columns = columns;
         self.ids.clear();
         let mut rows = Vec::with_capacity(shown.len());
@@ -360,7 +351,6 @@ impl ChainWriter {
             self.rekey(&mut hour, keys.map(|keys| Keys { keyed: keys.keyed, changed: &[] }).as_ref(), &born);
         }
         hour.settle();
-        self.gone.retain(|key| !self.ids.contains(&row_id(key.as_str())));
         Ok(())
     }
 
