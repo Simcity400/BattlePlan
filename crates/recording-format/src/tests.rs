@@ -318,7 +318,7 @@ fn check_history(bytes: Vec<u8>, history: &History, finished: bool) -> Result<()
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(ProptestConfig { cases: 48, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn any_column_history_written_then_read_at_every_hour_equals_the_history(
@@ -556,7 +556,7 @@ fn form_writer(kind: FormKind, carry: Carry) -> (FileWriter<Vec<u8>>, FormId) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn a_points_or_totals_form_read_back_equals_fold_shapes_at_every_hour(
@@ -707,7 +707,7 @@ fn log_step() -> impl Strategy<Value = LogStep> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn a_log_form_read_back_equals_fold_shapes_at_every_hour(
