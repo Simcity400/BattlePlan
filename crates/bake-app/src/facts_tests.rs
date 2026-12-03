@@ -21,7 +21,9 @@ const NAMES: (&str, &str) = ("localisation/english/zz_l_english.yml", "\u{feff}l
 fn facts_with_no_folders_are_the_recordings_own() {
     dashboard_base::test_fixtures::game::enter();
     let root = dir("no-folders");
-    let (path, options) = dashboard_base::test_fixtures::recording_with_facts(&root.0, &[NAMES]);
+    let zza = dashboard_base::test_fixtures::NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
+    let frames = (100..=101).map(|hour| dashboard_base::test_fixtures::named_frame(hour, &[zza])).collect();
+    let (path, options) = dashboard_base::test_fixtures::recording_with_facts_frames(&root.0, &[NAMES], frames, true);
     let sourced = crate::sourced_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
     let (without, source) = (&sourced.opened, &sourced.source);
     let installed = dashboard_base::products::LoadContext { content: Some(dashboard_base::products::ContentOptions { allow_unverified: false, ..options }) };
