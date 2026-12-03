@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use app_harness::dashboard::{CountedFrame, step_counted};
+use app_harness::dashboard::{CountedFrame, step_counted, step_counted_on};
 use dashboard_engine::{Clock, Input, Page, Placement, Store, Work};
 use scene_marks::{Fades, Point, Rect, Role};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
@@ -112,6 +112,47 @@ pub struct ManyWidgetsCase {
     pub fixture: FixtureDecl,
     pub warm: WarmDecl,
     pub play: PlayDecl,
+    pub variants: BTreeMap<String, ManyWidgetsVariant>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DragDecl {
+    pub frame_rate: f64,
+    pub pixels: u32,
+    pub rest: u32,
+    pub sweeps: Vec<[f64; 3]>,
+}
+
+impl DragDecl {
+    pub fn hours(&self, span_hours: u32) -> Vec<i32> {
+        assert!(self.pixels > 1 && self.frame_rate > 0.0 && !self.sweeps.is_empty());
+        let last = i32::try_from(span_hours).expect("hours") - 1;
+        let hour_of = |px: f64| ((px.round() * f64::from(span_hours) / f64::from(self.pixels)).floor() as i32).clamp(0, last);
+        let mut out = Vec::new();
+        for &[from, to, seconds] in &self.sweeps {
+            let steps = (seconds * self.frame_rate).round().max(1.0) as u32;
+            for i in 1..=steps {
+                out.push(hour_of(from + (to - from) * f64::from(i) / f64::from(steps)));
+            }
+            out.extend(std::iter::repeat_n(hour_of(to), self.rest as usize));
+        }
+        out
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManyWidgetsDragCase {
+    pub schema: u32,
+    pub scenario: String,
+    pub fixture_hash: String,
+    pub run: String,
+    pub revision: String,
+    pub profile: String,
+    pub fixture: FixtureDecl,
+    pub warm: WarmDecl,
+    pub drag: DragDecl,
     pub variants: BTreeMap<String, ManyWidgetsVariant>,
 }
 
@@ -943,4 +984,126 @@ pub fn run_per_view_scroll_sort(case: &PerViewScrollSortCase) -> Vec<Value> {
     out.extend(records);
     out.push(coverage);
     out
+}
+
+fn percentile(sorted: &[u64], share: f64) -> u64 {
+    let Some(last) = sorted.len().checked_sub(1) else { return 0 };
+    sorted[((last as f64 * share).round() as usize).min(last)]
+}
+
+fn spread(values: &[u64]) -> String {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    let ms = |ns: u64| ns as f64 / 1e6;
+    format!("median {:.3} ms, p99 {:.3} ms, worst {:.3} ms", ms(percentile(&sorted, 0.5)), ms(percentile(&sorted, 0.99)), ms(sorted.last().copied().unwrap_or(0)))
+}
+
+fn behind(frame: &CountedFrame) -> usize {
+    frame.placements.iter().filter(|p| matches!(p.body, Body::Held { .. })).count()
+}
+
+pub fn run_many_widgets_drag(case: &ManyWidgetsDragCase) -> ManyWidgetsSummary {
+    assert_eq!(case.schema, SCHEMA);
+    let cfg = case.fixture.to_config(Vec::new());
+    let span = timeline::Span::new(0, i32::try_from(cfg.hours).expect("hours") - 1).expect("span");
+    let all_views = all_default_page_views();
+    let (all_placements, all_ids) = make_placements(&all_views, "K000");
+    let probe_page = Page::new(all_placements, span).expect("build full catalogue page");
+    let units = collect_units(&probe_page);
+    drop(probe_page);
+    let built = build_fixture(&case.scenario, &cfg, &units);
+    let (text, tokens, styles) = make_ctx();
+    let cx = Ctx::new(&tokens, &styles, &text, 0);
+    let pool = dashboard_engine::Pool { text: &text, art: &widget_core::NoArt };
+    let hours = case.drag.hours(cfg.hours);
+    let dt = (1.0 / case.drag.frame_rate) as f32;
+
+    let mut records = Vec::new();
+    let mut coverage_frames: BTreeMap<String, Value> = BTreeMap::new();
+    let mut variant_coverage: BTreeMap<String, Value> = BTreeMap::new();
+    let mut diagnostics = Vec::new();
+
+    for (variant_name, spec) in &case.variants {
+        let selected: Vec<&'static View> = match spec.mode.as_str() {
+            "default_pages" => all_default_page_views(),
+            "generated_60" => generated_60_views(spec.placements.unwrap_or(63)),
+            other => panic!("unknown many-widgets variant mode {other:?}"),
+        };
+        let (placements, view_ids) = make_placements(&selected, "K000");
+        let mut page = Page::new(placements, built.span).expect("create variant page");
+        let mut store = Store::new(built.cache.clone(), built.recording.clone(), built.span, catalogue::dataset);
+        let mut prev_work = vec![Work::default(); page.len()];
+        let clock_at = |hour: i32| Clock { position: f64::from(hour) + 0.5, speed: 0.0, frame_rate: case.drag.frame_rate, playing: false, generation: case.warm.generation };
+        let warm_frame = step_counted(&mut page, &mut store, &cx, &clock_at(case.warm.hour), 0.0, Fades::NONE, &view_ids, &mut prev_work);
+        let pictured = warm_frame.placements.iter().filter(|p| p.body == Body::Picture).count();
+        assert_eq!(pictured, page.len(), "drag[{variant_name}]: {} of {} views did not draw a picture at warm", page.len() - pictured, page.len());
+        let mut warm_record = frame_json(Some(variant_name), "warm", 0, f64::from(case.warm.hour) + 0.5, case.warm.hour, &warm_frame);
+        warm_record["counts"]["behind"] = json!(behind(&warm_frame));
+        records.push(warm_record);
+
+        let (mut wall, mut cpu, mut built_ns, mut read, mut patches) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut max_rebuilt, mut max_behind, mut rest_rebuilt, mut rest_patch) = (0usize, 0usize, 0usize, 0usize);
+        let mut previous = case.warm.hour;
+        for (ordinal, &hour) in hours.iter().enumerate() {
+            let clock = clock_at(hour);
+            let frame = step_counted_on(&mut page, &mut store, &cx, Some(pool), &clock, dt, Fades::NONE, &view_ids, &mut prev_work);
+            assert_eq!(frame.stats.patch_bytes, frame.placements.iter().map(|p| p.patch_bytes).sum::<usize>());
+            let late = behind(&frame);
+            wall.push(frame.update_ns);
+            cpu.push(frame.update_cpu_ns);
+            built_ns.push(frame.stats.model_ns + frame.stats.build_ns);
+            read.push(frame.read_ns);
+            patches.push(frame.stats.patch_bytes as u64);
+            max_rebuilt = max_rebuilt.max(frame.stats.rebuilt);
+            max_behind = max_behind.max(late);
+            if hour == previous {
+                rest_rebuilt = rest_rebuilt.max(frame.stats.rebuilt);
+                rest_patch = rest_patch.max(frame.stats.patch_bytes);
+            }
+            previous = hour;
+            let mut record = frame_json(Some(variant_name), "drag", u32::try_from(ordinal).expect("frames"), clock.position, hour, &frame);
+            record["counts"]["behind"] = json!(late);
+            records.push(record);
+        }
+        patches.sort_unstable();
+        let summary = |values: &[u64]| {
+            let mut sorted = values.to_vec();
+            sorted.sort_unstable();
+            json!({ "median_ns": percentile(&sorted, 0.5), "p95_ns": percentile(&sorted, 0.95), "p99_ns": percentile(&sorted, 0.99), "worst_ns": sorted.last().copied().unwrap_or(0) })
+        };
+        let timing = json!({
+            "threads": std::env::var("RAYON_NUM_THREADS").ok().and_then(|n| n.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)),
+            "frame_thread_wall": summary(&wall),
+            "frame_thread_cpu": summary(&cpu),
+            "build_cpu": summary(&built_ns),
+            "data_read_wall": summary(&read),
+            "scene_patch": { "median": percentile(&patches, 0.5), "p95": percentile(&patches, 0.95), "worst": patches.last().copied().unwrap_or(0) },
+        });
+        diagnostics.push(format!(
+            "drag[{variant_name}] placements={} frames={} | frame thread wall: {} | frame thread cpu: {} | model+build cpu: {} | data read, not frame side: {} | scene_patch median {} B, p99 {} B, worst {} B | models_rebuilt worst {} | behind worst {} | resting frames: rebuilt worst {}, patch worst {} B",
+            page.len(),
+            hours.len(),
+            spread(&wall),
+            spread(&cpu),
+            spread(&built_ns),
+            spread(&read),
+            percentile(&patches, 0.5),
+            percentile(&patches, 0.99),
+            patches.last().copied().unwrap_or(0),
+            max_rebuilt,
+            max_behind,
+            rest_rebuilt,
+            rest_patch,
+        ));
+        coverage_frames.insert(variant_name.clone(), json!({ "warm": 1, "drag": hours.len() }));
+        variant_coverage.insert(variant_name.clone(), json!({ "placements": page.len(), "sources": page.engine().sources(), "pictured_at_warm": pictured, "timing": timing }));
+    }
+
+    let header = header_json(&case.scenario, "perf_view_many_widgets_drag", &case.fixture_hash, &case.run, &case.revision, &case.profile, &all_ids, &units);
+    let coverage = json!({ "record": "coverage", "frames": coverage_frames, "variants": variant_coverage, "complete": true });
+    let mut out = Vec::with_capacity(records.len() + 2);
+    out.push(header);
+    out.extend(records);
+    out.push(coverage);
+    ManyWidgetsSummary { records: out, diagnostics }
 }
