@@ -33,7 +33,7 @@ pub use directory::{
     RunDir, RunRef, RunStart, Shape, StartReason, TableDir, TableSpec, YearPage,
 };
 pub use envelope::{Extent, SectionKind};
-pub use epoch::{ChunkRange, Column, Epoch, EpochSink, chunks_of, decode_parts_into, number_cell};
+pub use epoch::{ChunkRange, Column, Epoch, EpochCursor, EpochSink, chunks_of, decode_parts_into, number_cell};
 pub use facts::{FACT_TABLE, Fact, FactTable};
 pub use file::RecordingFile;
 pub use forms::{Carry, FormDecl, FormKind, Seed};

@@ -216,6 +216,65 @@ impl Plane {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.words.resize(0);
+        self.states.clear();
+        self.reasons.clear();
+        self.heap.clear();
+        self.garbage = 0;
+    }
+
+    pub fn put_word(&mut self, ordinal: usize, word: u64) {
+        self.grow(ordinal + 1);
+        self.states[ordinal] = VALUE;
+        self.words.set(ordinal, word);
+        if !self.reasons.is_empty() {
+            self.clear_reason(ordinal as u32);
+        }
+    }
+
+    pub fn put_bytes(&mut self, ordinal: usize, bytes: &[u8]) {
+        self.grow(ordinal + 1);
+        self.states[ordinal] = VALUE;
+        self.set_bytes(ordinal, bytes);
+        if !self.reasons.is_empty() {
+            self.clear_reason(ordinal as u32);
+        }
+    }
+
+    pub fn put_state(&mut self, ordinal: usize, state: u8, reason: u32) {
+        self.grow(ordinal + 1);
+        self.states[ordinal] = state;
+        if state == MISSING {
+            self.set_reason(ordinal as u32, reason);
+        } else if !self.reasons.is_empty() {
+            self.clear_reason(ordinal as u32);
+        }
+    }
+
+    pub fn put_numbers(&mut self, ordinals: &[u32], states: &[u8], values: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
+        if let Some(top) = ordinals.iter().copied().max() {
+            self.grow(top as usize + 1);
+        }
+        let mut marked = !self.reasons.is_empty();
+        match &mut self.words {
+            Words::One(to) => marked |= put_fixed(to, &mut self.states, ordinals, states, values, |value| word(value) as u8, &missing),
+            Words::Two(to) => marked |= put_fixed(to, &mut self.states, ordinals, states, values, |value| word(value) as u16, &missing),
+            Words::Four(to) => marked |= put_fixed(to, &mut self.states, ordinals, states, values, |value| word(value) as u32, &missing),
+            Words::Eight(to) => marked |= put_fixed(to, &mut self.states, ordinals, states, values, &word, &missing),
+            Words::Var(_) => {}
+        }
+        if !marked {
+            return;
+        }
+        for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+            match missing(state, value) {
+                Some(reason) => self.set_reason(ordinal, reason),
+                None => self.clear_reason(ordinal),
+            }
+        }
+    }
+
     pub fn assign(&mut self, from: &Plane) {
         #[cfg(test)]
         crate::counts::reset();
@@ -385,6 +444,23 @@ impl Plane {
     pub fn held(&self) -> usize {
         self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.capacity() * 8 + std::mem::size_of::<Self>()
     }
+}
+
+fn put_fixed<T: Copy>(to: &mut [T], to_states: &mut [u8], ordinals: &[u32], states: &[u8], values: &[i64], word: impl Fn(i64) -> T, missing: impl Fn(u8, i64) -> Option<u32>) -> bool {
+    let mut marked = false;
+    for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+        let ordinal = ordinal as usize;
+        if missing(state, value).is_some() {
+            to_states[ordinal] = MISSING;
+            marked = true;
+        } else {
+            to_states[ordinal] = state;
+            if state == VALUE {
+                to[ordinal] = word(value);
+            }
+        }
+    }
+    marked
 }
 
 fn fixed<T: Copy>(to: &mut [T], to_states: &mut [u8], ordinals: &[u32], states: &[u8], from: &[T]) {

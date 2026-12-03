@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::plane::Plane;
-use crate::source::{Chunks, Epoch};
-use crate::{ColumnId, Hour, Kind, RunId};
+use crate::reader::unreadable;
+use crate::source::{Chunks, Cursor, Epoch};
+use crate::{ColumnId, Hour, Kind, Refusal, RunId};
 
 pub type LaneKey = (RunId, ColumnId, Chunks);
 
@@ -12,13 +13,19 @@ pub struct Buffer {
     pub plane: Arc<Plane>,
     epoch: Option<Hour>,
     cursor: usize,
+    decoder: Option<Box<dyn Cursor>>,
+    decoding: bool,
     hour: Hour,
     used: u64,
 }
 
 impl Buffer {
     fn fresh(kind: Kind) -> Self {
-        Self { plane: Arc::new(Plane::new(kind)), epoch: None, cursor: 0, hour: Hour::MIN, used: 0 }
+        Self { plane: Arc::new(Plane::new(kind)), epoch: None, cursor: 0, decoder: None, decoding: false, hour: Hour::MIN, used: 0 }
+    }
+
+    fn held(&self) -> usize {
+        self.plane.held() + self.decoder.as_ref().map_or(0, |decoder| decoder.held())
     }
 
     fn free(&self) -> bool {
@@ -35,27 +42,56 @@ impl Buffer {
         }
     }
 
-    fn move_to(&mut self, epoch: &Epoch, hour: Hour) {
-        let target = epoch.changes.through(hour);
-        let forward = self.epoch == Some(epoch.first) && self.hour <= hour && self.cursor <= target;
+    fn move_to(&mut self, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
         let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
-        if forward {
-            if self.cursor < target {
-                plane.apply(&epoch.changes, self.cursor..target);
+        let forward = self.epoch == Some(first) && self.hour <= hour;
+        let moved = if let (true, Some(decoder)) = (forward && self.decoding, self.decoder.as_mut()) {
+            decoder.advance(plane, hour).map_err(|error| unreadable(&error).into())
+        } else if let Some(epoch) = epoch {
+            let target = epoch.changes.through(hour);
+            if forward && !self.decoding && self.cursor <= target {
+                if self.cursor < target {
+                    plane.apply(&epoch.changes, self.cursor..target);
+                }
+            } else {
+                plane.assign(&epoch.snapshot);
+                plane.apply(&epoch.changes, 0..target);
             }
+            if self.decoder.as_ref().is_some_and(|decoder| decoder.first() != first) {
+                self.decoder = None;
+            }
+            self.decoding = false;
+            self.cursor = target;
+            Ok(())
         } else {
-            plane.assign(&epoch.snapshot);
-            plane.apply(&epoch.changes, 0..target);
+            let opened = match self.decoder.take() {
+                Some(mut held) if held.first() == first => held.restart(plane).map(|()| held).map_err(|error| unreadable(&error).into()),
+                _ => open(plane),
+            };
+            opened.and_then(|held| {
+                self.decoding = true;
+                self.decoder.insert(held).advance(plane, hour).map_err(|error| unreadable(&error).into())
+            })
+        };
+        match moved {
+            Ok(()) => {
+                self.epoch = Some(first);
+                self.hour = hour;
+                Ok(())
+            }
+            Err(refusal) => {
+                self.epoch = None;
+                self.decoder = None;
+                self.decoding = false;
+                Err(refusal)
+            }
         }
-        self.epoch = Some(epoch.first);
-        self.cursor = target;
-        self.hour = hour;
     }
 }
 
 #[derive(Debug, Default)]
 pub struct Lane {
-    pub served: Vec<Arc<Plane>>,
+    pub served: Vec<Result<Arc<Plane>, Refusal>>,
     buffers: Vec<Buffer>,
     moves: u64,
     bytes: u64,
@@ -68,14 +104,14 @@ impl Lane {
         self.buffers.is_empty()
     }
 
-    pub fn serve(&mut self, kind: Kind, epoch: &Epoch, hour: Hour) -> Arc<Plane> {
+    pub fn serve(&mut self, kind: Kind, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane) -> Result<Box<dyn Cursor>, Refusal>) -> Result<Arc<Plane>, Refusal> {
         let moves = self.moves;
         let best = self
             .buffers
             .iter()
             .enumerate()
             .filter(|(_, buffer)| buffer.used != moves && buffer.free())
-            .min_by_key(|(_, buffer)| (buffer.cost(epoch.first, hour), buffer.used))
+            .min_by_key(|(_, buffer)| (buffer.cost(first, hour), buffer.used))
             .map(|(at, _)| at);
         let at = match best {
             Some(at) => at,
@@ -85,21 +121,21 @@ impl Lane {
             }
         };
         let buffer = &mut self.buffers[at];
-        buffer.move_to(epoch, hour);
         buffer.used = moves;
+        let moved = buffer.move_to(first, epoch, hour, open);
         self.direction = match self.last.map(|last| hour.cmp(&last)) {
             Some(std::cmp::Ordering::Greater) => 1,
             Some(std::cmp::Ordering::Less) => -1,
             _ => self.direction,
         };
         self.last = Some(hour);
-        Arc::clone(&buffer.plane)
+        moved.map(|()| Arc::clone(&buffer.plane))
     }
 
     fn settle(&mut self) -> u64 {
         let moves = self.moves;
         self.buffers.retain(|buffer| buffer.used + 1 >= moves);
-        self.bytes = self.buffers.iter().map(|buffer| buffer.plane.held() as u64).sum();
+        self.bytes = self.buffers.iter().map(|buffer| buffer.held() as u64).sum();
         self.bytes
     }
 }

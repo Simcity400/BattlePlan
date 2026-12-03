@@ -10,7 +10,7 @@ use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, LogBlo
 use crate::facts::{FactPack, Pack};
 use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, VALUE, Words};
 use crate::source::{
-    Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
+    Amendment, Chunks, Cursor, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
 };
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
 
@@ -405,6 +405,110 @@ impl recording_format::EpochSink for Sink {
     }
 }
 
+struct PlaneSink<'a> {
+    convert: &'a Convert,
+    plane: &'a mut Plane,
+}
+
+impl recording_format::EpochSink for PlaneSink<'_> {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, keys: usize, _changes: usize) -> Result<(), recording_format::Refused> {
+        self.plane.clear();
+        self.plane.reserve(keys);
+        Ok(())
+    }
+
+    fn snapshot(&mut self, _ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        self.convert.plane(self.plane, cell).map_err(format_damage)
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, _hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        let ordinal = ordinal as usize;
+        match self.convert.read(cell).map_err(format_damage)? {
+            Read::Number(word) => self.plane.put_word(ordinal, word),
+            Read::Bytes(bytes) => self.plane.put_bytes(ordinal, bytes),
+            Read::State(state, reason) => self.plane.put_state(ordinal, state, reason),
+        }
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, _from: u32, count: usize) -> Result<(), recording_format::Refused> {
+        self.plane.grow(self.plane.len() + count);
+        Ok(())
+    }
+
+    fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        if self.convert.bulk(&self.plane.words) {
+            match optional(self.convert.kind) {
+                true => self.plane.extend_numbers(states, numbers, optional_word, optional_missing),
+                false => self.plane.extend_numbers(states, numbers, plain_word, plain_missing),
+            }
+            return Ok(());
+        }
+        for (&state, &number) in states.iter().zip(numbers) {
+            self.convert.plane(self.plane, recording_format::number_cell(state, number)).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
+        if self.convert.bulk(&self.plane.words) {
+            match optional(self.convert.kind) {
+                true => self.plane.put_numbers(ordinals, states, values, optional_word, optional_missing),
+                false => self.plane.put_numbers(ordinals, states, values, plain_word, plain_missing),
+            }
+            return Ok(());
+        }
+        for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+            self.change(hour, ordinal, recording_format::number_cell(state, value))?;
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+}
+
+struct FileCursor {
+    cursor: recording_format::EpochCursor<Vec<u8>>,
+    convert: Convert,
+    title: Arc<str>,
+}
+
+fn damaged_epoch(error: recording_format::Refused, title: &str, first: Hour) -> io::Error {
+    let error = io::Error::from(error);
+    if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{title} from hour {first}: {error}")) } else { error }
+}
+
+impl Cursor for FileCursor {
+    fn first(&self) -> Hour {
+        self.cursor.first()
+    }
+
+    fn restart(&mut self, plane: &mut Plane) -> io::Result<()> {
+        let mut sink = PlaneSink { convert: &self.convert, plane };
+        self.cursor.restart(&mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()))
+    }
+
+    fn advance(&mut self, plane: &mut Plane, hour: Hour) -> io::Result<()> {
+        #[cfg(test)]
+        let before = self.cursor.decoded();
+        let mut sink = PlaneSink { convert: &self.convert, plane };
+        let advanced = self.cursor.advance(hour, &mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()));
+        #[cfg(test)]
+        crate::counts::decoded(self.cursor.decoded() - before);
+        advanced
+    }
+
+    fn held(&self) -> usize {
+        self.cursor.held() + std::mem::size_of::<Self>()
+    }
+}
+
 impl Source for File {
     fn revision(&self) -> Revision {
         self.revision
@@ -444,6 +548,20 @@ impl Source for File {
                 Err(if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{} from hour {}: {error}", info.title, entry.first)) } else { error })
             }
         }
+    }
+
+    fn cursors(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane) -> io::Result<Box<dyn Cursor>> {
+        let info = self.info(run, column.table)?;
+        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        let run_first = self.dir(run)?.start.first;
+        let convert = Convert { kind, alive: column.field == Field::Alive, run_first };
+        let mut sink = PlaneSink { convert: &convert, plane };
+        let cursor = self.file.cursor(entry, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        Ok(Box::new(FileCursor { cursor, convert, title: Arc::clone(&info.title) }))
     }
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {
