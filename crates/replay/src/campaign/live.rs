@@ -847,6 +847,7 @@ impl LiveWriter {
             Saved::This => Some(taken),
             Saved::Earlier(revision) => Some(revision),
         };
+        self.saved = saved;
         if source != self.source.as_bytes() || capture != self.capture {
             if under_way {
                 return Err(invalid(format!(
@@ -862,7 +863,6 @@ impl LiveWriter {
             self.segments = 0;
             return Ok(());
         }
-        self.saved = saved;
         self.segments = at.segment;
         self.read = 0;
         if !identity.is_empty() {
@@ -884,11 +884,15 @@ impl LiveWriter {
             }
             let through = open.next - 1;
             let hours = u32::try_from(through - entry.first_hour + 1).map_err(|_| invalid("A run taken up ends before it begins"))?;
-            match writer.rebuild(&recording, &mut self.store) {
+            let (journal, derived) = (&mut self.adapter, &mut self.writers);
+            let mut pins = |store: &mut Store| -> io::Result<()> {
+                journal.load(&adapter)?;
+                journal.pin_refusals(store)?;
+                derived.start_run();
+                derived.load(&writers, store)
+            };
+            match writer.rebuild(&recording, &mut self.store, &mut pins) {
                 Ok(()) => {
-                    self.adapter.load(&adapter)?;
-                    self.writers.start_run();
-                    self.writers.load(&writers, &mut self.store)?;
                     self.writers.prime(&self.store, entry.branch, through);
                     self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: entry.first_hour, hours, skipped: false, started: true });
                     self.started = Some(entry);

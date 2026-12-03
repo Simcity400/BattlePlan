@@ -484,7 +484,7 @@ fn take_up(survived: Vec<u8>, history: &History, settings: &Settings) -> Vec<u8>
     assert_eq!(caller, b"the caller's own state");
     let mut store = fresh_store();
     if let Some(held) = open {
-        writer.rebuild(&file, &mut store).expect("the recorder's tables are rebuilt from the recording");
+        writer.rebuild(&file, &mut store, &mut |_| Ok(())).expect("the recorder's tables are rebuilt from the recording");
         let through = (held.through - history.first + 1) as usize;
         let mut replayed = fresh_store();
         replayed.begin_run(history.first);
@@ -622,9 +622,9 @@ fn a_recording_taken_up_by_a_build_that_summarises_other_columns_is_refused_by_n
     let summarised = other.tables[0].spec.columns.iter().position(|column| column.summarised).expect("a summarised column");
     other.tables[0].spec.columns[summarised].summarised = false;
     let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, other, Box::new(NoForms)).expect("the file writer is taken up");
-    let refused = writer.rebuild(&file, &mut fresh_store()).expect_err("a run recorded with other summaries is not continued");
+    let refused = writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect_err("a run recorded with other summaries is not continued");
     assert!(crate::not_continued(&refused), "refused by name: {refused}");
     assert!(refused.to_string().starts_with(crate::NOT_CONTINUED), "{refused}");
     let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings, Box::new(NoForms)).expect("the same build takes it up");
-    writer.rebuild(&file, &mut fresh_store()).expect("the same build continues it");
+    writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect("the same build continues it");
 }

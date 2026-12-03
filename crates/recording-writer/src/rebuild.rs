@@ -212,7 +212,14 @@ impl Place<'_> {
     }
 }
 
-pub fn rebuild_store(file: &RecordingFile, run: RunId, store: &mut Store, tables: &[Recorded], extras: &[u8]) -> io::Result<Vec<(usize, Hour)>> {
+pub fn rebuild_store(
+    file: &RecordingFile,
+    run: RunId,
+    store: &mut Store,
+    tables: &[Recorded],
+    extras: &[u8],
+    pins: &mut dyn FnMut(&mut Store) -> io::Result<()>,
+) -> io::Result<Vec<(usize, Hour)>> {
     let held = file.root().open.iter().find(|held| held.run == run).ok_or_else(|| invalid(format!("run {} is not under way in the recording", run.0)))?;
     let (first, through) = (held.first, held.through);
     let dir = file.run_dir(run)?;
@@ -230,13 +237,19 @@ pub fn rebuild_store(file: &RecordingFile, run: RunId, store: &mut Store, tables
             }
         }
     }
-    let mut ids = HashMap::with_capacity(strings.len());
+    store.begin_run(first);
+    pins(store)?;
+    let mut pinned: Vec<(u32, Vec<u8>)> = store.strings().iter().map(|(id, text)| (id, text.to_vec())).collect();
+    pinned.sort_unstable();
+    let mut ids = HashMap::with_capacity(strings.len() + pinned.len());
     for (id, text) in strings.iter().enumerate() {
         ids.entry(text.as_slice()).or_insert(id as u32);
     }
+    for (id, text) in &pinned {
+        ids.entry(text.as_slice()).or_insert(*id);
+    }
     let place = Place { file, dir: &dir, rows, rows_keys: file.keys(&dir.tables[rows])?.keys().to_vec(), ids };
     let slots = place.slots(through)?;
-    store.begin_run(first);
     let appends: Vec<&[u8]> = strings.iter().map(Vec::as_slice).collect();
     store.begin_hour(through, &appends)?;
     let mut apart = Vec::new();
