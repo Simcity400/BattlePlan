@@ -410,7 +410,10 @@ fn fold_shapes_names() -> Vec<&'static str> {
     bake::shapes::SHAPES.iter().map(|(name, ..)| *name).collect()
 }
 
-const HANDED_OVER: &[&str] = &["wars.faction-names"];
+const HANDED_OVER: &[&str] = &[
+    "wars.casualty-totals",
+    "wars.faction-names",
+];
 
 type Records = BTreeMap<u128, Vec<u8>>;
 
