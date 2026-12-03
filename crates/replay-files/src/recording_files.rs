@@ -428,13 +428,24 @@ mod tests {
                 verification: replay_data::identity::Verification::Unchecked,
             },
         };
-        let bytes = replay::campaign::fixtures::encode_records(
+        let branch = replay_frame::branches::BranchStart {
+            id: 1,
+            session: session.id,
+            loaded_hour: None,
+            first_hour: 100,
+            parent: replay_frame::branches::Parentage::Unknown,
+            reason: replay_frame::branches::BranchReason::SessionStart,
+        };
+        replay::campaign::fixtures::record(
+            path,
             recorder_derive::writers(),
-            campaign.as_bytes().to_vec(),
-            &[vec![replay_capture_spool::spool::Record::SessionStart(session)]],
+            campaign.as_bytes(),
+            &[vec![
+                replay_capture_spool::spool::Record::SessionStart(session),
+                replay_capture_spool::spool::Record::BranchStart(branch),
+            ]],
         )
         .unwrap();
-        fs::write(path, bytes).unwrap();
     }
 
     #[test]
@@ -669,7 +680,7 @@ mod tests {
         let bytes = fs::read(&second).unwrap();
         fs::write(
             &second,
-            &bytes[..bytes.len() - replay_columnar::envelope::FOOTER_BYTES],
+            &bytes[..bytes.len() - recording_format::envelope::FOOTER_BYTES],
         )
         .unwrap();
         assert!(campaign_of(&second).is_err(), "it has no header to read");
