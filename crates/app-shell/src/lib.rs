@@ -19,6 +19,7 @@ pub mod input;
 pub mod instance;
 pub mod io;
 pub mod lane;
+pub mod library_controls;
 pub mod linux_update;
 pub mod map;
 pub mod map_controls;
