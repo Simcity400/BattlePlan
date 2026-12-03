@@ -187,6 +187,7 @@ fn leaders_show_each_commander_of_the_force_with_its_traits_and_withhold_those_i
     assert_eq!(number(cell(at, &one, "skill")), whole(3));
     assert_eq!(["attack", "defense", "third", "fourth"].map(|c| number(cell(at, &one, c))), [4, 3, 2, 1].map(whole), "the four skills as recorded");
     assert_eq!((number(cell(at, &one, "won")), number(cell(at, &one, "lost"))), (whole(3), whole(1)), "battles won and lost as the recording counts them");
+    assert_eq!(number(cell(at, &one, "fought")), whole(6), "and the battles it fought, results known or not");
     let alpha = format!("{one}/0");
     assert_eq!(known(cell(at, &alpha, "parent")), Some(one.clone()), "a trait row names its commander");
     assert_eq!(known(cell(at, &alpha, "name")).as_deref(), Some("Alpha Knack"), "a trait is named from the recording's localisation");
@@ -233,12 +234,12 @@ fn pinned(instance: &Instance, version: u32, digest: &str) {
 
 #[test]
 fn army_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("army"), 1, "6467 bytes f7f1d3d0754c780c74f535ecb5de5b555db800fcd4b62bf3efca5d72b2657b59");
+    pinned(&force("army"), 2, "6763 bytes d31a1b4439b65d0383a4b5a8b0acd5dd2fa39bb955ff26809f7d67661727baee");
 }
 
 #[test]
 fn navy_leaders_are_a_function_of_the_recording_and_pinned() {
-    pinned(&force("navy"), 1, "3118 bytes e936afc2f89f008a4ac30b9408aa3111821588fa05caae36b77282ee10615e16");
+    pinned(&force("navy"), 2, "3278 bytes 626109e5232b5bb50fa8767673438e531fa609e7199f64469c88b7dc17596748");
 }
 
 fn program(view: &View) -> views::PerHour<widget_table::TableModel> {
@@ -256,8 +257,18 @@ fn the_generals_table_shows_commanders_with_their_trait_strip_sorted_by_skill() 
     let view = &crate::generals::LAND;
     let model = program(view)(&view.options(Vec::new()).unwrap(), state, &state.population, &views::Beside::NONE, 55).unwrap();
     let keys: Vec<&str> = model.columns().iter().map(|c| &*c.key).collect();
-    assert_eq!(keys[1..], ["commander", "country", "skill", "attack", "defense", "third", "fourth", "traits", "won", "lost", "win-rate"]);
+    assert_eq!(keys[1..], ["commander", "country", "skill", "attack", "defense", "third", "fourth", "traits", "won", "lost", "win-rate", "fought", "unresolved"]);
     assert_eq!(model.len(), 2, "one row per commander; traits are not rows");
+    let hidden: Vec<&str> = model.spec().looks.iter().zip(model.columns()).skip(1).filter(|(look, _)| look.hidden).map(|(_, c)| &*c.key).collect();
+    assert_eq!(hidden, ["fought", "unresolved"], "battles fought and unresolved are offered, hidden by default as the old table had them");
+    let first = model.rows().position(&RowKey::from(handle(1).to_string().as_str())).unwrap();
+    let figure = |key: &str| match model.rows().cell(first, model.column(key).unwrap()) {
+        TableCell::Figure(f) => f.value.measured(),
+        other => panic!("{key} is a figure: {other:?}"),
+    };
+    assert_eq!((figure("fought"), figure("unresolved")), (whole(11), whole(4)), "fought as recorded, and unresolved is fought less won and lost (11 - 5 - 2)");
+    let traits_tip = model.rows().info(first).tips.iter().find(|t| &*t.label == "Traits").expect("the row's hover names its traits");
+    assert!(matches!(&traits_tip.figure, widget_table::TipFigure::Text(TextValue::Known(t)) if t.as_str().starts_with("Alpha Knack")), "the hover lists the traits by their recorded names: {:?}", traits_tip.figure);
     let skill = model.column("skill").unwrap();
     assert_eq!(model.spec().sort, Some((u16::try_from(skill).unwrap(), widget_core::Direction::Descending)), "sorted by skill, highest first");
     let one = model.rows().position(&RowKey::from(handle(1).to_string().as_str())).unwrap();
