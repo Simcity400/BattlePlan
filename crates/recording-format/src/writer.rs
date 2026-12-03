@@ -990,7 +990,7 @@ impl<S: Sink> FileWriter<S> {
             let run = &mut self.runs[at];
             let first = run.dir.start.first;
             let held = &mut run.dir.tables[table as usize].columns[column as usize];
-            let epochs: Vec<EpochEntry> = held.recent.iter().cloned().filter(|entry| year_of(first, entry.first) == year).collect();
+            let epochs: Vec<EpochEntry> = held.recent.iter().filter(|entry| year_of(first, entry.first) == year).cloned().collect();
             let extent = put(&mut self.sink, self.codec, YearPage { epochs }.encode())?;
             let run = &mut self.runs[at];
             let held = &mut run.dir.tables[table as usize].columns[column as usize];
