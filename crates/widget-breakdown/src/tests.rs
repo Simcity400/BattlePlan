@@ -808,6 +808,10 @@ proptest! {
         let m = model_of(&g);
         let d = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, w, 2000.0));
         let nodes = d.scene.semantics();
+        if crate::marks::says_nothing(&m) {
+            let said = m.spec.0.empty.as_deref().unwrap_or(widget_core::body::NOTHING_SHOWN);
+            prop_assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == said), "an empty breakdown says its sentence {:?}: {:?}", said, nodes);
+        }
         for row in d.layout.list.iter().flat_map(|l| l.rows.iter()) {
             prop_assert!(nodes.iter().any(|n| n.role == Role::ListItem && n.name == row.spoken.name && n.value.as_ref().is_some_and(|v| v.printed == row.spoken.printed && v.spoken == row.spoken.spoken)));
         }
@@ -834,6 +838,11 @@ proptest! {
         let kit = Kit::new();
         let m = model_of(&g);
         let d = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 900.0, 400.0));
+        if crate::marks::says_nothing(&m) {
+            prop_assert!(d.layout.ring.is_none() && d.layout.list.is_none() && d.layout.entries.is_empty(), "an empty breakdown lays out only its sentence");
+            let p = Point::new(900.0 * fx, 200.0);
+            prop_assert!(!matches!(d.scene.hit(p).and_then(|k| d.picture.target(k)), Some(Target::Body(_))), "nothing is drawn there to hit");
+        }
         if let Some(list) = &d.layout.list {
             for row in &list.rows {
                 let y = list.rect.y0 + row.top - list.scroll + row.height * 0.5;
