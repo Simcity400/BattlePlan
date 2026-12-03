@@ -75,9 +75,10 @@ fn run(args: Args) -> Result<(), String> {
             let instance = viewer::embed::instance();
             let gpu = Gpu::new(&instance, None, None)?;
             let scale = args.scale.unwrap_or(1.0);
-            let shell = Shell::new(gpu, folders, &overrides, size, scale, app_shell::headless::quiet())?;
+            let woken = app_shell::headless::Woken::default();
+            let shell = Shell::new(gpu, folders, &overrides, size, scale, woken.wake())?;
             let script = args.script.as_deref().ok_or("--headless needs --script")?;
-            let run = app_shell::headless::Run { script, shot: args.shot.as_deref(), snapshot: args.snapshot.as_deref(), size, pixels_per_point: scale };
+            let run = app_shell::headless::Run { woken: &woken, script, shot: args.shot.as_deref(), snapshot: args.snapshot.as_deref(), size, pixels_per_point: scale };
             app_shell::headless::run(shell, &run, &instance)
         };
         let frames = std::thread::Builder::new().name("battleplan frames".into()).stack_size(app_shell::window::FRAME_STACK).spawn(headless).map_err(|error| error.to_string())?;

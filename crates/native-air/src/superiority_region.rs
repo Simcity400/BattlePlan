@@ -194,7 +194,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
-    b.unit("air score");
+    b.unit("air score").empty("No active air regions at this date.");
     b.readout_header("State");
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
@@ -410,7 +410,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Va
     });
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
-    b.unit("air score");
+    b.unit("air score").empty("No active air regions at this date.");
     b.readout_header("State");
     if entries.iter().any(|entry| !entry.known) {
         b.unranked(UNRANKED_WHY);

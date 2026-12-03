@@ -265,25 +265,29 @@ impl Bombing {
 
     fn resolve_state_name(&mut self, states: &In<'_>, state: u32) -> TextValue {
         if state == 0 {
-            return known_text("State unknown");
+            return TextValue::NotRecorded(reason("The bombed state was not recorded."));
         }
-        if !states.complete() {
-            return partial_text(&format!("State {state}"), &states.refusal(TableId::States));
-        }
-        let Some(row_slot) = states.find(u128::from(state)) else {
-            return partial_text(&format!("State {state}"), &format!("Not in this recording: state {state} at this hour"));
+        let (custom, owner, states_why) = if !states.complete() {
+            (None, None, Some(states.refusal(TableId::States)))
+        } else if let Some(row_slot) = states.find(u128::from(state)) {
+            (states.text(self.fields.custom_name, row_slot), states.text(self.fields.owner_name, row_slot), None)
+        } else {
+            (None, None, Some(format!("Not in this recording: state {state} at this hour")))
         };
-        let custom = states.text(self.fields.custom_name, row_slot);
-        let owner = states.text(self.fields.owner_name, row_slot);
         if custom.is_some_and(|n| !n.is_empty()) || owner.is_some_and(|n| !n.is_empty()) {
             return state_name(state, custom, owner, &self.names, &self.definitions);
         }
-        if let Some(cached) = self.state_names.get(&state) {
-            return cached.clone();
+        let resolved = if let Some(cached) = self.state_names.get(&state) {
+            cached.clone()
+        } else {
+            let resolved = state_template_name(state, &self.names, &self.definitions);
+            self.state_names.insert(state, resolved.clone());
+            resolved
+        };
+        match (resolved, states_why) {
+            (TextValue::Known(name), Some(why)) => partial_text(name.as_str(), &format!("A custom name the state may carry is not known: {why}")),
+            (other, _) => other,
         }
-        let resolved = state_template_name(state, &self.names, &self.definitions);
-        self.state_names.insert(state, resolved.clone());
-        resolved
     }
 
     fn building_name(&self, token: &str) -> TextValue {
@@ -361,7 +365,7 @@ impl Bombing {
         for (ordinal, (building_id, building_sum, state_rows)) in buildings.into_iter().enumerate() {
             let (part_key, building_name) = match self.tokens.get(&building_id) {
                 Some(token) => (format!("building:{token}"), self.building_name(token)),
-                None => (format!("building:{building_id}"), partial_text(&format!("Building {building_id}"), BUILDING_UNSPELLED)),
+                None => (format!("building:{building_id}"), TextValue::NotRecorded(reason(BUILDING_UNSPELLED))),
             };
             let paint = Paint::Series(u8::try_from(ordinal % 10).unwrap_or(0));
             let b_row = Row {

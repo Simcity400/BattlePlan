@@ -21,13 +21,15 @@ const NAMES: (&str, &str) = ("localisation/english/zz_l_english.yml", "\u{feff}l
 fn facts_with_no_folders_are_the_recordings_own() {
     dashboard_base::test_fixtures::game::enter();
     let root = dir("no-folders");
-    let (path, options) = dashboard_base::test_fixtures::recording_with_facts(&root.0, &[NAMES]);
+    let zza = dashboard_base::test_fixtures::NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
+    let frames = (100..=101).map(|hour| dashboard_base::test_fixtures::named_frame(hour, &[zza])).collect();
+    let (path, options) = dashboard_base::test_fixtures::recording_with_facts_frames(&root.0, &[NAMES], frames, true);
     let sourced = crate::sourced_with(&path, &crate::Inputs { content_cache: root.0.join("bake-content"), ..crate::Inputs::default() }).unwrap();
     let (without, source) = (&sourced.opened, &sourced.source);
     let installed = dashboard_base::products::LoadContext { content: Some(dashboard_base::products::ContentOptions { allow_unverified: false, ..options }) };
     let facts = source.in_scope(|| dataset::Facts {
-        identities: std::sync::Arc::new(dashboard_world::datasets::identities(source, &installed, without.branch)),
-        groups: std::sync::Arc::new(dashboard_land::products::army::groups(source, &installed)),
+        identities: std::sync::Arc::new(dashboard_base::world::identities::identities(source, &installed, without.branch)),
+        groups: std::sync::Arc::new(dashboard_base::army_groups::groups(source, &installed)),
         names: std::sync::Arc::new(dashboard_base::content::names(source, installed.content.as_ref())),
         definitions: std::sync::Arc::new(dashboard_base::content::definitions(source, installed.content.as_ref())),
         ..dataset::Facts::default()
@@ -144,10 +146,10 @@ fn names_fact_comes_only_from_the_recording_and_changes_the_content_digest() {
     assert_eq!(with_folder.text("zz_carbine"), TextValue::Known(Text::new("Zed Carbine").unwrap()), "playback takes names from the recording's own facts, never the installed folder");
 
     let missing = first.facts.names.text("zz_absent");
-    assert!(matches!(&missing, TextValue::Partial { text, reason, .. } if text.as_str() == "zz_absent" && reason.as_str().contains("zz_absent")), "{missing:?}");
+    assert!(matches!(&missing, TextValue::NotRecorded(reason) if reason.as_str().contains("no localised name")), "{missing:?}");
 
     let scripted = first.facts.names.text("zz_scripted");
-    assert!(matches!(&scripted, TextValue::Partial { text, reason, .. } if text.as_str() == "zz_scripted" && reason.as_str().contains("[Root.GetName]")), "{scripted:?}");
+    assert!(matches!(&scripted, TextValue::Partial { text, reason, .. } if text.as_str() == "\u{2026} Carbine" && reason.as_str().contains("[Root.GetName]")), "{scripted:?}");
 
     assert_ne!(first.recording.content, second.recording.content, "changing a recorded name must change the bake content digest");
 }
@@ -233,11 +235,14 @@ fn open_fills_commands_fact_and_measures_cost() {
     assert_eq!(actors[2].country, ActorCountry::Observer);
 
     let (reloaded, reads) = count_reads(|| bake::commands::load(opened.replay_ref(), opened.branch, &opened.recording.segments));
-    assert_eq!(&reloaded, commands.as_ref());
+    assert!(reads.is_empty(), "loading Commands reads no table: country links are read for a window when an hour in it is asked: {:?}", reads.keys().collect::<Vec<_>>());
+    let (placed, reads) = count_reads(|| reloaded.actors(101).into_iter().map(|actor| actor.country).collect::<Vec<_>>());
+    assert_eq!(placed, actors.iter().map(|actor| actor.country).collect::<Vec<_>>());
     let link_reads = reads.get(&TableId::CountryLinks).copied().unwrap_or_default();
     assert_eq!(link_reads.opened, 1);
     assert_eq!(link_reads.columns, 1);
-    assert_eq!(reads.len(), 1, "only CountryLinks is opened while filling Commands");
+    assert_eq!(reads.len(), 1, "only CountryLinks is opened while placing the window's actors");
+    assert_eq!(&reloaded, commands.as_ref());
 
     let rec = opened.replay_ref().recording();
     let (records_stored, records_raw) = rec

@@ -839,18 +839,7 @@ impl Feed {
     }
 
     fn state_name(&self, state: u32) -> TextValue {
-        let fallback = format!("State {state}");
-        match self.definitions.state(state) {
-            Ok(Some(defined)) => match defined.name_key {
-                Ok(key) => match self.names.text(&key) {
-                    TextValue::Known(text) => TextValue::Known(text),
-                    TextValue::Partial { reason: why, .. } | TextValue::NotRecorded(why) | TextValue::NotApplicable(why) | TextValue::Pending(why) => partial(&fallback, why.as_str()),
-                },
-                Err(why) => partial(&fallback, &why),
-            },
-            Ok(None) => partial(&fallback, "The state is not defined in the recording's content"),
-            Err(why) => partial(&fallback, &why),
-        }
+        dataset::definitions::state_template_name(state, &self.names, &self.definitions)
     }
 
     fn faction_name(&mut self, factions: &In<'_>, tokens: &In<'_>, faction: u64) -> TextValue {
@@ -1177,7 +1166,7 @@ impl Feed {
                 }
                 let title = match (&shown.title, &token) {
                     (Recorded::Value(title), _) if utf8(title).is_some() => words(utf8(title).unwrap_or_default()),
-                    (_, Some(token)) => partial(token, "The window's title was not recorded; shown by the event's key"),
+                    (_, Some(token)) => feed_logs::resolve_event(&self.definitions, &self.names, token).title,
                     _ => TextValue::NotRecorded(reason("The window's title was not recorded")),
                 };
                 if let Recorded::Value(Some(pic_bytes)) = &shown.picture

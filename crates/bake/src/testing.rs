@@ -831,6 +831,13 @@ pub fn series(campaign: &Campaign, registration: Registration, instance: &Instan
     SeriesHours { hours }
 }
 
+pub fn chart(campaign: &Campaign, registration: Registration, instance: &Instance, first: i32, last: i32, shift: u32) -> dataset::chart_read::Read {
+    assert_eq!(registration.streams(), Some(Kind::Series), "{instance}: chart reads a stored series, but this dataset has {:?}", registration.streams());
+    let (_root, cache, chunks) = baked(campaign, registration, instance);
+    let mut source = Stored::open(&cache, instance, &chunks).unwrap();
+    dataset::chart_read::read(&mut source, None, first, last, shift).unwrap_or_else(|why| panic!("{instance}: the stored window {first}..={last} at shift {shift} does not read: {why}"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryHour {
     pub dark: Option<Dark>,

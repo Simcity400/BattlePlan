@@ -14,7 +14,13 @@ pub enum OptionKind {
     Rows(&'static Choices),
 }
 
-pub type Follow = fn(&str, &State) -> Result<String, String>;
+pub type Follow = fn(&str, &State) -> Result<Followed<String>, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Followed<T> {
+    Row(T),
+    Absent(String),
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Unset {

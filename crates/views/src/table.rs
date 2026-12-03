@@ -25,6 +25,7 @@ pub struct TableLook {
     pub ranked: bool,
     pub absent: &'static str,
     pub missing: &'static str,
+    pub empty: &'static str,
 }
 
 const NO_NAME: &str = "The recording holds no name for this country.";
@@ -192,6 +193,9 @@ pub fn table(look: &TableLook, options: &Options, state: &State, population: &Po
             };
         }
         r.country(tag);
+    }
+    if rows.is_empty() && missing.is_empty() {
+        b.empty(look.empty, None);
     }
     b.build().map_err(|e| e.to_string())
 }

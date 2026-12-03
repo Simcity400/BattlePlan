@@ -17,6 +17,7 @@ blake3.workspace = true
 game-model.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
+replay-lanes.workspace = true
 replay-recording.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true

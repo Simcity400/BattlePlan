@@ -33,6 +33,82 @@ impl<'a> Ctx<'a> {
         self.text.shape(text, &self.ty(role), max_width)
     }
 
+    pub fn fit_label(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
+        self.fit_label_or(text, None, role, max_width)
+    }
+
+    pub fn fit_label_or(&self, text: &str, alt: Option<&str>, role: TypeRole, max_width: f32) -> ShapedText {
+        let style = self.ty(role);
+        if text.is_empty() || max_width <= 0.0 {
+            return self.text.shape("", &style, Some(0.0));
+        }
+        if let Some(tag) = alt.filter(|t| !t.is_empty())
+            && self.text.width(text, &style) > max_width
+        {
+            return self.text.shape(tag, &style, Some(max_width));
+        }
+        self.text.shape(text, &style, Some(max_width))
+    }
+
+    pub fn fit_group_label(&self, text: &str, alt: Option<&str>, use_alt: bool, role: TypeRole, max_width: f32) -> ShapedText {
+        if use_alt && let Some(tag) = alt.filter(|t| !t.is_empty()) {
+            return self.fit_label(tag, role, max_width);
+        }
+        self.fit_label_or(text, alt, role, max_width)
+    }
+
+    pub fn wrap_clamped(&self, text: &str, role: TypeRole, max_width: f32, max_lines: usize) -> Vec<ShapedText> {
+        if text.is_empty() || max_width <= 0.0 || max_lines == 0 {
+            return Vec::new();
+        }
+        if max_lines == 1 {
+            return vec![self.fit_label(text, role, max_width)];
+        }
+        let style = self.ty(role);
+        let mut lines = Vec::new();
+        let mut current = String::new();
+        let mut iter = text.split_whitespace();
+        while let Some(word) = iter.next() {
+            if lines.len() + 1 == max_lines {
+                if !current.is_empty() {
+                    current.push(' ');
+                }
+                current.push_str(word);
+                for rest in iter {
+                    current.push(' ');
+                    current.push_str(rest);
+                }
+                break;
+            }
+            if current.is_empty() {
+                current.push_str(word);
+            } else {
+                let mut candidate = String::with_capacity(current.len() + 1 + word.len());
+                candidate.push_str(&current);
+                candidate.push(' ');
+                candidate.push_str(word);
+                if self.text.width(&candidate, &style) > max_width {
+                    lines.push(self.text.shape(&current, &style, Some(max_width)));
+                    current.clear();
+                    current.push_str(word);
+                    if lines.len() + 1 == max_lines {
+                        for rest in iter {
+                            current.push(' ');
+                            current.push_str(rest);
+                        }
+                        break;
+                    }
+                } else {
+                    current = candidate;
+                }
+            }
+        }
+        if !current.is_empty() {
+            lines.push(self.text.shape(&current, &style, Some(max_width)));
+        }
+        lines
+    }
+
     pub fn space(&self, role: SpaceRole) -> f32 {
         self.tokens.space.get(role)
     }

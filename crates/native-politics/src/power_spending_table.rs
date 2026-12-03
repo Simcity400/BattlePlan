@@ -211,14 +211,17 @@ fn project(spec: TableSpec, options: &Options, state: &State, population: &Popul
 
     if tops.is_empty() {
         match &whole_val {
-            Value::NotRecorded(why) | Value::NotApplicable(why) | Value::Pending(why) => {
+            Value::NotRecorded(why) => {
+                return Err(why.as_str().to_owned());
+            }
+            Value::NotApplicable(why) | Value::Pending(why) => {
                 b.unavailable(why.as_str());
             }
             Value::Partial { reason: why, .. } => {
-                b.empty("No spending recorded", Some(why.as_str()));
+                b.empty("No spending recorded at this date.", Some(why.as_str()));
             }
             Value::Zero | Value::Known(_) => {
-                b.empty("Nothing spent yet", None);
+                b.empty("Nothing spent yet at this date.", None);
             }
         }
         return b.build().map_err(|e| e.to_string());

@@ -41,25 +41,6 @@ impl From<content_reader_parser::DiagnosticKind> for Kind {
     }
 }
 
-impl From<dashboard_core::findings::Kind> for Kind {
-    fn from(kind: dashboard_core::findings::Kind) -> Self {
-        use dashboard_core::findings::Kind as ProductKind;
-        match kind {
-            ProductKind::ParseFailure => Self::ParseFailure,
-            ProductKind::Misread => Self::Misread,
-            ProductKind::Unsettled => Self::Unsettled,
-            ProductKind::Logged => Self::Logged,
-            ProductKind::Refused => Self::Refused,
-            ProductKind::Unsupported => Self::Unsupported,
-            ProductKind::Ambiguous => Self::Ambiguous,
-            ProductKind::Fallback => Self::Fallback,
-            ProductKind::Warning => Self::Warning,
-            ProductKind::Content => Self::Content,
-            ProductKind::Offline => Self::Offline,
-        }
-    }
-}
-
 impl Kind {
     pub const ALL: [Kind; 12] = [
         Kind::ReaderError,
@@ -400,139 +381,6 @@ pub fn summary(run: &BTreeMap<String, StackReport>, causes: usize) -> String {
             cell(&not_run.join(", ")),
             kind_cells(&totals)
         );
-    }
-    let products = &*dashboard::products::PRODUCTS;
-    let _ = writeln!(out, "\n## Dashboard products\n");
-    let _ = writeln!(
-        out,
-        "| stack | {} | content | offline |\n|{}",
-        products
-            .iter()
-            .map(|product| product.key)
-            .collect::<Vec<_>>()
-            .join(" | "),
-        "---|".repeat(products.len() + 3)
-    );
-    for report in run.values() {
-        let counts = report.counts();
-        let beyond = vanilla
-            .filter(|base| base.stack != report.stack)
-            .map(|base| growth(&base.diagnostics, &report.diagnostics));
-        let cells: Vec<_> = products
-            .iter()
-            .map(|product| {
-                let reader = format!("dashboard.{}", product.key);
-                let kinds = counts
-                    .get(reader.as_str())
-                    .map(|counts| {
-                        Kind::ALL
-                            .iter()
-                            .filter(|kind| kind.actionable())
-                            .filter_map(|kind| {
-                                counts
-                                    .get(kind)
-                                    .map(|count| format!("{count} {}", kind.label()))
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .unwrap_or_default();
-                if !kinds.is_empty() {
-                    match &beyond {
-                        Some(beyond) => format!(
-                            "{kinds} (+{} vs vanilla)",
-                            beyond
-                                .iter()
-                                .filter(|(diagnostic, _)| diagnostic.reader == reader
-                                    && diagnostic.kind.actionable())
-                                .map(|(_, count)| count)
-                                .sum::<usize>()
-                        ),
-                        None => kinds,
-                    }
-                } else if report
-                    .readers
-                    .iter()
-                    .any(|run| run.reader == reader && run.completed)
-                {
-                    "clean".to_owned()
-                } else {
-                    "not run".to_owned()
-                }
-            })
-            .collect();
-        let informational = |kind| {
-            report
-                .diagnostics
-                .iter()
-                .filter(|diagnostic| {
-                    products
-                        .iter()
-                        .any(|product| diagnostic.reader == format!("dashboard.{}", product.key))
-                        && diagnostic.kind == kind
-                })
-                .map(Diagnostic::occurrences)
-                .sum::<usize>()
-        };
-        let _ = writeln!(
-            out,
-            "| {} | {} | {} | {} |",
-            cell(&report.stack),
-            cells.join(" | "),
-            informational(Kind::Content),
-            informational(Kind::Offline)
-        );
-    }
-    let _ = writeln!(out, "\n## New in mods\n");
-    let _ = writeln!(
-        out,
-        "Actionable dashboard product causes beyond vanilla; occurrences include aggregate count growth, matched by reader, kind, file and message.\n"
-    );
-    for report in run.values().filter(|report| report.stack != super::VANILLA) {
-        let _ = writeln!(out, "### {}\n", cell(&report.stack));
-        let Some(base) = vanilla else {
-            let _ = writeln!(out, "Vanilla baseline unavailable.\n");
-            continue;
-        };
-        let beyond = growth(&base.diagnostics, &report.diagnostics);
-        let mut causes: BTreeMap<(&str, Kind, String), (usize, &Diagnostic)> = BTreeMap::new();
-        for (diagnostic, count) in &beyond {
-            if diagnostic.kind.actionable()
-                && products
-                    .iter()
-                    .any(|product| diagnostic.reader == format!("dashboard.{}", product.key))
-            {
-                let entry = causes
-                    .entry((
-                        &diagnostic.reader,
-                        diagnostic.kind,
-                        diagnostic.cause.clone(),
-                    ))
-                    .or_insert((0, diagnostic));
-                entry.0 += count;
-            }
-        }
-        if causes.is_empty() {
-            let _ = writeln!(out, "No new actionable product diagnostics.\n");
-            continue;
-        }
-        let _ = writeln!(
-            out,
-            "| product / reader | kind | count | cause | example |\n|---|---|---|---|---|"
-        );
-        let mut causes: Vec<_> = causes.into_iter().collect();
-        causes.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
-        for ((reader, kind, cause), (count, example)) in causes {
-            let _ = writeln!(
-                out,
-                "| {} | {} | {count} | {} | {} |",
-                cell(reader.trim_start_matches("dashboard.")),
-                kind.label(),
-                cell(&cause),
-                cell(&example.details())
-            );
-        }
-        out.push('\n');
     }
     let _ = writeln!(out, "\n## Stacks by reader\n");
     out.push_str(&header(&["stack", "reader"]));
@@ -1017,24 +865,25 @@ mod tests {
 
     mod state_history;
 
-    fn product_cell(summary: &str, stack: &str, key: &str) -> String {
-        let matrix = summary
-            .split("## Dashboard products\n")
+    fn beyond_vanilla(summary: &str, stack: &str) -> String {
+        let stacks = summary
+            .split("## Stacks found\n")
             .nth(1)
             .unwrap()
-            .split("## New in mods\n")
+            .split("## Stacks by reader\n")
             .next()
             .unwrap();
-        let mut lines = matrix.lines();
-        let column = lines
+        let column = stacks
+            .lines()
             .find(|line| line.starts_with("| stack |"))
             .unwrap()
             .split('|')
-            .position(|heading| heading.trim() == key)
-            .unwrap_or_else(|| panic!("no column {key}: {matrix}"));
-        let row = lines
+            .position(|cell| cell.trim() == "actionable not in vanilla")
+            .unwrap();
+        let row = stacks
+            .lines()
             .find(|line| line.starts_with(&format!("| {stack} |")))
-            .unwrap_or_else(|| panic!("no row {stack}: {matrix}"));
+            .unwrap_or_else(|| panic!("no row {stack}: {stacks}"));
         row.split('|').nth(column).unwrap().trim().to_owned()
     }
 
@@ -1115,24 +964,7 @@ mod tests {
             &BTreeMap::from([("vanilla".into(), baseline), ("mod".into(), modded)]),
             10,
         );
-        assert_eq!(
-            product_cell(&out, "mod", "national-focus"),
-            "1 unsettled, 1 parse, 8 unsupported (+8 vs vanilla)",
-            "{out}"
-        );
-        assert!(out.contains("| 0 | 12 |"), "{out}");
-        assert!(
-            out.contains("| national-focus | unsupported | 6 | country script |"),
-            "{out}"
-        );
-        assert!(
-            out.contains("| national-focus | unsettled | 1 | unread suffix |"),
-            "{out}"
-        );
-        assert!(
-            out.contains("| national-focus | parse | 1 | parser failure |"),
-            "{out}"
-        );
+        assert_eq!(beyond_vanilla(&out, "mod"), "8", "{out}");
         for kind in Kind::ALL {
             assert_eq!(
                 kind.actionable(),
@@ -1216,12 +1048,8 @@ mod tests {
     }
 
     #[test]
-    fn summary_lists_stack_descriptors_dependencies_and_every_product() {
-        use dashboard_base::products::Product;
-        use dashboard_land::products::doctrines::Doctrines;
-        use dashboard_politics::products::national_focus::NationalFocus;
-        let reader = format!("dashboard.{}", NationalFocus::KEY);
-        let mut report = StackReport {
+    fn summary_lists_stack_descriptors_and_dependencies() {
+        let report = StackReport {
             stack: "local-fixture".into(),
             name: "Fixture | conversion".into(),
             descriptor_file: Some("mod/fixture.mod".into()),
@@ -1235,41 +1063,10 @@ mod tests {
             skipped_dependencies: vec!["Other: not installed".into()],
             ..Default::default()
         };
-        report.readers = dashboard::products::PRODUCTS
-            .iter()
-            .map(|product| ReaderRun {
-                reader: format!("dashboard.{}", product.key),
-                milliseconds: 1,
-                completed: true,
-                not_run: None,
-                note: Some("coverage".into()),
-            })
-            .collect();
-        report.diagnostics = vec![
-            Diagnostic::new(&reader, Kind::Fallback, "key shown".into()),
-            Diagnostic::new(&reader, Kind::Ambiguous, "two portraits".into()),
-        ];
         let summary = summary(&BTreeMap::from([(report.stack.clone(), report)]), 10);
         assert!(summary.contains("## Stacks found\n"));
         assert!(summary.contains("mod/fixture.mod | Fixture \\| conversion | 2.4 | 1.17.* | Dependency (123, 1.0) | Other: not installed"), "{summary}");
-        assert!(summary.contains("## Dashboard products\n"));
-        for product in dashboard::products::PRODUCTS.iter() {
-            let expected = if product.key == NationalFocus::KEY {
-                "1 ambiguous, 1 fallback"
-            } else {
-                "clean"
-            };
-            assert_eq!(
-                product_cell(&summary, "local-fixture", product.key),
-                expected,
-                "{summary}"
-            );
-        }
-        let diagnostic = Diagnostic::new(
-            &format!("dashboard.{}", Doctrines::KEY),
-            Kind::Fallback,
-            "sprite missing".into(),
-        );
+        let diagnostic = Diagnostic::new("dashboard.scripted_content", Kind::Fallback, "sprite missing".into());
         let encoded = serde_json::to_string(&diagnostic).unwrap();
         assert!(encoded.contains("\"fallback\""));
         let decoded: Diagnostic = serde_json::from_str(&encoded).unwrap();
@@ -1278,7 +1075,7 @@ mod tests {
     }
 
     #[test]
-    fn product_matrix_and_mod_causes_count_only_actionable_multiset_delta() {
+    fn the_stacks_table_counts_only_actionable_multiset_delta() {
         let reader = "dashboard.national-focus";
         let shared = Diagnostic::in_file(
             reader,
@@ -1330,76 +1127,9 @@ mod tests {
             ]),
             10,
         );
-        let matrix = summary
-            .split("## Dashboard products\n")
-            .nth(1)
-            .unwrap()
-            .split("## New in mods\n")
-            .next()
-            .unwrap();
-        let stacks = summary
-            .split("## Stacks found\n")
-            .nth(1)
-            .unwrap()
-            .split("## Dashboard products\n")
-            .next()
-            .unwrap();
-        let heading = stacks
-            .lines()
-            .find(|line| line.starts_with("| stack |"))
-            .unwrap();
-        let column = heading
-            .split('|')
-            .position(|cell| cell.trim() == "actionable not in vanilla")
-            .unwrap();
         for (stack, expected) in [("mod", "3"), ("clean-mod", "0")] {
-            let row = stacks
-                .lines()
-                .find(|line| line.starts_with(&format!("| {stack} |")))
-                .unwrap();
-            assert_eq!(
-                row.split('|').nth(column).unwrap().trim(),
-                expected,
-                "{stacks}"
-            );
+            assert_eq!(beyond_vanilla(&summary, stack), expected, "{summary}");
         }
-        assert_eq!(summary.matches("## New in mods\n").count(), 1);
-        assert_eq!(
-            summary
-                .matches("Actionable dashboard product causes beyond vanilla;")
-                .count(),
-            1
-        );
-        assert!(matrix.contains("| content | offline |"));
-        assert_eq!(
-            product_cell(&summary, "mod", "national-focus"),
-            "1 refused, 2 fallback (+2 vs vanilla)",
-            "{matrix}"
-        );
-        assert_eq!(
-            product_cell(&summary, "clean-mod", "national-focus"),
-            "clean",
-            "{matrix}"
-        );
-        assert!(matrix.contains("| 1 | 1 |"));
-        let new = summary
-            .split("## New in mods\n")
-            .nth(1)
-            .unwrap()
-            .split("## Stacks by reader\n")
-            .next()
-            .unwrap();
-        assert!(
-            new.contains("| national-focus | fallback | 1 | same fallback | same fallback |"),
-            "{new}"
-        );
-        assert!(new.contains("| national-focus | refused | 1 | unsupported texture | focus added: unsupported texture |"), "{new}");
-        assert!(new.contains("No new actionable product diagnostics."));
-        assert!(
-            !new.contains("authored omission")
-                && !new.contains("recorded context")
-                && !new.contains("not a product")
-        );
         for kind in [Kind::Content, Kind::Offline] {
             let diagnostic = Diagnostic::new(reader, kind, "info".into());
             let json = serde_json::to_string(&diagnostic).unwrap();
@@ -1436,114 +1166,5 @@ mod tests {
         two.examples = vec!["different idea".into()];
         assert_eq!(one.cause, two.cause);
         assert_eq!(key(&one), key(&two));
-    }
-
-    #[test]
-    fn product_notes_group_by_cause_and_other_dashboard_readers_stay_out_of_product_tables() {
-        let other = "dashboard.scripted_content";
-        assert!(
-            !dashboard::products::PRODUCTS
-                .iter()
-                .any(|product| other == format!("dashboard.{}", product.key))
-        );
-        let readers: Vec<String> = dashboard::products::PRODUCTS
-            .iter()
-            .map(|product| format!("dashboard.{}", product.key))
-            .chain([other.to_owned()])
-            .collect();
-        let notes: Vec<_> = readers
-            .iter()
-            .enumerate()
-            .map(|(index, reader)| {
-                let key = reader.trim_start_matches("dashboard.");
-                let kind = if index % 2 == 0 {
-                    Kind::Refused
-                } else {
-                    Kind::Misread
-                };
-                let mut note = Diagnostic::about(
-                    reader,
-                    kind,
-                    "product coverage",
-                    &format!("{key} producer reason"),
-                );
-                note.count = Some(3);
-                note.examples = vec!["distinct subject: detailed producer reason".into()];
-                assert_eq!(note.cause, format!("{key} producer reason"));
-                note
-            })
-            .collect();
-        let base_notes = notes
-            .iter()
-            .map(|note| {
-                let mut base = note.clone();
-                base.count = Some(1);
-                base.examples.clear();
-                assert_eq!(key(note), key(&base));
-                base
-            })
-            .collect();
-        let report = StackReport {
-            stack: "mod".into(),
-            readers: readers
-                .iter()
-                .map(|reader| ReaderRun {
-                    reader: reader.clone(),
-                    milliseconds: 0,
-                    completed: true,
-                    not_run: None,
-                    note: None,
-                })
-                .collect(),
-            diagnostics: notes.clone(),
-            ..Default::default()
-        };
-        let out = summary(
-            &BTreeMap::from([
-                (
-                    "vanilla".into(),
-                    StackReport {
-                        stack: "vanilla".into(),
-                        diagnostics: base_notes,
-                        ..Default::default()
-                    },
-                ),
-                ("mod".into(), report),
-            ]),
-            10,
-        );
-        let section = |from: &str, to: &str| {
-            out.split(from)
-                .nth(1)
-                .unwrap()
-                .split(to)
-                .next()
-                .unwrap()
-                .to_owned()
-        };
-        let products = section("## Dashboard products
-", "## New in mods
-");
-        let new = section("## New in mods
-", "## Stacks by reader
-");
-        for (product, note) in dashboard::products::PRODUCTS.iter().zip(&notes) {
-            let kind = note.kind.label();
-            assert_eq!(
-                product_cell(&out, "mod", product.key),
-                format!("3 {kind} (+2 vs vanilla)"),
-                "{products}"
-            );
-            assert!(
-                new.contains(&format!(
-                    "| {key} | {kind} | 2 | {key} producer reason |",
-                    key = product.key
-                )),
-                "{new}"
-            );
-        }
-        assert!(!products.contains("scripted_content"), "{products}");
-        assert!(!new.contains("scripted_content"), "{new}");
-        assert!(out.contains(&format!("| mod | {other} |")), "{out}");
     }
 }

@@ -66,10 +66,17 @@ fn side_summary(label: &str, permyriad: Option<u32>, raw_zero: bool, partial: bo
 }
 
 pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
-    let war = select_war(options, state, beside, hour)?;
     let chosen = options.choice(MEASURE.name);
     let pos = MEASURES.iter().position(|&(key, _)| key == chosen).unwrap_or(0);
     let (_, label) = MEASURES[pos];
+    let war = match select_war(options, state, beside, hour)? {
+        views::Followed::Row(war) => war,
+        views::Followed::Absent(why) => {
+            let mut b = BarsBuilder::opponents(hour, label, Format::Share);
+            b.empty(&why);
+            return b.build().map_err(|e| e.to_string());
+        }
+    };
     let col = MEASURE_INDEX[pos];
     let participation = col == PARTICIPATION;
 

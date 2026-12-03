@@ -45,7 +45,7 @@ fn planned_of(registered: &[dataset::Registration], named: &[Instance], also: &[
 }
 
 pub fn not_live(registered: Vec<dataset::Registration>) -> Vec<dataset::Registration> {
-    registered.into_iter().filter(|registration| !dataset::live::whole(*registration)).collect()
+    registered.into_iter().filter(|registration| !catalogue::read_live(*registration)).collect()
 }
 
 pub(crate) fn runs(plan: &Plan, first: &[Instance]) -> Vec<Plan> {

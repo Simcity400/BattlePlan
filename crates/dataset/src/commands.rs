@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::mem::size_of;
+use std::sync::Arc;
 
 const NO_COUNTRY_LINKS: &str = "Country links were not recorded at this hour";
 const ZERO_COUNTRY_REF: &str = "Actor has no country reference (country 0)";
@@ -387,13 +388,108 @@ fn merge_intervals<T: Ord + Copy>(intervals: &mut Vec<(T, T)>) {
     intervals.truncate(count);
 }
 
+pub type Placements = Vec<(u32, Vec<(i32, Placement)>)>;
+
+type WindowLoader = dyn Fn(i32, i32) -> Placements + Send + Sync;
+
+struct PlacementWindows {
+    first: i64,
+    windows: Vec<std::sync::OnceLock<Placements>>,
+    load: Box<WindowLoader>,
+}
+
+impl PlacementWindows {
+    fn new(first: i32, last: i32, load: Box<WindowLoader>) -> Self {
+        let (from, to) = (i64::from(first.min(last)).div_euclid(i64::from(crate::CHUNK_HOURS)), i64::from(first.max(last)).div_euclid(i64::from(crate::CHUNK_HOURS)));
+        let windows = (from..=to).map(|_| std::sync::OnceLock::new()).collect();
+        Self { first: from, windows, load }
+    }
+
+    fn window(&self, index: usize) -> &Placements {
+        self.windows[index].get_or_init(|| {
+            let hours = i64::from(crate::CHUNK_HOURS);
+            let from = (self.first + index as i64) * hours;
+            let clamp = |hour: i64| i32::try_from(hour.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(i32::MAX);
+            let mut held = (self.load)(clamp(from), clamp(from + hours - 1));
+            held.sort_unstable_by_key(|(raw, _)| *raw);
+            for (_, runs) in &mut held {
+                runs.sort_unstable_by_key(|(hour, _)| *hour);
+            }
+            held
+        })
+    }
+
+    fn at(&self, hour: i32) -> &Placements {
+        let last = self.windows.len() - 1;
+        let index = (i64::from(hour).div_euclid(i64::from(crate::CHUNK_HOURS)) - self.first).clamp(0, last as i64);
+        self.window(usize::try_from(index).unwrap_or(last))
+    }
+
+    fn loaded(&self) -> impl Iterator<Item = &Placements> {
+        self.windows.iter().filter_map(std::sync::OnceLock::get)
+    }
+}
+
+#[derive(Clone)]
+enum Placed {
+    Whole(Placements),
+    Windowed(Arc<PlacementWindows>),
+}
+
+impl Default for Placed {
+    fn default() -> Self {
+        Self::Whole(Vec::new())
+    }
+}
+
+impl std::fmt::Debug for Placed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Whole(placements) => placements.fmt(f),
+            Self::Windowed(windows) => write!(f, "PlacementWindows {{ first: {}, windows: {}, loaded: {} }}", windows.first, windows.windows.len(), windows.loaded().count()),
+        }
+    }
+}
+
+impl PartialEq for Placed {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Whole(a), Self::Whole(b)) => a == b,
+            (Self::Windowed(a), Self::Windowed(b)) => Arc::ptr_eq(a, b) || (a.first == b.first && a.windows.len() == b.windows.len() && (0..a.windows.len()).all(|index| a.window(index) == b.window(index))),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Placed {}
+
+impl Placed {
+    fn at(&self, hour: i32) -> &Placements {
+        match self {
+            Self::Whole(placements) => placements,
+            Self::Windowed(windows) => windows.at(hour),
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        let one = |placements: &Placements| {
+            placements.capacity() * size_of::<(u32, Vec<(i32, Placement)>)>()
+                + placements.iter().map(|(_, runs)| runs.capacity() * size_of::<(i32, Placement)>() + runs.iter().map(|(_, p)| p.memory_bytes()).sum::<usize>()).sum::<usize>()
+        };
+        match self {
+            Self::Whole(placements) => one(placements),
+            Self::Windowed(windows) => windows.windows.capacity() * size_of::<std::sync::OnceLock<Placements>>() + windows.loaded().map(one).sum::<usize>(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct CommandsInner {
     unavailable: Option<String>,
     recorded: bool,
     covered: Vec<(i32, i32)>,
     timelines: Vec<Timeline>,
-    placements: Vec<(u32, Vec<(i32, Placement)>)>,
+    placements: Placed,
 }
 
 type CommandsLoader = dyn Fn() -> CommandsInner + Send + Sync;
@@ -460,6 +556,13 @@ impl Commands {
         for (_, runs) in &mut placements {
             runs.sort_unstable_by_key(|(hour, _)| *hour);
         }
+        Self { backing: CommandsBacking::Ready(CommandsInner { unavailable: None, recorded, covered, timelines, placements: Placed::Whole(placements) }) }
+    }
+
+    pub fn windowed(recorded: bool, timelines: Vec<TimelineInput>, (first, last): (i32, i32), load: impl Fn(i32, i32) -> Placements + Send + Sync + 'static) -> Self {
+        let timelines: Vec<Timeline> = timelines.into_iter().map(Timeline::new).collect();
+        let covered = build_coverage(&timelines);
+        let placements = Placed::Windowed(Arc::new(PlacementWindows::new(first, last, Box::new(load))));
         Self { backing: CommandsBacking::Ready(CommandsInner { unavailable: None, recorded, covered, timelines, placements }) }
     }
 
@@ -508,11 +611,11 @@ impl Commands {
     }
 
     pub fn placement(&self, raw: u32, hour: i32) -> Result<u32, &str> {
-        let inner = self.inner();
-        let Ok(entry) = inner.placements.binary_search_by_key(&raw, |(id, _)| *id) else {
+        let placements = self.inner().placements.at(hour);
+        let Ok(entry) = placements.binary_search_by_key(&raw, |(id, _)| *id) else {
             return Err(NO_COUNTRY_LINKS);
         };
-        let runs = &inner.placements[entry].1;
+        let runs = &placements[entry].1;
         let at = runs.partition_point(|(first, _)| *first <= hour);
         match at.checked_sub(1).and_then(|i| runs.get(i)) {
             Some((_, Placement::Placed(slot))) => Ok(*slot),
@@ -682,15 +785,7 @@ impl Commands {
             + inner.covered.capacity() * size_of::<(i32, i32)>()
             + inner.timelines.capacity() * size_of::<Timeline>()
             + inner.timelines.iter().map(|t| t.memory_bytes() - size_of::<Timeline>()).sum::<usize>()
-            + inner.placements.capacity() * size_of::<(u32, Vec<(i32, Placement)>)>()
-            + inner
-                .placements
-                .iter()
-                .map(|(_, runs)| {
-                    runs.capacity() * size_of::<(i32, Placement)>()
-                        + runs.iter().map(|(_, p)| p.memory_bytes()).sum::<usize>()
-                })
-                .sum::<usize>()
+            + inner.placements.memory_bytes()
     }
 }
 

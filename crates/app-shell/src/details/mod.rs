@@ -1,9 +1,11 @@
 pub mod aircraft;
 pub mod battle;
 pub mod flow;
+pub mod game;
 pub mod host;
 pub mod land_battle;
 pub mod layout;
+pub mod leaders;
 pub mod naval_battle;
 
 pub use host::{Census, Host};
@@ -21,10 +23,22 @@ pub struct Spec {
     pub facts: bool,
 }
 
-pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC];
+pub const SPECS: &[Spec] = &[flow::SPEC, battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {
-    SPECS.iter().find(|spec| spec.endpoint == endpoint)
+    SPECS.iter().find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
+}
+
+pub fn panel(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: scene_marks::Rect, radius: f32, stroke: f32, tokens: &scene_style::Tokens) {
+    use scene_marks::{Color, RectStyle};
+    use scene_style::ColourRole;
+    let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
+    b.rect(key.child("ground"), rect, &RectStyle::fill(ink(ColourRole::SurfaceCanvas)).radius(radius));
+    b.rect(key, rect, &RectStyle::fill(ink(ColourRole::GlassPanelFlat)).radius(radius).stroke(stroke, ink(ColourRole::HairlineStrong)));
+}
+
+pub fn on_page(local: scene_marks::Rect, widget: scene_marks::Rect) -> scene_marks::Rect {
+    scene_marks::Rect::new(local.x0 + widget.x0, local.y0 + widget.y0, local.x1 + widget.x0, local.y1 + widget.y0)
 }
 
 pub fn not_built(endpoint: &str, subject: &str) -> String {
@@ -55,6 +69,7 @@ pub fn layers<'a>(
 pub enum Pane<'a> {
     Rows(scene_render::WidgetId, crate::headless::draw::PixelClip),
     Body { widget: scene_render::WidgetId, clip: crate::headless::draw::PixelClip, body: Option<(&'a mut dyn crate::headless::draw::PreparedPass, crate::headless::draw::PixelClip, bool)> },
+    Layered { widget: scene_render::WidgetId, clip: crate::headless::draw::PixelClip, body: Option<(&'a mut dyn crate::headless::draw::PreparedPass, crate::headless::draw::PixelClip)>, front: Option<(scene_render::WidgetId, crate::headless::draw::PixelClip)> },
 }
 
 pub fn stacked<'a>(
@@ -74,6 +89,15 @@ pub fn stacked<'a>(
                     Some((pass, clip, true)) => layers.push(Layer::Map { pass, clip: Some(clip) }),
                     Some((pass, clip, false)) => layers.push(Layer::Sprite { pass, clip: Some(clip) }),
                     None => {}
+                }
+            }
+            Pane::Layered { widget, clip, body, front } => {
+                layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![widget]), clip: Some(clip) });
+                if let Some((pass, clip)) = body {
+                    layers.push(Layer::Sprite { pass, clip: Some(clip) });
+                }
+                if let Some((front, clip)) = front {
+                    layers.push(Layer::Scene { renderer: 0, backdrop: false, only: Some(vec![front]), clip: Some(clip) });
                 }
             }
         }

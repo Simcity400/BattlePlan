@@ -44,7 +44,6 @@ content-reader-map.workspace = true
 viewer-counter-kit.workspace = true
 recorder-derive = { workspace = true, optional = true }
 dashboard-core = { workspace = true }
-dashboard-follow = { path = "../dashboard-follow" }
 dashboard-text = { workspace = true }
 wgpu.workspace = true
 engine-executable = { workspace = true }

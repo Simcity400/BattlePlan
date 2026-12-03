@@ -71,7 +71,14 @@ fn title_of(war_label: Option<&TextValue>, as_of: Option<&str>) -> Option<String
 }
 
 pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
-    let war = select_war(options, state, beside, hour)?;
+    let war = match select_war(options, state, beside, hour)? {
+        views::Followed::Row(war) => war,
+        views::Followed::Absent(why) => {
+            let mut b = TableBuilder::new(hour);
+            b.empty(&why, None);
+            return b.build().map_err(|e| e.to_string());
+        }
+    };
     let specs = measure_specs();
     let mut computed: Vec<([MeasureSide<usize>; 2], Option<String>)> = Vec::with_capacity(specs.len());
     for spec in &specs {
@@ -191,7 +198,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
             total = total.value(cols[m_idx], value);
         }
     }
-
+    b.empty("No war contribution at this date.", None);
     b.build().map_err(|e| e.to_string())
 }
 

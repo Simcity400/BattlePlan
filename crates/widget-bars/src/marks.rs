@@ -4,6 +4,7 @@ use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline, shifted};
 use widget_core::out::{Axis, AxisKey, Moving, Out};
 use widget_core::paint::{band, focus_ring, hatch, legend};
+use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{BarTarget, BarsLayout, BarsState, Mark, Placed, Sign};
 use crate::model::{BarsModel, Form};
@@ -20,6 +21,11 @@ pub fn axis_key(i: usize) -> AxisKey {
 
 pub fn marks(model: &BarsModel, l: &BarsLayout, _state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let spec = &model.spec.0;
+    if l.visible.is_empty() {
+        let said = Nothing { said: spec.empty.as_deref(), detail: None, ranked: spec.top.is_some() };
+        nothing("bars", model.hour, &said, (&l.warnings, &spec.warnings), l.body, cx, out);
+        return;
+    }
     for (i, a) in l.axes.iter().enumerate() {
         out.axis(Axis { key: axis_key(i), span: a.span, target: a.target, data: a.data });
     }

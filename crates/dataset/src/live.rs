@@ -1,13 +1,17 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::sync::Arc;
 
 use replay_columnar::manifest::Status;
+use replay_columnar::summary::{Shape as Summarized, Source};
 use replay_data::rows::TableId;
 use replay_recording::cells::TableReader;
 use replay_recording::columnar_frames::Recording;
 
+use crate::country_series::{CountrySeries, Key};
 use crate::fold::{HOLDER_TABLES, Holders, Input, column};
+use crate::level::{Held, Population};
+use crate::stream::{Decoder, Kind, Stream, StreamDataset};
 use crate::{Dataset, Facts, Fold, Hour, Instance, Registration, Seed, Shape, State};
 
 pub type Reason = Arc<str>;
@@ -17,6 +21,18 @@ pub struct Revision {
     pub number: u64,
     pub length: u64,
     pub root: [u8; 16],
+}
+
+impl From<replay_columnar::container::Revision> for Revision {
+    fn from(revision: replay_columnar::container::Revision) -> Self {
+        Self { number: revision.number, length: revision.length, root: revision.root }
+    }
+}
+
+impl Revision {
+    pub fn identity(self) -> Vec<u8> {
+        crate::revision_identity(self)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -135,8 +151,7 @@ pub trait Recorded: Send + Sync {
     fn scoped(&self, work: &mut dyn FnMut());
 
     fn revision(&self) -> Revision {
-        let revision = self.recording().revision();
-        Revision { number: revision.number, length: revision.length, root: revision.root }
+        self.recording().revision().into()
     }
 
     fn line(&self) -> LineId {
@@ -186,6 +201,118 @@ pub fn whole(registration: Registration) -> bool {
     serves(registration).is_some_and(|dataset| !dataset.series)
 }
 
+pub fn summarized(table: TableId, column: usize) -> bool {
+    replay_recording::summaries::registry().is_ok_and(|registry| {
+        registry.iter().any(|(held, shape)| *held == table.index() && matches!(shape, Summarized::Values(columns) if columns.iter().any(|summary| matches!(summary.source, Source::Cell(at) if at == column))))
+    })
+}
+
+pub fn charted(registration: Registration, series: Option<CountrySeries>) -> Option<(&'static StreamDataset, CountrySeries)> {
+    let (Registration::Stream(dataset), Some(series)) = (registration, series) else { return None };
+    let (table, value) = series.source();
+    let declared = std::ptr::eq(series.descriptor, dataset.descriptor) && dataset.kind == Kind::Series && dataset.seed == Seed::HourBefore;
+    (declared && series.key == Key::Slot && series.reasons.is_none() && summarized(table, value)).then_some((dataset, series))
+}
+
+#[derive(Clone, Debug)]
+pub struct Walked {
+    pub first: BTreeMap<u64, Held>,
+    pub hours: Vec<(i32, Vec<(u64, Held)>)>,
+    pub state: BTreeMap<u64, Held>,
+    pub standing: Standing,
+}
+
+fn kept(state: &BTreeMap<u64, Held>) -> BTreeMap<u64, Held> {
+    state.iter().filter(|(_, held)| **held != Held::Absent).map(|(key, held)| (*key, held.clone())).collect()
+}
+
+struct Settling {
+    decoder: Decoder,
+    population: Population,
+    bytes: Vec<u8>,
+    seeded: bool,
+}
+
+impl Settling {
+    fn hour(&mut self, name: &str, hour: i32, stream: &mut dyn Stream, walked: &mut Walked) -> io::Result<()> {
+        self.bytes.clear();
+        if self.seeded {
+            stream.take(&mut self.bytes);
+        } else {
+            stream.seed(&mut self.bytes);
+        }
+        let records = self.decoder.hour(hour, &self.bytes).map_err(|error| io::Error::other(format!("{name} does not decode at hour {hour}: {error}")))?;
+        let changes = self.population.hour(hour, &records);
+        if !self.seeded {
+            walked.first = kept(&self.population.state);
+            self.seeded = true;
+        }
+        walked.hours.push((hour, changes));
+        Ok(())
+    }
+}
+
+pub fn walk(recording: &Recording, stretches: &[(u32, i32, i32)], facts: &Facts, dataset: &'static StreamDataset, instance: &Instance, from: i32, through: i32) -> io::Result<Walked> {
+    let name = dataset.descriptor.name;
+    let mut stream = (dataset.open)(instance, facts);
+    let tables = tables_in(dataset.inputs.iter());
+    let map: Vec<usize> = dataset.inputs.iter().map(|input| tables.iter().position(|(table, ..)| *table == input.table).unwrap_or(0)).collect();
+    let fields: Vec<Vec<usize>> = dataset.inputs.iter().map(declared).collect();
+    let mut settling = Settling { decoder: Decoder::default(), population: Population::default(), bytes: Vec::new(), seeded: false };
+    let mut walked = Walked { first: BTreeMap::new(), hours: Vec::new(), state: BTreeMap::new(), standing: Standing::Complete };
+    let mut hour = from;
+    while hour <= through {
+        let at = stretches.partition_point(|&(_, _, last)| last < hour);
+        match stretches.get(at).copied().filter(|&(_, first, _)| first <= hour) {
+            None => {
+                let end = stretches.get(at).map_or(through, |&(_, first, _)| first.saturating_sub(1)).min(through);
+                for gap in hour..=end {
+                    stream.gap(gap, GAP);
+                    settling.hour(name, gap, stream.as_mut(), &mut walked)?;
+                }
+                walked.standing = Standing::NotRecorded(Arc::from(GAP));
+                hour = end.saturating_add(1);
+            }
+            Some((run, _, last)) => {
+                let end = last.min(through);
+                let mut readers = tables
+                    .iter()
+                    .map(|(table, columns, keyed)| {
+                        let mut reader = TableReader::new(recording, run, *table, Some(columns))?;
+                        if *keyed {
+                            reader.index_keys();
+                        }
+                        Ok(reader)
+                    })
+                    .collect::<io::Result<Vec<_>>>()?;
+                let opened = recording.run(run).map_or(hour, |held| held.first_hour);
+                let ordinal = u32::try_from(i64::from(hour) - i64::from(opened)).map_err(io::Error::other)?;
+                for reader in &mut readers {
+                    reader.seek(recording, ordinal)?;
+                }
+                let mut before: Vec<Option<Status>> = vec![None; readers.len()];
+                for step in hour..=end {
+                    if step > hour {
+                        before = readers.iter().map(|reader| Some(reader.status())).collect();
+                        for reader in &mut readers {
+                            if !reader.step(recording)? {
+                                return Err(io::Error::other(format!("{:?} ended before hour {step}", reader.table())));
+                            }
+                        }
+                    }
+                    let at = Hour::new(step, step == hour, &readers, &map, &before).projecting(&fields);
+                    stream.hour(&at);
+                    settling.hour(name, step, stream.as_mut(), &mut walked)?;
+                }
+                walked.standing = readers.iter().map(Standing::of).max_by_key(Standing::rank).unwrap_or(Standing::Complete);
+                hour = end.saturating_add(1);
+            }
+        }
+    }
+    walked.state = kept(&settling.population.state);
+    Ok(walked)
+}
+
 type Tables = Vec<(TableId, Vec<usize>, bool)>;
 
 struct Folding {
@@ -215,8 +342,12 @@ fn lends(dataset: &Dataset) -> bool {
 }
 
 fn tables_of(datasets: &[&'static Dataset]) -> Tables {
+    tables_in(datasets.iter().flat_map(|dataset| dataset.inputs))
+}
+
+fn tables_in<'a>(inputs: impl Iterator<Item = &'a Input>) -> Tables {
     let mut tables: Tables = Vec::new();
-    for input in datasets.iter().flat_map(|dataset| dataset.inputs) {
+    for input in inputs {
         let columns = input.columns.iter().map(|name| column(input.table, name));
         match tables.iter_mut().find(|(table, ..)| *table == input.table) {
             Some((_, held, keyed)) => {
