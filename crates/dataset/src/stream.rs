@@ -310,6 +310,10 @@ pub trait Stream: Send {
         let _ = out;
         false
     }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        let _ = out;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
