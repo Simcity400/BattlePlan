@@ -572,6 +572,9 @@ fn words(name: &str) -> Vec<&str> {
 fn number(words: &[&str], hour: i32, rng: &mut Rng) -> i128 {
     let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
     let hour = i128::from(hour);
+    if words.last().is_some_and(|word| COUNTRY_WORDS.contains(word)) {
+        return 100 + i128::from(rng.below(5));
+    }
     if has(&LATER_WORDS) {
         return hour + i128::from(rng.below(8)) - 2;
     }
