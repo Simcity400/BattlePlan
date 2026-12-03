@@ -1,10 +1,12 @@
 use scene_marks::{Point as Point2, Rect};
 use widget_core::list::ListRules;
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, Tooltip};
-use widget_core::{Button, Ctx, Family, Hit, Input, Intent, Nav, Out, Previous, TextValue};
+use widget_core::fixed::Ratio;
+use widget_core::format::format_share_ratio;
+use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::{Button, Ctx, Family, Fixed, Hit, Input, Intent, Nav, Out, Previous, TextValue, Value};
 
-use crate::facts::{said_at, said_last};
+use crate::facts::{Said, formatted, said_at, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Pin, Zoom};
 use crate::marks;
 use crate::model::{Answer, Composition, Form, TimeChartModel, col};
@@ -401,15 +403,51 @@ fn composed(c: Composition) -> Option<&'static str> {
     }
 }
 
+pub const TOTAL: &str = "Total";
+
+fn shares(said: &[(&RowKey, Said<'_>)]) -> Option<(Vec<Option<String>>, Fixed)> {
+    let counts: Vec<Fixed> = said.iter().map(|(_, s)| s.measured.filter(|m| !m.is_negative())).collect::<Option<_>>()?;
+    let total = counts.iter().try_fold(Fixed::ZERO, |sum, &c| sum.checked_add(c).ok())?;
+    let parts = counts
+        .iter()
+        .map(|&c| Ratio::of(c, total).ok().flatten().and_then(|r| format_share_ratio(r.numerator(), r.denominator()).ok()))
+        .collect();
+    Some((parts, total))
+}
+
+fn with_share(row: TipRow, share: &str) -> TipRow {
+    let value = match row.value {
+        TipValue::Figure(figure) => TipValue::Figure(format!("{share} \u{b7} {figure}")),
+        TipValue::Partial { figure, reason } => TipValue::Partial { figure: format!("{share} \u{b7} {figure}"), reason },
+        other => other,
+    };
+    TipRow { value, ..row }
+}
+
 pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) -> Option<Tooltip> {
     match target {
         ChartTarget::Hour(h) => {
-            let rows: Vec<TipRow> = model.keys().filter_map(|key| Some(said_at(model, key, *h)?.row().swatch(model.paint(key)).art(model.art(key).cloned()))).collect();
+            let said: Vec<(&RowKey, Said<'_>)> = model.keys().filter_map(|key| Some((key, said_at(model, key, *h)?))).collect();
+            let shares = (model.spec().form == Form::Share).then(|| shares(&said)).flatten();
+            let mut rows: Vec<TipRow> = said
+                .iter()
+                .enumerate()
+                .map(|(i, (key, s))| {
+                    let row = match shares.as_ref().and_then(|(parts, _)| parts[i].as_deref()) {
+                        Some(share) => with_share(s.row(), share),
+                        None => s.row(),
+                    };
+                    row.swatch(model.paint(key)).art(model.art(key).cloned())
+                })
+                .collect();
             let px = l.hover.as_ref().map_or(l.plot.x1, |x| x.px);
             if let Some(why) = (model.spec().form != Form::Lines).then(|| model.held_column(*h)).flatten().and_then(composed) {
                 widget_core::missing::met(why, None, Some(*h));
             }
             let read = rows.first().and_then(|r| r.hour).filter(|&at| rows.iter().all(|r| r.hour == Some(at)));
+            if let Some((_, total)) = shares {
+                rows.push(TipRow::of(TOTAL, &formatted(&Value::known(total), model)).strong());
+            }
             Some(Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(*h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1)))
         }
         ChartTarget::Legend(k) | ChartTarget::Label(k) => {
