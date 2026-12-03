@@ -336,7 +336,7 @@ impl Fold for Technologies {
             self.shown.refuse(None);
             self.refused = false;
         }
-        let source = if at.fresh || assignments.whole { assignments.rows() } else { assignments.touched() };
+        let source = if at.fresh || (assignments.whole && !assignments.resumed) { assignments.rows() } else { assignments.touched() };
         for (slot, _) in source {
             let Some(handle) = assignments.number(self.cols[0], slot).and_then(|v| u32::try_from(v).ok()) else { continue };
             let Some(db_idx) = assignments.number(self.cols[1], slot).and_then(|v| i32::try_from(v).ok()) else { continue };
