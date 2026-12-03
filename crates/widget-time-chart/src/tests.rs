@@ -1663,7 +1663,7 @@ fn relaid(kit: &Kit, before: &TimeChartModel, after: &TimeChartModel, state: &Ch
 }
 
 #[test]
-fn a_reason_changed_in_place_is_spoken_anew() {
+fn a_reason_changed_in_place_is_still_said_as_data_missing_and_never_by_its_words() {
     let kit = Kit::new();
     let with = |why: &str| {
         let mut b = TimeChartBuilder::lines(H1936, H1936 + 20, "V", Format::Integer);
@@ -1671,7 +1671,8 @@ fn a_reason_changed_in_place_is_spoken_anew() {
         b.build().unwrap().into_model()
     };
     let l = relaid(&kit, &with("old reason"), &with("new reason"), &ChartState::default(), 600.0, 240.0);
-    assert!(l.lines[0].spoken.spoken.contains("new reason"), "{:?}", l.lines[0].spoken);
+    let said = &l.lines[0].spoken.spoken;
+    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("new reason") && !said.contains("old reason"), "{:?}", l.lines[0].spoken);
 }
 
 #[test]

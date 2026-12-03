@@ -871,7 +871,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         if (all_tailed && line_base) || (history && p.heads && b.visible.1 == visible.1 && same_leads) {
             stamps.head = b.stamps.head;
         }
-        let same_dots = line_base && b.mark_ring == mark_ring && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| x.key == y.key && x.colour == y.colour);
+        let same_dots = line_base && b.mark_ring == mark_ring && b.lines.len() == lines.len() && b.lines.iter().zip(&lines).all(|(x, y)| x.key == y.key && x.colour == y.colour && x.head.is_some() == y.head.is_some());
         if same_dots {
             stamps.dots = b.stamps.dots;
         }
