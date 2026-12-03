@@ -153,7 +153,7 @@ fn facts(file: &RecordingFile) -> Result<Facts, Refused> {
             }
         } else {
             match file.fact(&listed.name).map_err(refused)? {
-                Some((_, bytes)) => Pack::Raw(bytes),
+                Some((_, bytes)) => Pack::Raw(std::sync::Arc::new(bytes)),
                 None => continue,
             }
         };

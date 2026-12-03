@@ -201,15 +201,8 @@ pub fn text_icon<'a>(
     Ok((text_icon_sprite(sprites, stem)?, frame))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum View {
-    Plain,
-    Scripted,
-}
+pub use content_reader_localisation::localisation::{View, elide_scripted, localised, localised_with};
 
-pub fn localised(localisation: &Localisation, key: &str, view: View) -> Result<String, String> {
-    localised_with(localisation, key, &[], view)
-}
 
 pub fn localised_bytes(
     localisation: &Localisation,
@@ -221,16 +214,6 @@ pub fn localised_bytes(
     plain_text(&text)
 }
 
-pub fn localised_with(
-    localisation: &Localisation,
-    key: &str,
-    arguments: &[(&str, Argument<'_>)],
-    view: View,
-) -> Result<String, String> {
-    localised_with_reason(localisation, key, arguments, view, Kind::Unsupported)
-        .0
-        .map_err(|finding| finding.message)
-}
 
 pub fn localised_details(
     localisation: &Localisation,
@@ -310,47 +293,13 @@ fn localised_with_renderer(
     (text, findings)
 }
 
-pub fn elide_scripted(text: &str) -> Option<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find('[') {
-        let close = rest[open..].find(']')?;
-        out.push_str(&rest[..open]);
-        out.push('\u{2026}');
-        rest = &rest[open + close + 1..];
-    }
-    out.push_str(rest);
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    out.chars().any(char::is_alphanumeric).then_some(out)
-}
-
 fn scripted(
     text: &str,
     view: View,
     country_kind: Kind,
 ) -> Result<(String, Option<&'static str>), String> {
-    let Some(open) = text.find('[') else {
-        return Ok((text.to_owned(), None));
-    };
-    let closed = text[open + 1..].find(']');
-    let country_reason = if country_kind == Kind::Offline {
-        "recorded country context is unavailable offline"
-    } else {
-        "this product does not pass that country"
-    };
-    match (view, closed) {
-        (View::Plain, _) => Ok((text.to_owned(), None)),
-        (View::Scripted, None) => Ok((
-            String::new(),
-            Some("an unclosed scripted expression; the game omits the text"),
-        )),
-        (View::Scripted, Some(length)) => Err(format!(
-            "the scripted expression {:?}, which the game evaluates for the country the text is shown for, and {country_reason}",
-            &text[open..open + length + 2],
-        )),
-    }
+    content_reader_localisation::localisation::scripted(text, view, country_kind == Kind::Offline)
 }
-
 pub fn localised_in(
     localisation: &Localisation,
     key: &str,

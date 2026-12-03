@@ -291,6 +291,36 @@ fn expected_history(world: &World, line: &Line, column: ColumnId, key: Key, low:
     points
 }
 
+fn runs_of(hours: impl Iterator<Item = Hour>) -> Vec<(Hour, Hour)> {
+    let mut runs: Vec<(Hour, Hour)> = Vec::new();
+    for hour in hours {
+        match runs.last_mut() {
+            Some((_, end)) if *end + 1 == hour => *end = hour,
+            _ => runs.push((hour, hour)),
+        }
+    }
+    runs
+}
+
+fn expected_lifetimes(world: &World, line: &Line, low: Hour, high: Hour) -> crate::Lifetimes {
+    let mut stretches = Vec::new();
+    for stretch in line.stretches.iter() {
+        let (first, last) = (stretch.first.max(low), stretch.last.min(high));
+        if first > last {
+            continue;
+        }
+        let truth = world.table(stretch.run, STATE);
+        let complete = |hour: Hour| truth.standing_at(hour) == Standing::Complete;
+        let unknown = runs_of((first..=last).filter(|&hour| !complete(hour)));
+        let keys = (0..truth.keys.len())
+            .map(|ordinal| (truth.keys[ordinal], runs_of((first..=last).filter(|&hour| complete(hour) && truth.alive(ordinal, hour)))))
+            .filter(|(_, spans)| !spans.is_empty())
+            .collect();
+        stretches.push(crate::Lived { stretch: Stretch { run: stretch.run, first, last }, unknown, keys });
+    }
+    crate::Lifetimes { table: STATE, stretches }
+}
+
 fn same_points(got: &[Point], want: &[Point]) -> bool {
     got.len() == want.len()
         && got.iter().zip(want).all(|(a, b)| match (a, b) {
@@ -374,6 +404,7 @@ fn every_read_equals_the_generated_history_at_random_hours_both_directions_and_r
         let key = LISTED[rng.below(LISTED.len() as u64) as usize];
         let low = hour - rng.below(200) as Hour;
         let history = batch.history(line, picked[0], key, low..=hour);
+        let lives = batch.lifetimes(line, STATE, low..=hour);
         let mut answers = batch.run(None);
         for ((slot, &column), keys) in slots.into_iter().zip(&picked).zip(&scopes) {
             check_column(&world, line, &reader, &at, column, keys, answers.take(slot));
@@ -383,6 +414,7 @@ fn every_read_equals_the_generated_history_at_random_hours_both_directions_and_r
         let changed = answers.take(changed);
         let next = answers.take(next);
         let history = answers.take(history);
+        assert_eq!(answers.take(lives).expect("every key's alive spans over the hours"), expected_lifetimes(&world, line, low, hour), "alive spans over {low}..={hour}");
         if expected_refusal(line, hour).is_some() {
             assert!(alive.is_err() && next.is_err());
             continue;

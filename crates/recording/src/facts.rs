@@ -1,9 +1,11 @@
+use std::sync::Arc;
+
 pub use recording_format::{FACT_TABLE, Fact, FactTable};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pack {
     Table(FactTable),
-    Raw(Vec<u8>),
+    Raw(Arc<Vec<u8>>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +36,14 @@ impl Facts {
         let held = self.pack(name)?;
         match &held.pack {
             Pack::Raw(bytes) => Some((held.format, bytes)),
+            Pack::Table(_) => None,
+        }
+    }
+
+    pub fn shared(&self, name: &str) -> Option<(u32, Arc<Vec<u8>>)> {
+        let held = self.pack(name)?;
+        match &held.pack {
+            Pack::Raw(bytes) => Some((held.format, Arc::clone(bytes))),
             Pack::Table(_) => None,
         }
     }

@@ -12,6 +12,7 @@ mod ids;
 mod interest;
 mod lanes;
 mod line;
+mod lives;
 mod logs;
 mod plane;
 mod reader;
@@ -261,6 +262,19 @@ pub struct History {
 pub struct Births {
     pub table: TableId,
     pub stretches: Vec<(Stretch, Range<u64>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lifetimes {
+    pub table: TableId,
+    pub stretches: Vec<Lived>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lived {
+    pub stretch: Stretch,
+    pub unknown: Vec<(Hour, Hour)>,
+    pub keys: Vec<(Key, Vec<(Hour, Hour)>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
