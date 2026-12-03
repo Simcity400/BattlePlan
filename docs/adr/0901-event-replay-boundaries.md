@@ -9,5 +9,3 @@ Closing a key at a call hour includes that hour, retains its earlier inputs, and
 Window subscriptions retain initial state, transitions, and call facts from the segment start. An empty field set retains call facts. Integer keys use canonical numeric order. The reader owns mutable selectors and handlers update them through `CallContext`. Allocate union storage for every raw insert before deduplication, including each bound relation and observation. A dependency point lookup remains logarithmic for paged sets. For timers, a reschedule replaces the same identifier. Keep the id index aligned with heap swaps and remove the identifier before repairing a truncated heap.
 
 The event benchmark emits natural table order with relation changes interleaved before the global sort. Its event-buffer reuse clears every borrow before transferring the still-admitted allocation to a vector with a new lifetime.
-
-[Family contract](../../crates/core-events/src/family.rs) · [Observation streams](../../crates/core-events/src/observation.rs) · [Subscriptions](../../crates/core-events/src/subscription.rs) · [Replay](../../crates/core-events/src/replay.rs)

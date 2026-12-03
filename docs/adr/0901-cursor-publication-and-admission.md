@@ -9,5 +9,3 @@ Only workers traverse the page directory, perform I/O, and decompress pages. The
 Admission drops played pages before adding pages ahead. A fill and reclamation share their lock because the fill's working tree may still hold the page a reclaim would remove. An incomplete final hour split cannot extend the advertised served interval. A trim can publish while a reader still pins the old snapshot. Retry admission using the budget itself because the shared ledger can only approximate which bytes that trim released. Use the observed release for the counter. If the retained snapshot blocks a further publication, stop retrying. Reclaim still needs enough metadata space to publish its smaller tree.
 
 Readers pin before loading. The publisher retires the old snapshot and destroys it only after all readers unpin. The frame makes one attempt to claim an error-mailbox cell. A successful claim owns the cell until release.
-
-[Cursor](../../crates/core-cursor/src/cursor.rs) · [Source interface](../../crates/core-cursor/src/source.rs) · [Publication primitives](../../crates/core-cursor/src/publish.rs)
