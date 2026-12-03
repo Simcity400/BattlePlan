@@ -153,7 +153,7 @@ fn a_series_hour_is_read_live_and_equals_the_baked_hour() {
             Err(refusal) => panic!("{instance} at hour {hour}: {refusal:?}"),
         }
     }
-    assert!(matches!(live.answer(&[crate::live::Ask { instance: instance.clone(), at: live.at(930), sort: None, rows: None }], &Generation::default()).remove(0), Err(Refusal::Gap(_))), "an hour between sessions is a named gap");
+    assert!(matches!(live.answer(&[crate::live::Ask { instance, at: live.at(930), sort: None, rows: None }], &Generation::default()).remove(0), Err(Refusal::Gap(_))), "an hour between sessions is a named gap");
 }
 
 #[test]
