@@ -249,6 +249,21 @@ impl Stream for ResearchHistory {
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
     }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::HISTORY, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::HISTORY])?;
+        self.out.import(handover::HISTORY, records)?;
+        self.placed = self.out.open().map(|(key, _)| key).collect();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::HISTORY, out)
+    }
 }
 
 fn known_text(words: &str) -> TextValue {
@@ -588,7 +603,7 @@ pub(crate) mod tests {
     #[test]
     fn research_technologies_taken_up_at_any_hour_keep_the_spelling_the_unbroken_fold_last_recorded() {
         let plan = Plan::new(vec![RunPlan::new((0..12).map(|_| HourPlan::recorded(Vec::new())).collect())]);
-        for seed in 0..8 {
+        for seed in 0..24 {
             let covering = Covering::of([TableId::ResearchAssignments], seed);
             let unbroken = technologies_taken_up_after(&plan, &covering, None);
             for stop in 1..unbroken.len() {
