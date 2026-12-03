@@ -86,7 +86,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("politics.decisions", Shape::Log, Carry::Concatenate),
     ("politics.event-choices", Shape::Log, Carry::Concatenate),
     ("production.construction-log", Shape::Log, Carry::Concatenate),
-    ("production.spending-months", Shape::Total, Carry::Local),
+    ("production.spending-months", Shape::Total, Carry::None),
     ("world.threat-events", Shape::Log, Carry::Concatenate),
 ];
 
@@ -513,7 +513,12 @@ pub fn check(campaign: &Campaign, registration: Registration, instance: &Instanc
     let name = registration.name();
     let (shape, law) = declared(name).ok_or_else(|| format!("{name} has no declared shape"))?;
     let span = campaign.span;
-    let plan = layout(&campaign.stretches, span.first(), cuts);
+    let mut plan = layout(&campaign.stretches, span.first(), cuts);
+    if registration.seed() == dataset::Seed::RunStart && law == Carry::Local {
+        plan.runs.extend(plan.stretches.iter().map(|&(_, first, _)| first).filter(|&first| first > span.first()));
+        plan.runs.sort_unstable();
+        plan.runs.dedup();
+    }
     let at = |hour: i32| usize::try_from(hour - span.first()).expect("an hour of the campaign");
     let branch = fold(campaign, registration, instance, &plan.stretches, span.first()..=span.last());
     let mut proof = Proof { runs: plan.runs.len() as u64, joins: plan.runs.len() as u64 - 1, ..Proof::default() };
