@@ -10,7 +10,7 @@ use content_reader_layers::ResolveOptions;
 #[cfg(test)]
 use content_reader_save::Decimal;
 use content_reader_save::{self as save, Save};
-use replay::{campaign::Replay, campaign::SeekResult};
+use replay::{campaign::SeekResult, campaign::recorded::Recorded as Recording};
 #[cfg(test)]
 use replay_data::rows::TableRows;
 use replay_data::{
@@ -147,7 +147,7 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
     }
     let save_document = save::SaveDocument::read(&fs::read(&save_path)?)?;
     let hour = matching_hour(save_document.date().engine_hour()?, requested_hour)?;
-    let replay = Replay::open(fs::read(&replay_path)?)?;
+    let replay = Recording::open_path(&replay_path)?;
     if save_document.campaign_id() != replay.campaign_id.as_slice() {
         return Err(invalid("save campaign id differs from the replay"));
     }
@@ -446,7 +446,7 @@ fn same_version(saved: &[u8], recorded: &str) -> bool {
 }
 
 fn select_frame(
-    replay: &Replay,
+    replay: &Recording,
     hour: Hour,
     explicit: Option<BranchId>,
 ) -> io::Result<Box<DecodedFrame>> {
@@ -1589,13 +1589,11 @@ fn validation_refusal_is_incomplete_even_when_publication_was_deferred() {
     );
 }
 
-fn recorded_facts(replay: &Replay) -> Result<content_reader_layers::content::facts::Pack, String> {
-    let at = replay
-        .fact_packs
-        .len()
-        .checked_sub(1)
-        .ok_or_else(|| "the recording carries no game facts".to_owned())?;
-    let bytes = replay.facts(at).map_err(|error| error.to_string())?;
+fn recorded_facts(replay: &Recording) -> Result<content_reader_layers::content::facts::Pack, String> {
+    let bytes = replay
+        .facts()
+        .ok_or_else(|| "the recording carries no game facts".to_owned())?
+        .to_vec();
     let length = bytes.len() as u64;
     content_reader_layers::content::facts::Pack::open(std::sync::Arc::new(bytes), 0, length)
         .map_err(|error| error.to_string())
