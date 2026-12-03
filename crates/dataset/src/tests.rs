@@ -105,11 +105,14 @@ fn scratch(name: &str) -> Scratch {
 }
 
 fn container(blob: &[u8]) -> Vec<u8> {
-    use replay_columnar::container::{ContainerWriter, Tags};
+    use replay_columnar::container::{ContainerWriter, SectionKey, SectionKind, Tags};
     use replay_columnar::envelope::Kind;
     let identity = replay_columnar::envelope::Identity { schema: [1; 32], campaign: b"campaign".to_vec(), content: b"content".to_vec(), capture_mode: 2 };
     let mut writer = ContainerWriter::create(std::io::Cursor::new(Vec::new()), identity, 3, None).unwrap();
-    writer.put(Kind::Stored, Tags::default(), u64::try_from(blob.len()).unwrap(), blob).unwrap();
+    let section = SectionKey::new(SectionKind::FamilyAnswers, 1);
+    writer.section(section, 1).unwrap();
+    let extent = writer.put(Kind::Stored, Tags::default(), u64::try_from(blob.len()).unwrap(), blob).unwrap();
+    writer.append(section, extent).unwrap();
     writer.commit(None, true, |_| Ok(())).unwrap();
     writer.file_mut().get_ref().clone()
 }
