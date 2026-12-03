@@ -4,6 +4,8 @@ use std::sync::Arc;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::definitions::{self, Definitions, Lexicon};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
+use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
@@ -334,6 +336,7 @@ pub struct FactionNames {
     runs: Kept<u64, Vec<(i32, TextValue)>>,
     name_col: usize,
     template_col: usize,
+    keyed: Keyed,
 }
 
 const RUNS: u8 = handover::OWN;
@@ -358,25 +361,93 @@ impl FactionNames {
             runs: Kept::new(),
             name_col: fold::column(TableId::Factions, "name"),
             template_col: fold::column(TableId::Factions, "template_token"),
+            keyed: Keyed::default(),
         }
     }
 
-    fn resolve(&mut self, factions: &In<'_>, tokens: &In<'_>, faction: u64, row: u32) -> TextValue {
+    fn resolve(&mut self, factions: &In<'_>, tokens: &In<'_>, faction: u64, row: u32) -> (TextValue, NameKey) {
         let stored = factions.text(self.name_col, row);
-        let template = Some(match factions.number(self.template_col, row).and_then(|token| u32::try_from(token).ok()) {
-            None => Ok(None),
+        let mut key = vec![NameKey::Bytes(stored.unwrap_or_default().into())];
+        let template = match factions.number(self.template_col, row).and_then(|token| u32::try_from(token).ok()) {
+            None => {
+                key.push(NameKey::Code(NO_TEMPLATE));
+                Ok(None)
+            }
             Some(token) => match self.lexicon.spelling(tokens, token) {
-                Ok(Some(spelling)) => match self.definitions.faction_template(spelling, &mut self.lexicon, tokens) {
-                    Ok(Some(name)) => Ok(Some(name)),
-                    Ok(None) => Err(format!("Faction template {spelling} is not in the recording's content, so it is shown by its id")),
-                    Err(why) => Err(why),
-                },
-                Ok(None) => Err(format!("Faction template token {token} has no recorded spelling, so it is shown by its id")),
-                Err(why) => Err(why),
+                Ok(Some(spelling)) => {
+                    key.extend([NameKey::Code(TEMPLATE), NameKey::Spelling(Arc::from(spelling))]);
+                    let (definitions, lexicon) = (&self.definitions, &mut self.lexicon);
+                    template_name(definitions, spelling, &mut |name: &[u8]| {
+                        let found = lexicon.token_of(tokens, name);
+                        key.push(NameKey::Bytes(name.into()));
+                        key.push(match &found {
+                            Ok(Some(token)) => NameKey::Id(u64::from(*token)),
+                            Ok(None) => NameKey::Code(NO_TOKEN),
+                            Err(why) => NameKey::Recorded(Arc::from(why.as_str())),
+                        });
+                        found
+                    })
+                }
+                Ok(None) => {
+                    key.extend([NameKey::Code(UNSPELLED), NameKey::Id(u64::from(token))]);
+                    Err(unspelled(token))
+                }
+                Err(why) => {
+                    key.extend([NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(why.as_str()))]);
+                    Err(why)
+                }
             },
-        });
-        faction_name(faction, stored, template)
+        };
+        (faction_name(faction, stored, Some(template)), NameKey::List(key))
     }
+}
+
+const NO_TEMPLATE: u8 = 0;
+const TEMPLATE: u8 = 1;
+const UNSPELLED: u8 = 2;
+const UNREAD: u8 = 3;
+const NO_TOKEN: u8 = 4;
+
+fn unspelled(token: u32) -> String {
+    format!("Faction template token {token} has no recorded spelling, so it is shown by its id")
+}
+
+fn template_name(definitions: &Definitions, spelling: &str, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<String>, String> {
+    match definitions.faction_template_with(spelling, token_of) {
+        Ok(Some(name)) => Ok(Some(name)),
+        Ok(None) => Err(format!("Faction template {spelling} is not in the recording's content, so it is shown by its id")),
+        Err(why) => Err(why),
+    }
+}
+
+fn replayed<'k>(lookups: &'k [NameKey]) -> impl FnMut(&[u8]) -> Result<Option<u32>, String> + 'k {
+    let mut at = 0;
+    move |name: &[u8]| {
+        let found = match lookups.get(at..at + 2) {
+            Some([NameKey::Bytes(asked), answer]) if **asked == *name => answer,
+            _ => return Err(format!("The faction template asked for {} where the recording kept another lookup", String::from_utf8_lossy(name))),
+        };
+        at += 2;
+        match found {
+            NameKey::Id(token) => u32::try_from(*token).map(Some).map_err(|_| "A kept lexical token is out of range".to_owned()),
+            NameKey::Recorded(why) => Err(why.to_string()),
+            _ => Ok(None),
+        }
+    }
+}
+
+pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>) -> Option<Named> {
+    let faction: u64 = row.strip_prefix("faction#")?.split('/').next()?.parse().ok()?;
+    let key = key?.list();
+    let stored = key.first()?.bytes_of()?;
+    let template = match &key[1..] {
+        [NameKey::Code(NO_TEMPLATE)] => Ok(None),
+        [NameKey::Code(TEMPLATE), NameKey::Spelling(spelling), lookups @ ..] => template_name(&facts.definitions, spelling, &mut replayed(lookups)),
+        [NameKey::Code(UNSPELLED), NameKey::Id(token)] => Err(unspelled(u32::try_from(*token).ok()?)),
+        [NameKey::Code(UNREAD), NameKey::Recorded(why)] => Err(why.to_string()),
+        _ => return None,
+    };
+    Some(Named::Cells(vec![Cell::Text(faction_name(faction, Some(stored), Some(template)))]))
 }
 
 impl Fold for FactionNames {
@@ -398,7 +469,7 @@ impl Fold for FactionNames {
             if stored.is_none_or(|b| b.is_empty()) && !tokens.complete() && self.runs.contains_key(&faction) {
                 continue;
             }
-            let name = self.resolve(&factions, &tokens, faction, row);
+            let (name, name_key) = self.resolve(&factions, &tokens, faction, row);
             if self.runs.get(&faction).and_then(|history| history.last()).map(|(_, prev)| prev) == Some(&name) {
                 continue;
             }
@@ -406,12 +477,11 @@ impl Fold for FactionNames {
             let ordinal = u32::try_from(history.len()).unwrap_or(u32::MAX);
             history.push((at.hour, name.clone()));
             let fk = key(faction);
-            self.shown.set((faction, 0), RowKey::new(fk.clone()), vec![Cell::Text(name.clone()), text(&fk), Cell::Empty]);
-            self.shown.set(
-                (faction, ordinal.saturating_add(1)),
-                RowKey::new(format!("{fk}/at/{ordinal}")),
-                vec![Cell::Text(name), text(&fk), Cell::Value(Value::known(Fixed::from(at.hour)))],
-            );
+            let (latest, run) = (RowKey::new(fk.clone()), RowKey::new(format!("{fk}/at/{ordinal}")));
+            self.keyed.set(&latest, name_key.clone());
+            self.keyed.set(&run, name_key);
+            self.shown.set((faction, 0), latest, vec![Cell::Text(name.clone()), text(&fk), Cell::Empty]);
+            self.shown.set((faction, ordinal.saturating_add(1)), run, vec![Cell::Text(name), text(&fk), Cell::Value(Value::known(Fixed::from(at.hour)))]);
         }
     }
 
@@ -421,6 +491,7 @@ impl Fold for FactionNames {
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.runs.settle();
+        self.keyed.settle();
         self.shown.take(out)
     }
 
@@ -428,6 +499,7 @@ impl Fold for FactionNames {
     fn settle(&mut self) -> bool {
 
         self.runs.settle();
+        self.keyed.settle();
         self.shown.settle()
 
     }
@@ -445,19 +517,29 @@ impl Fold for FactionNames {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        self.shown.export(handover::SHOWN, out) && self.runs.export(RUNS, out, put_runs)
+        self.shown.export(handover::SHOWN, out) && self.runs.export(RUNS, out, put_runs) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, RUNS])?;
+        handover::claimed(records, &[handover::SHOWN, RUNS, handover::KEYS])?;
         self.shown.import(handover::SHOWN, records)?;
-        self.runs.import(RUNS, records, runs_of)
+        self.runs.import(RUNS, records, runs_of)?;
+        self.keyed.import(records)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let shown = self.shown.changed(handover::SHOWN, out);
         let runs = self.runs.changed(RUNS, out, put_runs);
-        shown && runs
+        let keyed = self.keyed.changed(out);
+        shown && runs && keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }
 

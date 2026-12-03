@@ -10,6 +10,7 @@ pub const SHOWN: u8 = 0;
 pub const SERIES: u8 = 1;
 pub const HISTORY: u8 = 2;
 pub const LOG: u8 = 3;
+pub const KEYS: u8 = 4;
 pub const OWN: u8 = 8;
 
 const SHIFT: u32 = 120;

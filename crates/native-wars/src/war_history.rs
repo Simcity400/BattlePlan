@@ -543,6 +543,7 @@ impl WarLabels {
     }
 
     fn settle_kept(&mut self) {
+        self.keyed.settle();
         self.watch.settle();
         self.named.settle();
         self.spans.settle();
@@ -912,10 +913,11 @@ impl Fold for WarLabels {
             && self.capitulations.since.export(SINCE_PART, out, put_since)
             && self.capitulations.seen.export(SEEN_PART, out, put_keys)
             && self.capitulation_rows.export(ROWS_PART, out, |row, w| w.str(row))
+            && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let mut parts = vec![handover::SHOWN, LABELS_FIELDS_PART, NAMED_PART, SPANS_PART, SINCE_PART, SEEN_PART, ROWS_PART];
+        let mut parts = vec![handover::SHOWN, LABELS_FIELDS_PART, NAMED_PART, SPANS_PART, SINCE_PART, SEEN_PART, ROWS_PART, handover::KEYS];
         parts.extend(Watch::parts(LABELS_WATCH_PART));
         handover::claimed(records, &parts)?;
         self.previous = one_record(records, LABELS_FIELDS_PART, "war labels' fields", |r| r.opt(hour_of))?;
@@ -927,6 +929,7 @@ impl Fold for WarLabels {
         self.capitulations.since.import(SINCE_PART, records, since_of)?;
         self.capitulations.seen.import(SEEN_PART, records, keys_of)?;
         self.capitulation_rows.import(ROWS_PART, records, |r| r.str())?;
+        self.keyed.import(records)?;
         self.capitulation_ids = self.capitulation_rows.iter().map(|(&id, row)| (row.to_string(), id)).collect();
         if self.capitulation_ids.len() != self.capitulation_rows.len() || self.capitulation_rows.keys().enumerate().any(|(at, &id)| id != at as u64) {
             return Err("the handed-over capitulation rows are not numbered from zero without a gap, each once".to_owned());
@@ -943,7 +946,8 @@ impl Fold for WarLabels {
         let since = self.capitulations.since.changed(SINCE_PART, out, put_since);
         let seen = self.capitulations.seen.changed(SEEN_PART, out, put_keys);
         let rows = self.capitulation_rows.changed(ROWS_PART, out, |row, w| w.str(row));
-        scalars && shown && watch && named && spans && since && seen && rows
+        let keyed = self.keyed.changed(out);
+        scalars && shown && watch && named && spans && since && seen && rows && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {
