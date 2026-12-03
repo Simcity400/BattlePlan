@@ -3137,6 +3137,8 @@ const SITES: &[(&str, &str, &str, &[&str])] = &[
     ("chrome.rs", "setup_note", CHROME, &[]),
     ("chrome.rs", "search_row", CHROME, &[]),
     ("chrome.rs", "campaigns", CHROME, &[]),
+    ("chrome.rs", "recording_details", CHROME, &["button_ink"]),
+    ("chrome.rs", "recording_details", CHROME_MENU, &["row_ink", "quiet_ink"]),
     ("chrome.rs", "library", CHROME, &[]),
     ("chrome.rs", "breadcrumb", CHROME, &[]),
     ("chrome.rs", "history", CHROME, &["button_ink", "quiet_ink"]),
