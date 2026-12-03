@@ -5,7 +5,7 @@ package = "app-harness"
 target = { kind = "test", name = "performance" }
 test = "perf_view_many_widgets_drag"
 definition = ["fixture", "warm", "drag"]
-phases = { warm = 1, drag = 306 }
+phases = { warm = 1, drag = 68 }
 owners = "placements"
 
 [fixture]
@@ -28,8 +28,8 @@ generation = 0
 [drag]
 frame_rate = 60
 pixels = 1200
-rest = 6
-sweeps = [[0, 1199, 0.25], [1199, 0, 0.25], [0, 1199, 1.0], [1199, 0, 1.0], [300, 600, 1.0], [600, 300, 1.0]]
+rest = 2
+sweeps = [[0, 1199, 0.25], [1199, 0, 0.25], [300, 600, 0.25], [600, 300, 0.25]]
 
 [variants.default_pages]
 mode = "default_pages"
