@@ -394,3 +394,7 @@ pub fn replay(records: Vec<replay_capture_spool::spool::Record>) -> replay::camp
     replay::campaign::recorded::Recorded::from_records(recorder_derive::writers(), ALLOCATION_CAMPAIGN.to_vec(), &[records]).unwrap()
 }
 
+pub fn written(records: Vec<replay_capture_spool::spool::Record>) -> replay::campaign::fixtures::Written {
+    replay::campaign::fixtures::written(recorder_derive::writers(), ALLOCATION_CAMPAIGN.to_vec(), &[records]).unwrap()
+}
+

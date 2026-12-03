@@ -291,7 +291,7 @@ fn row(id: u32, text: &[u8]) -> ShipRow {
         ..Default::default()
     }
 }
-fn recording(rows: Vec<ShipRow>, fresh: bool) -> Recording {
+fn recording(rows: Vec<ShipRow>, fresh: bool) -> replay::campaign::fixtures::Written {
     let mut records = crate::test_support::allocation_records();
     for record in &mut records {
         match record {
@@ -310,7 +310,7 @@ fn recording(rows: Vec<ShipRow>, fresh: bool) -> Recording {
             _ => {}
         }
     }
-    Recording::from_records(
+    replay::campaign::fixtures::written(
         recorder_derive::writers(),
         crate::test_support::ALLOCATION_CAMPAIGN.to_vec(),
         &[records],
