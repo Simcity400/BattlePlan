@@ -1,4 +1,40 @@
+use std::cell::RefCell;
+
+use engine_allocation::zstd::{Decompressor, Holder};
+
 use crate::refused::Refused;
+
+static ZSTD_READ: Holder = Holder::new("zstd: recording read");
+
+thread_local! {
+    static ZSTD: RefCell<Option<Decompressor>> = const { RefCell::new(None) };
+}
+
+fn undecompressed(error: impl std::fmt::Display) -> Refused {
+    Refused::damaged("a section", format!("does not decompress: {error}"))
+}
+
+fn zstd_append(context: &mut Decompressor, stored: &[u8], out: &mut Vec<u8>) -> Result<(), Refused> {
+    context.decompress_append(stored, out).map_err(|error| match error.refused(|held| held) {
+        held if held.kind() == std::io::ErrorKind::InvalidData => undecompressed(held),
+        held => Refused::from(held),
+    })?;
+    Ok(())
+}
+
+fn zstd_into(stored: &[u8], out: &mut Vec<u8>) -> Result<(), Refused> {
+    let kept = ZSTD.try_with(|held| {
+        let mut held = held.try_borrow_mut().ok()?;
+        if held.is_none() {
+            *held = Decompressor::new(&ZSTD_READ).ok();
+        }
+        Some(zstd_append(held.as_mut()?, stored, out))
+    });
+    match kept.ok().flatten() {
+        Some(done) => done,
+        None => zstd_append(&mut Decompressor::new(&ZSTD_READ)?, stored, out),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Codec {
@@ -7,7 +43,7 @@ pub enum Codec {
     Zstd,
 }
 
-pub const CHOSEN: Codec = Codec::Packed;
+pub const CHOSEN: Codec = Codec::Zstd;
 
 pub const ZSTD_LEVEL: i32 = 3;
 
@@ -42,16 +78,38 @@ impl Codec {
     }
 
     pub fn decompress(self, stored: Vec<u8>, raw: usize) -> Result<Vec<u8>, Refused> {
-        let out = match self {
-            Codec::Packed => stored,
-            Codec::Lz4 => lz4_flex::block::decompress(&stored, raw)
-                .map_err(|error| Refused::damaged("a section", format!("does not decompress: {error}")))?,
-            Codec::Zstd => zstd::bulk::decompress(&stored, raw)
-                .map_err(|error| Refused::damaged("a section", format!("does not decompress: {error}")))?,
-        };
+        if self == Codec::Packed {
+            return sized(stored, raw);
+        }
+        let mut out = Vec::new();
+        self.decompress_into(&stored, raw, &mut out)?;
+        Ok(out)
+    }
+
+    pub fn decompress_into(self, stored: &[u8], raw: usize, out: &mut Vec<u8>) -> Result<(), Refused> {
+        out.clear();
+        match self {
+            Codec::Packed => out.extend_from_slice(stored),
+            Codec::Lz4 => {
+                out.resize(raw, 0);
+                let length = lz4_flex::block::decompress_into(stored, out).map_err(undecompressed)?;
+                out.truncate(length);
+            }
+            Codec::Zstd => {
+                out.reserve(raw);
+                zstd_into(stored, out)?;
+            }
+        }
         if out.len() != raw {
             return Err(Refused::damaged("a section", format!("decompresses to {} bytes, not {raw}", out.len())));
         }
-        Ok(out)
+        Ok(())
     }
+}
+
+fn sized(out: Vec<u8>, raw: usize) -> Result<Vec<u8>, Refused> {
+    if out.len() != raw {
+        return Err(Refused::damaged("a section", format!("decompresses to {} bytes, not {raw}", out.len())));
+    }
+    Ok(out)
 }

@@ -10,9 +10,10 @@ use dataset::log::Occurrence;
 use dataset::log_read::{Ask, Page, Row};
 use game_model::battle_link::{BattleKind, BattleSelection, HourSpan, LandBattleKey, NavalBattleKey, OccurrenceId, Scope, encode_spans};
 use game_model::land_battle::{BattleResult, CourseRun, EquipmentEntry, LOSSES_SO_FAR, LandBattleCourse, LossRead};
+use app_shell::missing::{DASH, RESULT_UNKNOWN};
 use game_model::naval_battle::{
     CONVOYS_NOT_RECORDED, NavalBattleDetail, NavalBattleStatus, NavalCourseRead, NavalFleetRead, NavalFleetSide,
-    NavalNamedShip, RESULT_NOT_RECORDED, SinkingSummary, encode_sinking_subject,
+    NavalNamedShip, SinkingSummary, encode_sinking_subject,
 };
 use scene_marks::Rect;
 use scene_render::{Renderer, RendererOptions};
@@ -234,15 +235,16 @@ fn land_battle_details_tab_sides_and_local_clock_scrub_work_without_moving_the_c
     let access = bench.battles.access(&bench.details, 1.0);
     let nodes = &access[0].nodes;
     let atk = nodes.iter().find(|n| n.name == land_battle::ATTACKER_ROLE).unwrap();
-    assert!(atk.value.as_deref().is_some_and(|v| v.contains(LOSSES_SO_FAR)), "mid-battle losses are marked so far");
+    assert!(atk.value.as_deref().is_some_and(|v| !v.contains(LOSSES_SO_FAR) && !v.contains('≥')), "mid-battle losses are a plain number");
     assert!(nodes.iter().any(|n| n.name == land_battle::TERRAIN_LABEL && n.value.as_deref() == Some("Forest")));
     assert!(nodes.iter().any(|n| n.name == land_battle::RESULT_LABEL && n.value.as_deref() == Some("Under way at this hour")));
+    assert!(!nodes.iter().any(|n| n.role == egui::accesskit::Role::Label && n.name.contains(&widget_core::date::format_date_time(105))), "the window states its hour once, on its own transport");
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(113.0);
     bench.sync();
     let access = bench.battles.access(&bench.details, 1.0);
     let atk_gap = access[0].nodes.iter().find(|n| n.name == land_battle::ATTACKER_ROLE).unwrap();
-    assert!(atk_gap.value.as_deref().is_some_and(|v| v.contains("Not recorded")));
+    assert!(atk_gap.value.as_deref().is_some_and(|v| v.contains(&format!("Casualties: {DASH}"))));
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(131.0);
     bench.sync();
@@ -416,9 +418,10 @@ fn naval_battle_keeps_hulls_and_convoys_separate_reports_unknown_result_and_scro
     let def = nodes.iter().find(|n| n.name == naval_battle::DEFENDER_ROLE).expect("defender card");
     let def_val = def.value.as_deref().unwrap_or_default();
     assert!(def_val.contains("Ships: 8"), "ships remain known when convoys are missing: {def_val}");
-    assert!(def_val.contains(CONVOYS_NOT_RECORDED), "missing convoys name their refusal: {def_val}");
+    assert!(def_val.contains(&format!("Convoys: {DASH}")) && !def_val.contains(CONVOYS_NOT_RECORDED), "missing convoys are a dash: {def_val}");
     assert!(nodes.iter().any(|n| n.name == "First Battle Fleet"));
     assert!(!nodes.iter().any(|n| n.name.starts_with("BNS Ship")), "no ship is listed before the hour it was known to be lost");
+    assert!(!nodes.iter().any(|n| n.name == "As recorded on" || n.name.starts_with("Recorded battle figures")), "no fact says when the figures were read");
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(120.0);
     bench.sync();
@@ -429,8 +432,8 @@ fn naval_battle_keeps_hulls_and_convoys_separate_reports_unknown_result_and_scro
         access[0]
             .nodes
             .iter()
-            .any(|n| n.name == naval_battle::RESULT_LABEL && n.value.as_deref().is_some_and(|v| v.contains(RESULT_NOT_RECORDED))),
-        "unknown naval result reports Result not recorded honestly"
+            .any(|n| n.name == naval_battle::RESULT_LABEL && n.value.as_deref() == Some(RESULT_UNKNOWN)),
+        "unknown naval result reads Result unknown"
     );
 }
 
@@ -478,9 +481,8 @@ fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_un
     let access = bench.battles.access(&bench.details, 1.0);
     let win = access.iter().find(|w| w.id == unlinked_id).expect("unlinked window");
     assert!(
-        win.nodes.iter().any(|n| n.name == naval_battle::BATTLE_NOT_AVAILABLE
-            && n.value.as_deref() == Some(game_model::battle_link::NO_BATTLE_FOR_SINKING)),
-        "unlinked sinking names why no battle is available"
+        win.nodes.iter().any(|n| n.name == naval_battle::BATTLE_NOT_AVAILABLE && n.value.is_none()),
+        "unlinked sinking says no battle is available and gives no reason"
     );
     assert!(win.nodes.iter().any(|n| n.name == "Ship" && n.value.as_deref() == Some("BNS Valkor")), "sinking keeps its own facts");
     assert!(win.nodes.iter().any(|n| n.name == "Victim" && n.value.as_deref() == Some("Southern Union")));
@@ -498,7 +500,7 @@ fn naval_hover_read_enriches_tooltip_and_rejects_late_replies_after_hover_moves(
     let ticket_a = reads.want(key_a.clone()).expect("first hover asks once");
     assert!(reads.want(key_a.clone()).is_none(), "in-flight hover does not duplicate requests");
     let loading_rows = naval_battle::hover_tooltip_rows(reads.get(&key_a).unwrap(), 200);
-    assert_eq!(loading_rows[0].label, "Loading battle details…");
+    assert_eq!(loading_rows[0].label, app_shell::missing::BUSY);
 
     reads.hover(Some(&owner_b));
     let ticket_b = reads.want(key_b.clone()).expect("moving hover asks for the new row");

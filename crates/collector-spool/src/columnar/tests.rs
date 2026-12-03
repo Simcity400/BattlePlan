@@ -1,9 +1,8 @@
 use super::*;
 use replay::campaign::{
-    Replay,
     live::{Admit, Asked, Host, LiveWriter, Progress},
+    recorded::{Recorded as Recording, Span},
 };
-use replay_recording::columnar_frames::{Recording, Segment};
 use replay_journal::columnar_journal::{Journal, Record as Journaled, Source};
 use replay_journal::native_frame::{OneThread, RowFrame};
 use std::fs;
@@ -40,14 +39,41 @@ impl Host for Every {
 
 struct Recorded {
     controls: Vec<Vec<u8>>,
-    replay: Replay,
+    replay: Recording,
 }
 
-impl std::ops::Deref for Recorded {
-    type Target = Recording;
+#[derive(Debug, PartialEq, Eq)]
+struct Run {
+    branch: u64,
+    epoch: u8,
+    first_hour: i32,
+    ordinals: u64,
+}
 
-    fn deref(&self) -> &Recording {
-        self.replay.recording()
+impl Recorded {
+    fn damage(&self) -> &[String] {
+        &self.replay.warnings
+    }
+
+    fn hours(&self) -> u64 {
+        self.replay.hours()
+    }
+
+    fn run_count(&self) -> usize {
+        self.replay.index.len()
+    }
+
+    fn run(&self, run: u32) -> Option<Run> {
+        self.replay.index.iter().find(|span| span.run.0 == run).map(|span| Run {
+            branch: span.branch,
+            epoch: span.epoch,
+            first_hour: span.first_hour,
+            ordinals: span.hours(),
+        })
+    }
+
+    fn segments(&self) -> Vec<(u64, u32, i32, i32)> {
+        self.replay.index.iter().map(|span: &Span| (span.branch, span.run.0, span.first_hour, span.last_hour)).collect()
     }
 }
 
@@ -77,7 +103,7 @@ fn recorded_capture(folder: &Path, capture: u32) -> Recorded {
     drop(writer);
     Recorded {
         controls,
-        replay: Replay::open_path(&path).unwrap(),
+        replay: Recording::open_path(&path).unwrap(),
     }
 }
 
@@ -214,29 +240,9 @@ fn hours_across_a_gap_and_a_branch_change_finish_as_runs_of_one_file() {
     assert_eq!(recording.replay.campaign_id, b"campaign");
     assert_eq!(recording.replay.sessions, [session()]);
     assert!(recording.replay.stops.is_empty());
-    let branch = |run: u32| recording.run(run).unwrap().branch;
     assert_eq!(
         recording.segments(),
-        [
-            Segment {
-                branch: branch(0),
-                run: 0,
-                first: 0,
-                last: first as u32 - 1
-            },
-            Segment {
-                branch: branch(1),
-                run: 1,
-                first: 0,
-                last: 1
-            },
-            Segment {
-                branch: branch(2),
-                run: 2,
-                first: 0,
-                last: 0
-            },
-        ]
+        [(1, 0, 1, first), (1, 1, first + 5, first + 6), (2, 2, first + 7, first + 7)]
     );
     let epochs: Vec<u8> = (0..3)
         .map(|run| recording.run(run).unwrap().epoch)
@@ -249,16 +255,15 @@ fn hours_across_a_gap_and_a_branch_change_finish_as_runs_of_one_file() {
             envelope::epoch::BRANCH
         ]
     );
-    let mut frames =
-        replay_recording::columnar_frames::Frames::new(&*recording, &[TableId::Countries]).unwrap();
+    let spans: Vec<&Span> = recording.replay.index.iter().collect();
     let mut read = 0;
-    for run in 0..recording.run_count() {
-        for ordinal in 0..recording.run(run).unwrap().ordinals {
-            frames.go_to(run, ordinal).unwrap();
-            frames.frame(branch(run)).unwrap();
+    recording
+        .replay
+        .visit(&spans, &[TableId::Countries], |_, _| {
             read += 1;
-        }
-    }
+            Ok(true)
+        }, || Ok(()))
+        .unwrap();
     assert_eq!(read, first as usize + 3);
 }
 

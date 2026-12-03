@@ -70,6 +70,67 @@ pub struct Sprite {
     pub frames: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ContinentFact {
+    Token(u32),
+    State(u32),
+    Slot(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Continent {
+    Known(Option<String>),
+    OfState(u32),
+    Unknown(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct IconPlace {
+    pub tag: String,
+    pub faction_tags: Vec<String>,
+    pub capital_continent: Continent,
+    pub continent_fact: Option<ContinentFact>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct IconDesigner {
+    pub place: Result<Option<IconPlace>, String>,
+    pub ideology: Option<String>,
+    pub culture: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct IconOwner {
+    pub place: Result<Option<IconPlace>, String>,
+    pub tag: Result<String, String>,
+    pub technology_tag: Result<String, String>,
+    pub culture_2d: Result<Option<String>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RecordedIcon {
+    Pool,
+    Sprite(String),
+    Path(String),
+    Inactive,
+    Refused(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct VariantIconQuery {
+    pub equipment: String,
+    pub entry: RecordedIcon,
+    pub capital: bool,
+    pub designer: Result<Option<IconDesigner>, String>,
+    pub owner: Result<Option<IconOwner>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Picture {
+    Sprite(String),
+    Path(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ideology {
     pub name_key: String,
@@ -298,10 +359,6 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
-    fn rocket_building(&self) -> Result<Option<Building>, String> {
-        Err(NOT_OPENED.to_owned())
-    }
-
     fn define_fixed5(&self, _section: &str, _name: &str) -> Result<i64, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -339,6 +396,10 @@ pub trait DefinitionSource: Send + Sync {
     }
 
     fn equipment_type_icon(&self, _archetype: &str, _tag: Option<&str>) -> Result<Option<String>, String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
+    fn variant_icon(&self, _query: &VariantIconQuery) -> Result<Option<Picture>, String> {
         Err(NOT_OPENED.to_owned())
     }
 
@@ -589,10 +650,6 @@ impl Definitions {
         self.source()?.building(token)
     }
 
-    pub fn rocket_building(&self) -> Result<Option<Building>, String> {
-        self.source()?.rocket_building()
-    }
-
     pub fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
         self.source()?.define_fixed5(section, name)
     }
@@ -631,6 +688,10 @@ impl Definitions {
 
     pub fn equipment_type_icon(&self, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
         self.source()?.equipment_type_icon(archetype, tag)
+    }
+
+    pub fn variant_icon(&self, query: &VariantIconQuery) -> Result<Option<Picture>, String> {
+        self.source()?.variant_icon(query)
     }
 
     pub fn gui_button_tooltip(&self, window: &str, button: &str) -> Result<Option<String>, String> {

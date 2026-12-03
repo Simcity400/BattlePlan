@@ -1,9 +1,10 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::{Range, RangeInclusive};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use recording_format::{Codec, Extent};
@@ -12,7 +13,8 @@ use replay_data::scope::CaptureMode;
 use crate::clock::Clock;
 use crate::plane::{ABSENT, MISSING, Plane, UNRECORDED};
 use crate::source::{
-    Amendment, Changes, Chunks, Epoch, EpochEntry, EpochPart, Lexicon, LogRows, Parent, Refresh, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YEAR, YearPage, state_fields,
+    Amendment, Changes, Chunks, Epoch, EpochEntry, EpochPart, Lexicon, LogRows, Marks, Parent, Refresh, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YEAR, YearPage,
+    state_fields,
 };
 use recording_format::{LEVELS, State, bucket_hours};
 use crate::{
@@ -51,11 +53,14 @@ pub const STATE: TableId = TableId::Recorded(u16::MAX - 1);
 pub const LOG: TableId = TableId::Recorded(u16::MAX - 2);
 pub const TOTALS: FormId = FormId(1);
 pub const SPANS: FormId = FormId(2);
+pub const SEEDED: FormId = FormId(3);
+pub const UNSEEDED: FormId = FormId(4);
+pub const NOT_SEEDED: &str = "the fold could not take up the branch's state";
 pub const STATE_KINDS: [Kind; 5] = [Kind::I32, Kind::U8, Kind::Bytes, Kind::OptionalI32, Kind::U32];
 pub const OWNER: u16 = 4;
 pub const TOTAL_KINDS: [Kind; 2] = [Kind::I64, Kind::U8];
 pub const SPAN_KINDS: [Kind; 3] = [Kind::I32, Kind::Bool, Kind::U16];
-pub const LOG_COLUMNS: usize = 2;
+pub const LOG_KINDS: [Kind; 2] = [Kind::I32, Kind::U8];
 
 pub fn column(table: TableId, field: Field) -> ColumnId {
     ColumnId { table, field }
@@ -103,9 +108,33 @@ impl TableTruth {
 }
 
 pub struct LogTruth {
+    pub columns: usize,
     pub rows: Vec<LogRow>,
     pub cells: Vec<Cell<'static>>,
     pub amendments: Vec<Amendment>,
+    pub standing: Vec<(Hour, Standing)>,
+}
+
+impl LogTruth {
+    pub fn standing_at(&self, hour: Hour) -> Standing {
+        let at = self.standing.partition_point(|(from, _)| *from <= hour);
+        at.checked_sub(1).map_or(Standing::Complete, |at| self.standing[at].1.clone())
+    }
+
+    pub fn appended(&self, hour: Hour) -> Vec<(LogRow, Vec<Cell<'static>>)> {
+        self.rows
+            .iter()
+            .filter(|row| row.born == hour)
+            .map(|row| {
+                let at = row.row as usize * self.columns;
+                let mut cells = self.cells[at..at + self.columns].to_vec();
+                for amendment in self.amendments.iter().filter(|amendment| amendment.row == row.row && amendment.hour <= hour) {
+                    cells[usize::from(amendment.column)] = amendment.cell.clone();
+                }
+                (*row, cells)
+            })
+            .collect()
+    }
 }
 
 pub struct RunTruth {
@@ -359,6 +388,8 @@ pub struct Memory {
     pub decodes: AtomicUsize,
     pub ticks: Option<(Arc<Ticks>, u64)>,
     pub cancel: Option<(usize, Generation, u64)>,
+    pub marks: Option<HashMap<RunId, Marks>>,
+    pub decoded_on: Mutex<HashSet<ThreadId>>,
 }
 
 pub struct Built {
@@ -382,6 +413,7 @@ fn info(table: TableId, title: &str, truth: &TableTruth, owner: Option<u16>, car
         standing: truth.standing.clone(),
         summaries: Vec::new(),
         years,
+        refused: None,
     }
 }
 
@@ -444,12 +476,41 @@ pub struct Setup {
     pub owner: Option<u16>,
     pub tiny: bool,
     pub capture: CaptureMode,
+    pub log: TableId,
+    pub log_kinds: Vec<Kind>,
+    pub quiet_log: bool,
 }
 
 impl Setup {
     pub fn standard() -> Self {
-        Self { state: STATE, kinds: STATE_KINDS.to_vec(), owner: Some(OWNER), tiny: false, capture: CaptureMode::Full }
+        Self { state: STATE, kinds: STATE_KINDS.to_vec(), owner: Some(OWNER), tiny: false, capture: CaptureMode::Full, log: LOG, log_kinds: LOG_KINDS.to_vec(), quiet_log: false }
     }
+}
+
+fn log_value(rng: &mut Rng, kind: Kind, quiet: bool) -> Scalar<'static> {
+    let value = match kind {
+        Kind::U8 => rng.below(9),
+        _ => rng.below(100),
+    };
+    let value = if quiet { 0 } else { value };
+    match kind {
+        Kind::I8 | Kind::I16 | Kind::I32 | Kind::I64 | Kind::OptionalI32 | Kind::OptionalI64 => Scalar::Int(value as i64),
+        Kind::Bool => Scalar::Bool(value % 2 == 1),
+        _ => Scalar::Uint(value),
+    }
+}
+
+fn log_standing(first: Hour, last: Hour) -> Vec<(Hour, Standing)> {
+    if last - first <= 300 {
+        return Vec::new();
+    }
+    let quarter = first + (last - first) / 4;
+    vec![
+        (quarter, Standing::NotRecorded(Arc::from("not recorded in this stretch"))),
+        (quarter + 25, Standing::Unavailable(Arc::from("the game had no such list"))),
+        (quarter + 50, Standing::Truncated { missing: 1 }),
+        (quarter + 75, Standing::Complete),
+    ]
 }
 
 pub fn build(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: Hour) -> Built {
@@ -465,17 +526,21 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
         let state = generate_table(&mut rng, plan.first, plan.last, &Shape { kinds: &setup.kinds, keys, owner: setup.owner, truncatable: true, plain: setup.tiny, tiny: setup.tiny, churn: 30 });
         let totals = generate_table(&mut rng, plan.first, plan.last, &Shape { kinds: &TOTAL_KINDS, keys: keys / 2, owner: None, truncatable: false, plain: true, tiny: false, churn: 20 });
         let spans = generate_table(&mut rng, plan.first, plan.last, &Shape { kinds: &SPAN_KINDS, keys: keys / 2, owner: None, truncatable: false, plain: true, tiny: false, churn: 10 });
-        let mut log = LogTruth { rows: Vec::new(), cells: Vec::new(), amendments: Vec::new() };
+        let columns = setup.log_kinds.len();
+        let amended = columns.saturating_sub(1);
+        let mut log = LogTruth { columns, rows: Vec::new(), cells: Vec::new(), amendments: Vec::new(), standing: log_standing(plan.first, plan.last) };
         for hour in plan.first..=plan.last {
             if rng.chance(100) {
                 let row = log.rows.len() as u64;
                 log.rows.push(LogRow { row, key: 50_000 + row as Key, born: hour });
-                log.cells.push(Cell::Value(Scalar::Int(rng.below(100) as i64)));
-                log.cells.push(Cell::Value(Scalar::Uint(rng.below(9))));
+                for &kind in &setup.log_kinds {
+                    log.cells.push(Cell::Value(log_value(&mut rng, kind, setup.quiet_log)));
+                }
             }
             if !log.rows.is_empty() && rng.chance(30) {
                 let row = rng.below(log.rows.len() as u64);
-                log.amendments.push(Amendment { hour, row, column: 1, cell: Cell::Value(Scalar::Uint(rng.below(9))) });
+                let cell = Cell::Value(log_value(&mut rng, setup.log_kinds[amended], setup.quiet_log));
+                log.amendments.push(Amendment { hour, row, column: amended as u16, cell });
             }
         }
         let segments = match plan.hole {
@@ -485,6 +550,11 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
                 Segment { first: high + 1, last: plan.last, gap_after: None },
             ],
         };
+        let mut seeds_rng = Rng::new(seed.wrapping_add(1_000 + index as u64));
+        let seeds: Vec<(FormId, TableTruth)> = [SEEDED, UNSEEDED]
+            .into_iter()
+            .map(|form| (form, generate_table(&mut seeds_rng, plan.first, plan.last, &Shape { kinds: &TOTAL_KINDS, keys: keys / 2, owner: None, truncatable: false, plain: true, tiny: false, churn: 20 })))
+            .collect();
         let parent = plan.parent.map(|(run, hour, carried)| Parent { run: RunId(run), hour, evidence: Evidence::Process, carried });
         let candidates = parent.iter().map(|parent| Parent { carried: false, ..parent.clone() }).collect();
         let years = ((plan.last - plan.first) / YEAR + 1) as u32;
@@ -493,10 +563,10 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
             info(TableId::Form(TOTALS), "Losses", &totals, None, Carry::Add, vec![0], years, CaptureMode::Full),
             info(TableId::Form(SPANS), "Commands", &spans, None, Carry::Continue, Vec::new(), years, CaptureMode::Full),
             TableInfo {
-                table: LOG,
+                table: setup.log,
                 title: Arc::from("Battles"),
-                kinds: vec![Kind::I32, Kind::U8],
-                fields: vec![Field::Value(0), Field::Value(1)],
+                kinds: setup.log_kinds.clone(),
+                fields: (0..setup.log_kinds.len() as u16).map(Field::Value).collect(),
                 owner: None,
                 log: true,
                 truncatable: false,
@@ -504,17 +574,46 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
                 carry: Carry::Concatenate,
                 added: Vec::new(),
                 refresh: Refresh::Hourly,
-                standing: Vec::new(),
+                standing: log.standing.clone(),
                 summaries: Vec::new(),
                 years: 0,
+                refused: None,
             },
         ];
+        for (form, truth) in &seeds {
+            let title = if *form == SEEDED { "Identities" } else { "Raids" };
+            tables.push(info(TableId::Form(*form), title, truth, None, Carry::None, Vec::new(), years, CaptureMode::Full));
+            let seeded = match plan.parent {
+                None => Standing::Complete,
+                Some((_, _, false)) => Standing::NotRecorded(Arc::from("the session's join was not carried")),
+                Some((_, _, true)) if *form == SEEDED => Standing::Complete,
+                Some((_, _, true)) => Standing::NotRecorded(Arc::from(NOT_SEEDED)),
+            };
+            tables.push(TableInfo {
+                table: TableId::Carry(*form),
+                title: Arc::from(title),
+                kinds: vec![Kind::Bytes],
+                fields: state_fields(false, 1),
+                owner: None,
+                log: false,
+                truncatable: false,
+                capture: CaptureMode::Full,
+                carry: Carry::None,
+                added: Vec::new(),
+                refresh: Refresh::Hourly,
+                standing: vec![(plan.first, seeded)],
+                summaries: Vec::new(),
+                years: 0,
+                refused: None,
+            });
+        }
         tables.sort_by_key(|table| table.table);
-        runs.push(RunInfo { id, first: plan.first, last: plan.last, live: false, loaded: false, segments, parent, candidates, tables });
+        runs.push(RunInfo { id, first: plan.first, last: plan.last, live: false, loaded: false, segments, parent, candidates, spool_branch: None, tables });
         let mut held = HashMap::new();
         held.insert(setup.state, state);
         held.insert(TableId::Form(TOTALS), totals);
         held.insert(TableId::Form(SPANS), spans);
+        held.extend(seeds.into_iter().map(|(form, truth)| (TableId::Form(form), truth)));
         truths.push((held, log));
     }
     let world = Arc::new(World {
@@ -569,7 +668,20 @@ pub fn build_with(seed: u64, plans: &[RunPlan], keys: usize, r: usize, ceiling: 
         }
         lexicons.insert(run.info.id, lexicon);
     }
-    let memory = Memory { world: Arc::clone(&world), runs, epochs, pages, lexicons, summaries, facts: Facts::default(), decodes: AtomicUsize::new(0), ticks: None, cancel: None };
+    let memory = Memory {
+        world: Arc::clone(&world),
+        runs,
+        epochs,
+        pages,
+        lexicons,
+        summaries,
+        facts: Facts::default(),
+        decodes: AtomicUsize::new(0),
+        ticks: None,
+        cancel: None,
+        marks: None,
+        decoded_on: Mutex::new(HashSet::new()),
+    };
     Built { world, memory }
 }
 
@@ -578,6 +690,17 @@ impl Memory {
         self.epochs.get(&(run, column))?.iter().find(|epoch| epoch.first <= hour && hour <= epoch.last).map(|epoch| epoch.first)
     }
 
+    pub fn refresh(&mut self, table: TableId, refresh: Refresh) {
+        for run in &mut self.runs {
+            for info in run.tables.iter_mut().filter(|info| info.table == table) {
+                info.refresh = refresh;
+            }
+        }
+    }
+
+    pub fn decoded_on(&self) -> HashSet<ThreadId> {
+        self.decoded_on.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 }
 
 pub fn three_runs() -> Vec<RunPlan> {
@@ -608,6 +731,7 @@ impl Source for Memory {
     fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
         let _ = chunks;
         let decoded = self.decodes.fetch_add(1, Ordering::SeqCst) + 1;
+        self.decoded_on.lock().unwrap_or_else(PoisonError::into_inner).insert(std::thread::current().id());
         if let Some((ticks, step)) = &self.ticks {
             ticks.advance(*step);
         }
@@ -633,9 +757,9 @@ impl Source for Memory {
         let low = (rows.start as usize).min(log.rows.len());
         let high = (rows.end as usize).min(log.rows.len());
         Ok(LogRows {
-            columns: LOG_COLUMNS,
+            columns: log.columns,
             rows: log.rows[low..high].to_vec(),
-            cells: log.cells[low * LOG_COLUMNS..high * LOG_COLUMNS].to_vec(),
+            cells: log.cells[low * log.columns..high * log.columns].to_vec(),
             amendments: log.amendments.iter().filter(|amendment| (rows.start..rows.end).contains(&amendment.row)).cloned().collect(),
         })
     }
@@ -650,5 +774,9 @@ impl Source for Memory {
 
     fn summary(&self, run: RunId, table: TableId, entry: &SummaryEntry) -> io::Result<SummaryBlock> {
         self.summaries.get(&(run, table, entry.level)).cloned().ok_or_else(|| io::Error::other("no such summary block"))
+    }
+
+    fn marks(&self, run: RunId) -> io::Result<Option<Marks>> {
+        Ok(self.marks.as_ref().map(|marks| marks.get(&run).cloned().unwrap_or_default()))
     }
 }

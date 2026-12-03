@@ -12,6 +12,7 @@ use scene_style::{FamilyStyles, SpaceRole, Tokens, TypeRole};
 
 use crate::arrange::Spot;
 use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
+use crate::missing::RECORDING_GAP;
 
 pub const SEARCH: &str = "Find a campaign";
 pub const TIMELINE: &str = "Campaign timeline";
@@ -39,7 +40,7 @@ pub struct FailureDetail {
     pub detail: String,
 }
 
-pub const SCANNING: &str = "Reading the recordings folder…";
+pub const SCANNING: &str = crate::missing::BUSY;
 pub const EMPTY_FOLDER: &str = "No recordings in this folder yet.";
 pub const READ_AGAIN: &str = "Read the folder again";
 pub const OPEN_ALREADY: &str = "open";
@@ -50,8 +51,17 @@ pub const NOT_OPENED: &str = "This campaign couldn’t be opened";
 pub const EMPTY_PAGE: &str = "This page has no widgets yet";
 pub const EMPTY_PAGE_DETAIL: &str = "Add widgets, or reset the page to its default arrangement from Edit.";
 pub const ADD_WIDGETS: &str = "Add widgets";
-pub const GAME_FOLDER_NOTICE: &str = "No game folder is set. Recorded campaign facts and names come from your recording; choose your game folder to draw country flags and map art.";
-pub const USER_FOLDER_NOTICE: &str = "No Paradox user folder is set. Recorded campaign facts and names come from your recording; choose your Paradox user folder to draw mod flags and art.";
+pub const GAME_FOLDER_NOTICE: &str = "No game folder is set. Choose your game folder to draw country flags and map art.";
+pub const USER_FOLDER_NOTICE: &str = "No Paradox user folder is set. Choose your Paradox user folder to draw mod flags and art.";
+pub const RECORDING_DETAILS: &str = "Recording details";
+pub const GAME_VERSION_UNVERIFIED: &str = "Game version unverified";
+pub const RECORDING_DAMAGE: &str = "Recording damage";
+pub const PARTIAL_RECORDING: &str = "Partial recording";
+pub const MAP_AND_BATTLES_ONLY: &str = "Map and battles only";
+pub const MODS: &str = "Mods";
+pub const ART: &str = "Art";
+pub const RECORDED_WITH: &str = "Recorded with";
+pub const OLDER_RECORDING: &str = "Older recording";
 pub const OPEN_FOLDER_SETTINGS: &str = "Open folder settings";
 pub const SETUP_NOTE: &str = "Choose your game folders to see flags and art";
 
@@ -98,18 +108,16 @@ pub fn choice_row(first: i32, last: i32) -> String {
 fn join_note(join: &Join) -> String {
     let at = widget_core::date::format_date_time(join.at);
     match join.evidence {
-        Evidence::Unconfirmed => format!("From {at}: the recording can’t tell which save this play was loaded from, so it goes on from the latest play."),
-        Evidence::Unrecorded => format!("Before {at}: play the recorder didn’t see. This goes on from the latest recorded play."),
-        Evidence::Chosen => format!("From {at}: goes on from the play you chose."),
-        Evidence::Confirmed => format!("From {at}: goes on from the play the recording confirms."),
+        Evidence::Unrecorded => format!("{at} · {RECORDING_GAP}"),
+        Evidence::Unconfirmed | Evidence::Chosen | Evidence::Confirmed => at,
     }
 }
 
-pub fn marks(branch: &Branch) -> Vec<(i32, i32, String)> {
+pub fn marks(branch: &Branch) -> Vec<(i32, i32, String, bool)> {
     use widget_core::date::format_date_time;
-    let gaps = branch.gaps.iter().map(|gap| (gap.first, gap.last, format!("Not recorded · {} – {}", format_date_time(gap.first), format_date_time(gap.last))));
-    let fork = branch.fork.map(|hour| (hour, hour, format!("Fork · {}: this history was left behind here when the game was loaded from an earlier save", format_date_time(hour))));
-    let joins = branch.joins.iter().map(|join| (join.at, join.at, format!("Fork · {}: this history goes on from a load here", format_date_time(join.at))));
+    let gaps = branch.gaps.iter().map(|gap| (gap.first, gap.last, format!("{RECORDING_GAP} · {}–{}", format_date_time(gap.first), format_date_time(gap.last)), true));
+    let fork = branch.fork.map(|hour| (hour, hour, format!("Fork · {}", format_date_time(hour)), false));
+    let joins = branch.joins.iter().map(|join| (join.at, join.at, format!("Fork · {}", format_date_time(join.at)), false));
     gaps.chain(fork).chain(joins).collect()
 }
 
@@ -168,6 +176,7 @@ pub struct Shown<'a> {
     pub details: &'a [crate::access::Window],
     pub aircraft: Option<crate::details::aircraft::View<'a>>,
     pub prepared: Option<f32>,
+    pub recording: Option<&'a crate::io::Reader>,
 }
 
 #[derive(Clone, Debug)]
@@ -522,7 +531,7 @@ impl Chrome {
 pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags: &BTreeMap<Arc<str>, egui::TextureId>, container_width: f32, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
     use crate::components::picker::{self, FlagLook, HeaderTrigger, PickerAction, PickerConfig};
-    use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, NAME_NOT_RECORDED, PLAYER, SEARCH_COUNTRIES};
+    use crate::header::{FIND_COUNTRY, FOLLOW_PLAYER, HEADER, PLAYER, SEARCH_COUNTRIES};
     use crate::icons::Icon;
 
     let pop_id = header_country_popover_id(header.role);
@@ -539,8 +548,13 @@ pub fn header_country(ui: &mut egui::Ui, kit: &Kit, header: &HeaderShown, flags:
             Some(app_state::country::gone(&country.tag)),
         ),
         Some(country) => match country.display_name() {
-            Some(name) => (name, None, country.name_missing.clone()),
-            None => (country.tag.as_str(), Some(NAME_NOT_RECORDED), country.name_missing.clone()),
+            Some(name) => (name, None, None),
+            None => {
+                if let Some(why) = &country.name_missing {
+                    crate::missing::met("Country names", why, None);
+                }
+                (country.tag.as_str(), None, None)
+            }
         },
         None => (PLAYER, None, None),
     };
@@ -1075,7 +1089,7 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     ui.add_space(c.sidebar_pad);
     nav_group(ui, kit, CAMPAIGNS, None, None);
     let entered = search_row(ui, kit, search);
-    campaigns(ui, kit, app, shown.header, acts);
+    campaigns(ui, kit, app, shown.header, shown.recording, acts);
     ui.add_space(c.sidebar_pad);
     library(ui, kit, app, search, entered, acts);
 }
@@ -1180,7 +1194,7 @@ fn search_row(ui: &mut egui::Ui, kit: &Kit, search: &mut String) -> bool {
     field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
 }
 
-fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShown>, acts: &mut Vec<Act>) {
+fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShown>, reader: Option<&crate::io::Reader>, acts: &mut Vec<Act>) {
     let shown = app.campaigns().shown_role();
     let several = app.campaigns().roles().count() > 1;
     for (role, slot) in app.campaigns().roles() {
@@ -1205,6 +1219,13 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShow
             acts.push(Act::app(AppEvent::Campaign(role, CampaignEvent::Close)));
         } else if response.clicked() {
             acts.push(Act::app(AppEvent::Show(role)));
+        }
+        if let Campaign::Open { recording, .. } = slot.state()
+            && current
+        {
+            egui::Frame::new().inner_margin(Kit::margin(kit.c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| {
+                recording_details(ui, kit, &recording.notices, reader);
+            });
         }
         if let Campaign::Failed { why, .. } = slot.state() {
             egui::Frame::new().inner_margin(Kit::margin(kit.c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| {
@@ -1423,7 +1444,7 @@ struct PlaybackState<'a> {
 struct TimelineState<'a> {
     sample: Option<playback_clock::Sample>,
     extent: Option<playback_clock::Extent>,
-    marks: &'a [(i32, i32, String)],
+    marks: &'a [(i32, i32, String, bool)],
     prepared: Option<f32>,
     min_width: f32,
 }
@@ -1461,9 +1482,6 @@ fn history(ui: &mut egui::Ui, kit: &Kit, app: &App, acts: &mut Vec<Act>) {
                 }
                 ui.close();
             }
-        }
-        if let Some(fork) = branch.fork {
-            ui.label(kit.text(format!("Play from {} on was left behind when the game was loaded from an earlier save.", widget_core::date::format_date_time(fork)), TypeRole::Body, kit.c.quiet_ink));
         }
         for join in notes {
             ui.label(kit.text(join_note(join), TypeRole::Body, kit.c.quiet_ink));
@@ -1613,9 +1631,6 @@ fn playback(ui: &mut egui::Ui, kit: &Kit, state: &PlaybackState<'_>, history: &m
     });
 }
 
-fn is_gap_mark(text: &str) -> bool {
-    text.starts_with("Not recorded")
-}
 
 fn timeline_hover_readout(ctx: &egui::Context, kit: &Kit, id: egui::Id, text: &str, at: egui::Pos2, flipped: bool) {
     let c = &kit.c;
@@ -1673,9 +1688,9 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
         None => crate::components::calendar::NO_CAMPAIGN.to_owned(),
         Some(sample) => {
             let hour = sample.hour();
-            let in_gap = state.marks.iter().any(|(from, to, text)| is_gap_mark(text) && (*from..=*to).contains(&hour));
+            let in_gap = state.marks.iter().any(|(from, to, _, gap)| *gap && (*from..=*to).contains(&hour));
             let date = widget_core::date::format_date_time(hour);
-            if in_gap { format!("{date}; not recorded") } else { date }
+            if in_gap { format!("{date} · {RECORDING_GAP}") } else { date }
         }
     };
     response.widget_info(|| egui::WidgetInfo::slider(enabled, position, TIMELINE));
@@ -1762,8 +1777,8 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
     let halo_radius = egui::CornerRadius::same((c.timeline_gap_radius + c.timeline_gap_halo).round().clamp(0.0, f32::from(u8::MAX)) as u8);
     let half_hour = f64::from(f32::midpoint(1.0, 0.0));
     let mut hovering_mark = false;
-    for (at_index, (from, to, text)) in state.marks.iter().enumerate() {
-        let gap = is_gap_mark(text);
+    for (at_index, (from, to, text, gap)) in state.marks.iter().enumerate() {
+        let gap = *gap;
         let (start, end) = if gap {
             ((f64::from(*from) - half_hour).max(f64::from(first)), (f64::from(*to) + half_hour).min(f64::from(last)))
         } else {
@@ -1836,9 +1851,9 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
         && let Some(pointer) = hover_pos
     {
         let hover_hour = hour_at(pointer.x).round() as i32;
-        let in_gap = state.marks.iter().any(|(from, to, text)| is_gap_mark(text) && (*from..=*to).contains(&hover_hour));
+        let in_gap = state.marks.iter().any(|(from, to, _, gap)| *gap && (*from..=*to).contains(&hover_hour));
         let text = if in_gap {
-            format!("{} · Not recorded", widget_core::date::format_date_time(hover_hour))
+            format!("{} · {RECORDING_GAP}", widget_core::date::format_date_time(hover_hour))
         } else {
             widget_core::date::format_date_time(hover_hour)
         };
@@ -1848,36 +1863,128 @@ fn timeline(ui: &mut egui::Ui, kit: &Kit, state: &TimelineState<'_>, acts: &mut 
     }
 }
 
-fn notice_text(notice: &Notice) -> String {
-    match notice {
-        Notice::Partial { detail } => format!("This recording is partial: {detail}"),
-        Notice::Damaged { parts, detail } => format!("{parts} parts of this recording are damaged: {detail}"),
-        Notice::UnrecognisedBuild { version } => version.clone(),
-        Notice::Mods { detail } | Notice::ArtMissing { detail } => detail.clone(),
+pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
+    let mut groups: Vec<(&'static str, Vec<String>)> = Vec::new();
+    for notice in notices {
+        let (title, line) = match notice {
+            Notice::UnrecognisedBuild { version } => (GAME_VERSION_UNVERIFIED, version.clone()),
+            Notice::Damaged { parts, detail } => (RECORDING_DAMAGE, format!("{parts} · {detail}")),
+            Notice::Partial { detail } => (PARTIAL_RECORDING, detail.clone()),
+            Notice::MapOnly { omits } => (MAP_AND_BATTLES_ONLY, omits.clone()),
+            Notice::Mods { detail } => (MODS, detail.clone()),
+            Notice::ArtMissing { detail } => (ART, detail.clone()),
+        };
+        match groups.iter_mut().find(|(held, _)| *held == title) {
+            Some((_, lines)) if lines.contains(&line) => {}
+            Some((_, lines)) => lines.push(line),
+            None => groups.push((title, vec![line])),
+        }
     }
+    groups
+}
+
+pub fn unheld_title(group: &unheld::Group) -> String {
+    let values = group.data.len();
+    let only = group.data.first().filter(|_| values == 1).map(|(data, _)| data.as_str());
+    let title = match &group.cause {
+        Some(unheld::Cause::Mod { name }) => match only {
+            Some(data) => format!("{name} changes how {data} is stored"),
+            None => format!("{name} changes how {values} values are stored"),
+        },
+        Some(unheld::Cause::Dlc { name }) => format!("Requires {name}"),
+        Some(unheld::Cause::GameBuild { version }) => format!("{GAME_VERSION_UNVERIFIED} · {version}"),
+        Some(unheld::Cause::Damage) => RECORDING_DAMAGE.to_owned(),
+        Some(unheld::Cause::CaptureMode) => MAP_AND_BATTLES_ONLY.to_owned(),
+        Some(unheld::Cause::OlderFormat | unheld::Cause::FormatChanged) => OLDER_RECORDING.to_owned(),
+        None => group.reason.trim_end_matches('.').to_owned(),
+    };
+    format!("{title} · {values} {}", if values == 1 { "value" } else { "values" })
+}
+
+pub fn shown_names(names: &[String], limit: usize) -> Vec<String> {
+    let mut shown: Vec<String> = names.iter().take(limit).cloned().collect();
+    if names.len() > limit {
+        shown.push(format!("+{}", names.len() - limit));
+    }
+    shown
+}
+
+pub fn recorded_with_lines(with: &crate::io::RecordedWith, limit: usize) -> Vec<String> {
+    let mut lines = vec![format!("Game {}", with.game_version), format!("Format {}", with.format)];
+    if !with.mods.is_empty() {
+        lines.push(format!("{MODS} · {}", shown_names(&with.mods, limit).join(", ")));
+    }
+    if !with.dlc.is_empty() {
+        lines.push(format!("{} DLC", with.dlc.len()));
+    }
+    lines
+}
+
+pub fn details_label(count: usize) -> String {
+    if count == 0 { RECORDING_DETAILS.to_owned() } else { format!("{RECORDING_DETAILS} · {count}") }
+}
+
+fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice], reader: Option<&crate::io::Reader>) {
+    let groups = detail_groups(notices);
+    let limit = kit.c.recording_details_names_count as usize;
+    let count = groups.iter().map(|(_, lines)| lines.len()).sum::<usize>() + reader.map_or(0, |reader| reader.unheld.len());
+    let label = details_label(count);
+    let heading = |ui: &mut egui::Ui, text: String| {
+        ui.label(kit.text(text, TypeRole::BodyStrong, kit.c.row_ink));
+    };
+    let line = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(kit.text(text, TypeRole::Body, kit.c.quiet_ink)).wrap());
+    };
+    let response = ui.menu_button(kit.text(label.as_str(), kit.c.button_font, kit.c.button_ink), |ui| {
+        ui.set_max_width(kit.c.notice_max_width);
+        for (title, lines) in &groups {
+            heading(ui, format!("{title} · {}", lines.len()));
+            for text in lines {
+                line(ui, text);
+            }
+        }
+        let unheld = reader.map(|reader| reader.unheld.groups()).unwrap_or_default();
+        if !unheld.is_empty() {
+            heading(ui, format!("{} · {}", crate::missing::DATA_MISSING, unheld.len()));
+            for group in &unheld {
+                line(ui, &unheld_title(group));
+                let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
+                    Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
+                    None => data.clone(),
+                }).collect();
+                for name in shown_names(&names, limit) {
+                    line(ui, &format!("  {name}"));
+                }
+            }
+        }
+        if let Some(with) = reader.and_then(crate::io::Reader::recorded_with) {
+            heading(ui, RECORDED_WITH.to_owned());
+            for text in recorded_with_lines(&with, limit) {
+                line(ui, &text);
+            }
+        }
+    });
+    response.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_str()));
 }
 
 fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>) {
     let app = shown.app;
     let mut lines: Vec<(String, Severity, Option<(&'static str, Act)>)> = Vec::new();
-    if let Some((recording, _)) = app.campaigns().shown() {
-        lines.extend(recording.notices.iter().map(|notice| (notice_text(notice), Severity::Warning, None)));
-        if app.location() == Location::Analytics {
-            let folders = app.folders();
-            let folder_notice = if folders.game.is_none() {
-                Some(GAME_FOLDER_NOTICE)
-            } else if folders.user.is_none() {
-                Some(USER_FOLDER_NOTICE)
-            } else {
-                None
-            };
-            if let Some(text) = folder_notice {
-                lines.push((
-                    text.to_owned(),
-                    Severity::Warning,
-                    Some((OPEN_FOLDER_SETTINGS, Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))))),
-                ));
-            }
+    if app.campaigns().shown().is_some() && app.location() == Location::Analytics {
+        let folders = app.folders();
+        let folder_notice = if folders.game.is_none() {
+            Some(GAME_FOLDER_NOTICE)
+        } else if folders.user.is_none() {
+            Some(USER_FOLDER_NOTICE)
+        } else {
+            None
+        };
+        if let Some(text) = folder_notice {
+            lines.push((
+                text.to_owned(),
+                Severity::Warning,
+                Some((OPEN_FOLDER_SETTINGS, Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders))))),
+            ));
         }
     }
     let bake_refused = app
@@ -2117,6 +2224,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn met_reasons_read_as_their_cause_with_a_count_and_long_lists_collapse() {
+        let group = |cause, data: &[&str]| unheld::Group { cause, reason: "the stored layout is unread".into(), data: data.iter().map(|data| ((*data).to_owned(), None)).collect() };
+        let overhaul = || Some(unheld::Cause::Mod { name: "Overhaul".into() });
+        assert_eq!(unheld_title(&group(overhaul(), &["Fuel"])), "Overhaul changes how Fuel is stored · 1 value");
+        assert_eq!(unheld_title(&group(overhaul(), &["Fuel", "Oil"])), "Overhaul changes how 2 values are stored · 2 values");
+        assert_eq!(unheld_title(&group(Some(unheld::Cause::Dlc { name: "Naval pack".into() }), &["Ships"])), "Requires Naval pack · 1 value");
+        assert_eq!(unheld_title(&group(None, &["Men", "Casualties"])), "the stored layout is unread · 2 values");
+        let names: Vec<String> = (0..8).map(|at| format!("Data {at}")).collect();
+        assert_eq!(shown_names(&names, 5), ["Data 0", "Data 1", "Data 2", "Data 3", "Data 4", "+3"]);
+        let with = crate::io::RecordedWith { game_version: "v1".into(), format: 42, mods: vec!["Overhaul".into()], dlc: Vec::new() };
+        assert_eq!(recorded_with_lines(&with, 5), ["Game v1", "Format 42", "Mods · Overhaul"]);
+        let with = crate::io::RecordedWith { dlc: (0..24).map(|at| format!("dlc{at:03}_pack")).collect(), ..with };
+        assert_eq!(recorded_with_lines(&with, 5), ["Game v1", "Format 42", "Mods · Overhaul", "24 DLC"], "DLC folder identifiers are for the log; the panel counts them");
+        let sentence = unheld::Group { cause: None, reason: "This recording holds no localised name.".into(), data: vec![("Name".into(), None), ("Commander".into(), None)] };
+        assert_eq!(unheld_title(&sentence), "This recording holds no localised name · 2 values");
+    }
+
+    #[test]
+    fn recording_details_list_each_reason_once_grouped_by_fact() {
+        let notices = [
+            Notice::UnrecognisedBuild { version: "build one".into() },
+            Notice::Partial { detail: "the recorder stopped".into() },
+            Notice::UnrecognisedBuild { version: "build one".into() },
+            Notice::UnrecognisedBuild { version: "build two".into() },
+            Notice::MapOnly { omits: "every dashboard".into() },
+        ];
+        assert_eq!(
+            detail_groups(&notices),
+            vec![
+                (GAME_VERSION_UNVERIFIED, vec!["build one".to_owned(), "build two".to_owned()]),
+                (PARTIAL_RECORDING, vec!["the recorder stopped".to_owned()]),
+                (MAP_AND_BATTLES_ONLY, vec!["every dashboard".to_owned()]),
+            ]
+        );
+        assert_eq!(details_label(0), RECORDING_DETAILS, "nothing to report adds no count");
+        assert_eq!(details_label(3), format!("{RECORDING_DETAILS} · 3"));
+    }
+
+    #[test]
     fn empty_transport_status_is_gated_at_its_drawn_opacity() {
         let settings = app_state::settings::Settings::default();
         let styled = crate::style::styled(&crate::style::theme(&settings, scene_style::Mode::Dark).unwrap(), 1.0).unwrap();
@@ -2208,7 +2354,7 @@ mod tests {
             generation: 0,
         };
         let extent = playback_clock::Extent { first: 0, last: 100 };
-        let marks = vec![(10, 10, "Fork".to_owned())];
+        let marks = vec![(10, 10, "Fork".to_owned(), false)];
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 60.0))),
             ..Default::default()
@@ -2375,7 +2521,7 @@ mod tests {
         );
 
         let extent = playback_clock::Extent { first: 100, last: 200 };
-        let gap_marks = vec![(120, 130, "Not recorded · Hour 120 – Hour 130".to_owned())];
+        let gap_marks = vec![(120, 130, format!("{RECORDING_GAP} · Hour 120–Hour 130"), true)];
         let in_gap = playback_clock::Sample { branch: 0, position: 125.0, playing: false, hours_per_second: 1.0, generation: 0 };
         let active = TimelineState {
             sample: Some(in_gap),
@@ -2414,8 +2560,8 @@ mod tests {
             .find_map(|(_, node)| (node.role() == egui::accesskit::Role::Slider && node.label() == Some(TIMELINE)).then_some(node))
             .expect("timeline slider accessibility node");
         assert!(
-            slider_node.value().is_some_and(|v| v.ends_with("; not recorded")),
-            "aria-valuetext marks a gap as not recorded: {:?}",
+            slider_node.value().is_some_and(|v| v.ends_with(&format!(" · {RECORDING_GAP}"))),
+            "aria-valuetext marks a gap as a recording gap: {:?}",
             slider_node.value()
         );
 

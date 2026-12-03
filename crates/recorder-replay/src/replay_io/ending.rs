@@ -7,7 +7,7 @@ use super::{
     session_admissions, session_witness, with_packing, write_json,
 };
 use replay_recording::records::Records;
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded;
 use replay_settings::{publication, recorder_settings::RecorderSettings};
 use replay_capture_spool::spool::{Recovered, Recovery};
 use replay_data::{
@@ -161,14 +161,10 @@ pub fn finalize_session_ahead(
 }
 
 fn report(path: &Path, hours: u64, started: Instant) {
-    let Ok(replay) = Replay::open_path(path) else {
+    let Ok(replay) = Recorded::open_path(path) else {
         return;
     };
-    let recorded: u64 = replay
-        .index
-        .iter()
-        .map(|block| u64::from((block.last_hour - block.first_hour + 1) as u32))
-        .sum();
+    let recorded = replay.hours();
     println!(
         "Finalization evidence: {hours} hours written at the end; {recorded} recorded hours in the recording."
     );
@@ -254,10 +250,10 @@ fn name_lost_hours(
         publication::create_unsaved_folder(replay_dir)
             .map_err(|error| failure(replay_dir, error))?;
         let path = publication::unsaved_path(replay_dir, campaign);
-        replay::campaign::live::create(&path, &records, mode).map_err(|error| failure(&path, error))?;
+        replay::campaign::live::create(&path, &records, mode, campaign.as_bytes()).map_err(|error| failure(&path, error))?;
         return Ok(Some(path));
     };
-    let newest = Replay::open_newest(path).map_err(|error| failure(path, error))?;
+    let newest = Recorded::open_newest(path).map_err(|error| failure(path, error))?;
     let held = Held {
         recording: &newest,
         path,
@@ -275,7 +271,7 @@ fn name_lost_hours(
     Ok(None)
 }
 
-fn lost_records(found: Vec<Recovered>, held: Option<&Replay>) -> Records {
+fn lost_records(found: Vec<Recovered>, held: Option<&Recorded>) -> Records {
     let mut records = Records::default();
     for record in found {
         match record {

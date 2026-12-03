@@ -5,7 +5,7 @@ use std::{
 };
 
 use content_reader_save::construction as saved;
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{
     Hour, rows::ConstructionLineOutputRow, rows::CountryRow, rows::TableId, rows::tables,
 };

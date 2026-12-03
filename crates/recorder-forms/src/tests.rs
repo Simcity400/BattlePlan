@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::sync::Arc;
 
@@ -8,8 +8,10 @@ use dataset::definitions::Definitions;
 use dataset::log::{Child, Occurrence};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::Light;
-use dataset::testing::{Campaign, Plan, plans};
+use dataset::testing::{Campaign, Covering, Plan, plans};
 use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::TestRunner;
 use recording_format::forms::{total_number, total_status};
 use recording_format::scan::{column_at, log_at, spans_at};
 use recording_format::{Evidence, Field, FileWriter, FormId, Hour, Join, Key, Lexicon, OwnedCell, RecordingFile, RunDir, RunId, RunStart, Standing, StartReason, StringId, TableId};
@@ -37,7 +39,7 @@ struct Recorded {
 }
 
 fn start(first: Hour) -> RunStart {
-    RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new() }
+    RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1) }
 }
 
 fn tables<'w>(writer: &'w mut FileWriter<Vec<u8>>, run: RunId) -> FormTables<'w> {
@@ -50,14 +52,14 @@ fn finish(writer: &mut FileWriter<Vec<u8>>, forms: &mut RecordedForms, run: RunI
     writer.finish_run(run).map(drop)
 }
 
-fn record(plan: &Plan, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
+fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
     let mut forms = RecordedForms::new(Arc::new(Definitions::default()));
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
     let mut stretches: Vec<Stretch> = Vec::new();
     let mut open: Option<(RunId, Hour, u32)> = None;
     let mut failed: Option<io::Error> = None;
     let mut hours = 0usize;
-    let campaign = plan.write_seen(&mut |store, run, hour, recorded| {
+    let campaign = plan.write_seen_covering(covering, &mut |store, run, hour, recorded| {
         if failed.is_some() {
             return;
         }
@@ -304,14 +306,35 @@ fn blank_log(name: &str, state: &LogState) -> LogState {
     LogState { light: state.light.clone(), occurrences }
 }
 
-fn check(recorded: &Recorded) -> Result<usize, TestCaseError> {
+fn covering(seed: u64) -> Covering {
+    let forms = RecordedForms::new(Arc::new(Definitions::default()));
+    Covering::of(forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).flat_map(|dataset| dataset.registration.inputs().iter().map(|input| input.table)), seed)
+}
+
+const CASES: u64 = 24;
+
+fn cases<S: Strategy>(strategy: S) -> impl Iterator<Item = (u64, S::Value)> {
+    let mut runner = TestRunner::deterministic();
+    (0..CASES).map(move |case| (case, strategy.new_tree(&mut runner).expect("a generated case").current()))
+}
+
+fn real_at(own: &Hours, at: usize) -> bool {
+    match own {
+        Hours::Chain(states) => states.get(at).is_some_and(|state| !state.table.rows().is_empty()),
+        Hours::Series(lines) => lines.get(at).is_some_and(|(_, lines)| !lines.is_empty()),
+        Hours::History(states) => states.get(at).is_some_and(|state| !state.open.is_empty()),
+        Hours::Log(hours, _) => hours.get(at).is_some_and(|hour| !hour.2.occurrences.is_empty()),
+    }
+}
+
+fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
+    let mut seeded = BTreeSet::new();
     let file = match RecordingFile::open(Arc::new(recorded.bytes.clone())) {
         Ok(file) => file,
-        Err(recording_format::Refused::NoRevision) if recorded.stretches.is_empty() => return Ok(0),
+        Err(recording_format::Refused::NoRevision) if recorded.stretches.is_empty() => return Ok(seeded),
         Err(why) => panic!("the recording opens: {why}"),
     };
     let forms = RecordedForms::new(Arc::new(Definitions::default()));
-    let mut checked = 0;
     for dataset in &forms.datasets {
         if dataset.decl.not_live.is_some() {
             continue;
@@ -336,6 +359,9 @@ fn check(recorded: &Recorded) -> Result<usize, TestCaseError> {
             let from = if branch { recorded.stretches[0].first } else { stretch.first };
             let earlier: Vec<(u32, i32, i32)> = recorded.stretches.iter().filter(|held| held.first <= stretch.first && (branch || held.run == stretch.run)).map(|held| (held.campaign, held.first, held.last)).collect();
             let own = bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last);
+            if branch && stretch.run != recorded.stretches[0].run && real_at(&own, (stretch.first - from) as usize) {
+                seeded.insert(dataset.decl.name);
+            }
             for hour in stretch.first..=stretch.last {
                 let at = (hour - from) as usize;
                 match &own {
@@ -359,34 +385,43 @@ fn check(recorded: &Recorded) -> Result<usize, TestCaseError> {
                         prop_assert_eq!(log_at_hour(&file, &dir, &lexicon, name, hour), blank_log(name, &hours[at].2), "{} at hour {}", name, hour);
                     }
                 }
-                checked += 1;
             }
         }
     }
-    Ok(checked)
+    Ok(seeded)
 }
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 16, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
-    fn every_form_read_back_equals_todays_fold_of_its_run_at_every_hour(plan in plans()) {
-        let recorded = record(&plan, None, None);
+    fn every_form_read_back_equals_todays_fold_of_its_run_at_every_hour(plan in plans(), seed in any::<u64>()) {
+        let recorded = record(&plan, &covering(seed), None, None);
         check(&recorded)?;
     }
 
     #[test]
-    fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_their_own_value(plan in plans(), carried in any::<bool>()) {
-        let recorded = record(&plan, None, Some(carried));
-        check(&recorded)?;
-    }
-
-    #[test]
-    fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), stop in 1usize..60) {
-        let unbroken = record(&plan, Some((stop, false)), None);
-        let resumed = record(&plan, Some((stop, true)), None);
+    fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), seed in any::<u64>(), stop in 1usize..60) {
+        let unbroken = record(&plan, &covering(seed), Some((stop, false)), None);
+        let resumed = record(&plan, &covering(seed), Some((stop, true)), None);
         prop_assert!(unbroken.bytes == resumed.bytes, "the forms written after a stop at hour {} differ from an unbroken run", stop);
     }
+}
+
+#[test]
+fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_their_own_value() {
+    let mut seeded: BTreeSet<&'static str> = BTreeSet::new();
+    for (case, plan) in cases(plans().prop_filter("a join needs a second run", |plan| plan.runs.len() > 1)) {
+        for carried in [true, false] {
+            let recorded = record(&plan, &covering(case), None, Some(carried));
+            let real = check(&recorded).unwrap_or_else(|why| panic!("case {case}, carried {carried}: {why}"));
+            seeded.extend(real);
+        }
+    }
+    let forms = RecordedForms::new(Arc::new(Definitions::default()));
+    let twelve: BTreeSet<&'static str> = forms.datasets.iter().filter(|dataset| crate::carried(dataset.decl, dataset.registration)).map(|dataset| dataset.decl.name).collect();
+    let never: Vec<&&str> = twelve.difference(&seeded).collect();
+    assert!(never.is_empty(), "in no generated case did these carried folds hold anything at the first hour of a seeded run, so their seeding was compared on empty state only: {never:?}");
 }
 
 #[test]
@@ -409,8 +444,6 @@ fn the_47_are_declared_once_each_and_every_live_one_is_registered() {
 fn fold_shapes_names() -> Vec<&'static str> {
     bake::shapes::SHAPES.iter().map(|(name, ..)| *name).collect()
 }
-
-const HANDED_OVER: &[&str] = &["wars.faction-names"];
 
 type Records = BTreeMap<u128, Vec<u8>>;
 
@@ -462,8 +495,9 @@ impl Lane {
         self.watch();
     }
 
-    fn resume(&mut self, registration: Registration, instance: &Instance, facts: &Facts) -> Result<(), String> {
+    fn resume(&mut self, registration: Registration, instance: &Instance, facts: &Facts) -> Result<bool, String> {
         let records = self.fold.records().ok_or_else(|| "the fold hands over no state".to_owned())?;
+        let real = records.iter().any(|(key, _)| dataset::handover::low(*key) != 0);
         let mut fresh = Folding::open(registration, instance, facts);
         fresh.import(&records)?;
         if records_of(&fresh) != Some(records.into_iter().collect()) {
@@ -472,7 +506,7 @@ impl Lane {
         self.fold = fresh;
         self.driver.resync();
         self.watch();
-        Ok(())
+        Ok(real)
     }
 
     fn hour(&mut self, hour: Hour, first: bool, store: &replay_columnar::store::Store) -> Result<Took, String> {
@@ -504,10 +538,13 @@ impl Lane {
             }
             Folding::Off => {}
         }
-        let changes = self.fold.changed().ok_or_else(|| "the fold cannot say what the hour changed".to_owned())?;
+        let changes = self.fold.changed();
         let after = records_of(&self.fold).ok_or_else(|| "the fold hands over no state".to_owned())?;
-        let before = self.before.take().ok_or_else(|| "the fold handed over no state before the hour".to_owned())?;
-        follows(&before, &changes, &after)?;
+        if !first {
+            let changes = changes.ok_or_else(|| "the fold cannot say what the hour changed".to_owned())?;
+            let before = self.before.take().ok_or_else(|| "the fold handed over no state before the hour".to_owned())?;
+            follows(&before, &changes, &after)?;
+        }
         self.before = Some(after);
         Ok(took)
     }
@@ -527,20 +564,30 @@ fn differs(want: &Took, got: &Took) -> &'static str {
     }
 }
 
-fn handed_over(plan: &Plan, stop: usize) -> Result<usize, String> {
+struct Proof {
+    name: &'static str,
+    registration: Registration,
+    instance: Instance,
+    unbroken: Lane,
+    resumed: Lane,
+    kept: Option<bool>,
+    reached: bool,
+    real: bool,
+}
+
+fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Result<Vec<Proof>, String> {
     let facts = crate::facts(Arc::new(Definitions::default()));
-    let mut lanes = Vec::new();
-    for name in HANDED_OVER {
-        let registration = registration(name).ok_or_else(|| format!("{name} is not registered"))?;
+    let mut proofs = Vec::new();
+    for decl in crate::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()) {
+        let registration = registration(decl.name).ok_or_else(|| format!("{} is not registered", decl.name))?;
         for instance in crate::instances(registration.descriptor()) {
-            lanes.push((registration, instance, Lane::new(registration, &facts), Lane::new(registration, &facts)));
+            proofs.push(Proof { name: decl.name, registration, instance, unbroken: Lane::new(registration, &facts), resumed: Lane::new(registration, &facts), kept: None, reached: false, real: false });
         }
     }
     let mut open: Option<(Hour, u32)> = None;
     let mut failed: Option<String> = None;
     let mut hours = 0usize;
-    let mut checked = 0usize;
-    plan.write_seen(&mut |store, run, hour, recorded| {
+    plan.write_seen_covering(covering, &mut |store, run, hour, recorded| {
         if failed.is_some() {
             return;
         }
@@ -551,37 +598,81 @@ fn handed_over(plan: &Plan, stop: usize) -> Result<usize, String> {
         let first = !matches!(open, Some((last, at)) if at == run && last + 1 == hour);
         open = Some((hour, run));
         hours += 1;
-        for (registration, instance, unbroken, resumed) in &mut lanes {
+        for proof in &mut proofs {
+            if proof.kept == Some(false) {
+                continue;
+            }
             let mut step = || -> Result<(), String> {
                 if first {
-                    unbroken.begin(*registration, instance, &facts);
-                    resumed.begin(*registration, instance, &facts);
+                    proof.unbroken.begin(proof.registration, &proof.instance, &facts);
+                    proof.resumed.begin(proof.registration, &proof.instance, &facts);
+                    let kept = *proof.kept.get_or_insert(proof.unbroken.before.is_some());
+                    if !kept {
+                        return Ok(());
+                    }
                 }
-                let want = unbroken.hour(hour, first, store).map_err(|why| format!("unbroken: {why}"))?;
-                let got = resumed.hour(hour, first, store).map_err(|why| format!("handed over: {why}"))?;
+                let want = proof.unbroken.hour(hour, first, store).map_err(|why| format!("unbroken: {why}"))?;
+                let got = proof.resumed.hour(hour, first, store).map_err(|why| format!("handed over: {why}"))?;
                 if got != want {
                     return Err(format!("{} differs from the unbroken fold's", differs(&want, &got)));
                 }
                 if hours == stop {
-                    resumed.resume(*registration, instance, &facts)?;
+                    proof.real = proof.resumed.resume(proof.registration, &proof.instance, &facts)?;
+                    proof.reached = true;
                 }
                 Ok(())
             };
             if let Err(why) = step() {
-                failed = Some(format!("{instance} at hour {hour} (handed over after {stop} recorded hours): {why}"));
+                failed = Some(format!("{} at hour {hour} (handed over after {stop} recorded hours): {why}", proof.instance));
                 return;
             }
-            checked += 1;
         }
     });
-    failed.map_or(Ok(checked), Err)
+    failed.map_or(Ok(proofs), Err)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 16, failure_persistence: None, ..ProptestConfig::default() })]
-
-    #[test]
-    fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_hour_changed(plan in plans(), stop in 1usize..60) {
-        handed_over(&plan, stop).map_err(TestCaseError::fail)?;
+#[test]
+fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_hour_changed() {
+    let mut proven: BTreeMap<&'static str, (usize, usize, usize)> = BTreeMap::new();
+    for (case, (plan, at)) in cases((plans(), 0.0f64..1.0)) {
+        let recorded = plan.runs.iter().flat_map(|run| &run.hours).filter(|hour| hour.recorded).count();
+        if recorded == 0 {
+            continue;
+        }
+        let stop = 1 + ((at * recorded as f64) as usize).min(recorded - 1);
+        let proofs = handed_over(&plan, &covering(case), stop).unwrap_or_else(|why| panic!("case {case}: {why}"));
+        for proof in proofs.iter().filter(|proof| proof.kept == Some(true)) {
+            let held = proven.entry(proof.name).or_default();
+            held.0 += 1;
+            held.1 += usize::from(proof.reached);
+            held.2 += usize::from(proof.real);
+        }
     }
+    let mut failures = Vec::new();
+    for (name, (ran, reached, real)) in &proven {
+        if reached < ran {
+            failures.push(format!("{name} never reached its stop in {} of {ran} cases", ran - reached));
+        }
+        if *real == 0 {
+            failures.push(format!("{name} handed over nothing but header records at every stop of {ran} cases"));
+        }
+    }
+    let real = proven.values().filter(|(_, _, real)| *real > 0).count();
+    println!("PROOF: {real} of 47 folds hand over real state ({} hand over state at all)", proven.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn every_live_fold_hands_over_its_state() {
+    let facts = crate::facts(Arc::new(Definitions::default()));
+    let mut silent = BTreeSet::new();
+    for decl in crate::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()) {
+        let registration = registration(decl.name).expect("a registered dataset");
+        for instance in crate::instances(registration.descriptor()) {
+            if Folding::open(registration, &instance, &facts).records().is_none() {
+                silent.insert(decl.name);
+            }
+        }
+    }
+    assert!(silent.is_empty(), "{} live folds keep no state they can hand over: {silent:?}", silent.len());
 }

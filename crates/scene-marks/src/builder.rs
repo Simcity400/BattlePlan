@@ -302,6 +302,10 @@ impl Stamp {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Stamp(NEXT.fetch_add(1, Ordering::Relaxed))
     }
+
+    pub fn of(content: u64) -> Self {
+        Stamp(content | 1 << 63)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

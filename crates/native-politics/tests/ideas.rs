@@ -5,7 +5,7 @@ use dataset::definitions::{self, DefinitionSource, Definitions};
 use dataset::stream::{Dark, Decoder};
 use dataset::stream_out::HistoryOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Arg, Facts, Identities, Identity, NameSource, Names, Registration, State};
+use dataset::{Arg, Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NameSource, Names, Registration, State};
 use native_politics::idea_timelines::{CATEGORY_CHOICES, IDEA_TIMELINE, SPIRIT_HISTORY};
 use native_politics::ideas::{self, ACTIVE, ACTIVE_DATASET, CATEGORIES, CATEGORIES_DATASET, DATASET, IDEAS, NAMES, NAMES_DATASET, idea_of, run_key};
 use native_politics::national_spirits;
@@ -238,6 +238,10 @@ fn ideas_at(hour: u32) -> Vec<ActiveIdeaRow> {
 }
 
 fn campaign() -> Campaign {
+    campaign_with(false)
+}
+
+fn campaign_with(renaming: bool) -> Campaign {
     let rec = recording(1, |s, ord| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"QRR".to_vec() }]);
         let slot0 = if ord >= 12 { holder("QRR", 2, 0, QRR) } else { holder("KRR", 0, 0, KRR) };
@@ -252,12 +256,17 @@ fn campaign() -> Campaign {
                 CountryAppearanceRow { country: QRR, ..CountryAppearanceRow::default() },
             ],
         );
-        snapshot(
-            s,
-            TableId::Characters,
-            &[CharacterRow { id: 7, country: KRR, name_token_id: 42, token: Vec::new(), ..CharacterRow::default() }],
-        );
-        snapshot(s, TableId::LexicalTokens, &[LexicalTokenRow { token: 42, literal: b"KRR_kestrel".to_vec() }]);
+        let mut characters = vec![CharacterRow { id: 7, country: KRR, name_token_id: if renaming && ord >= 4 { 43 } else { 42 }, token: Vec::new(), ..CharacterRow::default() }];
+        let mut tokens = vec![LexicalTokenRow { token: 42, literal: b"KRR_kestrel".to_vec() }];
+        if renaming && ord >= 4 {
+            tokens.push(LexicalTokenRow { token: 43, literal: if ord >= 9 { b"KRR_osprey".to_vec() } else { b"KRR_falcon".to_vec() } });
+        }
+        if renaming && ord >= 5 {
+            characters.push(CharacterRow { id: 9, country: MNN, name_token_id: 44, token: b"Unhired Name".to_vec(), ..CharacterRow::default() });
+            tokens.push(LexicalTokenRow { token: 44, literal: b"MNN_heron".to_vec() });
+        }
+        snapshot(s, TableId::Characters, &characters);
+        snapshot(s, TableId::LexicalTokens, &tokens);
         if ord != 6 {
             snapshot(s, TableId::ActiveIdeas, &ideas_at(ord));
         }
@@ -420,7 +429,7 @@ fn national_spirits_card_lists_the_chosen_countrys_spirits_with_since_and_keeps_
     assert_eq!(words(&at(&id("synth_spirit_rain"), col::TITLE)).as_deref(), Some("Rain Spirit"));
     assert_eq!(words(&at(&id("synth_spirit_rain"), col::SUB)).as_deref(), Some("Keeps the reservoirs full."));
     assert_eq!(at(&id("synth_spirit_rain"), col::ART), Cell::Art(dataset::art::sprite("GFX_idea_synth_rain", "Rain Spirit")));
-    assert!(words(&at(&id("synth_spirit_rain"), col::FIGURE)).is_some_and(|f| f.starts_with("Held before")));
+    assert_eq!(words(&at(&id("synth_spirit_rain"), col::FIGURE)), Some(format!("Active since {}", widget_core::date::format_day(0))), "by the owner's rule a spirit held at the recording's first read shows that date plain");
     assert_eq!(words(&at(&id("synth_spirit_mill"), col::TITLE)).as_deref(), Some("Korr Mill Charter"));
     assert!(words(&at(&id("synth_spirit_mill"), col::FIGURE)).is_some_and(|f| f.starts_with("Active since")));
     assert_eq!(why(&at(&id("synth_mystery"), col::SUB)).as_deref(), Some(ideas::NOT_IN_CONTENT), "an unclassified idea keeps the reason it is listed");
@@ -522,6 +531,9 @@ fn spirit_history_follows_the_chosen_country_through_its_slot_and_names_ended_sp
     assert_eq!(rain_runs.len(), 1, "the new holder's rain spirit in the same slot is not the chosen country's");
     assert_eq!(rain_runs[0].cells[R::End.at()], Cell::Int(4), "the spirit ended when it was no longer held");
     assert_eq!(rain_runs[0].cells[R::Since.at()], Cell::Int(widget_timeline::tag(widget_timeline::SINCES, &Since::HeldBefore)));
+    let (resumed, ..) = timeline(&campaign, &SPIRIT_HISTORY, "KRR", [], 11);
+    let mill_sub = words(lane_cell(&resumed, &mill, L::Sub));
+    assert!(mill_sub.as_deref().is_some_and(|s| s.starts_with("First seen") && s.ends_with("after a gap")), "a spirit first read after the session gap inside the recording says so, not \"Active since\": {mill_sub:?}");
     assert!(model.spec.0.gaps.iter().any(|g| g.first == 12 && g.reason.as_str().contains("KRR held no slot")), "the hours the country held no slot are a named gap");
     assert!(model.spec.0.gaps.iter().any(|g| g.first == 6 && g.last == Some(6)), "the unread hour is a gap");
 
@@ -629,7 +641,7 @@ fn politics_idea_names_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&NAMES_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "9955 bytes e5f6303cccdf711c6fd914d17e0742cdb3cad43517f27b56f8503a732d5764bb");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&NAMES_DATASET), &instance, &[4, 11], 1, "9745 bytes dd7d9182d926e0574ccd5aca847ba6856f2b8cdff8be2e99255d3632983e238a");
 }
 
 #[test]
@@ -639,7 +651,7 @@ fn politics_active_ideas_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "10384 bytes 65d4f18f0841f9b704384d58929ecfe7a2cd192f869cc50a567041f86a3cc73a");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance, &[4, 11], 1, "10114 bytes bca88a7455c134af908301500beb44d42e685c88ef6a9a5733cde9851dcf29a9");
 }
 
 #[test]
@@ -650,4 +662,102 @@ fn politics_idea_categories_holds_the_bakes_property_and_its_pin() {
     bake::carried::check_dataset(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, 16).unwrap();
     bake::testing::assert_pin(&campaign, Registration::Chain(&CATEGORIES_DATASET), &instance, &[4, 11], 1, "3527 bytes d68a37784c951c70d43304272194b5d3ed08ca2ccc511368e989c52c32e154c9");
+}
+
+thread_local! {
+    static HAND_OVER: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+struct HandedOver {
+    instance: Instance,
+    facts: Facts,
+    inner: Box<dyn Fold>,
+    at: Option<i32>,
+    ledger: BTreeMap<u128, Vec<u8>>,
+}
+
+impl Fold for HandedOver {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if self.at.is_none_or(|hour| hour == at.hour) {
+            let mut records = Vec::new();
+            assert!(self.inner.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "politics.active-ideas hands over its state");
+            self.inner = (ACTIVE_DATASET.open)(&self.instance, &self.facts);
+            self.inner.import(&records).unwrap_or_else(|why| panic!("hour {}: {why}", at.hour));
+        }
+        self.inner.hour(at);
+        let mut exported = BTreeMap::new();
+        self.inner.export(&mut |key, bytes| {
+            exported.insert(key, bytes.to_vec());
+        });
+        let mut changed = Vec::new();
+        if self.inner.changed(&mut |key, bytes| changed.push((key, bytes.map(<[u8]>::to_vec)))) {
+            for (key, bytes) in changed {
+                match bytes {
+                    Some(bytes) => self.ledger.insert(key, bytes),
+                    None => self.ledger.remove(&key),
+                };
+            }
+            assert!(self.ledger == exported, "hour {}: the records the fold says changed do not carry its state forward", at.hour);
+        }
+        self.ledger = exported;
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.inner.gap(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.inner.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.inner.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.inner.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.inner.shown()
+    }
+}
+
+fn handed_over(at: Option<i32>) -> Registration {
+    HAND_OVER.with(|hour| hour.set(at));
+    let dataset: &'static Dataset = Box::leak(Box::new(Dataset {
+        descriptor: ACTIVE_DATASET.descriptor,
+        inputs: ACTIVE_DATASET.inputs,
+        stored: ACTIVE_DATASET.stored,
+        seed: ACTIVE_DATASET.seed,
+        series: ACTIVE_DATASET.series,
+        open: |instance, facts| Box::new(HandedOver { instance: instance.clone(), facts: facts.clone(), inner: (ACTIVE_DATASET.open)(instance, facts), at: HAND_OVER.with(std::cell::Cell::get), ledger: BTreeMap::new() }),
+    }));
+    Registration::Chain(dataset)
+}
+
+fn active_by_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<State> {
+    match bake::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
+        bake::shapes::Hours::Chain(states) => states,
+        _ => panic!("politics.active-ideas folds a table chain"),
+    }
+}
+
+#[test]
+fn politics_active_ideas_folds_what_each_hour_changed_to_the_table_a_whole_rebuild_gives_and_continues_after_a_hand_over() {
+    let instance = ACTIVE.instance(ACTIVE.defaults());
+    for renaming in [false, true] {
+        let campaign = campaign_with(renaming);
+        let unbroken = active_by_hour(&campaign, Registration::Chain(&ACTIVE_DATASET), &instance);
+        let whole = active_by_hour(&campaign, handed_over(None), &instance);
+        for ((hour, kept), rebuilt) in campaign.hours().zip(&unbroken).zip(&whole) {
+            assert!(kept == rebuilt, "renaming {renaming} at hour {hour}: the fold differs from one rebuilt whole from its handed-over state");
+        }
+        for at in campaign.hours() {
+            let resumed = active_by_hour(&campaign, handed_over(Some(at)), &instance);
+            for ((hour, kept), continued) in campaign.hours().zip(&unbroken).zip(&resumed) {
+                assert!(kept == continued, "renaming {renaming}: handed over at hour {at}, the fold differs at hour {hour}");
+            }
+        }
+    }
 }

@@ -12,7 +12,7 @@ use dataset::art::EquipmentIcon;
 use scene_marks::ArtId;
 use widget_core::ArtAtlas;
 
-pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags; until then each flag is a named placeholder.";
+pub const NO_GAME_FOLDER: &str = "Choose the game folder in Settings to draw flags.";
 pub const FLAG_EDGE: u32 = 64;
 pub const ICON_EDGE: u32 = dashboard_base::products::artwork::ICON_EDGE;
 
@@ -38,6 +38,7 @@ pub trait Loader: Send + Sync {
 
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable>;
 
+    fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable>;
     fn shield(&self, handle: &str) -> Result<Image, Unavailable>;
 }
 
@@ -50,13 +51,15 @@ pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable>
         dataset::art::Handle::Portrait { kind, identity } => loader.portrait(kind, identity, ICON_EDGE),
         dataset::art::Handle::Resource { token, ordinal } => loader.resource(token, ordinal, ICON_EDGE),
         dataset::art::Handle::TextIcon(name) => loader.text_icon(name, ICON_EDGE),
+        dataset::art::Handle::Template { custom, unit } => loader.template(custom, unit, ICON_EDGE),
     }
 }
 
 pub struct Installed {
     source: Arc<dashboard_base::Source>,
     flags: Result<Flags, String>,
-    catalogue: Result<Arc<Catalogue>, String>,
+    content: dashboard_base::products::ContentOptions,
+    catalogue: OnceLock<Result<Arc<Catalogue>, String>>,
     resources: OnceLock<Result<ResourceIcons, String>>,
     shield: OnceLock<Result<dashboard_world::products::country_flags::ShieldStyle, String>>,
 }
@@ -98,7 +101,10 @@ fn decode_resolution(resolution: ArtResolution) -> Result<Image, Unavailable> {
 
 impl Installed {
     fn catalogue(&self) -> Result<&Arc<Catalogue>, Unavailable> {
-        self.catalogue.as_ref().map_err(|why| unavailable(why.clone()))
+        self.catalogue
+            .get_or_init(|| self.source.in_scope(|| dashboard_base::stamps::span("art: catalogue", || dashboard_base::catalogue::recorded_catalogue(&self.source, &self.content))).map_err(|error| format!("Couldn’t read the art of the installation: {error}")))
+            .as_ref()
+            .map_err(|why| unavailable(why.clone()))
     }
 }
 
@@ -141,6 +147,17 @@ impl Loader for Installed {
     fn text_icon(&self, name: &str, edge: u32) -> Result<Image, Unavailable> {
         let catalogue = self.catalogue()?;
         decode_resolution(self.source.in_scope(|| resolve_text_icon(catalogue, name, edge)))
+    }
+
+    fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {
+        let sprite = dataset::art::template_sprite(custom);
+        if self.catalogue()?.sprites.find(&sprite).map_err(unavailable)?.is_some() {
+            return self.sprite(&sprite, 0, edge);
+        }
+        let Some(unit) = unit else {
+            return Err(unavailable(format!("interface/*.gfx declares no sprite {sprite}, and the template names no priority unit to draw instead")));
+        };
+        self.unit(unit, edge).map_err(|missing| unavailable(format!("interface/*.gfx declares no sprite {sprite}, so the priority unit is drawn instead, and it is unavailable: {}", missing.reason)))
     }
 
     fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
@@ -189,22 +206,15 @@ impl ArtAtlas for Art {
 
 pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
     let key = dashboard_base::SourceKey { source_id: "battleplan-art".into(), revision: path.display().to_string() };
-    let source = Arc::new(dashboard_base::Source::open_choosing(key, path.to_owned(), choices, &AtomicBool::new(false)).map_err(|error| format!("Couldn’t open the recording for its art: {error}"))?);
+    let source = Arc::new(dashboard_base::stamps::span("art: recording source", || dashboard_base::Source::open_choosing(key, path.to_owned(), choices, &AtomicBool::new(false))).map_err(|error| format!("Couldn’t open the recording for its art: {error}"))?);
     read_from(source, game, user, cache)
 }
 
 pub fn read_from(source: Arc<dashboard_base::Source>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
     let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
     let content = dashboard_base::products::ContentOptions { options: options.clone(), allow_unverified: true, presentation: Default::default() };
-    let (flags, catalogue) = source.in_scope(|| {
-        let flags = Flags::for_source(&source, &options).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
-        let catalogue = dashboard_base::catalogue::recorded_catalogue(&source, &content).map_err(|error| format!("Couldn’t read the art of the installation: {error}"));
-        (flags, catalogue)
-    });
-    if let (Err(flags_why), Err(art_why)) = (&flags, &catalogue) {
-        return Err(format!("{flags_why}; {art_why}"));
-    }
-    Ok(Arc::new(Installed { source, flags, catalogue, resources: OnceLock::new(), shield: OnceLock::new() }))
+    let flags = source.in_scope(|| dashboard_base::stamps::span("art: flags", || Flags::for_source(&source, &options))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
+    Ok(Arc::new(Installed { source, flags, content, catalogue: OnceLock::new(), resources: OnceLock::new(), shield: OnceLock::new() }))
 }
 
 impl Art {
@@ -356,6 +366,10 @@ mod tests {
             ok(format!("text-icon:{name}:{edge}"), [8, 0, 0, 255])
         }
 
+        fn template(&self, custom: u16, unit: Option<&str>, edge: u32) -> Result<Image, Unavailable> {
+            ok(format!("template:{custom}:{}:{edge}", unit.unwrap_or("-")), [9, 0, 0, 255])
+        }
+
         fn shield(&self, handle: &str) -> Result<Image, Unavailable> {
             ok(format!("shield:{handle}"), [9, 0, 0, 255])
         }
@@ -372,8 +386,11 @@ mod tests {
         let eq_path = dataset::art::equipment(EquipmentIcon::Path("gfx/interface/zz_carbine.png"), "carbine");
         assert_eq!(dispatch(&Stub, &eq_path.handle).unwrap().name, format!("eq-path:gfx/interface/zz_carbine.png:{ICON_EDGE}"));
 
-        let eq_pool = dataset::art::equipment(dataset::art::recorded_equipment_icon(1, 1, b"."), "carbine");
-        assert_eq!(dispatch(&Stub, &eq_pool.handle).unwrap_err().reason, dataset::art::EQUIPMENT_POOL_REASON);
+        let eq_unresolved = dataset::art::equipment(EquipmentIcon::Unresolved("no zz carbine picture"), "carbine");
+        assert_eq!(dispatch(&Stub, &eq_unresolved.handle).unwrap_err().reason, "no zz carbine picture");
+
+        let template = dataset::art::template(121, Some("zz_troopers"), "TR");
+        assert_eq!(dispatch(&Stub, &template.handle).unwrap().name, format!("template:121:zz_troopers:{ICON_EDGE}"));
 
         let unit = dataset::art::unit("zz_troopers", "TR");
         assert_eq!(dispatch(&Stub, &unit.handle).unwrap().name, format!("unit:zz_troopers:{ICON_EDGE}"));
@@ -420,6 +437,7 @@ mod tests {
             "  spriteType = { name = \"GFX_zz_portrait\" texturefile = \"gfx/leaders/zz_portrait.png\" }\n",
             "  spriteType = { name = \"GFX_zz_resources\" texturefile = \"gfx/interface/zz_resources.png\" noOfFrames = 2 }\n",
             "  spriteType = { name = \"GFX_zz_quill_icon\" texturefile = \"gfx/interface/zz_sprite.png\" }\n",
+            "  spriteType = { name = \"GFX_div_templ_7_large\" texturefile = \"gfx/interface/zz_equip.png\" }\n",
             "}\n",
         );
         let gui = concat!(
@@ -511,9 +529,16 @@ mod tests {
         let missing_resource = dispatch(&*loader, &dataset::art::resource("zz_absent", 1, "abs").handle).expect_err("undeclared resource becomes a placeholder");
         assert!(missing_resource.reason.contains("zz_absent"), "{}", missing_resource.reason);
 
-        let unresolved_equipment = dispatch(&*loader, &dataset::art::equipment(dataset::art::recorded_equipment_icon(0, 0, b"GFX_zz_equip"), "eq").handle)
-            .expect_err("hour-dependent fallback equipment becomes a named placeholder");
-        assert_eq!(unresolved_equipment.reason, dataset::art::EQUIPMENT_FALLBACK_REASON);
+        check_shader_sprite(&dataset::art::template(7, Some("zz_troopers"), "tr").handle, [44, 55, 66, 255], "GFX_div_templ_7_large");
+        check_shader_sprite(&dataset::art::template(121, Some("zz_troopers"), "tr").handle, [77, 88, 99, 255], "GFX_unit_zz_troopers_icon_medium");
+        let no_template = dispatch(&*loader, &dataset::art::template(121, Some("zz_absent"), "abs").handle).expect_err("an undeclared custom icon over an undeclared unit is a named placeholder");
+        assert!(no_template.reason.contains("GFX_div_templ_121_large") && no_template.reason.contains("GFX_unit_zz_absent_icon_medium"), "{}", no_template.reason);
+        let no_unit = dispatch(&*loader, &dataset::art::template(121, None, "custom").handle).expect_err("an undeclared custom icon without a unit is a named placeholder");
+        assert!(no_unit.reason.contains("GFX_div_templ_121_large") && no_unit.reason.contains("no priority unit"), "{}", no_unit.reason);
+
+        let unresolved_equipment = dispatch(&*loader, &dataset::art::equipment(EquipmentIcon::Unresolved("no zz equipment picture"), "eq").handle)
+            .expect_err("an unresolved equipment icon becomes a named placeholder");
+        assert_eq!(unresolved_equipment.reason, "no zz equipment picture");
 
         let _ = std::fs::remove_dir_all(&root);
     }

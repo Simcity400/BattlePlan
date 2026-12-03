@@ -1513,6 +1513,18 @@ fn special_projects_name_column_takes_slack_and_never_collapses_to_bare_ellipsis
     assert_eq!(row.spoken.name, full);
     let tip = crate::tooltip(&m, &d.layout, &CardTarget::Row(RowKey::from("sp:1"))).unwrap();
     assert_eq!(tip.title, full);
+
+    let narrow = draw(&kit, &m, 300.0, 260.0);
+    let texts: Vec<String> = placed(&narrow.layout, "sp:1")
+        .marks
+        .iter()
+        .filter_map(|mk| match mk {
+            crate::Mark::Text { text, .. } => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|s| s == "Completed"), "the state stays whole: {texts:?}");
+    assert!(texts.iter().all(|s| !s.ends_with('\u{2026}') || full.split(' ').any(|w| w.starts_with(s.trim_end_matches('\u{2026}')))), "a column is whole or left out, never a fragment; only the title may shorten: {texts:?}");
 }
 
 #[test]

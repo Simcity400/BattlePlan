@@ -21,6 +21,8 @@ pub mod fixtures;
 #[cfg(any(test, feature = "recording"))]
 pub mod live;
 pub mod read;
+#[cfg(any(test, feature = "recording"))]
+pub mod recorded;
 pub mod timelines;
 pub mod writer;
 

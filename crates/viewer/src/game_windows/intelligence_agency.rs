@@ -44,7 +44,7 @@ const OPERATION_TEMPLATE: &str = "operation_view_entry";
 const OPERATION_TARGET_FLAG: &str = "container_operation_info/btn_target_flag";
 const TARGET_FLAG_LAYOUT_INDEX: i32 = i32::MIN;
 const UNBOUND_TARGET_FLAG: &str = "No flag atlas binding is available for this target country.";
-const NOT_RECORDED_VALUE: &str = "n/a";
+const NOT_RECORDED_VALUE: &str = super::DASH;
 const FULL_PREPARATION: i32 = 100_000;
 
 pub(super) const REQUIRED_TABLES: &[TableId] = &[
@@ -352,7 +352,7 @@ fn render_view(
             compose_branches(plan, main_layout, root, &sources, &view)?;
             agents_text(plan, &view);
             compose_operations(plan, main_layout, root, &sources, &view)?;
-            plan.text("crypto_tab_button", &crypto_tab_title(root, localisation), Ok(CRYPTOLOGY_DISABLED.to_owned()));
+            plan.text("crypto_tab_button", &crypto_tab_title(root, localisation), Err(CRYPTOLOGY_DISABLED.to_owned()));
             plan.title = Some(view.agency.name.clone().unwrap_or_else(|| NOT_RECORDED_VALUE.to_owned()));
             plan.read_hour = Some(view.read_hour);
             Ok(())
@@ -365,7 +365,7 @@ fn shown_or(value: &Shown) -> String {
 }
 
 fn not_recorded(title: &str, why: impl Into<String>) -> GameWindowTooltip {
-    GameWindowTooltip { title: title.to_owned(), body: Some(why.into()), detail: None }
+    GameWindowTooltip { title: title.to_owned(), body: None, detail: None, missing: vec![why.into()] }
 }
 
 fn tooltip_at(root: &Element, path: &str, tip: GameWindowTooltip, tooltips: &mut BTreeMap<String, GameWindowTooltip>) {
@@ -596,7 +596,7 @@ fn compose_branches(
             })
         }) else {
             plan.text(&format!("branch:{index}/display"), &title,
-                Ok("Shown in the game's separate upgrades window, which BattlePlan does not have.".to_owned()));
+                Err("Shown in the game's separate upgrades window, which BattlePlan does not have.".to_owned()));
             continue;
         };
         let layout = layout_window(entry, resources, viewport, |instance| {
@@ -613,7 +613,7 @@ fn compose_branches(
             .collect();
         let mut overrides = BTreeMap::new();
         if let Some(button) = find_direct(entry, "background_button") {
-            overrides.insert(button.path.clone(), GameWindowTooltip { title: title.clone(), body: Some(lines.join("\n")), detail: Some(branch.token.clone()) });
+            overrides.insert(button.path.clone(), GameWindowTooltip { title: title.clone(), body: Some(lines.join("\n")), detail: Some(branch.token.clone()), missing: Vec::new() });
         }
         plan.sub_windows.push(ComposedSubWindow {
             before_part: holder.before,
@@ -659,18 +659,15 @@ fn compose_branches(
             let regions = holder.place_regions(place, &pip_holder.place_regions(pip_place, &pip_layout.regions));
             let mut overrides = BTreeMap::new();
             if let (Ok(_), Some(button)) = (&frame, marker) {
-                let body = match &pip_state.level {
-                    Ok(level) => format!("{level} / {}", pip_state.levels),
-                    Err(why) => why.clone(),
+                let (body, missing) = match &pip_state.level {
+                    Ok(level) => (format!("{level} / {}", pip_state.levels), Vec::new()),
+                    Err(why) => (NOT_RECORDED_VALUE.to_owned(), vec![why.clone()]),
                 };
-                overrides.insert(button.path.clone(), GameWindowTooltip { title: name.clone(), body: Some(body), detail: Some(pip_state.token.clone()) });
+                overrides.insert(button.path.clone(), GameWindowTooltip { title: name.clone(), body: Some(body), detail: Some(pip_state.token.clone()), missing });
             }
             if let Err(why) = &frame {
                 let rect = unknown.map(|region| holder.place_regions(place, &pip_holder.place_regions(pip_place, &[region]))[0].rect);
                 plan.placeholder(&path, rect, &format!("{name} level marker"), "its level marker", why);
-                if let Some(text) = plan.text.last_mut() {
-                    (text.value, text.missing) = (Some(why.clone()), None);
-                }
             }
             plan.sub_windows.push(ComposedSubWindow {
                 before_part: holder.before,
@@ -711,12 +708,12 @@ fn compose_operations(
             return Ok(());
         }
         Ok(running) if running.is_empty() => {
-            plan.text("operations", "Running operations", Ok(format!("{NO_RUNNING_OPERATIONS} {STARTABLE_NOT_RECORDED}")));
+            plan.text("operations", "Running operations", Ok(NO_RUNNING_OPERATIONS.to_owned()));
             return Ok(());
         }
         Ok(running) => running,
     };
-    plan.text("operations", "Running operations", Ok(format!("{}. {STARTABLE_NOT_RECORDED}", running.len())));
+    plan.text("operations", "Running operations", Ok(running.len().to_string()));
     let grid = find_direct(root, "agency_operations/operations_grid_container/operations_grid")
         .ok_or_else(|| GameWindowError::refused(format!("Window '{WINDOW_NAME}' has no 'agency_operations/operations_grid_container/operations_grid'.")))?;
     let Some(holder) = holder_for(main_layout, grid) else {
@@ -800,22 +797,22 @@ fn compose_operations(
         let country = target.clone().unwrap_or_else(|_| "Unrecorded target country".to_owned());
         stand_in(OPERATION_TARGET_FLAG, country.clone(), "the target's flag", UNBOUND_TARGET_FLAG);
         if let Some(text) = plan.text.last_mut() {
-            (text.label, text.value, text.missing) = (format!("Target flag for {country}"), Some(UNBOUND_TARGET_FLAG.to_owned()), None);
+            text.label = format!("Target flag for {country}");
         }
         plan.warnings.push(format!("Could not draw the operation target flag for {country}: {UNBOUND_TARGET_FLAG}"));
         let mut overrides = BTreeMap::new();
-        let mut body = format!("Target: {}\nTarget flag for {country}: {UNBOUND_TARGET_FLAG}\n{NETWORK_NOT_RECORDED}", target.unwrap_or_else(|why| why));
+        let mut missing = vec![NETWORK_NOT_RECORDED.to_owned()];
+        let shown_target = target.unwrap_or_else(|why| {
+            missing.push(why);
+            NOT_RECORDED_VALUE.to_owned()
+        });
         for (label, why) in missing_controls {
-            plan.text(&format!("{path}/{label}"), label, Ok(why.clone()));
+            plan.text(&format!("{path}/{label}"), label, Err(why.clone()));
             plan.warnings.push(format!("{name}: {why}"));
-            body.push_str(&format!("\n{why}"));
+            missing.push(why);
         }
         if let Some(background) = find_direct(entry, "operation_bg") {
-            overrides.insert(background.path.clone(), GameWindowTooltip {
-                title: name.clone(),
-                body: Some(body),
-                detail: operation.token.clone(),
-            });
+            overrides.insert(background.path.clone(), GameWindowTooltip { title: name.clone(), body: Some(format!("Target: {shown_target}")), detail: operation.token.clone(), missing });
         }
         if shown_bottom.is_some_and(|bottom| holder.origin[1] + place[1] as f32 >= bottom) {
             below += 1;

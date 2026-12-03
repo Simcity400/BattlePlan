@@ -1,4 +1,4 @@
-use crate::test_support::replay;
+use crate::test_support::written;
 use replay_capture_spool::spool::Record;
 use replay_data::rows::TableId;
 use replay_frame::frame::TableUpdate;
@@ -10,7 +10,7 @@ fn exact_metrics_cli_routes_both_forms_and_refuses_recorded_failure() {
     let path = directory.join("synthetic.battleplan");
     fs::write(
         &path,
-        replay(crate::test_support::allocation_records()).bytes(),
+        written(crate::test_support::allocation_records()).bytes(),
     )
     .unwrap();
     let args = vec![path.into_os_string(), "9".into(), "2".into(), "4".into()];
@@ -26,7 +26,7 @@ fn exact_metrics_cli_routes_both_forms_and_refuses_recorded_failure() {
             };
         }
     }
-    fs::write(Path::new(&args[0]), replay(failed).bytes()).unwrap();
+    fs::write(Path::new(&args[0]), written(failed).bytes()).unwrap();
     assert!(
         crate::recording::command(args)
             .unwrap_err()

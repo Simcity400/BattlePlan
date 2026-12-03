@@ -5,7 +5,7 @@ use std::{
 };
 
 use content_reader_save::{Save, production};
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{Hour, rows::CountryRow, rows::ProductionLineRow, rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
 
@@ -34,7 +34,7 @@ pub fn compare(
     let mut complete = report.attempt("ProductionLines", |report| {
         compare_lines(frame, saved, links, report)
     });
-    if daily_read(&frame.metrics, TableId::ProductionLineModifiers) {
+    if daily_read(frame, TableId::ProductionLineModifiers) {
         complete &= report.attempt("ProductionLineModifiers", |report| {
             compare_modifiers(frame, &saved.production, links, report)
         });

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use scene_marks::{Key, Rect, Stamp};
 use widget_core::date::format_day;
-use widget_core::fit::{Priority, Slot, allocate, sample_widest_with};
+use widget_core::fit::sample_widest_with;
 use widget_core::model::{Cell, RowKey, Table};
 use widget_core::stamp::{At, row_stamp, unchanged};
 use widget_core::{Ctx, ListState, Look, Previous, Rows};
@@ -72,7 +72,6 @@ pub struct Geo {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Measured {
-    title: f32,
     date: f32,
     figure: f32,
     state: f32,
@@ -137,29 +136,19 @@ impl Geo {
         let date_desired = if measured.date > 0.0 { measured.date.ceil().clamp(st.date_width, st.date_max_width) } else { st.date_width };
         let figure_desired = if measured.figure > 0.0 { measured.figure.ceil().min(st.figure_width) } else { st.figure_width };
         let state_desired = if measured.state > 0.0 { measured.state.ceil().min(state_cap) } else { state_cap };
-        let slots = [
-            Slot { min: st.title_min, desired: measured.title.ceil().max(st.title_min), max: flex, priority: Priority::Primary, grow: true },
-            if date_on {
-                Slot { min: st.date_width, desired: date_desired, max: st.date_max_width, priority: Priority::Secondary, grow: false }
+        let mut room = (flex - st.title_min).max(0.0);
+        let mut whole = |on: bool, desired: f32| {
+            let desired = desired.ceil();
+            if on && desired <= room {
+                room -= desired;
+                desired
             } else {
-                Slot { min: 0.0, desired: 0.0, max: 0.0, priority: Priority::Secondary, grow: false }
-            },
-            if figure_on {
-                Slot { min: st.figure_min_width, desired: figure_desired, max: st.figure_width, priority: Priority::Secondary, grow: false }
-            } else {
-                Slot { min: 0.0, desired: 0.0, max: 0.0, priority: Priority::Secondary, grow: false }
-            },
-            if state_on {
-                Slot { min: st.state_min_width, desired: state_desired, max: state_cap, priority: Priority::Secondary, grow: false }
-            } else {
-                Slot { min: 0.0, desired: 0.0, max: 0.0, priority: Priority::Secondary, grow: false }
-            },
-        ];
-        let mut allocated = allocate(flex, &slots).into_iter();
-        let _title_alloc = allocated.next().unwrap_or(0.0);
-        let date_alloc = allocated.next().unwrap_or(0.0).round();
-        let figure_alloc = allocated.next().unwrap_or(0.0).round();
-        let state_alloc = allocated.next().unwrap_or(0.0).round();
+                0.0
+            }
+        };
+        let state_alloc = whole(state_on, state_desired);
+        let date_alloc = whole(date_on, date_desired);
+        let figure_alloc = whole(figure_on, figure_desired);
 
         let mut left = x0;
         let date = (date_on && date_alloc > 0.0 && left + date_alloc <= x1).then(|| {
@@ -388,24 +377,6 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
     if items.is_empty() {
         return Measured::default();
     }
-    let title_style = cx.ty(if spec.strong { st.title_strong_font } else { st.title_font });
-    let sub_style = cx.ty(st.sub_font);
-    let title = sample_widest_with(
-        &items,
-        sample,
-        |&i| {
-            let tl = cell(t, i, cols.title).text().and_then(words).map_or(0, str::len);
-            let sl = cell(t, i, cols.sub).text().and_then(words).map_or(0, str::len);
-            tl.max(sl)
-        },
-        |&i| {
-            let tw = cell(t, i, cols.title).text().and_then(words).map_or(0.0, |s| cx.text.width(s, &title_style));
-            let sw = cell(t, i, cols.sub).text().and_then(words).map_or(0.0, |s| {
-                cx.text.width(s, &sub_style) + if cell(t, i, cols.sub_art).art().is_some() { st.sub_flag_w + st.sub_flag_gap } else { 0.0 }
-            });
-            tw.max(sw)
-        },
-    );
     let date = if spec.date {
         let date_style = cx.ty(st.date_font);
         sample_widest_with(
@@ -466,7 +437,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, has_figure: bool, cx: &Ctx<'_
     } else {
         0.0
     };
-    Measured { title, date, figure, state }
+    Measured { date, figure, state }
 }
 
 fn height_of(t: &Table, cols: &Cols, i: usize, row_kind: RowKind, spec: &CardSpec, geo: &Geo, cx: &Ctx<'_>) -> f32 {

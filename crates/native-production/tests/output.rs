@@ -6,7 +6,7 @@ use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal,
 use dataset::level::RECORDED;
 use dataset::stream::Reading;
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Facts, Identities, Identity, NAME, Names, Registration, State};
+use dataset::{Dataset, Facts, Fold, Hour, Identities, Identity, Instance, NAME, Names, Registration, State};
 use native_production::{losses, losses_view, produced, produced_view, stockpile, stockpile_view};
 use replay_data::rows::{
     CountryAppearanceRow, CountryLinkRow, EquipmentDestructionCause, EquipmentDomain, EquipmentLossCoverageRow, EquipmentLossTotalRow, LexicalTokenRow, LogisticsEquipmentRow, ProducedValueRow,
@@ -553,7 +553,7 @@ fn production_stockpile_stored_bytes_and_version_pin() {
     let reg = Registration::Chain(&stockpile::DATASET);
     let inst = stockpile::STOCKPILE.instance(stockpile::STOCKPILE.defaults());
     bake::testing::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "8164 bytes e4bc718637ab379ee52534d4b78eb99c0ff9e09ffb25d14d6c5d46f5ac778f39");
+    bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "8105 bytes 4044016642f772d65f695171dc43b9ac177287592948616b461c64400e1e4886");
 }
 
 #[test]
@@ -578,4 +578,102 @@ fn production_losses_combat_log_stored_bytes_and_version_pin() {
     bake::carried::check_dataset(&campaign, reg, &inst, &cuts).unwrap();
     bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
     bake::testing::assert_pin(&campaign, reg, &inst, &cuts, 1, "12055 bytes 7c67b86ab7dc05d2126f57a99917848a8d0ccd038d645e34ca4df34077dbff18");
+}
+
+thread_local! {
+    static HAND_OVER: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+struct HandedOver {
+    instance: Instance,
+    facts: Facts,
+    inner: Box<dyn Fold>,
+    at: Option<i32>,
+    ledger: BTreeMap<u128, Vec<u8>>,
+}
+
+impl Fold for HandedOver {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if self.at.is_none_or(|hour| hour == at.hour) {
+            let mut records = Vec::new();
+            assert!(self.inner.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "production.losses hands over its state");
+            self.inner = (losses::DATASET.open)(&self.instance, &self.facts);
+            self.inner.import(&records).unwrap_or_else(|why| panic!("hour {}: {why}", at.hour));
+        }
+        self.inner.hour(at);
+        let mut exported = BTreeMap::new();
+        self.inner.export(&mut |key, bytes| {
+            exported.insert(key, bytes.to_vec());
+        });
+        let mut changed = Vec::new();
+        if self.inner.changed(&mut |key, bytes| changed.push((key, bytes.map(<[u8]>::to_vec)))) {
+            for (key, bytes) in changed {
+                match bytes {
+                    Some(bytes) => self.ledger.insert(key, bytes),
+                    None => self.ledger.remove(&key),
+                };
+            }
+            assert!(self.ledger == exported, "hour {}: the records the fold says changed do not carry its state forward", at.hour);
+        }
+        self.ledger = exported;
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.inner.gap(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.inner.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.inner.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.inner.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.inner.shown()
+    }
+}
+
+fn handed_over(at: Option<i32>) -> Registration {
+    HAND_OVER.with(|hour| hour.set(at));
+    let dataset: &'static Dataset = Box::leak(Box::new(Dataset {
+        descriptor: losses::DATASET.descriptor,
+        inputs: losses::DATASET.inputs,
+        stored: losses::DATASET.stored,
+        seed: losses::DATASET.seed,
+        series: losses::DATASET.series,
+        open: |instance, facts| Box::new(HandedOver { instance: instance.clone(), facts: facts.clone(), inner: (losses::DATASET.open)(instance, facts), at: HAND_OVER.with(std::cell::Cell::get), ledger: BTreeMap::new() }),
+    }));
+    Registration::Chain(dataset)
+}
+
+fn losses_by_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<State> {
+    match bake::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
+        bake::shapes::Hours::Chain(states) => states,
+        _ => panic!("production.losses folds a table chain"),
+    }
+}
+
+#[test]
+fn production_losses_folds_what_each_hour_changed_to_the_table_a_whole_rebuild_gives_and_continues_after_a_hand_over() {
+    let campaign = output_campaign();
+    for source in ["destruction", "combat-log"] {
+        let instance = losses::LOSSES.instance(losses::LOSSES.params([("source", source)]).unwrap());
+        let unbroken = losses_by_hour(&campaign, Registration::Chain(&losses::DATASET), &instance);
+        let whole = losses_by_hour(&campaign, handed_over(None), &instance);
+        for ((hour, kept), rebuilt) in campaign.hours().zip(&unbroken).zip(&whole) {
+            assert!(kept == rebuilt, "{source} at hour {hour}: the fold differs from one rebuilt whole from its handed-over state");
+        }
+        for at in campaign.hours() {
+            let resumed = losses_by_hour(&campaign, handed_over(Some(at)), &instance);
+            for ((hour, kept), continued) in campaign.hours().zip(&unbroken).zip(&resumed) {
+                assert!(kept == continued, "{source}: handed over at hour {at}, the fold differs at hour {hour}");
+            }
+        }
+    }
 }

@@ -102,9 +102,10 @@ fn bits(scalar: &Scalar<'_>) -> u64 {
 }
 
 fn sampled_hour(sampled: Option<Sampled>) -> Option<Hour> {
-    sampled.map(|sampled| match sampled {
-        Sampled::Hour(hour) => hour,
-        Sampled::PerOwner { at, .. } => at,
+    sampled.and_then(|sampled| match sampled {
+        Sampled::Hour(hour) => Some(hour),
+        Sampled::Unread => None,
+        Sampled::PerOwner { at, .. } => Some(at),
     })
 }
 

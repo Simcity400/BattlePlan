@@ -146,6 +146,7 @@ impl Driver {
                 Action::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
             Action::Scratch(folder) => shell.set_scratch(folder),
                 Action::FinishBudget(millis) => shell.finish_within(std::time::Duration::from_millis(millis)),
+                Action::AnswerWait(millis) => shell.answer_within(std::time::Duration::from_millis(millis)),
                 Action::Say(text) => crate::script::say(&text)?,
                 Action::WaitInput => crate::script::wait_input()?,
                 Action::FailWrites(writes) => shell.fail_writes(writes),

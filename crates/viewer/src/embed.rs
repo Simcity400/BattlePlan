@@ -11,6 +11,10 @@ use std::{
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
+pub fn omitted(replay: &replay::campaign::Replay) -> Option<&'static str> {
+    replay_data::scope::omits(replay.capture_mode)
+}
+
 pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }

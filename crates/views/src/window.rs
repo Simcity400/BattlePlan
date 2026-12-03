@@ -5,6 +5,8 @@ use dataset::chart_read::{self, Read};
 use dataset::level::{Held, RECORDED};
 use dataset::stream::Record;
 
+use crate::series::Kept;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Scope {
     pub trailing: Option<u32>,
@@ -60,6 +62,59 @@ impl Log {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Opened {
+    through: Option<i32>,
+    entered: Vec<u64>,
+    keys: BTreeMap<u64, Vec<(i32, Held)>>,
+    recorded: Vec<(i32, Held)>,
+}
+
+impl Opened {
+    pub(crate) fn of(read: &Read, gains: &[(i32, Gain)]) -> Opened {
+        let mut opened = Opened::default();
+        opened.enter(read);
+        opened.fold(gains);
+        opened
+    }
+
+    fn enter(&mut self, read: &Read) -> u64 {
+        self.entered = read.entered.keys().copied().filter(|key| *key != RECORDED).collect();
+        read.entered.len() as u64
+    }
+
+    fn fold(&mut self, gains: &[(i32, Gain)]) -> u64 {
+        let mut rows = 0;
+        for (_, gain) in gains {
+            let Gain::Series(chart_read::Gain::Hour { hour, changes }) = gain else { continue };
+            rows += changes.len() as u64;
+            if let Some((_, held)) = changes.iter().find(|(key, _)| *key == RECORDED) {
+                self.recorded.push((*hour, held.clone()));
+            }
+            for (key, held) in changes.iter().filter(|(key, _)| *key != RECORDED) {
+                self.keys.entry(*key).or_default().push((*hour, held.clone()));
+            }
+        }
+        rows
+    }
+
+    pub(crate) fn entered(&self) -> &[u64] {
+        &self.entered
+    }
+
+    pub(crate) fn changed(&self, hour: i32) -> impl Iterator<Item = u64> + '_ {
+        self.keys.iter().filter(move |(_, changes)| changes.first().is_some_and(|(at, _)| *at <= hour)).map(|(key, _)| *key)
+    }
+
+    pub(crate) fn changes(&self, key: u64, hour: i32) -> &[(i32, Held)] {
+        self.keys.get(&key).map_or(&[][..], |changes| &changes[..changes.partition_point(|(at, _)| *at <= hour)])
+    }
+
+    pub(crate) fn recorded(&self, hour: i32) -> &[(i32, Held)] {
+        &self.recorded[..self.recorded.partition_point(|(at, _)| *at <= hour)]
+    }
+}
+
 #[derive(Debug)]
 pub struct Window {
     pub base: Base,
@@ -67,11 +122,43 @@ pub struct Window {
     pub read: i32,
     log: Mutex<Log>,
     values: Mutex<Vec<(i32, Values)>>,
+    kept: Option<Arc<Kept>>,
+    opened: Mutex<Opened>,
 }
 
 impl Window {
     pub fn new(base: Base, first: i32, read: i32, gains: Vec<(i32, Gain)>) -> Arc<Window> {
-        Arc::new(Window { base, first, read, log: Mutex::new(Log { through: read, gains: Arc::new(gains), later: Vec::new() }), values: Mutex::new(Vec::new()) })
+        Arc::new(Window::made(base, first, read, gains, None))
+    }
+
+    pub fn keeping(base: Base, first: i32, read: i32, gains: Vec<(i32, Gain)>, kept: Arc<Kept>) -> Arc<Window> {
+        Arc::new(Window::made(base, first, read, gains, Some(kept)))
+    }
+
+    fn made(base: Base, first: i32, read: i32, gains: Vec<(i32, Gain)>, kept: Option<Arc<Kept>>) -> Window {
+        Window { base, first, read, log: Mutex::new(Log { through: read, gains: Arc::new(gains), later: Vec::new() }), values: Mutex::new(Vec::new()), kept, opened: Mutex::new(Opened::default()) }
+    }
+
+    pub fn kept(&self) -> Option<&Arc<Kept>> {
+        self.kept.as_ref()
+    }
+
+    pub(crate) fn opened<R>(&self, read: &Read, hour: i32, f: impl FnOnce(&Opened) -> R) -> R {
+        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        let (through, gains) = self.snapshot(hour);
+        let mut rows = 0;
+        if opened.through.is_none() {
+            rows += opened.enter(read);
+        }
+        let (after, reach) = (opened.through, hour.min(through));
+        if after.is_none_or(|at| at < reach) {
+            rows += opened.fold(between(&gains, after, reach));
+            opened.through = Some(reach);
+        }
+        if let Some(kept) = &self.kept {
+            kept.count(rows);
+        }
+        f(&*opened)
     }
 
     pub fn shift(&self) -> u32 {

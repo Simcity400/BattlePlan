@@ -10,8 +10,8 @@ use timeline::Quality;
 use views::{Scope, Slice};
 
 use crate::core::{Content, Delivery, Found, Request, Wanted};
-pub use crate::windows::Coverage;
-use crate::windows::{Closed, Line, Series};
+pub use crate::windows::{Buckets, Coverage, Shut};
+use crate::windows::{FromRecording, Line, Series, Stock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
@@ -95,7 +95,7 @@ pub struct Live {
     registered: fn(&str) -> Option<Registration>,
     series: SeriesOf,
     folded: Mutex<Vec<dataset::live::States>>,
-    windows: Mutex<Vec<((Instance, u32), Closed)>>,
+    windows: Mutex<Vec<((Instance, u32), Stock)>>,
     work: Mutex<()>,
 }
 
@@ -201,15 +201,15 @@ impl Live {
         out
     }
 
-    fn take_closed(&self, instance: &Instance, shift: u32) -> Closed {
+    fn take_stock(&self, instance: &Instance, shift: u32) -> Stock {
         let mut held = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
         held.iter().position(|((kept, at), _)| kept == instance && *at == shift).map(|at| held.remove(at).1).unwrap_or_default()
     }
 
-    fn put_closed(&self, instance: Instance, shift: u32, closed: Closed) {
+    fn put_stock(&self, instance: Instance, shift: u32, stock: Stock) {
         let mut held = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
         held.retain(|((kept, at), _)| !(*kept == instance && *at == shift));
-        held.push(((instance, shift), closed));
+        held.push(((instance, shift), stock));
         if held.len() > WINDOWS_KEPT {
             held.remove(0);
         }
@@ -243,17 +243,18 @@ impl Live {
                 let series = Series::of(stream, &series, &ask.instance);
                 let span = self.recorded.span();
                 let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
-                let mut held = self.take_closed(&ask.instance, shift);
+                let mut stock = self.take_stock(&ask.instance, shift);
                 let mut charted = Err(Refusal::Cancelled);
                 self.recorded.scoped(&mut || {
                     let line = Line { recording: self.recorded.recording(), stretches: self.recorded.stretches(), span, facts: self.recorded.facts() };
-                    charted = match crate::windows::chart(&line, &series, &ask.scope, ask.at.hour, &mut held, &going) {
+                    let mut source = FromRecording { line, series: &series };
+                    charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
                         Ok(Some(charted)) => Ok(charted),
                         Ok(None) => Err(Refusal::Cancelled),
                         Err(why) => Err(refused(UNREADABLE, why)),
                     };
                 });
-                self.put_closed(ask.instance.clone(), shift, held);
+                self.put_stock(ask.instance.clone(), shift, stock);
                 let charted = charted?;
                 let frontier = self.recorded.frontier();
                 Ok(WindowAnswer {

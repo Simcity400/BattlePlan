@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use app_state::app::{App, AppEvent};
 use app_state::frame::{Frames, FramesEvent, Popover};
-use app_state::layout::{Change, OptionEntry, OptionKind, OptionValue, PageId, Placement, PlacementId, TimeKind, TimeMode, ViewEntry, ViewRef};
+use app_state::layout::{Change, OptionEntry, OptionKind, OptionValue, PageId, PickerTarget, Placement, PlacementId, PresetEntry, TimeKind, TimeMode, ViewEntry, ViewRef};
 use app_state::pages::{PageTask, PagesEvent, Panel, SaveAs, Shift};
 use app_state::playback::{PlaybackEvent, Speed};
 use egui::{Color32, CornerRadius, Id, Order, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
@@ -65,6 +65,118 @@ pub fn picker_groups<'a>(catalogue: &'a app_state::layout::Catalogue, query: &st
         match groups.iter_mut().find(|(group, _)| *group == entry.category) {
             Some((_, entries)) => entries.push(entry),
             None => groups.push((entry.category.as_str(), vec![entry])),
+        }
+    }
+    groups
+}
+
+#[derive(Clone, Copy)]
+enum CatalogueCard<'a> {
+    View(&'a ViewEntry),
+    Preset(&'a PresetEntry),
+}
+
+impl<'a> CatalogueCard<'a> {
+    fn matches_target(self, target: &PickerTarget) -> bool {
+        match (self, target) {
+            (CatalogueCard::View(entry), PickerTarget::View(view)) => entry.view == *view,
+            (CatalogueCard::Preset(preset), PickerTarget::Preset(id)) => preset.id == *id,
+            _ => false,
+        }
+    }
+
+    fn same(self, other: CatalogueCard<'_>) -> bool {
+        match (self, other) {
+            (CatalogueCard::View(a), CatalogueCard::View(b)) => a.view == b.view,
+            (CatalogueCard::Preset(a), CatalogueCard::Preset(b)) => a.id == b.id,
+            _ => false,
+        }
+    }
+
+    fn view_ref(self) -> &'a ViewRef {
+        match self {
+            CatalogueCard::View(entry) => &entry.view,
+            CatalogueCard::Preset(preset) => &preset.view,
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            CatalogueCard::View(entry) => view_name(entry),
+            CatalogueCard::Preset(preset) => preset.title.clone(),
+        }
+    }
+
+    fn heading(self) -> &'a str {
+        match self {
+            CatalogueCard::View(entry) => &entry.title,
+            CatalogueCard::Preset(preset) => &preset.title,
+        }
+    }
+
+    fn category(self) -> &'a str {
+        match self {
+            CatalogueCard::View(entry) => &entry.category,
+            CatalogueCard::Preset(preset) => &preset.category,
+        }
+    }
+
+    fn matches_query(self, query: &str) -> bool {
+        match self {
+            CatalogueCard::View(entry) => matches(entry, query),
+            CatalogueCard::Preset(preset) => {
+                let query = query.trim().to_lowercase();
+                query.is_empty() || preset.title.to_lowercase().contains(&query) || preset.category.to_lowercase().contains(&query)
+            }
+        }
+    }
+
+    fn placed_count(self, catalogue: &app_state::layout::Catalogue, placed: &[Placement]) -> usize {
+        match self {
+            CatalogueCard::View(entry) => placed.iter().filter(|placement| catalogue.matches_view_entry(placement, &entry.view)).count(),
+            CatalogueCard::Preset(preset) => placed.iter().filter(|placement| preset.matches(placement)).count(),
+        }
+    }
+
+    fn pick_event(self) -> PagesEvent {
+        match self {
+            CatalogueCard::View(entry) => PagesEvent::Pick(entry.view.clone()),
+            CatalogueCard::Preset(preset) => PagesEvent::PickPreset(preset.id.clone()),
+        }
+    }
+
+    fn add_event(self) -> PagesEvent {
+        match self {
+            CatalogueCard::View(entry) => PagesEvent::Add(entry.view.clone()),
+            CatalogueCard::Preset(preset) => PagesEvent::AddPreset(preset.id.clone()),
+        }
+    }
+}
+
+fn picker_cards<'a>(catalogue: &'a app_state::layout::Catalogue, query: &str) -> Vec<(&'a str, Vec<CatalogueCard<'a>>)> {
+    let mut groups: Vec<(&str, Vec<CatalogueCard<'a>>)> = Vec::new();
+    let mut emitted = vec![false; catalogue.presets.len()];
+    let mut push = |category: &'a str, card: CatalogueCard<'a>| {
+        if !card.matches_query(query) {
+            return;
+        }
+        match groups.iter_mut().find(|(group, _)| *group == category) {
+            Some((_, entries)) => entries.push(card),
+            None => groups.push((category, vec![card])),
+        }
+    };
+    for entry in &catalogue.views {
+        push(entry.category.as_str(), CatalogueCard::View(entry));
+        for (idx, preset) in catalogue.presets.iter().enumerate() {
+            if !emitted[idx] && preset.view == entry.view && preset.category == entry.category {
+                emitted[idx] = true;
+                push(preset.category.as_str(), CatalogueCard::Preset(preset));
+            }
+        }
+    }
+    for (idx, preset) in catalogue.presets.iter().enumerate() {
+        if !emitted[idx] {
+            push(preset.category.as_str(), CatalogueCard::Preset(preset));
         }
     }
     groups
@@ -545,7 +657,7 @@ fn naming_modal(ctx: &egui::Context, kit: &Kit, app: &App, name: &str, acts: &mu
     }
 }
 
-fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Option<&ViewRef>, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
+fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Option<&PickerTarget>, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let viewport = ctx.content_rect();
     let inset = c.catalogue_inset + c.catalogue_inset;
@@ -563,27 +675,26 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
         filter = CatalogueFilter::All;
     }
 
-    let placed_views: Vec<&ViewRef> = match editing(app) {
-        Some((draft, _)) => draft.iter().map(|p| &p.view).collect(),
-        None => app.pages().document().shown().layout().placements.iter().map(|p| &p.view).collect(),
+    let placed: &[Placement] = match editing(app) {
+        Some((draft, _)) => draft,
+        None => &app.pages().document().shown().layout().placements,
     };
-    let placed_count = |view: &ViewRef| placed_views.iter().filter(|placed| **placed == view).count();
     let catalogue = app.pages().catalogue();
-    let all_groups = picker_groups(catalogue, "");
-    let filtered_groups = picker_groups(catalogue, query);
+    let all_groups = picker_cards(catalogue, "");
+    let filtered_groups = picker_cards(catalogue, query);
     let total_matching: usize = filtered_groups.iter().map(|(_, entries)| entries.len()).sum();
-    let on_page_matching: usize = filtered_groups.iter().flat_map(|(_, entries)| entries.iter()).filter(|entry| placed_count(&entry.view) > 0).count();
-    let visible: Vec<&ViewEntry> = filtered_groups
+    let on_page_matching: usize = filtered_groups.iter().flat_map(|(_, entries)| entries.iter()).filter(|entry| entry.placed_count(catalogue, placed) > 0).count();
+    let visible: Vec<CatalogueCard<'_>> = filtered_groups
         .iter()
         .flat_map(|(group, entries)| match &filter {
             CatalogueFilter::All => entries.clone(),
-            CatalogueFilter::OnPage => entries.iter().copied().filter(|entry| placed_count(&entry.view) > 0).collect(),
+            CatalogueFilter::OnPage => entries.iter().copied().filter(|entry| entry.placed_count(catalogue, placed) > 0).collect(),
             CatalogueFilter::Category(cat) if cat == group => entries.clone(),
             CatalogueFilter::Category(_) => Vec::new(),
         })
         .collect();
     let selected_entry = chosen
-        .and_then(|view| visible.iter().copied().find(|entry| &entry.view == view))
+        .and_then(|target| visible.iter().copied().find(|entry| entry.matches_target(target)))
         .or_else(|| visible.first().copied());
 
     let mut close_now = false;
@@ -679,16 +790,16 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
                         for row_entries in visible.chunks(cols) {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = c.catalogue_card_gap;
-                                for entry in row_entries {
-                                    let why = unavailable.get(&entry.view).map(String::as_str);
-                                    let is_selected = selected_entry.is_some_and(|sel| sel.view == entry.view);
-                                    let count = placed_count(&entry.view);
+                                for &entry in row_entries {
+                                    let why = unavailable.get(entry.view_ref()).map(String::as_str);
+                                    let is_selected = selected_entry.is_some_and(|sel| sel.same(entry));
+                                    let count = entry.placed_count(catalogue, placed);
                                     let (picked, added) = catalogue_card(ui, kit, entry, count, is_selected, why, Vec2::new(card_w, c.catalogue_card_height));
                                     if picked {
-                                        acts.push(pages(PagesEvent::Pick(entry.view.clone())));
+                                        acts.push(pages(entry.pick_event()));
                                     }
                                     if added && why.is_none() {
-                                        acts.push(pages(PagesEvent::Add(entry.view.clone())));
+                                        acts.push(pages(entry.add_event()));
                                     }
                                 }
                             });
@@ -702,7 +813,7 @@ fn catalogue_modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chose
                     let det_rect = ui.max_rect();
                     ui.painter().line_segment([egui::pos2(det_rect.left(), det_rect.top()), egui::pos2(det_rect.left(), det_rect.bottom())], Stroke::new(c.control_stroke, kit.ink(c.divider_line)));
                     egui::Frame::new().inner_margin(Kit::insets(c.catalogue_section_pad_x, c.catalogue_section_pad_x, 0.0, c.catalogue_section_pad_x)).show(ui, |ui| {
-                        catalogue_details(ui, kit, selected_entry, unavailable, acts);
+                        catalogue_details(ui, kit, catalogue, selected_entry, unavailable, acts);
                     });
                 });
             }
@@ -798,13 +909,14 @@ fn catalogue_rail_row(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, count: us
     response
 }
 
-fn catalogue_card(ui: &mut Ui, kit: &Kit, entry: &ViewEntry, placed: usize, selected: bool, unavailable: Option<&str>, size: Vec2) -> (bool, bool) {
+fn catalogue_card(ui: &mut Ui, kit: &Kit, entry: CatalogueCard<'_>, placed: usize, selected: bool, unavailable: Option<&str>, size: Vec2) -> (bool, bool) {
     let c = &kit.c;
     let enabled = unavailable.is_none();
     let (rect, response) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let label = entry.label();
     let accessible = match unavailable {
-        Some(_) => format!("{} · {NOT_AVAILABLE}", view_name(entry)),
-        None => view_name(entry),
+        Some(_) => format!("{label} · {NOT_AVAILABLE}"),
+        None => label.clone(),
     };
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(WidgetType::Button, enabled, accessible.as_str());
@@ -829,10 +941,9 @@ fn catalogue_card(ui: &mut Ui, kit: &Kit, entry: &ViewEntry, placed: usize, sele
     let tile_rect = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + c.catalogue_pad + f32::midpoint(c.catalogue_card_tile_size, 0.0)), Vec2::splat(c.catalogue_card_tile_size));
     ui.painter().rect_filled(tile_rect, kit.radius(c.chip_radius), kit.ink(c.row_selected_band).gamma_multiply(alpha));
     let icon_rect = egui::Rect::from_center_size(tile_rect.center(), Vec2::splat(c.catalogue_card_icon_size));
-    let icon = crate::catalogue::icon(&entry.view);
+    let icon = crate::catalogue::icon(entry.view_ref());
     icons::paint(ui.painter(), icon_rect, icon, kit.ink(c.primary_band).gamma_multiply(alpha));
 
-    let label = view_name(entry);
     let title_ink = kit.ink(c.overlay_ink).gamma_multiply(alpha);
     let mut job = egui::text::LayoutJob::single_section(label, crate::style::text_format(&kit.tokens, TypeRole::LabelStrong, title_ink));
     job.wrap.max_width = (rect.width() - c.catalogue_card_pad_x - c.catalogue_card_pad_x).max(c.catalogue_card_text_min_width);
@@ -861,7 +972,7 @@ fn catalogue_card(ui: &mut Ui, kit: &Kit, entry: &ViewEntry, placed: usize, sele
     if enabled && (hovered || selected) {
         let add_rect = egui::Rect::from_min_size(egui::pos2(rect.right() - c.catalogue_quick_add_size - c.menu_item_gap, rect.top() + c.menu_item_gap), Vec2::splat(c.catalogue_quick_add_size));
         let add_resp = ui.interact(add_rect, response.id.with("quick add"), Sense::click());
-        add_resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Add {}", entry.title)));
+        add_resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Add {}", entry.heading())));
         if add_resp.hovered() {
             ui.painter().rect_filled(add_rect, kit.radius(c.chip_radius), kit.ink(c.button_press_band));
         }
@@ -877,7 +988,7 @@ fn catalogue_card(ui: &mut Ui, kit: &Kit, entry: &ViewEntry, placed: usize, sele
     (picked, added)
 }
 
-fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
+fn catalogue_details(ui: &mut Ui, kit: &Kit, catalogue: &app_state::layout::Catalogue, entry: Option<CatalogueCard<'_>>, unavailable: &BTreeMap<ViewRef, String>, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let Some(entry) = entry else {
         ui.centered_and_justified(|ui| {
@@ -885,8 +996,8 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavaila
         });
         return;
     };
-    let why = unavailable.get(&entry.view);
-    let icon = crate::catalogue::icon(&entry.view);
+    let why = unavailable.get(entry.view_ref());
+    let icon = crate::catalogue::icon(entry.view_ref());
     let avail_w = ui.available_width();
     let preview_h = c.catalogue_preview_max_height.min((ui.available_height() - c.catalogue_preview_max_height).max(c.catalogue_preview_min_height));
     let (preview_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, preview_h), Sense::hover());
@@ -894,28 +1005,34 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavaila
     ui.painter().rect_stroke(preview_rect, kit.radius(c.control_radius), Stroke::new(c.control_stroke, kit.ink(c.divider_line)), StrokeKind::Inside);
     let big_icon = egui::Rect::from_center_size(egui::pos2(preview_rect.center().x, preview_rect.center().y - c.catalogue_pad), Vec2::splat(c.catalogue_preview_icon_size));
     icons::paint(ui.painter(), big_icon, icon, kit.ink(c.overlay_quiet_ink));
-    let preview_note = ui.painter().layout_no_wrap(view_name(entry), kit.font(TypeRole::Label), kit.ink(c.overlay_quiet_ink));
+    let preview_note = ui.painter().layout_no_wrap(entry.label(), kit.font(TypeRole::Label), kit.ink(c.overlay_quiet_ink));
     ui.painter().galley(egui::pos2(preview_rect.center().x - f32::midpoint(preview_note.size().x, 0.0), big_icon.bottom() + c.catalogue_search_gap), preview_note, kit.ink(c.overlay_quiet_ink));
 
     ui.add_space(c.catalogue_details_title_gap);
-    kit_ui::heading(ui, kit, &entry.title);
+    kit_ui::heading(ui, kit, entry.heading());
     ui.add_space(c.popover_gap);
-    let scope_tag = if entry.times.contains(&TimeKind::Range) { "Over time" } else { "One moment" };
-    let country_tag = if entry.options.iter().any(|opt| opt.kind == OptionKind::Countries) {
-        Some("Several countries")
-    } else if entry.options.iter().any(|opt| opt.kind == OptionKind::Country) {
-        Some("One country")
-    } else {
-        None
-    };
+    let view_entry = catalogue.view(entry.view_ref());
+    let scope_tag = if view_entry.is_some_and(|view| view.times.contains(&TimeKind::Range)) { "Over time" } else { "One moment" };
+    let country_tag = view_entry.and_then(|view| {
+        if view.options.iter().any(|opt| opt.kind == OptionKind::Countries) {
+            Some("Several countries")
+        } else if view.options.iter().any(|opt| opt.kind == OptionKind::Country) {
+            Some("One country")
+        } else {
+            None
+        }
+    });
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(c.popover_gap);
-        detail_tag(ui, kit, &entry.category, true);
+        detail_tag(ui, kit, entry.category(), true);
         detail_tag(ui, kit, scope_tag, false);
         if let Some(tag) = country_tag {
             detail_tag(ui, kit, tag, false);
         }
-        if let Some(view) = crate::catalogue::find(&entry.view).filter(|v| !v.label.is_empty()) {
+        if matches!(entry, CatalogueCard::Preset(_)) {
+            detail_tag(ui, kit, "Preset", false);
+        }
+        if let Some(view) = crate::catalogue::find(entry.view_ref()).filter(|v| !v.label.is_empty()) {
             detail_tag(ui, kit, view.label, false);
         }
     });
@@ -941,7 +1058,7 @@ fn catalogue_details(ui: &mut Ui, kit: &Kit, entry: Option<&ViewEntry>, unavaila
     icons::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(start_x + f32::midpoint(c.popover_icon_slot, 0.0), btn_rect.center().y), Vec2::splat(c.popover_icon_slot)), Icon::Plus, ink);
     ui.painter().galley(egui::pos2(start_x + c.popover_icon_slot + c.popover_gap, btn_rect.center().y - f32::midpoint(text_galley.size().y, 0.0)), text_galley, ink);
     if can && btn_resp.clicked() {
-        acts.push(pages(PagesEvent::Add(entry.view.clone())));
+        acts.push(pages(entry.add_event()));
     }
 }
 
@@ -1922,9 +2039,9 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
             let pin_text = match &bounds {
                 Some(b) if b.contains(hour) => {
                     if b.gap_at(hour).is_some() {
-                        format!("Holding {} (not recorded)", widget_core::date::format_date_time(hour))
+                        format!("Pinned to {} · {}", widget_core::date::format_date_time(hour), crate::missing::RECORDING_GAP)
                     } else {
-                        format!("Holding {}", widget_core::date::format_date_time(hour))
+                        format!("Pinned to {}", widget_core::date::format_date_time(hour))
                     }
                 }
                 _ => dashboard_engine::PINNED_OUTSIDE.to_owned(),
@@ -2024,17 +2141,10 @@ fn time(ui: &mut Ui, kit: &Kit, app: &App, placement: &Placement, entry: &ViewEn
                 {
                     acts.push(set(Change::Time(TimeMode::Range { from: next_from, to: next_to })));
                 }
-                if from < b.first || to > b.last {
-                    ui.add(egui::Label::new(kit.text("Part of this date range is outside this campaign.", TypeRole::Label, c.negative_ink)).wrap());
-                }
                 let spanned = b.gaps_in_range(from, to);
                 if !spanned.is_empty() {
                     let list: Vec<String> = spanned.iter().map(|&(a, z)| widget_core::date::format_date_range(a, z)).collect();
-                    let label = if list.len() == 1 {
-                        format!("Includes unrecorded gap: {}", list[0])
-                    } else {
-                        format!("Includes {} unrecorded gaps: {}", list.len(), list.join(", "))
-                    };
+                    let label = format!("{} · {}", crate::missing::RECORDING_GAP, list.join(", "));
                     ui.add(egui::Label::new(kit.text(label, TypeRole::Label, c.overlay_quiet_ink)).wrap());
                 }
             }

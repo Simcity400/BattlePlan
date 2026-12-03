@@ -273,6 +273,11 @@ struct Work {
     requests: Vec<f64>,
     rebuilt: Vec<f64>,
     patch_bytes: Vec<f64>,
+    rows_projected: Vec<f64>,
+    model_ms: Vec<f64>,
+    build_ms: Vec<f64>,
+    chart_lines: Vec<f64>,
+    chart_points: Vec<f64>,
 }
 
 impl Work {
@@ -284,11 +289,47 @@ impl Work {
         self.requests.push(stats.requests as f64);
         self.rebuilt.push(stats.rebuilt as f64);
         self.patch_bytes.push(stats.patch_bytes as f64);
+        self.rows_projected.push(stats.rows_projected as f64);
+        self.model_ms.push(stats.model_ns as f64 / 1e6);
+        self.build_ms.push(stats.build_ns as f64 / 1e6);
+        let charts: Vec<(usize, u64)> = (0..shell.dashboard.widgets().len()).filter_map(|at| shell.dashboard.chart(at)).collect();
+        if !charts.is_empty() {
+            self.chart_lines.push(charts.iter().map(|(lines, _)| *lines as f64).sum());
+            self.chart_points.push(charts.iter().map(|(_, points)| *points as f64).sum());
+        }
     }
 
     fn report(mut self) -> Value {
-        json!({ "requestsPerFrame": spread(&mut self.requests), "modelsRebuiltPerFrame": spread(&mut self.rebuilt), "patchBytesPerFrame": spread(&mut self.patch_bytes) })
+        json!({
+            "requestsPerFrame": spread(&mut self.requests),
+            "modelsRebuiltPerFrame": spread(&mut self.rebuilt),
+            "patchBytesPerFrame": spread(&mut self.patch_bytes),
+            "rowsProjectedPerFrame": spread(&mut self.rows_projected),
+            "modelMsPerFrame": spread(&mut self.model_ms),
+            "buildMsPerFrame": spread(&mut self.build_ms),
+            "chartLinesDrawn": (!self.chart_lines.is_empty()).then(|| spread(&mut self.chart_lines)),
+            "chartPointsDrawn": (!self.chart_points.is_empty()).then(|| spread(&mut self.chart_points)),
+        })
     }
+}
+
+fn pending(shell: &Shell, census: Option<&Census>) -> Vec<Value> {
+    let Some(census) = census else { return Vec::new() };
+    let content = shell.dashboard.shown();
+    census
+        .widgets
+        .iter()
+        .filter(|(_, standing)| !standing.settled())
+        .map(|(at, standing)| {
+            let instances = content.zip(shell.dashboard.widgets().get(*at)).and_then(|(content, widget)| widget_columns(content, widget.placement)).map(|(instances, _)| instances);
+            json!({ "widget": widget(shell, *at), "state": standing.name(), "instances": instances })
+        })
+        .collect()
+}
+
+fn within(lags: &[Option<usize>]) -> Value {
+    let reach = |frames: usize| share(lags.iter().filter(|lag| lag.is_some_and(|lag| lag <= frames)).count(), lags.len());
+    json!({ "0": reach(0), "1": reach(1), "2": reach(2), "3": reach(3), "5": reach(5) })
 }
 
 fn share(part: usize, whole: usize) -> Option<f64> {
@@ -335,6 +376,12 @@ fn settle(shell: &mut Shell, turn: &mut Turn<'_>, start: &Reading, seconds: f64,
                 }
             }
             let done = census.visible() > 0 && census.pending() == 0;
+            if census.widgets.iter().any(|(_, standing)| *standing == Standing::Current) {
+                dashboard_base::stamps::first("first widget at the hour");
+            }
+            if done {
+                dashboard_base::stamps::first("every visible widget at the hour");
+            }
             out.last = Some((hour, census));
             if done {
                 out.done_ms = Some(elapsed);
@@ -460,15 +507,41 @@ pub fn reads(shell: &Shell) -> Value {
     })
 }
 
-pub type Peak = std::rc::Rc<std::cell::Cell<(u64, u64)>>;
-
-pub fn sample_memory(peak: &Peak) {
-    let now = platform::meter::memory();
-    let (private, working) = peak.get();
-    peak.set((private.max(now.private), working.max(now.working_set)));
+#[derive(Default)]
+pub struct PeakState {
+    since: Option<Instant>,
+    private: u64,
+    working: u64,
+    children: u64,
+    at_peak: Value,
 }
 
-fn memory(shell: &Shell, peak: (u64, u64)) -> Value {
+pub type Peak = std::rc::Rc<std::cell::RefCell<PeakState>>;
+
+pub fn sample_memory(peak: &Peak, shell: &Shell) {
+    let now = platform::meter::memory();
+    let children = shell.children.memory();
+    let mut state = peak.borrow_mut();
+    let since = *state.since.get_or_insert_with(Instant::now);
+    state.working = state.working.max(now.working_set);
+    state.children = state.children.max(children.0);
+    if now.private > state.private {
+        state.private = now.private;
+        state.at_peak = json!({
+            "ms": round(since.elapsed().as_secs_f64() * 1000.0),
+            "appPrivateBytes": now.private,
+            "workingSetBytes": now.working_set,
+            "childrenPrivateBytes": children.0,
+            "allocatorCommittedBytes": engine_heap::committed(),
+            "rendererGpuBytes": shell.renderer_memory().gpu.tracked_total(),
+            "rendererCpuBytes": shell.renderer_memory().cpu.tracked_total(),
+            "openReaders": shell.readers.len(),
+        });
+    }
+}
+
+fn memory(shell: &Shell, state: &PeakState) -> Value {
+    let peak = (state.private, state.working);
     let now = platform::meter::memory();
     let children = shell.children.memory();
     let renderer = shell.renderer_memory();
@@ -478,6 +551,8 @@ fn memory(shell: &Shell, peak: (u64, u64)) -> Value {
         "peakPrivateBytes": peak.0.max(now.private),
         "peakWorkingSetBytes": peak.1.max(now.working_set),
         "processPeakPrivateBytes": now.peak_private,
+        "childrenPeakPrivateBytesInStep": state.children,
+        "atPeak": state.at_peak,
         "owners": {
             "processTree": { "appPrivateBytes": now.private, "childrenPrivateBytes": children.0, "childrenPeakPrivateBytes": children.1, "children": children.2 },
             "gpu": gpu_by_label(shell),
@@ -534,7 +609,7 @@ impl Session {
     }
 
     fn begun(&mut self, shell: &Shell, name: &str) -> Start {
-        self.peak.set((0, 0));
+        *self.peak.borrow_mut() = PeakState::default();
         self.watches.remove(name).unwrap_or_else(|| {
             let beside = recording(shell);
             Start { reading: Reading::now(shell), bytes: Bytes::now(shell, beside.as_deref()), beside }
@@ -545,7 +620,7 @@ impl Session {
         let end = Reading::now(shell);
         entry["cpu"] = end.since(&start.reading);
         entry["disk"] = Bytes::now(shell, start.beside.as_deref()).since(&start.bytes);
-        entry["memory"] = memory(shell, self.peak.get());
+        entry["memory"] = memory(shell, &self.peak.borrow());
         self.report.insert(name, entry);
     }
 
@@ -581,12 +656,15 @@ impl Session {
         let hours: Vec<i32> = at.iter().map(|share| hour_at(extent, *share)).collect();
         let mut passes = Map::new();
         for pass in ["cold", "warm"] {
-            let (mut ms, mut frames, mut same, mut visible) = (Vec::new(), Vec::new(), 0, 0);
+            let (mut ms, mut frames, mut same, mut visible, mut stuck) = (Vec::new(), Vec::new(), 0, 0, Vec::new());
             for &hour in &hours {
                 let begun = Reading::now(shell);
                 let settled = settle(shell, turn, &begun, seconds, Some(hour), vec![playback(PlaybackEvent::Seek(hour))])?;
                 if let Some(why) = settled.failed {
                     return Err(why);
+                }
+                if settled.done_ms.is_none() {
+                    stuck.push(json!({ "hour": hour, "pending": pending(shell, settled.last.as_ref().map(|(_, census)| census)) }));
                 }
                 ms.push(settled.done_ms);
                 frames.push(settled.done_ms.map(|_| settled.frames));
@@ -597,6 +675,7 @@ impl Session {
             let mut entry = summary(&ms);
             entry["frames"] = json!(frames);
             entry["sameFrameShare"] = json!(share(same, visible));
+            entry["timedOutPending"] = json!(stuck);
             passes.insert(pass.into(), entry);
         }
         let mut entry = Value::Object(passes);
@@ -623,6 +702,7 @@ impl Session {
             let (mut exact, mut widget_frames, mut blank, mut unknown) = (0usize, 0usize, 0usize, 0usize);
             let mut per: BTreeMap<usize, Lag> = BTreeMap::new();
             let mut work = Work::default();
+            let mut lags: Vec<Option<usize>> = Vec::new();
             for (index, &hour) in hours.iter().enumerate() {
                 let dt = pace.wait();
                 let began = Instant::now();
@@ -639,10 +719,12 @@ impl Session {
                     if standing.settled() {
                         exact += 1;
                         lag.exact += 1;
+                        lags.push(Some(0));
                         continue;
                     }
                     let Some(shown) = shows(shell, *at) else {
                         blank += 1;
+                        lags.push(None);
                         continue;
                     };
                     let behind = (hour - shown).abs();
@@ -652,8 +734,12 @@ impl Session {
                         Some(&then) => {
                             lag_frames.push((index - then) as f64);
                             lag.lag_frames = lag.lag_frames.max(index - then);
+                            lags.push(Some(index - then));
                         }
-                        None => unknown += 1,
+                        None => {
+                            unknown += 1;
+                            lags.push(None);
+                        }
                     }
                 }
             }
@@ -669,6 +755,7 @@ impl Session {
                 "widgetFrames": widget_frames,
                 "exact": exact,
                 "exactShare": share(exact, widget_frames),
+                "withinFrames": within(&lags),
                 "blank": blank,
                 "lagFrames": spread(&mut lag_frames),
                 "lagFramesUnknown": unknown,
@@ -760,9 +847,57 @@ impl Session {
             "build": if cfg!(debug_assertions) { "debug" } else { "release" },
             "cores": std::thread::available_parallelism().map(std::num::NonZero::get).ok(),
             "steps": self.report,
+            "timeline": timeline(),
         });
         crate::script::say(&out.to_string())
     }
+}
+
+pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
+    shell.confine(path, false)?;
+    let views: Vec<Value> = ::catalogue::views()
+        .map(|view| {
+            let options: Vec<Value> = view
+                .options
+                .iter()
+                .map(|option| {
+                    let kind = match option.kind {
+                        views::OptionKind::Choice { .. } => "choice",
+                        views::OptionKind::Toggle { .. } => "toggle",
+                        views::OptionKind::Count { .. } => "count",
+                        views::OptionKind::Country => "country",
+                        views::OptionKind::Countries => "countries",
+                        views::OptionKind::Row(_) => "row",
+                        views::OptionKind::Rows(_) => "rows",
+                    };
+                    json!({ "name": option.name, "kind": kind })
+                })
+                .collect();
+            json!({ "kind": view.kind, "view": view.view, "title": view.title, "group": view.group, "options": options })
+        })
+        .collect();
+    let countries: Vec<Value> = shell.countries_shown().map(|((_, list), _)| list.iter().map(|country| json!({ "tag": country.tag, "slot": country.slot, "name": country.name })).collect()).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&json!({ "views": views, "countries": countries })).map_err(|error| error.to_string())?;
+    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub fn timeline() -> Value {
+    let since_start = dashboard_base::stamps::start().elapsed().as_nanos() as f64;
+    let offset = imp::process_age_ns().map(|age| age as f64 - since_start);
+    let stamps: Vec<Value> = dashboard_base::stamps::taken()
+        .iter()
+        .map(|stamp| {
+            json!({
+                "name": stamp.name,
+                "msFromMain": round(stamp.at_ns as f64 / 1e6),
+                "msFromProcessStart": offset.map(|offset| round((offset + stamp.at_ns as f64) / 1e6)),
+                "tookMs": (stamp.took_ns > 0).then(|| round(stamp.took_ns as f64 / 1e6)),
+                "threadCpuMs": (stamp.took_ns > 0).then(|| round(stamp.cpu_ns as f64 / 1e6)),
+                "thread": stamp.thread,
+            })
+        })
+        .collect();
+    json!({ "mainMsFromProcessStart": offset.map(|offset| round(offset / 1e6)), "stamps": stamps })
 }
 
 pub struct ProcessCpu(imp::Handle, Option<platform::meter::ProcessHandle>);
@@ -814,6 +949,16 @@ mod imp {
         }
     }
 
+    pub fn process_age_ns() -> Option<u64> {
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut times = [ZERO; 4];
+        let [created, exited, kernel, user] = &mut times;
+        // SAFETY: the pseudo-handle of the current process is always valid and the four out-pointers are distinct locals.
+        let ok = unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) };
+        let since_1601 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64 + 11_644_473_600_000_000_000;
+        (ok != 0).then(|| since_1601.saturating_sub(ns(*created)))
+    }
+
     pub fn machine() -> Option<(u64, u64)> {
         let mut times = [ZERO; 3];
         let [idle, kernel, user] = &mut times;
@@ -839,6 +984,10 @@ mod imp {
     }
 
     pub fn machine() -> Option<(u64, u64)> {
+        None
+    }
+
+    pub fn process_age_ns() -> Option<u64> {
         None
     }
 }

@@ -8,7 +8,6 @@ use scene_style::{ColourRole, TypeRole};
 use widget_core::icons::{Part, grid, stroke_width};
 
 use crate::components::{self as kit_ui, Kit, PopoverScope};
-use crate::header::NAME_NOT_RECORDED;
 use crate::icons::{self, Icon};
 
 const WANTED_ART_KEY: &str = "battleplan picker wanted art";
@@ -174,7 +173,7 @@ pub fn flag_tile(ui: &mut Ui, kit: &Kit, rect: Rect, radius: CornerRadius, look:
         FlagLook::Pending => {
             ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.faded(c.overlay_ink, c.flag_highlight_opacity)), StrokeKind::Inside);
         }
-        FlagLook::Missing { tag, reason } => {
+        FlagLook::Missing { tag, .. } => {
             ui.painter().rect_filled(rect, radius, kit.ink(ColourRole::MissingFill));
             let clipped = ui.painter().with_clip_rect(rect);
             let hatch = Stroke::new(c.picker_hatch_stroke, kit.ink(ColourRole::MissingHatch));
@@ -202,11 +201,6 @@ pub fn flag_tile(ui: &mut Ui, kit: &Kit, rect: Rect, radius: CornerRadius, look:
                 ui.painter().rect_filled(rect, radius, kit.faded(ColourRole::FillInkLight, c.flag_highlight_opacity));
             }
             ui.painter().rect_stroke(rect, radius, Stroke::new(c.control_stroke, kit.ink(c.control_line)), StrokeKind::Inside);
-            if let Some(why) = reason
-                && ui.rect_contains_pointer(rect)
-            {
-                kit_ui::text_tooltip(ui.ctx(), kit, ui.auto_id_with(("flag tip", tag)), why, rect, false);
-            }
         }
     }
 }
@@ -534,35 +528,20 @@ fn picker_row(ui: &mut Ui, kit: &Kit, picker_id: Id, entry: &PickerEntry<'_>, fl
             let galley = ui.painter().layout_job(job);
             let truncated = galley.text().ends_with('…');
             ui.painter().galley(egui::pos2(left, rect.center().y - f32::midpoint(galley.size().y, 0.0)), galley, primary_ink);
-            if let Some(why) = entry.name_missing {
-                kit_ui::on_hover_tooltip(response, kit, why, false)
-            } else if truncated {
+            if truncated {
                 kit_ui::on_hover_tooltip(response, kit, name, false)
             } else {
                 response
             }
         }
         None => {
+            if let Some(why) = entry.name_missing {
+                crate::missing::met("Country names", why, None);
+            }
             let fallback = entry.tag.unwrap_or(entry.key);
             let code_galley = ui.painter().layout_no_wrap(fallback.to_owned(), kit.font(TypeRole::BodyStrong), primary_ink);
-            let code_w = code_galley.size().x;
             ui.painter().galley(egui::pos2(left, rect.center().y - f32::midpoint(code_galley.size().y, 0.0)), code_galley, primary_ink);
-            let note_x = left + code_w + c.picker_row_pad_x;
-            let note_avail = (right - note_x).max(0.0);
-            if note_avail > c.picker_note_min_width {
-                let note_ink = kit.ink(c.overlay_quiet_ink);
-                let mut job = egui::text::LayoutJob::single_section(NAME_NOT_RECORDED.to_owned(), crate::style::text_format(&kit.tokens, TypeRole::Label, note_ink));
-                job.wrap.max_width = note_avail;
-                job.wrap.max_rows = 1;
-                job.wrap.overflow_character = Some('…');
-                let note_galley = ui.painter().layout_job(job);
-                ui.painter().galley(egui::pos2(note_x, rect.center().y - f32::midpoint(note_galley.size().y, 0.0)), note_galley, note_ink);
-            }
-            if let Some(why) = entry.name_missing {
-                kit_ui::on_hover_tooltip(response, kit, why, false)
-            } else {
-                response
-            }
+            response
         }
     }
 }
@@ -1053,7 +1032,7 @@ mod tests {
         let mut saw_hatch = false;
         fn scan(shape: &Shape, saw_not_recorded: &mut bool, saw_hatch: &mut bool, hatch_col: Color32) {
             match shape {
-                Shape::Text(t) if t.galley.text().contains(NAME_NOT_RECORDED) => *saw_not_recorded = true,
+                Shape::Text(t) if t.galley.text().contains("not recorded") => *saw_not_recorded = true,
                 Shape::LineSegment { stroke, .. } if stroke.color == hatch_col => *saw_hatch = true,
                 Shape::Vec(v) => {
                     for s in v {
@@ -1067,7 +1046,7 @@ mod tests {
         for clipped in &out.shapes {
             scan(&clipped.shape, &mut saw_not_recorded, &mut saw_hatch, hatch_col);
         }
-        assert!(saw_not_recorded, "unnamed country row shows '{NAME_NOT_RECORDED}'");
+        assert!(!saw_not_recorded, "an unnamed country row shows its tag and no note");
         assert!(saw_hatch, "missing flag art draws diagonal hatch");
     }
 }

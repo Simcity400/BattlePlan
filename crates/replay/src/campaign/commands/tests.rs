@@ -47,16 +47,6 @@ fn columnar_capture_metadata_has_the_same_player_report_as_rows() {
         Record::BranchStart(branch) => branch,
         _ => unreachable!(),
     };
-    let row = crate::campaign::fixtures::encode_records(
-        recorder_derive::writers(),
-        capture.campaign_id.clone(),
-        &[vec![
-            Record::SessionStart(session()),
-            Record::BranchStart(branch),
-            Record::Control(controls[0].clone()),
-        ]],
-    )
-    .unwrap();
     let schema = replay_recording::schema::schema().unwrap();
     let identity = replay_columnar::envelope::Identity {
         schema: replay_columnar::envelope::schema_digest(&schema),
@@ -85,12 +75,21 @@ fn columnar_capture_metadata_has_the_same_player_report_as_rows() {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&directory).unwrap();
-    for (name, bytes) in [
-        ("rows.battleplan", &row[..]),
-        ("columns.h4col", &columnar[..]),
-    ] {
-        let path = directory.join(name);
-        std::fs::write(&path, bytes).unwrap();
+    let rows = directory.join("rows.battleplan");
+    crate::campaign::fixtures::record(
+        &rows,
+        recorder_derive::writers(),
+        &capture.campaign_id,
+        &[vec![
+            Record::SessionStart(session()),
+            Record::BranchStart(branch),
+            Record::Control(controls[0].clone()),
+        ]],
+    )
+    .unwrap();
+    let columns = directory.join("columns.h4col");
+    std::fs::write(&columns, &columnar).unwrap();
+    for path in [rows, columns] {
         let recording = crate::campaign::commands::open_path(&path).unwrap();
         let actual = analyze(&recording.sessions, &recording.controls, 4).unwrap();
         assert_eq!(actual.players.len(), 4);

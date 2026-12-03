@@ -10,7 +10,7 @@ use crate::export::{ExportConfig, ExportEvent, Progress, Target};
 use crate::files::{FilesEvent, ImageUse, Job};
 use crate::frame::{FramesEvent, Popover};
 use crate::input::{Button, Field, InputEvent, Key, Mods, PointerId, Surface};
-use crate::layout::{Cell, Change, Countries, Group, LayoutId, OptionValue, PageId, PlacementId, Reads, TimeMode};
+use crate::layout::{Cell, Change, Countries, Group, LayoutId, OptionValue, PageId, PlacementId, PresetId, Reads, TimeMode};
 use crate::leaving::{Leave, LeavingEvent};
 use crate::library::{Entry, LibraryEvent};
 use crate::machine::{Kind, Token};
@@ -193,6 +193,8 @@ fn every_sendable_event() -> Vec<AppEvent> {
             PagesEvent::Query("bars".into()),
             PagesEvent::Pick(view("bars")),
             PagesEvent::Add(view("bars")),
+            PagesEvent::PickPreset(PresetId("bars:divisions".into())),
+            PagesEvent::AddPreset(PresetId("bars:divisions".into())),
             PagesEvent::Move(id, 3, 4),
             PagesEvent::Resize(id, 6, 8),
             PagesEvent::Remove(id),

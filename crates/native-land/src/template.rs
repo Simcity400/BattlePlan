@@ -15,8 +15,8 @@ pub fn counter(priority_unit: i64, unit: &[u8], custom: i64) -> Option<Art> {
         return None;
     }
     let unit = std::str::from_utf8(unit).ok().filter(|u| !u.is_empty());
-    if custom >= 0 {
-        return Some(dataset::art::sprite(&format!("GFX_div_templ_{custom}_large"), unit.unwrap_or("custom")));
+    if let Some(index) = dataset::art::custom_icon_index(custom) {
+        return Some(dataset::art::template(index, unit, unit.unwrap_or("custom")));
     }
     unit.map(|unit| dataset::art::unit(unit, unit))
 }
