@@ -335,7 +335,8 @@ impl<'r> Ctx<'r> {
 
     pub fn epoch_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<(EpochEntry, Arc<Epoch>), Refusal> {
         let entry = self.entry(run, table, column, hour)?;
-        Ok((entry, self.epoch(run.id, column, &entry)?))
+        let epoch = self.epoch(run.id, column, &entry)?;
+        Ok((entry, epoch))
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>> {
