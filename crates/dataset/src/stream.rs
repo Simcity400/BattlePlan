@@ -61,6 +61,7 @@ pub struct Encoder {
     ids: HashMap<Arc<str>, u64>,
     next: u64,
     absent: Option<(Arc<str>, u64)>,
+    generation: u64,
 }
 
 impl Encoder {
@@ -68,6 +69,35 @@ impl Encoder {
         self.ids.clear();
         self.next = 0;
         self.absent = None;
+        self.generation += 1;
+    }
+
+    pub(crate) fn stamp(&self) -> (u64, u64) {
+        (self.generation, self.next)
+    }
+
+    pub(crate) fn put(&self, w: &mut Writer) {
+        let mut ids: Vec<(&Arc<str>, u64)> = self.ids.iter().map(|(text, &id)| (text, id)).collect();
+        ids.sort_unstable_by_key(|&(_, id)| id);
+        w.list(&ids, |w, (text, id)| {
+            w.str(text);
+            w.u64(*id);
+        });
+        w.u64(self.next);
+        w.opt(&self.absent, |w, (text, id)| {
+            w.str(text);
+            w.u64(*id);
+        });
+    }
+
+    pub(crate) fn take(r: &mut Reader<'_>) -> Result<Encoder, CodecError> {
+        let ids: HashMap<Arc<str>, u64> = r.list(|r| Ok((r.str()?, r.u64()?)))?.into_iter().collect();
+        let next = r.u64()?;
+        let absent = r.opt(|r| Ok((r.str()?, r.u64()?)))?;
+        if ids.values().chain(absent.iter().map(|(_, id)| id)).any(|&id| id >= next) {
+            return Err(CodecError::BadNumber);
+        }
+        Ok(Encoder { ids, next, absent, generation: 0 })
     }
 
     fn define(&mut self, w: &mut Writer, text: &Arc<str>) -> u64 {
@@ -295,6 +325,25 @@ pub trait Stream: Send {
     fn take(&mut self, out: &mut Vec<u8>) -> bool;
 
     fn seed(&mut self, out: &mut Vec<u8>);
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let _ = out;
+        false
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let _ = records;
+        Err("this stream keeps no state it can hand over".to_owned())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let _ = out;
+        false
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        let _ = out;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

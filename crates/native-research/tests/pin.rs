@@ -347,6 +347,7 @@ fn research_technologies_stored_bytes_and_version_pin() {
     let instance = native_research::history::TECHNOLOGIES.instance(native_research::history::TECHNOLOGIES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[24, 48]).unwrap();
+    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[24, 48], 1, "1830 bytes bb12fc0a00453720e3c7dc43f8ac857c3ce144799228657c9cfe7debad17be36");
 }
 
@@ -486,6 +487,7 @@ fn research_projects_stored_bytes_and_version_pin() {
     let instance = native_research::projects::PROJECTS.instance(native_research::projects::PROJECTS.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
+    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "7746 bytes 740d05f5c6712aed15c66f60c3bec887b87058611b98fec82b852762ceb61aef");
 }
 
@@ -505,5 +507,6 @@ fn research_project_names_stored_bytes_and_version_pin() {
     let instance = native_research::projects::PROJECT_NAMES.instance(native_research::projects::PROJECT_NAMES.defaults());
     bake::testing::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[16, 32]).unwrap();
+    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[16, 32], 1, "1186 bytes ba6d5a576cf55b21adc43ab5f4b2c53b14084679a601c7c60206475277ca848e");
 }

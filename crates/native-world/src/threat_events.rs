@@ -607,6 +607,7 @@ mod tests {
         let reg = Registration::Stream(&DATASET);
         let inst = instance();
         bake::testing::check_dataset(&campaign, reg, &inst, &[5, 11, 18]).unwrap();
+        bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
         bake::testing::assert_pin(&campaign, reg, &inst, &[5, 11, 18], 1, "1480 bytes ac27d45a4ae16bc0e7b651f01a1344c62703ce3aa9edc1b4444bb8106dde28de");
     }

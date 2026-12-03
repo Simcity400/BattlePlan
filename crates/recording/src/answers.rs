@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::batch::{Stored, keep_stored};
-use crate::{AliveAt, Births, Buckets, CarriedAt, Changed, ColumnAt, History, HourRows, Key, LogAt, Refusal, SpansAt, Upcoming};
+use crate::{AliveAt, Births, Buckets, CarriedAt, Changed, ColumnAt, History, HourRows, Key, LogAt, Refusal, SampledAt, SpansAt, Upcoming};
 
 #[doc(hidden)]
 pub enum Answer {
@@ -16,6 +16,7 @@ pub enum Answer {
     Spans(SpansAt),
     Carried(CarriedAt),
     Window(Buckets),
+    Sampled(SampledAt),
 }
 
 mod sealed {
@@ -83,6 +84,7 @@ answered! {
     Spans => SpansAt,
     Carried => CarriedAt,
     Window => Buckets,
+    Sampled => SampledAt,
 }
 
 pub struct Answers<'r> {

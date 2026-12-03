@@ -9,13 +9,17 @@ mod counts;
 mod facts;
 mod file;
 mod ids;
+mod interest;
 mod lanes;
 mod line;
+mod logs;
 mod plane;
 mod reader;
+mod reads;
 mod rows;
 mod scan;
 pub mod source;
+mod threads;
 mod window;
 
 #[cfg(test)]
@@ -28,7 +32,7 @@ use std::sync::Arc;
 pub use facts::{FACT_TABLE, Fact, FactPack, FactTable, Facts, Pack};
 pub use recording_format::{Summary, Values};
 pub use dataset::live::{At, Frontier, Gap, Generation, LineId, Place, Reason, Revision, Standing};
-pub use recording_format::ReadAt;
+pub use recording_format::{ReadAt, RecordingFile, census};
 pub use replay_columnar::state::Kind;
 
 #[doc(hidden)]
@@ -36,10 +40,13 @@ pub use answers::Answer;
 pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
 pub use cells::{AliveAt, AliveRef, ColumnAt, ColumnRef};
+pub use interest::Asker;
 pub use ids::{Carry, ColumnId, Field, FormId, ReasonId, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, StringId, TableId};
 pub use line::{Branch, Branches, Candidate, Choices, Evidence, Run};
 pub use reader::{Limits, Reader, ReaderMemory};
+pub use reads::SampledAt;
 pub use rows::HourRows;
+pub use threads::{Threads, release_scratch};
 
 pub type Hour = i32;
 pub type BranchId = u64;
@@ -47,6 +54,8 @@ pub type Key = u128;
 pub type Ordinal = u32;
 
 pub const CHUNK: u32 = 1024;
+
+pub const SLOTS: usize = replay_data::cadence::STAGGER_PERIOD as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CountryId(pub u32);
@@ -187,18 +196,16 @@ impl Cell<'_> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sampled {
     Hour(Hour),
-    PerOwner { at: Hour, period: i32, floor: Hour },
+    Unread,
+    PerOwner { at: Hour, slots: [Option<Hour>; SLOTS] },
 }
 
 impl Sampled {
-    pub fn for_owner(self, owner: u32) -> Hour {
+    pub fn for_owner(self, owner: u32) -> Option<Hour> {
         match self {
-            Sampled::Hour(hour) => hour,
-            Sampled::PerOwner { at, period, floor } => {
-                let slot = i64::from(owner) % i64::from(period);
-                let back = (i64::from(at) - slot).rem_euclid(i64::from(period));
-                Hour::try_from(i64::from(at) - back).unwrap_or(floor).max(floor)
-            }
+            Sampled::Hour(hour) => Some(hour),
+            Sampled::Unread => None,
+            Sampled::PerOwner { slots, .. } => slots[owner as usize % SLOTS],
         }
     }
 }
@@ -266,6 +273,7 @@ pub struct LogRow {
 pub struct LogAt {
     pub at: At,
     pub run: RunId,
+    pub standing: Standing,
     pub columns: usize,
     pub rows: Vec<LogRow>,
     pub cells: Vec<Cell<'static>>,

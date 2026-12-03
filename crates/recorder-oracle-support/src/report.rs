@@ -4,7 +4,7 @@ use std::{
 };
 
 use content_reader_save::Decimal;
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{
     BranchId, Hour, display::Step, identity::SampleBoundary, rows::TableId, rows::TableRows,
 };
@@ -49,12 +49,12 @@ pub fn group_tables(name: &str) -> Vec<TableId> {
     }
 }
 
-pub fn daily_read(metrics: &replay_frame::frame::Metrics, table: TableId) -> bool {
-    metrics.table_ns[table.index()] != 0
+pub fn daily_read(frame: &DecodedFrame, table: TableId) -> bool {
+    frame.tables[table.index()].sampled_at() == Some(frame.hour) || frame.metrics.table_ns[table.index()] != 0
 }
 
 pub fn last_read_hours(
-    replay: &Replay,
+    replay: &Recording,
     branch: BranchId,
     hour: Hour,
 ) -> io::Result<BTreeMap<TableId, Hour>> {
@@ -67,34 +67,13 @@ pub fn last_read_hours(
             )
         })
         .collect::<Vec<_>>();
-    let mut blocks = replay
-        .index
-        .iter()
-        .filter(|index| index.branch == branch && index.first_hour <= hour)
-        .collect::<Vec<_>>();
-    blocks.sort_by_key(|index| std::cmp::Reverse(index.first_hour));
     let mut last = BTreeMap::new();
-    for index in blocks {
-        if daily.iter().all(|table| last.contains_key(table)) {
-            break;
+    if let replay::campaign::SeekResult::Frame(frame) = replay.seek_selected(branch, hour, Some(&daily))? {
+        for &table in &daily {
+            if let Some(read) = frame.tables[table.index()].sampled_at() {
+                last.insert(table, read);
+            }
         }
-        replay.read_block_alone(
-            index,
-            &daily,
-            |_, frame| {
-                if frame.hour > hour {
-                    return Ok(());
-                }
-                for &table in &daily {
-                    if daily_read(&frame.metrics, table) {
-                        let entry = last.entry(table).or_insert(frame.hour);
-                        *entry = (*entry).max(frame.hour);
-                    }
-                }
-                Ok(())
-            },
-            || Ok(()),
-        )?;
     }
     Ok(last)
 }
@@ -357,14 +336,14 @@ impl Report {
             .into_iter()
             .filter(|table| !frame.recorded(*table))
             .collect();
-        self.read_now = TableId::ALL.into_iter().filter(|table| frame.metrics.table_ns[table.index()] != 0).collect();
+        self.read_now = TableId::ALL.into_iter().filter(|&table| daily_read(frame, table)).collect();
         let mut daily = TableId::ALL.into_iter().filter(|&table| {
             table != TableId::CountryIntel
                 && frame.recorded(table)
                 && matches!(replay_data::cadence::cadence(table), replay_data::cadence::Cadence::Daily(_))
         });
         self.forced_full = daily.next().is_some_and(|first| self.read_now.contains(&first)) && daily.all(|table| self.read_now.contains(&table));
-        self.intel_walked = frame.metrics.table_ns[TableId::CountryIntel.index()] != 0;
+        self.intel_walked = daily_read(frame, TableId::CountryIntel);
         let mut field_gaps = BTreeMap::<String, usize>::new();
         for table in TableId::ALL {
             if let replay_frame::frame::TableView::Complete(rows)

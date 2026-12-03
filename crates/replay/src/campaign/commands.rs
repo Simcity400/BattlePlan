@@ -9,20 +9,18 @@ use replay_recording::{command_packet::Actor, control::ControlRecord};
 use std::{fmt::Write, io, path::Path};
 
 pub fn open_path(path: &Path) -> io::Result<Recording> {
-    let recording = replay_recording::columnar_frames::Recording::open_path(path)?;
-    let capture = recording.capture()?;
-    drop(recording);
-    match capture {
-        Some(capture) => Recording::from_columnar(capture),
-        None => {
-            let replay = Replay::open_path(path)?;
-            Ok(Recording {
-                sessions: replay.sessions,
-                branches: replay.branches,
-                controls: replay.controls,
-            })
-        }
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("battleplan")) {
+        let recorded = super::recorded::Recorded::open_path(path)?;
+        return Ok(Recording {
+            sessions: recorded.sessions,
+            branches: recorded.branches,
+            controls: recorded.controls,
+        });
     }
+    let capture = replay_recording::columnar_frames::Recording::open_path(path)?
+        .capture()?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the file holds no capture"))?;
+    Recording::from_columnar(capture)
 }
 
 pub fn index_pieces(

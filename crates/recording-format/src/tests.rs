@@ -22,7 +22,7 @@ use crate::writer::FileWriter;
 const RUN: RunId = RunId(0);
 
 fn start(first: Hour) -> RunStart {
-    RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new() }
+    RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(7) }
 }
 
 fn candidates() -> Vec<Candidate> {
