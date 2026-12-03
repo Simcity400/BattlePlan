@@ -210,11 +210,11 @@ impl RecordedForms {
                     let mut held = vec![(cells, false), (attrs, false)];
                     if registration.streams().is_some() {
                         let series_form = decl_form(tables, format!("{name}{SERIES}"), FormKind::Totals, carry, seed);
-                        held.push((tables.declare(recording_format::forms::totals_spec(TableId::Form(series_form), &[Class::Hourly])), false));
+                        held.push((tables.declare(streams::series_spec(TableId::Form(series_form))), false));
                     }
                     held
                 }
-                FormKind::Totals | FormKind::Points => vec![(tables.declare(recording_format::forms::totals_spec(TableId::Form(form), &[Class::Hourly])), false)],
+                FormKind::Totals | FormKind::Points => vec![(tables.declare(streams::series_spec(TableId::Form(form))), false)],
                 FormKind::Spans => vec![(tables.declare(recording_format::forms::spans_spec(TableId::Form(form), &[(ColumnKind::Number, Class::Rare); 3])), false)],
                 FormKind::Log => {
                     let fields = logs::fields(descriptor, decl);

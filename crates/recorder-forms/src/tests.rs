@@ -249,14 +249,13 @@ fn series_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, table: usize
         if !matches!(living, OwnedCell::Number(_)) {
             continue;
         }
-        let status = bytes_of(&values[total_status(0) as usize][ordinal]);
-        let mut r = widget_core::model::Reader::new(&status[1..]);
-        let number = number_of(&values[total_number(0) as usize][ordinal]);
-        let reading = match status[0] {
-            streams::VALUE => Reading::Value(number.expect("a value")),
-            streams::AT_LEAST => Reading::AtLeast(number.expect("a value"), r.str().expect("a reason")),
-            _ => Reading::Missing(r.str().expect("a reason")),
+        let number = match &values[usize::from(streams::NUMBER)][ordinal] {
+            OwnedCell::Number(value) => streams::Held::Number(*value),
+            OwnedCell::Missing(id) => streams::Held::Missing(*id),
+            _ => streams::Held::Other,
         };
+        let mark = number_of(&values[usize::from(streams::MARK)][ordinal]);
+        let reading = streams::reading_of(number, mark, &|id| lexicon.get(id).map(Arc::from)).expect("a line reads");
         lines.insert(keys.key(ordinal as u32).expect("an assigned ordinal") as u64, reading);
     }
     (light(lexicon, dir.tables[table].standings.at(hour)), lines)
@@ -446,7 +445,7 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
                     }
                     Hours::Series(lines) => {
                         let table = table_of(&file, &dir, name).expect("the series is declared");
-                        let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), name) } else { series_at(&file, &dir, &lexicon, table, hour) };
+                        let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), stretch.run, name) } else { series_at(&file, &dir, &lexicon, table, hour) };
                         let (want_light, want) = &lines[at];
                         prop_assert_eq!(&got, want, "{} at hour {}", name, hour);
                         prop_assert_eq!(dark_of(light), dark_of(want_light.0.clone()), "{} light at hour {}", name, hour);
@@ -571,21 +570,14 @@ fn read_number(cell: &recording::Cell<'static>) -> Option<i64> {
     }
 }
 
-fn series_on_line(reader: &recording::Reader, at: &recording::At, name: &str) -> (Light, BTreeMap<u64, Reading>) {
+fn series_on_line(reader: &recording::Reader, at: &recording::At, run: RunId, name: &str) -> (Light, BTreeMap<u64, Reading>) {
     let form = reader.form(name).expect("the series is declared");
     let got = carried(reader, at, form);
     let recording::Carried::Table { columns, keys, cells } = &got.body else { panic!("{name} is a table of lines") };
     let mut lines = BTreeMap::new();
-    for (at, &key) in keys.iter().enumerate() {
-        let row = &cells[at * columns..(at + 1) * columns];
-        let status = read_bytes(&row[total_status(0) as usize]);
-        let mut r = widget_core::model::Reader::new(&status[1..]);
-        let number = read_number(&row[total_number(0) as usize]);
-        let reading = match status[0] {
-            streams::VALUE => Reading::Value(number.expect("a value")),
-            streams::AT_LEAST => Reading::AtLeast(number.expect("a value"), r.str().expect("a reason")),
-            _ => Reading::Missing(r.str().expect("a reason")),
-        };
+    for (index, &key) in keys.iter().enumerate() {
+        let (number, mark) = streams::held(&cells[index * columns..(index + 1) * columns]);
+        let reading = streams::reading_of(number, mark, &|id| reader.text(run, id).map(Arc::from)).expect("a line reads");
         lines.insert(key as u64, reading);
     }
     (dark_of_standing(&got.standing).map_or(Light::Lit, Light::Dark), lines)
