@@ -12,9 +12,7 @@ use crate::source::{
     Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Mark, Marks, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
 };
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
-use recording_format::marks::{READ, READS};
-
-const WHOLE: i64 = 2;
+use recording_format::marks::{READ, READS, WHOLE};
 
 pub(crate) struct File {
     file: RecordingFile,
@@ -441,18 +439,24 @@ fn marks(file: &RecordingFile, dir: &RunDir) -> io::Result<Option<Marks>> {
     if !held.amendments.is_empty() {
         return Err(damaged("the recorder's read marks were amended"));
     }
+    let wide = held.spec.columns.len() > usize::from(WHOLE);
     let mut rows = Vec::new();
     for block in &held.log_blocks {
         let decoded = file.log_rows(block)?;
         for at in 0..decoded.rows() {
             let table = u16::try_from(decoded.keys[at]).map(TableId::Recorded).map_err(|_| damaged(format!("a read mark names table key {}", decoded.keys[at])))?;
-            let read = match decoded.cell(at, usize::from(READ)) {
-                recording_format::Cell::Value(recording_format::Value::Number(0)) => Mark::Unread,
-                recording_format::Cell::Value(recording_format::Value::Number(1)) => Mark::Read,
-                recording_format::Cell::Value(recording_format::Value::Number(WHOLE)) => Mark::Whole,
-                other => return Err(damaged(format!("a read mark of {table:?} at hour {} holds {other:?}", decoded.born[at]))),
+            let flag = |field: u16| match decoded.cell(at, usize::from(field)) {
+                recording_format::Cell::Value(recording_format::Value::Number(0)) => Ok(false),
+                recording_format::Cell::Value(recording_format::Value::Number(1)) => Ok(true),
+                other => Err(damaged(format!("a read mark of {table:?} at hour {} holds {other:?}", decoded.born[at]))),
             };
-            rows.push((table, decoded.born[at], read));
+            let mark = match (flag(READ)?, wide && flag(WHOLE)?) {
+                (false, false) => Mark::Unread,
+                (true, false) => Mark::Read,
+                (true, true) => Mark::Whole,
+                (false, true) => return Err(damaged(format!("a read mark of {table:?} at hour {} is whole and not read", decoded.born[at]))),
+            };
+            rows.push((table, decoded.born[at], mark));
         }
     }
     Marks::of_rows(rows).map(Some).map_err(damaged)

@@ -1,8 +1,12 @@
+use std::sync::Arc;
+
 use recording_format::marks::scheduled;
 
-use crate::batch::Ctx;
+use crate::batch::{Ctx, Needs, has_values};
+use crate::cache::KeyMap;
+use crate::plane::{Plane, VALUE};
 use crate::source::{Refresh, TableInfo};
-use crate::{At, Hour, Refusal, RunId, SLOTS, Sampled, TableId};
+use crate::{At, Cell, Field, Hour, Refusal, RunId, SLOTS, Sampled, Scalar, TableId};
 
 const PERIOD: Hour = SLOTS as Hour;
 
@@ -61,19 +65,44 @@ impl Marks {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampledAt {
     pub at: At,
     pub table: TableId,
+    pub refresh: Refresh,
     pub marked: bool,
     pub read: bool,
+    pub whole: bool,
     pub last: Option<Hour>,
     pub sampled: Sampled,
+    pub slice_reads: Option<Arc<[(u32, Hour)]>>,
+}
+
+impl SampledAt {
+    pub fn slice_read(&self, owner: u32) -> Option<Hour> {
+        let reads = self.slice_reads.as_deref()?;
+        reads.binary_search_by_key(&owner, |&(held, _)| held).ok().map(|at| reads[at].1)
+    }
+
+    pub fn for_owner(&self, owner: u32) -> Option<Hour> {
+        self.slice_read(owner).or_else(|| self.sampled.for_owner(owner))
+    }
+
+    pub fn read_owner(&self, owner: u32) -> bool {
+        if self.refresh != Refresh::Sliced || self.whole || !self.read {
+            return self.read;
+        }
+        match self.slice_read(owner) {
+            Some(hour) => hour == self.at.hour,
+            None => owner as usize % SLOTS == self.at.hour.rem_euclid(PERIOD) as usize,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sampling {
     pub read: bool,
+    pub whole: bool,
     pub last: Option<Hour>,
     pub sampled: Sampled,
 }
@@ -112,14 +141,14 @@ fn of_last(last: Option<Hour>) -> Sampled {
 
 fn by_rule(refresh: Refresh, hour: Hour, floor: Hour) -> Sampling {
     match refresh {
-        Refresh::Hourly | Refresh::Static => Sampling { read: true, last: Some(hour), sampled: Sampled::Hour(hour) },
+        Refresh::Hourly | Refresh::Static => Sampling { read: true, whole: false, last: Some(hour), sampled: Sampled::Hour(hour) },
         Refresh::Daily { slot } => {
             let last = on_slot(hour, slot_of(slot)).max(floor);
-            Sampling { read: last == hour, last: Some(last), sampled: Sampled::Hour(last) }
+            Sampling { read: last == hour, whole: false, last: Some(last), sampled: Sampled::Hour(last) }
         }
         Refresh::Sliced => {
             let slots = std::array::from_fn(|slot| Some(on_slot(hour, slot as Hour).max(floor)));
-            Sampling { read: true, last: Some(hour), sampled: Sampled::PerOwner { at: hour, slots } }
+            Sampling { read: true, whole: false, last: Some(hour), sampled: Sampled::PerOwner { at: hour, slots } }
         }
     }
 }
@@ -132,22 +161,23 @@ fn by_marks(refresh: Refresh, marks: &TableMarks, hour: Hour, floor: Hour) -> Sa
     } else {
         scheduled(refresh, hour)
     };
+    let whole = holds(&marks.whole, hour);
     let off_rule = latest(&marks.read, floor, hour).max(latest(&marks.whole, floor, hour));
     match refresh {
         Refresh::Hourly => {
             let last = scheduled_back(marks, hour, 1, floor).max(off_rule);
-            Sampling { read, last, sampled: of_last(last) }
+            Sampling { read, whole, last, sampled: of_last(last) }
         }
-        Refresh::Static => Sampling { read, last: off_rule, sampled: of_last(off_rule) },
+        Refresh::Static => Sampling { read, whole, last: off_rule, sampled: of_last(off_rule) },
         Refresh::Daily { slot } => {
             let last = scheduled_back(marks, on_slot(hour, slot_of(slot)), PERIOD, floor).max(off_rule);
-            Sampling { read, last, sampled: of_last(last) }
+            Sampling { read, whole, last, sampled: of_last(last) }
         }
         Refresh::Sliced => {
             let last = scheduled_back(marks, hour, 1, floor).max(off_rule);
-            let whole = latest(&marks.whole, floor, hour);
-            let slots = std::array::from_fn(|slot| scheduled_back(marks, on_slot(hour, slot as Hour), PERIOD, floor).max(whole));
-            Sampling { read, last, sampled: Sampled::PerOwner { at: hour, slots } }
+            let read_whole = latest(&marks.whole, floor, hour);
+            let slots = std::array::from_fn(|slot| scheduled_back(marks, on_slot(hour, slot as Hour), PERIOD, floor).max(read_whole));
+            Sampling { read, whole, last, sampled: Sampled::PerOwner { at: hour, slots } }
         }
     }
 }
@@ -169,11 +199,47 @@ pub(crate) fn last_read(ctx: &Ctx<'_>, run: RunId, info: &TableInfo, hour: Hour,
     sampling(info, marks, hour, floor).last
 }
 
-pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, table: TableId) -> Result<SampledAt, Refusal> {
+fn slice_reads_table() -> TableId {
+    TableId::from(replay_data::rows::TableId::SliceReads)
+}
+
+pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, at: &At, table: TableId) -> Result<Option<usize>, Refusal> {
+    let placed = ctx.place(at)?;
+    let run = placed.stretch.run;
+    let (_, info) = ctx.table(run, table)?;
+    if info.refresh != Refresh::Sliced || table.recorded().is_none() {
+        return Ok(None);
+    }
+    let Some((_, reads)) = ctx.table_if_held(run, slice_reads_table())? else { return Ok(None) };
+    if !has_values(&reads.standing_at(at.hour)) {
+        return Ok(None);
+    }
+    needs.need(run, reads, Field::Value(0), at.hour).map(Some)
+}
+
+fn owners(table: TableId, plane: &Plane, keys: &KeyMap) -> Option<Arc<[(u32, Hour)]>> {
+    let index = u128::from(table.recorded()?.index() as u32);
+    let mut held: Vec<(u32, Hour)> = (0..plane.len())
+        .filter(|&ordinal| plane.state(ordinal) == VALUE)
+        .filter_map(|ordinal| {
+            let key = keys.key(ordinal)?;
+            let hour = match plane.cell(ordinal) {
+                Cell::Value(Scalar::Int(hour)) => Hour::try_from(hour).ok()?,
+                _ => return None,
+            };
+            (key >> 32 == index).then_some((key as u32, hour))
+        })
+        .collect();
+    held.sort_unstable();
+    Some(held.into())
+}
+
+pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, table: TableId, slices: Option<(Arc<Plane>, Arc<KeyMap>)>) -> Result<SampledAt, Refusal> {
     let placed = ctx.place(at)?;
     let run = placed.stretch.run;
     let (_, info) = ctx.table(run, table)?;
     let marks = ctx.inner.marks(run).map_err(Refusal::from)?;
     let found = sampling(info, marks, at.hour, placed.stretch.first);
-    Ok(SampledAt { at: *at, table, marked: marks.is_some(), read: found.read, last: found.last, sampled: found.sampled })
+    let slice_reads = slices.and_then(|(plane, keys)| owners(table, &plane, &keys));
+    Ok(SampledAt { at: *at, table, refresh: info.refresh, marked: marks.is_some(), read: found.read, whole: found.whole, last: found.last, sampled: found.sampled, slice_reads })
 }

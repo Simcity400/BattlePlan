@@ -689,6 +689,7 @@ pub(crate) enum Planned {
     Spans { placed: Placed, standing: Standing, alive: Option<usize>, from: Option<usize>, began: Option<usize>, values: Vec<usize>, owner: Option<usize> },
     Next { placed: Placed, alive: Option<usize>, owner: Option<usize> },
     Carried(crate::carry::Plan),
+    Sampled(Option<usize>),
     Later,
 }
 
@@ -776,7 +777,8 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
-        Ask::Changed { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Log { .. } | Ask::Window { .. } | Ask::Appended { .. } | Ask::Sampled { .. } => Ok(Planned::Later),
+        Ask::Changed { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Log { .. } | Ask::Window { .. } | Ask::Appended { .. } => Ok(Planned::Later),
+        Ask::Sampled { at, table } => crate::reads::plan(ctx, needs, at, *table).map(Planned::Sampled),
     }
 }
 
@@ -874,7 +876,16 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::Log { at, table, rows }, Planned::Later) => log(ctx, at, *table, rows.clone()).map(Answer::Log),
         (Ask::Window { line, column, scope, hours, buckets }, Planned::Later) => crate::window::window(ctx, line, *column, scope, hours.clone(), *buckets).map(Answer::Window),
         (Ask::Appended { at, table }, Planned::Later) => crate::logs::appended(ctx, at, *table).map(Answer::Log),
-        (Ask::Sampled { at, table }, Planned::Later) => crate::reads::answer(ctx, at, *table).map(Answer::Sampled),
+        (Ask::Sampled { at, table }, Planned::Sampled(reads)) => {
+            let slices = match reads.and_then(|index| needs.get(index)) {
+                None => None,
+                Some(need) => {
+                    let keys = keys_of(ctx, needs, reads, need.run, need.table)?;
+                    plane(planes, reads)?.map(|plane| (plane, keys))
+                }
+            };
+            crate::reads::answer(ctx, at, *table, slices).map(Answer::Sampled)
+        }
         _ => Err(Refusal::refused("damaged", "an ask was planned as another")),
     }
 }
