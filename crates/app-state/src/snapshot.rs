@@ -190,6 +190,7 @@ pub struct Export {
     pub state: &'static str,
     pub recording: Option<RecordingId>,
     pub why: Option<String>,
+    pub output: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -381,9 +382,10 @@ impl App {
             .collect();
         let unsaved = self.unsaved().items.into_iter().collect();
         let export = match self.export().state() {
-            Exporting::Idle => Export { state: self.export().kind(), recording: None, why: None },
-            Exporting::Failed { job, why, .. } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: Some(why.clone()) },
-            Exporting::Configuring { job, .. } | Exporting::Running { job, .. } | Exporting::Done { job, .. } | Exporting::Cancelled { job } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: None },
+            Exporting::Idle => Export { state: self.export().kind(), recording: None, why: None, output: None },
+            Exporting::Failed { job, why, .. } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: Some(why.clone()), output: None },
+            Exporting::Done { job, output, .. } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: None, output: Some(output.clone()) },
+            Exporting::Configuring { job, .. } | Exporting::Running { job, .. } | Exporting::Saving { job, .. } | Exporting::Cancelled { job } => Export { state: self.export().kind(), recording: Some(job.recording.clone()), why: None, output: None },
         };
         let (version, why) = match self.update().state() {
             Updating::Disabled { why } => (None, Some(why.clone())),

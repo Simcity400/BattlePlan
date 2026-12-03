@@ -481,7 +481,7 @@ fn event(app: &App, choice: u8, pick: u32) -> AppEvent {
                     ExportEvent::Preview,
                     ExportEvent::PreviewShown { token },
                     ExportEvent::PreviewFailed { token, why: "No encoder.".into() },
-                    ExportEvent::Progress { token, progress: Progress { frame: 1, frames: 2, hour: 3 } },
+                    ExportEvent::Progress { token, progress: Progress { frame: 1, frames: 2, hour: 3, ..Progress::default() } },
                     ExportEvent::Finished { token, output: "/videos/a.mp4".into(), warnings: Vec::new() },
                     ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None },
                 ][pick as usize / 3 % 6]
@@ -657,7 +657,7 @@ fn weighted(app: &App, choice: u8, pick: u32) -> AppEvent {
         },
         _ => {
             let token = token_for(app, |r| *r == Request::Export, pick | 1);
-            [AppEvent::ExportOf(Target::Map), AppEvent::Export(ExportEvent::Start), AppEvent::Export(ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None })][pick as usize % 3].clone()
+            [AppEvent::ExportOf(Target::Map), AppEvent::Export(ExportEvent::Destination("/videos/out.mp4".into())), AppEvent::Export(ExportEvent::Start), AppEvent::Export(ExportEvent::NotFinished { token, why: "Stopped.".into(), partial: None })][pick as usize % 4].clone()
         }
     }
 }

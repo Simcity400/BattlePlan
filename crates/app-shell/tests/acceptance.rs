@@ -363,11 +363,65 @@ fn with_a_data_folder_given_nothing_is_written_outside_it() {
 }
 
 #[test]
-fn effects_this_slice_does_not_build_are_answered_with_a_named_refusal() {
+fn a_map_export_is_refused_by_name_until_its_frames_are_built() {
     let run = Run::new("refused");
     let recording = run.recording("campaign");
-    let end = run.play(script([opened(&recording), vec![app(json!({ "ExportOf": "Map" })), app(json!({ "Export": "Start" })), frames(1)]]), &[]);
-    assert_eq!(end["app"]["export"]["why"], app_shell::shell::EXPORT_NOT_BUILT, "{:#}", end["app"]["export"]);
+    let out = run.path("map.png");
+    let end = run.play(script([opened(&recording), vec![app(json!({ "ExportOf": "Map" })), app(json!({ "Export": { "Destination": out } })), app(json!({ "Export": "Start" })), frames(1), json!("settle"), frames(1)]]), &[]);
+    assert_eq!(end["app"]["export"]["why"], app_shell::export::MAP_NOT_BUILT, "{:#}", end["app"]["export"]);
+    assert!(!std::path::Path::new(&out).exists(), "a refused export writes nothing");
+}
+
+#[test]
+fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
+    let run = Run::new("export-picture");
+    let recording = native_recording(&run, "campaign");
+    fixture::install(&run);
+    let out = run.path("page.png");
+    std::fs::write(&out, b"the picture before").unwrap();
+    let config = app_state::export::ExportConfig { output: app_state::export::Output::Picture, at: 20.0, width: 1280, height: 720, ..app_state::export::ExportConfig::new(playback_clock::Extent { first: 0, last: 47 }) };
+    let steps = script([
+        opened(&recording),
+        vec![
+            app(json!({ "ExportOf": { "Page": fixture::PAGE } })),
+            app(json!({ "Export": { "Edit": config } })),
+            app(json!({ "Export": { "Destination": out } })),
+            app(json!({ "Export": "Start" })),
+            frames(1),
+            json!("settle"),
+            frames(2),
+        ],
+    ]);
+    let end = run.play(steps, &[]);
+    assert_eq!(end["app"]["export"]["state"], "done", "{:#}", end["app"]["export"]);
+    assert_eq!(end["app"]["export"]["output"].as_str().map(|path| path.replace('\\', "/")), Some(out.replace('\\', "/")));
+    let shot = app_harness::Shot::read_png(std::path::Path::new(&out)).expect("the published picture reads back");
+    assert_eq!([shot.width, shot.height], [1280, 720], "the picture has the chosen size");
+    let mut left: Vec<String> = std::fs::read_dir(&run.dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).filter(|name| name.contains("page")).collect();
+    left.sort();
+    assert_eq!(left, ["page.png"], "the stage was published over the confirmed file and nothing else was left");
+}
+
+#[test]
+fn the_command_line_renders_a_page_and_refuses_4k_and_the_map_by_name() {
+    let run = Run::new("export-command");
+    let recording = native_recording(&run, "campaign");
+    fixture::install(&run);
+    let out = run.path("page.png");
+    let data = run.data().to_string_lossy().into_owned();
+    let page = format!("page:{}", fixture::PAGE);
+    let rendered = Command::new(battleplan()).args(["render", "--recording", &recording, "--target", &page, "--hour", "20", "--size", "640x360", "--data", &data, "--out", &out]).output().unwrap();
+    assert!(rendered.status.success(), "{}", String::from_utf8_lossy(&rendered.stderr));
+    assert_eq!(String::from_utf8_lossy(&rendered.stdout).trim(), out, "the published path is printed on stdout");
+    let shot = app_harness::Shot::read_png(std::path::Path::new(&out)).expect("the rendered picture reads back");
+    assert_eq!([shot.width, shot.height], [640, 360]);
+    let uhd = Command::new(battleplan()).args(["export-video", "--recording", &recording, "--target", &page, "--from-hour", "10", "--to-hour", "20", "--size", "3840x2160", "--data", &data, "--out", &run.path("uhd.mp4")]).output().unwrap();
+    assert_eq!(uhd.status.code(), Some(2), "a 4K request is a refused argument");
+    assert!(String::from_utf8_lossy(&uhd.stderr).contains(app_state::export::UHD_LEFT_OUT), "{}", String::from_utf8_lossy(&uhd.stderr));
+    let map = Command::new(battleplan()).args(["render", "--recording", &recording, "--target", "map", "--hour", "20", "--data", &data, "--out", &run.path("map.png")]).output().unwrap();
+    assert_eq!(map.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&map.stderr).contains(app_shell::export::MAP_NOT_BUILT), "{}", String::from_utf8_lossy(&map.stderr));
+    assert!(!run.dir.join("uhd.mp4").exists() && !run.dir.join("map.png").exists(), "refused commands write nothing");
 }
 
 #[test]
@@ -5006,7 +5060,7 @@ fn manifest_dir() -> PathBuf {
 }
 
 fn battleplan() -> String {
-    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan") {
+    if let Some(path) = std::env::var_os("NEXTEST_BIN_EXE_battleplan").or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan")) {
         return path.to_string_lossy().into_owned();
     }
     let test = std::env::current_exe().expect("the test knows its own path");
