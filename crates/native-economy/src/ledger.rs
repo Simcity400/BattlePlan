@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use dataset::designs::{Design, Designs};
 use dataset::fold::{self, Holders, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
 use replay_data::rows::{SharedMarketPool, TableId};
-use widget_core::model::Cell;
+use widget_core::model::{Cell, Codec, CodecError, Reader, Writer};
 use widget_core::{Bound, Fixed, TextValue, Value};
 
 use crate::market::{self, BASE, FIXED5};
@@ -99,14 +100,14 @@ enum Status {
     RequestEnded,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Delivered {
     certified: Option<i64>,
     witnessed: i64,
-    refused: Option<&'static str>,
+    refused: Option<Arc<str>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Contract {
     born: i32,
     date: i32,
@@ -117,7 +118,7 @@ struct Contract {
     named: Option<(Cell, Cell)>,
     contracted: Option<Vec<(u64, i64)>>,
     designs: BTreeMap<u64, (usize, Delivered)>,
-    refused: Option<&'static str>,
+    refused: Option<Arc<str>>,
     paid: i64,
     paid_unknown: bool,
     status: Status,
@@ -169,10 +170,10 @@ impl Contract {
 
     fn delivered(&self) -> Value {
         let mut sum = 0i64;
-        let mut why = self.refused.map(str::to_owned);
+        let mut why = self.refused.as_deref().map(str::to_owned);
         for (_, held) in self.designs.values() {
             sum = sum.saturating_add(held.certified.unwrap_or(0).saturating_add(held.witnessed));
-            why = why.or_else(|| held.refused.map(str::to_owned));
+            why = why.or_else(|| held.refused.as_deref().map(str::to_owned));
         }
         if !self.request && self.status != Status::Ended && self.designs.is_empty() && self.refused.is_none() && self.uncovered.is_none() && self.unread.is_none() && self.contracted.is_none() && self.events <= 1 {
             return Value::NotApplicable(reason(NO_DELIVERIES));
@@ -237,18 +238,172 @@ const AMOUNT: usize = 9;
 const TOTAL: usize = 10;
 const FLAGS: usize = 11;
 
-type Opened = (Option<i64>, u64, bool);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Opened(Option<i64>, u64, bool);
+
+impl StateKey for Opened {
+    fn put(self, w: &mut Writer) {
+        let Opened(seller, agreement, request) = self;
+        w.opt(&seller, |w, &seller| w.i64(seller));
+        w.u64(agreement);
+        w.bool(request);
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let seller = r.opt(Reader::i64)?;
+        Ok(Opened(seller, r.u64()?, r.bool()?))
+    }
+}
 
 pub struct Ledger {
     out: LogOut,
     fields: Fields,
     designs: Designs,
     seen: u64,
-    contracts: HashMap<u64, Contract>,
-    open: HashMap<Opened, u64>,
+    contracts: Kept<u64, Contract>,
+    open: Kept<Opened, u64>,
     ended: HashMap<(Option<i64>, u64), u64>,
     next: u64,
     dark: Option<(i32, Arc<str>)>,
+    told: Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const CONTRACTS: u8 = handover::OWN + 1;
+const OPEN: u8 = handover::OWN + 2;
+
+fn small(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_cells(w: &mut Writer, cells: &[Cell]) {
+    w.list(cells, |w, cell| cell.encode(w));
+}
+
+fn status_tag(status: Status) -> u8 {
+    match status {
+        Status::Requested => 0,
+        Status::Active => 1,
+        Status::Ended => 2,
+        Status::RequestEnded => 3,
+    }
+}
+
+fn status_of(r: &mut Reader<'_>) -> Result<Status, CodecError> {
+    Ok(match r.u8()? {
+        0 => Status::Requested,
+        1 => Status::Active,
+        2 => Status::Ended,
+        3 => Status::RequestEnded,
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn put_contract(c: &Contract, w: &mut Writer) {
+    w.i64(i64::from(c.born));
+    w.i64(i64::from(c.date));
+    w.bool(c.request);
+    c.seller.encode(w);
+    c.buyer.encode(w);
+    w.bool(c.buyer_known);
+    w.opt(&c.named, |w, (name, art)| {
+        name.encode(w);
+        art.encode(w);
+    });
+    w.opt(&c.contracted, |w, items| {
+        w.list(items, |w, &(variant, amount)| {
+            w.u64(variant);
+            w.i64(amount);
+        });
+    });
+    let designs: Vec<(u64, usize, &Delivered)> = c.designs.iter().map(|(&variant, (order, held))| (variant, *order, held)).collect();
+    w.list(&designs, |w, &(variant, order, held)| {
+        w.u64(variant);
+        w.usize(order);
+        w.opt(&held.certified, |w, &total| w.i64(total));
+        w.i64(held.witnessed);
+        w.opt(&held.refused, |w, why| w.str(why));
+    });
+    w.opt(&c.refused, |w, why| w.str(why));
+    w.i64(c.paid);
+    w.bool(c.paid_unknown);
+    w.u8(status_tag(c.status));
+    w.opt(&c.unread, |w, why| w.str(why));
+    w.opt(&c.uncovered, |w, why| w.str(why));
+    w.u64(c.events);
+    w.list(&c.children, |w, child| {
+        w.i64(i64::from(child.hour));
+        put_cells(w, &child.cells);
+    });
+    w.bool(c.touched);
+    w.bool(c.born_pending);
+    w.list(&c.countries, |w, &slot| w.u64(slot));
+    w.list(&c.pending_countries, |w, &slot| w.u64(slot));
+}
+
+fn contract_of(r: &mut Reader<'_>) -> Result<Contract, CodecError> {
+    let born = small(r)?;
+    let date = small(r)?;
+    let request = r.bool()?;
+    let seller = Cell::decode(r)?;
+    let buyer = Cell::decode(r)?;
+    let buyer_known = r.bool()?;
+    let named = r.opt(|r| Ok((Cell::decode(r)?, Cell::decode(r)?)))?;
+    let contracted = r.opt(|r| r.list(|r| Ok((r.u64()?, r.i64()?))))?;
+    let designs: BTreeMap<u64, (usize, Delivered)> = r
+        .list(|r| {
+            let variant = r.u64()?;
+            let order = r.usize()?;
+            let certified = r.opt(Reader::i64)?;
+            let witnessed = r.i64()?;
+            let refused = r.opt(Reader::str)?;
+            Ok((variant, (order, Delivered { certified, witnessed, refused })))
+        })?
+        .into_iter()
+        .collect();
+    let refused = r.opt(Reader::str)?;
+    let paid = r.i64()?;
+    let paid_unknown = r.bool()?;
+    let status = status_of(r)?;
+    let unread = r.opt(|r| Ok(r.str()?.to_string()))?;
+    let uncovered = r.opt(|r| Ok(r.str()?.to_string()))?;
+    let events = r.u64()?;
+    let children = r.list(|r| Ok(Child { hour: small(r)?, cells: r.list(Cell::decode)? }))?;
+    let touched = r.bool()?;
+    let born_pending = r.bool()?;
+    let countries = r.list(Reader::u64)?;
+    let pending_countries = r.list(Reader::u64)?;
+    Ok(Contract {
+        born,
+        date,
+        request,
+        seller,
+        buyer,
+        buyer_known,
+        named,
+        contracted,
+        designs,
+        refused,
+        paid,
+        paid_unknown,
+        status,
+        unread,
+        uncovered,
+        events,
+        children,
+        touched,
+        born_pending,
+        countries,
+        pending_countries,
+    })
+}
+
+fn put_id(id: &u64, w: &mut Writer) {
+    w.u64(*id);
+}
+
+fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
+    r.u64()
 }
 
 struct Event {
@@ -278,15 +433,29 @@ impl Ledger {
             fields: Fields { event: EVENT_FIELDS.map(|name| fold::column(TableId::MarketEvents, name)), equipment: fold::column(TableId::MarketContractTerms, TERMS_FIELDS[0]) },
             designs: Designs::new(Arc::clone(&facts.names), fold::HOLDER_TABLES.len()),
             seen: u64::MAX,
-            contracts: HashMap::new(),
-            open: HashMap::new(),
+            contracts: Kept::new(),
+            open: Kept::new(),
             ended: HashMap::new(),
             next: 0,
             dark: None,
+            told: Scalars::default(),
         }
     }
 
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.u64(self.next);
+            w.opt(&self.dark, |w, (hour, why)| {
+                w.i64(i64::from(*hour));
+                w.str(why);
+            });
+        })
+    }
+
     fn reset(&mut self) {
+        for (&id, contract) in self.contracts.iter() {
+            self.out.close(contract.born, id);
+        }
         self.contracts.clear();
         self.open.clear();
         self.ended.clear();
@@ -304,9 +473,12 @@ impl Ledger {
         }
         self.dark = Some((hour, why));
         let unread = format!("Market events were not recorded from {hour}");
-        for contract in self.contracts.values_mut() {
-            contract.unread = Some(unread.clone());
-            contract.touched = true;
+        let ids: Vec<u64> = self.contracts.keys().copied().collect();
+        for id in ids {
+            if let Some(contract) = self.contracts.get_mut(&id) {
+                contract.unread = Some(unread.clone());
+                contract.touched = true;
+            }
         }
     }
 
@@ -314,10 +486,13 @@ impl Ledger {
         self.out.lit();
         let Some((first, why)) = self.dark.take() else { return };
         let span = format!("Market events were not recorded from {first} to {}: {why}", hour - 1);
-        for contract in self.contracts.values_mut() {
-            contract.unread = Some(span.clone());
-            contract.uncovered.get_or_insert_with(|| span.clone());
-            contract.touched = true;
+        let ids: Vec<u64> = self.contracts.keys().copied().collect();
+        for id in ids {
+            if let Some(contract) = self.contracts.get_mut(&id) {
+                contract.unread = Some(span.clone());
+                contract.uncovered.get_or_insert_with(|| span.clone());
+                contract.touched = true;
+            }
         }
     }
 
@@ -381,7 +556,7 @@ impl Ledger {
         };
         self.contracts.insert(id, contract);
         if let Some(agreement) = event.agreement {
-            self.open.insert((event.seller, agreement, request), id);
+            self.open.insert(Opened(event.seller, agreement, request), id);
         }
         id
     }
@@ -414,7 +589,7 @@ impl Ledger {
         let Some(agreement) = event.agreement else {
             let id = self.begin(at, holders, terms, event, false);
             if let Some(contract) = self.contracts.get_mut(&id) {
-                contract.refused = Some(NO_CONTRACT);
+                contract.refused = Some(Arc::from(NO_CONTRACT));
                 contract.uncovered = Some(NO_CONTRACT.to_owned());
                 contract.status = Status::Ended;
             }
@@ -429,14 +604,14 @@ impl Ledger {
                     Some(1) => false,
                     _ => return,
                 };
-                let id = self.still_open((event.seller, agreement, request)).unwrap_or_else(|| self.begin(at, holders, terms, event, request));
-                self.open.remove(&(event.seller, agreement, request));
+                let id = self.still_open(Opened(event.seller, agreement, request)).unwrap_or_else(|| self.begin(at, holders, terms, event, request));
+                self.open.remove(&Opened(event.seller, agreement, request));
                 if !request {
                     self.ended.insert((event.seller, agreement), id);
                 }
                 id
             }
-            _ => match self.still_open((event.seller, agreement, false)).or_else(|| self.ended.get(&(event.seller, agreement)).copied()) {
+            _ => match self.still_open(Opened(event.seller, agreement, false)).or_else(|| self.ended.get(&(event.seller, agreement)).copied()) {
                 Some(id) => id,
                 None => self.begin(at, holders, terms, event, false),
             },
@@ -495,7 +670,7 @@ impl Ledger {
             contract.named.clone_from(&named);
         }
         match event.variant {
-            None => contract.refused = Some(unavailable.unwrap_or(NO_DESIGN)),
+            None => contract.refused = Some(Arc::from(unavailable.unwrap_or(NO_DESIGN))),
             Some(variant) => {
                 let order = contract.designs.len();
                 let (_, held) = contract.designs.entry(variant).or_insert_with(|| (order, Delivered::default()));
@@ -506,7 +681,7 @@ impl Ledger {
                         held.witnessed = 0;
                     }
                     (None, _, _, Some(amount)) => held.witnessed = held.witnessed.saturating_add(amount),
-                    (why, ..) => held.refused = Some(why.unwrap_or(NO_AMOUNT)),
+                    (why, ..) => held.refused = Some(Arc::from(why.unwrap_or(NO_AMOUNT))),
                 }
             }
         }
@@ -543,8 +718,12 @@ impl Ledger {
                 self.out.amend(Amendment { born: contract.born, id, index, cells, children });
             }
         }
-        let open: HashSet<u64> = self.open.values().copied().collect();
-        self.contracts.retain(|id, _| open.contains(id));
+        let open: HashSet<u64> = self.open.iter().map(|(_, &id)| id).collect();
+        let gone: Vec<(u64, i32)> = self.contracts.iter().filter(|(id, _)| !open.contains(*id)).map(|(&id, contract)| (id, contract.born)).collect();
+        for (id, born) in gone {
+            self.contracts.remove(&id);
+            self.out.close(born, id);
+        }
     }
 }
 
@@ -586,10 +765,44 @@ impl Stream for Ledger {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.contracts.settle();
+        self.open.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out) && self.contracts.export(CONTRACTS, out, put_contract) && self.open.export(OPEN, out, put_id)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, CONTRACTS, OPEN])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the market ledger's loose fields are not one record".to_owned());
+        };
+        let (next, dark) = handover::read("market ledger's fields", bytes, |r| Ok((r.u64()?, r.opt(|r| Ok((small(r)?, r.str()?)))?)))?;
+        self.next = next;
+        self.dark = dark;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.contracts.import(CONTRACTS, records, contract_of)?;
+        self.open.import(OPEN, records, id_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let contracts = self.contracts.changed(CONTRACTS, out, put_contract);
+        let open = self.open.changed(OPEN, out, put_id);
+        scalars && log && contracts && open
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out)
     }
 }
