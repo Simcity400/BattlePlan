@@ -662,7 +662,8 @@ fn a_late_moves_read_gives_no_place_and_never_a_partial_one() {
     assert!(to - from >= 12, "the campaign holds a complete span of twelve hours with no standing change: {from} to {to}");
     composer.compose(to, &generation, None).expect("the span's last hour is composed with no deadline");
     assert_eq!(composer.moved(from, &generation, Some(clock.after(0))).err(), Some(Unread::NotReady), "a late read moves no counter");
-    assert_eq!(composer.compose(10, &generation, Some(clock.after(0))), Err(Unread::NotReady));
+    let far = if to < HOURS as Hour / 2 { HOURS as Hour - 1 } else { 0 };
+    assert_eq!(composer.compose(far, &generation, Some(clock.after(0))), Err(Unread::NotReady));
     assert_eq!(composer.moved(0, &generation, None).err(), Some(Unread::NotReady), "after a late hour no stale places are given");
     let province = composer.layers()[0].moving().expect("the mover's province column").province;
     composer.compose(HOURS as Hour - 1, &generation, None).expect("the last hour is composed again");
