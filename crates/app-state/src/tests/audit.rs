@@ -351,7 +351,12 @@ impl Oracle {
                     *self.epochs.entry(page.clone()).or_default() += 1;
                 }
             }
-            if before.kind == "confirming-reset" && *next == AppEvent::Pages(PagesEvent::Confirm) {
+            let reset = match (before.kind, next) {
+                ("confirming-reset", AppEvent::Pages(PagesEvent::Confirm)) => true,
+                ("editing", AppEvent::Pages(PagesEvent::Reset)) => app.pages().kind() == "editing",
+                _ => false,
+            };
+            if reset {
                 *self.epochs.entry(app.pages().shown().clone()).or_default() += 1;
             }
             if *next == AppEvent::Pages(PagesEvent::ResetPages) {
