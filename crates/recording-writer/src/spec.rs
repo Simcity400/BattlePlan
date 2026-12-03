@@ -66,6 +66,10 @@ fn held(kind: Kind) -> Held {
     }
 }
 
+pub fn store_kinds() -> Vec<Vec<Held>> {
+    TableId::ALL.into_iter().map(|table| table.schema().iter().map(|&kind| held(kind)).collect()).collect()
+}
+
 pub fn recorded_tables(mode: CaptureMode, summarised: &[(usize, Vec<u16>)]) -> Vec<Recorded> {
     TableId::ALL
         .into_iter()
