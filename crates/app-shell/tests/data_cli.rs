@@ -1,5 +1,8 @@
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Dir(PathBuf);
 
@@ -50,6 +53,194 @@ fn the_program_in_data_mode_bakes_a_table_once_then_reads_it_as_json_and_csv() {
     assert!(listed.status.success());
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert!(listed.as_array().unwrap().iter().any(|d| d["name"] == "world.factories"));
+}
+
+const HOME_VARIABLES: [&str; 7] = ["APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"];
+
+fn run_in(folder: &Path, home: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(program());
+    command.args(args).current_dir(folder);
+    for variable in HOME_VARIABLES {
+        command.env(variable, home);
+    }
+    command.output().expect("the program starts")
+}
+
+fn held(root: &Path) -> BTreeMap<PathBuf, (u64, std::time::SystemTime)> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let entry = entry.unwrap();
+            let metadata = entry.metadata().unwrap();
+            if metadata.is_dir() {
+                pending.push(entry.path());
+            }
+            found.insert(entry.path(), (metadata.len(), metadata.modified().unwrap()));
+        }
+    }
+    found
+}
+
+const CAMPAIGN: &str = "campaign.battleplan";
+
+#[derive(Default)]
+struct Tally {
+    at_hour: (Vec<String>, usize),
+    windows: (Vec<String>, usize),
+    refused: Vec<(String, String)>,
+    history: Vec<String>,
+    differ: Vec<String>,
+    with_rows: std::collections::BTreeSet<String>,
+}
+
+#[test]
+fn a_new_format_recording_reads_through_the_reader_byte_for_byte_as_the_old_and_writes_nothing() {
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-data-reader-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let (old, new, old_home, new_home) = (root.0.join("old"), root.0.join("new"), root.0.join("old-home"), root.0.join("new-home"));
+    for folder in [&old, &new, &old_home, &new_home] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    dashboard_base::test_fixtures::bakeable_recording(&old.join(CAMPAIGN), b"data-reader-campaign", 48);
+    dashboard_base::test_fixtures::bakeable_native_recording(&new.join(CAMPAIGN), b"data-reader-campaign", 48);
+    let holding = std::fs::File::open(new.join(CAMPAIGN)).expect("another process may hold the recording open for reading");
+    let before = (held(&new), held(&new_home));
+
+    let listed = battleplan(&["data", "datasets", "--json"]);
+    assert!(listed.status.success());
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let datasets: Vec<(String, String)> = listed.as_array().unwrap().iter().map(|d| (d["name"].as_str().unwrap().to_owned(), d["kind"].as_str().unwrap().to_owned())).collect();
+    assert!(datasets.len() > 100, "{datasets:?}");
+
+    let table_asks: &[&[&str]] = &[&["--from", "0", "--to", "47"], &["--from", "0", "--to", "47", "--format", "csv"], &["--hour", "30"], &["--hour", "47", "--format", "csv"]];
+    let log_asks: &[&[&str]] = &[&["--hour", "30"], &["--from", "0", "--to", "47"], &["--from", "0", "--to", "47", "--format", "csv"], &["--from", "12", "--to", "36"], &["--from", "12", "--to", "36", "--format", "csv"]];
+    let tally = Mutex::new(Tally::default());
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(12);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some((name, kind)) = datasets.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let data = root.0.join("old-data").join(name);
+                    let data = data.display().to_string();
+                    let asks = if kind == "log" { log_asks } else { table_asks };
+                    let mut refused = None;
+                    let mut differs = false;
+                    for ask in asks {
+                        let mut args = vec!["data", "read", CAMPAIGN, name.as_str()];
+                        args.extend_from_slice(ask);
+                        let on_new = run_in(&new, &new_home, &args);
+                        args.extend_from_slice(&["--data", &data]);
+                        let on_old = run_in(&old, &old_home, &args);
+                        if on_new.status.success() {
+                            let said = text(&on_old.stderr);
+                            assert!(text(&on_new.stderr).lines().all(|line| said.lines().any(|old| old == line)), "{name} {ask:?} says on stderr only what the old format says: {}\n--- old\n{said}", text(&on_new.stderr));
+                            if !on_old.status.success() || on_new.stdout != on_old.stdout {
+                                tally.lock().unwrap().differ.push(format!("{name} {ask:?}: old {:?} {}\n--- old\n{}\n--- new\n{}", on_old.status, text(&on_old.stderr), first_lines(&on_old.stdout), first_lines(&on_new.stdout)));
+                                differs = true;
+                            }
+                            let printed = text(&on_new.stdout);
+                            if printed.contains("\"rows\":[\n{\"key\"") || printed.contains("\"occurrences\":[\n{\"position\"") {
+                                tally.lock().unwrap().with_rows.insert(name.clone());
+                            }
+                            continue;
+                        }
+                        let why = text(&on_new.stderr);
+                        assert!(on_new.stdout.is_empty(), "{name} {ask:?} is refused with nothing on stdout: {}", first_lines(&on_new.stdout));
+                        let why = why.lines().last().unwrap_or_default().to_owned();
+                        assert!(why.starts_with("battleplan data: ") && why.len() > "battleplan data: ".len(), "{name} {ask:?} is refused by name: {:?}", text(&on_new.stderr));
+                        if kind == "history" {
+                            assert_eq!((on_new.status.code(), text(&on_new.stderr)), (on_old.status.code(), text(&on_old.stderr)), "{name}: a history is refused as it is today");
+                        } else {
+                            assert_eq!(on_new.status.code(), Some(1), "{name} {ask:?}: {why}");
+                        }
+                        refused.get_or_insert_with(|| format!("{ask:?}: {}", why.trim()));
+                    }
+                    let mut tally = tally.lock().unwrap();
+                    match kind.as_str() {
+                        "history" => tally.history.push(name.clone()),
+                        "log" => tally.windows.1 += 1,
+                        _ => tally.at_hour.1 += 1,
+                    }
+                    match (kind.as_str(), refused) {
+                        ("history", _) => {}
+                        (_, Some(why)) => tally.refused.push((name.clone(), why)),
+                        _ if differs => {}
+                        ("log", None) => tally.windows.0.push(name.clone()),
+                        (_, None) => tally.at_hour.0.push(name.clone()),
+                    }
+                }
+            });
+        }
+    });
+    let tally = tally.into_inner().unwrap();
+    eprintln!(
+        "AT AN HOUR {} of {}; WINDOWS {} of {}; REFUSED BY NAME {}; HISTORIES REFUSED AS TODAY {}\nat an hour: {:?}\nwindows: {:?}\nrefused:\n{}",
+        tally.at_hour.0.len(),
+        tally.at_hour.1,
+        tally.windows.0.len(),
+        tally.windows.1,
+        tally.refused.len(),
+        tally.history.len(),
+        tally.at_hour.0,
+        tally.windows.0,
+        tally.refused.iter().map(|(name, why)| format!("  {name}: {why}")).collect::<Vec<_>>().join("\n")
+    );
+    assert!(tally.differ.is_empty(), "every dataset the reader answers prints what the old format prints:\n{}", tally.differ.join("\n\n"));
+    assert_eq!(tally.at_hour.0.len() + tally.windows.0.len() + tally.refused.len() + tally.history.len(), datasets.len(), "every listed dataset is answered equal or refused by name");
+    let compared: Vec<&String> = tally.at_hour.0.iter().chain(&tally.windows.0).filter(|name| tally.with_rows.contains(*name)).collect();
+    eprintln!("EQUAL WITH ROWS PRINTED {}: {compared:?}", compared.len());
+    for printed in ["diplomacy.autonomy-levels", "diplomacy.pact-kinds", "wars.faction-rules", "world.game-score-multipliers"] {
+        assert!(compared.iter().any(|name| *name == printed), "{printed} prints rows and is compared equal: {compared:?}");
+    }
+    assert!(tally.refused.iter().any(|(name, why)| name == "world.factories" && why.contains(bake_app::data::reader::NOT_GIVEN)), "a dataset whose country names this format does not give yet is refused by name: {:?}", tally.refused);
+
+    for (args, situation) in [
+        (vec!["data", "read", CAMPAIGN, "world.factorys", "--hour", "30"], "an unknown dataset"),
+        (vec!["data", "read", CAMPAIGN, "world.factories", "--hour", "48"], "an hour after the recording"),
+        (vec!["data", "read", CAMPAIGN, "world.factories", "--from", "40", "--to", "60"], "a range running past the recording"),
+        (vec!["data", "read", CAMPAIGN, "world.factories", "--hour", "30", "--branch", "9"], "a history the recording does not hold"),
+        (vec!["data", "read", CAMPAIGN, "world.factories", "--hour", "30", "--param", "nope=1"], "an unknown parameter"),
+    ] {
+        let on_new = run_in(&new, &new_home, &args);
+        let mut old_args = args.clone();
+        let data = root.0.join("old-data").join("situations").display().to_string();
+        old_args.extend_from_slice(&["--data", &data]);
+        let on_old = run_in(&old, &old_home, &old_args);
+        assert!(!on_old.status.success(), "{situation} is refused today");
+        let (said_new, said_old) = (text(&on_new.stderr), text(&on_old.stderr));
+        assert_eq!((on_new.status.code(), said_new.lines().last()), (on_old.status.code(), said_old.lines().last()), "{situation} is refused as today");
+        assert!(said_new.lines().all(|line| said_old.lines().any(|old| old == line)), "{situation}: {said_new}\n--- old\n{said_old}");
+        assert!(on_new.stdout.is_empty(), "{situation}");
+    }
+
+    let data = root.0.join("old-data").join("histories").display().to_string();
+    for choice in [&["--branch", "1"][..], &["--branch", "1", "--join", "1:9"]] {
+        let mut args = vec!["data", "read", CAMPAIGN, "diplomacy.pact-kinds", "--from", "20", "--to", "30"];
+        args.extend_from_slice(choice);
+        let on_new = run_in(&new, &new_home, &args);
+        args.extend_from_slice(&["--data", &data]);
+        let on_old = run_in(&old, &old_home, &args);
+        assert!(on_old.status.success() && on_new.status.success(), "{choice:?}: {} / {}", text(&on_old.stderr), text(&on_new.stderr));
+        assert_eq!(text(&on_new.stdout), text(&on_old.stdout), "{choice:?} names the same history in both formats");
+    }
+
+    drop(holding);
+    assert_eq!((held(&new), held(&new_home)), before, "reading a new-format recording creates or changes no file");
+
+    let broken = root.0.join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    let bytes = std::fs::read(new.join(CAMPAIGN)).unwrap();
+    std::fs::write(broken.join(CAMPAIGN), &bytes[..bytes.len() / 2]).unwrap();
+    let unreadable = run_in(&broken, &new_home, &["data", "read", CAMPAIGN, "world.factories", "--hour", "30"]);
+    assert_eq!(unreadable.status.code(), Some(1), "{}", text(&unreadable.stderr));
+    assert!(text(&unreadable.stderr).starts_with(&format!("battleplan data: The recording {CAMPAIGN} {}: ", bake_app::data::UNREADABLE)), "{}", text(&unreadable.stderr));
+    assert!(unreadable.stdout.is_empty());
+}
+
+fn first_lines(bytes: &[u8]) -> String {
+    text(bytes).lines().take(12).collect::<Vec<_>>().join("\n")
 }
 
 fn program() -> String {
