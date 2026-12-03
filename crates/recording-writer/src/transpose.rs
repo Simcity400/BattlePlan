@@ -114,13 +114,17 @@ pub fn row_key(table: usize, index: u64) -> Key {
 }
 
 #[derive(Debug)]
-pub struct NotContinued {
-    pub table: TableId,
+pub enum NotContinued {
+    Table(TableId),
+    Forms(String),
 }
 
 impl std::fmt::Display for NotContinued {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(out, "{NOT_CONTINUED}: it records {:?} with other columns than this build does", self.table)
+        match self {
+            NotContinued::Table(table) => write!(out, "{NOT_CONTINUED}: it records {table:?} with other columns than this build does"),
+            NotContinued::Forms(why) => write!(out, "{NOT_CONTINUED}: its history datasets were saved in a state this build does not take up: {why}"),
+        }
     }
 }
 
@@ -154,7 +158,7 @@ impl Transposer {
         let texts = Texts::spec(forms);
         for spec in tables.iter().map(|table| &table.spec).chain([&rows, &strings, &texts]) {
             if run.declared(spec.table).is_some_and(|held| held != spec) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued { table: spec.table }));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, NotContinued::Table(spec.table)));
             }
         }
         let places = tables
