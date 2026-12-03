@@ -1,4 +1,5 @@
 mod content;
+pub mod definitions;
 pub mod groups;
 pub mod names;
 pub mod session;

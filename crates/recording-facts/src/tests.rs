@@ -13,7 +13,8 @@ use replay_data::rows::TableId as Table;
 use replay_data::scope::CaptureMode;
 use widget_core::TextValue;
 
-use crate::session::{NO_CONTENT, NO_DEFINITIONS, NO_IDENTITIES, NO_SESSION, NO_TENURES};
+use crate::definitions::NO_DEFINITIONS;
+use crate::session::{NO_CONTENT, NO_IDENTITIES, NO_SESSION, NO_TENURES};
 
 const DAILY_EPOCHS: CloseRules = {
     let daily = recording_format::CloseRule { ceiling: 24, ..recording_format::CloseRule::START };
@@ -138,6 +139,12 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
     let why = names_refusal(&broken);
     assert!(why.starts_with("Content names are unavailable from the recording's own facts") && why.contains("cannot be read"), "{why}");
     assert_eq!(*broken.groups, dataset::army::Groups::default(), "unreadable content gives no unit groups, as today");
-    assert!(broken.definitions.idea("zz_idea").is_err_and(|why| why == NO_DEFINITIONS), "definitions are refused by name");
+    assert_eq!(none.definitions.idea("zz_idea"), Err(NO_CONTENT.to_owned()), "a pack the recording does not hold refuses its definitions by name");
+    assert_eq!(withheld.definitions.define_i32("NGame", "ZZ_ANY"), Err(warning), "withheld content refuses its definitions with the warning");
+    let unread = broken.definitions.idea("zz_idea").expect_err("an unreadable pack gives no definition");
+    assert!(unread.contains("cannot be read"), "{unread}");
+    assert_eq!(broken.definitions.sprite("GFX_zz_any"), Err(NO_DEFINITIONS.to_owned()), "a definition not yet read from this format is refused by name");
+    let folder = broken.definitions.technology_details("zz_tech", None).expect_err("a technology's folder is refused");
+    assert_eq!(folder, crate::definitions::NO_TECHNOLOGY_DETAILS);
 }
 

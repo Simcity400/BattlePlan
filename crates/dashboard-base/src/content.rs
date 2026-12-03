@@ -107,40 +107,29 @@ struct RecordedDefinitions {
     content: Loaded<Arc<content_reader_layers::content::ResolvedContent>>,
     localisation: Loaded<Arc<Localisation>>,
     politics: Loaded<Arc<crate::products::politics_content::PoliticsContent>>,
-    decisions: Loaded<Arc<content_reader_politics::decisions::Database>>,
-    focuses: Loaded<content_reader_focus::focus::Focuses>,
-    leaders: Loaded<content_reader_key_names::unit_leader::Leaders<String>>,
     operations: Loaded<content_reader_military::intelligence::Intelligence>,
     templates: Loaded<Arc<content_reader_politics::faction_templates::Catalog>>,
     goals: Loaded<Arc<content_reader_politics::faction_goals::Catalog>>,
     regions: Loaded<Arc<content_reader_regions::regions::StrategicRegions>>,
     provinces: Loaded<std::collections::BTreeMap<u32, content_reader_map::map::ProvinceDefinition>>,
     terrain: Loaded<content_reader_key_names::terrain::TerrainDefinitions>,
-    defines: Loaded<content_reader_defines::defines::Defines>,
     states: Loaded<content_reader_states::states::States>,
     buildings: Loaded<content_reader_key_names::buildings::Buildings>,
-    sprites: Loaded<content_reader_gfx::gfx::SpriteSet>,
     ideologies: Loaded<content_reader_key_names::ideologies::Ideologies>,
     power_balances: Loaded<content_reader_politics::power_balance::Database>,
-    equipment: Loaded<Arc<content_reader_key_names::equipment::Database>>,
-    sub_units: Loaded<content_reader_script::sub_units::SubUnits>,
-    sub_unit_needs: Loaded<content_reader_key_names::unit_leader::needs::SubUnitNeeds>,
     air_orders: Loaded<std::collections::BTreeMap<String, u32>>,
-    naval_orders: Loaded<std::collections::BTreeMap<String, u32>>,
     guis: Loaded<Arc<content_reader_gui::gui::native::Guis>>,
     catalogue: Loaded<Arc<crate::catalogue::Catalogue>>,
     division_names: Loaded<dashboard_text::unit_names::DivisionNameGroups>,
     medals: Loaded<content_reader_military::unit_medals::Medals>,
-    continuous_focuses: Loaded<content_reader_focus::focus::Focuses>,
     province_regions: Loaded<std::collections::BTreeMap<u32, Result<u32, String>>>,
     province_states: Loaded<std::collections::BTreeMap<u32, Result<u32, String>>>,
     technologies: Loaded<TechnologyIndex>,
     doctrines: Loaded<content_reader_military::doctrines::Database>,
-    special_projects: Loaded<content_reader_military::special_projects::Catalog>,
-    faction_upgrades: Loaded<Arc<content_reader_politics::faction_upgrades::Catalog>>,
     province_terrains: Loaded<std::collections::BTreeMap<u32, Result<String, String>>>,
     icons: Loaded<Arc<crate::products::equipment_icon::IconContent>>,
     variant_icons: std::sync::Mutex<std::collections::HashMap<dataset::definitions::VariantIconQuery, Result<Option<dataset::definitions::Picture>, String>>>,
+    decoded: recording_facts::definitions::Decoded,
 }
 
 struct TechnologyEntry {
@@ -249,40 +238,29 @@ impl RecordedDefinitions {
             content: Default::default(),
             localisation: Default::default(),
             politics: Default::default(),
-            decisions: Default::default(),
-            focuses: Default::default(),
-            leaders: Default::default(),
             operations: Default::default(),
             templates: Default::default(),
             goals: Default::default(),
             regions: Default::default(),
             provinces: Default::default(),
             terrain: Default::default(),
-            defines: Default::default(),
             states: Default::default(),
             buildings: Default::default(),
-            sprites: Default::default(),
             ideologies: Default::default(),
             power_balances: Default::default(),
-            equipment: Default::default(),
-            sub_units: Default::default(),
-            sub_unit_needs: Default::default(),
             air_orders: Default::default(),
-            naval_orders: Default::default(),
             guis: Default::default(),
             catalogue: Default::default(),
             division_names: Default::default(),
             medals: Default::default(),
             province_regions: Default::default(),
             province_states: Default::default(),
-            continuous_focuses: Default::default(),
             technologies: Default::default(),
             doctrines: Default::default(),
-            special_projects: Default::default(),
-            faction_upgrades: Default::default(),
             province_terrains: Default::default(),
             icons: Default::default(),
             variant_icons: Default::default(),
+            decoded: Default::default(),
         }
     }
 
@@ -322,12 +300,7 @@ impl RecordedDefinitions {
     }
 
     fn leaders(&self) -> Result<&content_reader_key_names::unit_leader::Leaders<String>, String> {
-        loaded(&self.leaders, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_key_names::unit_leader::Leaders::<String>::load(layers, &|_| None))
-                .map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
-        })
+        self.decoded.leaders(self)
     }
 
     fn provinces(&self) -> Result<&std::collections::BTreeMap<u32, content_reader_map::map::ProvinceDefinition>, String> {
@@ -344,12 +317,7 @@ impl RecordedDefinitions {
     }
 
     fn defines(&self) -> Result<&content_reader_defines::defines::Defines, String> {
-        loaded(&self.defines, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| crate::catalogue::defines_for_layers(layers))
-                .map_err(|error| format!("The recording's defines are unreadable: {error}"))
-        })
+        self.decoded.defines(self)
     }
 
     fn buildings(&self) -> Result<&content_reader_key_names::buildings::Buildings, String> {
@@ -362,12 +330,7 @@ impl RecordedDefinitions {
     }
 
     fn decisions(&self) -> Result<&Arc<content_reader_politics::decisions::Database>, String> {
-        loaded(&self.decisions, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_politics::decisions::read_shared(layers))
-                .map_err(|error| format!("The recording's decisions are unreadable: {error}"))
-        })
+        self.decoded.decisions(self)
     }
 
     fn goals(&self) -> Result<&Arc<content_reader_politics::faction_goals::Catalog>, String> {
@@ -375,45 +338,15 @@ impl RecordedDefinitions {
     }
 
     fn sprites(&self) -> Result<&content_reader_gfx::gfx::SpriteSet, String> {
-        loaded(&self.sprites, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_gfx::gfx::read(layers))
-                .map_err(|error| format!("The recording's sprite catalogue is unreadable: {error}"))
-        })
+        self.decoded.sprites(self)
     }
 
     fn equipment(&self) -> Result<&Arc<content_reader_key_names::equipment::Database>, String> {
-        loaded(&self.equipment, || {
-            let layers = self.layers()?;
-            let db = self
-                .source
-                .in_scope(|| content_reader_key_names::equipment::Database::shared_complete(layers))
-                .map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
-            if let Some(why) = &db.lost {
-                return Err(format!("The recording's equipment definitions are refused: {why}"));
-            }
-            Ok(db)
-        })
+        self.decoded.equipment(self)
     }
 
     fn sub_units(&self) -> Result<&content_reader_script::sub_units::SubUnits, String> {
-        loaded(&self.sub_units, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_key_names::unit_leader::sub_units(layers))
-                .map_err(|error| format!("The recording's sub-unit definitions are unreadable: {error}"))
-        })
-    }
-
-    fn sub_unit_needs(&self) -> Result<&content_reader_key_names::unit_leader::needs::SubUnitNeeds, String> {
-        loaded(&self.sub_unit_needs, || {
-            let layers = self.layers()?;
-            let equipment = self.equipment()?;
-            self.source
-                .in_scope(|| content_reader_key_names::unit_leader::needs::SubUnitNeeds::read(layers, equipment))
-                .map_err(|error| format!("The recording's sub-unit equipment needs are unreadable: {error}"))
-        })
+        self.decoded.sub_units(self)
     }
 
     fn air_orders(&self) -> Result<&std::collections::BTreeMap<String, u32>, String> {
@@ -443,30 +376,6 @@ impl RecordedDefinitions {
                     arch
                 };
                 if let Ok(name) = equipment.equipment[archetype].name_str() {
-                    orders.entry(name.to_ascii_lowercase()).or_insert_with(|| {
-                        let ordinal = next;
-                        next = next.saturating_add(1);
-                        ordinal
-                    });
-                }
-            }
-            Ok(orders)
-        })
-    }
-
-    fn naval_orders(&self) -> Result<&std::collections::BTreeMap<String, u32>, String> {
-        loaded(&self.naval_orders, || {
-            let units = self.sub_units()?;
-            if let Some(gap) = units.gap() {
-                return Err(format!("The recording's sub-unit content order is uncertain: {gap}"));
-            }
-            let mut orders = std::collections::BTreeMap::new();
-            let mut next = 0u32;
-            for unit in units.in_content_order() {
-                if units.naval(unit) != Ok(true) {
-                    continue;
-                }
-                if let Ok(name) = std::str::from_utf8(unit) {
                     orders.entry(name.to_ascii_lowercase()).or_insert_with(|| {
                         let ordinal = next;
                         next = next.saturating_add(1);
@@ -536,26 +445,6 @@ impl RecordedDefinitions {
                 .in_scope(|| content_reader_military::unit_medals::Medals::load(layers, &|_| Some(true)))
                 .map_err(|error| format!("The recording's medal definitions are unreadable: {error}"))
         })
-    }
-
-    fn focuses_in(&self, continuous: bool) -> Result<&content_reader_focus::focus::Focuses, String> {
-        if continuous {
-            loaded(&self.continuous_focuses, || {
-                let layers = self.layers()?;
-                self.source
-                    .in_scope(|| content_reader_focus::focus::read_database(layers, content_reader_focus::focus::Database::Continuous))
-                    .map(|(focuses, _)| focuses)
-                    .map_err(|error| format!("The recording's continuous focuses are unreadable: {error}"))
-            })
-        } else {
-            loaded(&self.focuses, || {
-                let layers = self.layers()?;
-                self.source
-                    .in_scope(|| content_reader_focus::focus::read_national(layers))
-                    .map(|(focuses, _)| focuses)
-                    .map_err(|error| format!("The recording's national focuses are unreadable: {error}"))
-            })
-        }
     }
 
     fn province_regions(&self) -> Result<&std::collections::BTreeMap<u32, Result<u32, String>>, String> {
@@ -708,22 +597,8 @@ impl RecordedDefinitions {
         })
     }
 
-    fn special_projects(&self) -> Result<&content_reader_military::special_projects::Catalog, String> {
-        loaded(&self.special_projects, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_military::special_projects::Catalog::read(layers))
-                .map_err(|error| format!("The recording's special project definitions are unreadable: {error}"))
-        })
-    }
-
     fn faction_upgrades(&self) -> Result<&Arc<content_reader_politics::faction_upgrades::Catalog>, String> {
-        loaded(&self.faction_upgrades, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_politics::faction_upgrades::cached(layers))
-                .map_err(|error| format!("The recording's faction upgrade definitions are unreadable: {error}"))
-        })
+        self.decoded.faction_upgrades(self)
     }
 
     fn doctrine_icon(&self, presentation: Result<Option<&content_reader_military::doctrines::Presentation>, String>, token: &str) -> Result<Option<String>, String> {
@@ -738,27 +613,6 @@ impl RecordedDefinitions {
             Ok(_) => Ok(None),
             Err(why) => Err(why),
         }
-    }
-}
-
-fn idea_category_of(category: &content_reader_politics::ideas::IdeaCategory) -> dataset::definitions::IdeaCategory {
-    let mut slots: Vec<dataset::definitions::IdeaSlot> = category
-        .slots
-        .iter()
-        .map(|slot| dataset::definitions::IdeaSlot { token: slot.clone(), character: false, seats: 1 })
-        .collect();
-    for seat in &category.character_slots {
-        match slots.iter_mut().find(|slot| slot.character && slot.token == *seat) {
-            Some(slot) => slot.seats = slot.seats.saturating_add(1),
-            None => slots.push(dataset::definitions::IdeaSlot { token: seat.clone(), character: true, seats: 1 }),
-        }
-    }
-    dataset::definitions::IdeaCategory {
-        token: category.name.clone(),
-        kind: category.kind.clone(),
-        hidden: category.hidden,
-        politics_tab: category.politics_tab,
-        slots,
     }
 }
 
@@ -810,39 +664,46 @@ fn text_of(bytes: &[u8], what: &str) -> Result<String, String> {
     String::from_utf8(bytes.to_vec()).map_err(|_| format!("{what} is not UTF-8"))
 }
 
+impl recording_facts::definitions::Holder for RecordedDefinitions {
+    fn layers(&self) -> Result<&content_reader_layers::ResolvedLayers, String> {
+        RecordedDefinitions::layers(self)
+    }
+
+    fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
+        self.source.tables()
+    }
+
+    fn localisation(&self) -> Result<&Localisation, String> {
+        RecordedDefinitions::localisation(self)
+    }
+
+    fn politics(&self) -> Result<recording_facts::definitions::Politics<'_>, String> {
+        let politics = RecordedDefinitions::politics(self)?;
+        Ok(recording_facts::definitions::Politics { ideas: &politics.ideas, characters: &politics.characters })
+    }
+
+    fn refused(&self, why: &str, token: &str) {
+        if let Ok(politics) = RecordedDefinitions::politics(self) {
+            politics.catalogue.refuse(why, token);
+        }
+    }
+}
+
 impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     fn idea(&self, token: &str) -> Result<Option<dataset::definitions::Idea>, String> {
-        Ok(self.politics()?.idea(token)?.map(|idea| dataset::definitions::Idea {
-            name_key: idea.name.clone().filter(|name| !name.is_empty()),
-            law: idea.law,
-            slot: idea.group.clone(),
-        }))
+        self.decoded.idea(self, token)
     }
 
     fn idea_category(&self, slot: &str) -> Result<Option<String>, String> {
-        let (categories, gap) = self.politics()?.ideas.tags.categories();
-        match categories.iter().find(|category| category.slots.iter().any(|held| held == slot)) {
-            Some(category) => Ok(Some(category.name.clone())),
-            None => gap.map_or(Ok(None), |gap| Err(gap.to_string())),
-        }
+        self.decoded.idea_category(self, slot)
     }
 
     fn decision(&self, token: &str) -> Result<Option<dataset::definitions::Decision>, String> {
-        let decisions = self.decisions()?;
-        match decisions.decision(token.as_bytes())? {
-            Some(decision) => Ok(Some(dataset::definitions::Decision { category: text_of(&decision.category, "The decision's category")? })),
-            None => Ok(None),
-        }
+        self.decoded.decision(self, token)
     }
 
     fn focus(&self, token: &str) -> Result<Option<dataset::definitions::Focus>, String> {
-        let focuses = loaded(&self.focuses, || {
-            let layers = self.layers()?;
-            self.source
-                .in_scope(|| content_reader_focus::focus::read_national(layers))
-                .map(|(focuses, _)| focuses)
-                .map_err(|error| format!("The recording's national focuses are unreadable: {error}"))
-        })?;
+        let focuses = self.decoded.focuses_in(self, false)?;
         let focus = focuses.get_in(content_reader_focus::focus::Database::National, token).map_err(|gap| format!("focus {token}: {gap}"))?;
         Ok(focus.map(|focus| dataset::definitions::Focus { name_key: focus.localisation.clone() }))
     }
@@ -934,24 +795,15 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
-        self.defines()?.fixed5(section, name).map_err(|error| error.to_string())
+        self.decoded.define_fixed5(self, section, name)
     }
 
     fn define_i32(&self, section: &str, name: &str) -> Result<i32, String> {
-        let defines = self.defines()?;
-        let _ = defines.number(section, name).map_err(|error| error.to_string())?;
-        defines.int32(section, name).map_err(|error| error.to_string())
+        self.decoded.define_i32(self, section, name)
     }
 
     fn leader_skill_cost(&self, skill: i32, category: i32) -> Result<Option<i32>, String> {
-        let skills = &self.leaders()?.skills;
-        if !skills.conditions().is_empty() {
-            let conditions: Vec<String> = skills.conditions().iter().map(|condition| format!("{} at {}", condition.modifier, condition.place)).collect();
-            return Err(format!("Leader skill levels depend on an unrecorded modifier registry: {}", conditions.join("; ")));
-        }
-        skills
-            .next_required_experience(skill, category)
-            .ok_or_else(|| format!("Leader skill levels are unsupported: {}", skills.warnings().join("; ")))
+        self.decoded.leader_skill_cost(self, skill, category)
     }
 
     fn sprite(&self, name: &str) -> Result<Option<dataset::definitions::Sprite>, String> {
@@ -1027,32 +879,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn sub_unit(&self, token: &str) -> Result<Option<dataset::definitions::SubUnit>, String> {
-        let units = self.sub_units()?;
-        let index = match units.get(token) {
-            content_reader_script::sub_units::SubUnit::Index(index) => index,
-            content_reader_script::sub_units::SubUnit::Unknown => return Ok(None),
-            content_reader_script::sub_units::SubUnit::Uncertain(why) => return Err(format!("Sub-unit {token}: {why}")),
-        };
-        let registered = units
-            .name(index)
-            .transpose()?
-            .ok_or_else(|| format!("Sub-unit {token}: registered name unavailable"))?;
-        let order = units
-            .in_content_order()
-            .position(|candidate| candidate.eq_ignore_ascii_case(registered.as_bytes()))
-            .and_then(|at| u32::try_from(at).ok())
-            .unwrap_or(index);
-        let group = units.group(registered.as_bytes())?.map(str::to_owned);
-        let naval = units.naval(registered.as_bytes());
-        let naval_order = self.naval_orders().ok().and_then(|orders| orders.get(&registered.to_ascii_lowercase()).copied());
-        let requirements = self.sub_unit_needs()?.get(registered).map(<[_]>::to_vec).unwrap_or_default();
-        Ok(Some(dataset::definitions::SubUnit {
-            group,
-            order,
-            naval,
-            naval_order,
-            requirements,
-        }))
+        self.decoded.sub_unit(self, token)
     }
 
     fn equipment_archetype(&self, token: &str) -> Result<Option<String>, String> {
@@ -1191,7 +1018,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn leader_trait_required(&self, token: &str) -> Result<Option<i32>, String> {
-        Ok(self.leaders()?.traits.get(token).map(|trait_def| trait_def.required_experience()))
+        self.decoded.leader_trait_required(self, token)
     }
 
     fn country_name_with(&self, chain: &[dataset::definitions::NamingLook], suffix: &str) -> Result<String, String> {
@@ -1306,197 +1133,39 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn define_fixed5_array(&self, section: &str, name: &str) -> Result<Vec<i64>, String> {
-        self.defines()?.fixed5_array(section, name).map_err(|error| error.to_string())
+        self.decoded.define_fixed5_array(self, section, name)
     }
 
     fn focus_details(&self, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<dataset::definitions::FocusDetails>, String> {
-        let db = if continuous {
-            content_reader_focus::focus::Database::Continuous
-        } else {
-            content_reader_focus::focus::Database::National
-        };
-        let focuses = self.focuses_in(continuous)?;
-        let Some(def) = focuses.get_in(db, token).map_err(|gap| format!("focus {token}: {gap}"))? else {
-            return Ok(None);
-        };
-        let duration_fixed5 = if continuous {
-            Ok(None)
-        } else if let Some(cost) = def.cost {
-            self.defines()
-                .and_then(|defines| defines.number("NFocus", "FOCUS_POINT_DAYS").map_err(|error| error.to_string()))
-                .map(|point_days| dataset::definitions::focus_duration_fixed5(cost, point_days))
-        } else {
-            Ok(None)
-        };
-        let icon = match self.sprites() {
-            Err(why) => Err(why),
-            Ok(sprites) => {
-                let mut found = None;
-                let mut sprite_err = None;
-                for name in def.button_sprite_overrides(token, tag) {
-                    match sprites.find(&name) {
-                        Ok(Some(_)) => {
-                            found = Some(name);
-                            break;
-                        }
-                        Ok(None) => {}
-                        Err(why) => {
-                            sprite_err = Some(why);
-                            break;
-                        }
-                    }
-                }
-                if let Some(why) = sprite_err {
-                    Err(why)
-                } else if let Some(name) = found {
-                    Ok(Some(name))
-                } else {
-                    match def.icon(None, |trigger| {
-                        if trigger.is_empty() {
-                            Ok(true)
-                        } else {
-                            Err(format!("focus {token}: icon depends on triggers whose historical operands are not read"))
-                        }
-                    }) {
-                        Ok(chosen) => {
-                            let candidate = chosen.unwrap_or(content_reader_focus::focus::UNKNOWN_ICON);
-                            match sprites.find(candidate) {
-                                Ok(Some(_)) => Ok(Some(candidate.to_owned())),
-                                Ok(None) => Err(format!("focus {token}: sprite {candidate} is not declared in the recording's content")),
-                                Err(why) => Err(why),
-                            }
-                        }
-                        Err(why) => Err(why),
-                    }
-                }
-            }
-        };
-        Ok(Some(dataset::definitions::FocusDetails {
-            name_key: def.localisation.clone(),
-            duration_fixed5,
-            icon,
-        }))
+        self.decoded.focus_details(self, token, continuous, tag)
     }
 
     fn idea_categories(&self) -> Result<dataset::definitions::IdeaCategories, String> {
         let (categories, gap) = self.politics()?.ideas.tags.categories();
         Ok(dataset::definitions::IdeaCategories {
-            categories: categories.iter().map(idea_category_of).collect(),
+            categories: categories.iter().map(recording_facts::definitions::idea_category_of).collect(),
             gap: gap.map(ToString::to_string),
         })
     }
 
     fn idea_category_info(&self, name: &str) -> Result<Option<dataset::definitions::IdeaCategory>, String> {
-        self.politics()?
-            .ideas
-            .tags
-            .resolve(name)
-            .map(|found| found.map(idea_category_of))
-            .map_err(|gap| gap.to_string())
+        self.decoded.idea_category_info(self, name)
     }
 
     fn idea_icon(&self, token: &str, character: Option<&str>, tag: Option<&str>) -> Result<Option<dataset::definitions::IconAsset>, String> {
-        let politics = self.politics()?;
-        let idea = politics.idea(token)?;
-        let sprites = self.sprites()?;
-        if let Some(idea) = idea {
-            for name in idea.sprite_candidates(tag) {
-                if sprites.find(&name)?.is_some() {
-                    return Ok(Some(dataset::definitions::IconAsset::Sprite(name)));
-                }
-            }
-            return Ok(None);
-        }
-        let role = politics.advisor(token).ok().flatten();
-        let advisor = character.filter(|text| !text.is_empty()).or_else(|| role.map(|role| role.character.as_str()));
-        if let Some(script_token) = advisor
-            && let Some(info) = self.character_info(script_token)?
-        {
-            match info.small_portrait {
-                Ok(Some(asset)) => return Ok(Some(asset)),
-                Err(why) => return Err(why),
-                Ok(None) => {}
-            }
-        }
-        let fallback = format!("GFX_idea_{token}");
-        Ok(sprites.find(&fallback)?.map(|_| dataset::definitions::IconAsset::Sprite(fallback)))
+        self.decoded.idea_icon(self, token, character, tag)
     }
 
     fn idea_description_key(&self, token: &str) -> Result<Option<String>, String> {
-        let politics = self.politics()?;
-        let idea = politics.idea(token)?;
-        let localisation = self.localisation()?;
-        let base = idea.map_or(token, |idea| idea.token.as_str());
-        let own = format!("{base}_desc");
-        if localisation.get(&own).is_some() {
-            return Ok(Some(own));
-        }
-        if let Some(name) = idea.and_then(|idea| idea.name.as_deref()) {
-            let named = format!("{name}_desc");
-            if localisation.get(&named).is_some() {
-                return Ok(Some(named));
-            }
-        }
-        Ok(None)
+        self.decoded.idea_description_key(self, token)
     }
 
     fn character_info(&self, script_token: &str) -> Result<Option<dataset::definitions::CharacterInfo>, String> {
-        use content_reader_key_names::characters::{Authored, PORTRAIT_ROLES, PORTRAIT_SIZES};
-        let characters = &self.politics()?.characters;
-        let name_lookup = characters.name(script_token);
-        let portrait_lookup = characters.portraits(script_token);
-        if matches!((&name_lookup, &portrait_lookup), (Ok(None), Ok(None))) {
-            return Ok(None);
-        }
-        let name_key = match name_lookup {
-            Err(gap) => Err(gap.to_string()),
-            Ok(None | Some(Authored::Missing)) => Ok(None),
-            Ok(Some(Authored::Asset(key))) => Ok(Some(key.clone())),
-            Ok(Some(Authored::Unknown(cause))) => Err(cause.clone()),
-            Ok(Some(Authored::Ambiguous(keys))) => Err(format!(
-                "character {script_token}: alternatives name different keys ({})",
-                keys.iter().cloned().collect::<Vec<_>>().join(", ")
-            )),
-        };
-        let small_portrait = match portrait_lookup {
-            Err(gap) => Err(gap.to_string()),
-            Ok(None) => Ok(None),
-            Ok(Some(portraits)) => {
-                let mut resolved = Ok(None);
-                for role in PORTRAIT_ROLES {
-                    match portraits.get(&(role.to_owned(), PORTRAIT_SIZES[0].to_owned())) {
-                        Some(Authored::Asset(name)) => {
-                            resolved = match self.sprites().and_then(|sprites| sprites.find(name)) {
-                                Ok(Some(_)) => Ok(Some(dataset::definitions::IconAsset::Sprite(name.clone()))),
-                                Ok(None) if name.starts_with("GFX_") => {
-                                    Err(format!("character {script_token}: portrait sprite {name} is not declared in the recording's content"))
-                                }
-                                Ok(None) => Ok(Some(dataset::definitions::IconAsset::Texture(name.clone()))),
-                                Err(why) => Err(why),
-                            };
-                            break;
-                        }
-                        Some(Authored::Ambiguous(names)) => {
-                            resolved = Err(format!("character {script_token}: small portrait ({role}) is ambiguous: {names:?}"));
-                            break;
-                        }
-                        Some(Authored::Unknown(cause)) => {
-                            resolved = Err(format!("character {script_token}: small portrait ({role}) is unknown: {cause}"));
-                            break;
-                        }
-                        Some(Authored::Missing) | None => {}
-                    }
-                }
-                resolved
-            }
-        };
-        Ok(Some(dataset::definitions::CharacterInfo { name_key, small_portrait }))
+        self.decoded.character_info(self, script_token)
     }
 
     fn advisor_character(&self, idea_token: &str) -> Result<Option<dataset::definitions::AdvisorRole>, String> {
-        self.politics()?
-            .advisor(idea_token)
-            .map(|found| found.map(|role| dataset::definitions::AdvisorRole { character: role.character.clone(), slot: role.slot.clone() }))
+        self.decoded.advisor_character(self, idea_token)
     }
 
     fn province_strategic_region(&self, province: u32) -> Result<Option<u32>, String> {
@@ -1668,78 +1337,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn special_project(&self, token: &str, tag: Option<&str>) -> Result<Option<dataset::definitions::SpecialProjectInfo>, String> {
-        const PLACEHOLDER_ICON: &str = "GFX_PLACEHOLDER_sp_project_icon";
-        let catalog = self.special_projects()?;
-        if let Some(why) = &catalog.unsettled {
-            return Err(why.clone());
-        }
-        let Some(definition) = catalog.projects.get(token) else {
-            return Ok(None);
-        };
-        if let Some(why) = &definition.refusal {
-            return Err(why.clone());
-        }
-        let localisation = self.localisation()?;
-        let tag = tag.filter(|t| !t.is_empty());
-        let country_key = |base: &str| -> String {
-            if let Some(tag) = tag {
-                let prefixed = format!("{tag}_{base}");
-                if localisation.get(&prefixed).is_some() {
-                    return prefixed;
-                }
-            }
-            base.to_owned()
-        };
-        let authored = definition.name.as_deref().filter(|s| !s.is_empty()).unwrap_or(token);
-        let name_key = country_key(authored);
-        let specialization = definition.specialization.clone();
-        let specialization_key = match &definition.specialization {
-            None => Ok(None),
-            Some(kind) if catalog.specializations.contains(kind) => Ok(Some(country_key(kind))),
-            Some(kind) => Err(format!("project {token}: specialization {kind} is absent from content")),
-        };
-        let icon = match self.sprites() {
-            Err(why) => Err(why),
-            Ok(sprites) => {
-                if let Some(custom) = definition.icon.as_deref().filter(|s| !s.is_empty()) {
-                    match sprites.find(custom) {
-                        Ok(Some(_)) => Ok(Some(custom.to_owned())),
-                        Ok(None) => Err(format!("project {token}: sprite {custom} is not declared in the recording's content")),
-                        Err(why) => Err(why),
-                    }
-                } else {
-                    let prefix = if token.starts_with("GFX_") { "" } else { "GFX_" };
-                    let mut chosen: Result<Option<String>, String> = Ok(None);
-                    if let Some(tag) = tag {
-                        let candidate = format!("{prefix}{tag}_{token}");
-                        match sprites.find(&candidate) {
-                            Ok(Some(_)) => chosen = Ok(Some(candidate)),
-                            Ok(None) => {}
-                            Err(why) => chosen = Err(why),
-                        }
-                    }
-                    if matches!(chosen, Ok(None)) {
-                        let generic = format!("{prefix}{token}");
-                        match sprites.find(&generic) {
-                            Ok(Some(_)) => chosen = Ok(Some(generic)),
-                            Ok(None) => match sprites.find(PLACEHOLDER_ICON) {
-                                Ok(Some(_)) => chosen = Ok(Some(PLACEHOLDER_ICON.to_owned())),
-                                Ok(None) => {}
-                                Err(why) => chosen = Err(why),
-                            },
-                            Err(why) => chosen = Err(why),
-                        }
-                    }
-                    chosen
-                }
-            }
-        };
-        Ok(Some(dataset::definitions::SpecialProjectInfo {
-            name_key,
-            specialization,
-            specialization_key,
-            icon,
-        }))
+        self.decoded.special_project(self, token, tag)
     }
 
     fn faction_goal_details(&self, goal: &str, token_of: &mut dataset::definitions::TokenOf<'_>) -> Result<Option<dataset::definitions::FactionGoalDetails>, String> {
@@ -1773,10 +1371,7 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
     }
 
     fn faction_upgrade_group_name_key(&self, token: &str) -> Result<Option<String>, String> {
-        let catalog = self.faction_upgrades()?;
-        let def = catalog.group(token.as_bytes())?;
-        let key = def.name.as_deref().ok_or_else(|| format!("Faction upgrade group {token}: authored name is unavailable"))?;
-        text_of(key, "The faction upgrade group's name key").map(Some)
+        self.decoded.faction_upgrade_group_name_key(self, token)
     }
 
     fn province_terrain(&self, province: u32) -> Result<Option<String>, String> {
@@ -1838,6 +1433,20 @@ pub fn check_replay(
 #[cfg(test)]
 mod tests {
 
+    macro_rules! same {
+        ($old:expr, $new:expr, $($call:tt)+) => {
+            assert_eq!($new.$($call)+, $old.$($call)+, "the recording's own pack answers {} as today", stringify!($($call)+))
+        };
+    }
+
+    fn pack_facts(source: &crate::Source) -> dataset::Facts {
+        let replay = source.replay_ref();
+        let at = replay.fact_packs.len() - 1;
+        let mut pack = vec![0; usize::try_from(replay.fact_packs[at].stored).unwrap()];
+        replay.read_facts(at, 0, &mut pack).unwrap();
+        recording_facts::facts(Some((recording_facts::SESSION_FACTS_FORMAT, std::sync::Arc::new(pack))), Some(&replay.identity), None)
+    }
+
     #[test]
     fn recorded_definitions_are_read_from_the_recordings_own_content() {
         crate::test_fixtures::game::enter();
@@ -1871,6 +1480,15 @@ mod tests {
         assert_eq!(definitions.decision("zz_absent").unwrap(), None);
         assert_eq!(definitions.focus("zz_inkwell_focus").unwrap().map(|focus| focus.name_key).as_deref(), Some("zz_inkwell_focus"));
         assert_eq!(definitions.focus("zz_absent").unwrap(), None);
+        let pack = pack_facts(&source);
+        let new = &*pack.definitions;
+        same!(definitions, new, idea("zz_quill_act"));
+        same!(definitions, new, idea("zz_ink_act"));
+        same!(definitions, new, idea("zz_absent"));
+        same!(definitions, new, idea_category("zz_seat"));
+        same!(definitions, new, idea_category("zz_nowhere"));
+        same!(definitions, new, decision("zz_buy_ink"));
+        same!(definitions, new, decision("zz_absent"));
 
         let asked = std::cell::RefCell::new(Vec::new());
         let mut token_of = |name: &[u8]| {
@@ -1947,11 +1565,20 @@ mod tests {
         assert_eq!(defs.define_i32("NOperatives", "OPERATIVE_CAPTURE_DURATION_IN_DAYS"), Ok(47));
         assert!(defs.define_i32("NOperatives", "ZZ_ABSENT_DEFINE").is_err(), "a missing define must be an error, never a default zero");
         assert!(defs.define_fixed5("NNavy", "ZZ_ABSENT_DEFINE").is_err());
+        let pack = pack_facts(&source);
+        let new = &*pack.definitions;
+        same!(defs, new, define_fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO"));
+        same!(defs, new, define_fixed5("NNavy", "ZZ_ABSENT_DEFINE"));
+        same!(defs, new, define_i32("NOperatives", "OPERATIVE_CAPTURE_DURATION_IN_DAYS"));
+        same!(defs, new, define_i32("NOperatives", "ZZ_ABSENT_DEFINE"));
 
         assert_eq!(defs.leader_trait(0).unwrap(), None);
         assert_eq!(defs.leader_trait(1).unwrap().map(|t| t.token), Some("zz_sharp_eye".to_owned()));
         assert_eq!(defs.leader_skill_cost(1, 3), Ok(Some(250)));
         assert_eq!(defs.leader_skill_cost(2, 3), Ok(None));
+        same!(defs, new, leader_skill_cost(1, 3));
+        same!(defs, new, leader_skill_cost(2, 3));
+        same!(defs, new, leader_trait_required("zz_sharp_eye"));
         assert_eq!(defs.operation("zz_op_heist").unwrap().map(|op| op.name_key), Some("ZZ_OP_HEIST_NAME".to_owned()));
 
         let sprite = defs.sprite("GFX_KQA_ace_Vex_Tarn").unwrap().unwrap();
@@ -2082,6 +1709,11 @@ mod tests {
         assert_eq!((skiff.naval, skiff.naval_order), (Ok(true), Some(0)));
         assert_eq!((barge.naval, barge.naval_order), (Ok(true), Some(1)));
         assert_eq!(defs.sub_unit("zz_absent").unwrap(), None);
+        let pack = pack_facts(&source);
+        let new = &*pack.definitions;
+        for unit in ["zz_pikemen", "zz_skiff", "zz_barge", "zz_wing_glider", "zz_absent"] {
+            same!(defs, new, sub_unit(unit));
+        }
 
         assert_eq!(defs.equipment_archetype("zz_pike_eq_0").unwrap().as_deref(), Some("zz_pike_eq"));
         assert_eq!(defs.equipment_archetype("zz_absent").unwrap(), None);
@@ -2120,6 +1752,8 @@ mod tests {
         assert_eq!(defs.leader_trait_name_key("zz_absent", "KQA").unwrap(), None);
         assert_eq!(defs.leader_trait_required("zz_keen_eye").unwrap(), Some(500));
         assert_eq!(defs.leader_trait_required("zz_absent").unwrap(), None);
+        same!(defs, new, leader_trait_required("zz_keen_eye"));
+        same!(defs, new, leader_trait_required("zz_absent"));
 
         assert_eq!(defs.decision_name_key("zz_muster_act", "KQA", "KQA_COS", "zz_solar").unwrap().as_deref(), Some("KQA_COS_zz_muster_act_zz_solar"));
         assert_eq!(defs.decision_name_key("zz_muster_act", "KQA", "", "zz_lunar").unwrap().as_deref(), Some("KQA_zz_muster_act"));
@@ -2311,6 +1945,10 @@ mod tests {
 
         assert_eq!(defs.define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS"), Ok(vec![10_000, 30_000, 75_000, 90_000]));
         assert!(defs.define_fixed5_array("NMilitary", "ZZ_ABSENT_ARRAY").is_err());
+        let pack = pack_facts(&source);
+        let new = &*pack.definitions;
+        same!(defs, new, define_fixed5_array("NMilitary", "UNIT_EXP_LEVELS"));
+        same!(defs, new, define_fixed5_array("NMilitary", "ZZ_ABSENT_ARRAY"));
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
@@ -2445,6 +2083,28 @@ mod tests {
             defs.advisor_character("zz_adv_kestrel").unwrap(),
             Some(dataset::definitions::AdvisorRole { character: "zz_char_kestrel".to_owned(), slot: "zz_advisor".to_owned() })
         );
+
+        let pack = pack_facts(&source);
+        let new = &*pack.definitions;
+        for (token, continuous, tag) in [("zz_charter", false, Some("KRR")), ("zz_override", false, Some("KRR")), ("zz_override", false, Some("MNN")), ("zz_triggered", false, Some("KRR")), ("zz_nocost", false, None), ("zz_cont", true, Some("KRR")), ("zz_cont", false, None), ("zz_absent", false, None)] {
+            same!(defs, new, focus_details(token, continuous, tag));
+        }
+        for name in ["zz_country", "zz_advisor", "zz_economy", "zz_absent"] {
+            same!(defs, new, idea_category_info(name));
+        }
+        for (token, character, tag) in [("zz_rain_spirit", None, Some("KRR")), ("zz_rain_spirit", None, Some("MNN")), ("zz_adv_kestrel", Some("zz_char_kestrel"), Some("KRR")), ("zz_adv_tex", None, None), ("zz_absent", None, None)] {
+            same!(defs, new, idea_icon(token, character, tag));
+        }
+        for token in ["zz_rain_spirit", "zz_open_ledger", "zz_absent"] {
+            same!(defs, new, idea(token));
+            same!(defs, new, idea_description_key(token));
+        }
+        for token in ["zz_char_kestrel", "zz_char_tex", "zz_absent"] {
+            same!(defs, new, character_info(token));
+        }
+        for token in ["zz_adv_kestrel", "zz_adv_tex", "zz_absent"] {
+            same!(defs, new, advisor_character(token));
+        }
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
@@ -2689,6 +2349,12 @@ mod tests {
         let sp_bad = defs.special_project("zz_sp_bad_spec", None).unwrap().unwrap();
         assert!(sp_bad.specialization_key.unwrap_err().contains("absent from content"));
         assert_eq!(defs.special_project("zz_sp_unknown", None).unwrap(), None);
+        let pack = pack_facts(&source);
+        let new = &*pack.definitions;
+        for (token, tag) in [("zz_sp_prism", Some("KRR")), ("zz_sp_prism", Some("MNN")), ("zz_sp_turbine", Some("KRR")), ("zz_sp_turbine", Some("MNN")), ("zz_sp_bad_spec", None), ("zz_sp_unknown", None)] {
+            same!(defs, new, special_project(token, tag));
+        }
+        assert_eq!(new.technology_details("zz_optic_relay", None), Err(recording_facts::definitions::NO_TECHNOLOGY_DETAILS.to_owned()), "a definition not yet read from the pack is refused by name");
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
@@ -2768,6 +2434,11 @@ mod tests {
         assert!(defs.faction_upgrade_name_key("zz_upg_missing").is_err());
         assert_eq!(defs.faction_upgrade_group_name_key("zz_grp_armor").unwrap().as_deref(), Some("ZZ_GRP_ARMOR_KEY"));
         assert!(defs.faction_upgrade_group_name_key("zz_grp_unnamed").unwrap_err().contains("authored name is unavailable"));
+        let pack = pack_facts(&source);
+        let new = &*pack.definitions;
+        for token in ["zz_grp_armor", "zz_grp_unnamed", "zz_grp_absent"] {
+            same!(defs, new, faction_upgrade_group_name_key(token));
+        }
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
