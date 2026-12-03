@@ -113,23 +113,29 @@ class Planted(unittest.TestCase):
                 with tarfile.open(path, "w:xz") as tar:
                     for member, data in members.items():
                         info = tarfile.TarInfo(member)
-                        info.size = len(data)
-                        tar.addfile(info, io.BytesIO(data))
+                        if isinstance(data, str):
+                            info.type, info.linkname = tarfile.SYMTYPE, data
+                            tar.addfile(info)
+                        else:
+                            info.size = len(data)
+                            tar.addfile(info, io.BytesIO(data))
                 return path
 
             parts = [("debian-binary", b"2.0\n"),
                      ("control.tar.xz", tar_xz("control.tar.xz", {"./control": f"Maintainer: {SAMPLES['term']}\n".encode()}).read_bytes()),
-                     ("data.tar.xz", tar_xz("data.tar.xz", {"./usr/lib/battleplan/battleplan": SAMPLES["user-path"].encode("utf-16-le")}).read_bytes())]
+                     ("data.tar.xz", tar_xz("data.tar.xz", {"./usr/lib/battleplan/battleplan": SAMPLES["user-path"].encode("utf-16-le"),
+                                                            "./usr/bin/battleplan": "../lib/battleplan/battleplan",
+                                                            "./usr/share/doc/battleplan/THIRD-PARTY-NOTICES.txt": SAMPLES["email"].encode(),
+                                                            "./usr/share/battleplan/leak": SAMPLES["user-path"]}).read_bytes())]
             body = b"!<arch>\n"
             for name, data in parts:
                 body += f"{name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}`\n".encode() + data + (b"\n" if len(data) % 2 else b"")
             (scratch / "battleplan_0.2.0_amd64.deb").write_bytes(body)
             result, found = run_gate(self, scratch, "battleplan_0.2.0_amd64.deb")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(found, {"battleplan_0.2.0_amd64.deb/control.tar.xz/control.tar": {"term"},
-                                 "battleplan_0.2.0_amd64.deb/control.tar.xz/control.tar/control": {"term"},
-                                 "battleplan_0.2.0_amd64.deb/data.tar.xz/data.tar": {"user-path"},
-                                 "battleplan_0.2.0_amd64.deb/data.tar.xz/data.tar/usr/lib/battleplan/battleplan": {"user-path"}})
+        self.assertEqual(found, {"battleplan_0.2.0_amd64.deb/control.tar.xz/control.tar/control": {"term"},
+                                 "battleplan_0.2.0_amd64.deb/data.tar.xz/data.tar/usr/lib/battleplan/battleplan": {"user-path"},
+                                 "battleplan_0.2.0_amd64.deb/data.tar.xz/data.tar/usr/share/battleplan/leak": {"user-path"}})
 
     def test_an_appimages_squashfs_starts_where_its_runtime_elf_ends_or_it_is_refused(self):
         def elf(sections_at, count, tail):
