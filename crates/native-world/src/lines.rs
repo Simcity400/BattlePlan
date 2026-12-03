@@ -31,8 +31,32 @@ macro_rules! lines {
 }
 
 pub const AIR_FORCE: Look = Look { measure: "Aircraft", format: Format::Integer, decimals: 0, step: true, absent: crate::air_force::ABSENT };
+const AIR_WINGS: Look = Look { measure: "Air wings", ..AIR_FORCE };
 
-lines!(AIR_FORCE_LINES, AIR_FORCE, air_force, air_force_step, "air-force-size", "lines", "Air force size", "Air", "Lines", crate::air_force::AIR_FORCE);
+fn air_force_look(options: &Options) -> &'static Look {
+    if options.choice(crate::air_force::MEASURE.name) == "wings" { &AIR_WINGS } else { &AIR_FORCE }
+}
+
+fn air_force(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, String> {
+    series::chart(air_force_look(options), &Lines::of(options, beside), slice, hour)
+}
+
+fn air_force_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), String> {
+    series::step(air_force_look(options), &Lines::of(options, beside), slice, model, gains, hour)
+}
+
+pub static AIR_FORCE_LINES: View = View {
+    kind: "air-force-size",
+    view: "lines",
+    title: "Air force size",
+    group: "Air",
+    label: "Lines",
+    family: Family::TimeChart,
+    reads: &[Read { dataset: &crate::air_force::AIR_FORCE, params: crate::air_force::PARAMS }, HOLDERS],
+    options: crate::air_force::OPTIONS,
+    choose: None,
+    program: Program::TimeChart(Stepping { project: air_force, step: air_force_step, trailing: |_| None }),
+};
 
 pub const NAVY: Look = Look { measure: "Ships", format: Format::Integer, decimals: 0, step: true, absent: crate::navy::ABSENT };
 
