@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::interest::Interests;
 use crate::plane::Plane;
 use crate::source::{Chunks, Epoch};
 use crate::{ColumnId, Hour, Kind, RunId};
@@ -108,7 +109,7 @@ impl Lane {
 pub struct Lanes {
     tick: u64,
     held: HashMap<LaneKey, (Lane, u64)>,
-    interest: HashSet<ColumnId>,
+    interest: Interests,
     bytes: u64,
 }
 
@@ -118,9 +119,17 @@ impl Lanes {
         self.tick
     }
 
-    pub fn declare(&mut self, columns: impl IntoIterator<Item = ColumnId>) {
-        self.interest.clear();
-        self.interest.extend(columns);
+    pub fn declare(&mut self, asker: u64, columns: impl IntoIterator<Item = ColumnId>) {
+        self.interest.declare(asker, columns);
+    }
+
+    pub fn withdraw(&mut self, asker: u64) {
+        self.interest.withdraw(asker);
+    }
+
+    #[cfg(test)]
+    pub fn interest(&self) -> Vec<ColumnId> {
+        self.interest.union()
     }
 
     pub fn take(&mut self, key: LaneKey) -> Lane {

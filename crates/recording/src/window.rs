@@ -208,7 +208,7 @@ pub(crate) fn window(ctx: &Ctx<'_>, line: &Line, column: ColumnId, scope: &Scope
         Scope::All => {
             let mut keys = Vec::new();
             for stretch in stretches.iter().filter(|stretch| stretch.last >= start && stretch.first <= end) {
-                if ctx.table(stretch.run, column.table).is_ok() {
+                if ctx.table_if_held(stretch.run, column.table)?.is_some() {
                     keys.extend_from_slice(&ctx.keys(stretch.run, column.table)?.keys);
                 }
             }
@@ -234,10 +234,10 @@ pub(crate) fn window(ctx: &Ctx<'_>, line: &Line, column: ColumnId, scope: &Scope
         if low > high {
             continue;
         }
-        let table = ctx.table(stretch.run, column.table);
+        let table = ctx.table_if_held(stretch.run, column.table)?;
         let map = match &table {
-            Ok(_) => Some(ctx.keys(stretch.run, column.table)?),
-            Err(_) => None,
+            Some(_) => Some(ctx.keys(stretch.run, column.table)?),
+            None => None,
         };
         let ordinals: Vec<Option<u32>> = keys.iter().map(|&key| map.as_ref().and_then(|map| map.ordinal(key))).collect();
         let wanted = Wanted::new(&ordinals);
@@ -250,8 +250,8 @@ pub(crate) fn window(ctx: &Ctx<'_>, line: &Line, column: ColumnId, scope: &Scope
             covered[bucket] += i64::from(last - first + 1);
             let mut sums = vec![Summary::default(); keys.len()];
             match &table {
-                Ok((run, info)) => fill(ctx, run, info, column, first, last, &wanted, &mut sums)?,
-                Err(_) => sums.iter_mut().for_each(|sum| sum.add(State::Unrecorded, 0, (last - first + 1) as u32)),
+                Some((run, info)) => fill(ctx, run, info, column, first, last, &wanted, &mut sums)?,
+                None => sums.iter_mut().for_each(|sum| sum.add(State::Unrecorded, 0, (last - first + 1) as u32)),
             }
             for (key, sum) in sums.iter().enumerate() {
                 per_bucket[key * count + bucket].summary.merge(sum);
