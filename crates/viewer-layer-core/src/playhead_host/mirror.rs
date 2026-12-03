@@ -452,6 +452,7 @@ pub struct Mirror {
     #[cfg(any(test, feature = "test-support"))]
     moved: u64,
     listed: Option<HashMap<u64, u32, Keys>>,
+    rows_from: Option<Hour>,
 }
 
 impl Mirror {
@@ -518,6 +519,7 @@ impl Mirror {
             #[cfg(any(test, feature = "test-support"))]
             moved: 0,
             listed,
+            rows_from: None,
         }
     }
 
@@ -977,6 +979,10 @@ impl Mirror {
         self.gap
     }
 
+    pub fn standing_in(&self) -> Option<Hour> {
+        self.rows_from.filter(|&from| self.head != Some(from))
+    }
+
     pub fn head(&self) -> Option<Hour> {
         self.head
     }
@@ -1043,7 +1049,7 @@ pub struct Split {
     pub asleep_rows: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Mirrors {
     tables: Vec<Option<Box<Mirror>>>,
     epoch: u64,
@@ -1052,6 +1058,10 @@ pub struct Mirrors {
 impl Mirrors {
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    pub(crate) fn set_epoch(&mut self, epoch: u64) {
+        self.epoch = epoch;
     }
 
     pub fn get(&self, table: TableId) -> Option<&Mirror> {

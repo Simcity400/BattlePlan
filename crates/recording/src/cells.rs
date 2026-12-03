@@ -64,6 +64,10 @@ impl<'r> ColumnRef<'r> {
         self.keys.key(ordinal as usize)
     }
 
+    pub fn read(&self, ordinal: u32) -> bool {
+        self.read.as_deref().is_none_or(|read| read.state(ordinal as usize) == VALUE && read.word(ordinal as usize) != 0)
+    }
+
     pub fn get(&self, key: Key) -> Cell<'_> {
         match self.keys.ordinal(key) {
             Some(ordinal) => self.at(ordinal),

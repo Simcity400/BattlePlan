@@ -111,6 +111,10 @@ impl Reader {
         &self.inner.branches
     }
 
+    pub fn holds(&self, table: TableId) -> bool {
+        self.inner.source.runs().iter().any(|run| run.table(table).is_some())
+    }
+
     pub fn line(&self, branch: BranchId, choices: &Choices) -> Result<Line, Refused> {
         let resolved = line::resolve(self.inner.source.runs(), branch, choices)?;
         let line = resolved.line.clone();
