@@ -1,11 +1,11 @@
 
 use super::{
-    Admissions, Naming, Result, block_settings, failure, read_file, revision_json, revision_of,
+    Admissions, Naming, Result, failure, read_file, revision_json, revision_of,
     session_admissions, write_json,
 };
 use crate::recording_name::{self, Contents};
 use replay_recording::{records::RecoveryNote, columnar_frames::{Open, is_not_saved}};
-use replay::campaign::{Replay, Revision, Summary, live::{Admit, Applied, Asked, Committed, FactsFile, Host, LiveWriter, Progress}, writer};
+use replay::campaign::{Replay, Revision, Summary, live::{Admit, Applied, Asked, Committed, FactsFile, Host, LiveWriter, Progress}};
 use replay_journal::columnar_journal::{Journal, Source};
 use replay_settings::{publication, recorder_settings::RecorderSettings};
 use replay_files::recording_files::{self, NamesLock};
@@ -557,19 +557,8 @@ impl Campaign {
                 publication::unsaved_path(replay_dir, campaign)
             }
         };
-        let state_path = campaign_dir.join(STATE_FILE);
         let source = source_of(session_dir)?;
-        let open = || {
-            LiveWriter::open_with(
-                &path,
-                &state_path,
-                &source,
-                capture,
-                block_settings(),
-                Vec::new(),
-                recorder_derive::writers(),
-            )
-        };
+        let open = || LiveWriter::open_with(&path, &source, capture, recorder_derive::writers());
         let writing = read_writing(&campaign_dir)?;
         let opened = match open() {
             Err(error)
@@ -1015,24 +1004,7 @@ fn save_locked(
     let Some(path) = locate(replay_dir, campaign)? else {
         return Ok(None);
     };
-    let newest = newest_log(&path).map_err(|error| failure(&path, error))?;
-    if !newest.root().identity.campaign.eq_ignore_ascii_case(campaign.as_bytes()) {
-        return Err(failure(
-            &path,
-            "existing replay belongs to a different campaign",
-        ));
-    }
-    if newest.saved() != Some(newest.revision()) {
-        writer::revise(
-            &path,
-            &newest,
-            &writer::Addition::default(),
-            true,
-            block_settings().level,
-        )
-        .map_err(|error| failure(&path, format!("{error}; nothing saved")))?;
-    }
-    drop(newest);
+    replay::campaign::live::save_recording(&path, campaign.as_bytes()).map_err(|error| failure(&path, format!("{error}; nothing saved")))?;
     place(replay_dir, campaign, &path, naming).map(Some)
 }
 
@@ -1072,32 +1044,30 @@ fn cut(path: &Path, campaign: &str, keep: Keep) -> Result<()> {
     if is_unsaved_recording(path) && no_revision(path) {
         return publication::posix_delete(path).map_err(|error| failure(path, error));
     }
-    let newest = newest_log(path).map_err(|error| failure(path, error))?;
-    if !newest.root().identity.campaign.eq_ignore_ascii_case(campaign.as_bytes()) {
+    let newest = replay::campaign::live::newest(path).map_err(|error| failure(path, error))?;
+    if newest.campaign.as_ref().is_some_and(|held| !held.eq_ignore_ascii_case(campaign.as_bytes())) {
         return Err(failure(
             path,
             "the recording belongs to a different campaign; nothing discarded",
         ));
     }
     let held = |revision: Option<Revision>| {
-        revision.filter(|revision| writer::holds_revision(path, *revision).unwrap_or(false))
+        revision.filter(|revision| replay::campaign::live::holds_revision(path, *revision).unwrap_or(false))
     };
     let kept = match keep {
-        Keep::Saved => newest.saved(),
+        Keep::Saved => newest.saved,
         Keep::Session(writing) => {
             let lost = writing.before.is_some() && held(writing.before).is_none();
-            [held(writing.before), held(writing.saved), newest.saved().filter(|_| lost)]
+            [held(writing.before), held(writing.saved), newest.saved.filter(|_| lost)]
                 .into_iter()
                 .flatten()
                 .max_by_key(|revision| revision.number)
         }
     };
-    let at = newest.revision();
-    drop(newest);
     match kept {
         None => publication::posix_delete(path).map_err(|error| failure(path, error)),
-        Some(kept) if kept == at => Ok(()),
-        Some(kept) => writer::cut_back(path, kept).map_err(|error| failure(path, error)),
+        Some(kept) if kept == newest.revision => Ok(()),
+        Some(kept) => replay::campaign::live::cut_back(path, kept).map_err(|error| failure(path, error)),
     }
 }
 
@@ -1378,22 +1348,7 @@ pub(super) fn attach_facts(session_dir: &Path, path: &Path) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(failure(&facts, format!("{error}; the game facts are kept"))),
     };
-    let newest = newest_log(path).map_err(|error| failure(path, error))?;
-    if !newest.facts_extents().is_empty() {
-        return Ok(true);
-    }
-    let identity = newest.identity().map_err(|error| failure(path, error))?;
-    let Some(pack) = replay::campaign::session_facts_for(&bytes, &identity) else {
-        return Ok(false);
-    };
-    let addition = writer::Addition {
-        facts: Some(pack),
-        ..writer::Addition::default()
-    };
-    let saved = newest.saved() == Some(newest.revision());
-    writer::revise(path, &newest, &addition, saved, block_settings().level)
-        .map_err(|error| failure(path, error))?;
-    Ok(true)
+    replay::campaign::live::attach_facts(path, &bytes).map_err(|error| failure(path, error))
 }
 
 fn newest_log(path: &Path) -> std::io::Result<replay_recording::columnar_frames::Recording> {
@@ -1401,7 +1356,7 @@ fn newest_log(path: &Path) -> std::io::Result<replay_recording::columnar_frames:
 }
 
 fn no_revision(path: &Path) -> bool {
-    fs::File::open(path).is_ok_and(|file| replay_columnar::container::locate(&file, Open::Newest).is_err())
+    replay::campaign::live::holds_no_revision(path)
 }
 
 #[cfg(test)]

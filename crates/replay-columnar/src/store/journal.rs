@@ -371,6 +371,13 @@ impl Journal {
         out
     }
 
+    pub fn pin_refusals(&self, store: &mut Store) -> io::Result<()> {
+        for (reason, text) in self.logs.iter().flatten().filter_map(|log| log.refused.as_ref()) {
+            store.pin_string(*reason, text)?;
+        }
+        Ok(())
+    }
+
     pub fn load(&mut self, bytes: &[u8]) -> io::Result<()> {
         use crate::unit::get_varint;
         let wide = |at: &mut usize| -> io::Result<u128> {
