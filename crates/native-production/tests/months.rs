@@ -51,6 +51,10 @@ fn campaign() -> Campaign {
 }
 
 fn campaign_with(unread_lines: Option<bool>) -> Campaign {
+    campaign_of(unread_lines, None)
+}
+
+fn campaign_of(unread_lines: Option<bool>, second_total_first: Option<bool>) -> Campaign {
     let recording = recording(2, |s, ordinal| {
         let h = ordinal as i32;
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
@@ -89,7 +93,17 @@ fn campaign_with(unread_lines: Option<bool>) -> Campaign {
         snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(1), ..Default::default() }]);
         let since = if (RESTART..FEB + 100).contains(&h) { RESTART } else { 0 };
         snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(since), ..Default::default() }]);
-        let rates = if h == LOST_RATE { Vec::new() } else { vec![DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }] };
+        let mut rates = if h == LOST_RATE { Vec::new() } else { vec![DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }] };
+        if let Some(second_first) = second_total_first
+            && h != LOST_RATE
+        {
+            let second = DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, design: 9, rate: Recorded::Value(480_000), ..Default::default() };
+            match (h < 700, second_first) {
+                (true, true) => rates = vec![second],
+                (true, false) => {}
+                (false, _) => rates.push(second),
+            }
+        }
         snapshot(s, TableId::DockyardRepairRates, &rates);
     });
     Campaign { recording, stretches: vec![(0, 735, 752), (0, 1405, 1420)], span: Span::new(735, 1420).unwrap(), facts: Facts::default(), witnessed: BTreeMap::new() }
@@ -151,6 +165,17 @@ fn a_months_spending_names_the_same_reason_for_two_unread_lines_of_one_part_whic
     for hour in DARK_HOUR + 1..=752 {
         assert_eq!(raft_first.at(hour, key), barge_first.at(hour, key), "hour {hour}: the same lines stored in another order name another reason");
     }
+}
+
+#[test]
+fn a_months_repairs_take_a_countrys_total_from_its_lowest_keyed_total_row_whichever_storage_holds_first() {
+    let dock = |second_first: bool| bake::testing::series(&campaign_of(None, Some(second_first)), Registration::Stream(&DATASET), &instance("dockyards"));
+    let (total_first, second_first) = (dock(false), dock(true));
+    let key = part_key(0, REPAIR);
+    for hour in 735..=752 {
+        assert_eq!(total_first.at(hour, key), second_first.at(hour, key), "hour {hour}: the same total rows stored in another order repair otherwise");
+    }
+    assert_eq!(total_first.at(740, key), Held::Value(60_000), "the format's own total row, the lowest key, gives the rate");
 }
 
 #[test]
