@@ -1395,6 +1395,21 @@ fn a_mosaic_tile_s_labels_and_active_outline_stay_on_the_tile_as_drawn() {
         _ => None,
     }).expect("the hovered tile's outline");
     assert_eq!(outline, tile, "the active outline moves with its tile");
+
+    let mut m = BreakdownBuilder::mosaic(10, "Controlled", Format::Integer);
+    m.whole(known(100));
+    m.part("A", who("Arvenia", 0), known(92));
+    m.part("H", who("Held by no country", 1), known(8));
+    let l = Breakdown::layout(&m.build().unwrap(), None, &BreakdownState::default(), Rect::new(0.0, 0.0, 640.0, 300.0), &cx);
+    let key = tile_key(&Piece::Row(RowKey::from("H")));
+    let narrow = fill_of(&l, key).expect("H's tile").from;
+    assert!(narrow.width() < 56.0, "a tile narrower than a whole label: {narrow:?}");
+    let name = l.picture.iter().find_map(|m| match m {
+        Mark::Text { key: k, text, .. } if *k == key.child("name") => Some(text.glyphs.iter().filter_map(|g| char::from_u32(g.id.0)).collect::<String>()),
+        _ => None,
+    });
+    let name = name.expect("a narrow tile keeps its name, shortened as any label that does not fit");
+    assert!(name.starts_with('H') && name.ends_with('\u{2026}') && name.chars().count() > 1, "shortened at its end, never a bare ellipsis: {name:?}");
 }
 
 #[test]
