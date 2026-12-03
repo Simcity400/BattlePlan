@@ -1241,6 +1241,16 @@ impl Shell {
                 Act::App(event) => self.act(*event),
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::Page, MapEvent::Retry)),
                 Act::RetryBake => self.retry_bake(),
+                Act::RetryCountries => {
+                    if let Some(role) = self.app.campaigns().shown_role() {
+                        self.countries_failed.remove(&role);
+                        if let Some(reader) = self.readers.get(&role) {
+                            reader.forget_failed_countries();
+                        }
+                    }
+                    self.act(AppEvent::Library(LibraryEvent::Refresh));
+                    self.redraw = true;
+                }
                 Act::CopyDiagnostics => {
                     let text = self.diagnostics();
                     self.chrome.context().copy_text(text.clone());
