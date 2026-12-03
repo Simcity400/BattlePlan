@@ -24,8 +24,8 @@ pub const fn width(kind: Kind) -> Width {
         Kind::U8 | Kind::I8 | Kind::Bool => Width::One,
         Kind::U16 | Kind::I16 => Width::Two,
         Kind::U32 | Kind::I32 => Width::Four,
-        Kind::U64 | Kind::I64 | Kind::OptionalI32 | Kind::OptionalU32 => Width::Eight,
-        Kind::OptionalI64 | Kind::OptionalU64 | Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => Width::Var,
+        Kind::U64 | Kind::I64 | Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64 => Width::Eight,
+        Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => Width::Var,
     }
 }
 
@@ -136,6 +136,16 @@ impl Words {
             Words::Four(words) => words.push(word as u32),
             Words::Eight(words) => words.push(word),
             Words::Var(spans) => spans.push(Span::default()),
+        }
+    }
+
+    pub fn extend(&mut self, values: &[i64], word: impl Fn(i64) -> u64) {
+        match self {
+            Words::One(words) => words.extend(values.iter().map(|&value| word(value) as u8)),
+            Words::Two(words) => words.extend(values.iter().map(|&value| word(value) as u16)),
+            Words::Four(words) => words.extend(values.iter().map(|&value| word(value) as u32)),
+            Words::Eight(words) => words.extend(values.iter().map(|&value| word(value))),
+            Words::Var(spans) => spans.resize(spans.len() + values.len(), Span::default()),
         }
     }
 
@@ -255,6 +265,21 @@ impl Plane {
     pub fn push_value(&mut self, word: u64) {
         self.words.push(word);
         self.states.push(VALUE);
+    }
+
+    pub fn extend_numbers(&mut self, states: &[u8], numbers: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
+        let start = self.states.len();
+        self.states.extend_from_slice(states);
+        self.words.extend(numbers, word);
+        for (at, (&state, &number)) in states.iter().zip(numbers).enumerate() {
+            if let Some(reason) = missing(state, number) {
+                self.states[start + at] = MISSING;
+                self.words.set(start + at, 0);
+                self.set_reason((start + at) as u32, reason);
+            } else if state != VALUE && number != 0 {
+                self.words.set(start + at, 0);
+            }
+        }
     }
 
     pub fn push_bytes(&mut self, bytes: &[u8]) {
@@ -382,14 +407,8 @@ pub fn scalar<'a>(kind: Kind, word: u64, bytes: impl FnOnce() -> &'a [u8]) -> Sc
         Kind::Bool => Scalar::Bool(word != 0),
         Kind::OptionalI32 => Scalar::Int(i64::from(word as u32 as i32)),
         Kind::OptionalU32 => Scalar::Uint(word & u64::from(u32::MAX)),
-        Kind::OptionalI64 | Kind::OptionalU64 => {
-            let held = bytes();
-            match <[u8; 8]>::try_from(held) {
-                Ok(bits) if kind == Kind::OptionalI64 => Scalar::Int(i64::from_le_bytes(bits)),
-                Ok(bits) => Scalar::Uint(u64::from_le_bytes(bits)),
-                Err(_) => Scalar::Bytes(Cow::Borrowed(held)),
-            }
-        }
+        Kind::OptionalI64 => Scalar::Int(word as i64),
+        Kind::OptionalU64 => Scalar::Uint(word),
         Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => Scalar::Bytes(Cow::Borrowed(bytes())),
     }
 }
@@ -443,6 +462,23 @@ impl Changes {
         self.ordinals.push(ordinal);
         self.states.push(VALUE);
         self.words.push(word);
+    }
+
+    pub fn extend_numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
+        let start = self.hours.len();
+        self.hours.resize(start + ordinals.len(), hour);
+        self.ordinals.extend_from_slice(ordinals);
+        self.states.extend_from_slice(states);
+        self.words.extend(values, word);
+        for (at, (&state, &value)) in states.iter().zip(values).enumerate() {
+            if let Some(reason) = missing(state, value) {
+                self.states[start + at] = MISSING;
+                self.words.set(start + at, 0);
+                self.reasons.push(((start + at) as u32, reason));
+            } else if state != VALUE && value != 0 {
+                self.words.set(start + at, 0);
+            }
+        }
     }
 
     pub fn push_bytes(&mut self, hour: Hour, ordinal: u32, bytes: &[u8]) {
