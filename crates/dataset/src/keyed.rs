@@ -110,6 +110,12 @@ impl NameKey {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Named {
+    Cells(Vec<widget_core::model::Cell>),
+    Country,
+}
+
 #[derive(Default)]
 pub struct Keyed {
     keys: HashMap<RowKey, NameKey>,

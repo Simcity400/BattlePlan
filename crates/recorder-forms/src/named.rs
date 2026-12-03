@@ -1,4 +1,4 @@
-use dataset::keyed::NameKey;
+use dataset::keyed::{NameKey, Named};
 use dataset::{CellKind, Descriptor, Facts, Identities, Identity};
 use widget_core::TextValue;
 use widget_core::model::Cell;
@@ -16,6 +16,7 @@ pub enum Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Key,
+    Last,
     AfterColon,
     Cell(&'static str),
 }
@@ -39,7 +40,7 @@ pub struct Country {
     pub slots: bool,
 }
 
-pub type Resolve = fn(&Facts, &str, Option<&NameKey>) -> Option<Vec<Cell>>;
+pub type Resolve = fn(&Facts, &str, Option<&NameKey>) -> Option<Named>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Resolver {
@@ -57,7 +58,7 @@ pub struct Naming {
     pub resolver: Option<Resolver>,
 }
 
-const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, which the recorder does not keep in this format";
+const BREAKDOWN_PARTS: &str = "An enemy row is named by the hour the enemy last fought, and this row keeps no such hour";
 const CAPITULATED: &str = "A capitulated country is named by who held its slot at the hour its row was first seen, which the recorder does not keep in this format";
 const WAR_LABEL: &str = "A war's label is made from its name rule and the names of its sides, whose keys the recorder does not keep in this format";
 const FACTION_NAME: &str = "A faction's name is its stored name or its template's, which the recorder does not keep per name run in this format";
@@ -95,7 +96,7 @@ fn owner_or_pair(key: &str) -> Row {
 fn owner_war_or_enemy(key: &str) -> Row {
     match key.matches('/').count() {
         0 if !key.starts_with('~') => Row::Country,
-        0 | 1 => Row::Resolved,
+        0..=2 => Row::Resolved,
         _ => Row::Refused,
     }
 }
@@ -120,8 +121,8 @@ pub const NAMINGS: &[Naming] = &[
     naming("wars.casualty-totals", country(every_row, "", Part::Key, When::Asked, true), "", &[]),
     naming("wars.casualty-pairs", country(owner_or_pair, "", Part::Key, When::Asked, true), "", &[]),
     resolved(
-        naming("wars.casualty-breakdown", country(owner_war_or_enemy, BREAKDOWN_PARTS, Part::Key, When::Asked, true), BREAKDOWN_PARTS, &[]),
-        None,
+        naming("wars.casualty-breakdown", country(owner_war_or_enemy, BREAKDOWN_PARTS, Part::Last, When::Asked, true), BREAKDOWN_PARTS, &[]),
+        Some(dataset::NAME.key),
         &[dataset::NAME.key, dataset::PAINT.key, dataset::ART.key],
         native_wars::casualty_breakdown::named,
     ),
@@ -237,7 +238,7 @@ impl Columns {
                 at(country.art),
                 match country.part {
                     Part::Cell(key) => at(key),
-                    Part::Key | Part::AfterColon => None,
+                    Part::Key | Part::Last | Part::AfterColon => None,
                 },
                 match country.hour {
                     When::Cell(key) | When::AtMost(key) => at(key),
@@ -263,24 +264,23 @@ impl Columns {
             cells[*at] = cell.clone();
         }
         let row = naming.country.map(|country| (country.row)(key));
-        let answered = match naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved))) {
-            Some(resolver) => match (resolver.resolve)(facts, key, name_key) {
-                Some(found) => {
-                    for (at, cell) in self.resolved.iter().zip(found) {
-                        if let Some(at) = at {
-                            cells[*at] = cell;
-                        }
+        let answer = naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved))).and_then(|resolver| (resolver.resolve)(facts, key, name_key));
+        let by_country = match answer {
+            Some(Named::Cells(found)) => {
+                for (at, cell) in self.resolved.iter().zip(found) {
+                    if let Some(at) = at {
+                        cells[*at] = cell;
                     }
-                    true
                 }
-                None => false,
-            },
+                return;
+            }
+            Some(Named::Country) => true,
             None => false,
         };
         let Some(country) = naming.country else { return };
         let named = match (country.row)(key) {
-            Row::Resolved if answered => return,
             Row::Empty => [Cell::Empty, Cell::Empty, Cell::Empty],
+            Row::Resolved if by_country => self.country(country, key, cells, asked, &facts.identities, shared),
             Row::Refused | Row::Resolved => [self.row_refused.clone(), Cell::Empty, Cell::Empty],
             Row::Country => self.country(country, key, cells, asked, &facts.identities, shared),
         };
@@ -294,6 +294,7 @@ impl Columns {
     fn country(&self, country: Country, key: &str, cells: &[Cell], asked: i32, identities: &Identities, shared: Option<&dyn Shared>) -> [Cell; 3] {
         let part = match country.part {
             Part::Key => Some(key),
+            Part::Last => key.rsplit('/').next(),
             Part::AfterColon => key.split_once(':').map(|(_, part)| part),
             Part::Cell(_) => self.part.and_then(|at| text_of(&cells[at])),
         };
