@@ -2435,6 +2435,28 @@ impl Store {
         self.strings.intern(text)
     }
 
+    pub fn restore_log(&mut self, table: usize, count: u64, listed: Listed) -> io::Result<()> {
+        let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
+        if !state.log {
+            return Err(invalid(format!("Table {table} holds state: it has no log rows to restore")));
+        }
+        state.set_log_rows(count, listed);
+        Ok(())
+    }
+
+    pub fn restore_last(&mut self, table: usize, read: Option<i32>, apart: bool) -> io::Result<()> {
+        let state = self.tables.get_mut(table).ok_or_else(|| invalid(format!("No table {table}")))?;
+        state.last = Some(if apart {
+            let mut kept = state.clone();
+            kept.last = None;
+            kept.index = None;
+            Last::Apart(Box::new(kept), read)
+        } else {
+            Last::Held(read)
+        });
+        Ok(())
+    }
+
     pub fn pin_string(&mut self, id: u32, text: &[u8]) -> io::Result<()> {
         self.strings.pin(id, text)
     }

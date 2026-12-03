@@ -373,7 +373,13 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
         for stop in stops {
             let (writer, _, progress) = folder.write_until(0, &mut Deciding::everything(true), &after(stop));
             assert_eq!(progress, Progress::Paused);
+            let committed_segment = writer.segments();
             drop(writer);
+            assert!(
+                folder.segments().iter().all(|&(_, segment)| segment + 1 >= committed_segment),
+                "killed at {at}: only the segment the last commit stands in and the ones after it are kept: {:?}",
+                folder.segments()
+            );
             if folder.recording().exists() {
                 let mut torn = fs::OpenOptions::new().append(true).open(folder.recording()).unwrap();
                 io::Write::write_all(&mut torn, &[0xa5; 4_000]).unwrap();
@@ -397,7 +403,7 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     let mut kept = Kept { journal: &mut journal, fail_at: 2, retired: 0 };
     assert!(writer.advance(&mut kept, &mut host, &|| false).is_err());
     drop(writer);
-    assert!(folder.segments().contains(&(0, 0)), "the open run's segments are kept until it ends");
+    assert!(!folder.segments().contains(&(0, 0)), "a segment a commit covers is let go of while its run goes on");
     let (writer, _, progress) = folder.write(0, &mut Deciding::everything(true));
     assert_eq!(progress, Progress::Finished);
     drop(writer);
