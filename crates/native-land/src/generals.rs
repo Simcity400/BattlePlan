@@ -130,7 +130,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, hou
             _ => r.icons(strip, held.remove(key).unwrap_or_default()),
         };
         let (w, l) = (value(t, row, won), value(t, row, lost));
-        let r = r.value(won_col, w.clone()).value(lost_col, l.clone()).win_rate(rate, w, l).hour(hour).detail(DETAIL, key);
+        let r = r.value(won_col, w.clone()).value(lost_col, l.clone()).win_rate(rate, w, l).detail(DETAIL, key);
         if let Some(owner) = owner {
             r.country(&owner);
         }
