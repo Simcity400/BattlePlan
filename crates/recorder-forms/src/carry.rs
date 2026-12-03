@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use recording_format::scan::column_at;
+use recording_format::scan::{column_at, spans_at};
 use recording_format::{Cell as FileCell, Field, FormId, Hour, Join, OwnedCell, RecordingFile, Refused, Standing, TableId};
 use recording_writer::FormTables;
 
@@ -92,15 +92,15 @@ impl CarryWriter {
     }
 }
 
-pub fn parent_records(file: &RecordingFile, join: &Join, name: &str) -> Result<Vec<(u128, Vec<u8>)>, String> {
+pub fn parent_records(file: &RecordingFile, join: &Join, name: &str) -> Result<(Vec<(u128, Vec<u8>)>, Hour), String> {
     let refused = |why: Refused| format!("the earlier session's carried state does not read: {why}");
     let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
     let dir = file.run_dir(join.parent).map_err(refused)?;
     let table = dir.tables.iter().position(|held| held.spec.table == TableId::Carry(FormId(form as u16))).ok_or_else(|| format!("the earlier session holds no carried state of {name}"))?;
-    if dir.tables[table].standings.at(join.hour - 1) != Some(Standing::Complete) {
+    let hour = (join.hour - 1).min(dir.through);
+    if dir.tables[table].standings.at(hour) != Some(Standing::Complete) {
         return Err(format!("the earlier session's {name} was not the branch's own at the join, so it cannot be carried on"));
     }
-    let hour = (join.hour - 1).min(dir.through);
     if hour < dir.start.first {
         return Err(format!("the earlier session began after hour {hour}"));
     }
@@ -119,9 +119,26 @@ pub fn parent_records(file: &RecordingFile, join: &Join, name: &str) -> Result<V
             _ => return Err(format!("{name}'s carried record {key} is not recorded")),
         }
     }
-    Ok(out)
+    Ok((out, hour))
 }
 
-pub fn gaps(join: &Join, first: Hour) -> std::ops::Range<Hour> {
-    join.hour..first
+pub fn gaps(read: Hour, first: Hour) -> std::ops::Range<Hour> {
+    read + 1..first
+}
+
+pub fn parent_spans(file: &RecordingFile, join: &Join, name: &str, hour: Hour) -> Result<HashMap<u64, (Hour, u64, i64)>, String> {
+    let refused = |why: Refused| format!("the earlier session's {name} does not read: {why}");
+    let form = file.root().forms.iter().position(|decl| decl.name == name).ok_or_else(|| format!("the earlier session wrote no {name}"))?;
+    let dir = file.run_dir(join.parent).map_err(refused)?;
+    let table = dir.tables.iter().position(|held| held.spec.table == TableId::Form(FormId(form as u16))).ok_or_else(|| format!("the earlier session holds no {name}"))?;
+    let number = |cell: Option<&OwnedCell>| match cell {
+        Some(OwnedCell::Number(number)) => Some(*number),
+        _ => None,
+    };
+    Ok(spans_at(file, &dir, table, hour)
+        .map_err(refused)?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|span| Some((span.key as u64, (span.from, number(span.values.first())? as u64, number(span.values.get(1))?))))
+        .collect())
 }
