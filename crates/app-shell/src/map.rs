@@ -11,6 +11,7 @@ pub const NOT_BUILT: &str = "Map widgets and the pop-out map aren’t built in t
 pub const STOPPED: &str = "The map stopped";
 pub const COULD_NOT_OPEN: &str = "The map couldn’t open this campaign";
 pub const DEVICE_LOST: &str = "The graphics device was lost, so the map was closed. Try again to reopen it.";
+pub const NO_MAP_OPEN: &str = "No map is open to export";
 pub const NO_SELECTION: &str = "The map wasn’t given this campaign’s chosen history, so it shows none rather than another";
 
 pub struct Folders {
@@ -150,6 +151,13 @@ impl MapView {
         let base = kept.options.as_ref().map(host_options).unwrap_or_default();
         self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, fog: None, base, moving: kept.place, placed: kept.place, missed: None, access: None });
         Ok(())
+    }
+
+    pub fn export(&mut self, view: embed::View, frame: &video_export::schedule::frame_plan::PlannedFrame, placement: video_export::schedule::frame_plan::PlacementKey) -> video_export::Readiness<embed::Shot> {
+        let (Some(held), Some(given)) = (self.page.as_mut(), self.given.as_ref()) else {
+            return video_export::Readiness::Failed(vec![video_export::readiness::Failed { placement: Some(placement), name: NO_MAP_OPEN.to_owned() }]);
+        };
+        held.map.export(view, frame, placement, given.showing.branch)
     }
 
     pub fn configure(&mut self, token: Token, generation: u64, camera: Camera) {
