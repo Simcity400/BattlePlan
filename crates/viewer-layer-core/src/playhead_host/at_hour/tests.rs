@@ -88,7 +88,8 @@ fn a_table_declared_without_keys_holds_no_keys_and_the_same_rows() {
             let table = TableId::ALL[index];
             let old = campaign.old_mirror(table, &read.columns, false, hour);
             let new = mirrors.get(table).expect("a declared table has a mirror");
-            assert_eq!(new.status(), old.status(), "{table:?} at hour {hour}");
+            let standing = |mirror: &crate::playhead_host::mirror::Mirror| (mirror.status().map(|status| if let replay_columnar::manifest::Status::Unavailable { .. } = status { replay_columnar::manifest::Status::Unavailable { reason: 0 } } else { status }), mirror.reason().map(str::to_owned));
+            assert_eq!(standing(new), standing(&old), "{table:?} at hour {hour}");
             assert!(new.rows().all(|slot| new.key(slot).is_none()), "{table:?} declared without keys holds none");
             if new.complete() {
                 assert_eq!(new.rows().count(), old.rows().count(), "{table:?} at hour {hour}: one row per live key");
