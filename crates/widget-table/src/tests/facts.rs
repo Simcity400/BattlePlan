@@ -637,4 +637,13 @@ fn empty_table_draws_sentence_and_hides_column_headers() {
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No land battles yet at this date."), "empty table states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::ColumnHeader), "empty table does not draw empty column headers: {nodes:?}");
+
+    let mut t = TableBuilder::new(1);
+    t.text("d", "Date").id();
+    t.unavailable("Kandor has no navy at this date.");
+    let m = t.build().unwrap().into_model();
+    assert!(matches!(m.body(), Some(widget_core::Body::NotApplicable { .. })));
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    let said: Vec<String> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Status).map(|n| n.name).collect();
+    assert_eq!(said, [widget_core::body::NOTHING_SHOWN], "a table that does not apply says the family's empty sentence, never data missing");
 }

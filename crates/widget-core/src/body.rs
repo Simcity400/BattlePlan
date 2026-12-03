@@ -721,7 +721,10 @@ impl Body {
             Body::Loading { .. } | Body::Waiting | Body::Picture | Body::Held { .. } => StateText::default(),
             Body::OutsideRecording { .. } => data_missing(subject, None, None),
             Body::NotRecorded { reason, span } => not_recorded_text(reason, span, subject),
-            Body::NotApplicable { reason } => data_missing(subject, Some(reason.as_str()), None),
+            Body::NotApplicable { .. } => StateText {
+                title: Some(NOTHING_SHOWN.to_owned()),
+                ..StateText::default()
+            },
             Body::Refused { refusal } => data_missing(subject, Some(refusal.reason.as_str()), refusal.cause.as_ref()),
             Body::Failed { failure, retry } => failed_text(failure, *retry, subject),
             Body::Empty { reason } => match reason {
