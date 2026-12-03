@@ -41,11 +41,17 @@ fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
     assert!(matches!(race.options([("colour".to_owned(), OptionValue::Toggle(true))]), Err(ViewError::Option(_))));
 }
 
+const RENAMED: [(&str, &str); 4] = [("military", "Foundry \u{b7} Works"), ("naval", widget_core::missing::DASH), ("civilian", "Mill"), ("all", "Factories")];
+
+fn part_labels(model: &widget_bars::BarsModel) -> Vec<String> {
+    model.rows.columns().iter().filter(|c| c.key.starts_with(widget_bars::col::PART)).map(|c| c.label.to_string()).collect()
+}
+
 fn factories() -> State {
     let mut columns = vec![Column::new("name", "name"), Column::new("paint", "paint"), Column::new("art", "art")];
-    for g in ["military", "naval", "civilian", "all"] {
+    for (g, label) in RENAMED {
         for m in ["built", "available", "top-bar"] {
-            columns.push(Column::new(format!("{g}.{m}"), g));
+            columns.push(Column::new(format!("{g}.{m}"), label));
         }
     }
     let mut t = Table::new(columns);
@@ -84,6 +90,11 @@ fn the_one_country_view_transposes_the_chosen_row_and_names_what_is_missing() {
     let model = program(&ccc, &factories(), &crate::Population::default(), &crate::Beside::NONE, 7).unwrap();
     let keys: Vec<&str> = model.rows.rows().iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys, ["civilian", "naval", "military"]);
+    let name = model.rows.column(widget_bars::col::NAME).unwrap();
+    let names: Vec<&Cell> = (0..model.rows.len()).map(|r| model.rows.cell(r, name)).collect();
+    assert!(matches!(names[0], Cell::Text(TextValue::Known(t)) if t.as_str() == "Mill"), "a renamed group is named by the recording: {:?}", names[0]);
+    assert!(matches!(names[1], Cell::Text(TextValue::NotRecorded(_))), "a group label the recording does not hold is not recorded, never a word: {:?}", names[1]);
+    assert!(matches!(names[2], Cell::Text(TextValue::Known(t)) if t.as_str() == "Foundry \u{b7} Works"), "{:?}", names[2]);
     let gone = view.options([("country".to_owned(), OptionValue::Country(Some(Arc::from("ZZZ"))))]).unwrap();
     assert!(program(&gone, &factories(), &crate::Population::default(), &crate::Beside::NONE, 0).unwrap_err().contains("ZZZ"));
 }
@@ -113,6 +124,7 @@ fn split_bars_by_type_keep_the_factory_count_as_bar_length_and_keep_ranks() {
     assert_eq!(ranks, [Some(1), Some(2), Some(3)]);
     let parts = parts_of(&split);
     assert_eq!(parts.len(), 3);
+    assert_eq!(part_labels(&split), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill"], "split bars name each part by the recorded label");
     assert_eq!(cell_of(&split, "BBB", &parts[0]).measured(), Some(Fixed::integer(32)), "each part is sized by its own amount");
 }
 
@@ -124,6 +136,7 @@ fn one_negative_factory_count_withholds_only_that_countrys_breakdown() {
     state.table.set(bbb, naval, Cell::Value(Value::known(Fixed::integer(-2))));
     let mix = bound("factories", "mix", Vec::new(), &state);
     let parts = parts_of(&mix);
+    assert_eq!(part_labels(&mix), ["Foundry \u{b7} Works", widget_core::missing::DASH, "Mill"], "the mix names each part by the recorded label");
     assert_eq!(cell_of(&mix, "AAA", &parts[1]).measured(), Some(Fixed::integer(22)), "other countries keep their breakdown");
     assert_eq!(cell_of(&mix, "CCC", &parts[0]).measured(), Some(Fixed::integer(22)));
     assert_eq!(cell_of(&mix, "BBB", widget_bars::col::WHOLE).measured(), Some(Fixed::integer(122)), "the country's own total stays as recorded");

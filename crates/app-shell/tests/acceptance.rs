@@ -4674,7 +4674,7 @@ fn back_from_settings_returns_to_the_page_it_was_entered_from() {
 fn military_at(snapshot: &Value, country: &str, hour: i64) -> Option<i64> {
     snapshot["dashboard"]["widgets"].as_array()?.iter().flat_map(|widget| widget["semantics"].as_array().into_iter().flatten()).find_map(|node| {
         let spoken = node["value"].as_str().filter(|_| node["name"] == country && node["hour"] == hour)?;
-        spoken.split(", ").find_map(|part| part.strip_prefix("Military "))?.split(' ').next()?.parse().ok()
+        spoken.split(", ").find_map(|part| part.strip_prefix("Arms Works "))?.split(' ').next()?.parse().ok()
     })
 }
 

@@ -118,7 +118,51 @@ fn every_holder_of_a_tag_is_its_own_row_keyed_by_its_slot() {
     }
 }
 
-fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
+struct RenamedBuildings;
+
+impl crate::definitions::DefinitionSource for RenamedBuildings {
+    fn idea(&self, _: &str) -> Result<Option<crate::definitions::Idea>, String> { Ok(None) }
+    fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+    fn decision(&self, _: &str) -> Result<Option<crate::definitions::Decision>, String> { Ok(None) }
+    fn focus(&self, _: &str) -> Result<Option<crate::definitions::Focus>, String> { Ok(None) }
+    fn faction_template(&self, _: &str, _: &mut crate::definitions::TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+    fn faction_goal(&self, _: &str, _: &mut crate::definitions::TokenOf<'_>) -> Result<Option<crate::definitions::Goal>, String> { Ok(None) }
+    fn leader_trait(&self, _: u32) -> Result<Option<crate::definitions::LeaderTrait>, String> { Ok(None) }
+    fn operation(&self, _: &str) -> Result<Option<crate::definitions::Operation>, String> { Ok(None) }
+    fn factory_buildings(&self) -> Result<Vec<crate::definitions::FactoryBuilding>, String> {
+        let building = |name_key: &str, military_production, general_production| crate::definitions::FactoryBuilding { name_key: name_key.to_owned(), military_production, naval_production: false, general_production };
+        Ok(vec![building("zz_foundry", true, false), building("zz_works", true, true), building("zz_unnamed_mill", false, true)])
+    }
+    fn digest(&self, hash: &mut crate::definitions::Hasher) {
+        hash.update(b"renamed buildings");
+    }
+}
+
+#[test]
+fn factory_groups_are_labelled_by_the_recorded_buildings_and_a_label_not_recorded_is_a_dash() {
+    let held = recording(1, |synthetic, _| {
+        snapshot(synthetic, TableId::TagHolders, &[holder("AAA", 1, 7, 70)]);
+        snapshot(synthetic, TableId::CountryFactories, &[factories(70, 4)]);
+    });
+    let label = |state: &State, key: &str| state.table.columns()[state.table.column(key).unwrap()].label.to_string();
+    let mut names = crate::Names::default();
+    names.insert("zz_foundry", "Foundry");
+    names.insert("zz_works", "Works");
+    let facts = Facts { names: Arc::new(names), definitions: Arc::new(crate::definitions::Definitions::with_source(Arc::new(RenamedBuildings))), ..Facts::default() };
+    let renamed = drive(&held, &crate::factories::DATASET, &facts, &[], 1);
+    for mode in ["built", "available", "top-bar", "damaged"] {
+        assert_eq!(label(&renamed[0], &format!("military.{mode}")), "Foundry \u{b7} Works", "every building the recorded content counts in the group names it");
+        assert_eq!(label(&renamed[0], &format!("naval.{mode}")), widget_core::missing::DASH, "no recorded building counts as naval, so its label is not recorded");
+        assert_eq!(label(&renamed[0], &format!("civilian.{mode}")), format!("Works \u{b7} {}", widget_core::missing::DASH), "a building the recording does not name is a dash, never its key");
+    }
+    assert_eq!(cell(&renamed[0], "AAA#7", "military.built"), &known(4), "the group keys and their counts stay");
+    let unopened = drive(&held, &crate::factories::DATASET, &Facts::default(), &[], 1);
+    for group in crate::factories::FACTORY_GROUPS {
+        assert_eq!(label(&unopened[0], &format!("{group}.built")), widget_core::missing::DASH, "{group}: without recorded definitions no English default stands in");
+    }
+}
+
+fn stores(hours: u32,mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
     let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
     let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"holder spellings", 0), |_| {});
     file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
