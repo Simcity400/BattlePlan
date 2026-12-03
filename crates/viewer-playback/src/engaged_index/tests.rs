@@ -42,7 +42,7 @@ fn a_load_without_its_origin_folds_its_first_hour_as_a_gap() {
         let mut pass = Pass::new(Arc::clone(&shared), country.clone());
         pass.fold_hour(frame.branch, frame.hour, Some(&frame), native_load(&start), false);
         let index = EngagedIndex { shared };
-        let viewer = Viewer::read(&frame, &country).unwrap();
+        let viewer = read_viewer(&frame, &country).unwrap();
         combats(
             &frame,
             LAND,
@@ -1864,7 +1864,7 @@ fn fold_for_aaa(hours: &[DecodedFrame]) -> (BTreeMap<u64, Engaged>, Provenance) 
     }
     let index = EngagedIndex { shared };
     let last = hours.last().unwrap();
-    let viewer = Viewer::read(last, &country).unwrap();
+    let viewer = read_viewer(last, &country).unwrap();
     combats(
         last,
         LAND,
@@ -1941,7 +1941,7 @@ fn a_load_rebuilt_flag_reports_its_provenance() {
         roster_frame(0, Some(&[(40, 4)]), false),
         roster_frame(1, Some(&[(40, 4)]), true),
     ];
-    let viewer = Viewer::read(&frames[1], &Country::Tag("AAA".into())).unwrap();
+    let viewer = read_viewer(&frames[1], &Country::Tag("AAA".into())).unwrap();
     let rebuilt = |index: Option<&History>| {
         combats(
             &frames[1],
@@ -2043,4 +2043,42 @@ fn combat_engagement_refreshes_update_witness_without_rebuilding_cached_inputs()
     assert_eq!(flags(&idx, &mut check11, 11, 1).land[&100], Engaged::No);
     assert_eq!(flags(&idx, &mut check12, 12, 1).land[&100], Engaged::Yes);
     assert_eq!(flags(&idx, &mut check13, 13, 1).land[&100], Engaged::Yes);
+}
+
+#[test]
+fn the_recorded_engagement_form_answers_as_the_recording_players_fold_at_every_hour() {
+    use engagement_fold::{fold::Recording, form::AtHour, testing};
+    let steps = testing::campaign();
+    let mut pass = Pass::new(Arc::default(), Country::Recorded);
+    let mut recording = Recording::new(false);
+    let shown = History::recorded();
+    let (mut sides, mut icons, mut unplayed) = (0, 0, 0);
+    for step in &steps {
+        let hour = step.hour;
+        pass.fold_hour(testing::BRANCH, hour, step.frame.as_ref(), step.load.then_some(hour), step.restart);
+        recording.hour(hour, step.frame.as_ref(), step.load, step.restart);
+        let at = AtHour::read(AtHour::of(&recording).rows()).expect("the form's rows read back");
+        assert!(!at.borrowed, "a fold that began with its branch borrows nothing");
+        shown.show_recorded(testing::BRANCH, hour, Some(&at));
+        let today = &pass.shared;
+        for viewer in [testing::PLAYER, testing::OBSERVED, 1] {
+            assert_eq!(shown.recording_player(testing::BRANCH, hour, viewer), today.recording_player(testing::BRANCH, hour, viewer), "the recording player at hour {hour}, viewer {viewer}");
+        }
+        let Some(player) = at.player else {
+            unplayed += 1;
+            assert_eq!(shown.provenance(testing::BRANCH, hour, testing::PLAYER), Provenance::Unindexed, "an hour without a recording player is today's unindexed limitation");
+            continue;
+        };
+        assert_eq!(shown.provenance(testing::BRANCH, hour, player), Provenance::Indexed);
+        assert_eq!(shown.provenance(testing::BRANCH, hour, player % 6 + 1), Provenance::Unindexed, "another viewer is today's unindexed limitation");
+        let Some(frame) = step.frame.as_ref() else { continue };
+        for (kind, table) in [(LAND, TableId::LandCombats), (NAVAL, TableId::NavalCombats)] {
+            let combats = SOURCES[kind].combats(frame).expect("the hour's combats read");
+            assert_eq!(shown.lookup(kind, testing::BRANCH, hour, player, &combats), today.lookup(kind, testing::BRANCH, hour, player, &combats), "{table:?} flags at hour {hour}");
+            sides += combats.len();
+            assert_eq!(shown.lookup_icons(kind, testing::BRANCH, hour, player, &combats), today.lookup_icons(kind, testing::BRANCH, hour, player, &combats), "{table:?} icons at hour {hour}");
+            icons += combats.len();
+        }
+    }
+    assert!(sides > 40 && icons > 40 && unplayed > 0, "the campaign compares flags ({sides}), icons ({icons}) and hours without a player ({unplayed})");
 }

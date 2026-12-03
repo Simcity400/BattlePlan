@@ -2,6 +2,7 @@ pub mod at_hour;
 pub mod combat;
 pub(crate) mod shown_vision;
 pub mod details;
+pub mod engaged_form;
 pub mod fixed_turn;
 pub mod mirror;
 pub mod piece;

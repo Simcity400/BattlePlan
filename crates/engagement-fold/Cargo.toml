@@ -1,0 +1,26 @@
+[package]
+name = "engagement-fold"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+test-support = ["replay-data/test-support", "replay-frame/test-support"]
+
+[dependencies]
+replay-data.workspace = true
+replay-derive.workspace = true
+replay-frame.workspace = true
+
+[dev-dependencies]
+replay-data = { workspace = true, features = ["test-support"] }
+replay-derive = { workspace = true, features = ["test-support"] }
+replay-frame = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true
