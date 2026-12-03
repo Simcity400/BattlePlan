@@ -1,21 +1,15 @@
 use super::{FileWriter, LogTable, OpenEpoch, RunWriter, StateTable, TableWriter};
-use crate::cell::{Cell, OPTIONAL_NONE, State, Value};
+use crate::cell::Cell;
 use crate::close::{CloseRule, CloseRules};
 use crate::codec::Codec;
 use crate::directory::{DirectoryPage, RunDir, RunRef, Shape, TableDir, decode_run_list};
-use crate::epoch::{ChangeRun, Column, Epoch};
+use crate::epoch::ChangeRun;
 use crate::file::RecordingFile;
 use crate::ids::{Hour, Ordinal};
 use crate::lexicon::LexiconWriter;
 use crate::log::LogBlockWriter;
 use crate::read_at::Sink;
 use crate::refused::Refused;
-use crate::standing::Standing;
-use crate::summary::{LEVELS, Pyramid, Summary, bucket_of};
-
-fn blind(standing: Option<Standing>) -> bool {
-    matches!(standing, Some(Standing::NotRecorded(_) | Standing::Unavailable(_) | Standing::Withheld(_)))
-}
 
 fn first_epoch(file: &RecordingFile, table: &TableDir, column: usize) -> Result<Option<Hour>, Refused> {
     let held = &table.columns[column];
@@ -23,42 +17,6 @@ fn first_epoch(file: &RecordingFile, table: &TableDir, column: usize) -> Result<
         return Ok(file.year_page(extent)?.epochs.first().map(|entry| entry.first));
     }
     Ok(held.recent.first().map(|entry| entry.first))
-}
-
-struct Walk<'f> {
-    file: &'f RecordingFile,
-    dir: &'f RunDir,
-    table: usize,
-    column: usize,
-    epoch: Option<Epoch>,
-    values: Column,
-}
-
-impl Walk<'_> {
-    fn at(&mut self, hour: Hour) -> Result<(&Epoch, &Column), Refused> {
-        if !self.epoch.as_ref().is_some_and(|epoch| epoch.holds(hour)) {
-            let entry = self
-                .file
-                .epoch_entry(self.dir, self.table, self.column, hour)?
-                .ok_or_else(|| Refused::damaged("a run directory", format!("has no epoch of column {} at hour {hour}", self.column)))?;
-            let epoch = self.file.epoch(&entry, entry.chunks())?;
-            epoch.reset(&mut self.values, hour);
-            self.epoch = Some(epoch);
-        }
-        let epoch = self.epoch.as_ref().expect("the epoch holding the hour");
-        epoch.advance(&mut self.values, hour);
-        Ok((epoch, &self.values))
-    }
-}
-
-fn summarised(cell: Cell<'_>, blind: bool, optional: bool) -> (State, i64) {
-    match cell {
-        Cell::Absent => (State::Absent, 0),
-        _ if blind => (State::Unrecorded, 0),
-        Cell::Value(Value::Number(number)) if optional && number == OPTIONAL_NONE => (State::Missing, 0),
-        Cell::Value(Value::Number(number)) => (State::Value, number),
-        other => (other.state(), 0),
-    }
 }
 
 struct Place<'f> {
@@ -69,48 +27,6 @@ struct Place<'f> {
 }
 
 impl Place<'_> {
-    fn pyramid(&self, column: usize, table_first: Hour, keys: usize, optional: bool) -> Result<Pyramid, Refused> {
-        let run_first = self.dir.start.first;
-        let through = self.through;
-        let held = &self.dir.tables[self.table];
-        let starts: Vec<Hour> = (0..LEVELS).map(|level| bucket_of(run_first, level, through + 1).max(table_first)).collect();
-        let mut levels = vec![vec![Summary::default(); keys]; LEVELS as usize];
-        let mut walk = Walk { file: self.file, dir: self.dir, table: self.table, column, epoch: None, values: Column::default() };
-        for hour in starts[0]..=through {
-            let blind = blind(held.standings.at(hour));
-            let (epoch, values) = walk.at(hour)?;
-            for (ordinal, summary) in levels[0].iter_mut().enumerate() {
-                let (state, value) = summarised(values.get(ordinal as Ordinal, epoch), blind, optional);
-                summary.add(state, value, 1);
-            }
-        }
-        for level in 1..LEVELS as usize {
-            let (from, to) = (starts[level], starts[level - 1]);
-            if from >= to {
-                continue;
-            }
-            for entry in held.summaries.iter().filter(|entry| usize::from(entry.level) == level - 1 && entry.first >= from && entry.last < to) {
-                let block = self.file.summary(entry)?;
-                let slot = block
-                    .columns
-                    .iter()
-                    .position(|&at| at as usize == column)
-                    .ok_or_else(|| Refused::damaged("a summary block", format!("does not hold column {column}")))?;
-                for bucket in block.buckets.iter().filter(|bucket| bucket.first >= from && bucket.last < to) {
-                    let summaries = bucket.columns.get(slot).ok_or_else(|| Refused::damaged("a summary block", "holds fewer columns than it names"))?;
-                    let hours = u32::try_from(bucket.last - bucket.first + 1).map_err(|_| Refused::damaged("a summary block", "names a bucket that ends before it begins"))?;
-                    for (ordinal, summary) in levels[level].iter_mut().enumerate() {
-                        match summaries.get(ordinal) {
-                            Some(closed) => summary.merge(closed),
-                            None => summary.add(State::Absent, 0, hours),
-                        }
-                    }
-                }
-            }
-        }
-        Ok(Pyramid::resumed(run_first, through + 1, keys, levels, starts))
-    }
-
     fn state(&self, rules: &CloseRules) -> Result<StateTable, Refused> {
         let held = &self.dir.tables[self.table];
         let mut table = StateTable::new(self.table as u32, held.spec.clone(), rules);
@@ -119,7 +35,6 @@ impl Place<'_> {
         }
         table.flushed = table.keys.len() as u32;
         table.standing = held.standings.runs().last().map(|&(_, standing)| standing);
-        table.blind = blind(table.standing);
         let Some(first) = first_epoch(self.file, held, 0)?.filter(|&first| first <= self.through) else { return Ok(table) };
         table.first = Some(first);
         let keys = held.keys as usize;
@@ -143,10 +58,6 @@ impl Place<'_> {
                 let applied = (0..epoch.changes.len()).map(|at| CloseRule::cost_of(epoch.change(at).2)).sum();
                 OpenEpoch { first: entry.first, keys: entry.keys as usize, snapshot: None, run: ChangeRun::new(written), written, committed: entry.changes, applied }
             });
-        }
-        for at in held.spec.summarised() {
-            let optional = held.spec.columns[at as usize].optional;
-            table.columns[at as usize].pyramid = Some(self.pyramid(at as usize, first, keys, optional)?);
         }
         Ok(table)
     }

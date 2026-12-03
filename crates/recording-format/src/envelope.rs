@@ -23,7 +23,6 @@ pub enum SectionKind {
     LogAmendments,
     Named,
     EpochPart,
-    Summary,
 }
 
 impl SectionKind {
@@ -42,7 +41,6 @@ impl SectionKind {
             SectionKind::LogAmendments => 11,
             SectionKind::Named => 12,
             SectionKind::EpochPart => 13,
-            SectionKind::Summary => 14,
         }
     }
 
@@ -61,7 +59,6 @@ impl SectionKind {
             11 => SectionKind::LogAmendments,
             12 => SectionKind::Named,
             13 => SectionKind::EpochPart,
-            14 => SectionKind::Summary,
             _ => return Err(Refused::damaged("an extent", format!("names unknown section kind {tag}"))),
         })
     }

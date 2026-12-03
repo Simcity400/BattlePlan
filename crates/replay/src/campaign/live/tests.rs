@@ -702,6 +702,25 @@ fn a_finished_session_is_compacted_and_reads_as_the_recording_it_replaced_at_eve
 }
 
 #[test]
+fn a_recording_the_live_recorder_finished_holds_no_chart_summary_bytes() {
+    let folder = Folder::new("census-finished");
+    let mut records = vec![session(), branch(1, 100)];
+    records.extend(hours(1, 100..=820, 19));
+    records.push(detach(820));
+    fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records], true).unwrap();
+    let (mut writer, _, progress) = folder.write(0, &mut Deciding::everything(true));
+    assert_eq!(progress, Progress::Finished);
+    assert!(matches!(writer.compaction(), Some(Compaction::Compacted { .. })), "a finished session is compacted: {:?}", writer.compaction());
+    drop(writer);
+    let file = opened(&folder.recording());
+    let census = file.census().unwrap();
+    let parts = census.by_part();
+    assert_eq!(census.total(), census.length, "the census counts every byte once");
+    assert!(parts.get(&recording_format::census::Part::Snapshots).is_some_and(|&bytes| bytes > 0), "the recording holds its columns: {parts:?}");
+    assert!(parts.keys().all(|part| !part.name().contains("summar")), "no byte of the file is a chart summary: {parts:?}");
+}
+
+#[test]
 fn a_revision_written_while_a_run_is_under_way_keeps_its_forms_and_the_run_goes_on() {
     let folder = Folder::new("revised-mid-run");
     let path = folder.recording();

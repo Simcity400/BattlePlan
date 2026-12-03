@@ -5,7 +5,7 @@ use std::sync::Arc;
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::scan::{column_at, log_at};
 use recording_format::{
-    Birth, CloseRule, CloseRules, Codec, Field, Hour, OwnedCell, RecordingFile, Refresh, RunId, RunStart, Shape, Sink, StartReason, Standing, TableId,
+    Birth, CloseRule, CloseRules, Codec, ColumnKind, Field, Hour, OwnedCell, RecordingFile, Refresh, RunId, RunStart, Shape, Sink, StartReason, Standing, TableId,
 };
 use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as Put, Kind as Held};
@@ -40,12 +40,12 @@ fn tables() -> Vec<Recorded> {
     let kinds = kinds();
     let full = replay_data::scope::CaptureMode::Full;
     vec![
-        Recorded { store: 0, spec: table_spec(TableId::Recorded(900), &kinds[0], Shape::State, Refresh::Hourly, full, &[0, 1]) },
-        Recorded { store: 1, spec: table_spec(TableId::Recorded(901), &kinds[1], Shape::State, Refresh::Daily { slot: DAILY_SLOT }, full, &[]) },
-        Recorded { store: LOG, spec: table_spec(TableId::Recorded(902), &kinds[2], Shape::Log, Refresh::Hourly, full, &[]) },
-        Recorded { store: SLICE_READS, spec: table_spec(TableId::from(replay_data::rows::TableId::SliceReads), &kinds[3], Shape::State, Refresh::Hourly, full, &[]) },
-        Recorded { store: SLICED, spec: table_spec(TableId::Recorded(904), &kinds[4], Shape::State, Refresh::Sliced, full, &[]) },
-        Recorded { store: BUSY, spec: table_spec(TableId::Recorded(905), &kinds[5], Shape::State, Refresh::Hourly, full, &[]) },
+        Recorded { store: 0, spec: table_spec(TableId::Recorded(900), &kinds[0], Shape::State, Refresh::Hourly, full) },
+        Recorded { store: 1, spec: table_spec(TableId::Recorded(901), &kinds[1], Shape::State, Refresh::Daily { slot: DAILY_SLOT }, full) },
+        Recorded { store: LOG, spec: table_spec(TableId::Recorded(902), &kinds[2], Shape::Log, Refresh::Hourly, full) },
+        Recorded { store: SLICE_READS, spec: table_spec(TableId::from(replay_data::rows::TableId::SliceReads), &kinds[3], Shape::State, Refresh::Hourly, full) },
+        Recorded { store: SLICED, spec: table_spec(TableId::Recorded(904), &kinds[4], Shape::State, Refresh::Sliced, full) },
+        Recorded { store: BUSY, spec: table_spec(TableId::Recorded(905), &kinds[5], Shape::State, Refresh::Hourly, full) },
     ]
 }
 
@@ -728,14 +728,14 @@ fn a_recorder_stopped_after_any_write_or_sync_takes_up_its_last_revision_and_fin
 }
 
 #[test]
-fn a_long_run_taken_up_past_its_first_coarse_summary_finishes_the_same_file() {
+fn a_long_run_taken_up_anywhere_finishes_the_same_file() {
     let history = history(41, 0, 430);
     crash_everywhere(&history, &settings(Cadence::RECORDING, CloseRule::START), 17);
     crash_everywhere(&history, &settings(Cadence { hours: 7, bytes: u64::MAX }, RULES[1]), 29);
 }
 
 #[test]
-fn a_recording_taken_up_by_a_build_that_summarises_other_columns_is_refused_by_name() {
+fn a_recording_taken_up_by_a_build_that_records_its_tables_differently_is_refused_by_name() {
     let history = history(7, 30, 40);
     let settings = settings(Cadence { hours: 6, bytes: u64::MAX }, CloseRule::START);
     let (sink, result) = record(Stopping::after(u64::MAX), &history, &settings);
@@ -746,10 +746,11 @@ fn a_recording_taken_up_by_a_build_that_summarises_other_columns_is_refused_by_n
     let file = RecordingFile::open(Arc::new(unbroken.bytes[..cut].to_vec())).expect("a revision part way");
     assert!(!file.root().open.is_empty(), "the revision part way holds a run under way");
     let mut other = settings.clone();
-    let summarised = other.tables[0].spec.columns.iter().position(|column| column.summarised).expect("a summarised column");
-    other.tables[0].spec.columns[summarised].summarised = false;
+    let changed = other.tables[0].spec.column(Field::Value(0)).expect("a declared field");
+    let column = &mut other.tables[0].spec.columns[changed];
+    column.kind = if column.kind == ColumnKind::Number { ColumnKind::Bytes } else { ColumnKind::Number };
     let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, other, Box::new(NoForms)).expect("the file writer is taken up");
-    let refused = writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect_err("a run recorded with other summaries is not continued");
+    let refused = writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect_err("a run recorded with other columns is not continued");
     assert!(crate::not_continued(&refused), "refused by name: {refused}");
     assert!(refused.to_string().starts_with(crate::NOT_CONTINUED), "{refused}");
     let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings.clone(), Box::new(RefusingForms)).expect("the file writer is taken up though its forms are not");

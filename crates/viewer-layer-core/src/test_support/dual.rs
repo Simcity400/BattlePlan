@@ -384,8 +384,7 @@ fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool, truncating: b
                     let logged: Vec<ColumnKind> = fields.iter().map(|&(kind, _)| kind).collect();
                     return started.declare(TableSpec::log(recording_format::TableId::from(*table), &logged));
                 }
-                let optional: Vec<u16> = kinds[table.index()].iter().enumerate().filter(|(_, kind)| matches!(kind, Kind::OptionalI32 | Kind::OptionalU32)).map(|(at, _)| at as u16).collect();
-                started.declare(TableSpec::state(recording_format::TableId::from(*table), Refresh::Hourly, truncating, &fields).optional(&optional))
+                started.declare(TableSpec::state(recording_format::TableId::from(*table), Refresh::Hourly, truncating, &fields))
             })
             .collect();
         (declared, none)
@@ -470,10 +469,8 @@ fn write_run<S: recording_format::Sink>(writer: &mut FileWriter<S>, run: RunId, 
         let declared: Vec<u32> = tables
             .iter()
             .map(|table| {
-                let kinds = replay_recording::column_kind::columns(table.schema()).expect("the schema's kinds");
                 let fields: Vec<(ColumnKind, Class)> = table.schema().iter().map(|&kind| (ColumnKind::of(kind), Class::Hourly)).collect();
-                let optional: Vec<u16> = kinds.iter().enumerate().filter(|(_, kind)| matches!(kind, Kind::OptionalI32 | Kind::OptionalU32)).map(|(at, _)| at as u16).collect();
-                started.declare(TableSpec::state(recording_format::TableId::from(*table), Refresh::Hourly, false, &fields).optional(&optional))
+                started.declare(TableSpec::state(recording_format::TableId::from(*table), Refresh::Hourly, false, &fields))
             })
             .collect();
         (declared, none)

@@ -4,12 +4,11 @@ use std::sync::Arc;
 use fold_shapes::{Amend, Entry, LogForm, Mode, Numeric, Open, SpanForm, Table, TableForm};
 use proptest::prelude::*;
 
-use crate::cell::{Birth, Cell, ColumnKind, OPTIONAL_NONE, OwnedCell, State};
+use crate::cell::{Birth, Cell, ColumnKind, OPTIONAL_NONE, OwnedCell};
 use crate::close::{Class, CloseRule, CloseRules};
 use crate::codec::Codec;
 use crate::directory::{Candidate, Capture, EpochEntry, Evidence, Refresh, RunDir, RunStart, Shape, StartReason, TableSpec};
 use crate::facts::{Fact, FactTable};
-use crate::summary::{LEVELS, Summary, bucket_hours};
 use crate::file::RecordingFile;
 use crate::forms::{self, Carry, FormDecl, FormKind, Seed, total_number, total_status};
 use crate::header::{FORMAT, HEADER_BYTES, MAGIC};
@@ -64,7 +63,7 @@ fn epochs_of(file: &RecordingFile, dir: &RunDir, table: usize, column: usize) ->
 
 #[test]
 fn an_old_recording_is_refused_by_name() {
-    for format in [12, FORMAT - 1] {
+    for format in [12, 15, FORMAT - 1] {
         let mut older = MAGIC.to_vec();
         older.extend_from_slice(&format.to_le_bytes());
         older.extend_from_slice(&[0; 64]);
@@ -305,7 +304,7 @@ fn write_history(history: &History, codec: Codec, rule: CloseRule, commits: &[bo
     writer.fact("map layout", 9, b"opaque").expect("the facts are written");
     let run = writer.begin_run(RUN, RunStart { candidates: candidates(), loaded: Some(history.first - 3), ..start(history.first) }).expect("the run begins");
     let state = run.declare(
-        TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]).owned_by(0).optional(&[0]).summarise(&[0]),
+        TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]).owned_by(0),
     );
     let staggered =
         run.declare(TableSpec::state(STAGGERED, Refresh::Daily { slot: history.slot }, false, &[(ColumnKind::Number, Class::Daily)]).captured(Capture::Map));
@@ -362,12 +361,9 @@ fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> 
     prop_assert_eq!(&dir.start.candidates, &candidates());
     prop_assert_eq!(dir.start.loaded, Some(history.first - 3), "a run keeps the hour it was loaded at");
     prop_assert_eq!(dir.tables[table].spec.owner, Some(0));
-    prop_assert_eq!(dir.tables[table].spec.summarised(), vec![number as u32]);
-    prop_assert!(dir.tables[table].spec.columns[number].optional);
     prop_assert_eq!(dir.tables[table_at(&dir, STAGGERED)].spec.capture, Capture::Map);
     prop_assert_eq!(file.fact_table("countries").expect("the facts read"), Some(fact_table()));
     prop_assert_eq!(file.fact("map layout").expect("the facts read"), Some((9, b"opaque".to_vec())));
-    check_summaries(&file, &dir, history, table, number)?;
     let bytes = column_of(&dir, table, Field::Value(1));
     let read = column_of(&dir, table, Field::Read);
     let staggered = table_at(&dir, STAGGERED);
@@ -419,53 +415,6 @@ fn fact_table() -> FactTable {
             (key_of(1), vec![Fact::Text("Q02".to_owned()), Fact::None, Fact::Number(-1)]),
         ],
     }
-}
-
-fn naive_summary(history: &History, key: Option<usize>, first: Hour, last: Hour) -> Summary {
-    let mut summary = Summary::default();
-    for hour in first..=last {
-        let at = (hour - history.first) as usize;
-        let row = key.and_then(|key| history.rows[at].get(key).cloned().flatten());
-        let blind = matches!(history.standings[at], Standing::NotRecorded(_) | Standing::Unavailable(_) | Standing::Withheld(_));
-        match row {
-            None => summary.add(State::Absent, 0, 1),
-            Some(_) if blind => summary.add(State::Unrecorded, 0, 1),
-            Some(row) => match row.number {
-                OwnedCell::Number(OPTIONAL_NONE) => summary.add(State::Missing, 0, 1),
-                OwnedCell::Number(value) => summary.add(State::Value, value, 1),
-                other => summary.add(other.state(), 0, 1),
-            },
-        }
-    }
-    summary
-}
-
-fn check_summaries(file: &RecordingFile, dir: &RunDir, history: &History, table: usize, number: usize) -> Result<(), TestCaseError> {
-    let keys = file.keys(&dir.tables[table]).expect("the keys read");
-    let index: BTreeMap<Key, usize> = (0..64).map(|key| (key_of(key), key)).collect();
-    let mut covered = vec![history.first; LEVELS as usize];
-    for entry in &dir.tables[table].summaries {
-        let block = file.summary(entry).expect("the summary block reads");
-        prop_assert_eq!(&block.columns, &vec![number as u32]);
-        for bucket in &block.buckets {
-            let level = block.level as usize;
-            prop_assert_eq!(bucket.first, covered[level], "buckets of level {} follow each other", level);
-            prop_assert!(bucket.last <= dir.through);
-            prop_assert!(bucket.last - bucket.first < bucket_hours(block.level));
-            covered[level] = bucket.last + 1;
-            for (ordinal, summary) in bucket.columns[0].iter().enumerate() {
-                let key = keys.key(ordinal as u32).and_then(|key| index.get(&key).copied());
-                prop_assert_eq!(summary.hours(), (bucket.last - bucket.first + 1) as u32, "a bucket counts every hour of every key");
-                prop_assert_eq!(*summary, naive_summary(history, key, bucket.first, bucket.last), "level {} bucket {} ordinal {}", level, bucket.first, ordinal);
-            }
-        }
-    }
-    if dir.finished {
-        for (level, &through) in covered.iter().enumerate() {
-            prop_assert_eq!(through, dir.through + 1, "level {} covers the finished run", level);
-        }
-    }
-    Ok(())
 }
 
 proptest! {
@@ -556,7 +505,7 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
     let index = writer
         .begin_run(RUN, start(0))
         .expect("the run begins")
-        .declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]).summarise(&[0]));
+        .declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
     let mut prefixes = Vec::new();
     for hour in 0..HOURS {
         let table = writer.run(RUN).expect("the run is open").state(index).expect("a state table");
@@ -591,27 +540,6 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
         } else {
             assert_eq!(dir.through, HOURS - 1);
             assert!(dir.tables[0].columns.iter().all(|column| column.recent.is_empty()), "a finished run keeps every epoch in a year page");
-            let keys = file.keys(&dir.tables[0]).expect("the keys read");
-            let mut levels = [0usize; LEVELS as usize];
-            for entry in &dir.tables[0].summaries {
-                let block = file.summary(entry).expect("the summary block reads");
-                for bucket in &block.buckets {
-                    levels[block.level as usize] += 1;
-                    for key in 0..3 {
-                        let ordinal = keys.ordinal(key_of(key)).expect("every key is born at the first hour") as usize;
-                        let mut want = Summary::default();
-                        for hour in bucket.first..=bucket.last {
-                            match value(key, hour) {
-                                OwnedCell::Number(number) => want.add(State::Value, number, 1),
-                                other => want.add(other.state(), 0, 1),
-                            }
-                        }
-                        assert_eq!(bucket.columns[0][ordinal], want, "level {} bucket from {} key {key}", block.level, bucket.first);
-                    }
-                }
-            }
-            let expected: Vec<usize> = (0..LEVELS).map(|level| (HOURS as usize).div_ceil(bucket_hours(level) as usize)).collect();
-            assert_eq!(levels.to_vec(), expected, "every level covers the run");
         }
         let keys = file.keys(&dir.tables[0]).expect("the keys read");
         let mut hours: Vec<Hour> = (0..HOURS).step_by(37).collect();
