@@ -27,6 +27,10 @@ pub(crate) struct Rebuilt {
 }
 
 impl Step {
+    pub fn made(epoch: u64, first: Hour, last: Hour, tables: Vec<Changes>, hours: Vec<Changes>) -> Self {
+        Self { epoch, first, last, piece: Some(0), tables, hours, ..Self::default() }
+    }
+
     pub fn first(&self) -> Hour {
         self.first
     }

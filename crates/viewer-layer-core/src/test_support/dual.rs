@@ -336,6 +336,75 @@ fn written(seed: u64, tables: &[TableId], hours: u32, plain: bool) -> Campaign {
     Campaign { old, bytes, reader, line, kinds: Arc::new(kinds), tables: tables.to_vec(), hours }
 }
 
+fn write_run<S: recording_format::Sink>(writer: &mut FileWriter<S>, run: RunId, start: RunStart, tables: &[TableId], events: &[Vec<Vec<Event>>], texts: &[String]) {
+    let first = start.first;
+    let (declared, none) = {
+        let started = writer.begin_run(run, start).expect("a run begins");
+        let none = started.lexicon().id(NONE_HERE);
+        let declared: Vec<u32> = tables
+            .iter()
+            .map(|table| {
+                let kinds = replay_recording::column_kind::columns(table.schema()).expect("the schema's kinds");
+                let fields: Vec<(ColumnKind, Class)> = table.schema().iter().map(|&kind| (ColumnKind::of(kind), Class::Hourly)).collect();
+                let optional: Vec<u16> = kinds.iter().enumerate().filter(|(_, kind)| matches!(kind, Kind::OptionalI32 | Kind::OptionalU32)).map(|(at, _)| at as u16).collect();
+                started.declare(TableSpec::state(recording_format::TableId::from(*table), Refresh::Hourly, false, &fields).optional(&optional))
+            })
+            .collect();
+        (declared, none)
+    };
+    let mut live: Vec<BTreeMap<u128, u32>> = vec![BTreeMap::new(); tables.len()];
+    for (offset, made_then) in events.iter().enumerate() {
+        let hour = first + offset as Hour;
+        let held = writer.run(run).expect("the run is open");
+        for (at, events) in made_then.iter().enumerate() {
+            for event in events {
+                let reason = match event {
+                    Event::Stands(Stands::Unavailable(reason)) => Some(held.lexicon().id(&texts[*reason as usize])),
+                    _ => None,
+                };
+                let state = held.state(declared[at]).expect("a declared table");
+                match event {
+                    Event::Stands(Stands::Complete) => state.standing(WrittenStanding::Complete),
+                    Event::Stands(Stands::NotRecorded) => state.standing(WrittenStanding::NotRecorded(none)),
+                    Event::Stands(Stands::Unavailable(_)) => state.standing(WrittenStanding::Unavailable(reason.expect("a named reason"))),
+                    Event::Born(key) => {
+                        live[at].insert(*key, state.born(*key));
+                    }
+                    Event::Died(key) => state.died(live[at].remove(key).expect("a live key")),
+                    Event::Set(key, column, value) => state.set(live[at][key], *column as u16, new_cell(value, texts, none)),
+                }
+            }
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+        if offset % 50 == 49 {
+            writer.commit().expect("a commit");
+        }
+    }
+    writer.finish_run(run).expect("the run finishes");
+}
+
+pub struct Runs {
+    pub reader: Reader,
+    pub line: Line,
+    pub kinds: Arc<Vec<Vec<Kind>>>,
+    pub tables: Vec<TableId>,
+    pub hours: Vec<Hour>,
+}
+
+pub fn two_runs(seed: u64, tables: &[TableId], hours: u32, second: Hour) -> Runs {
+    let kinds: Vec<Vec<Kind>> = TableId::ALL.iter().map(|table| replay_recording::column_kind::columns(table.schema()).expect("the schema's kinds")).collect();
+    let texts: Vec<String> = (0..hours).map(|hour| format!("text {hour}")).collect();
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    write_run(&mut writer, RunId(0), RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new() }, tables, &events(seed, tables, &kinds, hours, false), &texts);
+    let join = recording_format::Join { parent: RunId(0), hour: second, evidence: recording_format::Evidence::Only, carried: false };
+    write_run(&mut writer, RunId(1), RunStart { first: second, reason: StartReason::Load, join: Some(join), candidates: Vec::new() }, tables, &events(seed + 1, tables, &kinds, hours, false), &texts);
+    let bytes = Arc::new(writer.into_sink());
+    let reader = Reader::open(bytes as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED).expect("the reader opens the two runs");
+    let line = reader.line(1, &Choices::default()).expect("the line through the second run");
+    let hours = line.stretches.iter().flat_map(|stretch| stretch.first..=stretch.last).collect();
+    Runs { reader, line, kinds: Arc::new(kinds), tables: tables.to_vec(), hours }
+}
+
 impl Campaign {
     pub fn clocked(&self, clock: Arc<dyn Clock>) -> (Reader, Line) {
         let reader = Reader::open_clocked(Arc::clone(&self.bytes) as Arc<dyn ReadAt + Send + Sync>, Limits::ASSIGNED, clock).expect("the reader opens the campaign");

@@ -170,6 +170,10 @@ impl<'r> AliveRef<'r> {
         self.keys.key(ordinal as usize)
     }
 
+    pub fn ordinal(&self, key: Key) -> Option<u32> {
+        self.keys.ordinal(key)
+    }
+
     pub fn get(&self, key: Key) -> Option<Born> {
         self.born(self.keys.ordinal(key)?)
     }

@@ -277,3 +277,182 @@ fn script_values_read_through_the_reader_answer_as_today_s_lane() {
         }
     }
 }
+fn standings(source: &HourTables) -> Vec<(TableId, Hour)> {
+    let mut held = source.standing_in().to_vec();
+    held.sort_unstable();
+    held
+}
+
+fn same_as_read_at(moved: &HourTables, fresh: &mut HourTables, reads: &BTreeMap<usize, Read>, kinds: &[Vec<replay_columnar::state::Kind>], hour: Hour) {
+    let generation = Generation::new(0);
+    fresh.declare(reads);
+    let read = Arc::clone(fresh.read(hour, &generation, None).expect("the hour is read whole"));
+    for &index in reads.keys() {
+        let table = TableId::ALL[index];
+        let (mine, whole) = (moved.mirrors().get(table).expect("a declared table"), read.get(table).expect("a declared table"));
+        assert_eq!(mine.head(), whole.head(), "{table:?} at hour {hour}: the head");
+        assert_eq!(mine.in_gap(), whole.in_gap(), "{table:?} at hour {hour}: the gap");
+        assert_eq!(mine.standing_in(), whole.standing_in(), "{table:?} at hour {hour}: the hour a stand-in is from");
+        assert_eq!(mine.sampled(), whole.sampled(), "{table:?} at hour {hour}: the sampled hour");
+        assert_eq!(mine.differs_by_key(whole, &kinds[index]), None, "{table:?} at hour {hour}");
+        let keys = |mirror: &crate::playhead_host::mirror::Mirror| mirror.rows().filter_map(|slot| mirror.key(slot)).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(keys(mine), keys(whole), "{table:?} at hour {hour}: the live keys, standing in or not");
+    }
+    assert_eq!(standings(moved), standings(fresh), "the tables standing in at hour {hour}");
+}
+
+fn moved_reads(campaign_tables: &[TableId], kinds: &[Vec<replay_columnar::state::Kind>], rng: &mut Rng) -> BTreeMap<usize, Read> {
+    let mut reads = BTreeMap::new();
+    for _ in 0..12 {
+        let table = campaign_tables[rng.below(campaign_tables.len() as u64) as usize];
+        let width = kinds[table.index()].len();
+        let columns: Vec<usize> = (0..width).filter(|_| rng.chance(60)).collect();
+        reads.insert(table.index(), Read { columns, watched: Vec::new(), keyed: true, hourly: rng.chance(25) });
+    }
+    reads
+}
+
+fn seek_from(rng: &mut Rng, hour: Hour, hours: &[Hour]) -> Hour {
+    let at = hours.iter().position(|&held| held >= hour).unwrap_or(0);
+    let last = hours.len() - 1;
+    let to = match rng.below(10) {
+        0..=5 => (at + 1).min(last),
+        6 => at,
+        7 => (at + 2 + rng.below(30) as usize).min(last),
+        8 => at.saturating_sub(1 + rng.below(6) as usize),
+        _ => rng.below(hours.len() as u64) as usize,
+    };
+    hours[to]
+}
+
+#[test]
+fn after_any_seeks_the_mirrors_moved_by_the_reader_s_changes_equal_a_read_at_the_hour() {
+    let mut rng = Rng::new(91);
+    let tables = some_tables(&mut rng, 40);
+    let campaign = campaign(92, &tables, HOURS);
+    let hours: Vec<Hour> = (0..HOURS as Hour).collect();
+    let mut moved = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let mut fresh = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let generation = Generation::new(0);
+    let mut reads = moved_reads(&campaign.tables, &campaign.kinds, &mut rng);
+    moved.declare(&reads);
+    let (mut hour, mut steps, mut wholes, mut sames) = (0, 0, 0, 0);
+    let (mut visited, mut held) = (0u64, 0u64);
+    let mut shown: Option<Hour> = None;
+    for round in 0..400 {
+        if round % 97 == 96 {
+            reads = moved_reads(&campaign.tables, &campaign.kinds, &mut rng);
+            moved.declare(&reads);
+        }
+        let before = shown;
+        hour = seek_from(&mut rng, hour, &hours);
+        match moved.advance(hour, &generation, None, &mut ()).expect("an hour on the line is read") {
+            super::Moved::Whole => wholes += 1,
+            super::Moved::Same => {
+                assert_eq!(before, Some(hour), "only the hour shown is the same hour");
+                sames += 1;
+            }
+            super::Moved::Step { step, reset, visited: seen } => {
+                let from = before.expect("a step moves from the hour shown");
+                assert!(from < hour, "a step only moves forward: {from} to {hour}");
+                assert_eq!((step.first(), step.last()), (from + 1, hour));
+                assert!(step.tables().iter().all(|changes| !reset.contains(&changes.table())), "a table rebuilt at the hour is not also stepped");
+                assert_eq!(step.tables().len() + reset.len(), reads.len(), "every declared table is stepped or rebuilt");
+                if hour - from == 1 {
+                    (visited, held) = (visited + seen.rows + seen.cells, held + seen.held * reads.values().map(|read| read.columns.len().max(1) as u64).max().unwrap_or(1));
+                }
+                steps += 1;
+            }
+        }
+        assert_eq!(moved.hour(), Some(hour));
+        shown = Some(hour);
+        same_as_read_at(&moved, &mut fresh, &reads, &campaign.kinds, hour);
+    }
+    assert!(steps > 100 && wholes > 10 && sames > 10, "the seeks stepped {steps} times, rebuilt {wholes} times and stayed {sames} times");
+    assert!(visited * 4 < held, "a frame that moves one hour visits what changed ({visited} rows and cells) and not what is held ({held})");
+}
+
+#[test]
+fn across_a_gap_and_a_load_the_mirrors_moved_by_the_reader_s_changes_equal_a_read_at_the_hour() {
+    let mut rng = Rng::new(93);
+    let tables = some_tables(&mut rng, 20);
+    for second in [HOURS as Hour + 9, HOURS as Hour / 2] {
+        let runs = crate::test_support::dual::two_runs(94, &tables, HOURS, second);
+        let mut moved = HourTables::new(runs.reader.clone(), runs.line.clone(), Arc::clone(&runs.kinds), None);
+        let mut fresh = HourTables::new(runs.reader.clone(), runs.line.clone(), Arc::clone(&runs.kinds), None);
+        let reads = moved_reads(&runs.tables, &runs.kinds, &mut rng);
+        moved.declare(&reads);
+        let generation = Generation::new(0);
+        let first = *runs.hours.first().expect("hours on the line");
+        let last = *runs.hours.last().expect("hours on the line");
+        let mut crossed = 0;
+        for hour in first..=last {
+            let before = moved.hour();
+            match moved.advance(hour, &generation, None, &mut ()).expect("every hour of the line is read, a gap as a gap") {
+                super::Moved::Step { reset, .. } if hour == second || !runs.hours.contains(&hour) => {
+                    assert_eq!(reset.len(), reads.len(), "hour {hour} after {before:?}: across a gap or a load every table is rebuilt");
+                    crossed += 1;
+                }
+                super::Moved::Whole if hour == second || !runs.hours.contains(&hour) => crossed += 1,
+                _ => {}
+            }
+            same_as_read_at(&moved, &mut fresh, &reads, &runs.kinds, hour);
+        }
+        assert!(crossed > 0, "the line crossed from one session to the other at hour {second}");
+        for _ in 0..60 {
+            let hour = seek_from(&mut rng, moved.hour().unwrap_or(first), &runs.hours);
+            moved.advance(hour, &generation, None, &mut ()).expect("an hour on the line is read");
+            same_as_read_at(&moved, &mut fresh, &reads, &runs.kinds, hour);
+        }
+    }
+}
+
+#[test]
+fn a_views_store_stepped_by_the_reader_s_changes_publishes_the_frames_a_whole_make_gives() {
+    use crate::playhead_host::views::Need;
+    let tables: Vec<TableId> = state_tables().into_iter().filter(|&table| crate::test_support::dual::plain(table)).take(10).collect();
+    let campaign = crate::test_support::dual::plain_campaign(95, &tables, HOURS);
+    let mut composer = super::Composer::new(HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None), 0, Vec::new(), crate::layers::View::default());
+    let needs: Vec<Need> = tables.iter().map(|&table| Need::every(table)).collect();
+    let reader = composer.views().reader("frames moved hour by hour", &needs);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(96);
+    let (mut hour, mut kept) = (0, 0);
+    let hours: Vec<Hour> = (0..HOURS as Hour).collect();
+    let mut last: Option<Arc<replay_frame::frame::DecodedFrame>> = None;
+    for _ in 0..120 {
+        hour = seek_from(&mut rng, hour, &hours);
+        composer.compose(hour, &generation, None).expect("an hour on the line is composed");
+        let frame = reader.frame().expect("the views store published the hour's frame");
+        assert_eq!(frame.hour, hour);
+        for (table, want) in frame_of(&campaign, &tables, hour) {
+            assert_eq!(&*frame.tables[table.index()], &want, "{table:?} at hour {hour}");
+            if let Some(last) = &last
+                && replay_frame::frame::SharedView::ptr_eq(&last.tables[table.index()], &frame.tables[table.index()])
+            {
+                kept += 1;
+            }
+        }
+        last = Some(frame);
+    }
+    assert!(kept > 0, "a table that did not change between two frames is handed on as the same view");
+}
+
+#[test]
+fn a_stepped_frame_moved_by_the_reader_s_changes_holds_today_s_tables_at_the_hour() {
+    use crate::playhead_host::views::Stepped;
+    let tables: Vec<TableId> = state_tables().into_iter().filter(|&table| crate::test_support::dual::plain(table)).take(6).collect();
+    let campaign = crate::test_support::dual::plain_campaign(97, &tables, HOURS);
+    let mut stepped = Stepped::reading(HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None), &tables);
+    let mut rng = Rng::new(98);
+    let hours: Vec<Hour> = (0..HOURS as Hour).collect();
+    let mut hour = 0;
+    for _ in 0..120 {
+        hour = seek_from(&mut rng, hour, &hours);
+        assert_eq!(stepped.take_through(hour, stepped.epoch()), Some(hour));
+        let frame = stepped.frame(0, hour).expect("the hour read is a frame");
+        for (table, want) in frame_of(&campaign, &tables, hour) {
+            assert_eq!(&*frame.tables[table.index()], &want, "{table:?} at hour {hour}");
+        }
+    }
+}
