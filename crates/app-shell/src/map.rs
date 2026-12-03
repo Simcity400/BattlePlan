@@ -65,7 +65,7 @@ impl Given {
             embed::on_reader::Held::Reader(on) => Pieces::Lines(
                 on.reader()
                     .branches()
-                    .branches
+                    .tips(on.choices())
                     .iter()
                     .filter_map(|branch| on.line(branch.id).map(|line| (branch.id, line.stretches.iter().map(|stretch| (u64::from(stretch.run.0), stretch.first, stretch.last)).collect())))
                     .collect(),
