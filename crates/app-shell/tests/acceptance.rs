@@ -981,8 +981,8 @@ fn a_view_switched_to_an_instance_no_bake_planned_is_baked_and_fills() {
     let run = Run::new("placed-instance");
     let recording = run.recording("campaign");
     fixture::install(&run);
-    let race = fixture::VIEWS.iter().position(|view| *view == ("army-size", "race", "Army")).unwrap();
-    let placement = u64::try_from(race).unwrap() + 1;
+    let lines = fixture::VIEWS.iter().position(|view| *view == ("army-size", "lines", "Army")).unwrap();
+    let placement = u64::try_from(lines).unwrap() + 1;
     let progress_frames = u32::try_from(app_shell::shell::PROGRESS_FRAMES).unwrap();
     let host = app(json!({ "Frames": { "Set": [placement, { "Option": ["countFor", { "Choice": "host" }] }] } }));
     let steps = script([
@@ -1182,10 +1182,15 @@ fn a_first_bake_fills_the_dashboard_unit_by_unit_before_it_ends() {
             .collect()
     };
 
+    let prepared = ["Army size · Lines", "Factories · Lines"];
     let waiting_bodies = widget_bodies(&waiting);
     assert!(
-        waiting_bodies.iter().filter(|(name, _)| name.starts_with("Factories · ") && *name != "Factories · One country").all(|(_, body)| body == "waiting"),
-        "before any unit is written, factory widgets are waiting: {waiting_bodies:?}"
+        prepared.iter().all(|name| waiting_bodies.get(*name).map(String::as_str) == Some("waiting")),
+        "before any unit is written, the views that read a prepared series are waiting: {waiting_bodies:?}"
+    );
+    assert!(
+        waiting_bodies.iter().filter(|(name, _)| !prepared.contains(&name.as_str()) && *name != "Factories · One country").all(|(_, body)| body == "picture"),
+        "the views read from the recording at the hour show before any unit is written: {waiting_bodies:?}"
     );
 
     assert!(
@@ -1195,18 +1200,15 @@ fn a_first_bake_fills_the_dashboard_unit_by_unit_before_it_ends() {
     );
     assert_eq!(mid["rebakes"]["bakesEnded"], 0, "the bake child has not ended yet: {:#}", mid["rebakes"]);
     let mid_bodies = widget_bodies(&mid);
-    let factories_pictured: Vec<&String> = mid_bodies
-        .iter()
-        .filter(|(name, body)| name.starts_with("Factories · ") && *body == "picture")
-        .map(|(name, _)| name)
-        .collect();
-    assert!(
-        !factories_pictured.is_empty(),
-        "factory widgets became pictures while the first bake child was still running: {mid_bodies:?}"
+    assert_eq!(
+        mid_bodies.get("Factories · Lines").map(String::as_str),
+        Some("picture"),
+        "the prepared factories view became a picture while the first bake child was still running: {mid_bodies:?}"
     );
-    assert!(
-        mid_bodies.iter().filter(|(name, _)| !name.starts_with("Factories · ")).any(|(_, body)| body == "waiting"),
-        "unbaked units are still waiting while the first bake child runs: {mid_bodies:?}"
+    assert_eq!(
+        mid_bodies.get("Army size · Lines").map(String::as_str),
+        Some("waiting"),
+        "the prepared view whose units are not written yet is still waiting while the first bake child runs: {mid_bodies:?}"
     );
 
     assert!(end["rebakes"]["bakesEnded"].as_u64().unwrap() >= 1, "the bake child ended: {:#}", end["rebakes"]);
@@ -4044,59 +4046,20 @@ fn idle_time_before_close_does_not_expire_a_new_save_deadline() {
     assert_eq!(written["document"]["appearance"]["scheme"], "Light", "the change reached the disk");
 }
 
-fn write_twenty_country_army_table(run: &Run, recording: &str) {
-    use std::sync::Arc;
-    use widget_core::{Cell, Column, Fixed, Paint, Reason, RowKey, Table, TextValue, Value as WValue};
-    let cache = timeline::Cache::new(&run.data().join(platform::Layout::CURRENT.app_folder()), u64::MAX).unwrap();
-    let opened = bake_app::open(Path::new(recording), None, None).unwrap();
-    let span = opened.span;
-    dataset::write_manifest(&cache, &dataset::Manifest { recording: opened.recording.clone(), span }).unwrap();
-    let names = [
+fn twenty_armies(run: &Run) -> String {
+    use dashboard_base::test_fixtures::Army;
+    const NAMES: [&str; 20] = [
         "Aldenmark", "Bramwell", "Corvinal", "Dornakia", "Elsworth",
         "Falcoria", "Grimhold", "Halcyona", "Ivernian", "Jorviken",
         "Kestrela", "Loriend", "Mordaina", "Norheima", "Oakhaven",
         "Prydaina", "Quellona", "Rivenora", "Solvanga", "Tarnhelm",
     ];
-    let mut army = Table::new(vec![
-        Column::new("name", "name"),
-        Column::new("paint", "paint"),
-        Column::new("art", "art"),
-        Column::new("tag", "tag"),
-        Column::new("battalions", "Battalions"),
-    ]);
-    let mut countries = Table::new(vec![
-        Column::new("name", "name"),
-        Column::new("paint", "paint"),
-        Column::new("art", "art"),
-        Column::new("tag", "tag"),
-    ]);
-    for (i, name) in names.iter().enumerate() {
-        let tag = format!("Z{:02}", i + 1);
-        let key = format!("{tag}#{}", i + 1);
-        let label = TextValue::from_option(Some(*name), Reason::new("no name").unwrap());
-        let tag_cell = TextValue::from_option(Some(tag.as_str()), Reason::new("no tag").unwrap());
-        let paint = Paint::Series((i % 8) as u8);
-        let count = i64::try_from((names.len() - i) * 10).unwrap();
-        army.push(RowKey::from(key.as_str()), vec![Cell::Text(label.clone()), Cell::Paint(paint), Cell::Empty, Cell::Text(tag_cell.clone()), Cell::Value(WValue::known(Fixed::from(count)))]).unwrap();
-        countries.push(RowKey::from(key.as_str()), vec![Cell::Text(label), Cell::Paint(paint), Cell::Empty, Cell::Text(tag_cell)]).unwrap();
-    }
-    let write_all = |instance: dataset::Instance, state: Arc<dataset::State>| {
-        for chunk in dataset::chunks(span) {
-            let key = dataset::cache_key(&opened.recording, &instance, chunk);
-            let mut writer = cache.writer(&key, chunk, || dataset::StateCodec, || Arc::clone(&state)).unwrap();
-            while let Some(hour) = writer.next_hour() {
-                writer.append_hour(hour, Some(&state)).unwrap();
-            }
-            while let Some(day) = writer.next_day() {
-                writer.append_day(day, Some(&state)).unwrap();
-            }
-            writer.close().unwrap();
-        }
-    };
-    write_all(dataset::catalogue::ARMY.instance(dataset::catalogue::ARMY.defaults()), Arc::new(dataset::State::new(army)));
-    write_all(dataset::countries::COUNTRIES.instance(dataset::countries::COUNTRIES.defaults()), Arc::new(dataset::State::new(countries)));
+    const TAGS: [&str; 20] = ["Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15", "Q16", "Q17", "Q18", "Q19", "Q20"];
+    let armies: Vec<Army> = NAMES.iter().zip(TAGS).zip((1..=20u32).rev()).map(|((name, tag), divisions)| Army { tag, name, divisions }).collect();
+    let path = run.dir.join("twenty-armies.battleplan");
+    dashboard_base::test_fixtures::bakeable_army_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48, &armies);
+    path.to_string_lossy().into_owned()
 }
-
 fn custom_page(placements: Vec<app_state::layout::Placement>) -> app_state::layout::PagesDocument {
     use app_state::layout::{Catalogue, PageId};
     let mut document = Catalogue::default().document();
@@ -4332,7 +4295,7 @@ fn failure_details_open_readable_and_copyable_from_a_failed_widget() {
     use app_state::layout::Cell;
     let run = Run::new("failure-details");
     let recording = run.recording("campaign");
-    pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: 0, y: 0, w: 6, h: 10 })]));
+    pages_file(&run, &custom_page(vec![place_view("factories", "lines", 1, Cell { x: 0, y: 0, w: 6, h: 10 })]));
     let missing_baker = run.path("no-such-baker");
 
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &["--baker", &missing_baker]);
@@ -4368,8 +4331,7 @@ fn failure_details_open_readable_and_copyable_from_a_failed_widget() {
 fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c() {
     use app_state::layout::{Cell, OptionValue};
     let run = Run::new("table-wheel-keys");
-    let recording = run.recording("campaign");
-    write_twenty_country_army_table(&run, &recording);
+    let recording = twenty_armies(&run);
     let mut table = place_view("army-size", "table", 1, Cell { x: 0, y: 0, w: 6, h: 7 });
     table.options.insert("top".into(), OptionValue::Count(Some(20)));
     pages_file(&run, &custom_page(vec![table]));
@@ -4395,6 +4357,7 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
     assert_eq!(first_in_view(&probe).as_deref(), Some("Aldenmark"), "starts at Aldenmark: {top_rows:?}");
     let r: Vec<f64> = widget(&probe, 1)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     let (wx, wy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    let name_x = r[0] + (r[2] - r[0]) * 0.15;
 
     let steps = script([
         opened(&recording),
@@ -4404,7 +4367,7 @@ fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c()
             json!({ "snapshot": run.path("scrolled.json") }),
             json!({ "wheel": { "x": wx, "y": wy, "dy": -2.0, "unit": "line" } }), frames(2),
             json!({ "snapshot": run.path("scrolled_lines.json") }),
-            json!({ "click": { "x": wx, "y": wy } }), frames(1),
+            json!({ "click": { "x": name_x, "y": wy } }), frames(1),
             json!({ "key": { "name": "Home" } }), frames(1),
             json!({ "key": { "name": "J" } }), frames(2),
             json!({ "snapshot": run.path("keyed.json") }),
