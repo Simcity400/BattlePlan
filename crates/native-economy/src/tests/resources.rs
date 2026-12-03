@@ -193,7 +193,7 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first() {
     let model = program(&krr, h0, &h0.population, &beside, 0).unwrap();
     assert_eq!(model.spec.0.form, Form::Net);
     assert_eq!(model.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Korr Republic"));
-    assert_eq!(model.spec.0.caption_right.as_deref(), Some("2 short · 1 not recorded"));
+    assert_eq!(model.spec.0.caption_right.as_deref(), Some("2 short"));
     let withheld = h0.population.refused.as_ref().expect("the undefined resource row is withheld");
     assert_eq!(&*model.spec.0.warnings, [Arc::<str>::from(withheld.as_str())], "the bars say what the dataset withholds");
 
@@ -216,7 +216,7 @@ fn resource_balance_bars_view_shows_signed_net_in_out_sorted_shortages_first() {
     let beside15 = Beside::new(BARS_VIEW.beside(), &sides15);
     let handed = program(&qrr, h15, &h15.population, &beside15, i32::try_from(HANDOVER).unwrap()).unwrap();
     assert_eq!(handed.spec.0.caption.as_ref().and_then(TextValue::text).map(|t| t.as_str()), Some("Qorr Commonwealth"));
-    assert_eq!(handed.spec.0.caption_right.as_deref(), Some("4 not recorded"));
+    assert_eq!(handed.spec.0.caption_right.as_deref(), Some(widget_core::missing::DASH));
     let handed_warnings: Vec<&str> = handed.spec.0.warnings.iter().map(|w| &**w).collect();
     assert_eq!(handed_warnings, h15.population.refused.iter().map(|w| w.as_str()).collect::<Vec<_>>());
 
