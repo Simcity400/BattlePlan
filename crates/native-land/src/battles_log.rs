@@ -1,15 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept};
 use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use game_model::battle_link::LandBattleKey;
 use replay_data::rows::{LandEquipmentLoss, TableId, TagHolderRow};
-use widget_core::model::{Cell, RowKey};
+use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 use crate::division_log::{PlaceTables, resolve_place};
@@ -307,12 +308,50 @@ impl Fields {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Tracked {
     born: i32,
     id: u64,
     cells: Vec<Cell>,
     ended: bool,
+}
+
+type TrackedKey = (u64, i32, u8, i32);
+
+fn tracked_key(key: LandBattleKey) -> TrackedKey {
+    match key.result_only_hour {
+        None => (key.combat, key.start_hour, 0, 0),
+        Some(hour) => (key.combat, key.start_hour, 1, hour),
+    }
+}
+
+const SCALARS: u8 = handover::OWN;
+const TRACKED: u8 = handover::OWN + 1;
+const LIVE_KEYS: u8 = handover::OWN + 2;
+const SEEN_ENDS: u8 = handover::OWN + 3;
+const ACTIVE_RESULT_ONLY: u8 = handover::OWN + 4;
+
+fn put_tracked(held: &Tracked, w: &mut Writer) {
+    w.i64(i64::from(held.born));
+    w.u64(held.id);
+    w.bool(held.ended);
+    if !held.ended {
+        w.list(&held.cells, |w, cell| cell.encode(w));
+    }
+}
+
+fn tracked_of(r: &mut Reader<'_>) -> Result<Tracked, CodecError> {
+    let born = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+    let id = r.u64()?;
+    let ended = r.bool()?;
+    let cells = if ended { Vec::new() } else { r.list(Cell::decode)? };
+    Ok(Tracked { born, id, cells, ended })
+}
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
 }
 
 pub struct BattlesLog {
@@ -322,10 +361,11 @@ pub struct BattlesLog {
     definitions: Arc<Definitions>,
     fields: Fields,
     next_id: u64,
-    tracked: HashMap<LandBattleKey, Tracked>,
-    live_keys: BTreeSet<(u64, i32)>,
-    seen_ends: HashSet<(u64, i32)>,
-    active_result_only: HashSet<(u64, i32)>,
+    tracked: Kept<TrackedKey, Tracked>,
+    live_keys: Kept<(u64, i32), ()>,
+    seen_ends: Kept<(u64, i32), ()>,
+    active_result_only: Kept<(u64, i32), ()>,
+    told: handover::Scalars,
 }
 
 impl BattlesLog {
@@ -337,11 +377,23 @@ impl BattlesLog {
             definitions: Arc::clone(&facts.definitions),
             fields: Fields::new(),
             next_id: 0,
-            tracked: HashMap::new(),
-            live_keys: BTreeSet::new(),
-            seen_ends: HashSet::new(),
-            active_result_only: HashSet::new(),
+            tracked: Kept::new(),
+            live_keys: Kept::new(),
+            seen_ends: Kept::new(),
+            active_result_only: Kept::new(),
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.u64(self.next_id))
+    }
+
+    fn settle_kept(&mut self) {
+        self.tracked.settle();
+        self.live_keys.settle();
+        self.seen_ends.settle();
+        self.active_result_only.settle();
     }
 
     fn reset(&mut self) {
@@ -407,14 +459,19 @@ impl Stream for BattlesLog {
             let (combat, result_only, start) = decode_end_key(key);
             if result_only {
                 current_result_only.insert((combat, start));
-                if !self.active_result_only.contains(&(combat, start)) {
+                if !self.active_result_only.contains_key(&(combat, start)) {
                     new_ends.insert((combat, true, start), row);
                 }
-            } else if !self.seen_ends.contains(&(combat, start)) {
+            } else if !self.seen_ends.contains_key(&(combat, start)) {
                 new_ends.insert((combat, false, start), row);
             }
         }
-        self.active_result_only = current_result_only;
+        self.active_result_only.retain(|key, _| current_result_only.contains(key));
+        for key in current_result_only {
+            if !self.active_result_only.contains_key(&key) {
+                self.active_result_only.insert(key, ());
+            }
+        }
 
         let ended_this_hour: HashSet<(u64, i32)> = new_ends
             .keys()
@@ -498,11 +555,15 @@ impl Stream for BattlesLog {
                 Cell::Key(RowKey::new(battle_key.encode())),
             ];
 
-            match self.tracked.get_mut(&battle_key) {
+            let tracked = tracked_key(battle_key);
+            match self.tracked.get(&tracked) {
                 Some(held) => {
                     if !held.ended && held.cells != cells {
-                        held.cells = cells.clone();
-                        self.out.amend(Amendment { index: Vec::new(), born: held.born, id: held.id, cells, children: Vec::new() });
+                        let (born, id) = (held.born, held.id);
+                        if let Some(held) = self.tracked.get_mut(&tracked) {
+                            held.cells = cells.clone();
+                        }
+                        self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
                     }
                 }
                 None => {
@@ -510,14 +571,14 @@ impl Stream for BattlesLog {
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
                     self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert(battle_key, Tracked { born: at.hour, id, cells, ended: false });
+                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: false });
                 }
             }
         }
 
         for ((combat, result_only, start), row) in new_ends {
-            if !result_only {
-                self.seen_ends.insert((combat, start));
+            if !result_only && !self.seen_ends.contains_key(&(combat, start)) {
+                self.seen_ends.insert((combat, start), ());
             }
             let province = ends.number(self.fields.end_province, row).and_then(|v| u32::try_from(v).ok());
             let place_tables = PlaceTables {
@@ -599,37 +660,58 @@ impl Stream for BattlesLog {
                 Cell::Key(RowKey::new(battle_key.encode())),
             ];
 
-            match self.tracked.get_mut(&battle_key) {
+            let tracked = tracked_key(battle_key);
+            match self.tracked.get(&tracked) {
                 Some(held) => {
-                    held.ended = true;
-                    if held.cells != cells {
-                        held.cells = cells.clone();
-                        self.out.amend(Amendment { index: Vec::new(), born: held.born, id: held.id, cells, children: Vec::new() });
+                    let (born, id, was_ended) = (held.born, held.id, held.ended);
+                    let differs = held.cells != cells;
+                    if (!was_ended || differs)
+                        && let Some(held) = self.tracked.get_mut(&tracked)
+                    {
+                        held.ended = true;
+                        if differs {
+                            held.cells = cells.clone();
+                        }
+                    }
+                    if differs {
+                        self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
+                    }
+                    if !was_ended {
+                        self.out.close(born, id);
                     }
                 }
                 None => {
                     let id = self.next_id;
                     self.next_id += 1;
                     let index = Self::country_index(&att_slots, &def_slots);
-                    self.out.born(Birth { id, index, cells: cells.clone(), children: Vec::new() });
-                    self.tracked.insert(battle_key, Tracked { born: at.hour, id, cells, ended: true });
+                    self.out.born_closed(Birth { id, index, cells: cells.clone(), children: Vec::new() });
+                    self.tracked.insert(tracked, Tracked { born: at.hour, id, cells, ended: true });
                 }
             }
         }
 
-        let prev_live = std::mem::replace(&mut self.live_keys, current_live.keys().copied().collect());
+        let prev_live: Vec<(u64, i32)> = self.live_keys.keys().copied().collect();
+        self.live_keys.retain(|key, _| current_live.contains_key(key));
+        for &key in current_live.keys() {
+            if !self.live_keys.contains_key(&key) {
+                self.live_keys.insert(key, ());
+            }
+        }
         for gone in prev_live {
-            let gone_key = LandBattleKey { combat: gone.0, start_hour: gone.1, result_only_hour: None };
-            if !self.live_keys.contains(&gone)
+            let gone_key = tracked_key(LandBattleKey { combat: gone.0, start_hour: gone.1, result_only_hour: None });
+            if !self.live_keys.contains_key(&gone)
                 && !ended_this_hour.contains(&gone)
-                && let Some(held) = self.tracked.get_mut(&gone_key)
+                && let Some(held) = self.tracked.get(&gone_key)
                 && !held.ended
             {
                 let mut cells = held.cells.clone();
                 cells[RESULT] = Cell::Text(TextValue::NotRecorded(reason(ENDED_WITHOUT_RESULT)));
                 if held.cells != cells {
-                    held.cells = cells.clone();
-                    self.out.amend(Amendment { index: Vec::new(), born: held.born, id: held.id, cells, children: Vec::new() });
+                    let (born, id) = (held.born, held.id);
+                    if let Some(held) = self.tracked.get_mut(&gone_key) {
+                        held.cells = cells.clone();
+                    }
+                    self.out.amend(Amendment { index: Vec::new(), born, id, cells, children: Vec::new() });
                 }
             }
         }
@@ -642,10 +724,49 @@ impl Stream for BattlesLog {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out)
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out)
+            && self.tracked.export(TRACKED, out, put_tracked)
+            && self.live_keys.export(LIVE_KEYS, out, put_unit)
+            && self.seen_ends.export(SEEN_ENDS, out, put_unit)
+            && self.active_result_only.export(ACTIVE_RESULT_ONLY, out, put_unit)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, TRACKED, LIVE_KEYS, SEEN_ENDS, ACTIVE_RESULT_ONLY])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the land battles log's loose fields are not one record".to_owned());
+        };
+        self.next_id = handover::read("land battles log's fields", bytes, |r| r.u64())?;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.tracked.import(TRACKED, records, tracked_of)?;
+        self.live_keys.import(LIVE_KEYS, records, unit_of)?;
+        self.seen_ends.import(SEEN_ENDS, records, unit_of)?;
+        self.active_result_only.import(ACTIVE_RESULT_ONLY, records, unit_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let tracked = self.tracked.changed(TRACKED, out, put_tracked);
+        let live_keys = self.live_keys.changed(LIVE_KEYS, out, put_unit);
+        let seen_ends = self.seen_ends.changed(SEEN_ENDS, out, put_unit);
+        let active_result_only = self.active_result_only.changed(ACTIVE_RESULT_ONLY, out, put_unit);
+        scalars && log && tracked && live_keys && seen_ends && active_result_only
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }
