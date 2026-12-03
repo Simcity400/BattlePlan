@@ -199,6 +199,20 @@ impl Decoder {
         self.absent = None;
     }
 
+    pub fn put(&self, w: &mut Writer) {
+        w.list(&self.table, |w, text| w.str(text));
+        w.opt(&self.absent, |w, &absent| w.usize(absent));
+    }
+
+    pub fn take(r: &mut Reader<'_>) -> Result<Decoder, CodecError> {
+        let table = r.list(Reader::str)?;
+        let absent = r.opt(Reader::usize)?;
+        if absent.is_some_and(|absent| absent >= table.len()) {
+            return Err(CodecError::BadNumber);
+        }
+        Ok(Decoder { table, absent, undo: None })
+    }
+
     fn id(&self, r: &mut Reader<'_>) -> Result<usize, CodecError> {
         let id = usize::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
         if id < self.table.len() { Ok(id) } else { Err(CodecError::BadNumber) }
