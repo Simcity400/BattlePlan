@@ -1137,10 +1137,10 @@ fn bind_title(bindings: &mut Bindings, key: &'static str, at: &Scope, source: Op
     let title = source.ok_or_else(|| "Battle name source unavailable".into())
         .and_then(|source| source(at.branch, at.hour, at.selection)).unwrap_or_else(|reason| {
             bindings.refuse(reason);
-            Some("Battle name not recorded".into())
+            Some("\u{2014}".into())
         });
     bindings.pending_title = title.is_none().then_some(key);
-    bindings.bind(key, binding::TEXT, Ok(title.unwrap_or_else(|| "Loading battle titles…".into())));
+    bindings.bind(key, binding::TEXT, Ok(title.unwrap_or_else(|| "\u{2026}".into())));
 }
 
 #[derive(Debug)]
@@ -1605,12 +1605,18 @@ mod tests {
         let at = scope(1, 105, 3);
         super::bind_title(&mut bindings, key, &at, Some(&source));
         assert_eq!(bindings.pending_title, Some(key));
-        assert_eq!(bindings.values[key].text.as_deref(), Some("Loading battle titles…"));
+        assert_eq!(bindings.values[key].text.as_deref(), Some("\u{2026}"));
         assert!(bindings.refused().is_empty());
         ready.store(true, std::sync::atomic::Ordering::Relaxed);
         super::bind_title(&mut bindings, key, &at, Some(&source));
         assert_eq!(bindings.pending_title, None);
         assert_eq!(bindings.values[key].text.as_deref(), Some("First Battle of Coral Reach"));
+
+        let refused: super::BattleTitleSource = Arc::new(|_, _, _| Err("the battle's name was not recorded".into()));
+        let mut bindings = super::Bindings::default();
+        super::bind_title(&mut bindings, key, &at, Some(&refused));
+        assert_eq!(bindings.values[key].text.as_deref(), Some("\u{2014}"), "a missing name is a dash in the title");
+        assert_eq!(bindings.refused().len(), 1, "its reason stays in the refusals");
     }
 
     #[test]
