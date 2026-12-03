@@ -305,7 +305,9 @@
    "notApplicableFont",
    "notApplicableInk",
    "hatchLine",
-   "hatchGround"
+   "hatchGround",
+   "cellHatchPitch",
+   "cellHatchMin"
   ],
   "table": [
    "rowHeight",
