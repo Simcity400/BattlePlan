@@ -319,6 +319,57 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
     Ok(())
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    pub reset: bool,
+    pub missing: bool,
+    pub population: bool,
+    pub removed: Vec<usize>,
+    pub inserted: Vec<usize>,
+    pub cells: Vec<(usize, usize)>,
+}
+
+pub fn changed(bytes: &[u8], width: usize) -> Result<Changed, CodecError> {
+    let mut r = Reader::new(bytes);
+    let flags = r.u8()?;
+    if flags & RESET != 0 {
+        return Ok(Changed { reset: true, ..Changed::default() });
+    }
+    let mut out = Changed { missing: flags & MISSING != 0, population: flags & POPULATION != 0, ..Changed::default() };
+    if out.missing {
+        r.opt(Reader::str)?;
+    }
+    if out.population {
+        take_population(&mut r)?;
+    }
+    let mut at = 0usize;
+    for _ in 0..r.usize()? {
+        at = at.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
+        out.removed.push(at);
+    }
+    let mut known = Vec::new();
+    let mut at = 0usize;
+    for _ in 0..r.usize()? {
+        at = at.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
+        take_row(&mut r, &mut known, width)?;
+        out.inserted.push(at);
+    }
+    let mut row = 0usize;
+    for _ in 0..r.usize()? {
+        row = row.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
+        let column = r.usize()?;
+        let v = r.uv()?;
+        if v & 3 != 3 {
+            cell_from(v, &mut r, &mut known)?;
+        }
+        out.cells.push((row, column));
+    }
+    if !r.is_done() {
+        return Err(CodecError::BadNumber);
+    }
+    Ok(out)
+}
+
 fn settle(state: &mut State, missing: Option<Option<Arc<str>>>, population: Option<Population>) {
     if let Some(missing) = missing {
         state.missing = missing;
