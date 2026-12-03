@@ -756,9 +756,9 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     lab.run(3, 101, join(false), &[vec![Entry::Seed, Entry::Sight, Entry::Born(own)]]).expect("a child of an uncarried join records its hour");
     let reader = recording::Reader::open_with(Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording");
     let parent = Occurrence { born: 100, id: 7, index: vec![(indexed, 3)], cells: blank_cells(1), children: Vec::new(), amended: None };
-    let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![Child { hour: 101, cells: blank_cells(4) }], amended: Some(101), ..parent };
+    let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![Child { hour: 101, cells: child_cells(4) }], amended: Some(101), ..parent };
     assert_eq!(log_of(&reader, 0, 100).occurrences, vec![parent.clone()], "the parent's own line");
-    let later = Occurrence { index: vec![(indexed, 3), (indexed, 5), (indexed, 6)], cells: blank_cells(3), children: vec![Child { hour: 101, cells: blank_cells(4) }, Child { hour: 102, cells: blank_cells(5) }], amended: Some(102), ..parent };
+    let later = Occurrence { index: vec![(indexed, 3), (indexed, 5), (indexed, 6)], cells: blank_cells(3), children: vec![Child { hour: 101, cells: child_cells(4) }, Child { hour: 102, cells: child_cells(5) }], amended: Some(102), ..parent };
     assert_eq!(log_of(&reader, 1, 101).occurrences, vec![amended], "the amending child's line shows the parent's occurrence as amended");
     assert_eq!(log_of(&reader, 1, 102).occurrences, vec![later], "after a stop and a take-up, the child amends its own amendment row");
     assert_eq!(log_of(&reader, 2, 101).occurrences, vec![parent], "another child of the same parent does not see the first child's amendment");
@@ -770,6 +770,12 @@ fn blank_cells(value: i64) -> Vec<Cell> {
     let descriptor = registration(SERVICE_RECORD).expect("a registered dataset").descriptor();
     let decl = crate::decl::decl_of(SERVICE_RECORD).expect("a declared dataset");
     logs::fields(descriptor, decl).iter().map(|field| if field.is_some() { Cell::Int(value) } else { Cell::Empty }).collect()
+}
+
+fn child_cells(value: i64) -> Vec<Cell> {
+    let descriptor = registration(SERVICE_RECORD).expect("a registered dataset").descriptor();
+    let decl = crate::decl::decl_of(SERVICE_RECORD).expect("a declared dataset");
+    logs::child_fields(descriptor, decl).iter().map(|field| if field.is_some() { Cell::Int(value) } else { Cell::Empty }).collect()
 }
 
 fn reader_at(reader: &recording::Reader, line: &recording::Line, hour: Hour) -> recording::At {
