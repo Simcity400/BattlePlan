@@ -477,7 +477,7 @@ fn carried_state(reader: &recording::Reader, at: &recording::At, run: RunId, for
     let mut rows: BTreeMap<Key, HeldRow> = BTreeMap::new();
     for (at, &key) in keys.iter().enumerate() {
         let bytes = read_bytes(&values[at]);
-        let rank = || i64::from_le_bytes(bytes[..].try_into().expect("a rank")) as u64;
+        let rank = || i64::from_le_bytes(bytes.as_slice().try_into().expect("a rank")) as u64;
         let cell = || cells::cell(&bytes).expect("a cell reads");
         rows.entry(row_of(key)).or_default().take(column_of(key), rank, cell);
     }
