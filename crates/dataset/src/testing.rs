@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, CountryGameScoreRow, Field, Kind, LexicalTokenRow, List, Recorded, RowCodec, RowsVisit, SubjectRow, TableId, TableRows, TagHolderRow, TagNameRow};
+use replay_data::rows::{ArmyMixRow, ArmyTotalRow, CountryFactoriesRow, CountryGameScoreRow, Field, Kind, LexicalTokenRow, List, Recorded, RowCodec, RowsVisit, SubjectRow, SunkShipEntry, SunkShipsRow, TableId, TableRows, TagHolderRow, TagNameRow};
 use replay_journal::synthetic::{Input, Sample, Synthetic};
 use replay_recording::columnar_frames::Recording;
 use timeline::Span;
@@ -649,12 +649,73 @@ fn built(table: TableId, mask: u64, keys: &[u128], values: &[&Vec<Val>]) -> std:
     table.rows_from_wire_fields(keys, mask, &mut |row: usize, field: usize| Ok(wire(&values[row][field], kinds[field])))
 }
 
-fn compose(bits: u32, x: u128, y: u128, z: u128) -> u128 {
-    let key = (x << 64) | ((y & 0xFFFF_FFFF) << 32) | (z & 0xFFFF_FFFF);
+fn fit_key(bits: u32, key: u128) -> u128 {
     match bits {
         0 => 0,
         128.. => key,
         bits => key & ((1u128 << bits) - 1),
+    }
+}
+
+fn compose(bits: u32, x: u128, y: u128, z: u128) -> u128 {
+    fit_key(bits, (x << 64) | ((y & 0xFFFF_FFFF) << 32) | (z & 0xFFFF_FFFF))
+}
+
+pub const LINKED: [TableId; 17] = [
+    TableId::LandBattles,
+    TableId::LandCombats,
+    TableId::LandCombatSides,
+    TableId::LandBattleEnds,
+    TableId::LandCombatProgress,
+    TableId::NavalBattles,
+    TableId::NavalCombats,
+    TableId::NavalCombatParticipants,
+    TableId::NavalCombatShips,
+    TableId::NavalCombatDetails,
+    TableId::NavalResults,
+    TableId::NavalResultSources,
+    TableId::NavalResultCountries,
+    TableId::NavalResultObservations,
+    TableId::Operations,
+    TableId::OperationCompletions,
+    TableId::SunkShips,
+];
+pub const LATE: [TableId; 4] = [TableId::NavalResults, TableId::NavalResultCountries, TableId::NavalResultObservations, TableId::LandBattleEnds];
+pub const BLIND_EARLY: [TableId; 1] = [TableId::Operations];
+pub const EARLY: u32 = 3;
+const LINK_WORDS: [&str; 4] = ["combat", "result", "battle", "operation"];
+
+fn link(rng: &mut Rng) -> u128 {
+    1 + u128::from(rng.below(2))
+}
+
+fn linked_key(table: TableId, rng: &mut Rng, slot: u128, hour: i32, counter: u128) -> Option<u128> {
+    let link = link(rng);
+    let began = u128::from(hour.saturating_sub(i32::try_from(rng.below(6)).unwrap_or(0)) as u32);
+    Some(match table {
+        TableId::LandBattles | TableId::LandCombats | TableId::NavalBattles | TableId::NavalCombats | TableId::NavalResults | TableId::NavalResultObservations | TableId::Operations => link,
+        TableId::LandBattleEnds => (link << 33) | (u128::from(rng.chance(30)) << 32) | began,
+        TableId::NavalCombatParticipants => (link << 33) | (u128::from(rng.below(2)) << 32) | u128::from(rng.below(3)),
+        TableId::NavalResultCountries => (link << 40) | (u128::from(rng.below(2)) << 32) | (100 + slot),
+        TableId::OperationCompletions => ((100 + slot) << 64) | counter,
+        _ => return None,
+    })
+}
+
+fn sunk(hour: i32, rng: &mut Rng) -> SunkShipEntry {
+    let country = |rng: &mut Rng| u32::try_from(100 + rng.below(4)).unwrap_or(100);
+    SunkShipEntry {
+        ship_name: rng.pick(&TEXTS).as_bytes().to_vec(),
+        class_name: rng.pick(&TEXTS).as_bytes().to_vec(),
+        victim_country: country(rng),
+        attacker_country: country(rng),
+        sink_hour: hour,
+        class_token: u32::try_from(rng.below(2)).unwrap_or(0),
+        province: u32::try_from(1 + rng.below(3)).unwrap_or(1),
+        province_present: 1,
+        battle: u64::try_from(link(rng)).unwrap_or(1),
+        cause_record: u8::try_from(rng.below(3)).unwrap_or(0),
+        ..SunkShipEntry::default()
     }
 }
 
@@ -663,6 +724,12 @@ struct Generating {
     names: Vec<Vec<&'static str>>,
     set: u64,
     nullable: u64,
+    links: u64,
+    linked: bool,
+    late: bool,
+    blind: bool,
+    planned: u32,
+    sunk: Vec<SunkShipEntry>,
     log: bool,
     rows: BTreeMap<u128, Vec<Val>>,
     counter: u128,
@@ -692,29 +759,43 @@ impl Generating {
                 nullable |= bit;
             }
         }
-        let names = (0..kinds.len()).map(|field| words(table.field_name(field).unwrap_or(""))).collect();
-        Self { table, names, set, nullable, log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false }
+        let names: Vec<Vec<&'static str>> = (0..kinds.len()).map(|field| words(table.field_name(field).unwrap_or(""))).collect();
+        let linked = LINKED.contains(&table);
+        let links = (0..kinds.len().min(64))
+            .filter(|&field| linked && (names[field].iter().any(|word| LINK_WORDS.contains(word)) || (table == TableId::OperationCompletions && names[field] == ["id"])))
+            .fold(0u64, |mask, field| mask | (1u64 << field));
+        Self { table, names, set, nullable, links, linked, late: LATE.contains(&table), blind: BLIND_EARLY.contains(&table), planned: 0, sunk: Vec::new(), log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false }
+    }
+
+    fn field_value(&self, field: usize, kind: Kind, hour: i32, rng: &mut Rng) -> Val {
+        let bit = if field < 64 { 1u64 << field } else { 0 };
+        if self.set & bit == 0 {
+            return Val::Int(0);
+        }
+        if self.links & bit != 0 {
+            return Val::Int(i128::try_from(link(rng)).unwrap_or(1));
+        }
+        value(kind, &self.names[field], hour, self.nullable & bit != 0, rng)
     }
 
     fn values(&self, hour: i32, rng: &mut Rng) -> Vec<Val> {
-        let kinds = self.table.schema();
-        kinds
-            .iter()
-            .enumerate()
-            .map(|(field, &kind)| {
-                let bit = if field < 64 { 1u64 << field } else { 0 };
-                if self.set & bit == 0 { Val::Int(0) } else { value(kind, &self.names[field], hour, self.nullable & bit != 0, rng) }
-            })
-            .collect()
+        self.table.schema().iter().enumerate().map(|(field, &kind)| self.field_value(field, kind, hour, rng)).collect()
     }
 
     fn key(&mut self, hour: i32, rng: &mut Rng) -> u128 {
         let bits = self.table.key_bits();
-        let hour = u128::try_from(hour).unwrap_or(0);
-        let x = u128::from(rng.pick(&[0u8, 1, 2, 100]));
-        let slot = u128::from(rng.below(4));
         if self.log {
             self.counter += 1;
+        }
+        let slot = u128::from(rng.below(4));
+        if self.linked
+            && let Some(key) = linked_key(self.table, rng, slot, hour, self.counter)
+        {
+            return fit_key(bits, key);
+        }
+        let hour = u128::try_from(hour).unwrap_or(0);
+        let x = u128::from(rng.pick(&[0u8, 1, 2, 100]));
+        if self.log {
             let y = if rng.chance(70) { hour } else { slot };
             return compose(bits, x, y, self.counter);
         }
@@ -742,14 +823,34 @@ impl Generating {
             }
             None => None,
         };
+        self.planned += 1;
+        let early = self.planned <= EARLY;
+        if self.blind && early {
+            self.refusal = Some((Coverage::NotRecorded, 1));
+            changed = true;
+        }
+        if self.table == TableId::SunkShips {
+            if early || rng.chance(30) {
+                self.sunk.push(sunk(hour, &mut rng));
+                if self.sunk.len() > 8 {
+                    self.sunk.remove(0);
+                }
+                changed = true;
+            }
+            return changed;
+        }
         if self.log {
             self.rows.clear();
-            for _ in 0..rng.below(3) {
+            let appended = if self.linked && early { 1 + rng.below(2) } else { rng.below(3) };
+            for _ in 0..appended {
                 let key = self.key(hour, &mut rng);
                 let values = self.values(hour, &mut rng);
                 self.rows.insert(key, values);
             }
             return true;
+        }
+        if self.late && early {
+            return changed;
         }
         let born = if self.rows.is_empty() { 3 } else { u64::from(self.rows.len() < 6 && rng.chance(10)) };
         for _ in 0..born {
@@ -774,7 +875,7 @@ impl Generating {
                 if rng.chance(15) {
                     let field = rng.pick(&settable);
                     let kind = self.table.schema()[field];
-                    let fresh = value(kind, &self.names[field], hour, self.nullable & (1u64 << field) != 0, &mut rng);
+                    let fresh = self.field_value(field, kind, hour, &mut rng);
                     if let Some(values) = self.rows.get_mut(&key)
                         && values[field] != fresh
                     {
@@ -788,6 +889,9 @@ impl Generating {
     }
 
     fn rows(&self) -> TableRows {
+        if self.table == TableId::SunkShips {
+            return TableRows::SunkShips(vec![SunkShipsRow { entries: self.sunk.clone() }]);
+        }
         let keys: Vec<u128> = self.rows.keys().copied().collect();
         let values: Vec<&Vec<Val>> = self.rows.values().collect();
         built(self.table, self.set, &keys, &values)
