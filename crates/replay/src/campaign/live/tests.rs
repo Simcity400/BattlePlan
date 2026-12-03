@@ -6,6 +6,8 @@ use replay_data::{identity::{CaptureMode, SampleBoundary, Verification}, rows::{
 use replay_capture_spool::spool::Record as Spooled;
 use std::collections::BTreeSet;
 
+mod joins;
+
 const CAMPAIGN: &[u8; 36] = b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
 const SESSION: u64 = 7;
 const SOURCE: &str = "session-a";

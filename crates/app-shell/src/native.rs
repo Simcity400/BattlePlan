@@ -102,7 +102,7 @@ fn parting(own: &[Stretch], main: &[Stretch]) -> Option<i32> {
 fn branches(reader: &Reader, choices: &Choices) -> Result<Vec<Branch>, String> {
     let runs = &reader.branches().runs;
     let mut lines: Vec<(u64, Line)> = Vec::new();
-    for branch in &reader.branches().branches {
+    for branch in &reader.branches().tips(choices) {
         let line = reader.line(branch.id, choices).map_err(|refused| format!("Couldn’t read the recording’s history {}: {refused}", branch.id))?;
         if !line.stretches.is_empty() {
             lines.push((branch.id, line));

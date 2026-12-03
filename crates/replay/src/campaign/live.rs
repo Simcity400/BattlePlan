@@ -6,7 +6,7 @@ use replay_recording::{capture::{Capture, Stop}, schema::schema, control::Contro
 use replay_capture_spool::spool;
 use recorder_derive_framework::framework::{Definitions, Facts, Writers};
 use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_link};
-use recording_format::{CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
+use recording_format::{Candidate, CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
 use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
 use recording_writer::compact::{Compacting, THREADS, compact_path_from};
@@ -1235,12 +1235,12 @@ impl LiveWriter {
         };
         let entry = self.started.clone().ok_or_else(|| invalid("A run needs its start"))?;
         let committed = open_reading(&self.path).ok();
-        let join = match &committed {
+        let (join, candidates) = match &committed {
             Some(file) => self.infer_join(file, &run, &start)?,
-            None => None,
+            None => (None, Vec::new()),
         };
         let file = self.file.as_mut().ok_or_else(|| invalid("A run under way writes its file"))?;
-        file.begin_run(entry.run, run.branch, RunStart { first: run.first_hour, reason, join, candidates: Vec::new(), branch: Some(run.branch), loaded: start.loaded_hour.filter(|_| start.reason == BranchReason::LoadSignal) }, committed.as_ref())?;
+        file.begin_run(entry.run, run.branch, RunStart { first: run.first_hour, reason, join, candidates, branch: Some(run.branch), loaded: start.loaded_hour.filter(|_| start.reason == BranchReason::LoadSignal) }, committed.as_ref())?;
         self.runs += 1;
         self.last_branch = Some(run.branch);
         self.pending_runs.push(entry.clone());
@@ -1248,11 +1248,11 @@ impl LiveWriter {
         Ok(())
     }
 
-    fn infer_join(&self, file: &RecordingFile, run: &Run, start: &BranchStart) -> io::Result<Option<Join>> {
+    fn infer_join(&self, file: &RecordingFile, run: &Run, start: &BranchStart) -> io::Result<(Option<Join>, Vec<Candidate>)> {
         let throughs: BTreeMap<RunId, Hour> = file.runs().iter().map(|held| (held.run, held.through)).collect();
         let runs: Vec<(RunEntry, Hour)> = self.run_entries.iter().filter_map(|entry| throughs.get(&entry.run).map(|&through| (entry.clone(), through))).collect();
         if let Some((previous, through)) = runs.iter().rev().find(|(entry, _)| entry.branch == run.branch) {
-            return Ok(Some(Join { parent: previous.run, hour: *through + 1, evidence: Evidence::Process, carried: true }));
+            return Ok((Some(Join { parent: previous.run, hour: *through + 1, evidence: Evidence::Process, carried: true }), Vec::new()));
         }
         let mut held: BTreeMap<BranchId, Extent> = self
             .known
@@ -1296,16 +1296,20 @@ impl LiveWriter {
             Links::Counters => Evidence::Counters,
             Links::Only => Evidence::Only,
             Links::Process => Evidence::Process,
-            Links::Unrecorded | Links::Unconfirmed | Links::Chosen => return Ok(None),
+            Links::Unrecorded => Evidence::Unrecorded,
+            Links::Unconfirmed => Evidence::Unconfirmed,
+            Links::Chosen => return Ok((None, Vec::new())),
         };
-        let Some(parent) = link.parent else { return Ok(None) };
-        let Some(extent) = earlier.iter().find(|extent| extent.start.id == parent) else { return Ok(None) };
+        let Some(parent) = link.parent else { return Ok((None, Vec::new())) };
+        let Some(extent) = earlier.iter().find(|extent| extent.start.id == parent) else { return Ok((None, Vec::new())) };
         let hour = match link.evidence {
             Links::Process => extent.last + 1,
             _ => start.loaded_hour.filter(|hour| *hour < run.first_hour).map_or(run.first_hour, |hour| hour + 1),
         };
-        let held = runs.iter().rev().find(|(entry, through)| entry.branch == parent && entry.first_hour < hour && hour - 1 <= *through);
-        Ok(held.map(|(entry, _)| Join { parent: entry.run, hour, evidence, carried: true }))
+        let before = |branch: BranchId| runs.iter().rev().find(|(entry, _)| entry.branch == branch && entry.first_hour < hour).map(|(entry, _)| entry.run);
+        let open = link.evidence.open();
+        let candidates = if open { link.candidates.iter().filter_map(|&branch| before(branch)).map(|parent| Candidate { parent, hour, evidence }).collect() } else { Vec::new() };
+        Ok((before(parent).map(|parent| Join { parent, hour, evidence, carried: !open }), candidates))
     }
 
     fn begin_store_run(&mut self, first_hour: Hour) {
