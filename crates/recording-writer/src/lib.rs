@@ -3,6 +3,7 @@ pub mod marks;
 pub mod rebuild;
 pub mod records;
 pub mod spec;
+pub mod texts;
 pub mod transpose;
 pub mod writer;
 
