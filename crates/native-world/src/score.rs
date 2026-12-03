@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::country_series::{CountrySeries, Key, Part, Reasons};
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
@@ -33,14 +34,9 @@ pub const PARTS: [ColumnSpec; 6] = [
 pub const TOTAL: ColumnSpec = PARTS[0];
 
 const FIELDS: [&str; 12] = ["total", "army", "navy", "air", "industry", "land", "total_reason", "army_reason", "navy_reason", "air_reason", "industry_reason", "land_reason"];
-const MISSING: [&str; 6] = [
-    "The total score was not recorded",
-    "The army score was not recorded",
-    "The navy score was not recorded",
-    "The air score was not recorded",
-    "The industry score was not recorded",
-    "The land score was not recorded",
-];
+const fn part(value: &'static str, reason: &'static str, missing: &'static str) -> Part {
+    Part::new(value, missing).reasons(Reasons { column: reason, texts: &CountryGameScoreRow::REASONS })
+}
 
 pub static SCORE: Descriptor = Descriptor {
     name: "world.score",
@@ -55,9 +51,26 @@ pub static SCORE: Descriptor = Descriptor {
     missing: "A score the recording does not hold is not recorded with the recording's reason; a country without a row is absent from the hour, never zero; the hour is dark while CountryGameScores is incomplete or who holds each tag is not known",
 };
 
-pub static DATASET: StreamDataset = StreamDataset {
+pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &SCORE,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CountryGameScores, columns: &FIELDS, keyed: false }],
+    key: Key::Object,
+    parts: &[
+        part("total", "total_reason", "The total score was not recorded"),
+        part("army", "army_reason", "The army score was not recorded"),
+        part("navy", "navy_reason", "The navy score was not recorded"),
+        part("air", "air_reason", "The air score was not recorded"),
+        part("industry", "industry_reason", "The industry score was not recorded"),
+        part("land", "land_reason", "The land score was not recorded"),
+    ],
+    holders_first: false,
+    absent: ABSENT,
+    skip: &[],
+};
+
+pub static DATASET: StreamDataset = StreamDataset {
+    descriptor: &SCORE,
+    inputs: SERIES.inputs,
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(ScoreSeries::new()),
@@ -81,20 +94,7 @@ impl ScoreSeries {
     }
 
     fn read_row(&self, rows: &In<'_>, slot: u32) -> [Reading; 6] {
-        std::array::from_fn(|at| {
-            if let Some(value) = rows.number(self.fields[at], slot) {
-                return Reading::Value(value);
-            }
-            let said = rows
-                .number(self.fields[at + 6], slot)
-                .and_then(|c| usize::try_from(c).ok())
-                .and_then(|c| CountryGameScoreRow::REASONS.get(c))
-                .filter(|why| !why.is_empty());
-            Reading::Missing(Arc::from(match said {
-                Some(why) => format!("{}: {why}", MISSING[at]),
-                None => format!("{} at this hour", MISSING[at]),
-            }))
-        })
+        std::array::from_fn(|at| SERIES.parts[at].reading(rows.number(self.fields[at], slot), || rows.number(self.fields[at + 6], slot)))
     }
 
     fn held(&self, slot: u32) -> Option<&[Reading; 6]> {

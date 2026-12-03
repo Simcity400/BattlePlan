@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::{self, Hour, In, Input, Seed};
-use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
+use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
 use replay_data::rows::TableId;
@@ -13,9 +14,6 @@ pub const STRAINED_PART: u32 = 1;
 pub const IN_SUPPLY_PART: u32 = 2;
 
 pub const ABSENT: &str = "SupplyHealth holds no row for this country at this hour";
-const NO_SUPPLY_UNRECORDED: &str = "Divisions without supply were not recorded at this hour";
-const STRAINED_UNRECORDED: &str = "Strained divisions were not recorded at this hour";
-const IN_SUPPLY_UNRECORDED: &str = "In-supply divisions were not recorded at this hour";
 const NEGATIVE_COUNT: &str = "Recorded supply division count is negative at this hour";
 
 pub const NO_SUPPLY_COL: ColumnSpec = ColumnSpec::new(
@@ -55,9 +53,23 @@ pub static SUPPLY: Descriptor = Descriptor {
     missing: "A supply-band count the recording does not hold or that is negative is not recorded with its reason; a country without a SupplyHealth row is absent from the hour, never zero; the hour is dark while SupplyHealth is not complete",
 };
 
-pub static DATASET: StreamDataset = StreamDataset {
+pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &SUPPLY,
     inputs: &[Input { table: TableId::SupplyHealth, columns: &["no_supply", "strained", "in_supply"], keyed: false }],
+    key: Key::Slot,
+    parts: &[
+        Part::new("no_supply", "Divisions without supply were not recorded").map(count),
+        Part::new("strained", "Strained divisions were not recorded").map(count),
+        Part::new("in_supply", "In-supply divisions were not recorded").map(count),
+    ],
+    holders_first: false,
+    absent: ABSENT,
+    skip: &[],
+};
+
+pub static DATASET: StreamDataset = StreamDataset {
+    descriptor: &SUPPLY,
+    inputs: SERIES.inputs,
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(Supply::new()),
@@ -71,12 +83,8 @@ fn parts(slot: u64) -> [u64; 3] {
     ]
 }
 
-fn read_count(rows: &In<'_>, column: usize, row: u32, missing: &str) -> Reading {
-    match rows.number(column, row) {
-        Some(value) if value < 0 => Reading::Missing(Arc::from(NEGATIVE_COUNT)),
-        Some(value) => Reading::Value(value),
-        None => Reading::Missing(Arc::from(missing)),
-    }
+fn count(value: i64) -> Result<i64, &'static str> {
+    if value < 0 { Err(NEGATIVE_COUNT) } else { Ok(value) }
 }
 
 pub struct Supply {
@@ -104,9 +112,10 @@ impl Supply {
 
     fn set_row(&mut self, rows: &In<'_>, row: u32, key: u128) {
         let [no_supply_k, strained_k, in_supply_k] = parts(u64::from(key as u32));
-        self.out.set(no_supply_k, read_count(rows, self.no_supply, row, NO_SUPPLY_UNRECORDED));
-        self.out.set(strained_k, read_count(rows, self.strained, row, STRAINED_UNRECORDED));
-        self.out.set(in_supply_k, read_count(rows, self.in_supply, row, IN_SUPPLY_UNRECORDED));
+        let [no_supply, strained, in_supply] = SERIES.parts else { unreachable!("supply charts three parts") };
+        self.out.set(no_supply_k, no_supply.reading(rows.number(self.no_supply, row), || None));
+        self.out.set(strained_k, strained.reading(rows.number(self.strained, row), || None));
+        self.out.set(in_supply_k, in_supply.reading(rows.number(self.in_supply, row), || None));
     }
 
     fn gone_slot(&mut self, slot: u64) {

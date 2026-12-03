@@ -299,11 +299,11 @@ impl Live {
                     return Err(refused(UNREADABLE, format!("{} was asked of a line with no hours", ask.instance)));
                 };
                 let charted = match windowed {
-                    Windowed::Chart(stream, series) => {
-                        let series = Series::of(stream, &series, &ask.instance);
+                    Windowed::Chart(series) => {
+                        let cells = crate::reader_windows::Cells::of(series, &ask.instance).map_err(|why| refused(UNREADABLE, why))?;
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
                         let mut stock = self.take_stock(&ask.instance, shift);
-                        let mut source = FromReader { on, series: &series, generation, span };
+                        let mut source = FromReader { on, cells, generation, span };
                         let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
                             Ok(Some(charted)) => Ok(charted),
                             Ok(None) => Err(Refusal::Cancelled),

@@ -1,4 +1,4 @@
-use dataset::country_series::{CountrySeries, Key};
+use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::{HOLDER_TABLES, Input};
 use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
@@ -25,9 +25,8 @@ pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &POLITICAL_POWER,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::Countries, columns: &["political_power_raw"], keyed: false }],
     key: Key::Object,
-    value: "political_power_raw",
-    reasons: None,
-    missing: "Political power was not recorded",
+    parts: &[Part::new("political_power_raw", "Political power was not recorded")],
+    holders_first: false,
     absent: ABSENT,
     skip: &[],
 };

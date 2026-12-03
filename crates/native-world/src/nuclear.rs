@@ -1,4 +1,4 @@
-use dataset::country_series::{CountrySeries, Key};
+use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::{HOLDER_TABLES, Input};
 use dataset::stream::StreamDataset;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape};
@@ -27,9 +27,8 @@ pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &NUCLEAR,
     inputs: &[HOLDER_TABLES[0], HOLDER_TABLES[1], Input { table: TableId::CountryNukeTotals, columns: &["total"], keyed: false }],
     key: Key::Object,
-    value: "total",
-    reasons: None,
-    missing: "The nuclear weapon count was not recorded",
+    parts: &[Part::new("total", "The nuclear weapon count was not recorded")],
+    holders_first: false,
     absent: ABSENT,
     skip: &[],
 };

@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
@@ -16,8 +17,6 @@ pub const FUEL_SCALE: Scale = Scale::Binary(FUEL_SCALE_BITS);
 const _: () = assert!(1_i64 << FUEL_SCALE_BITS == 32_768);
 
 pub const ABSENT: &str = "CountryFuel holds no row for this country at this hour";
-const FUEL_NOT_RECORDED: &str = "Fuel stockpile was not recorded at this hour";
-const CAPACITY_NOT_RECORDED: &str = "Fuel capacity was not recorded at this hour";
 
 pub const FUEL_COL: ColumnSpec = ColumnSpec::new(
     "fuel",
@@ -50,24 +49,27 @@ pub static FUEL: Descriptor = Descriptor {
     missing: "Fuel or capacity the recording does not hold is not recorded with its reason; a country without a CountryFuel row is absent from the hour, never zero; the hour is dark while who holds each tag or CountryFuel is not known",
 };
 
-pub static DATASET: StreamDataset = StreamDataset {
+pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &FUEL,
     inputs: &[
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::CountryFuel, columns: &["current_raw", "maximum_raw"], keyed: false },
     ],
+    key: Key::Object,
+    parts: &[Part::new("current_raw", "Fuel stockpile was not recorded"), Part::new("maximum_raw", "Fuel capacity was not recorded")],
+    holders_first: true,
+    absent: ABSENT,
+    skip: &[],
+};
+
+pub static DATASET: StreamDataset = StreamDataset {
+    descriptor: &FUEL,
+    inputs: SERIES.inputs,
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(Fuel::new()),
 };
-
-fn read_number(rows: &In<'_>, column: usize, row: u32, missing: &str) -> Reading {
-    match rows.number(column, row) {
-        Some(value) => Reading::Value(value),
-        None => Reading::Missing(Arc::from(missing)),
-    }
-}
 
 pub struct Fuel {
     out: SeriesOut,
@@ -97,10 +99,8 @@ impl Fuel {
     }
 
     fn read_row(&self, rows: &In<'_>, row: u32) -> (Reading, Reading) {
-        (
-            read_number(rows, self.fuel_col, row, FUEL_NOT_RECORDED),
-            read_number(rows, self.capacity_col, row, CAPACITY_NOT_RECORDED),
-        )
+        let [fuel, capacity] = SERIES.parts else { unreachable!("fuel charts two parts") };
+        (fuel.reading(rows.number(self.fuel_col, row), || None), capacity.reading(rows.number(self.capacity_col, row), || None))
     }
 
     fn held_row(&self, slot: u32) -> Option<(Reading, Reading)> {
