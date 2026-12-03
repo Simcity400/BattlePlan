@@ -145,6 +145,15 @@ impl Reader {
         stores.insert(branch, Arc::clone(&store));
         Ok(Some(store))
     }
+
+    pub fn cached_idea_presets(&self) -> Option<Vec<app_state::layout::PresetEntry>> {
+        self.countries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|(_, result)| result.as_ref().ok())
+            .map(|countries| countries.idea_presets().to_vec())
+    }
 }
 
 pub const STOPPED: &str = "the rebuild was stopped";

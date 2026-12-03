@@ -314,6 +314,10 @@ impl App {
         &self.pages
     }
 
+    pub fn set_recording_presets(&mut self, presets: Vec<crate::layout::PresetEntry>) {
+        self.pages.set_recording_presets(presets);
+    }
+
     pub fn layouts(&self) -> &Persisted<PagesDocument> {
         &self.layouts
     }

@@ -1090,6 +1090,14 @@ impl Shell {
         let events = std::mem::take(&mut self.routing.chrome);
         let map = self.app.map(MapSurface::Page).map(|map| map.state().clone());
         let mut header = self.header_shown();
+        let recording_presets = self
+            .app
+            .campaigns()
+            .shown_role()
+            .and_then(|role| self.readers.get(&role))
+            .and_then(|reader| reader.cached_idea_presets())
+            .unwrap_or_default();
+        self.app.set_recording_presets(recording_presets);
         let on_diagnostics = self.app.location() == Location::Settings(app_state::app::Section::Diagnostics);
         self.diagnostics_shown &= on_diagnostics;
         let diagnostics = on_diagnostics.then(|| self.diagnostics());

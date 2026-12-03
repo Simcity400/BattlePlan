@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{Dataset, Facts};
 use dataset::testing::{Campaign, holder, recording, snapshot};
 use dataset::{Instance, Names, Registration, State};
-use replay_data::rows::{CountryFactoriesRow, CountryLinkRow, FactionGoalEntryRow, FactionManpowerRow, FactionMemberRow, FactionResourceRow, FactionRow, FactionUnlockRow, LexicalTokenRow, ResourceDefinitionRow, TableId, TagNameRow};
+use replay_data::rows::{CountryFactoriesRow, CountryLinkRow, FactionGoalEntryRow, FactionManpowerRow, FactionMemberRow, FactionResourceRow, FactionRow, FactionTotalRow, FactionUnlockRow, LexicalTokenRow, Recorded, ResourceDefinitionRow, TableId, TagNameRow};
 use timeline::Span;
 use views::{OptionValue, Program, Side, View};
 use widget_core::model::{Cell, RowKey};
@@ -199,6 +199,19 @@ fn factories(variant: Variant, h: u32) -> Vec<CountryFactoriesRow> {
     (0..COUNT).filter(|&slot| !factories_missing(slot, h)).map(|slot| CountryFactoriesRow { country: id(variant, slot, h), military_total_raw: built(slot) * 100_000 + 99_999, ..Default::default() }).collect()
 }
 
+pub fn faction_states(h: u32) -> i64 {
+    20 + i64::from(h / 10)
+}
+
+pub fn faction_totals(h: u32) -> Vec<FactionTotalRow> {
+    let grey = if factories_missing(5, h) { Recorded::NotRecorded } else { Recorded::Value(9) };
+    let mut rows = vec![FactionTotalRow { faction: EMBER, controlled_states: Recorded::Value(faction_states(h)), owned_states: Recorded::Value(18), owned_provinces: Recorded::Value(70), ..Default::default() }];
+    if h < 60 || h >= 70 {
+        rows.push(FactionTotalRow { faction: GREY, controlled_states: grey, ..Default::default() });
+    }
+    rows
+}
+
 pub fn campaign(variant: Variant) -> Campaign {
     let recording = recording(1, |synthetic, h| {
         let holders: Vec<_> = (0..COUNT).map(|slot| holder(&tag(slot), slot, slot, id(variant, slot, h))).collect();
@@ -221,6 +234,7 @@ pub fn campaign(variant: Variant) -> Campaign {
             snapshot(synthetic, TableId::FactionManpower, &manpower(variant, h));
             snapshot(synthetic, TableId::FactionResources, &resources(h));
             snapshot(synthetic, TableId::FactionGoalEntries, &goals(h));
+            snapshot(synthetic, TableId::FactionTotals, &faction_totals(h));
         }
     });
     let last = i32::try_from(HOURS).unwrap() - 1;
