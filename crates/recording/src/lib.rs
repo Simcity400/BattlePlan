@@ -26,6 +26,8 @@ pub use dataset::live::{At, Frontier, Gap, Generation, LineId, Place, Reason, Re
 pub use replay_columnar::container::ReadAt;
 pub use replay_columnar::state::Kind;
 
+#[doc(hidden)]
+pub use answers::Answer;
 pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
 pub use cells::{AliveAt, AliveRef, ColumnAt, ColumnRef};

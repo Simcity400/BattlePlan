@@ -141,7 +141,7 @@ pub(crate) fn resolve(runs: &[RunInfo], branch: BranchId, choices: &Choices) -> 
             stretches.push(Stretch { run: run.id, first, last });
         }
     }
-    let gaps = if gaps.len() + 1 == stretches.len() { gaps } else { fill_gaps(&stretches, gaps) };
+    let gaps = fill_gaps(&stretches, gaps);
     let tuples: Vec<(u32, i32, i32)> = stretches.iter().map(|stretch| (stretch.run.0, stretch.first, stretch.last)).collect();
     let id = dataset::live::line_of(branch, &tuples);
     Ok(Resolved { line: Line { id, stretches: stretches.into(), joins: joins.into() }, branch, gaps, live: tip_run.live })
