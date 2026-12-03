@@ -86,7 +86,7 @@ impl PartMeta {
     fn from_part(part: &Part, groups: &Groups, id: u32) -> Self {
         let partial = part.key.starts_with("unknown:").then(|| UNRESOLVED_GROUP.to_owned());
         let label = if partial.is_some() { part.key.trim_start_matches("unknown:").to_owned() } else { part.label.clone() };
-        let ord = groups.order.get(&part.key).copied().unwrap_or(id);
+        let ord = groups.ordinal(&part.key).unwrap_or(id);
         Self { key: part.key.clone(), label, partial, paint: Some((ord % 256) as u8) }
     }
 }

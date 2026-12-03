@@ -7,6 +7,7 @@ use widget_core::{Fixed, Format, Reason, TextValue, Value};
 
 use crate::descriptor::{ART, COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, TAG};
 use crate::factories::columns;
+use crate::later::Later;
 use crate::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
 use crate::rows::{Population, count, reason};
 use crate::state::{Shown, State};
@@ -82,27 +83,61 @@ pub struct Part {
     pub label: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Groups {
     pub parts: BTreeMap<String, Part>,
     pub order: BTreeMap<String, u32>,
+    later: Option<Arc<Later<Groups>>>,
 }
+
+impl PartialEq for Groups {
+    fn eq(&self, other: &Self) -> bool {
+        let (this, that) = (self.held(), other.held());
+        this.parts == that.parts && this.order == that.order
+    }
+}
+
+impl Eq for Groups {}
 
 const UNAVAILABLE: &str = "Unit group name unavailable";
 
 impl Groups {
+    pub fn new(parts: BTreeMap<String, Part>, order: BTreeMap<String, u32>) -> Self {
+        Self { parts, order, later: None }
+    }
+
+    pub fn later(make: impl FnOnce() -> Groups + Send + 'static) -> Self {
+        Self { later: Some(Arc::new(Later::new(make, Groups::default))), ..Self::default() }
+    }
+
+    fn held(&self) -> &Groups {
+        match &self.later {
+            Some(later) => later.get().held(),
+            None => self,
+        }
+    }
+
+    pub fn made(&self) -> bool {
+        self.later.as_ref().is_none_or(|later| later.made())
+    }
+
     pub fn part(&self, name: &str) -> Part {
-        self.parts.get(name).cloned().unwrap_or_else(|| Part { key: format!("unknown:{name}"), label: UNAVAILABLE.to_owned() })
+        self.held().parts.get(name).cloned().unwrap_or_else(|| Part { key: format!("unknown:{name}"), label: UNAVAILABLE.to_owned() })
+    }
+
+    pub fn ordinal(&self, key: &str) -> Option<u32> {
+        self.held().order.get(key).copied()
     }
 
     pub fn digest(&self, hash: &mut blake3::Hasher) {
-        for (name, part) in &self.parts {
+        let this = self.held();
+        for (name, part) in &this.parts {
             for text in [name, &part.key, &part.label] {
                 hash.update(&(text.len() as u64).to_le_bytes());
                 hash.update(text.as_bytes());
             }
         }
-        for (key, ordinal) in &self.order {
+        for (key, ordinal) in &this.order {
             hash.update(&(key.len() as u64).to_le_bytes());
             hash.update(key.as_bytes());
             hash.update(&ordinal.to_le_bytes());
@@ -294,7 +329,7 @@ impl Army {
     fn columns(&self) -> Vec<Column> {
         let mut out = columns(&ARMY);
         for (i, part) in self.parts.iter().enumerate() {
-            let slot = self.groups.order.get(&part.key).copied().unwrap_or(u32::try_from(i).unwrap_or(0));
+            let slot = self.groups.ordinal(&part.key).unwrap_or(u32::try_from(i).unwrap_or(0));
             out.push(Column::new(format!("{PART}{}", part.key), part.label.as_str()).format(Format::Integer).paint(Paint::Series(u8::try_from(slot % 256).unwrap_or(0))));
         }
         out

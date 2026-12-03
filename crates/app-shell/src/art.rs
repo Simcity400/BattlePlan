@@ -54,7 +54,8 @@ pub fn dispatch(loader: &dyn Loader, handle: &str) -> Result<Image, Unavailable>
 pub struct Installed {
     source: Arc<dashboard_base::Source>,
     flags: Result<Flags, String>,
-    catalogue: Result<Arc<Catalogue>, String>,
+    content: dashboard_base::products::ContentOptions,
+    catalogue: OnceLock<Result<Arc<Catalogue>, String>>,
     resources: OnceLock<Result<ResourceIcons, String>>,
 }
 
@@ -95,7 +96,10 @@ fn decode_resolution(resolution: ArtResolution) -> Result<Image, Unavailable> {
 
 impl Installed {
     fn catalogue(&self) -> Result<&Arc<Catalogue>, Unavailable> {
-        self.catalogue.as_ref().map_err(|why| unavailable(why.clone()))
+        self.catalogue
+            .get_or_init(|| self.source.in_scope(|| dashboard_base::stamps::span("art: catalogue", || dashboard_base::catalogue::recorded_catalogue(&self.source, &self.content))).map_err(|error| format!("Couldn’t read the art of the installation: {error}")))
+            .as_ref()
+            .map_err(|why| unavailable(why.clone()))
     }
 }
 
@@ -186,15 +190,8 @@ pub fn read(path: &Path, choices: &BTreeMap<u64, u64>, game: &Path, user: &Path,
 pub fn read_from(source: Arc<dashboard_base::Source>, game: &Path, user: &Path, cache: &Path) -> Result<Arc<dyn Loader>, String> {
     let options = content_reader_layers::ResolveOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned() };
     let content = dashboard_base::products::ContentOptions { options: options.clone(), allow_unverified: true, presentation: Default::default() };
-    let (flags, catalogue) = source.in_scope(|| {
-        let flags = dashboard_base::stamps::span("art: flags", || Flags::for_source(&source, &options)).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
-        let catalogue = dashboard_base::stamps::span("art: catalogue", || dashboard_base::catalogue::recorded_catalogue(&source, &content)).map_err(|error| format!("Couldn’t read the art of the installation: {error}"));
-        (flags, catalogue)
-    });
-    if let (Err(flags_why), Err(art_why)) = (&flags, &catalogue) {
-        return Err(format!("{flags_why}; {art_why}"));
-    }
-    Ok(Arc::new(Installed { source, flags, catalogue, resources: OnceLock::new() }))
+    let flags = source.in_scope(|| dashboard_base::stamps::span("art: flags", || Flags::for_source(&source, &options))).map_err(|error| format!("Couldn’t read the flags of the installation: {error}"));
+    Ok(Arc::new(Installed { source, flags, content, catalogue: OnceLock::new(), resources: OnceLock::new() }))
 }
 
 impl Art {
