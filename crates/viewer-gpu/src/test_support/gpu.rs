@@ -8,9 +8,9 @@ pub fn device() -> (
 ) {
     let serial = test_support_serial();
     let instance = shader_pipeline::gpu::instance();
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-    )
+    let adapter = pollster::block_on(wgpu::util::initialize_adapter_from_env_or_default(
+        &instance, None,
+    ))
     .unwrap();
     println!("native shader GPU: {:?}", adapter.get_info());
     let (device, queue) =
