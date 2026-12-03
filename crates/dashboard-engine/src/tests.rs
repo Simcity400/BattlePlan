@@ -108,19 +108,44 @@ fn pause_shows_the_exact_reading_of_the_clock_hour() {
 }
 
 #[test]
-fn a_seek_reads_again_and_drops_what_the_older_generation_asked_for() {
+fn a_seek_reads_again_and_shows_what_the_older_generation_asked_for_only_as_behind() {
     let mut engine = Engine::new();
     let source = engine.source(army(), None);
     let before = engine.frame(&clock(100.0, 60.0, true, 0)).requests;
     let after = engine.frame(&clock(9_000.0, 60.0, true, 1)).requests;
     assert_eq!(after[0].hour, 9_000);
-    assert!(!engine.deliver(exact(&before[0])).accepted());
-    assert_eq!(engine.dropped(), 1);
-    assert_eq!(engine.decide(source, true).body, Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false });
+    assert!(engine.deliver(exact(&before[0])).accepted(), "the newest reading that finished is kept");
+    let held = engine.decide(source, true);
+    assert_eq!((held.body, held.chip), (Body::Held { since: 100 }, TimeChip::Held { hour: 100 }), "an answer from before the seek is shown behind, never as the hour");
+    assert!(!engine.deliver(exact(&before[0])).accepted(), "and is taken once");
     assert!(engine.deliver(exact(&after[0])).accepted());
     assert_eq!(engine.decide(source, true).hour, 9_000);
     let same_hour = engine.frame(&clock(9_000.0, 0.0, false, 2)).requests;
     assert_eq!(same_hour.len(), 1, "a seek to the same hour still reads it again");
+}
+
+#[test]
+fn in_a_drag_an_answer_slower_than_a_frame_still_shows_behind_and_the_newest_finished_wins() {
+    let mut engine = Engine::new();
+    let source = engine.source(army(), None);
+    let mut asked: Vec<Request> = Vec::new();
+    let mut shown = Vec::new();
+    for (generation, hour) in (0..12u64).zip((500..).step_by(7)) {
+        asked.extend(engine.frame(&clock(f64::from(hour) + 0.5, 0.0, false, generation)).requests);
+        if generation >= 3 {
+            let slow = asked.remove(0);
+            assert!(engine.deliver(exact(&slow)).accepted(), "the answer for {} finished three frames late and is not starved by newer asks", slow.hour);
+        }
+        let decision = engine.decide(source, false);
+        assert!(decision.body != Body::Picture || decision.hour == hour, "a late answer is never shown as the hour: {} at {hour}", decision.hour);
+        shown.push(decision.hour);
+    }
+    assert_eq!(shown[3..], [500, 507, 514, 521, 528, 535, 542, 549, 556], "each frame shows the newest answer that finished, behind the pointer");
+    let older = Request { serial: 0, ..asked[0].clone() };
+    assert!(!engine.deliver(exact(&older)).accepted(), "an answer older than the one shown never replaces it");
+    let current = asked.pop().unwrap();
+    assert!(engine.deliver(exact(&current)).accepted());
+    assert_eq!((engine.decide(source, false).body, engine.decide(source, false).hour), (Body::Picture, 577), "the answer for the pointer's own hour is shown as the hour");
 }
 
 #[test]
@@ -235,7 +260,7 @@ proptest! {
     }
 
     #[test]
-    fn a_delivery_from_an_older_generation_never_changes_the_picture(hours in proptest::collection::vec(0i32..5_000, 2..20)) {
+    fn a_delivery_from_an_older_generation_is_only_ever_shown_behind(hours in proptest::collection::vec(0i32..5_000, 2..20)) {
         let mut engine = Engine::new();
         let source = engine.source(army(), None);
         let mut stale = Vec::new();
@@ -244,12 +269,13 @@ proptest! {
         }
         let last = stale.last().unwrap();
         for request in &stale[..stale.len() - 1] {
-            prop_assert!(!engine.deliver(exact(request)).accepted());
+            engine.deliver(exact(request));
+            let shown = engine.decide(source, false);
+            prop_assert_eq!(shown.body, Body::Held { since: request.hour });
         }
-        let loading = matches!(engine.decide(source, false).body, Body::Loading { .. });
-        prop_assert!(loading);
         prop_assert!(engine.deliver(exact(last)).accepted());
-        prop_assert_eq!(engine.decide(source, false).hour, *hours.last().unwrap());
+        let shown = engine.decide(source, false);
+        prop_assert_eq!((shown.body, shown.hour), (Body::Picture, *hours.last().unwrap()));
     }
 }
 
