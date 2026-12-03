@@ -148,8 +148,16 @@ impl Driver {
     }
 
     pub(crate) fn save(&self, w: &mut Writer) {
-        w.opt(&self.inputs.as_ref().map(StoreInputs::listings), |w, listings| listings.put(w));
-        w.list(&self.before, |w, &status| source::put_status(w, status));
+        match &self.held {
+            Some((listings, statuses)) => {
+                w.opt(&Some(listings), |w, listings| listings.put(w));
+                w.list(statuses, |w, &status| source::put_status(w, status));
+            }
+            None => {
+                w.opt(&self.inputs.as_ref().map(StoreInputs::listings), |w, listings| listings.put(w));
+                w.list(&self.before, |w, &status| source::put_status(w, status));
+            }
+        }
     }
 
     pub(crate) fn resume(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
