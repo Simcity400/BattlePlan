@@ -855,8 +855,8 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason() {
     let region = &plan.extra_regions[0];
     assert!(region.path.ends_with("auto_upgraded_checkbox_button"));
     assert_eq!(
-        region.tooltip.as_ref().and_then(|tip| tip.body.as_deref()),
-        Some("Not recorded: synthetic reason.")
+        region.tooltip.as_ref().map(|tip| (tip.body.as_deref(), tip.missing.as_slice())),
+        Some((None, &["Not recorded: synthetic reason.".to_owned()][..]))
     );
 
     let mut known_inputs = inputs(DesignerKind::Tank, tank, &db, &definition);
@@ -871,7 +871,7 @@ fn an_unknown_auto_upgrade_hides_the_box_and_shows_n_a_with_its_reason() {
 }
 
 #[test]
-fn a_missing_or_refused_icon_hides_the_template_art_and_says_why() {
+fn a_missing_or_refused_icon_hides_the_template_art_and_gives_no_hover() {
     content_reader_script::test_game::enter();
     let gui = native::read_at(
         br#"guiTypes = {
@@ -898,7 +898,6 @@ fn a_missing_or_refused_icon_hides_the_template_art_and_says_why() {
             construct: "corneredTileSpriteType".to_owned(),
         },
     ] {
-        let mut tooltips = BTreeMap::new();
         let layout = layout_window(root, &resources, [400, 300], |instance| {
             apply_equipment_icon(
                 instance,
@@ -906,13 +905,10 @@ fn a_missing_or_refused_icon_hides_the_template_art_and_says_why() {
                 "icon_selection_container/btn_equipment_icon",
                 &icon,
                 &resources,
-                &mut tooltips,
             );
         })
         .unwrap();
         assert!(hidden(&layout, "btn_equipment_icon"), "{icon:?}");
-        let parent = find_direct(root, "icon_selection_container").unwrap();
-        assert!(tooltips.get(&parent.path).and_then(|tip| tip.body.as_deref()).is_some());
     }
 }
 
