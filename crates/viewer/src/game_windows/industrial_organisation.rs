@@ -1685,6 +1685,7 @@ fn configure_detail_main(
             {
                 let tree = organisation_tree(&prepared.catalog, &data.token).ok();
                 let org_token = data.token.as_deref().unwrap_or_default();
+                let missing: Vec<String> = details.queued.iter().filter_map(|queued| queued.missing("queued trait")).collect();
                 let body = if details.queued.is_empty() {
                     "No traits queued at this hour.".to_owned()
                 } else {
@@ -1712,10 +1713,7 @@ fn configure_detail_main(
                                             )
                                         },
                                     ),
-                                Spelled::Unspelled { .. } => format!(
-                                    "{NOT_RECORDED_VALUE} ({})",
-                                    queued.missing("queued trait").unwrap_or_default()
-                                ),
+                                Spelled::Unspelled { .. } => NOT_RECORDED_VALUE.to_owned(),
                             };
                             format!("{}. {name}", idx + 1)
                         })
@@ -1724,7 +1722,7 @@ fn configure_detail_main(
                 };
                 tooltips.insert(
                     queue_btn.path.clone(),
-                    GameWindowTooltip { title: loc.get("INDUSTRIAL_ORG_DETAIL_WINDOW_OPEN_QUEUE_BUTTON"), body: Some(body), detail: None, missing: Vec::new() },
+                    GameWindowTooltip { title: loc.get("INDUSTRIAL_ORG_DETAIL_WINDOW_OPEN_QUEUE_BUTTON"), body: Some(body), detail: None, missing },
                 );
             }
 

@@ -655,11 +655,11 @@ fn compose_branches(
             let regions = holder.place_regions(place, &pip_holder.place_regions(pip_place, &pip_layout.regions));
             let mut overrides = BTreeMap::new();
             if let (Ok(_), Some(button)) = (&frame, marker) {
-                let body = match &pip_state.level {
-                    Ok(level) => format!("{level} / {}", pip_state.levels),
-                    Err(why) => why.clone(),
+                let (body, missing) = match &pip_state.level {
+                    Ok(level) => (format!("{level} / {}", pip_state.levels), Vec::new()),
+                    Err(why) => (NOT_RECORDED_VALUE.to_owned(), vec![why.clone()]),
                 };
-                overrides.insert(button.path.clone(), GameWindowTooltip { title: name.clone(), body: Some(body), detail: Some(pip_state.token.clone()), missing: Vec::new() });
+                overrides.insert(button.path.clone(), GameWindowTooltip { title: name.clone(), body: Some(body), detail: Some(pip_state.token.clone()), missing });
             }
             if let Err(why) = &frame {
                 let rect = unknown.map(|region| holder.place_regions(place, &pip_holder.place_regions(pip_place, &[region]))[0].rect);
