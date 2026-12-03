@@ -196,3 +196,26 @@ fn counters_that_rule_out_every_other_earlier_session_confirm_the_one_left() {
     assert_eq!(candidates(&reader, 2), []);
     assert_eq!(line(&reader, 2, &Choices::default()), [(0, 0, 44), (2, 45, 50)]);
 }
+
+fn jump(id: BranchId, hours: std::ops::RangeInclusive<Hour>) -> Play {
+    Play { id, session: SESSION, reason: BranchReason::HourDiscontinuity, loaded: Some(*hours.start()), hours, count: Count::Unread, gap_after: None, then: None }
+}
+
+#[test]
+fn a_jump_forward_past_a_trailing_gap_goes_on_from_the_last_recorded_run_and_keeps_the_hours_between_a_gap() {
+    let trailing = Play { gap_after: Some((11, 14)), ..opening(0..=10, Count::Unread) };
+    let (folder, reader) = recorded_new("join-trailing-gap", &[trailing, jump(2, 20..=30)]);
+    assert_eq!(parent(&reader, 1), Some((0, 15, PROCESS, true)), "the first hour past the branch's extent, seeded at its last recorded hour");
+    assert_eq!(line(&reader, 1, &Choices::default()), [(0, 0, 10), (1, 20, 30)]);
+    let file = opened(&folder.recording());
+    let dir = file.run_dir(RunId(1)).unwrap();
+    let carried: Vec<_> = dir.tables.iter().filter(|held| matches!(held.spec.table, recording_format::TableId::Carry(_))).collect();
+    assert!(!carried.is_empty() && carried.iter().all(|held| held.standings.at(20) == Some(recording_format::Standing::Complete)), "every carried form is seeded from the parent's last recorded hour");
+}
+
+#[test]
+fn a_load_at_an_hour_before_the_first_sample_keeps_the_parent_only_through_the_loaded_hour() {
+    let (_folder, reader) = recorded_new("join-loaded-cut", &[opening(0..=60, Count::From(0)), load(2, 50, 55..=70, Count::From(100))]);
+    assert_eq!(parent(&reader, 1), Some((0, 51, ONLY, true)), "the parent's hours after the save was loaded were abandoned play");
+    assert_eq!(line(&reader, 1, &Choices::default()), [(0, 0, 50), (1, 55, 70)]);
+}
