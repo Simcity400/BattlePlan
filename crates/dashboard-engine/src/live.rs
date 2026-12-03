@@ -312,6 +312,19 @@ impl Live {
                         self.put_stock(ask.instance.clone(), shift, stock);
                         charted
                     }
+                    Windowed::Form(registration) => {
+                        let form = recorder_forms::windows::series_form(on.reader(), registration, &ask.instance).map_err(crate::on_reader::refusal)?;
+                        let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
+                        let mut stock = self.take_stock(&ask.instance, shift);
+                        let mut source = crate::reader_windows::FromForm { on, name: ask.instance.to_string(), form, generation, span };
+                        let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
+                            Ok(Some(charted)) => Ok(charted),
+                            Ok(None) => Err(Refusal::Cancelled),
+                            Err(why) => Err(refused(UNREADABLE, why)),
+                        };
+                        self.put_stock(ask.instance.clone(), shift, stock);
+                        charted
+                    }
                     Windowed::Log(decl, registration) => crate::reader_windows::log(on, decl, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
                     Windowed::Spans(registration) => crate::reader_windows::history(on, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span),
                 };
