@@ -567,7 +567,17 @@ impl Page {
         self.update_admitting(cx, clock, dt, fades, |_| true, out)
     }
 
-    pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch)) -> FrameStats {
+    pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+        self.update_with(clock, dt, admit, out, |tasks, due| tasks.into_iter().map(|task| task.run(cx, fades, due)).collect())
+    }
+
+    pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+        let Ctx { tokens, styles, revision, .. } = *cx;
+        let Pool { text, art } = pool;
+        self.update_with(clock, dt, admit, out, |tasks, due| tasks.into_par_iter().map(|task| task.run(&Ctx { tokens, styles, text, art, revision }, fades, due)).collect())
+    }
+
+    fn update_with(&mut self, clock: &Clock, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)]) -> Vec<Done>) -> FrameStats {
         let mut stats = FrameStats::default();
         let cadence = self.engine.cadence();
         let interval = match cadence {
@@ -596,8 +606,7 @@ impl Page {
             }
             tasks.push(Task { index, widget, sides, decision, readings, pose, admitted });
         }
-        let due_ref = &due;
-        let done: Vec<Done> = tasks.into_par_iter().map(|task| task.run(cx, fades, due_ref)).collect();
+        let done = build(tasks, &due);
         for done in done {
             stats.placements_visited += 1;
             stats.due_scans += done.offered;
@@ -629,6 +638,12 @@ impl Page {
         self.engine.presented();
         stats
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct Pool<'a> {
+    pub text: &'a (dyn scene_marks::TextMeasure + Sync),
+    pub art: &'a (dyn widget_core::ArtAtlas + Sync),
 }
 
 struct Task<'a> {
