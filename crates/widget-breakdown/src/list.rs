@@ -506,7 +506,7 @@ fn part_row(c: &Ctx2<'_, '_>, line: &Line, g: &Columns, (max, next_max): (f64, O
     let it = c.item(i);
     let subject = c.subject(i);
     let colour = row_colour(&c.model.rows, &c.cols, &c.tree, i, &st.segment_tint_ratios, cx);
-    let name = facts::name_of(it.name);
+    let name = widget_core::format::name_or_tag(facts::name_of(it.name), facts::country_of(&c.model.rows, &c.cols, i));
     let indent = match line.depth {
         0 => 0.0,
         1 => st.parts_child_indent,

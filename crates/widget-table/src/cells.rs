@@ -404,7 +404,9 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
 fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: Option<&Item<'_>>, who: Option<&crate::model::Who>, status: Option<&crate::model::Status>) -> String {
     let st = &cc.cx.styles.table;
     let (left, right) = (cc.x0 + cc.indent, cc.x1);
-    let f = value.text();
+    let country = who.filter(|_| cc.col.country_who).and_then(|w| crate::fit::country_tag(cc.model, cc.row, w));
+    let named = widget_core::format::name_or_tag(value.text().clone(), country);
+    let f = &named;
     let mut x = left;
     if let Some(w) = who {
         if let Some(a) = &w.art {
@@ -440,7 +442,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     };
     let role = if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
     cc.shown(Field::Value, facts::shown(f));
-    let tag = who.filter(|_| cc.col.country_who && !f.look.is_missing()).and_then(|who| crate::fit::country_tag(cc.model, cc.row, who));
+    let tag = country.filter(|_| !f.look.is_missing());
     let end = if tag.is_some() {
         let t = cc.cx.fit_group_label(&f.drawn, tag, cc.col.use_tags, role, (right - x).max(0.0));
         x + cc.text_at(x, t, ink)

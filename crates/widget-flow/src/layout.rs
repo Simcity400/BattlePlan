@@ -528,10 +528,9 @@ fn place_node(c: &Ctxs<'_, '_>, i: usize) -> Placed {
             let art = if e.side == Side::Centre { None } else { f.art };
             let mut facts = f;
             facts.unshown = art.and_then(|a| unshown(a, cx)).into_iter().collect();
-            let named = facts.named();
-            let tag = (!named.look.is_missing())
-                .then(|| facts.country.and_then(widget_core::TextValue::text).map(|t| t.as_str()).filter(|s| !s.is_empty()))
-                .flatten();
+            let country = facts.country.and_then(widget_core::TextValue::text).map(|t| t.as_str()).filter(|s| !s.is_empty());
+            let named = widget_core::format::name_or_tag(facts.named(), country);
+            let tag = (!named.look.is_missing()).then_some(country).flatten();
             (named, tag, art, facts.speech(m), printed)
         }
     };

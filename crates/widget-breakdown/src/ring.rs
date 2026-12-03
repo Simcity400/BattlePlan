@@ -559,7 +559,7 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f3
     } else {
         marks.push(Mark::Fill { key: k("swatch"), rect: Tween::from(sw), colour, radius: st.swatch_radius, corners: Corners::ROUND });
     }
-    let name = facts::name_of(it.name);
+    let name = widget_core::format::name_or_tag(facts::name_of(it.name), facts::country_of(&c.model.rows, &c.cols, i));
     let font = if line.depth == 0 { st.name_font } else { st.item_font };
     let name_ink = if name.look.is_missing() || f.look.is_missing() || line.depth > 0 { ink.secondary } else { ink.primary };
     let tag = (!name.look.is_missing()).then(|| facts::country_of(&c.model.rows, &c.cols, i)).flatten();

@@ -864,6 +864,13 @@ pub fn format_text(value: &TextValue, options: &FormatOptions<'_>) -> Formatted 
     }
 }
 
+pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
+    match tag.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason },
+        _ => name,
+    }
+}
+
 pub fn widest_sample(format: &Format) -> String {
     match format {
         Format::WholePercent | Format::Progress | Format::Share | Format::RecordedPercent => {

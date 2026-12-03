@@ -1244,7 +1244,7 @@ fn place(
             if spec.form == Form::Net && i + 1 < t.len() {
                 r.marks.push(Mark::Rule { rect: Rect::new(g.left, height - cx.hairline(), g.right, height), role: st.row_rule });
             }
-            let who_name = cell(t, i, cols.name).text().map(name_of);
+            let who_name = cell(t, i, cols.name).text().map(|n| widget_core::format::name_or_tag(name_of(n), alt_of(t, cols, i)));
             let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());
             if let Some(rank) = cell(t, i, cols.rank).int() {
                 let text = cx.shape(&rank.to_string(), st.rank_font, None);
