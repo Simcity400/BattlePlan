@@ -1979,7 +1979,7 @@ fn a_history_timeline_names_lanes_and_runs_from_labels_nests_lanes_draws_one_hou
 const BELOW: &str = "Some of these losses have no recorded country, so this is the least it lost";
 
 #[test]
-fn a_lower_bound_is_drawn_and_spoken_as_at_least_at_every_zoom_never_as_a_break_or_an_exact_value() {
+fn a_lower_bound_is_kept_as_at_least_at_every_zoom_and_said_plain_never_as_a_break_or_an_exact_value() {
     use widget_time_chart::Answer;
     let mut source = series_hours(0, 63, |hour, out| {
         out.lit();
@@ -2009,8 +2009,9 @@ fn a_lower_bound_is_drawn_and_spoken_as_at_least_at_every_zoom_never_as_a_break_
             match projected.answer(&alpha, hour) {
                 Some(Answer::At { value: value @ Value::Partial { bound: widget_core::Bound::AtLeast, .. }, .. }) => {
                     assert_eq!(value.measured(), Some(Fixed::from(18)), "shift {shift} hour {hour}: the bound's figure");
-                    let spoken = widget_core::fact::printed(&value, &widget_core::Format::Integer).spoken;
-                    assert_eq!(spoken, format!("at least 18: {BELOW}"), "shift {shift} hour {hour}: the tooltip and the spoken text say at least, with the reason");
+                    let printed = widget_core::fact::printed(&value, &widget_core::Format::Integer);
+                    assert_eq!(printed.spoken, "18", "shift {shift} hour {hour}: the spoken text is the plain figure");
+                    assert!(matches!(widget_core::tooltip::TipValue::of(&printed), widget_core::tooltip::TipValue::Partial { ref reason, .. } if reason.as_str() == BELOW), "shift {shift} hour {hour}: the tooltip keeps the bound and its reason typed");
                 }
                 other => panic!("shift {shift} hour {hour}: a lower bound is read as at least, never exact nor missing: {other:?}"),
             }
