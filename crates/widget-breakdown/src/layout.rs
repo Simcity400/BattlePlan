@@ -37,7 +37,6 @@ pub enum Mark {
     Focus { key: Key, rect: Rect },
     Fill { key: Key, rect: Tween<Rect>, colour: Color, radius: f32, corners: Corners },
     Outline { key: Key, rect: Tween<Rect>, colour: Color, width: f32, radius: f32 },
-    Hatch { key: Key, rect: Tween<Rect>, radius: f32 },
     Sector { key: Key, centre: Point, radii: (f32, f32), angles: Tween<(f32, f32)>, gap: f32, colour: Color },
     Text { key: Key, origin: Point, text: ShapedText, ink: Color },
     Line { key: Key, from: Point, to: Point, width: f32, colour: Color },
@@ -90,7 +89,6 @@ pub struct ListArea {
     pub tops: Vec<(f32, f32)>,
     pub pieces: Vec<Piece>,
     pub rows: Vec<ListRow>,
-    pub tab_reserve: (bool, bool),
     pub columns: (f32, f32, f32, f32),
     pub use_tags: bool,
 }
@@ -213,10 +211,6 @@ pub fn exact(look: Look) -> bool {
     matches!(look, Look::Figure | Look::Zero)
 }
 
-pub fn qualified(look: Look) -> bool {
-    matches!(look, Look::Partial | Look::AtLeast)
-}
-
 pub fn printed(v: &Value, format: &Format) -> Formatted {
     widget_core::fact::printed(v, format)
 }
@@ -287,17 +281,12 @@ pub fn text_mark(key: Key, x: f32, top: f32, height: f32, text: ShapedText, ink:
     Mark::Text { key, origin: Point::new(x.round(), y), text, ink }
 }
 
-pub fn tab(key: Key, x: f32, middle: f32, cx: &Ctx<'_>) -> (Mark, f32) {
-    let t = &cx.styles.table;
-    let r = Rect::from_size(x.round(), (middle - f32::midpoint(t.partial_tab_h, 0.0)).round(), t.partial_tab_w, t.partial_tab_h);
-    (Mark::Hatch { key, rect: Tween::from(r), radius: cx.radius(scene_style::RadiusRole::Mark).min(t.partial_tab_w) }, t.partial_tab_w)
+pub fn ground(key: Key, rect: Tween<Rect>, radius: f32, cx: &Ctx<'_>) -> Mark {
+    Mark::Fill { key, rect, colour: cx.ink(cx.styles.missing.hatch_ground), radius, corners: Corners::ROUND }
 }
 
 pub fn missing_marks(key: Key, slot: Rect, label: &Formatted, right: bool, cx: &Ctx<'_>, marks: &mut Vec<Mark>) {
     let stub = missing_stub(slot, label, right, cx);
-    if let Some(r) = stub.hatch {
-        marks.push(Mark::Hatch { key, rect: Tween::from(r), radius: cx.radius(cx.styles.missing.stub_radius) });
-    }
     if let Some((x, text, ink)) = stub.words {
         marks.push(text_mark(key.child("words"), x, slot.y0, slot.height(), text, ink));
     }
@@ -481,12 +470,6 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
             marks.push(Mark::Text { key: k("unit"), origin: Point::new(x.round(), base), text: t, ink: ink.secondary });
             x += w;
         }
-        if qualified(f.look) {
-            let tab_mid = base - f32::midpoint(cx.styles.table.partial_tab_h, 0.0);
-            let (m, w) = tab(k("tab"), x + st.partial_gap, tab_mid, cx);
-            marks.push(m);
-            x += st.partial_gap + w;
-        }
     }
     marks.push(Mark::Own(None));
     shown(marks, &subject, "whole", f.look);
@@ -500,22 +483,16 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
         let cf = cmp.text();
         let v = cx.shape(&comparison_drawn(cf, spec.unit.as_deref()), st.value_font, None);
         let lab = cx.shape(cmp.label, st.period_font, None);
-        let tab_w = if qualified(cf.look) { st.partial_gap + cx.styles.table.partial_tab_w } else { 0.0 };
-        let need = lab.width + st.legend_gap + v.width + tab_w;
+        let need = lab.width + st.legend_gap + v.width;
         if right - need > x + st.period_gap {
-            let vx = right - tab_w - v.width;
-            if tab_w > 0.0 {
-                let mid = fig_base.map_or_else(|| f32::midpoint(top, top + h), |b| b - f32::midpoint(cx.styles.table.partial_tab_h, 0.0));
-                let (m, _) = tab(k("comparison-tab"), right - cx.styles.table.partial_tab_w, mid, cx);
-                marks.push(m);
-            }
+            let vx = right - v.width;
             marks.push(place_inline(k("comparison-label"), vx - st.legend_gap - lab.width, lab, ink.secondary));
             marks.push(place_inline(k("comparison"), vx, v, if cf.look.is_missing() { ink.missing } else { ink.primary }));
             shown(marks, &subject, "comparison", cf.look);
             right -= need + st.period_gap;
         }
     }
-    let note = composition_note(c).filter(|_| !qualified(f.look) || c.whole.unsplit.is_some());
+    let note = composition_note(c);
     let words: Vec<String> = [spec.period.as_ref().map(|p| facts::name_of(p).drawn), note.map(str::to_owned)].into_iter().flatten().collect();
     if !narrow && !words.is_empty() && right > x + st.period_gap + st.period_gap {
         let t = cx.shape(&words.join(" · "), st.period_font, Some(right - x - st.period_gap));
@@ -525,8 +502,8 @@ pub fn total_line(c: &Ctx2<'_, '_>, rect: Rect, narrow: bool, marks: &mut Vec<Ma
     TotalLine { rect, figure }
 }
 
-pub const SHARES_WITHHELD: &str = "Shares withheld";
-pub const NOT_SPLIT: &str = "Breakdown not recorded";
+pub const SHARES_WITHHELD: &str = "Share unavailable";
+pub const NOT_SPLIT: &str = widget_core::missing::DATA_MISSING;
 
 pub fn composition_note<'a>(c: &Ctx2<'_, '_>) -> Option<&'a str> {
     if c.whole.unsplit.is_some() {
@@ -566,5 +543,5 @@ pub fn item_spoken(c: &Ctx2<'_, '_>, it: &Item<'_>) -> Spoken {
 
 pub fn rest_spoken(c: &Ctx2<'_, '_>, rest: &Value) -> Spoken {
     let f = printed(rest, &c.model.spec.0.format);
-    Spoken { name: facts::REST.to_owned(), printed: f.drawn, spoken: format!("{}, {}", f.spoken, facts::REST_REASON) }
+    Spoken { name: facts::REST.to_owned(), printed: f.drawn, spoken: f.spoken }
 }

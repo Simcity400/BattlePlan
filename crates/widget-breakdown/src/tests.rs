@@ -256,17 +256,17 @@ fn shares_are_of_the_recorded_whole_and_inherit_its_state() {
     assert_eq!(shown_of(&m, &d.layout, "A", "share"), Some(Shown::Exact));
     let p = spent(Form::Parts);
     let d = draw(&kit, &p, None, &BreakdownState::default(), WIDE);
-    assert_eq!(shown_of(&p, &d.layout, "Daily costs", "share"), Some(Shown::Partial), "a share of a partial whole is partial");
-    assert_eq!(shown_of(&p, &d.layout, "", "whole"), Some(Shown::Partial));
+    assert_eq!(shown_of(&p, &d.layout, "Daily costs", "share"), Some(Shown::Exact), "a share of a partial whole is a plain share");
+    assert_eq!(shown_of(&p, &d.layout, "", "whole"), Some(Shown::Exact));
 }
 
 #[test]
-fn a_lower_bound_whole_is_marked_hatches_the_ring_and_withholds_every_share_but_keeps_each_value() {
+fn a_lower_bound_whole_is_plain_and_withholds_every_share_but_keeps_each_value() {
     let kit = Kit::new();
     for form in FORMS {
         let m = partly_known(form);
         let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
-        assert_eq!(shown_of(&m, &d.layout, "", "whole"), Some(Shown::AtLeast), "{form:?}");
+        assert_eq!(shown_of(&m, &d.layout, "", "whole"), Some(Shown::Exact), "{form:?}");
         assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Withheld), "{form:?}");
         assert!(reading(&m, &d.layout).iter().all(|(_, f, s)| f != "share" || *s == Shown::Withheld), "{form:?}: {:?}", reading(&m, &d.layout));
         let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("Repairs")), None).unwrap();
@@ -277,7 +277,7 @@ fn a_lower_bound_whole_is_marked_hatches_the_ring_and_withholds_every_share_but_
     }
     let m = partly_known(Form::Ring);
     let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
-    assert_eq!(shown_of(&m, &d.layout, "Repairs", "slice"), Some(Shown::Partial), "the ring is hatched");
+    assert_eq!(shown_of(&m, &d.layout, "Repairs", "slice"), Some(Shown::Exact), "the ring is not hatched");
     assert_eq!(shown_of(&m, &d.layout, "New ships", "value"), Some(Shown::Missing));
 }
 
@@ -316,7 +316,7 @@ fn a_negative_part_is_marked_alone_and_the_widget_still_draws_its_other_parts() 
         assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Withheld));
         let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("returned")), None).unwrap();
         assert!(matches!(&tip.rows[0].value, TipValue::Figure(e) if e.contains("13")), "{:?}", tip.rows);
-        assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(w) if w == crate::BELOW_ZERO)));
+        assert!(tip.rows.iter().all(|r| r.label != "Picture"), "no hover row explains the missing slice: {:?}", tip.rows);
     }
 }
 
@@ -336,7 +336,7 @@ fn a_declared_breakdown_with_no_parts_is_missing_not_empty() {
 }
 
 #[test]
-fn a_partial_part_is_marked_partial_however_thin_its_slice() {
+fn a_partial_part_is_a_plain_slice_however_thin() {
     let kit = Kit::new();
     let mut b = BreakdownBuilder::ring(1, "Lost", Format::Integer);
     b.whole(known(100_000));
@@ -345,10 +345,9 @@ fn a_partial_part_is_marked_partial_however_thin_its_slice() {
     let m = b.build().unwrap();
     for w in [1100.0, 300.0] {
         let d = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, w, 300.0));
-        assert_eq!(shown_of(&m, &d.layout, "thin", "slice"), Some(Shown::Partial), "at {w}");
-        let stripes = d.layout.picture.iter().filter(|mk| matches!(mk, Mark::Sector { key, .. } if *key == scene_marks::Key::of(("breakdown", "arc", 1u64, "Row(\"thin\")")).child("hatch").child("thin"))).count();
+        assert_eq!(shown_of(&m, &d.layout, "thin", "slice"), Some(Shown::Exact), "at {w}");
         let any = d.layout.picture.iter().filter(|mk| matches!(mk, Mark::Sector { colour, .. } if *colour == kit.cx().ink(kit.styles.missing.hatch_line))).count();
-        assert!(stripes + any > 0, "a stripe is drawn over the thin slice at {w}");
+        assert_eq!(any, 0, "no stripe is drawn over the thin slice at {w}");
     }
 }
 
@@ -447,7 +446,7 @@ fn a_name_the_recording_does_not_hold_keeps_its_reason() {
 }
 
 #[test]
-fn art_that_is_not_shown_is_named_in_speech_and_tooltip() {
+fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     let kit = Kit::new();
     let mut b = BreakdownBuilder::parts(1, "Controlled", Format::Integer);
     b.whole(known(5));
@@ -456,9 +455,9 @@ fn art_that_is_not_shown_is_named_in_speech_and_tooltip() {
     let d = draw(&kit, &m, None, &BreakdownState::default(), WIDE);
     assert_eq!(shown_of(&m, &d.layout, "GER", "art"), Some(Shown::Missing));
     let row = d.layout.list_row(&Piece::Row(RowKey::from("GER"))).unwrap();
-    assert!(row.spoken.spoken.contains("GER picture not available"), "{}", row.spoken.spoken);
+    assert!(!row.spoken.spoken.contains("picture not available"), "{}", row.spoken.spoken);
     let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Row(RowKey::from("GER")), None).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Picture"));
+    assert!(tip.rows.iter().all(|r| r.label != "Picture"));
 }
 
 #[test]
@@ -714,7 +713,7 @@ fn independent_facts_hold_on_a_kept_and_a_rebuilt_panel() {
         if v.spoken.contains("12.5%") && !v.spoken.contains("partial") { Ok(()) } else { Err(format!("Arvenia spoke {:?}", v.spoken)) }
     };
     let lower_bound = |p: &Panel<Breakdown>| match (panel_reading(p, "", "whole"), panel_reading(p, "Repairs", "share")) {
-        (Some(Shown::AtLeast), Some(Shown::Withheld)) => Ok(()),
+        (Some(Shown::Exact), Some(Shown::Withheld)) => Ok(()),
         other => Err(format!("a lower-bound whole showed {other:?}")),
     };
     let negative = |p: &Panel<Breakdown>| match (panel_reading(p, "returned", "slice"), panel_reading(p, "lost", "slice")) {
@@ -826,9 +825,6 @@ proptest! {
             if let Some(i) = row.row {
                 let f = widget_core::fact::printed(m.rows.cell(i, value).value().unwrap(), &fmt);
                 prop_assert!(row.spoken.spoken.starts_with(&f.spoken), "{} does not lead with {}", row.spoken.spoken, f.spoken);
-                if let Some(r) = &f.reason {
-                    prop_assert!(row.spoken.spoken.contains(r.as_str()) || f.spoken.contains(r.as_str()), "{} drops its reason {}", row.spoken.spoken, r.as_str());
-                }
             }
         }
     }
@@ -1007,11 +1003,11 @@ fn a_note_the_hole_cannot_hold_is_not_drawn_cut_and_the_reading_still_carries_th
         }).collect();
         assert!(cut.is_empty(), "at {body:?} the picture draws cut text {cut:?}");
         assert_eq!(shown_of(&m, &d.layout, "", "composition"), Some(Shown::Withheld));
-        assert_eq!(shown_of(&m, &d.layout, "", "whole"), Some(Shown::AtLeast));
+        assert_eq!(shown_of(&m, &d.layout, "", "whole"), Some(Shown::Exact));
         let tip = Breakdown::tooltip(&m, &d.layout, &Piece::Whole, None).unwrap();
-        assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(w) if w == crate::AT_LEAST)));
+        assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(w) if w == crate::AT_LEAST)), "the tooltip keeps the typed reason for the recording details");
         let whole = d.layout.entries.iter().find(|e| e.piece == Piece::Whole).and_then(|e| e.node.as_ref()).unwrap();
-        assert!(whole.1.spoken.contains(crate::AT_LEAST), "{}", whole.1.spoken);
+        assert!(!whole.1.spoken.contains(crate::AT_LEAST), "the reason is never spoken: {}", whole.1.spoken);
     }
 }
 
@@ -1080,7 +1076,7 @@ fn remainder_fits_parts_scale() {
     let mark = |piece: &Piece, name: &str| {
         let (group, _) = crate::list::group_key(piece);
         d.layout.list_row(piece).expect("a listed row").marks.iter().find_map(|mk| match mk {
-            Mark::Fill { key, rect, .. } | Mark::Hatch { key, rect, .. } if *key == group.child(name) => Some(rect.from),
+            Mark::Fill { key, rect, .. } if *key == group.child(name) => Some(rect.from),
             _ => None,
         })
     };
@@ -1613,13 +1609,21 @@ fn parts_list_reclaims_value_slack_and_switches_country_group_to_tags_on_overflo
 }
 
 #[test]
-fn a_ring_or_mosaic_with_a_zero_whole_and_no_parts_says_so_instead_of_a_grey_zero() {
+fn a_breakdown_with_a_zero_whole_and_no_part_above_zero_says_its_empty_sentence() {
     let kit = Kit::new();
     for form in [Form::Ring, Form::Mosaic, Form::Parts] {
-        let mut b = BreakdownBuilder::new(1, form, "Used", Format::Integer);
-        b.whole(known(0)).unit("IC");
-        let m = b.build().unwrap();
-        let nodes = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 400.0, 260.0)).scene.semantics();
-        assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == widget_core::body::NOTHING_SHOWN), "{form:?}: {nodes:?}");
+        for parts in [false, true] {
+            let mut b = BreakdownBuilder::new(1, form, "Used", Format::Integer);
+            b.whole(known(0)).unit("IC");
+            if parts {
+                b.part("a", who("Dockyards", 0), known(0));
+            }
+            let m = b.build().unwrap();
+            let d = draw(&kit, &m, None, &BreakdownState::default(), Rect::new(0.0, 0.0, 400.0, 260.0));
+            let nodes = d.scene.semantics();
+            assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == widget_core::body::NOTHING_SHOWN), "{form:?} parts {parts}: {nodes:?}");
+            assert!(d.layout.ring.is_none() && d.layout.list.is_none(), "{form:?} parts {parts}: the sentence is all that is laid out");
+            assert!(nodes.iter().all(|n| !n.name.contains("0 IC") && !n.name.contains("drawn to scale")), "{form:?} parts {parts}: {nodes:?}");
+        }
     }
 }
