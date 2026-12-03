@@ -100,6 +100,11 @@ fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried
                     let committed = RecordingFile::open(Arc::new(writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
                     let mut resumed = RecordedForms::new(Arc::new(Definitions::default()));
                     resumed.load(&saved, &committed)?;
+                    let again = resumed.save()?;
+                    if again != saved {
+                        let byte = again.iter().zip(&saved).position(|(a, b)| a != b).unwrap_or(again.len().min(saved.len()));
+                        return Err(io::Error::other(format!("forms saved again before their next hour hold {} bytes against the {} loaded, first differing at byte {byte}", again.len(), saved.len())));
+                    }
                     forms = resumed;
                 }
             }
@@ -325,6 +330,50 @@ fn blank_log(name: &str, state: &LogState) -> LogState {
     LogState { light: state.light.clone(), occurrences }
 }
 
+fn where_forms_differ(want: &[u8], got: &[u8]) -> String {
+    let byte = want.iter().zip(got).position(|(a, b)| a != b).unwrap_or(want.len().min(got.len()));
+    let at = format!("{} bytes against {}, first differing byte {byte}", want.len(), got.len());
+    let (Ok(a), Ok(b)) = (RecordingFile::open(Arc::new(want.to_vec())), RecordingFile::open(Arc::new(got.to_vec()))) else { return format!("{at}; a file does not open") };
+    for (ra, rb) in a.runs().iter().zip(b.runs()) {
+        let (da, db) = (a.run_dir(ra.run).expect("a run directory"), b.run_dir(rb.run).expect("a run directory"));
+        let (la, lb) = (a.lexicon(&da).expect("a lexicon"), b.lexicon(&db).expect("a lexicon"));
+        for (ta, tb) in da.tables.iter().zip(&db.tables) {
+            let title = match ta.spec.table {
+                TableId::Form(form) | TableId::Carry(form) => format!("{:?} {}", ta.spec.table, a.root().forms.get(usize::from(form.0)).map_or("?", |decl| decl.name.as_str())),
+                table => format!("{table:?}"),
+            };
+            let run = ra.run.0;
+            if ta.standings != tb.standings {
+                return format!("{at}: run {run}, {title}: standings {:?} against {:?}", ta.standings, tb.standings);
+            }
+            if a.keys(ta).expect("keys").keys() != b.keys(tb).expect("keys").keys() {
+                return format!("{at}: run {run}, {title}: the keys differ");
+            }
+            for hour in da.start.first..=da.through {
+                if ta.log_blocks.is_empty() && ta.columns.len() > 1 {
+                    for column in 0..ta.columns.len() {
+                        let (x, y) = (column_at(&a, &da, ta_index(&da, ta), column, hour).expect("a column"), column_at(&b, &db, ta_index(&db, tb), column, hour).expect("a column"));
+                        if x != y {
+                            return format!("{at}: run {run}, {title}, column {column} at hour {hour}: {x:?} against {y:?}");
+                        }
+                    }
+                }
+            }
+            if ta.log_blocks.iter().map(|entry| a.log_rows(entry).expect("log rows")).ne(tb.log_blocks.iter().map(|entry| b.log_rows(entry).expect("log rows"))) {
+                return format!("{at}: run {run}, {title}: the log rows differ");
+            }
+        }
+        if la != lb {
+            return format!("{at}: run {}'s lexicon differs", ra.run.0);
+        }
+    }
+    format!("{at}: every form reads alike")
+}
+
+fn ta_index(dir: &RunDir, table: &recording_format::TableDir) -> usize {
+    dir.tables.iter().position(|held| std::ptr::eq(held, table)).expect("a table of its run")
+}
+
 fn covering(seed: u64) -> Covering {
     let forms = RecordedForms::new(Arc::new(Definitions::default()));
     Covering::of(forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).flat_map(|dataset| dataset.registration.inputs().iter().map(|input| input.table)), seed)
@@ -423,7 +472,7 @@ proptest! {
     fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), seed in any::<u64>(), stop in 1usize..60) {
         let unbroken = record(&plan, &covering(seed), Some((stop, false)), None);
         let resumed = record(&plan, &covering(seed), Some((stop, true)), None);
-        prop_assert!(unbroken.bytes == resumed.bytes, "the forms written after a stop at hour {} differ from an unbroken run", stop);
+        prop_assert!(unbroken.bytes == resumed.bytes, "the forms written after a stop at hour {} differ from an unbroken run: {}", stop, where_forms_differ(&unbroken.bytes, &resumed.bytes));
     }
 }
 

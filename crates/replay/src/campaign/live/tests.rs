@@ -320,6 +320,159 @@ fn forms_in_every_run(path: &Path) -> BTreeSet<&'static str> {
         .collect()
 }
 
+fn table_title(file: &RecordingFile, table: recording_format::TableId) -> String {
+    match table {
+        recording_format::TableId::Form(form) | recording_format::TableId::Carry(form) => {
+            let name = file.root().forms.get(usize::from(form.0)).map_or("an undeclared form", |decl| decl.name.as_str());
+            format!("{table:?} {name}")
+        }
+        recording_format::TableId::Recorded(_) => format!("{table:?}"),
+    }
+}
+
+fn epochs(file: &RecordingFile, column: &recording_format::ColumnDir) -> Vec<recording_format::EpochEntry> {
+    let mut entries: Vec<recording_format::EpochEntry> = column.years.iter().flatten().flat_map(|extent| file.year_page(extent).unwrap().epochs).collect();
+    entries.extend(column.recent.iter().cloned());
+    entries
+}
+
+fn where_files_differ(want: &[u8], got: &[u8]) -> String {
+    let byte = want.iter().zip(got).position(|(a, b)| a != b).unwrap_or(want.len().min(got.len()));
+    let open = |bytes: &[u8]| {
+        let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(bytes.to_vec());
+        RecordingFile::open(read)
+    };
+    let (Ok(a), Ok(b)) = (open(want), open(got)) else { return format!("first differing byte {byte}; a file does not open") };
+    let at = format!("{} bytes against {}, first differing byte {byte}", want.len(), got.len());
+    if a.runs().len() != b.runs().len() {
+        return format!("{at}: {} runs against {}", a.runs().len(), b.runs().len());
+    }
+    for (ra, rb) in a.runs().iter().zip(b.runs()) {
+        let (da, db) = (a.run_dir(ra.run).unwrap(), b.run_dir(rb.run).unwrap());
+        let run = ra.run.0;
+        if (&da.start, da.through, da.tables.len()) != (&db.start, db.through, db.tables.len()) {
+            return format!("{at}: run {run}'s start, last hour or table count differ");
+        }
+        if a.lexicon(&da).unwrap() != b.lexicon(&db).unwrap() {
+            return format!("{at}: run {run}'s lexicon differs");
+        }
+        for (ta, tb) in da.tables.iter().zip(&db.tables) {
+            let title = table_title(&a, ta.spec.table);
+            if ta.spec != tb.spec {
+                return format!("{at}: run {run}, {title}: the declared table differs");
+            }
+            if ta.standings != tb.standings {
+                return format!("{at}: run {run}, {title}: standings {:?} against {:?}", ta.standings, tb.standings);
+            }
+            if a.keys(ta).unwrap().keys() != b.keys(tb).unwrap().keys() {
+                return format!("{at}: run {run}, {title}: the keys differ");
+            }
+            for (column, (ca, cb)) in ta.columns.iter().zip(&tb.columns).enumerate() {
+                let (ea, eb) = (epochs(&a, ca), epochs(&b, cb));
+                for (x, y) in ea.iter().zip(&eb) {
+                    if (x.first, x.last, x.closed, x.keys, x.changes) != (y.first, y.last, y.closed, y.keys, y.changes) {
+                        return format!("{at}: run {run}, {title}, column {column}: epoch {}..={} ({} keys, {} changes) against {}..={} ({} keys, {} changes)", x.first, x.last, x.keys, x.changes, y.first, y.last, y.keys, y.changes);
+                    }
+                    if a.epoch(x, x.chunks()).unwrap() != b.epoch(y, y.chunks()).unwrap() {
+                        return format!("{at}: run {run}, {title}, column {column}: epoch {}..={} holds other values", x.first, x.last);
+                    }
+                }
+                if ea.len() != eb.len() {
+                    return format!("{at}: run {run}, {title}, column {column}: {} epochs against {}", ea.len(), eb.len());
+                }
+            }
+            if ta.log_blocks.len() != tb.log_blocks.len() {
+                return format!("{at}: run {run}, {title}: {} log blocks against {}", ta.log_blocks.len(), tb.log_blocks.len());
+            }
+            for (x, y) in ta.log_blocks.iter().zip(&tb.log_blocks) {
+                if a.log_rows(x).unwrap() != b.log_rows(y).unwrap() {
+                    return format!("{at}: run {run}, {title}: the log block of hours {}..={} differs", x.first, x.last);
+                }
+            }
+            let amended = |entries: &[recording_format::AmendEntry]| entries.iter().map(|entry| (entry.first, entry.last, entry.low, entry.high, entry.count)).collect::<Vec<_>>();
+            if amended(&ta.amendments) != amended(&tb.amendments) {
+                return format!("{at}: run {run}, {title}: the amendments differ");
+            }
+        }
+    }
+    let (chunks_a, chunks_b) = (records::read(&a).unwrap(), records::read(&b).unwrap());
+    if let Some(link) = chunks_a.iter().zip(&chunks_b).position(|(x, y)| x != y).or((chunks_a.len() != chunks_b.len()).then(|| chunks_a.len().min(chunks_b.len()))) {
+        let decoded = |chunk: Option<&Vec<u8>>| {
+            let mut held = Records::default();
+            let Some(chunk) = chunk else { return (held, Vec::new()) };
+            let mut reader = Reader::new(chunk);
+            let length = reader.count().unwrap();
+            held.decode_into(reader.raw(length).unwrap()).unwrap();
+            let runs: Vec<(u32, BranchId, Hour)> = (0..reader.count().unwrap()).map(|_| (reader.varint_u32().unwrap(), reader.varint().unwrap(), { reader.u8().unwrap(); reader.varint_u32().unwrap() as Hour })).collect();
+            (held, runs)
+        };
+        let ((x, xr), (y, yr)) = (decoded(chunks_a.get(link)), decoded(chunks_b.get(link)));
+        let field = |name: &str, x: String, y: String| (x != y).then(|| format!("{name}: {x} against {y}"));
+        let fields: Vec<String> = [
+            field("sessions", format!("{:?}", x.sessions), format!("{:?}", y.sessions)),
+            field("branches", format!("{:?}", x.branches), format!("{:?}", y.branches)),
+            field("gaps", format!("{:?}", x.gaps), format!("{:?}", y.gaps)),
+            field("controls", format!("{} {:?}", x.controls.len(), x.controls.iter().map(|control| format!("{control:?}")).filter(|held| !y.controls.iter().any(|other| format!("{other:?}") == *held)).collect::<Vec<_>>()), format!("{} {:?}", y.controls.len(), y.controls.iter().map(|control| format!("{control:?}")).filter(|held| !x.controls.iter().any(|other| format!("{other:?}") == *held)).collect::<Vec<_>>())),
+            field("notes", format!("{:?}", x.notes), format!("{:?}", y.notes)),
+            field("cursors", format!("{:?}", x.cursors), format!("{:?}", y.cursors)),
+            field("stops", format!("{:?}", x.stops), format!("{:?}", y.stops)),
+            field("runs", format!("{xr:?}"), format!("{yr:?}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        return format!("{at}: the records' link {link} of {} against {} differs: {}", chunks_a.len(), chunks_b.len(), fields.join("; "));
+    }
+    for (name, _) in a.root().named.iter().filter(|(name, _)| name != records::RECORDS) {
+        if a.named(name).unwrap() != b.named(name).unwrap() {
+            return format!("{at}: the named section {name} differs");
+        }
+    }
+    if a.revision().number != b.revision().number {
+        return format!("{at}: every section reads alike, but the file was committed {} times against {}", a.revision().number, b.revision().number);
+    }
+    let revisions = |bytes: &[u8]| {
+        let mut held = Vec::new();
+        let mut length = bytes.len();
+        while let Ok(file) = open(&bytes[..length]) {
+            let end = file.revision().length as usize;
+            held.push(file);
+            let Some(shorter) = end.checked_sub(1) else { break };
+            length = shorter;
+        }
+        held.reverse();
+        held
+    };
+    for (x, y) in revisions(want).iter().zip(&revisions(got)) {
+        let through = x.root().open.first().map(|run| run.through);
+        if recording_writer::forms_state(x).unwrap() != recording_writer::forms_state(y).unwrap() {
+            let (fx, fy) = (recording_writer::forms_state(x).unwrap().unwrap_or_default(), recording_writer::forms_state(y).unwrap().unwrap_or_default());
+            let byte = fx.iter().zip(&fy).position(|(p, q)| p != q).unwrap_or(fx.len().min(fy.len()));
+            return format!("{at}: revision {} against {} (a run under way through hour {through:?}) holds the forms' state of {} bytes against {}, first differing at its byte {byte}: {:?} against {:?}", x.revision().number, y.revision().number, fx.len(), fy.len(), &fx[..fx.len().min(byte + 24)], &fy[..fy.len().min(byte + 24)]);
+        }
+        if recording_writer::caller_state(x).unwrap() != recording_writer::caller_state(y).unwrap() {
+            return format!("{at}: revision {} (a run under way through hour {through:?}) holds another live writer's state", x.revision().number);
+        }
+        if x.named(recording_writer::RESUME).unwrap() != y.named(recording_writer::RESUME).unwrap() {
+            return format!("{at}: revision {} (a run under way through hour {through:?}) holds another resume entry", x.revision().number);
+        }
+    }
+    let counted = |file: &RecordingFile| file.census().unwrap().parts.into_iter().map(|counted| ((counted.place, counted.part), counted.bytes)).fold(BTreeMap::new(), |mut held: BTreeMap<_, u64>, (at, bytes)| {
+        *held.entry(at).or_default() += bytes;
+        held
+    });
+    let (census_a, census_b) = (counted(&a), counted(&b));
+    let parts: Vec<String> = census_a
+        .keys()
+        .chain(census_b.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|at| census_a.get(*at) != census_b.get(*at))
+        .map(|(place, part)| format!("{place:?} {}: {:?} bytes against {:?}", part.name(), census_a.get(&(place.clone(), *part)), census_b.get(&(place.clone(), *part))))
+        .collect();
+    format!("{at}: every section reads alike; the bytes differ by part: {}", parts.join("; "))
+}
+
 fn witnessed(records: &Records) -> Vec<Hour> {
     records
         .controls
@@ -421,8 +574,7 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
         assert!(writer.finished() && folder.segments().is_empty());
         drop(writer);
         let resumed = fs::read(folder.recording()).unwrap();
-        let differs = resumed.iter().zip(&expected).position(|(a, b)| a != b);
-        assert!(resumed == expected, "killed at {at}: the resumed file is the unbroken one, byte for byte: {} bytes against {}, first differing at {differs:?}", resumed.len(), expected.len());
+        assert!(resumed == expected, "killed at {at}: the resumed file is the unbroken one, byte for byte: {}", where_files_differ(&expected, &resumed));
     }
 
     let folder = Folder::new("killed-letting-go");
@@ -438,7 +590,8 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
     let (writer, _, progress) = folder.write(0, &mut Deciding::everything(true));
     assert_eq!(progress, Progress::Finished);
     drop(writer);
-    assert!(fs::read(folder.recording()).unwrap() == expected, "a writer killed while letting go of the journal resumes to the unbroken file");
+    let resumed = fs::read(folder.recording()).unwrap();
+    assert!(resumed == expected, "a writer killed while letting go of the journal resumes to the unbroken file: {}", where_files_differ(&expected, &resumed));
 }
 
 #[test]
