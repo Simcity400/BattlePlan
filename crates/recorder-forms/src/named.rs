@@ -179,7 +179,7 @@ pub const NAMINGS: &[Naming] = &[
     ),
     naming("economy.market-ledger", None, MARKET, &[]),
     naming("intelligence.operations-log", None, OPERATION, &[]),
-    naming("intelligence.raid-log", None, RAID, &[]),
+    resolved(naming("intelligence.raid-log", None, RAID, &[]), Some("raid-type"), &["raid-type", "place"], native_intelligence::raid_log::named),
     resolved(naming("land.battles-log", None, LAND_LOG_PLACE, &[]), Some("place"), &["place"], native_land::battles_log::named),
     resolved(naming("land.battle-details", None, LAND_PLACE, &[]), Some("place"), &["place", "terrain"], native_land::detail::land_battle::named),
     resolved(naming("naval.battles-log", None, SEA_PLACE, &[]), Some("battle"), &["battle"], native_naval::battles_log::named),
