@@ -1040,6 +1040,41 @@ fn a_retried_layout_write_that_lands_leaves_the_saved_layout_on_disk() {
 }
 
 #[test]
+fn a_tables_choices_are_saved_with_its_layout_read_back_and_reset_with_the_widget() {
+    use crate::table::{Bars, ColumnChoice, RowHeight, TableChoices, TableSort, COLUMN_WIDTH};
+    let mut app = start();
+    let id = app.pages().placements()[0].id;
+    let plain = serde_json::to_string(&app.pages().placements()[0]).unwrap();
+    assert!(!plain.contains("\"table\":"), "a table at its defaults writes nothing new into the layout: {plain}");
+    let chosen = TableChoices {
+        height: Some(RowHeight::Comfortable),
+        bars: Some(Bars::Off),
+        rank: Some(true),
+        sort: Some(TableSort { column: "name".into(), descending: false }),
+        order: vec!["b".into(), "a".into()],
+        columns: [("a".to_owned(), ColumnChoice { shown: Some(false), names: Some(true), width: Some(140) })].into(),
+    };
+    let effects = app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Table(chosen.clone())))).effects();
+    let (token, written) = effects
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Layouts(SaveEffect::Write { token, document }) => Some((*token, serde_json::to_string(&document.0).unwrap())),
+            _ => None,
+        })
+        .expect("the choice is written with the layout");
+    let read: crate::layout::PagesDocument = serde_json::from_str(&written).unwrap();
+    assert_eq!(read.shown().layout().placements[0].table, chosen, "the table's choices come back from the saved layout");
+    app.step(AppEvent::LayoutsWrite(SaveEvent::Written(token)));
+    app.step(AppEvent::ResetWidget(id));
+    assert!(app.pages().placements()[0].table.is_empty(), "the widget's reset returns its table to the view's defaults");
+    app.step(AppEvent::Frames(FramesEvent::Undo));
+    assert_eq!(app.pages().placements()[0].table, chosen, "and its undo brings them back");
+    let narrow = TableChoices { columns: [("a".to_owned(), ColumnChoice { width: Some(20), ..ColumnChoice::default() })].into(), ..TableChoices::default() };
+    assert_eq!(app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Table(narrow)))), Outcome::refuse(COLUMN_WIDTH));
+    assert_eq!(app.pages().placements()[0].table, chosen, "a refused width changes nothing");
+}
+
+#[test]
 fn a_whole_placement_is_checked_like_each_of_its_fields() {
     let mut app = start();
     let id = app.pages().placements()[0].id;
