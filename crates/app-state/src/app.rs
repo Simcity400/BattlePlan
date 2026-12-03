@@ -15,9 +15,9 @@ use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut, Surface};
 use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
-use crate::library::{Library, LibraryEffect, LibraryEvent};
+use crate::library::{Edits, EditsEffect, EditsEvent, Job as EditJob, Library, LibraryEffect, LibraryEvent, Task};
 use crate::machine::{Ignored, Machine, Mint, Outcome, Refusal, Token};
-use crate::map::{Map, MapEffect, MapEvent, MapSurface, Showing};
+use crate::map::{Map, MapEffect, MapEvent, MapSetting, MapSurface, MapToggles, Showing, ViewerChange, ViewerOptions};
 use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
@@ -73,6 +73,7 @@ pub enum AppEvent {
     Notice(NoticeEvent),
     Files(FilesEvent),
     Library(LibraryEvent),
+    Edits(EditsEvent),
     Note(NoteEdit),
     NotesWrite(SaveEvent<CampaignNotes>),
     Playback(PlaybackEvent),
@@ -106,6 +107,7 @@ pub enum AppEffect {
     Map(MapSurface, MapEffect),
     Files(FilesEffect),
     Library(LibraryEffect),
+    Edits(EditsEffect),
     Notes(SaveEffect<CampaignNotes>),
     Layouts(SaveEffect<PagesDocument>),
     Settings(SaveEffect<Settings>),
@@ -127,6 +129,7 @@ impl AppEvent {
             AppEvent::Map(_, event) => event.reply().is_some(),
             AppEvent::Files(event) => event.reply().is_some(),
             AppEvent::Library(event) => event.reply().is_some(),
+            AppEvent::Edits(event) => event.reply().is_some(),
             AppEvent::NotesWrite(event) => event.reply().is_some(),
             AppEvent::LayoutsWrite(event) => event.reply().is_some(),
             AppEvent::SettingsWrite(event) => event.reply().is_some(),
@@ -145,7 +148,7 @@ impl AppEvent {
             AppEvent::Map(..) => "map",
             AppEvent::Notice(_) => "notices",
             AppEvent::Files(_) => "appearance files",
-            AppEvent::Library(_) => "library",
+            AppEvent::Library(_) | AppEvent::Edits(_) => "library",
             AppEvent::Note(_) | AppEvent::NotesWrite(_) => "campaign notes",
             AppEvent::Playback(_) => "playback",
             AppEvent::Pages(_) | AppEvent::LayoutsWrite(_) => "pages",
@@ -175,6 +178,7 @@ pub struct App {
     campaigns: Campaigns,
     bakes: Bakes,
     library: Library,
+    edits: Edits,
     notes: Persisted<CampaignNotes>,
     playback: Playback,
     pages: Pages,
@@ -233,6 +237,7 @@ impl App {
             campaigns: Campaigns::default(),
             bakes: Bakes::default(),
             library: Library::default(),
+            edits: Edits::default(),
             notes: Persisted::loaded(notes),
             playback: Playback::default(),
             layouts: Persisted::loaded(pages.document().clone()),
@@ -300,6 +305,10 @@ impl App {
 
     pub fn library(&self) -> &Library {
         &self.library
+    }
+
+    pub fn edits(&self) -> &Edits {
+        &self.edits
     }
 
     pub fn notes(&self) -> &Persisted<CampaignNotes> {
@@ -439,6 +448,23 @@ impl App {
             _ => None,
         };
         crate::map::resolve(&self.settings.value().map, campaign, widget)
+    }
+
+    pub fn map_options(&self, surface: MapSurface) -> ViewerOptions {
+        let map = self.maps.get(&surface);
+        let kept = map.and_then(|map| map.kept().options.clone()).unwrap_or_default();
+        let (country, country_slot) = match self.campaigns.shown_role().and_then(|role| self.header(role)).map(Header::asked) {
+            Some(Followed::Country { tag, slot }) => (Some(tag.to_owned()), Some(slot)),
+            Some(Followed::Gone { tag }) => (Some(tag.to_owned()), None),
+            Some(Followed::Player) | None => (None, None),
+        };
+        let observed = map.and_then(|map| map.feedback().observed.as_ref()).map(|observed| observed.sequence);
+        ViewerOptions { country, country_slot, fog: self.map_toggles(surface).fog, observed, ..kept }
+    }
+
+    fn map_fog(&self, recording: &RecordingId, fog: bool) -> CampaignNotes {
+        let held = self.notes.value().of(recording).map(|notes| notes.map).unwrap_or_default();
+        self.notes.value().edited(NoteEdit::Map(recording.clone(), MapToggles { fog: Some(fog), ..held }))
     }
 
     pub fn arrangement(&self) -> crate::layout::Arrangement {
@@ -727,6 +753,11 @@ impl App {
                 }
                 let notes = match (&event, surface, self.campaigns.shown()) {
                     (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) if camera.aircraft != map.camera().aircraft => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
+                    (MapEvent::Changed { change: ViewerChange::Toggle(MapSetting::Fog), .. }, MapSurface::Page, Some((recording, _))) => Some(self.map_fog(&recording.id, !self.map_toggles(MapSurface::Page).fog)),
+                    _ => None,
+                };
+                let observed = match (&event, surface, self.campaigns.shown_role()) {
+                    (MapEvent::Changed { change: ViewerChange::Observe(country), .. }, MapSurface::Page, Some(role)) => Some((role, country.tag.clone(), country.slot)),
                     _ => None,
                 };
                 if let Some(Err(refusal)) = notes.as_ref().map(Document::check) {
@@ -736,9 +767,16 @@ impl App {
                 if outcome.applied() {
                     self.maps.insert(surface, map);
                 }
-                match (outcome, notes) {
+                let outcome = match (outcome, notes) {
                     (Outcome::Applied(mut effects), Some(next)) => {
                         effects.extend(self.notes.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Notes));
+                        Outcome::Applied(effects)
+                    }
+                    (outcome, _) => outcome,
+                };
+                match (outcome, observed) {
+                    (Outcome::Applied(mut effects), Some((role, tag, slot))) => {
+                        effects.extend(self.apply(AppEvent::Header(role, HeaderEvent::Pick { tag, slot })).effects());
                         Outcome::Applied(effects)
                     }
                     (outcome, _) => outcome,
@@ -808,6 +846,18 @@ impl App {
                 if listed && outcome.applied() {
                     let mut effects = outcome.effects();
                     effects.extend(self.relocate());
+                    return Outcome::Applied(effects);
+                }
+                outcome
+            }
+            AppEvent::Edits(event) => {
+                let renamed = matches!((&event, self.edits.task()), (EditsEvent::Done { result: Ok(_), .. }, Task::Running { job: EditJob::Rename { .. }, .. }));
+                let outcome = self.edits.step(event).map(AppEffect::Edits);
+                if renamed && outcome.applied() {
+                    let mut effects = outcome.effects();
+                    if let Outcome::Applied(listed) = self.library.step(LibraryEvent::Refresh).map(AppEffect::Library) {
+                        effects.extend(listed);
+                    }
                     return Outcome::Applied(effects);
                 }
                 outcome
