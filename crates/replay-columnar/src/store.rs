@@ -2162,6 +2162,8 @@ pub struct TableHour {
     born_written: Vec<(u32, u16)>,
     pub previous: Vec<(u32, u16, Kept)>,
     pub dropped: Dropped,
+    pub witnessed: Vec<u32>,
+    truncated_before: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2373,6 +2375,7 @@ impl Store {
             state.last = Some(Last::Apart(Box::new(apart), read));
         }
         state.sampled = sampled;
+        self.log.tables[table].truncated_before = matches!(state.status, Status::Truncated { .. });
         if !matches!(status, Status::Truncated { .. }) {
             state.view.clear();
         }
@@ -2533,6 +2536,7 @@ impl Store {
             held.born_written.clear();
             held.previous.clear();
             held.dropped.clear();
+            held.witnessed.clear();
             if held.appended > 0 {
                 held.appended = 0;
                 if let Some(rows) = &mut self.appended[table] {
@@ -2778,6 +2782,31 @@ impl Store {
     }
 }
 
+fn witnessed_between(before: &[u32], after: &[u32], out: &mut Vec<u32>) {
+    let (mut at, mut to) = (0, 0);
+    loop {
+        match (before.get(at), after.get(to)) {
+            (Some(a), Some(b)) if a == b => {
+                at += 1;
+                to += 1;
+            }
+            (Some(&a), Some(&b)) if a < b => {
+                out.push(a);
+                at += 1;
+            }
+            (_, Some(&b)) => {
+                out.push(b);
+                to += 1;
+            }
+            (Some(&a), None) => {
+                out.push(a);
+                at += 1;
+            }
+            (None, None) => break,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Edits<'a> {
     pub hunks: &'a [(u32, u32, u32)],
@@ -2920,10 +2949,18 @@ impl TableChanges<'_> {
 
     pub fn read_rows(&mut self, slots: &[u32]) -> io::Result<()> {
         self.holds_state("read in part")?;
-        let state = self.state();
+        let table = self.table;
+        let Store { tables, log, .. } = &mut *self.store;
+        let state = &mut tables[table];
         if let Some(&slot) = slots.iter().find(|&&slot| !state.live.get(slot)) {
             return Err(invalid(format!("A partly read table reads slot {slot}, which holds no row")));
         }
+        let hour = &mut log.tables[table];
+        hour.witnessed.clear();
+        if hour.truncated_before {
+            hour.witnessed.extend_from_slice(&state.view);
+        }
+        let state = self.state();
         state.view.clear();
         state.view.extend_from_slice(slots);
         if let Some(encoder) = &mut self.store.encoder {
@@ -2941,6 +2978,7 @@ impl TableChanges<'_> {
             let state = &mut self.store.tables[table];
             state.view.clear();
             state.view.extend(state.live.ones());
+            self.store.log.tables[table].witnessed.clear();
             return;
         }
         let inserted = std::mem::take(&mut self.store.log.tables[table].inserted);
@@ -2950,7 +2988,12 @@ impl TableChanges<'_> {
         state.view.extend_from_slice(&inserted);
         state.view.sort_unstable();
         state.view.dedup();
-        self.store.log.tables[table].inserted = inserted;
+        let hour = &mut self.store.log.tables[table];
+        hour.inserted = inserted;
+        if hour.truncated_before {
+            let before = std::mem::take(&mut hour.witnessed);
+            witnessed_between(&before, &state.view, &mut hour.witnessed);
+        }
     }
 
     pub fn slot(&mut self, key: u128) -> Option<u32> {
