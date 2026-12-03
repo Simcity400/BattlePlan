@@ -10,7 +10,7 @@ use recording_format::{CloseRules, Codec, Evidence, FileSink, Join, ReadAt, Reco
 use replay_data::rows::{ClockRow, TableId};
 use recording_writer::{Cadence, Forms, HourTimings, HourWriter, KeptForms, NoForms, Settings as HourSettings, records};
 use recording_writer::compact::{Compacting, THREADS, compact_path_from};
-pub use recording_writer::compact::{Outcome as Compaction, Running, compact_path, spawn_with};
+pub use recording_writer::compact::{Outcome as Compaction, Running, compact_path, spawn, spawn_with};
 pub use recording_writer::compact::{Start, copy_file, synced, temporary};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
@@ -140,10 +140,6 @@ pub trait Host {
 
     fn skipped(&mut self, asked: &Asked, hours: u64) {
         let _ = (asked, hours);
-    }
-
-    fn compacted(&mut self, outcome: &Compaction) {
-        let _ = outcome;
     }
 
     fn stopping(&self) -> bool {
@@ -573,15 +569,21 @@ fn format_revision(revision: Revision) -> recording_format::Revision {
     recording_format::Revision { number: revision.number, length: revision.length, root: revision.root }
 }
 
-pub fn compact_ended(path: &Path, stop: &dyn Fn() -> bool) -> Option<Compaction> {
+fn compact_with(compactor: Option<&Compactor>, path: &Path, start: Start, stop: &dyn Fn() -> bool) -> Running {
+    match compactor {
+        Some(compactor) => compactor(path, start),
+        None => Running::finished(compact_path_from(path, start, &COMPACTING, stop, copy_file, synced)),
+    }
+}
+
+pub fn compact_ended(path: &Path, compactor: Option<&Compactor>, stop: &dyn Fn() -> bool) -> Option<Running> {
     if !COMPACTS {
         return None;
     }
-    let start = match newest(path) {
-        Ok(newest) => Start::Earliest(newest.saved.filter(|saved| *saved != newest.revision).map(format_revision)),
-        Err(error) => return Some(Compaction::Failed(error.to_string())),
-    };
-    Some(compact_path_from(path, start, &COMPACTING, stop, copy_file, synced))
+    Some(match newest(path) {
+        Ok(newest) => compact_with(compactor, path, Start::Earliest(newest.saved.filter(|saved| *saved != newest.revision).map(format_revision)), stop),
+        Err(error) => Running::finished(Compaction::Failed(error.to_string())),
+    })
 }
 
 pub struct Newest {
@@ -711,6 +713,8 @@ pub struct LiveWriter {
     saved: Option<Revision>,
     defined: bool,
     kept: Option<Revision>,
+    compactor: Option<Compactor>,
+    compacting: Option<(Running, bool)>,
     compaction: Option<Compaction>,
 }
 
@@ -755,6 +759,8 @@ impl LiveWriter {
             saved: None,
             defined: false,
             kept: None,
+            compactor: None,
+            compacting: None,
             compaction: None,
         };
         match fs::metadata(path) {
@@ -793,8 +799,27 @@ impl LiveWriter {
         self.kept = revision;
     }
 
-    pub fn compaction(&self) -> Option<&Compaction> {
+    pub fn compacts_with(&mut self, compactor: Option<Compactor>) {
+        self.compactor = compactor;
+    }
+
+    pub fn compaction(&mut self) -> Option<&Compaction> {
+        if let Some((running, saved_last)) = &mut self.compacting
+            && let Some(outcome) = running.poll().cloned()
+        {
+            if let Compaction::Compacted { revision, .. } = outcome
+                && *saved_last
+            {
+                self.saved = Some(revision_of(revision));
+            }
+            self.compacting = None;
+            self.compaction = Some(outcome);
+        }
         self.compaction.as_ref()
+    }
+
+    pub fn take_compaction(&mut self) -> Option<Running> {
+        self.compacting.take().map(|(running, _)| running)
     }
 
     pub fn derive_ns(&self) -> u64 {
@@ -1642,14 +1667,12 @@ impl LiveWriter {
         let saved = self.saved.filter(|saved| *saved != last);
         let kept = [self.kept, saved].into_iter().flatten().max_by_key(|revision| revision.length);
         let kept = kept.map(format_revision);
-        let outcome = compact_path(&self.path, kept, &COMPACTING, &|| host.stopping());
-        if let Compaction::Compacted { revision, .. } = outcome
-            && self.saved == Some(last)
-        {
-            self.saved = Some(revision_of(revision));
-        }
-        host.compacted(&outcome);
-        self.compaction = Some(outcome);
+        let running = if host.stopping() {
+            Running::finished(Compaction::Stopped)
+        } else {
+            compact_with(self.compactor.as_ref(), &self.path, Start::After(kept), &|| host.stopping())
+        };
+        self.compacting = Some((running, self.saved == Some(last)));
     }
 
     fn take_facts(&mut self, host: &mut dyn Host) -> io::Result<()> {

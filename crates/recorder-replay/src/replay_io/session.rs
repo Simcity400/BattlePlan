@@ -398,10 +398,6 @@ impl Host for SessionHost<'_> {
         }
     }
 
-    fn compacted(&mut self, outcome: &Compaction) {
-        println!("Campaign {}: {outcome}", self.campaign);
-    }
-
     fn stopping(&self) -> bool {
         (self.stop)()
     }
@@ -434,7 +430,12 @@ struct Campaign {
     saving: bool,
     base: Option<Option<Contents>>,
     capture_mode: Option<CaptureMode>,
+    compactor: Option<live::Compactor>,
     compacting: Option<live::Running>,
+}
+
+fn report(campaign: &str, outcome: &Compaction) {
+    println!("Campaign {campaign}: {outcome}");
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -544,8 +545,26 @@ impl Campaign {
                     }
                 }
             }
+            self.compacting = writer.take_compaction();
             self.done.insert(capture);
             self.writer = None;
+        }
+    }
+
+    fn reported(&mut self, campaign: &str) {
+        if let Some(outcome) = self.compacting.as_mut().and_then(live::Running::poll) {
+            report(campaign, outcome);
+            self.compacting = None;
+        }
+    }
+
+    fn stop_compaction(&mut self, campaign: &str) {
+        if let Some(running) = self.compacting.take() {
+            running.stop();
+            let outcome = running.wait();
+            if outcome != Compaction::Stopped {
+                report(campaign, &outcome);
+            }
         }
     }
 
@@ -557,6 +576,7 @@ impl Campaign {
         capture: u32,
     ) -> Result<()> {
         let campaign_dir = session_dir.join(campaign);
+        self.stop_compaction(campaign);
         let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
         finish_discard(&campaign_dir, replay_dir, campaign)?;
         let located = locate(replay_dir, campaign)?;
@@ -611,6 +631,7 @@ impl Campaign {
             }
         };
         writer.keeps(kept);
+        writer.compacts_with(self.compactor.clone());
         note_restarts(session_dir, campaign, &mut writer)?;
         let mut journal = Journal::open(&campaign_dir, capture);
         journal
@@ -659,11 +680,16 @@ impl Live {
             self.loads = session_loads(session_dir);
         }
         let mut grew = false;
+        for (name, campaign) in &mut self.campaigns {
+            campaign.reported(name);
+        }
         for name in journal_campaigns(session_dir)? {
             if stop() {
                 break;
             }
+            let compactor = self.compactor();
             let campaign = self.campaigns.entry(name.clone()).or_default();
+            campaign.compactor = Some(compactor);
             if campaign
                 .error
                 .as_ref()
@@ -749,8 +775,20 @@ impl Live {
             .collect()
     }
 
+    fn compactor(&self) -> live::Compactor {
+        self.compactor.clone().unwrap_or_else(|| Arc::new(|path: &Path, start| live::spawn(path, start, &live::COMPACTING)))
+    }
+
     pub fn wait_compactions(&mut self) -> Vec<(String, Compaction)> {
-        unimplemented!("a compaction off the recorder's loop")
+        let mut done = Vec::new();
+        for (name, campaign) in &mut self.campaigns {
+            if let Some(running) = campaign.compacting.take() {
+                let outcome = running.wait();
+                report(name, &outcome);
+                done.push((name.clone(), outcome));
+            }
+        }
+        done
     }
 
     pub fn retry(&mut self) {
@@ -781,7 +819,10 @@ impl Live {
     ) -> Result<Option<PathBuf>> {
         let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
         finish_discard(&session_dir.join(campaign), replay_dir, campaign)?;
+        let compactor = self.compactor();
         let held = self.campaigns.entry(campaign.to_owned()).or_default();
+        held.compactor = Some(compactor);
+        held.stop_compaction(campaign);
         if let Some((error, _)) = &held.error {
             return Err(format!(
                 "{error}; its hours are not written yet, so nothing was saved"
@@ -858,8 +899,12 @@ impl Live {
         let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
         note_discard_locked(&campaign_dir, replay_dir, campaign, dropped)?;
         finish_discard(&campaign_dir, replay_dir, campaign)?;
-        if !campaign_dir.join(WRITING_FILE).exists() {
-            compact_ended(replay_dir, campaign, &|| false)?;
+        if !campaign_dir.join(WRITING_FILE).exists()
+            && let Some(path) = locate(replay_dir, campaign)?
+        {
+            let compactor = self.compactor();
+            let held = self.campaigns.entry(campaign.to_owned()).or_default();
+            held.compacting = live::compact_ended(&path, Some(&compactor), &|| false);
         }
         Ok(())
     }
@@ -1282,6 +1327,10 @@ pub(super) fn end_campaign(
     let campaign_dir = session_dir.join(campaign);
     let mut held = live.campaigns.remove(campaign).unwrap_or_default();
     held.error = None;
+    held.compactor = None;
+    if let Some((_, writer, _)) = &mut held.writer {
+        writer.compacts_with(None);
+    }
     let save = save || held.saving;
     let before = held.committed.len();
     let stop = || progress().is_err();
@@ -1296,6 +1345,7 @@ pub(super) fn end_campaign(
         false,
         &stop,
     );
+    held.reported(campaign);
     progress().map_err(|error| failure(&campaign_dir, error))?;
     match reached? {
         Reached::Journal => {}
@@ -1357,19 +1407,13 @@ pub(super) fn end_campaign(
     for name in [STATE_FILE, WRITING_FILE] {
         let _ = fs::remove_file(campaign_dir.join(name));
     }
-    if !campaign_dir.join(WRITING_FILE).exists() {
-        compact_ended(replay_dir, campaign, &stop)?;
+    if !campaign_dir.join(WRITING_FILE).exists()
+        && let Some(path) = locate(replay_dir, campaign)?
+        && let Some(running) = live::compact_ended(&path, None, &stop)
+    {
+        report(campaign, &running.wait());
     }
     Ok(ended)
-}
-
-fn compact_ended(replay_dir: &Path, campaign: &str, stop: &dyn Fn() -> bool) -> Result<()> {
-    if let Some(path) = locate(replay_dir, campaign)?
-        && let Some(outcome) = live::compact_ended(&path, stop)
-    {
-        println!("Campaign {campaign}: {outcome}");
-    }
-    Ok(())
 }
 
 pub(super) fn attach_facts(session_dir: &Path, path: &Path) -> Result<bool> {

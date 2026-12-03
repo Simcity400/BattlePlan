@@ -684,13 +684,13 @@ fn a_finished_session_is_compacted_and_reads_as_the_recording_it_replaced_at_eve
     records.push(detach(2_100));
     let held = Folder::new("compaction-held-back");
     fixtures::write_journal(&held.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
-    let (writer, _, progress) = held.write(0, &mut Deciding { holds_back: true, ..Deciding::everything(true) });
+    let (mut writer, _, progress) = held.write(0, &mut Deciding { holds_back: true, ..Deciding::everything(true) });
     assert_eq!(progress, Progress::Finished);
     assert_eq!(writer.compaction(), Some(&Compaction::Stopped), "a recorder asked to stop leaves its recording as it was written");
     drop(writer);
     let compacted = Folder::new("compaction-made");
     fixtures::write_journal(&compacted.journal(), 0, CAMPAIGN, &[records], true).unwrap();
-    let (writer, _, progress) = compacted.write(0, &mut Deciding::everything(true));
+    let (mut writer, _, progress) = compacted.write(0, &mut Deciding::everything(true));
     assert_eq!(progress, Progress::Finished);
     assert!(matches!(writer.compaction(), Some(Compaction::Compacted { .. })), "a finished session is compacted: {:?}", writer.compaction());
     assert_eq!(writer.saved(), Some(super::newest(&compacted.recording()).unwrap().revision), "the writer names the compacted revision saved");
