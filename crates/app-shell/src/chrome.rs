@@ -2341,6 +2341,138 @@ mod tests {
         assert_eq!(pages_room(40.0, Some(600.0), ratio, row), row, "and never less than one row");
     }
 
+    fn test_app(width: u16) -> App {
+        use app_state::app::Start;
+        use app_state::notice::Restored;
+        let mut settings = app_state::settings::Settings::default();
+        settings.sidebar.width = width;
+        App::new(Start {
+            catalogue: crate::catalogue::build(),
+            pages: Restored::Missing,
+            settings: Restored::Read(settings),
+            notes: Restored::Missing,
+            updates_off: None,
+            content_ready: true,
+            launch: None,
+            session: app_state::settings::Folders::default(),
+            set_aside: app_state::settings::Folders::default(),
+            built_in_themes: vec![app_state::settings::DEFAULT_THEME.to_owned()],
+            paths: app_state::settings::PathSyntax::Unix,
+            grid: app_state::layout::GridMetrics { row: 16.0, gap: 8.0 },
+        })
+        .0
+    }
+
+    #[test]
+    fn a_double_click_on_the_rail_resets_the_sidebar_width() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let app = test_app(320);
+        let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0));
+        let on_rail = egui::pos2(panel.right() - kit.c.rail_width * 0.5, 300.0);
+        let button = |pressed| egui::Event::PointerButton { pos: on_rail, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let frame = |time: f64, events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), time: Some(time), events, ..Default::default() }, |ui| rail(ui, &kit, panel, &app, &mut acts));
+            out.textures_delta.clear();
+            acts
+        };
+        frame(0.0, vec![egui::Event::PointerMoved(on_rail)]);
+        let once = frame(0.05, vec![button(true), button(false)]);
+        assert!(once.is_empty(), "one click changes nothing: {once:?}");
+        let twice = frame(0.1, vec![button(true), button(false)]);
+        let reset = f32::from(app_state::settings::Settings::default().sidebar.width);
+        let widths: Vec<u16> = twice
+            .iter()
+            .filter_map(|act| match act {
+                Act::App(event) => match event.as_ref() {
+                    AppEvent::Settings(settings) => Some(settings.sidebar.width),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(widths, [reset as u16], "a double-click puts the sidebar back to its default width: {twice:?}");
+    }
+
+    fn empty_shown<'a>(app: &'a App, empty: &'a BTreeMap<Arc<str>, egui::TextureId>, unavailable: &'a BTreeMap<ViewRef, String>, refused: &'a crate::settings_page::DraftRefused) -> Shown<'a> {
+        Shown {
+            app,
+            map: None,
+            map_refused: None,
+            grid_height: 0.0,
+            semantics: &[],
+            spots: &[],
+            tooltips: &[],
+            tooltip_art: empty,
+            country_flags: empty,
+            row_choices: None,
+            cells: None,
+            unavailable,
+            header: None,
+            diagnostics: None,
+            draft_refused: refused,
+            detail: None,
+            icon_menu: None,
+            pointer: None,
+            announcement: None,
+            map_access: None,
+            details: &[],
+            aircraft: None,
+            prepared: None,
+            recording: None,
+        }
+    }
+
+    #[test]
+    fn the_setup_note_takes_a_missing_game_folder_to_folder_settings() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let app = test_app(232);
+        assert!(app.folders().game.is_none(), "the test starts with no game folder");
+        let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
+        let shown = empty_shown(&app, &empty, &unavailable, &refused);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(232.0, 700.0));
+        let frame = |events: Vec<egui::Event>| {
+            let (mut search, mut acts) = (String::new(), Vec::new());
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| sidebar(ui, &kit, &shown, &mut search, &mut acts));
+            out.textures_delta.clear();
+            let note = out.platform_output.accesskit_update.and_then(|update| update.nodes.iter().find(|(_, node)| node.label() == Some(SETUP_NOTE)).and_then(|(_, node)| node.bounds()));
+            (note, acts)
+        };
+        frame(Vec::new());
+        let (note, _) = frame(Vec::new());
+        let note = note.expect("the sidebar offers the setup note while the game folder is missing");
+        let at = egui::pos2(((note.x0 + note.x1) / 2.0) as f32, ((note.y0 + note.y1) / 2.0) as f32);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(vec![egui::Event::PointerMoved(at), press(true)]);
+        let (_, acts) = frame(vec![press(false)]);
+        assert!(acts.contains(&Act::app(AppEvent::Go(Location::Settings(app_state::app::Section::Folders)))), "the note opens Settings › Folders: {acts:?}");
+    }
+
+    #[test]
+    fn a_hidden_sidebar_peeks_on_edge_hover_and_closes_after_its_delay() {
+        let (styled, ctx) = crate::popovers::tests::kit_and_context();
+        let kit = Kit::new(&styled.tokens, &styled.styles, true);
+        let app = test_app(232);
+        let (empty, unavailable, refused) = (BTreeMap::new(), BTreeMap::new(), crate::settings_page::DraftRefused::default());
+        let shown = empty_shown(&app, &empty, &unavailable, &refused);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let frame = |time: f64, at: egui::Pos2| {
+            let mut search = String::new();
+            let mut side = SideInput { shown: &shown, brand: None, search: &mut search, peeking: false };
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events: vec![egui::Event::PointerMoved(at)], ..Default::default() }, |ui| peek(ui, &kit, screen, 232.0, &mut side, &mut acts));
+            out.textures_delta.clear();
+            let labels: Vec<String> = out.platform_output.accesskit_update.map(|update| update.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect()).unwrap_or_default();
+            (side.peeking, labels.iter().any(|label| label == KEEP_SIDEBAR))
+        };
+        assert_eq!(frame(0.0, egui::pos2(600.0, 300.0)), (false, false), "away from the edge a hidden sidebar stays hidden");
+        assert_eq!(frame(0.1, egui::pos2(1.0, 300.0)), (true, true), "on the edge it peeks, offering to keep it shown");
+        assert_eq!(frame(0.2, egui::pos2(600.0, 300.0)), (true, true), "it waits a moment after the pointer leaves");
+        assert_eq!(frame(0.2 + f64::from(kit.c.peek_close_ms) / 1000.0 + 0.05, egui::pos2(600.0, 300.0)), (false, false), "then it closes");
+    }
+
     #[test]
     fn met_reasons_read_as_their_cause_with_a_count_and_long_lists_collapse() {
         let group = |cause, data: &[&str]| unheld::Group { cause, reason: "the stored layout is unread".into(), data: data.iter().map(|data| ((*data).to_owned(), None)).collect() };
