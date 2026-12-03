@@ -80,6 +80,10 @@ impl Branches {
             .collect();
         Self { runs: summaries, branches }
     }
+
+    pub fn tips(&self, _choices: &Choices) -> Vec<Branch> {
+        self.branches.clone()
+    }
 }
 
 #[derive(Clone, Debug)]

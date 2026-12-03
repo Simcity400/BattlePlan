@@ -2080,3 +2080,33 @@ fn a_run_keeps_the_hour_it_was_loaded_at_and_a_run_begun_otherwise_names_none() 
     let loaded: Vec<(RunId, Hour, Option<Hour>)> = reader.branches().runs.iter().map(|run| (run.id, run.first, run.loaded)).collect();
     assert_eq!(loaded, vec![(RunId(0), 0, None), (RunId(1), 10, Some(10)), (RunId(2), 20, Some(17))], "the loaded hour is kept even when it was never written");
 }
+#[test]
+fn a_forked_parent_keeps_its_own_tip_and_a_continued_one_gives_it_up() {
+    use crate::source::{Parent, RunInfo, Segment};
+    let run = |id: u32, first: Hour, last: Hour, parent: Option<(u32, Hour)>| RunInfo {
+        id: RunId(id),
+        first,
+        last,
+        live: false,
+        loaded: None,
+        segments: vec![Segment { first, last, gap_after: None }],
+        parent: parent.map(|(run, hour)| Parent { run: RunId(run), hour, evidence: crate::Evidence::Counters, carried: true }),
+        candidates: Vec::new(),
+        spool_branch: Some(u64::from(id)),
+        tables: Vec::new(),
+    };
+    let tips = |runs: &[RunInfo]| crate::Branches::of(runs).branches.iter().map(|branch| branch.tip.0).collect::<Vec<_>>();
+    assert_eq!(tips(&[run(0, 0, 60, None), run(1, 30, 40, Some((0, 30))), run(2, 30, 45, Some((0, 30)))]), [0, 1, 2], "two loads from inside a session leave its own play through its end a line of its own");
+    assert_eq!(tips(&[run(0, 0, 60, None), run(1, 61, 90, Some((0, 61)))]), [1], "a session gone on from its end is no line of its own");
+    assert_eq!(tips(&[run(0, 0, 60, None), run(1, 61, 90, Some((0, 61))), run(2, 30, 45, Some((0, 30)))]), [1, 2], "a session gone on from its end and loaded from inside is the line that went on");
+    assert_eq!(tips(&[run(0, 0, 20, None), run(1, 40, 60, Some((0, 21))), run(2, 30, 45, Some((0, 30)))]), [1, 2], "two sessions after its end both go on from it");
+    let mut unrecorded = run(2, 40, 50, Some((1, 40)));
+    unrecorded.candidates = [0, 1].map(|parent| Parent { run: RunId(parent), hour: 40, evidence: crate::Evidence::Unrecorded, carried: false }).to_vec();
+    let runs = [run(0, 0, 20, None), run(1, 5, 15, Some((0, 5))), unrecorded];
+    let branches = crate::Branches::of(&runs);
+    let chosen = |choices: &Choices| branches.tips(choices).iter().map(|branch| branch.tip.0).collect::<Vec<_>>();
+    assert_eq!(chosen(&Choices::default()), [0, 2]);
+    let mut choices = Choices::default();
+    choices.parents.insert(RunId(2), Some(crate::Candidate { run: RunId(0), hour: 40, evidence: crate::Evidence::Chosen }));
+    assert_eq!(chosen(&choices), [1, 2], "a session another goes on from by choice gives up its tip, and the one it left takes its own back");
+}
