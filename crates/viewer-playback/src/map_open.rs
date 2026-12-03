@@ -4,7 +4,7 @@ use viewer_layers_counters::{air_mission_counters, base_counters, counters, gun_
 use viewer_layers_forces::{aircraft, convoys, intel_icons, orders, ships, units as ground_units};
 use viewer_layers_infrastructure::{buildings, intel, radar, rails, snow, sounds, strikes, trains};
 use viewer_layers_political::{labels, map_text, mode_fills, names, naval, occupation_marks, political, resource_icons};
-use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, OrdersPolicy, PlaybackProducts, Side, combat::Asking, keep_registered, open, open_private, settings, units, views}};
+use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, OrdersPolicy, PlaybackProducts, Side, at_hour::{Composer, Reading}, combat::Asking, keep_registered, open, open_private, settings, units, views::{self, RowsFrom}}};
 use crate::{document::Content, overlay::{Ask, Made, Overlay}};
 use replay_data::Hour;
 use std::{io, sync::Arc};
@@ -81,13 +81,43 @@ impl ForMap {
     fn made(self, private: bool, policy: OrdersPolicy) -> io::Result<MapSide> {
         let Self { content: document, replay, branch: recording, hour, at, weather } = self;
         let units = units::of(&replay, recording)?;
-        let (engaged, branch) = (crate::engaged_index::lanes::shared(&replay, &units, recording, &viewer_foundation::perspective::Country::Recorded)?, recording);
+        let engaged = crate::engaged_index::lanes::shared(&replay, &units, recording, &viewer_foundation::perspective::Country::Recorded)?;
         let entry = if private {
             open_private(units, settings(), Side::Map)?
         } else {
             open(units, settings())?
         };
         entry.set_capture(replay.capture_mode);
+        let layers = layers(&document, weather, RowsFrom::from(Arc::clone(&entry)), recording, Some(engaged), policy)?;
+        let anchored = entry.anchored();
+        let mut side = MapSide::with_orders_policy(Arc::clone(&entry), layers, View::default(), policy)?;
+        side.set_branch(recording);
+        side.set_sight(Arc::clone(&document));
+        side.set_overlay(Box::new(Overlay::new(Arc::clone(&document))));
+        if !anchored {
+            let (position, playing, speed) = at.map_or((f64::from(hour), false, 0.0), |at| (f64::from(at.hour) + at.fraction, at.playing, at.speed));
+            entry.follow(position, playing, speed, std::time::Instant::now(), true);
+        }
+        Ok(side)
+    }
+}
+
+pub fn composer(document: &crate::document::Document, reading: Reading, branch: replay_data::BranchId, policy: OrdersPolicy) -> io::Result<Composer> {
+    let layers = layers(&document.content, crate::layer_sources::weather(document), RowsFrom::from(reading.clone()), branch, None, policy)?;
+    Ok(Composer::new(reading.tables(), branch, layers, View::default()))
+}
+
+fn layers(
+    document: &Arc<Content>,
+    weather: Box<dyn Layer>,
+    rows: RowsFrom,
+    recording: replay_data::BranchId,
+    engaged: Option<Arc<viewer_engagements::engagement_history::History>>,
+    policy: OrdersPolicy,
+) -> io::Result<Vec<Box<dyn Layer>>> {
+    let branch = recording;
+    {
+        let document = Arc::clone(document);
         let content = Arc::new(political::Content::new(Arc::clone(&document.map), Arc::clone(&document.border_meshes)));
         let place_in = Arc::clone(&document);
         let map = &document.map;
@@ -99,12 +129,12 @@ impl ForMap {
             .map(|content| Arc::new(snow::Content::new(content.cells.clone(), content.winter.clone(), MapSize::of(&document.map), document.map_defines)))
             .map_err(|error| error.to_string());
         let counters = counters::Content::new(Arc::clone(&document.counters), document.movement.clone(), (MapSize::of(&document.map), document.map_defines), document.tables);
-        let marker_index = || engagements::Index { history: Arc::clone(&engaged), branch };
+        let marker_index = || engaged.as_ref().map(|history| engagements::Index { history: Arc::clone(history), branch });
         let (land_index, naval_index) = (marker_index(), marker_index());
         let guns = gun_counters::Content::new(Arc::clone(&document.counters), Arc::clone(&document.map), document.movement.clone());
         let mut layers: Vec<Box<dyn Layer>> = vec![
             Box::new(political::Political::new(content)),
-            Box::new(mode_fills::new(Arc::clone(&document) as Arc<dyn mode_fills::Paint>, false)?.in_window(Arc::clone(&entry), views::Recording { branch: recording })?),
+            Box::new(mode_fills::new(Arc::clone(&document) as Arc<dyn mode_fills::Paint>, false)?.in_window(rows.clone(), views::Recording { branch: recording })?),
             Box::new(vision::Vision::new(Arc::new(vision::Content::new(document.products.fog.as_ref().clone())))),
             Box::new(intel::Intel::new(intel)),
             Box::new(radar::Radar::new()),
@@ -112,14 +142,14 @@ impl ForMap {
             Box::new(snow::Snow::new(snow)),
             Box::new(sounds::SoundsFed::new(sounds::Sounds::new(document.audio.as_ref().map(|source| Arc::clone(&source.content))))),
             Box::new(strikes::Strikes::new(Arc::new(move |province| place_in.products.impact_place(province)))),
-            Box::new(map_text::MapText::new(Arc::clone(&document) as Arc<dyn map_text::Source>, recording).with_rows(Arc::clone(&entry))),
+            Box::new(map_text::MapText::new(Arc::clone(&document) as Arc<dyn map_text::Source>, recording).with_rows(rows.clone())),
             Box::new(convoys::Convoys::new(Arc::clone(&document) as Arc<dyn convoys::Routes>).in_window()),
             Box::new({
                 let ships = ships::Ships::new(Arc::clone(&document) as Arc<dyn ships::Naval>)?.in_window();
-                ships.set_source(Arc::clone(&entry), views::Recording { branch: recording })?;
+                ships.set_source(rows.clone(), views::Recording { branch: recording })?;
                 ships
             }),
-            Box::new(aircraft::new(Arc::clone(&document) as Arc<dyn aircraft::Source>, false)?.in_window(Arc::clone(&entry), views::Recording { branch: recording })?),
+            Box::new(aircraft::new(Arc::clone(&document) as Arc<dyn aircraft::Source>, false)?.in_window(rows.clone(), views::Recording { branch: recording })?),
             Box::new(
                 ground_units::Units::new(Arc::clone(&document) as Arc<dyn ground_units::Ground>)
                     .in_window(Arc::clone(&document) as Arc<dyn ground_units::models::Select>),
@@ -127,34 +157,25 @@ impl ForMap {
             Box::new(orders::Orders::with_policy(Arc::clone(&document) as Arc<dyn orders::Plans>, policy).in_window()),
             Box::new(buildings::BuildingsFed::for_first_picture(buildings::Buildings::reading_vision(Arc::clone(&document) as Arc<dyn buildings::Catalogue>), policy)),
             Box::new(naval::Naval::new(Arc::new(document.naval_dominance.clone()))),
-            Box::new(engagements::Engagements::new(Some(engagements::Index { history: engaged, branch }), None).reading_vision()),
+            Box::new(engagements::Engagements::new(engaged.map(|history| engagements::Index { history, branch }), None).reading_vision()),
             Box::new(intel_icons::Icons::new(Arc::clone(&document) as Arc<dyn intel_icons::Evaluate>, views::Pace::Ready)),
             Box::new(resource_icons::ResourceIcons::new(Arc::clone(&document) as Arc<dyn resource_icons::Source>)),
             Box::new(occupation_marks::OccupationMarks::new(Arc::clone(&document) as Arc<dyn occupation_marks::Source>)),
             Box::new(relations::Relations::new()),
             Box::new(counters::fed::Fed::new(counters::Counters::new(Arc::new(counters)).reading_vision())),
-            Box::new(land_markers::LandMarkers::new(Arc::clone(&document) as Arc<dyn land_markers::Front>, Some(land_index))),
-            Box::new(naval_markers::NavalMarkers::new(Arc::clone(&document) as Arc<dyn naval_markers::Shore>, Some(naval_index))),
+            Box::new(land_markers::LandMarkers::new(Arc::clone(&document) as Arc<dyn land_markers::Front>, land_index)),
+            Box::new(naval_markers::NavalMarkers::new(Arc::clone(&document) as Arc<dyn naval_markers::Shore>, naval_index)),
             Box::new(base_counters::BaseCountersFed::new(base_counters::BaseCounters::new())),
             Box::new(gun_counters::GunCounters::new(Arc::new(guns))),
             Box::new(air_mission_counters::AirMissionCounters::new(Arc::new(air_mission_counters::Content::new(&document.counters)))),
             Box::new(rails::Rails::new(Arc::clone(&document) as Arc<dyn rails::Geography>)),
             Box::new(trains::Trains::new(Arc::clone(&document) as Arc<dyn trains::Yard>, None).reading_vision()),
-            Box::new(names::Names::new(Arc::clone(&document) as Arc<dyn names::Atlas>).in_window(Arc::clone(&entry), views::Recording { branch: recording })?),
+            Box::new(names::Names::new(Arc::clone(&document) as Arc<dyn names::Atlas>).in_window(rows, views::Recording { branch: recording })?),
             Box::new(labels::Labels::new(Arc::clone(&document.names.localisation), None).reading_vision()),
             Box::new(crate::layer_sources::scripts(&document).for_first_picture(policy)),
         ];
         keep_registered(&mut layers);
-        let anchored = entry.anchored();
-        let mut side = MapSide::with_orders_policy(Arc::clone(&entry), layers, View::default(), policy)?;
-        side.set_branch(recording);
-        side.set_sight(Arc::clone(&document));
-        side.set_overlay(Box::new(Overlay::new(Arc::clone(&document))));
-        if !anchored {
-            let (position, playing, speed) = at.map_or((f64::from(hour), false, 0.0), |at| (f64::from(at.hour) + at.fraction, at.playing, at.speed));
-            entry.follow(position, playing, speed, std::time::Instant::now(), true);
-        }
-        Ok(side)
+        Ok(layers)
     }
 }
 

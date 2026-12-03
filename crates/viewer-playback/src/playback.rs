@@ -123,9 +123,7 @@ impl Playback {
         let Some(binding) = &self.map_binding else {
             return Ok(());
         };
-        let opened = binding
-            .columnar()
-            .and_then(|columnar| columnar.open(Arc::clone(&self.replay)));
+        let opened = binding.open(Arc::clone(&self.replay));
         match opened {
             Ok(map) => self.map = Some(map),
             Err(error) if interrupted(&error) => return Err(error),
@@ -162,7 +160,7 @@ impl Playback {
     }
 
     pub fn air_roster_source(&self) -> Option<Arc<replay_recording::columnar_natives::Natives>> {
-        self.map.as_ref().map(|map| map.roster_source())
+        self.map.as_ref().and_then(|map| map.roster_source())
     }
 
     pub fn air_rosters(&self) -> Arc<AirRosters> {
