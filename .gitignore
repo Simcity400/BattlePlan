@@ -1,4 +1,5 @@
 /target/
+/tools/release-signer/target/
 /.pnpm-store/
 /build_slots/
 /build_slots_check/
