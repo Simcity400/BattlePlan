@@ -104,6 +104,23 @@ pub struct Read {
     pub standing: Standing,
 }
 
+pub fn line_of(branch: u64, stretches: &[(u32, i32, i32)]) -> LineId {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&branch.to_le_bytes());
+    let mut held: Option<u32> = None;
+    for &(run, first, _) in stretches {
+        if held != Some(run) {
+            hash.update(&run.to_le_bytes());
+            hash.update(&first.to_le_bytes());
+            held = Some(run);
+        }
+    }
+    let digest = hash.finalize();
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest.as_bytes()[..8]);
+    LineId(u64::from_le_bytes(bytes))
+}
+
 pub trait Recorded: Send + Sync {
     fn recording(&self) -> &Recording;
 
@@ -123,17 +140,7 @@ pub trait Recorded: Send + Sync {
     }
 
     fn line(&self) -> LineId {
-        let mut hash = blake3::Hasher::new();
-        hash.update(&self.branch().to_le_bytes());
-        for &(run, first, last) in self.stretches() {
-            hash.update(&run.to_le_bytes());
-            hash.update(&first.to_le_bytes());
-            hash.update(&last.to_le_bytes());
-        }
-        let digest = hash.finalize();
-        let mut first = [0u8; 8];
-        first.copy_from_slice(&digest.as_bytes()[..8]);
-        LineId(u64::from_le_bytes(first))
+        line_of(self.branch(), self.stretches())
     }
 
     fn at(&self, hour: i32) -> At {
@@ -349,4 +356,19 @@ impl States {
 
 fn unread(hour: i32, why: &io::Error) -> String {
     format!("The recording could not be read at hour {hour}: {why}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_of;
+
+    #[test]
+    fn a_line_keeps_its_id_while_the_recording_grows_and_another_join_is_another_line() {
+        let before = line_of(4, &[(0, 0, 19), (1, 20, 30)]);
+        assert_eq!(before, line_of(4, &[(0, 0, 19), (1, 20, 47)]), "an append to the last stretch keeps the line");
+        assert_eq!(before, line_of(4, &[(0, 0, 19), (1, 20, 30), (1, 35, 47)]), "the same run recorded again after a gap keeps the line");
+        assert_ne!(before, line_of(4, &[(0, 0, 9), (2, 10, 47)]), "joined to another run, it is another line");
+        assert_ne!(before, line_of(4, &[(0, 0, 19), (1, 25, 47)]), "the same run joined at another hour is another line");
+        assert_ne!(before, line_of(5, &[(0, 0, 19), (1, 20, 30)]), "another branch is another line");
+    }
 }
