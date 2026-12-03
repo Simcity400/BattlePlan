@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use crate::{Cell, Hour, Kind, Scalar, StringId};
@@ -77,6 +76,16 @@ impl Words {
         self.len() == 0
     }
 
+    pub fn reserve(&mut self, more: usize) {
+        match self {
+            Words::One(words) => words.reserve(more),
+            Words::Two(words) => words.reserve(more),
+            Words::Four(words) => words.reserve(more),
+            Words::Eight(words) => words.reserve(more),
+            Words::Var(spans) => spans.reserve(more),
+        }
+    }
+
     pub fn resize(&mut self, len: usize) {
         match self {
             Words::One(words) => words.resize(len, 0),
@@ -106,6 +115,17 @@ impl Words {
             Words::Four(words) => words[at] = word as u32,
             Words::Eight(words) => words[at] = word,
             Words::Var(_) => {}
+        }
+    }
+
+    pub fn assign(&mut self, from: &Words) {
+        match (self, from) {
+            (Words::One(to), Words::One(from)) => to.clone_from(from),
+            (Words::Two(to), Words::Two(from)) => to.clone_from(from),
+            (Words::Four(to), Words::Four(from)) => to.clone_from(from),
+            (Words::Eight(to), Words::Eight(from)) => to.clone_from(from),
+            (Words::Var(to), Words::Var(from)) => to.clone_from(from),
+            (to, from) => *to = from.clone(),
         }
     }
 
@@ -143,19 +163,27 @@ impl Words {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Plane {
     pub kind: Kind,
     pub words: Words,
     pub states: Vec<u8>,
-    pub reasons: BTreeMap<u32, u32>,
+    pub reasons: Vec<(u32, u32)>,
     pub heap: Vec<u8>,
     garbage: usize,
 }
 
+impl Clone for Plane {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        crate::counts::copy();
+        Self { kind: self.kind, words: self.words.clone(), states: self.states.clone(), reasons: self.reasons.clone(), heap: self.heap.clone(), garbage: self.garbage }
+    }
+}
+
 impl Plane {
     pub fn new(kind: Kind) -> Self {
-        Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: BTreeMap::new(), heap: Vec::new(), garbage: 0 }
+        Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: Vec::new(), heap: Vec::new(), garbage: 0 }
     }
 
     pub fn len(&self) -> usize {
@@ -166,6 +194,11 @@ impl Plane {
         self.states.is_empty()
     }
 
+    pub fn reserve(&mut self, keys: usize) {
+        self.words.reserve(keys);
+        self.states.reserve(keys);
+    }
+
     pub fn grow(&mut self, len: usize) {
         if len > self.states.len() {
             self.words.resize(len);
@@ -174,8 +207,10 @@ impl Plane {
     }
 
     pub fn assign(&mut self, from: &Plane) {
+        #[cfg(test)]
+        crate::counts::reset();
         self.kind = from.kind;
-        self.words.clone_from(&from.words);
+        self.words.assign(&from.words);
         self.states.clone_from(&from.states);
         self.reasons.clone_from(&from.reasons);
         self.heap.clone_from(&from.heap);
@@ -200,7 +235,21 @@ impl Plane {
     }
 
     pub fn reason(&self, ordinal: usize) -> u32 {
-        u32::try_from(ordinal).ok().and_then(|ordinal| self.reasons.get(&ordinal).copied()).unwrap_or(0)
+        let Ok(ordinal) = u32::try_from(ordinal) else { return 0 };
+        self.reasons.binary_search_by_key(&ordinal, |&(held, _)| held).map_or(0, |at| self.reasons[at].1)
+    }
+
+    fn set_reason(&mut self, ordinal: u32, reason: u32) {
+        match self.reasons.binary_search_by_key(&ordinal, |&(held, _)| held) {
+            Ok(at) => self.reasons[at].1 = reason,
+            Err(at) => self.reasons.insert(at, (ordinal, reason)),
+        }
+    }
+
+    fn clear_reason(&mut self, ordinal: u32) {
+        if let Ok(at) = self.reasons.binary_search_by_key(&ordinal, |&(held, _)| held) {
+            self.reasons.remove(at);
+        }
     }
 
     pub fn push_value(&mut self, word: u64) {
@@ -220,7 +269,7 @@ impl Plane {
         self.words.resize(ordinal + 1);
         self.states.push(state);
         if state == MISSING {
-            self.reasons.insert(ordinal as u32, reason);
+            self.set_reason(ordinal as u32, reason);
         }
     }
 
@@ -288,9 +337,9 @@ impl Plane {
         }
         for (at, (&ordinal, &state)) in ordinals.iter().zip(states).enumerate() {
             if state == MISSING {
-                self.reasons.insert(ordinal, changes.reason(range.start + at));
+                self.set_reason(ordinal, changes.reason(range.start + at));
             } else if !self.reasons.is_empty() {
-                self.reasons.remove(&ordinal);
+                self.clear_reason(ordinal);
             }
         }
     }
@@ -309,7 +358,7 @@ impl Plane {
     }
 
     pub fn held(&self) -> usize {
-        self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.len() * 16 + std::mem::size_of::<Self>()
+        self.words.bytes() + self.states.capacity() + self.heap.capacity() + self.reasons.capacity() * 8 + std::mem::size_of::<Self>()
     }
 }
 
@@ -366,6 +415,13 @@ impl Changes {
 
     pub fn is_empty(&self) -> bool {
         self.hours.is_empty()
+    }
+
+    pub fn reserve(&mut self, more: usize) {
+        self.hours.reserve(more);
+        self.ordinals.reserve(more);
+        self.states.reserve(more);
+        self.words.reserve(more);
     }
 
     #[inline]
