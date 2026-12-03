@@ -1094,6 +1094,17 @@ pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snap
     section(SectionKind::Epoch, &out.bytes)
 }
 
+pub(crate) fn head_snapshot(raw: &[u8]) -> Result<&[u8], Refused> {
+    let mut bytes = open_section(SectionKind::Epoch, raw)?;
+    bytes.u8()?;
+    bytes.zigzag()?;
+    bytes.varint()?;
+    bytes.varint()?;
+    bytes.varint()?;
+    let length = bytes.count()?;
+    bytes.raw(length)
+}
+
 pub fn encode_part(kind: ColumnKind, after: Hour, through: Hour, run: &ChangeRun) -> Vec<u8> {
     debug_assert!(run.first() == after, "a part's change run starts after the part before it");
     let mut out = Out::new();
