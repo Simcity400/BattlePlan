@@ -99,6 +99,11 @@ pub fn legend_height(entries: &[LegendEntry], width: f32, height: f32, note: Opt
     lines as f32 * l.row_height
 }
 
+pub fn swatch(colour: Color, radius: f32, cx: &Ctx<'_>) -> RectStyle {
+    let style = RectStyle::fill(colour).radius(radius);
+    if colour == cx.ink(cx.styles.missing.hatch_ground) { style.stroke(cx.hairline(), cx.ink(cx.styles.legend.missing_swatch_mark)) } else { style }
+}
+
 pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: &[LegendEntry], note: Option<&str>, cx: &Ctx<'_>) {
     let l = &cx.styles.legend;
     let rows = legend_rows(entries, rect.width(), note, cx);
@@ -115,7 +120,7 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
             if e.hatched {
                 out.b.hatch(k, sw, &hatch(cx, radius));
             } else {
-                out.b.rect(k, sw, &RectStyle::fill(e.colour).radius(radius));
+                out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }
             let t = cx.fit_label(&e.label, l.font, (rect.x1 - x - l.swatch - l.swatch_gap).max(0.0));
             let tx = sw.x1 + l.swatch_gap;

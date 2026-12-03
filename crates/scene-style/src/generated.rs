@@ -467,6 +467,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "frame.gripHoverMark", ink: Ink::Role(ColourRole::TextPrimary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)])], opacity: 1.0 },
         Pairing { name: "frame.timeMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControlHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillPress, 1.0)])], opacity: 1.0 },
         Pairing { name: "legend.ink", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
+        Pairing { name: "legend.missingSwatchMark", ink: Ink::Role(ColourRole::Missing), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.wordsInk", ink: Ink::Role(ColourRole::Missing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "missing.notApplicableInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "table.rankInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
@@ -1584,6 +1585,7 @@ pub struct LegendStyle {
     pub unit_max_ratio: f32,
     pub font: TypeRole,
     pub ink: ColourRole,
+    pub missing_swatch_mark: ColourRole,
 }
 
 impl LegendStyle {
@@ -1599,6 +1601,7 @@ impl LegendStyle {
             unit_max_ratio: 0.3,
             font: TypeRole::Label,
             ink: ColourRole::TextSecondary,
+            missing_swatch_mark: ColourRole::Missing,
         }
     }
 }

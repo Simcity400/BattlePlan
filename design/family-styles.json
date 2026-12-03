@@ -204,7 +204,8 @@
   "wrapMinHeight": 240,
   "unitMaxRatio": 0.3,
   "font": "type-label",
-  "ink": "text-secondary"
+  "ink": "text-secondary",
+  "missingSwatchMark": "missing"
  },
  "missing": {
   "stubWidth": 10,

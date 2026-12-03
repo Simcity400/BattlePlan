@@ -758,6 +758,12 @@ fn the_legend_never_drops_what_explains_a_mark() {
             assert!(placed.ramp && swatches.len() == 2, "wide: the state, ramp and the word all fit: {swatches:?}");
         }
     }
+    let cx = kit.cx();
+    let ground = cx.ink(cx.styles.missing.hatch_ground);
+    let key = widget_core::paint::swatch(ground, 2.0, &cx);
+    assert_eq!(key.fill, scene_marks::Paint::Solid(ground), "the key is the colour of the missing cell it keys");
+    assert_eq!(key.stroke.map(|s| s.color), Some(cx.ink(cx.styles.legend.missing_swatch_mark)), "the missing ground's key is outlined by a gated mark, so it reads as a swatch on both themes");
+    assert_eq!(widget_core::paint::swatch(cx.ink(scene_style::ColourRole::Accent), 2.0, &cx).stroke, None, "any other swatch is its colour alone");
 }
 
 #[test]
