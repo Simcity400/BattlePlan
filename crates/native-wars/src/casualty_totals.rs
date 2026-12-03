@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::casualties::Identity;
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 const UNKNOWN_TAG: u32 = u32::MAX;
@@ -90,13 +91,73 @@ impl Witnessed {
 pub struct IdentityBook {
     tag_col: usize,
     name_col: usize,
-    tags: HashMap<u32, Arc<str>>,
-    records: HashMap<Identity, Witnessed>,
-    next_ordinal: HashMap<u32, u32>,
-    open_rows: HashMap<u128, (Identity, Arc<str>)>,
+    tags: Kept<u32, Arc<str>>,
+    records: Kept<Identity, Witnessed>,
+    next_ordinal: Kept<u32, u32>,
+    open_rows: Kept<u128, (Identity, Arc<str>)>,
     live_tags: HashMap<Identity, BTreeMap<Arc<str>, u32>>,
     live_on_slot: HashMap<u32, u32>,
     last_complete_hour: Option<i32>,
+    told: Scalars,
+}
+
+pub fn number_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
+}
+
+pub fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+pub fn one_record<T>(records: &[(u128, Vec<u8>)], part: u8, what: &str, take: impl FnOnce(&mut Reader<'_>) -> Result<T, CodecError>) -> Result<T, String> {
+    let mut found = handover::of(records, part);
+    let (Some((0, bytes)), None) = (found.next(), found.next()) else {
+        return Err(format!("the handed-over {what} are not one record"));
+    };
+    handover::read(what, bytes, take)
+}
+
+pub fn put_why(why: &Option<String>, w: &mut Writer) {
+    w.opt(why, |w, why| w.str(why));
+}
+
+pub fn why_of(r: &mut Reader<'_>) -> Result<Option<String>, CodecError> {
+    r.opt(|r| Ok(r.str()?.to_string()))
+}
+
+fn put_tag(tag: &Arc<str>, w: &mut Writer) {
+    w.str(tag);
+}
+
+fn tag_of(r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
+    r.str()
+}
+
+fn put_witnessed(record: &Witnessed, w: &mut Writer) {
+    w.u64(u64::from(record.slot));
+    w.u64(u64::from(record.ordinal));
+    w.str(&record.tag);
+    w.i64(i64::from(record.last_hour));
+    w.bool(record.live);
+}
+
+fn witnessed_of(r: &mut Reader<'_>) -> Result<Witnessed, CodecError> {
+    Ok(Witnessed { slot: number_of(r)?, ordinal: number_of(r)?, tag: r.str()?, last_hour: hour_of(r)?, live: r.bool()? })
+}
+
+fn put_ordinal(next: &u32, w: &mut Writer) {
+    w.u64(u64::from(*next));
+}
+
+fn put_open_row(row: &(Identity, Arc<str>), w: &mut Writer) {
+    let ((slot, id), tag) = row;
+    w.u64(u64::from(*slot));
+    w.u64(u64::from(*id));
+    w.str(tag);
+}
+
+fn open_row_of(r: &mut Reader<'_>) -> Result<(Identity, Arc<str>), CodecError> {
+    Ok(((number_of(r)?, number_of(r)?), r.str()?))
 }
 
 impl Default for IdentityBook {
@@ -110,14 +171,68 @@ impl IdentityBook {
         Self {
             tag_col: fold::column(TableId::TagHolders, "tag"),
             name_col: fold::column(TableId::TagNames, "tag"),
-            tags: HashMap::new(),
-            records: HashMap::new(),
-            next_ordinal: HashMap::new(),
-            open_rows: HashMap::new(),
+            tags: Kept::new(),
+            records: Kept::new(),
+            next_ordinal: Kept::new(),
+            open_rows: Kept::new(),
             live_tags: HashMap::new(),
             live_on_slot: HashMap::new(),
             last_complete_hour: None,
+            told: Scalars::default(),
         }
+    }
+
+    pub fn parts(first: u8) -> [u8; 5] {
+        [first, first + 1, first + 2, first + 3, first + 4]
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.opt(&self.last_complete_hour, |w, &hour| w.i64(i64::from(hour))))
+    }
+
+    pub fn settle(&mut self) {
+        self.tags.settle();
+        self.records.settle();
+        self.next_ordinal.settle();
+        self.open_rows.settle();
+    }
+
+    pub fn export(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let [fields, tags, records, ordinals, open] = Self::parts(first);
+        out(handover::key(fields, 0), self.scalars().as_slice());
+        self.tags.export(tags, out, put_tag)
+            && self.records.export(records, out, put_witnessed)
+            && self.next_ordinal.export(ordinals, out, put_ordinal)
+            && self.open_rows.export(open, out, put_open_row)
+    }
+
+    pub fn import(&mut self, first: u8, handed: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let [fields, tags, records, ordinals, open] = Self::parts(first);
+        self.last_complete_hour = one_record(handed, fields, "identity book's fields", |r| r.opt(hour_of))?;
+        self.told.import();
+        self.tags.import(tags, handed, tag_of)?;
+        self.records.import(records, handed, witnessed_of)?;
+        self.next_ordinal.import(ordinals, handed, number_of)?;
+        self.open_rows.import(open, handed, open_row_of)?;
+        self.live_tags.clear();
+        for (_, (id, tag)) in self.open_rows.iter() {
+            *self.live_tags.entry(*id).or_default().entry(Arc::clone(tag)).or_default() += 1;
+        }
+        self.live_on_slot.clear();
+        for (_, record) in self.records.iter().filter(|(_, record)| record.live) {
+            *self.live_on_slot.entry(record.slot).or_default() += 1;
+        }
+        Ok(())
+    }
+
+    pub fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let [fields, tags, records, ordinals, open] = Self::parts(first);
+        let scalars = self.told.changed(handover::key(fields, 0), self.scalars(), out);
+        let tags = self.tags.changed(tags, out, put_tag);
+        let records = self.records.changed(records, out, put_witnessed);
+        let ordinals = self.next_ordinal.changed(ordinals, out, put_ordinal);
+        let open = self.open_rows.changed(open, out, put_open_row);
+        scalars && tags && records && ordinals && open
     }
 
     fn resolve_tag(&mut self, number: u32, own: Option<&[u8]>, names: &In<'_>) -> Arc<str> {
@@ -140,7 +255,7 @@ impl IdentityBook {
             }
             return;
         }
-        let next = self.next_ordinal.entry(id.0).or_default();
+        let next = self.next_ordinal.get_or_insert_with(id.0, || 0);
         let ordinal = *next;
         *next += 1;
         *self.live_on_slot.entry(id.0).or_default() += 1;
@@ -173,8 +288,8 @@ impl IdentityBook {
         };
         if empty {
             self.live_tags.remove(&id);
-            if let Some(record) = self.records.get_mut(&id)
-                && record.live
+            if self.records.get(&id).is_some_and(|record| record.live)
+                && let Some(record) = self.records.get_mut(&id)
             {
                 record.live = false;
                 record.last_hour = close_hour;
@@ -187,8 +302,8 @@ impl IdentityBook {
                 dirty.insert(id);
             }
         } else if let Some(next_tag) = self.live_tags.get(&id).and_then(|tags| tags.keys().next().cloned())
+            && self.records.get(&id).is_some_and(|record| record.tag != next_tag)
             && let Some(record) = self.records.get_mut(&id)
-            && record.tag != next_tag
         {
             record.tag = next_tag;
             dirty.insert(id);
@@ -420,7 +535,11 @@ pub struct CasualtyTotals {
     emitted: HashMap<Identity, u64>,
     refused: Option<String>,
     seen: u64,
+    told: Scalars,
 }
+
+const FIELDS_PART: u8 = handover::OWN;
+const BOOK_PART: u8 = handover::OWN + 1;
 
 impl CasualtyTotals {
     pub fn new(facts: &Facts) -> Self {
@@ -432,7 +551,12 @@ impl CasualtyTotals {
             emitted: HashMap::new(),
             refused: None,
             seen: u64::MAX,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| put_why(&self.refused, w))
     }
 
     fn refuse(&mut self, why: String) {
@@ -524,12 +648,14 @@ impl Fold for CasualtyTotals {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.book.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.book.settle();
         self.shown.settle()
 
     }
@@ -544,5 +670,30 @@ impl Fold for CasualtyTotals {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.book.export(BOOK_PART, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let mut parts = vec![handover::SHOWN, FIELDS_PART];
+        parts.extend(IdentityBook::parts(BOOK_PART));
+        handover::claimed(records, &parts)?;
+        self.refused = one_record(records, FIELDS_PART, "casualty totals' fields", why_of)?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.book.import(BOOK_PART, records)?;
+        let (book, shown) = (&self.book, &self.shown);
+        self.emitted = book.ids().filter_map(|id| book.get(id).map(|record| (id, record.row_id()))).filter(|&(_, row)| shown.has(row)).collect();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let book = self.book.changed(BOOK_PART, out);
+        scalars && shown && book
     }
 }

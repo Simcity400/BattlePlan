@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, NOT_OPENED};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
 pub const UNDATED: &str = "The focus was already complete when the list was first read, or was completed while the list was not recorded";
@@ -80,14 +81,14 @@ struct Row {
     count: Option<i64>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Dated {
     list: Vec<(String, Option<i32>)>,
     whole: bool,
     contiguous: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct ProgressTrack {
     token: Option<String>,
     raw: Option<i64>,
@@ -109,13 +110,43 @@ pub struct Focuses {
     fields: [usize; 6],
     rows: HashMap<u32, Row>,
     done: BTreeMap<u128, String>,
-    dated: HashMap<u32, Dated>,
-    track: HashMap<u32, ProgressTrack>,
+    dated: Kept<u32, Dated>,
+    track: Kept<u32, ProgressTrack>,
     emitted: BTreeMap<u32, BTreeSet<u32>>,
     looked: HashMap<(String, bool, Option<String>), FocusLook>,
     stale: bool,
     refused: Option<String>,
     seen: u64,
+    told: Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const DATED: u8 = handover::OWN + 1;
+const TRACK: u8 = handover::OWN + 2;
+
+fn put_dated(dated: &Dated, w: &mut Writer) {
+    w.list(&dated.list, |w, (token, completed)| {
+        w.str(token);
+        w.opt(completed, |w, hour| w.i64(i64::from(*hour)));
+    });
+    w.bool(dated.whole);
+    w.bool(dated.contiguous);
+}
+
+fn dated_of(r: &mut Reader<'_>) -> Result<Dated, CodecError> {
+    let list = r.list(|r| Ok((r.str()?.to_string(), r.opt(|r| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber))?)))?;
+    Ok(Dated { list, whole: r.bool()?, contiguous: r.bool()? })
+}
+
+fn put_track(track: &ProgressTrack, w: &mut Writer) {
+    w.opt(&track.token, |w, token| w.str(token));
+    w.opt(&track.raw, |w, raw| w.i64(*raw));
+    w.opt(&track.gain, |w, gain| w.i64(*gain));
+    w.bool(track.contiguous);
+}
+
+fn track_of(r: &mut Reader<'_>) -> Result<ProgressTrack, CodecError> {
+    Ok(ProgressTrack { token: r.opt(|r| Ok(r.str()?.to_string()))?, raw: r.opt(|r| r.i64())?, gain: r.opt(|r| r.i64())?, contiguous: r.bool()? })
 }
 
 fn columns() -> Vec<Column> {
@@ -164,14 +195,19 @@ impl Focuses {
             fields: [focus("current"), focus("continuous"), focus("progress"), focus("paused"), focus("completed_count"), fold::column(TableId::CompletedFocuses, "token")],
             rows: HashMap::new(),
             done: BTreeMap::new(),
-            dated: HashMap::new(),
-            track: HashMap::new(),
+            dated: Kept::new(),
+            track: Kept::new(),
             emitted: BTreeMap::new(),
             looked: HashMap::new(),
             stale: true,
             refused: None,
             seen: u64::MAX,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.opt(&self.refused, |w, why| w.str(why)))
     }
 
     fn reset(&mut self) {
@@ -189,11 +225,17 @@ impl Focuses {
 
     fn refuse(&mut self, why: String) {
         self.stale = true;
-        for dated in self.dated.values_mut() {
-            dated.contiguous = false;
+        let dated: Vec<u32> = self.dated.iter().filter(|(_, dated)| dated.contiguous).map(|(&id, _)| id).collect();
+        for id in dated {
+            if let Some(dated) = self.dated.get_mut(&id) {
+                dated.contiguous = false;
+            }
         }
-        for track in self.track.values_mut() {
-            track.contiguous = false;
+        let tracked: Vec<u32> = self.track.iter().filter(|(_, track)| track.contiguous).map(|(&id, _)| id).collect();
+        for id in tracked {
+            if let Some(track) = self.track.get_mut(&id) {
+                track.contiguous = false;
+            }
         }
         if self.refused.as_deref() == Some(why.as_str()) {
             return;
@@ -238,7 +280,7 @@ impl Focuses {
         };
         let token = row.current.as_ref().and_then(Option::as_deref);
         let raw = row.progress;
-        let entry = self.track.entry(id).or_default();
+        let entry = self.track.get_or_insert_with(id, ProgressTrack::default);
         let same_focus = token.is_some() && entry.token.as_deref() == token;
         if !same_focus || !entry.contiguous {
             entry.token = token.map(str::to_owned);
@@ -311,7 +353,7 @@ impl Focuses {
         let range = (u128::from(id) << 32)..(u128::from(id) + 1) << 32;
         let listed: Vec<(u32, &String)> = self.done.range(range).map(|(&key, token)| (key as u32, token)).collect();
         let whole = row.and_then(|row| row.count).is_some_and(|count| usize::try_from(count).ok() == Some(listed.len())) && listed.iter().enumerate().all(|(at, (ordinal, token))| *ordinal as usize == at && !token.is_empty());
-        let dated = self.dated.entry(id).or_default();
+        let dated = self.dated.get_or_insert_with(id, Dated::default);
         if !whole {
             dated.whole = false;
             dated.contiguous = false;
@@ -460,14 +502,15 @@ impl Fold for Focuses {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.dated.settle();
+        self.track.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
+        self.dated.settle();
+        self.track.settle();
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -480,5 +523,34 @@ impl Fold for Focuses {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.dated.export(DATED, out, put_dated) && self.track.export(TRACK, out, put_track)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, DATED, TRACK])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the national focuses' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("national focuses' fields", bytes, |r| r.opt(|r| Ok(r.str()?.to_string())))?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        for (slot, ordinal) in self.shown.ids() {
+            self.emitted.entry(slot).or_default().insert(ordinal);
+        }
+        self.dated.import(DATED, records, dated_of)?;
+        self.track.import(TRACK, records, track_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let dated = self.dated.changed(DATED, out, put_dated);
+        let track = self.track.changed(TRACK, out, put_track);
+        scalars && shown && dated && track
     }
 }

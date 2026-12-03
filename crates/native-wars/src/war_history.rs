@@ -3,15 +3,17 @@ use std::sync::Arc;
 
 use dataset::definitions::{LEXICON, Lexicon, NamingLook};
 use dataset::fold::{self, Dataset, Facts, Fold, Holder, Holders, Hour, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Arg, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
-use game_model::war_overview::{self, Capitulated, Capitulations, GoalCountry, NameArguments, NameKeys, WarGoal};
+use game_model::war_overview::{self, Capitulated, GoalCountry, NameArguments, NameKeys, WarGoal};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, Codec, CodecError, Column, Reader as WireReader, RowKey, Writer};
 use widget_core::{Fixed, Text, TextValue, Value};
 
+use crate::casualty_totals::{hour_of, number_of, one_record};
 use crate::contributions::WAR;
 use crate::war_view::{self, Follow, Reader, RelationKey, Seen, War, WarId};
 
@@ -150,7 +152,7 @@ pub struct Watch {
 impl Watch {
     pub fn hour(&mut self, at: &Hour<'_>) -> Result<Seen, String> {
         if at.fresh {
-            self.follow = Follow::default();
+            self.follow.restart();
         }
         match self.reader.read(at) {
             Ok(read) => Ok(self.follow.see(read, at.hour)),
@@ -162,7 +164,27 @@ impl Watch {
     }
 
     pub fn gap(&mut self) {
-        self.follow = Follow::default();
+        self.follow.restart();
+    }
+
+    pub fn parts(first: u8) -> [u8; 2] {
+        Follow::parts(first)
+    }
+
+    pub fn settle(&mut self) {
+        self.follow.settle();
+    }
+
+    pub fn export(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.follow.export(first, out)
+    }
+
+    pub fn import(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.follow.import(first, records)
+    }
+
+    pub fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.follow.changed(first, out)
     }
 
     pub fn canonical(&self) -> usize {
@@ -178,7 +200,19 @@ fn sides(war: &War) -> [(i64, &[u32]); 2] {
 pub struct WarParticipants {
     out: HistoryOut,
     watch: Watch,
-    placed: BTreeMap<u64, (u64, i64)>,
+    placed: Kept<u64, (u64, i64)>,
+}
+
+const PLACED_PART: u8 = handover::OWN;
+const PARTICIPANTS_WATCH_PART: u8 = handover::OWN + 1;
+
+fn put_placed(placed: &(u64, i64), w: &mut Writer) {
+    w.u64(placed.0);
+    w.i64(placed.1);
+}
+
+fn placed_of(r: &mut WireReader<'_>) -> Result<(u64, i64), CodecError> {
+    Ok((r.u64()?, r.i64()?))
 }
 
 impl WarParticipants {
@@ -204,14 +238,22 @@ impl Stream for WarParticipants {
                 }
             }
         }
-        for &gone in self.placed.keys().filter(|key| !next.contains_key(key)) {
-            self.out.absent(gone);
+        let gone: Vec<u64> = self.placed.keys().filter(|key| !next.contains_key(key)).copied().collect();
+        for &key in &gone {
+            self.out.absent(key);
         }
         for (&key, &(war, side)) in &next {
             let began = !was_dark && self.placed.get(&key) != Some(&(war, side));
             self.out.present(key, war, side, began);
         }
-        self.placed = next;
+        for key in gone {
+            self.placed.remove(&key);
+        }
+        for (key, placed) in next {
+            if self.placed.get(&key) != Some(&placed) {
+                self.placed.insert(key, placed);
+            }
+        }
     }
 
     fn gap(&mut self, hour: i32, reason: &str) {
@@ -221,11 +263,33 @@ impl Stream for WarParticipants {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.placed.settle();
+        self.watch.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::HISTORY, out) && self.placed.export(PLACED_PART, out, put_placed) && self.watch.export(PARTICIPANTS_WATCH_PART, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let mut parts = vec![handover::HISTORY, PLACED_PART];
+        parts.extend(Watch::parts(PARTICIPANTS_WATCH_PART));
+        handover::claimed(records, &parts)?;
+        self.out.import(handover::HISTORY, records)?;
+        self.placed.import(PLACED_PART, records, placed_of)?;
+        self.watch.import(PARTICIPANTS_WATCH_PART, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let history = self.out.changed(handover::HISTORY, out);
+        let placed = self.placed.changed(PLACED_PART, out, put_placed);
+        let watch = self.watch.changed(PARTICIPANTS_WATCH_PART, out);
+        history && placed && watch
     }
 }
 
@@ -287,11 +351,131 @@ const NAMING_TABLES: [(usize, TableId); 10] = [
 #[derive(Clone, PartialEq, Eq)]
 struct Named {
     representative: Option<RelationKey>,
-    allied: [Result<bool, &'static str>; 2],
+    allied: [Result<bool, Arc<str>>; 2],
     label: TextValue,
 }
 
 type Identity = (u32, Arc<str>);
+
+#[derive(Default)]
+struct Capitulations {
+    since: Kept<u32, (u32, Arc<str>, i32)>,
+    seen: Kept<(u32, i32), Vec<Arc<str>>>,
+}
+
+impl Capitulations {
+    fn forget_identities(&mut self) {
+        self.since.clear();
+    }
+
+    fn identities(&mut self, held: impl IntoIterator<Item = (u32, Identity)>, hour: i32, restart: bool) {
+        let held: HashMap<u32, Identity> = held.into_iter().collect();
+        self.since.retain(|raw, _| held.contains_key(raw));
+        for (raw, (slot, key)) in held {
+            if !restart && self.since.get(&raw).is_some_and(|(held_slot, held_key, _)| *held_slot == slot && *held_key == key) {
+                continue;
+            }
+            let next = (slot, key, hour);
+            if self.since.get(&raw) != Some(&next) {
+                self.since.insert(raw, next);
+            }
+        }
+    }
+
+    fn see(&mut self, raw: u32, capitulated: i32, hour: i32) -> Capitulated<Identity> {
+        let Some((slot, key, since)) = self.since.get(&raw).cloned() else { return Capitulated::Unknown };
+        if capitulated < since || capitulated > hour {
+            return Capitulated::Unobserved;
+        }
+        if self.seen.get(&(slot, capitulated)).is_some_and(|keys| keys.contains(&key)) {
+            return Capitulated::Again;
+        }
+        self.seen.get_or_insert_with((slot, capitulated), Vec::new).push(Arc::clone(&key));
+        Capitulated::New((slot, key), capitulated)
+    }
+
+    fn settle(&mut self) {
+        self.since.settle();
+        self.seen.settle();
+    }
+}
+
+const LABELS_FIELDS_PART: u8 = handover::OWN;
+const LABELS_WATCH_PART: u8 = handover::OWN + 1;
+const NAMED_PART: u8 = handover::OWN + 3;
+const SPANS_PART: u8 = handover::OWN + 4;
+const SINCE_PART: u8 = handover::OWN + 5;
+const SEEN_PART: u8 = handover::OWN + 6;
+const ROWS_PART: u8 = handover::OWN + 7;
+
+fn put_named(named: &Named, w: &mut Writer) {
+    w.opt(&named.representative, |w, &key| key.put(w));
+    for allied in &named.allied {
+        match allied {
+            Ok(allied) => {
+                w.u8(0);
+                w.bool(*allied);
+            }
+            Err(why) => {
+                w.u8(1);
+                w.str(why);
+            }
+        }
+    }
+    named.label.encode(w);
+}
+
+fn allied_of(r: &mut WireReader<'_>) -> Result<Result<bool, Arc<str>>, CodecError> {
+    Ok(match r.u8()? {
+        0 => Ok(r.bool()?),
+        1 => Err(r.str()?),
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn named_of(r: &mut WireReader<'_>) -> Result<Named, CodecError> {
+    let representative = r.opt(|r| <RelationKey as StateKey>::take(r))?;
+    let allied = [allied_of(r)?, allied_of(r)?];
+    Ok(Named { representative, allied, label: TextValue::decode(r)? })
+}
+
+fn put_spans(spans: &BTreeMap<u32, Vec<(i32, i32)>>, w: &mut Writer) {
+    w.usize(spans.len());
+    for (&slot, runs) in spans {
+        w.u64(u64::from(slot));
+        w.list(runs, |w, &(first, last)| {
+            w.i64(i64::from(first));
+            w.i64(i64::from(last));
+        });
+    }
+}
+
+fn spans_of(r: &mut WireReader<'_>) -> Result<BTreeMap<u32, Vec<(i32, i32)>>, CodecError> {
+    let mut spans = BTreeMap::new();
+    for _ in 0..r.usize()? {
+        let slot = number_of(r)?;
+        spans.insert(slot, r.list(|r| Ok((hour_of(r)?, hour_of(r)?)))?);
+    }
+    Ok(spans)
+}
+
+fn put_since(since: &(u32, Arc<str>, i32), w: &mut Writer) {
+    w.u64(u64::from(since.0));
+    w.str(&since.1);
+    w.i64(i64::from(since.2));
+}
+
+fn since_of(r: &mut WireReader<'_>) -> Result<(u32, Arc<str>, i32), CodecError> {
+    Ok((number_of(r)?, r.str()?, hour_of(r)?))
+}
+
+fn put_keys(keys: &Vec<Arc<str>>, w: &mut Writer) {
+    w.list(keys, |w, key| w.str(key));
+}
+
+fn keys_of(r: &mut WireReader<'_>) -> Result<Vec<Arc<str>>, CodecError> {
+    r.list(|r| r.str())
+}
 
 pub struct WarLabels {
     shown: Shown<u64>,
@@ -300,11 +484,13 @@ pub struct WarLabels {
     lexicon: Lexicon,
     names: Arc<dataset::Names>,
     definitions: Arc<dataset::definitions::Definitions>,
-    named: HashMap<WarId, Named>,
-    spans: HashMap<WarId, HashMap<u32, Vec<(i32, i32)>>>,
-    capitulations: Capitulations<Identity>,
+    named: Kept<WarId, Named>,
+    spans: Kept<WarId, BTreeMap<u32, Vec<(i32, i32)>>>,
+    capitulations: Capitulations,
     capitulation_ids: HashMap<String, u64>,
+    capitulation_rows: Kept<u64, Arc<str>>,
     previous: Option<i32>,
+    told: Scalars,
 }
 
 fn columns() -> Vec<Column> {
@@ -333,12 +519,26 @@ impl WarLabels {
             lexicon: Lexicon::default(),
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
-            named: HashMap::new(),
-            spans: HashMap::new(),
+            named: Kept::new(),
+            spans: Kept::new(),
             capitulations: Capitulations::default(),
             capitulation_ids: HashMap::new(),
+            capitulation_rows: Kept::new(),
             previous: None,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.opt(&self.previous, |w, &hour| w.i64(i64::from(hour))))
+    }
+
+    fn settle_kept(&mut self) {
+        self.watch.settle();
+        self.named.settle();
+        self.spans.settle();
+        self.capitulations.settle();
+        self.capitulation_rows.settle();
     }
 
     fn tag(held: &Holders, slot: u32) -> Result<&str, String> {
@@ -515,6 +715,7 @@ impl WarLabels {
             let (instigator, defender, _) = war_overview::naming_sides(&world.relations[&pair]);
             [world.allied(view, Some(view), instigator), world.allied(view, Some(view), defender)]
         });
+        let allied = allied.map(|allied| allied.map_err(Arc::<str>::from));
         if quiet && let Some(held) = self.named.get(&war.id).filter(|held| held.representative == representative && held.allied == allied) {
             return held.label.clone();
         }
@@ -522,7 +723,10 @@ impl WarLabels {
             Ok(name) => Text::new(name).map_or_else(|_| TextValue::NotRecorded(reason("The recording's war name is empty")), TextValue::Known),
             Err(why) => TextValue::NotRecorded(reason(&why)),
         };
-        self.named.insert(war.id, Named { representative, allied, label: label.clone() });
+        let named = Named { representative, allied, label: label.clone() };
+        if self.named.get(&war.id) != Some(&named) {
+            self.named.insert(war.id, named);
+        }
         label
     }
 
@@ -555,7 +759,7 @@ impl WarLabels {
 
     fn follow_spans(&mut self, seen: &Seen, hour: i32) {
         for war in &seen.wars {
-            let spans = self.spans.entry(war.id).or_default();
+            let spans = self.spans.get_or_insert_with(war.id, BTreeMap::new);
             for (_, members) in sides(war) {
                 for &slot in members {
                     let runs = spans.entry(slot).or_default();
@@ -607,6 +811,9 @@ impl WarLabels {
                 let row = format!("c:{}:{key}@{hour}", war.text());
                 let next = self.capitulation_ids.len() as u64;
                 let id = *self.capitulation_ids.entry(row.clone()).or_insert(next);
+                if id == next {
+                    self.capitulation_rows.insert(id, Arc::from(row.as_str()));
+                }
                 let mut cells = vec![text(CAPITULATION_ROW), text(&war.text()), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty];
                 cells.extend(country.cells.iter().cloned());
                 cells.push(integer(slot));
@@ -643,6 +850,8 @@ impl Fold for WarLabels {
                 for war in &seen.wars {
                     self.war_row(at, &seen, war, quiet);
                 }
+                let open: HashSet<WarId> = seen.wars.iter().map(|war| war.id).collect();
+                self.named.retain(|war, _| open.contains(war));
                 self.capitulations(at, &seen);
                 self.previous = Some(at.hour);
             }
@@ -657,12 +866,14 @@ impl Fold for WarLabels {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.settle_kept();
         self.shown.settle()
 
     }
@@ -677,5 +888,48 @@ impl Fold for WarLabels {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(LABELS_FIELDS_PART, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out)
+            && self.watch.export(LABELS_WATCH_PART, out)
+            && self.named.export(NAMED_PART, out, put_named)
+            && self.spans.export(SPANS_PART, out, put_spans)
+            && self.capitulations.since.export(SINCE_PART, out, put_since)
+            && self.capitulations.seen.export(SEEN_PART, out, put_keys)
+            && self.capitulation_rows.export(ROWS_PART, out, |row, w| w.str(row))
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let mut parts = vec![handover::SHOWN, LABELS_FIELDS_PART, NAMED_PART, SPANS_PART, SINCE_PART, SEEN_PART, ROWS_PART];
+        parts.extend(Watch::parts(LABELS_WATCH_PART));
+        handover::claimed(records, &parts)?;
+        self.previous = one_record(records, LABELS_FIELDS_PART, "war labels' fields", |r| r.opt(hour_of))?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.watch.import(LABELS_WATCH_PART, records)?;
+        self.named.import(NAMED_PART, records, named_of)?;
+        self.spans.import(SPANS_PART, records, spans_of)?;
+        self.capitulations.since.import(SINCE_PART, records, since_of)?;
+        self.capitulations.seen.import(SEEN_PART, records, keys_of)?;
+        self.capitulation_rows.import(ROWS_PART, records, |r| r.str())?;
+        self.capitulation_ids = self.capitulation_rows.iter().map(|(&id, row)| (row.to_string(), id)).collect();
+        if self.capitulation_ids.len() != self.capitulation_rows.len() || self.capitulation_rows.keys().enumerate().any(|(at, &id)| id != at as u64) {
+            return Err("the handed-over capitulation rows are not numbered from zero without a gap, each once".to_owned());
+        }
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(LABELS_FIELDS_PART, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let watch = self.watch.changed(LABELS_WATCH_PART, out);
+        let named = self.named.changed(NAMED_PART, out, put_named);
+        let spans = self.spans.changed(SPANS_PART, out, put_spans);
+        let since = self.capitulations.since.changed(SINCE_PART, out, put_since);
+        let seen = self.capitulations.seen.changed(SEEN_PART, out, put_keys);
+        let rows = self.capitulation_rows.changed(ROWS_PART, out, |row, w| w.str(row));
+        scalars && shown && watch && named && spans && since && seen && rows
     }
 }

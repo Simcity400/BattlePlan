@@ -2,15 +2,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::war_overview::{self, LEND_LEASE_FACTORS, LEND_LEASE_SECTION, Ledger, LedgerGap};
 use game_model::war_participation::{DeliveryHistory, Scores};
 use replay_data::rows::TableId;
 use replay_data::war_participation::{self as derive, Factors};
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader as WireReader, RowKey, Writer};
 use widget_core::{Fixed, Format, Text, TextValue, Value};
 
+use crate::casualty_totals::{number_of, one_record, put_why, why_of};
 use crate::war_view::{self, Follow, Reader, Seen, War, WarId};
 
 pub const WAR: ColumnSpec = ColumnSpec::new(
@@ -171,11 +173,27 @@ pub struct WarContributions {
     shown: Shown<(u64, u32)>,
     reader: Reader,
     follow: Follow,
-    active_wars: HashMap<WarId, Vec<(u64, u32)>>,
+    active_wars: Kept<WarId, Vec<(u64, u32)>>,
     factors: Result<Factors, String>,
     participation: [usize; 12],
     history: [usize; 4],
     refused: Option<String>,
+    told: Scalars,
+}
+
+const FIELDS_PART: u8 = handover::OWN;
+const ACTIVE_PART: u8 = handover::OWN + 1;
+const FOLLOW_PART: u8 = handover::OWN + 2;
+
+fn put_rows(ids: &Vec<(u64, u32)>, w: &mut Writer) {
+    w.list(ids, |w, &(war, slot)| {
+        w.u64(war);
+        w.u64(u64::from(slot));
+    });
+}
+
+fn rows_of(r: &mut WireReader<'_>) -> Result<Vec<(u64, u32)>, CodecError> {
+    r.list(|r| Ok((r.u64()?, number_of(r)?)))
 }
 
 impl WarContributions {
@@ -184,21 +202,27 @@ impl WarContributions {
             shown: Shown::new(table_columns()),
             reader: Reader::default(),
             follow: Follow::default(),
-            active_wars: HashMap::new(),
+            active_wars: Kept::new(),
             factors: factors(facts),
             participation: PARTICIPATION_COLUMNS.map(|name| fold::column(TableId::WarParticipation, name)),
             history: HISTORY_COLUMNS.map(|name| fold::column(TableId::WarLendLeaseHistories, name)),
             refused: None,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| put_why(&self.refused, w))
     }
 
     fn end_all_active(&mut self) {
         let inactive = integer(0);
-        for (_, ids) in self.active_wars.drain() {
-            for id in ids {
+        for (_, ids) in self.active_wars.iter() {
+            for &id in ids {
                 self.shown.set_cell(id, ACTIVE_COL, inactive.clone());
             }
         }
+        self.active_wars.clear();
     }
 
     fn refuse(&mut self, why: String) {
@@ -367,7 +391,7 @@ fn measure_cells((s, share): (Scores, i64)) -> [Cell; 12] {
 impl Fold for WarContributions {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.follow = Follow::default();
+            self.follow.restart();
             self.end_all_active();
         }
         let read = match self.reader.read(at) {
@@ -387,36 +411,45 @@ impl Fold for WarContributions {
         let held = at.holders();
         let next_active = self.rows(&seen, &inputs, held, at.hour);
         let inactive = integer(0);
-        for (war_id, old_ids) in std::mem::take(&mut self.active_wars) {
-            if let Some(current_ids) = next_active.get(&war_id) {
-                for id in old_ids {
+        for (war_id, old_ids) in self.active_wars.iter() {
+            if let Some(current_ids) = next_active.get(war_id) {
+                for &id in old_ids {
                     if !current_ids.contains(&id) {
                         self.shown.remove(id);
                     }
                 }
             } else {
-                for id in old_ids {
+                for &id in old_ids {
                     self.shown.set_cell(id, ACTIVE_COL, inactive.clone());
                 }
             }
         }
-        self.active_wars = next_active;
+        self.active_wars.retain(|war_id, _| next_active.contains_key(war_id));
+        for (war_id, ids) in next_active {
+            if self.active_wars.get(&war_id) != Some(&ids) {
+                self.active_wars.insert(war_id, ids);
+            }
+        }
         self.shown.populate(Population { refused: held.holding().unresolved().map(|why| reason(&why)), unplaced: 0, breakdown: None });
     }
 
     fn gap(&mut self, why: &str) {
-        self.follow = Follow::default();
+        self.follow.restart();
         self.end_all_active();
         self.refuse(why.to_owned());
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.active_wars.settle();
+        self.follow.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.active_wars.settle();
+        self.follow.settle();
         self.shown.settle()
 
     }
@@ -431,5 +464,29 @@ impl Fold for WarContributions {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.active_wars.export(ACTIVE_PART, out, put_rows) && self.follow.export(FOLLOW_PART, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let mut parts = vec![handover::SHOWN, FIELDS_PART, ACTIVE_PART];
+        parts.extend(Follow::parts(FOLLOW_PART));
+        handover::claimed(records, &parts)?;
+        self.refused = one_record(records, FIELDS_PART, "war contributions' fields", why_of)?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.active_wars.import(ACTIVE_PART, records, rows_of)?;
+        self.follow.import(FOLLOW_PART, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let active = self.active_wars.changed(ACTIVE_PART, out, put_rows);
+        let follow = self.follow.changed(FOLLOW_PART, out);
+        scalars && shown && active && follow
     }
 }

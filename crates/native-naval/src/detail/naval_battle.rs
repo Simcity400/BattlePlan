@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::chart_read::Source;
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept};
 use dataset::log::{Amendment, Birth, Child, Filter, IndexAdd, LogOut, Occurrence};
 use dataset::log_read::{self, Ask, Page};
 use dataset::rows::reason;
@@ -16,7 +17,7 @@ use game_model::naval_battle::{
     encode_fleet_side,
 };
 use replay_data::rows::{NavalCombatSideDetails, NavalResultObservationRow, Recorded, SunkShipEntry, TableId};
-use widget_core::model::{Cell, RowKey};
+use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Text, TextValue};
 
 use crate::sinkings_log;
@@ -45,7 +46,7 @@ const NO_PROVINCE_OR_ROSTER: &str = "Fleet identities not recorded";
 
 pub static BATTLE_DETAILS: Descriptor = Descriptor {
     name: "naval.battle-details",
-    version: 1,
+    version: 2,
     title: "Naval battle details",
     shape: Shape::Log,
     key: "One occurrence per live naval combat incarnation or standalone naval result per stretch, with dated course, country, fleet-roster and named-ship children",
@@ -62,7 +63,7 @@ pub static BATTLE_DETAILS: Descriptor = Descriptor {
         ColumnSpec::new("status", CellKind::Text, "Battle status: Ongoing, Attacker won, Defender won, or Ended"),
         ColumnSpec::new("attackers", CellKind::Text, "Encoded attacker canonical country slots and missing reason"),
         ColumnSpec::new("defenders", CellKind::Text, "Encoded defender canonical country slots and missing reason"),
-        ColumnSpec::new("ship_read", CellKind::Value, "Latest hour at or after battle start where SunkShips was complete"),
+        ColumnSpec::new("ship_read", CellKind::Value, "First hour at or after battle start where SunkShips was complete; set once, empty until then"),
     ],
     cadence: Cadence::Hourly,
     content: true,
@@ -362,6 +363,7 @@ fn ship_child(hour: i32, sink_hour: i32, name: Option<&str>, class_name: Option<
     Child { hour, cells }
 }
 
+#[derive(Clone, PartialEq)]
 struct TrackedNaval {
     key: NavalBattleKey,
     born: i32,
@@ -413,6 +415,279 @@ impl TrackedNaval {
     }
 }
 
+const SCALARS: u8 = handover::OWN;
+const LIVE_IDS: u8 = handover::OWN + 1;
+const RESULT_IDS: u8 = handover::OWN + 2;
+const BATTLES: u8 = handover::OWN + 3;
+const ACTIVE_LIVE: u8 = handover::OWN + 4;
+const SEEN_SINKINGS: u8 = handover::OWN + 5;
+const EMITTED_SHIPS: u8 = handover::OWN + 6;
+
+type ShipKey = (u64, i32, u32, u64);
+
+fn put_i32(w: &mut Writer, value: &i32) {
+    w.i64(i64::from(*value));
+}
+
+fn i32_read(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_u32(w: &mut Writer, value: &u32) {
+    w.u64(u64::from(*value));
+}
+
+fn u32_read(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_u64(w: &mut Writer, value: &u64) {
+    w.u64(*value);
+}
+
+fn string_read(r: &mut Reader<'_>) -> Result<String, CodecError> {
+    Ok(r.str()?.to_string())
+}
+
+fn put_pair(w: &mut Writer, pair: &[Option<u32>; 2]) {
+    w.opt(&pair[0], put_u32);
+    w.opt(&pair[1], put_u32);
+}
+
+fn pair_read(r: &mut Reader<'_>) -> Result<[Option<u32>; 2], CodecError> {
+    Ok([r.opt(u32_read)?, r.opt(u32_read)?])
+}
+
+fn put_ic(w: &mut Writer, ic: &[Option<i64>; 2]) {
+    w.opt(&ic[0], |w, value| w.i64(*value));
+    w.opt(&ic[1], |w, value| w.i64(*value));
+}
+
+fn ic_read(r: &mut Reader<'_>) -> Result<[Option<i64>; 2], CodecError> {
+    Ok([r.opt(|r| r.i64())?, r.opt(|r| r.i64())?])
+}
+
+fn put_status(w: &mut Writer, status: NavalBattleStatus) {
+    w.u8(match status {
+        NavalBattleStatus::Ongoing => 0,
+        NavalBattleStatus::AttackerWon => 1,
+        NavalBattleStatus::DefenderWon => 2,
+        NavalBattleStatus::Unknown => 3,
+    });
+}
+
+fn status_read(r: &mut Reader<'_>) -> Result<NavalBattleStatus, CodecError> {
+    Ok(match r.u8()? {
+        0 => NavalBattleStatus::Ongoing,
+        1 => NavalBattleStatus::AttackerWon,
+        2 => NavalBattleStatus::DefenderWon,
+        3 => NavalBattleStatus::Unknown,
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn put_sides(w: &mut Writer, countries: &[Vec<u32>; 2], missing: &[Option<String>; 2]) {
+    for side in [0, 1] {
+        w.list(&countries[side], put_u32);
+        w.opt(&missing[side], |w, why| w.str(why));
+    }
+}
+
+fn sides_read(r: &mut Reader<'_>) -> Result<([Vec<u32>; 2], [Option<String>; 2]), CodecError> {
+    let attacker = (r.list(u32_read)?, r.opt(string_read)?);
+    let defender = (r.list(u32_read)?, r.opt(string_read)?);
+    Ok(([attacker.0, defender.0], [attacker.1, defender.1]))
+}
+
+fn put_course(w: &mut Writer, course: &CourseSnapshot) {
+    put_status(w, course.status);
+    w.bool(course.resulted);
+    put_pair(w, &course.ships);
+    put_pair(w, &course.convoys);
+    put_pair(w, &course.ships_sunk);
+    put_pair(w, &course.convoys_sunk);
+    put_ic(w, &course.ic);
+}
+
+fn course_read(r: &mut Reader<'_>) -> Result<CourseSnapshot, CodecError> {
+    Ok(CourseSnapshot {
+        status: status_read(r)?,
+        resulted: r.bool()?,
+        ships: pair_read(r)?,
+        convoys: pair_read(r)?,
+        ships_sunk: pair_read(r)?,
+        convoys_sunk: pair_read(r)?,
+        ic: ic_read(r)?,
+    })
+}
+
+fn put_fleets(w: &mut Writer, fleets: &[NavalFleetSide; 2]) {
+    for side in fleets {
+        w.list(&side.names, |w, name| w.str(name));
+        w.opt(&side.unknown, |w, why| w.str(why));
+    }
+}
+
+fn fleets_read(r: &mut Reader<'_>) -> Result<[NavalFleetSide; 2], CodecError> {
+    let attacker = NavalFleetSide { names: r.list(string_read)?, unknown: r.opt(string_read)? };
+    let defender = NavalFleetSide { names: r.list(string_read)?, unknown: r.opt(string_read)? };
+    Ok([attacker, defender])
+}
+
+fn put_cells(w: &mut Writer, cells: &[Cell]) {
+    w.list(cells, |w, cell| cell.encode(w));
+}
+
+fn cells_read(r: &mut Reader<'_>) -> Result<Vec<Cell>, CodecError> {
+    r.list(Cell::decode)
+}
+
+fn put_battle(state: &TrackedNaval, w: &mut Writer) {
+    match state.key {
+        NavalBattleKey::Live { combat, first_hour } => {
+            w.u8(0);
+            w.u64(combat);
+            put_i32(w, &first_hour);
+        }
+        NavalBattleKey::Result { id } => {
+            w.u8(1);
+            w.u64(id);
+        }
+    }
+    put_i32(w, &state.born);
+    put_i32(w, &state.start_hour);
+    w.opt(&state.end_hour, put_i32);
+    w.bool(state.end_seen);
+    w.opt(&state.province, put_u32);
+    w.bool(state.port_strike);
+    put_status(w, state.status);
+    w.opt(&state.result_id, put_u64);
+    put_sides(w, &state.countries, &state.countries_missing);
+    put_pair(w, &state.ships);
+    put_pair(w, &state.convoys);
+    put_pair(w, &state.sunk);
+    put_pair(w, &state.convoys_sunk);
+    w.usize(state.lost_members.len());
+    for (member, cost) in &state.lost_members {
+        w.uv(*member);
+        w.opt(cost, |w, cost| w.i64(*cost));
+    }
+    put_ic(w, &state.ic);
+    w.opt(&state.ship_read, put_i32);
+    w.usize(state.source_combats.len());
+    for (combat, (start, end)) in &state.source_combats {
+        w.u64(*combat);
+        put_i32(w, start);
+        put_i32(w, end);
+    }
+    for set in [&state.desired_combats, &state.desired_results, &state.indexed_combats, &state.indexed_results] {
+        w.usize(set.len());
+        set.iter().for_each(|value| put_u64(w, value));
+    }
+    w.opt(&state.last_course, put_course);
+    w.opt(&state.last_who, |w, who| put_sides(w, &who.countries, &who.missing));
+    w.opt(&state.last_fleets, put_fleets);
+    w.list(&state.pending_children, |w, child| {
+        put_i32(w, &child.hour);
+        put_cells(w, &child.cells);
+    });
+    w.opt(&state.last_cells, |w, cells| put_cells(w, cells));
+}
+
+fn battle_of(r: &mut Reader<'_>) -> Result<TrackedNaval, CodecError> {
+    let key = match r.u8()? {
+        0 => NavalBattleKey::Live { combat: r.u64()?, first_hour: i32_read(r)? },
+        1 => NavalBattleKey::Result { id: r.u64()? },
+        tag => return Err(CodecError::BadTag(tag)),
+    };
+    let born = i32_read(r)?;
+    let start_hour = i32_read(r)?;
+    let end_hour = r.opt(i32_read)?;
+    let end_seen = r.bool()?;
+    let province = r.opt(u32_read)?;
+    let port_strike = r.bool()?;
+    let status = status_read(r)?;
+    let result_id = r.opt(|r| r.u64())?;
+    let (countries, countries_missing) = sides_read(r)?;
+    let ships = pair_read(r)?;
+    let convoys = pair_read(r)?;
+    let sunk = pair_read(r)?;
+    let convoys_sunk = pair_read(r)?;
+    let lost_members = r.list(|r| Ok((r.uv()?, r.opt(|r| r.i64())?)))?.into_iter().collect();
+    let ic = ic_read(r)?;
+    let ship_read = r.opt(i32_read)?;
+    let source_combats = r.list(|r| Ok((r.u64()?, (i32_read(r)?, i32_read(r)?))))?.into_iter().collect();
+    let desired_combats = r.list(|r| r.u64())?.into_iter().collect();
+    let desired_results = r.list(|r| r.u64())?.into_iter().collect();
+    let indexed_combats = r.list(|r| r.u64())?.into_iter().collect();
+    let indexed_results = r.list(|r| r.u64())?.into_iter().collect();
+    let last_course = r.opt(course_read)?;
+    let last_who = r.opt(|r| sides_read(r).map(|(countries, missing)| WhoSnapshot { countries, missing }))?;
+    let last_fleets = r.opt(fleets_read)?;
+    let pending_children = r.list(|r| Ok(Child { hour: i32_read(r)?, cells: cells_read(r)? }))?;
+    let last_cells = r.opt(cells_read)?;
+    Ok(TrackedNaval {
+        key,
+        born,
+        start_hour,
+        end_hour,
+        end_seen,
+        province,
+        port_strike,
+        status,
+        result_id,
+        countries,
+        countries_missing,
+        ships,
+        convoys,
+        sunk,
+        convoys_sunk,
+        lost_members,
+        ic,
+        ship_read,
+        source_combats,
+        desired_combats,
+        desired_results,
+        indexed_combats,
+        indexed_results,
+        last_course,
+        last_who,
+        last_fleets,
+        pending_children,
+        last_cells,
+    })
+}
+
+fn put_id(id: &u64, w: &mut Writer) {
+    w.u64(*id);
+}
+
+fn id_of(r: &mut Reader<'_>) -> Result<u64, CodecError> {
+    r.u64()
+}
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
+}
+
+fn put_sinkings(sinkings: &Vec<SunkShipEntry>, w: &mut Writer) {
+    w.list(sinkings, crate::sunk_classes::put_sunk);
+}
+
+fn sinkings_of(r: &mut Reader<'_>) -> Result<Vec<SunkShipEntry>, CodecError> {
+    r.list(crate::sunk_classes::sunk_of)
+}
+
+fn put_ship_names(names: &Vec<Vec<u8>>, w: &mut Writer) {
+    w.list(names, |w, name| w.list(name, |w, byte| w.u8(*byte)));
+}
+
+fn ship_names_of(r: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, CodecError> {
+    r.list(|r| r.list(|r| r.u8()))
+}
+
 struct NavalBattleDetailsFold {
     out: LogOut,
     names: Arc<Names>,
@@ -420,12 +695,15 @@ struct NavalBattleDetailsFold {
     lexicon: Lexicon,
     fields: Fields,
     next_id: u64,
-    live_ids: HashMap<(u64, i32), u64>,
-    result_ids: HashMap<u64, u64>,
-    battles: BTreeMap<u64, TrackedNaval>,
-    active_live: BTreeSet<(u64, i32)>,
-    seen_sinkings: HashMap<i32, Vec<SunkShipEntry>>,
-    emitted_ships: BTreeSet<(u64, i32, Vec<u8>, u32, u64)>,
+    live_ids: Kept<(u64, i32), u64>,
+    result_ids: Kept<u64, u64>,
+    battles: Kept<u64, TrackedNaval>,
+    active_live: Kept<(u64, i32), ()>,
+    seen_sinkings: Kept<i32, Vec<SunkShipEntry>>,
+    emitted_ships: Kept<ShipKey, Vec<Vec<u8>>>,
+    unread: BTreeSet<u64>,
+    by_combat: HashMap<u64, BTreeSet<u64>>,
+    told: handover::Scalars,
 }
 
 impl NavalBattleDetailsFold {
@@ -437,13 +715,29 @@ impl NavalBattleDetailsFold {
             lexicon: Lexicon::default(),
             fields: Fields::new(),
             next_id: 0,
-            live_ids: HashMap::new(),
-            result_ids: HashMap::new(),
-            battles: BTreeMap::new(),
-            active_live: BTreeSet::new(),
-            seen_sinkings: HashMap::new(),
-            emitted_ships: BTreeSet::new(),
+            live_ids: Kept::new(),
+            result_ids: Kept::new(),
+            battles: Kept::new(),
+            active_live: Kept::new(),
+            seen_sinkings: Kept::new(),
+            emitted_ships: Kept::new(),
+            unread: BTreeSet::new(),
+            by_combat: HashMap::new(),
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.u64(self.next_id))
+    }
+
+    fn settle_kept(&mut self) {
+        self.live_ids.settle();
+        self.result_ids.settle();
+        self.battles.settle();
+        self.active_live.settle();
+        self.seen_sinkings.settle();
+        self.emitted_ships.settle();
     }
 
     fn reset(&mut self) {
@@ -454,6 +748,8 @@ impl NavalBattleDetailsFold {
         self.active_live.clear();
         self.seen_sinkings.clear();
         self.emitted_ships.clear();
+        self.unread.clear();
+        self.by_combat.clear();
         self.lexicon.forget();
     }
 
@@ -681,6 +977,8 @@ impl Stream for NavalBattleDetailsFold {
                     let id = self.next_id;
                     self.next_id += 1;
                     self.live_ids.insert(live_key, id);
+                    self.unread.insert(id);
+                    self.by_combat.entry(combat).or_default().insert(id);
                     let mut desired_combats = BTreeSet::new();
                     desired_combats.insert(combat);
                     self.battles.insert(
@@ -840,12 +1138,12 @@ impl Stream for NavalBattleDetailsFold {
             }
         }
 
-        let ended_live: Vec<(u64, i32)> = self.active_live.difference(&current_live).copied().collect();
+        let ended_live: Vec<(u64, i32)> = self.active_live.keys().filter(|live_key| !current_live.contains(*live_key)).copied().collect();
         for live_key in ended_live {
+            self.active_live.remove(&live_key);
             if let Some(&id) = self.live_ids.get(&live_key)
+                && self.battles.get(&id).is_some_and(|state| state.status == NavalBattleStatus::Ongoing && state.result_id.is_none())
                 && let Some(state) = self.battles.get_mut(&id)
-                && state.status == NavalBattleStatus::Ongoing
-                && state.result_id.is_none()
             {
                 state.status = NavalBattleStatus::Unknown;
                 state.end_seen = true;
@@ -865,7 +1163,11 @@ impl Stream for NavalBattleDetailsFold {
                 touched_ids.insert(id);
             }
         }
-        self.active_live = current_live;
+        for live_key in current_live {
+            if !self.active_live.contains_key(&live_key) {
+                self.active_live.insert(live_key, ());
+            }
+        }
 
         let mut rc_by_result: HashMap<u64, Vec<(u8, u32, u32)>> = HashMap::new();
         if res_countries_in.complete() {
@@ -936,6 +1238,7 @@ impl Stream for NavalBattleDetailsFold {
                 let id = self.next_id;
                 self.next_id += 1;
                 self.result_ids.insert(result_id, id);
+                self.unread.insert(id);
                 let mut desired_results = BTreeSet::new();
                 desired_results.insert(result_id);
                 self.battles.insert(
@@ -1022,6 +1325,7 @@ impl Stream for NavalBattleDetailsFold {
                 if let Some(srcs) = sources_by_result.get(&result_id) {
                     for &(combat, created) in srcs {
                         state.desired_combats.insert(combat);
+                        self.by_combat.entry(combat).or_default().insert(id);
                         state.source_combats.entry(combat).and_modify(|(s, e)| {
                             *s = (*s).min(created);
                             *e = (*e).max(result_hour);
@@ -1076,14 +1380,15 @@ impl Stream for NavalBattleDetailsFold {
             };
             let mut newly_seen = Vec::new();
             for entry in entries {
-                let bucket = self.seen_sinkings.entry(entry.sink_hour).or_default();
-                if !bucket.contains(&entry) {
-                    bucket.push(entry.clone());
+                if !self.seen_sinkings.get(&entry.sink_hour).is_some_and(|bucket| bucket.contains(&entry)) {
+                    self.seen_sinkings.get_or_insert_with(entry.sink_hour, Vec::new).push(entry.clone());
                     newly_seen.push(entry);
                 }
             }
-            for (&id, state) in &mut self.battles {
-                if state.start_hour <= at.hour && state.ship_read.is_none_or(|prev| at.hour > prev) {
+            let reading: Vec<u64> = self.unread.iter().copied().filter(|id| self.battles.get(id).is_some_and(|state| state.start_hour <= at.hour)).collect();
+            for id in reading {
+                self.unread.remove(&id);
+                if let Some(state) = self.battles.get_mut(&id) {
                     state.ship_read = Some(at.hour);
                     touched_ids.insert(id);
                 }
@@ -1095,8 +1400,13 @@ impl Stream for NavalBattleDetailsFold {
                 let ship_name = stored_text(&entry.ship_name, &self.names);
                 let class_name = self.resolve_class_label(&tokens_in, entry.class_token, &entry.class_name);
                 let cause = self.resolve_cause(&tokens_in, entry);
-                for (&id, state) in &mut self.battles {
-                    let matches = match state.key {
+                let matching: Vec<u64> = self
+                    .by_combat
+                    .get(&entry.battle)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| self.battles.get(id).map(|state| (id, state)))
+                    .filter(|(_, state)| match state.key {
                         NavalBattleKey::Live { combat, first_hour } => {
                             combat == entry.battle
                                 && entry.sink_hour >= first_hour
@@ -1106,19 +1416,24 @@ impl Stream for NavalBattleDetailsFold {
                             .source_combats
                             .get(&entry.battle)
                             .is_some_and(|&(s, e)| entry.sink_hour >= s && entry.sink_hour <= e),
-                    };
-                    if matches {
-                        let dedup = (id, entry.sink_hour, entry.ship_name.clone(), entry.victim_country, entry.battle);
-                        if self.emitted_ships.insert(dedup) {
-                            state.pending_children.push(ship_child(
-                                at.hour,
-                                entry.sink_hour,
-                                ship_name.as_deref(),
-                                class_name.as_deref(),
-                                cause.clone(),
-                            ));
-                            touched_ids.insert(id);
-                        }
+                    })
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in matching {
+                    let ship: ShipKey = (id, entry.sink_hour, entry.victim_country, entry.battle);
+                    if self.emitted_ships.get(&ship).is_some_and(|names| names.contains(&entry.ship_name)) {
+                        continue;
+                    }
+                    self.emitted_ships.get_or_insert_with(ship, Vec::new).push(entry.ship_name.clone());
+                    if let Some(state) = self.battles.get_mut(&id) {
+                        state.pending_children.push(ship_child(
+                            at.hour,
+                            entry.sink_hour,
+                            ship_name.as_deref(),
+                            class_name.as_deref(),
+                            cause.clone(),
+                        ));
+                        touched_ids.insert(id);
                     }
                 }
             }
@@ -1136,11 +1451,70 @@ impl Stream for NavalBattleDetailsFold {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out)
+            && self.live_ids.export(LIVE_IDS, out, put_id)
+            && self.result_ids.export(RESULT_IDS, out, put_id)
+            && self.battles.export(BATTLES, out, put_battle)
+            && self.active_live.export(ACTIVE_LIVE, out, put_unit)
+            && self.seen_sinkings.export(SEEN_SINKINGS, out, put_sinkings)
+            && self.emitted_ships.export(EMITTED_SHIPS, out, put_ship_names)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, LIVE_IDS, RESULT_IDS, BATTLES, ACTIVE_LIVE, SEEN_SINKINGS, EMITTED_SHIPS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the naval battle details' loose fields are not one record".to_owned());
+        };
+        self.next_id = handover::read("naval battle details' fields", bytes, |r| r.u64())?;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.live_ids.import(LIVE_IDS, records, id_of)?;
+        self.result_ids.import(RESULT_IDS, records, id_of)?;
+        self.battles.import(BATTLES, records, battle_of)?;
+        self.active_live.import(ACTIVE_LIVE, records, unit_of)?;
+        self.seen_sinkings.import(SEEN_SINKINGS, records, sinkings_of)?;
+        self.emitted_ships.import(EMITTED_SHIPS, records, ship_names_of)?;
+        self.unread.clear();
+        self.by_combat.clear();
+        for (&id, state) in self.battles.iter() {
+            if state.ship_read.is_none() {
+                self.unread.insert(id);
+            }
+            if let NavalBattleKey::Live { combat, .. } = state.key {
+                self.by_combat.entry(combat).or_default().insert(id);
+            }
+            for &combat in state.source_combats.keys() {
+                self.by_combat.entry(combat).or_default().insert(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let live_ids = self.live_ids.changed(LIVE_IDS, out, put_id);
+        let result_ids = self.result_ids.changed(RESULT_IDS, out, put_id);
+        let battles = self.battles.changed(BATTLES, out, put_battle);
+        let active_live = self.active_live.changed(ACTIVE_LIVE, out, put_unit);
+        let seen_sinkings = self.seen_sinkings.changed(SEEN_SINKINGS, out, put_sinkings);
+        let emitted_ships = self.emitted_ships.changed(EMITTED_SHIPS, out, put_ship_names);
+        scalars && log && live_ids && result_ids && battles && active_live && seen_sinkings && emitted_ships
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }
 
