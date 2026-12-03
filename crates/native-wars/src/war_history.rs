@@ -784,7 +784,9 @@ impl WarLabels {
             Some((slot, Arc::from(held.country(slot)?.key.as_str())))
         };
         let capitulated: Vec<(u32, i32)> = if rows.complete() {
-            rows.rows()
+            let mut listed = rows.rows();
+            listed.sort_unstable_by_key(|&(_, key)| key);
+            listed
                 .into_iter()
                 .filter(|&(row, _)| rows.number(f.capitulated, row).is_some_and(|flag| flag != 0))
                 .filter_map(|(row, key)| Some((key as u32, rows.number(f.capitulated_hour, row)? as i32)))
