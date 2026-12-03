@@ -19,6 +19,7 @@ use viewer_gpu::gpu_contract::OUTPUT_FORMAT;
 use viewer_native_gui::native_gui::pointer;
 use viewer_native_gui::sprites::{IconTextures, SpritePass};
 use viewer_playback::engaged_index::{cursor::Cursor, reading::{Read, Reading}};
+use viewer_playback::on_reader::Held;
 use viewer_playback::reader_frames::Frames;
 use viewer_runtime::reads::Reads;
 
@@ -32,6 +33,7 @@ pub const HOUR_MISSING: &str = "Battle data missing at this hour";
 pub const NOT_COVERED: &str = "The recording does not cover this hour of the battle.";
 pub const AS_A_SIDE: &str = "The battle window opens as one of the battle's countries.";
 pub const ART_FAILED: &str = "The battle window's art could not be prepared.";
+pub const NO_FRAMES: &str = "The battle window reads this recording through its reader, and was given no handle on it.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Battle {
@@ -153,7 +155,7 @@ enum Art {
 
 pub struct View {
     content: Arc<Content>,
-    replay: Arc<replay::campaign::Replay>,
+    replay: Held,
     frames: Option<Arc<Frames>>,
     battle: Battle,
     device: wgpu::Device,
@@ -209,16 +211,16 @@ enum Source {
 }
 
 impl Source {
-    fn first_hour(&self, replay: &replay::campaign::Replay, branch: BranchId) -> Option<Hour> {
+    fn first_hour(&self, replay: Option<&replay::campaign::Replay>, branch: BranchId) -> Option<Hour> {
         match self {
-            Source::Replay(_) => replay.pieces(branch).first().map(|piece| piece.first_hour),
+            Source::Replay(_) => replay?.pieces(branch).first().map(|piece| piece.first_hour),
             Source::Reading(_, frames) => frames.line(branch).ok().and_then(|line| line.stretches.first().map(|stretch| stretch.first)),
         }
     }
 }
 
 impl View {
-    pub(crate) fn open(content: Arc<Content>, replay: Arc<replay::campaign::Replay>, frames: Option<Frames>, battle: Battle, (device, queue): (wgpu::Device, wgpu::Queue), target_format: wgpu::TextureFormat, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub(crate) fn open(content: Arc<Content>, replay: Held, frames: Option<Frames>, battle: Battle, (device, queue): (wgpu::Device, wgpu::Queue), target_format: wgpu::TextureFormat, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions { dithering: false, ..Default::default() });
         let frames = frames.map(Arc::new);
         let art = match content.scene_textures.uploaded_icons(&device) {
@@ -240,7 +242,7 @@ impl View {
         Self { content, replay, frames, battle, device, queue, renderer, wake, art, picture: None, painting: None, body: [0; 2], opened: Instant::now() }
     }
 
-    fn reader(content: &Arc<Content>, replay: &Arc<replay::campaign::Replay>, frames: Option<&Arc<Frames>>, battle: Battle, device: &wgpu::Device, queue: &wgpu::Queue, icons: Arc<IconTextures>) -> Art {
+    fn reader(content: &Arc<Content>, replay: &Held, frames: Option<&Arc<Frames>>, battle: Battle, device: &wgpu::Device, queue: &wgpu::Queue, icons: Arc<IconTextures>) -> Art {
         match Reader::open(content, replay, frames, battle, device, queue, icons) {
             Ok(reader) => Art::Ready(Box::new(reader)),
             Err(why) => Art::Failed(why),
@@ -500,9 +502,9 @@ impl<'a> HourSource<'a> {
 }
 
 impl Reader {
-    fn open(content: &Arc<Content>, replay: &Arc<replay::campaign::Replay>, frames: Option<&Arc<Frames>>, battle: Battle, device: &wgpu::Device, queue: &wgpu::Queue, icons: Arc<IconTextures>) -> Result<Self, String> {
+    fn open(content: &Arc<Content>, replay: &Held, frames: Option<&Arc<Frames>>, battle: Battle, device: &wgpu::Device, queue: &wgpu::Queue, icons: Arc<IconTextures>) -> Result<Self, String> {
         let selection = battle.first;
-        let document = Document::from_content(Arc::clone(content), Arc::clone(replay)).map_err(|error| format!("The battle window could not open the recording: {error}"))?;
+        let document = Document::from_content(Arc::clone(content), replay.clone()).map_err(|error| format!("The battle window could not open the recording: {error}"))?;
         let mut pass = SpritePass::new(device, queue, &icons, &content.icons.lazy, OUTPUT_FORMAT).map_err(|error| format!("Could not prepare the battle window's renderer: {error}"))?;
         pass.set_layer(true);
         let mut window = Window::default();
@@ -519,9 +521,12 @@ impl Reader {
         let source = match frames {
             Some(frames) => {
                 document.playback.sample_rosters_through(frames);
-                Source::Reading(Arc::new(Mutex::new(Reading::new(Arc::clone(frames), &tables, replay.campaign_id.clone()))), Arc::clone(frames))
+                Source::Reading(Arc::new(Mutex::new(Reading::new(Arc::clone(frames), &tables, replay.campaign_id().to_vec()))), Arc::clone(frames))
             }
-            None => Source::Replay(Arc::new(Mutex::new(Cursor::new(Arc::clone(replay), &tables)))),
+            None => match replay.replay() {
+                Some(replay) => Source::Replay(Arc::new(Mutex::new(Cursor::new(Arc::clone(replay), &tables)))),
+                None => return Err(NO_FRAMES.into()),
+            },
         };
         Ok(Self {
             document,

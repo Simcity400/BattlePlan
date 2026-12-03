@@ -192,7 +192,7 @@ impl Entry {
     pub fn rosters(&self, replay: &Arc<replay::campaign::Replay>) -> Option<Arc<viewer_counter_products::map::province_tooltips::air_region::Sampler>> {
         use viewer_counter_products::map::province_tooltips::air_region::Sampler;
         self.rosters
-            .get_or_init(|| crate::lane_rows::rosters::Lanes::of(self, replay).map(|lanes| Arc::new(Sampler::new(Arc::clone(replay), Box::new(lanes)))))
+            .get_or_init(|| crate::lane_rows::rosters::Lanes::of(self, replay).map(|lanes| Arc::new(Sampler::new(Some(Arc::clone(replay)), Box::new(lanes)))))
             .clone()
     }
 

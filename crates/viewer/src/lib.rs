@@ -1212,13 +1212,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("{line}");
             }
         }
-        let session = document.playback.session();
         if let Some(session) = document
             .playback
-            .replay()
-            .sessions
-            .iter()
-            .find(|candidate| candidate.id == session)
+            .session()
+            .and_then(|session| document.playback.replay()?.sessions.iter().find(|candidate| candidate.id == session))
         {
             println!(
                 "Sample boundary: {} (session {})",
@@ -2199,7 +2196,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("{warning}");
         }
         let started = Instant::now();
-        let check = engaged_index::check_recorded_bytes(document.playback.replay());
+        let check = engaged_index::check_recorded_bytes(document.playback.older_format()?);
         let lines = check.lines();
         if lines.is_empty() {
             println!("Naval engaged check: the recording holds no hour to fold.");

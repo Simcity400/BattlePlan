@@ -150,6 +150,13 @@ impl Reader {
         self.replay.clone()
     }
 
+    pub fn map_source(&self) -> Result<Option<(viewer::embed::on_reader::Held, String)>, String> {
+        match &self.native {
+            Some(native) => native.on_reader().map(|on| Some((viewer::embed::on_reader::Held::Reader(on), self.revision()))),
+            None => Ok(self.replay.clone().map(|(replay, revision)| (viewer::embed::on_reader::Held::Replay(replay), revision))),
+        }
+    }
+
     pub fn source(&self) -> Option<Arc<dashboard_base::Source>> {
         self.source.clone()
     }

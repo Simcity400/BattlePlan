@@ -130,14 +130,107 @@ fn decided(
     decision.reason().is_some().then(|| (key, decision.clone()))
 }
 
+#[derive(Clone, Copy)]
+enum Opening<'a> {
+    Source(&'a Arc<Replay>, &'a dashboard_base::Source),
+    Reader(&'a Arc<crate::on_reader::OnReader>),
+}
+
+impl Opening<'_> {
+    fn held(self) -> crate::on_reader::Held {
+        match self {
+            Self::Source(replay, _) => crate::on_reader::Held::Replay(Arc::clone(replay)),
+            Self::Reader(on) => crate::on_reader::Held::Reader(Arc::clone(on)),
+        }
+    }
+
+    fn identity(&self) -> &replay_data::identity::Identity {
+        match self {
+            Self::Source(replay, _) => &replay.identity,
+            Self::Reader(on) => &on.recorded().identity,
+        }
+    }
+
+    fn sessions(&self) -> &[replay_data::identity::SessionStart] {
+        match self {
+            Self::Source(replay, _) => &replay.sessions,
+            Self::Reader(on) => &on.recorded().sessions,
+        }
+    }
+
+    fn content(self, options: &ResolveOptions) -> io::Result<Arc<content_reader_layers::content::ResolvedContent>> {
+        match self {
+            Self::Source(_, source) => source.content(options),
+            Self::Reader(on) => on.content(options).map(Arc::new),
+        }
+    }
+
+    fn refresh_content(self, options: &ResolveOptions, current: &Arc<content_reader_layers::content::ResolvedContent>) -> io::Result<Arc<content_reader_layers::content::ResolvedContent>> {
+        match self {
+            Self::Source(_, source) => source.refresh_content(options, current),
+            Self::Reader(on) => {
+                let _generation = content_reader_layers::content::Generation::enter();
+                let fresh = Arc::new(on.content(options)?);
+                fresh.layers.admit_generation()?;
+                Ok(fresh)
+            }
+        }
+    }
+
+    fn tables(self) -> Option<engine_executable::executable_tables::Tables> {
+        match self {
+            Self::Source(replay, _) => dashboard_base::facts::recorded(replay).ok().and_then(|pack| pack.tables().ok()),
+            Self::Reader(on) => on.facts().ok().and_then(|pack| pack.tables().ok()),
+        }
+    }
+
+    fn warnings(self) -> Vec<String> {
+        match self {
+            Self::Source(replay, _) => {
+                let mut warnings = dashboard_base::metadata::build_warnings(replay);
+                warnings.extend(replay.compatibility_gaps());
+                warnings.extend(replay.warnings.iter().cloned());
+                if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = replay.partial() {
+                    warnings.push(format!("Partial recording: {reason}"));
+                }
+                warnings
+            }
+            Self::Reader(on) => {
+                let recorded = on.recorded();
+                let mut warnings = dashboard_base::metadata::identity_build_warnings(&recorded.identity);
+                warnings.extend(recorded.warnings.iter().cloned());
+                if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = recorded.partial() {
+                    warnings.push(format!("Partial recording: {reason}"));
+                }
+                warnings
+            }
+        }
+    }
+
+    fn localisation(
+        self,
+        options: &ResolveOptions,
+        allow_unverified: bool,
+        resolved: &Arc<content_reader_layers::content::ResolvedContent>,
+        language: &str,
+    ) -> io::Result<Arc<content_reader_localisation::localisation::Localisation>> {
+        use content_reader_localisation::localisation;
+        match self {
+            Self::Source(_, source) => dashboard_base::content::localisation_for(source, options, allow_unverified, resolved),
+            Self::Reader(_) => localisation::read_shared(&resolved.layers, language, |layers, language| {
+                localisation::read(layers, language).and_then(localisation::Localisation::packed)
+            }),
+        }
+    }
+}
+
 fn visual_revision_now(
     options: &ResolveOptions,
-    replay: &Replay,
+    identity: &replay_data::identity::Identity,
     visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
 ) -> Option<String> {
     let selected = visual_mods.filter(|selected| !selected.is_empty())?;
-    let recorded: Vec<_> = replay
-        .identity
+    let recorded: Vec<_> = identity
         .mods
         .iter()
         .map(|recorded| content_reader_layers::content::visual::RecordedMod {
@@ -1542,7 +1635,7 @@ impl Content {
 
 impl Document {
     pub fn capture_mode(&self) -> replay_data::scope::CaptureMode {
-        self.playback.replay().capture_mode
+        self.playback.recording().capture_mode()
     }
 
     pub fn load(
@@ -1632,10 +1725,38 @@ impl Document {
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
     ) -> io::Result<Self> {
+        Self::load_opening(path, options, allow_unverified, initial, Opening::Source(&replay, source), visual_mods, texture_quality, visual_fallback)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
+    pub fn load_reading(
+        path: &Path,
+        on: &Arc<crate::on_reader::OnReader>,
+        options: &ResolveOptions,
+        allow_unverified: bool,
+        initial: &InitialHour,
+        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
+        texture_quality: u8,
+        visual_fallback: Option<VisualFallback<'_>>,
+    ) -> io::Result<Self> {
+        Self::load_opening(path, options, allow_unverified, initial, Opening::Reader(on), visual_mods, texture_quality, visual_fallback)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
+    fn load_opening(
+        path: &Path,
+        options: &ResolveOptions,
+        allow_unverified: bool,
+        initial: &InitialHour,
+        opening: Opening<'_>,
+        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
+        texture_quality: u8,
+        visual_fallback: Option<VisualFallback<'_>>,
+    ) -> io::Result<Self> {
         let _startup = crate::perf_log::StartupSpan::new("document").with_loaders(path);
         let resolved = std::cell::RefCell::new({
             let _admission = crate::perf_log::StartupSpan::new("source_admission");
-            source.content(options)?
+            opening.content(options)?
         });
         let document = until_current(
             || {
@@ -1648,7 +1769,7 @@ impl Document {
                             && current.layers.validate_generation().is_ok()
                     };
                     if !valid {
-                        current = source.refresh_content(options, &current)?;
+                        current = opening.refresh_content(options, &current)?;
                         *resolved.borrow_mut() = Arc::clone(&current);
                     }
                     let _generation = current.layers.enter_generation();
@@ -1658,8 +1779,7 @@ impl Document {
                         options,
                         allow_unverified,
                         initial,
-                        Arc::clone(&replay),
-                        source,
+                        opening,
                         Arc::clone(&current),
                         visual_mods,
                         texture_quality,
@@ -1673,7 +1793,7 @@ impl Document {
                             if !current.layers.generation_is_current()
                                 || current.layers.validate_generation().is_err()
                             {
-                                let fresh = source.refresh_content(options, &current)?;
+                                let fresh = opening.refresh_content(options, &current)?;
                                 *resolved.borrow_mut() = fresh;
                                 continue;
                             }
@@ -1689,7 +1809,7 @@ impl Document {
                 let _stage = viewer_runtime::load_record::stage("document.revision_after_load");
                 let current = resolved.borrow();
                 let _generation = current.layers.enter_generation();
-                visual_revision_now(options, &replay, visual_mods)
+                visual_revision_now(options, opening.identity(), visual_mods)
             },
         )?;
         {
@@ -1706,24 +1826,20 @@ impl Document {
         options: &ResolveOptions,
         allow_unverified: bool,
         initial: &InitialHour,
-        replay: Arc<Replay>,
-        source: &dashboard_base::Source,
+        opening: Opening<'_>,
         resolved: Arc<content_reader_layers::content::ResolvedContent>,
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
         texture_quality: u8,
         visual_fallback: Option<VisualFallback<'_>>,
     ) -> io::Result<Self> {
-        let tables = dashboard_base::facts::recorded(&replay)
-            .ok()
-            .and_then(|pack| pack.tables().ok());
+        let tables = opening.tables();
         engine_executable::executable_tables::scope(tables, || {
             Self::load_shared_scoped(
                 path,
                 options,
                 allow_unverified,
                 initial,
-                replay,
-                source,
+                opening,
                 tables,
                 resolved,
                 visual_mods,
@@ -1739,8 +1855,7 @@ impl Document {
         options: &ResolveOptions,
         allow_unverified: bool,
         initial: &InitialHour,
-        replay: Arc<Replay>,
-        source: &dashboard_base::Source,
+        opening: Opening<'_>,
         tables: Option<engine_executable::executable_tables::Tables>,
         resolved: Arc<content_reader_layers::content::ResolvedContent>,
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
@@ -1748,19 +1863,14 @@ impl Document {
         visual_fallback: Option<VisualFallback<'_>>,
     ) -> io::Result<Self> {
         let _generation = content_reader_layers::content::Generation::inherit();
-        let mut warnings = dashboard_base::metadata::build_warnings(&replay);
-        warnings.extend(replay.compatibility_gaps());
-        warnings.extend(replay.warnings.iter().cloned());
-        if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = replay.partial() {
-            warnings.push(format!("Partial recording: {reason}"));
-        }
+        let mut warnings = opening.warnings();
         check_verification(
             "replay header",
-            &replay.identity.verification,
+            &opening.identity().verification,
             allow_unverified,
             &mut warnings,
         )?;
-        for session in &replay.sessions {
+        for session in opening.sessions() {
             check_verification(
                 &format!("session {}", session.id),
                 &session.identity.verification,
@@ -1768,7 +1878,7 @@ impl Document {
                 &mut warnings,
             )?;
         }
-        let language = &replay.identity.language;
+        let language = &opening.identity().language;
         let recorded_language = language.strip_prefix("l_").unwrap_or(language).to_owned();
         viewer_runtime::load_record::count("content loaded", 1, 0);
         let mut content = {
@@ -1781,8 +1891,8 @@ impl Document {
         let mut visual_revision = String::new();
         let mut fallback = None;
         if let Some(selected) = visual_mods.filter(|selected| !selected.is_empty()) {
-            let recorded: Vec<_> = replay
-                .identity
+            let recorded: Vec<_> = opening
+                .identity()
                 .mods
                 .iter()
                 .map(|recorded| content_reader_layers::content::visual::RecordedMod {
@@ -1858,8 +1968,7 @@ impl Document {
             initial,
             visual_mods,
             texture_quality,
-            replay,
-            source,
+            opening,
             &resolved,
             tables,
             content,
@@ -1880,8 +1989,7 @@ impl Document {
         initial: &InitialHour,
         visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
         texture_quality: u8,
-        replay: Arc<Replay>,
-        source: &dashboard_base::Source,
+        opening: Opening<'_>,
         resolved: &Arc<content_reader_layers::content::ResolvedContent>,
         tables: Option<engine_executable::executable_tables::Tables>,
         content: content_reader_layers::content::ResolvedContent,
@@ -1893,7 +2001,7 @@ impl Document {
         uncovered_reads: content_reader_layers::content::UncoveredReads,
     ) -> io::Result<Self> {
         let serial = viewer_runtime::load_record::stage("content.serial");
-        let game_version = replay.identity.game_version.clone();
+        let game_version = opening.identity().game_version.clone();
         let content = Arc::new(content);
         std::thread::scope(|prefix| {
             let scripted_content = Arc::clone(&content);
@@ -2076,11 +2184,11 @@ impl Document {
                         if stack.shows_visual_mods() {
                             product_loader.localisation(stack, &recorded_language)
                         } else {
-                            let localisation = dashboard_base::content::localisation_for(
-                                source,
+                            let localisation = opening.localisation(
                                 options,
                                 allow_unverified,
                                 resolved,
+                                &recorded_language,
                             )?;
                             product_loader.record_shared_localisation(
                                 stack,
@@ -2279,7 +2387,7 @@ impl Document {
             });
             let h_initial = dag.add(&[], || {
                 let _stage = viewer_runtime::load_record::stage("wave1.initial");
-                Self::initial_playback(replay, initial).map(std::sync::Mutex::new)
+                Self::initial_playback(opening.held(), initial).map(std::sync::Mutex::new)
             });
             let h_initial_flags = {
                 let playback = h_initial.clone();
@@ -3161,10 +3269,13 @@ impl Document {
         })
     }
 
-    pub fn from_content(content: Arc<Content>, replay: Arc<Replay>) -> io::Result<Self> {
+    pub fn from_content(content: Arc<Content>, held: crate::on_reader::Held) -> io::Result<Self> {
         Ok(Self {
             content,
-            playback: Playback::unloaded(replay)?,
+            playback: match held {
+                crate::on_reader::Held::Replay(replay) => Playback::unloaded(replay)?,
+                crate::on_reader::Held::Reader(on) => Playback::reading(on)?,
+            },
             hour_fraction: 0.0,
             demilitarized_override: BTreeSet::new(),
         })
@@ -3172,48 +3283,58 @@ impl Document {
 
     pub fn from_shared_content(
         content: Arc<Content>,
-        replay: Arc<Replay>,
+        held: crate::on_reader::Held,
         initial: &InitialHour,
     ) -> io::Result<Self> {
         Ok(Self {
             content,
-            playback: Self::initial_playback(replay, initial)?,
+            playback: Self::initial_playback(held, initial)?,
             hour_fraction: initial.hour_fraction,
             demilitarized_override: BTreeSet::new(),
         })
     }
 
-    fn initial_playback(replay: Arc<Replay>, initial: &InitialHour) -> io::Result<Playback> {
+    fn initial_playback(held: crate::on_reader::Held, initial: &InitialHour) -> io::Result<Playback> {
+        let replay = match held {
+            crate::on_reader::Held::Replay(replay) => replay,
+            crate::on_reader::Held::Reader(on) => {
+                let mut playback = Playback::reading(on)?;
+                let branch = initial.branch.unwrap_or_else(|| playback.branch());
+                let hour = match initial.hour {
+                    Some(hour) => hour,
+                    None => playback.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("unknown branch {branch}")))?.0,
+                };
+                playback.seek(branch, hour)?;
+                return Ok(playback);
+            }
+        };
         let mut playback = if initial.map_seed {
-            Playback::unloaded(replay)?
+            Playback::unloaded(Arc::clone(&replay))?
         } else {
-            Playback::shared(replay)?
+            Playback::shared(Arc::clone(&replay))?
         };
         if let Some(hour) = initial.hour {
             let branch = if let Some(branch) = initial.branch {
                 branch
             } else {
                 let mut candidates = Vec::new();
-                let main = playback
-                    .replay()
-                    .timelines()
-                    .map(|timelines| timelines.main);
+                let main = replay.timelines().map(|timelines| timelines.main);
                 const CAMPAIGN: &[replay_data::rows::TableId] = &[replay_data::rows::TableId::Campaign];
                 let tables = initial.map_seed.then_some(CAMPAIGN);
                 if let Some(main) = main
                     && matches!(
-                        playback.replay().seek_selected(main, hour, tables)?,
+                        replay.seek_selected(main, hour, tables)?,
                         SeekResult::Frame(_)
                     )
                 {
                     candidates.push(main);
                 }
-                for branch in &playback.replay().branches {
+                for branch in &replay.branches {
                     if Some(branch.id) == main || candidates.first() == main.as_ref() {
                         continue;
                     }
                     if matches!(
-                        playback.replay().seek_selected(branch.id, hour, tables)?,
+                        replay.seek_selected(branch.id, hour, tables)?,
                         SeekResult::Frame(_)
                     ) {
                         candidates.push(branch.id);
@@ -5295,7 +5416,7 @@ mod tests {
             hour_fraction: 0.0,
             map_seed: true,
         };
-        let mut playback = Document::initial_playback(replay, &initial).unwrap();
+        let mut playback = Document::initial_playback(crate::on_reader::Held::Replay(replay), &initial).unwrap();
         let frame = playback.frame().unwrap();
         assert_eq!((frame.branch, frame.hour), (1, 105));
         assert_eq!(frame.tables.iter().filter(|view| !view.is_not_selected()).count(), 8);
