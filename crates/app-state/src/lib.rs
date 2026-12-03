@@ -12,6 +12,7 @@ pub mod leaving;
 pub mod library;
 pub mod machine;
 pub mod map;
+pub mod map_settings;
 pub mod notice;
 pub mod pages;
 pub mod playback;

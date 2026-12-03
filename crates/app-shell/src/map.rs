@@ -33,6 +33,14 @@ struct Held {
     placed: Option<Place>,
     missed: Option<String>,
     access: Option<(egui::accesskit::TreeUpdate, f32)>,
+    settings: dashboard_core::protocol::ResolvedMapSettings,
+    host: Host,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Host {
+    pub muted: bool,
+    pub diagnostics: bool,
 }
 
 #[derive(Default)]
@@ -100,8 +108,8 @@ pub struct Showing {
     pub shown: Option<(u64, i32, bool)>,
 }
 
-fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, revision): (embed::on_reader::Held, String), place: Option<Place>, folders: &Folders, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
-    let setup = embed::Setup::open(path).map_err(|error| error.to_string())?;
+fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, revision): (embed::on_reader::Held, String), place: Option<Place>, folders: &Folders, settings: &dashboard_core::protocol::ResolvedMapSettings, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
+    let setup = embed::Setup::open(path).map_err(|error| error.to_string())?.settings(settings.clone());
     let setup = match held {
         embed::on_reader::Held::Replay(replay) => setup.replay(replay, revision),
         embed::on_reader::Held::Reader(on) => setup.reading(on, revision),
@@ -131,7 +139,7 @@ impl MapView {
     }
 
     #[expect(clippy::too_many_arguments, reason = "one map's whole making: what it shows, from what, on which device")]
-    pub fn create(&mut self, surface: MapSurface, (token, generation): (Token, u64), (camera, kept): (Camera, &Kept), showing: &app_state::map::Showing, source: Option<(embed::on_reader::Held, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, folders: &Folders) -> Result<(), String> {
+    pub fn create(&mut self, surface: MapSurface, (token, generation): (Token, u64), (camera, kept): (Camera, &Kept), showing: &app_state::map::Showing, source: Option<(embed::on_reader::Held, String)>, gpu: &embed::Gpu, format: wgpu::TextureFormat, (folders, settings, host): (&Folders, &dashboard_core::protocol::ResolvedMapSettings, Host)) -> Result<(), String> {
         if surface != MapSurface::Page {
             return Err(NOT_BUILT.into());
         }
@@ -140,7 +148,9 @@ impl MapView {
         let (held, revision) = source.ok_or(NO_SELECTION)?;
         self.given = Some(Given::of(showing, &held));
         let recording = &showing.recording;
-        let mut map = opened(gpu, format, &showing.path, (held, revision), kept.place, folders, &self.wake)?;
+        let mut map = opened(gpu, format, &showing.path, (held, revision), kept.place, folders, settings, &self.wake)?;
+        map.muted(host.muted);
+        map.diagnostics(host.diagnostics);
         if let Some((tokens, styles)) = &self.style {
             map.restyle(tokens, styles);
         }
@@ -148,7 +158,7 @@ impl MapView {
         map.context().enable_accesskit();
         self.opened += 1;
         let base = kept.options.as_ref().map(host_options).unwrap_or_default();
-        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, fog: None, base, moving: kept.place, placed: kept.place, missed: None, access: None });
+        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, fog: None, base, moving: kept.place, placed: kept.place, missed: None, access: None, settings: settings.clone(), host });
         Ok(())
     }
 
@@ -277,6 +287,25 @@ impl MapView {
             held.fog = Some(fog);
             held.map.configure(&dashboard_core::protocol::MapOptions { fog, ..held.base.clone() });
         }
+    }
+
+    #[must_use]
+    pub fn settings(&mut self, settings: &dashboard_core::protocol::ResolvedMapSettings, host: Host) -> Option<Token> {
+        let held = self.page.as_mut()?;
+        if held.host != host {
+            held.map.muted(host.muted);
+            held.map.diagnostics(host.diagnostics);
+            held.host = host;
+        }
+        if held.settings == *settings {
+            return None;
+        }
+        held.settings = settings.clone();
+        held.map.settings(settings).then_some(held.token)
+    }
+
+    pub fn received(&self) -> Option<(&dashboard_core::protocol::ResolvedMapSettings, Host)> {
+        self.page.as_ref().map(|held| (&held.settings, held.host))
     }
 
     pub fn is_open(&self) -> bool {

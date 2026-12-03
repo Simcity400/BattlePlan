@@ -167,6 +167,7 @@ pub enum Done {
     Art(crate::art::Done),
     Held,
     CacheSize { visit: u64, result: Result<(u64, Vec<String>), String> },
+    GameSettings { user: PathBuf, result: Result<dashboard_core::map_settings::Game, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
     Countries { scope: CountryScope, result: Result<Arc<[crate::header::Country]>, String> },
     Moved { role: Role, event: CampaignEvent },
@@ -303,6 +304,8 @@ pub struct Shell {
     pub(crate) intents: Vec<String>,
     pub(crate) art: crate::art::Art,
     cache: Option<CacheMeasure>,
+    pub(crate) game_settings: crate::map_settings::GameSettings,
+    game_asked: Option<PathBuf>,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
     pub(crate) copied: Option<String>,
@@ -571,6 +574,8 @@ impl Shell {
             cache: None,
             diagnostics_shown: false,
             diagnostics_visit: 0,
+            game_settings: crate::map_settings::GameSettings::default(),
+            game_asked: None,
             copied: None,
             draft_refused: crate::settings_page::DraftRefused::default(),
             countries: BTreeMap::new(),
@@ -1062,6 +1067,7 @@ impl Shell {
         self.drain([AppEvent::Tick(input.dt)].into());
         let out = self.chrome_pass(dt, input.focused);
         self.follow_resources();
+        self.follow_game_settings();
         let sample = self.app.sample();
         let location = self.app.location();
         self.battles_pass(dt);
@@ -1762,6 +1768,28 @@ impl Shell {
         }
     }
 
+    fn follow_game_settings(&mut self) {
+        let Some(user) = self.app.folders().user else { return };
+        if self.game_settings.read.as_ref() == Some(&user) || self.game_asked.as_ref() == Some(&user) {
+            return;
+        }
+        self.game_asked = Some(user.clone());
+        let asked = user.clone();
+        self.pool.run(
+            move || Done::GameSettings { result: dashboard_core::map_settings::read_game(&user).map_err(|error| error.to_string()), user },
+            move |why| Done::GameSettings { user: asked, result: Err(why) },
+        );
+    }
+
+    pub(crate) fn map_settings_of(&self, surface: MapSurface) -> dashboard_core::protocol::ResolvedMapSettings {
+        crate::map_settings::resolve(&self.game_settings.game, self.app.map_scopes(surface))
+    }
+
+    pub(crate) fn map_host(&self) -> crate::map::Host {
+        let map = &self.app.settings().value().map;
+        crate::map::Host { muted: map.muted, diagnostics: map.diagnostics }
+    }
+
     fn follow_resources(&mut self) {
         self.follow_library();
         self.bake_fact();
@@ -1883,6 +1911,10 @@ impl Shell {
 
     fn map_pass(&mut self, sample: Option<playback_clock::Sample>, window_focused: bool, lend: Option<&crate::details::battle::Lend>) {
         let covered = self.chrome_covered();
+        let settings = self.map_settings_of(MapSurface::Page);
+        if self.map.settings(&settings, self.map_host()).is_some() {
+            self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Retry)].into());
+        }
         let (area, focused, sample) = match lend {
             Some(lend) => {
                 let options = self.battle_map_options();
@@ -3833,7 +3865,11 @@ impl Shell {
                 let folders = self.map_folders();
                 let holder = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
                 let made = match holder.map(|reader| reader.map_source()).transpose() {
-                    Ok(source) => self.map.create(surface, (token, generation), (camera, &kept), &showing, source.flatten(), &self.gpu.map, self.gpu.format, &folders),
+                    Ok(source) => {
+                        let settings = self.map_settings_of(surface);
+                        let host = self.map_host();
+                        self.map.create(surface, (token, generation), (camera, &kept), &showing, source.flatten(), &self.gpu.map, self.gpu.format, (&folders, &settings, host))
+                    }
                     Err(why) => Err(why),
                 };
                 queue.push_back(AppEvent::Map(surface, match made {
@@ -4089,6 +4125,13 @@ impl Shell {
                 self.redraw = true;
             }
             Done::CacheSize { .. } => {}
+            Done::GameSettings { user, result } => {
+                if self.game_asked.as_ref() == Some(&user) {
+                    self.game_asked = None;
+                }
+                self.game_settings.take(user, result);
+                self.redraw = true;
+            }
             Done::Header { role, event } => self.step(AppEvent::Header(role, event), &mut queue).map_or((), drop),
             Done::Countries { scope, result } => {
                 if self.countries_asked.as_ref() == Some(&scope) {

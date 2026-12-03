@@ -86,6 +86,7 @@ pub enum AppEvent {
     Leave(Leave),
     Leaving(LeavingEvent),
     Settings(Settings),
+    MapChoice(crate::map_settings::MapScope, crate::map_settings::MapChange),
     FoldersChecked { token: Token, refused: Option<String> },
     SettingsWrite(SaveEvent<Settings>),
     Theme(ThemeEvent),
@@ -153,7 +154,7 @@ impl AppEvent {
             AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
-            AppEvent::Settings(_) | AppEvent::FoldersChecked { .. } | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
+            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::Input(_) => "input",
             AppEvent::Details(_) | AppEvent::MapBorrowed(_) => "details",
             AppEvent::Visible(_) => "visibility",
@@ -161,6 +162,13 @@ impl AppEvent {
             AppEvent::Tick(_) => "tick",
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapWrite {
+    pub status: WriteStatus,
+    pub why: Option<String>,
+    pub unsaved: Vec<crate::map_settings::Choice>,
 }
 
 pub const NOTHING_TO_EXPORT: &str = "Open a campaign to export it.";
@@ -439,6 +447,45 @@ impl App {
             _ => None,
         };
         crate::map::resolve(&self.settings.value().map, campaign, widget)
+    }
+
+    pub fn map_scopes(&self, surface: MapSurface) -> crate::map::MapScopes<'_> {
+        let campaign = self.campaigns.shown().and_then(|(recording, _)| self.notes.value().of(&recording.id)).map(|notes| &*notes.map.choices);
+        let tile = match surface {
+            MapSurface::Widget(id) => self.pages.placement(id).map(|placement| &*placement.map.choices),
+            _ => None,
+        };
+        crate::map::MapScopes { global: &self.settings.value().map.choices, campaign, tile }
+    }
+
+    pub fn map_scope(&self, surface: MapSurface) -> Option<crate::map_settings::MapScope> {
+        match surface {
+            MapSurface::Widget(id) => Some(crate::map_settings::MapScope::Tile(id)),
+            MapSurface::Page | MapSurface::PopOut => self.campaigns.shown().map(|(recording, _)| crate::map_settings::MapScope::Campaign(recording.id.clone())),
+        }
+    }
+
+    pub fn map_write(&self, scope: &crate::map_settings::MapScope) -> MapWrite {
+        use crate::document::Save;
+        use crate::map_settings::MapScope;
+        let unsaved = |value: &crate::map_settings::MapChoices, disk: &crate::map_settings::MapChoices| value.differing(disk);
+        let (status, why, choices) = match scope {
+            MapScope::Global => {
+                let why = match self.settings.state() { Save::Failed { why, .. } => Some(why.clone()), _ => None };
+                (self.settings.status(), why, unsaved(&self.settings.value().map.choices, &self.settings.disk().map.choices))
+            }
+            MapScope::Campaign(recording) => {
+                let why = match self.notes.state() { Save::Failed { why, .. } => Some(why.clone()), _ => None };
+                let of = |notes: &CampaignNotes| notes.of(recording).map(|notes| (*notes.map.choices).clone()).unwrap_or_default();
+                (self.notes.status(), why, unsaved(&of(self.notes.value()), &of(self.notes.disk())))
+            }
+            MapScope::Tile(id) => {
+                let why = match self.layouts.state() { Save::Failed { why, .. } => Some(why.clone()), _ => None };
+                let _ = id;
+                (self.layouts.status(), why, Vec::new())
+            }
+        };
+        MapWrite { status, why, unsaved: choices }
     }
 
     pub fn arrangement(&self) -> crate::layout::Arrangement {
@@ -923,6 +970,18 @@ impl App {
                     (_, outcome) => outcome,
                 }
             }
+            AppEvent::MapChoice(scope, change) => match scope {
+                crate::map_settings::MapScope::Global => {
+                    let mut next = self.settings.value().clone();
+                    match &change {
+                        crate::map_settings::MapChange::Fog(fog) => next.map.fog = fog.unwrap_or(Settings::default().map.fog),
+                        change => next.map.choices = next.map.choices.changed(change),
+                    }
+                    self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
+                }
+                crate::map_settings::MapScope::Campaign(recording) => self.route(AppEvent::Note(NoteEdit::MapChoice(recording, change))),
+                crate::map_settings::MapScope::Tile(id) => self.route(AppEvent::Frames(FramesEvent::Set(id, crate::layout::Change::MapChoice(change)))),
+            },
             AppEvent::FoldersChecked { token, refused } => {
                 let Some((_, folders)) = self.asked.take_if(|(asked, _)| *asked == token) else { return Outcome::Ignored(Ignored::Stale) };
                 if let Some(why) = refused {

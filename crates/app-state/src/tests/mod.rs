@@ -9,6 +9,7 @@ mod files;
 mod update;
 mod leaving;
 mod map;
+mod map_settings;
 mod notice;
 mod settings;
 mod input;

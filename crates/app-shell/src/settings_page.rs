@@ -132,8 +132,6 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "map.interface_scale", section: Section::Graphics, title: "Interface scale %", keywords: "zoom ui size dpi" },
     SettingEntry { id: "map.map_scale", section: Section::Graphics, title: "Map interface scale %", keywords: "map zoom ui size" },
     SettingEntry { id: "map.fog", section: Section::Graphics, title: "Fog of war", keywords: "shroud visibility" },
-    SettingEntry { id: "map.day_night", section: Section::Graphics, title: "Day and night", keywords: "cycle lighting sun" },
-    SettingEntry { id: "map.allied_plans", section: Section::Graphics, title: "Allied plans", keywords: "battleplans arrows" },
     SettingEntry { id: "map.diagnostics", section: Section::Graphics, title: "Diagnostics overlay", keywords: "fps debug stats overlay" },
     SettingEntry { id: "map.muted", section: Section::Graphics, title: "Mute map audio", keywords: "sound volume quiet" },
     SettingEntry { id: "updates.channel", section: Section::Updates, title: "Updates", keywords: "version release channel check" },
@@ -959,8 +957,6 @@ fn map(ui: &mut egui::Ui, kit: &Kit, settings: &Settings, acts: &mut Vec<Act>) {
     panel_group(ui, kit, |ui| {
         for (index, (target_id, label, hint, value, set)) in [
             ("map.fog", "Fog of war", Some("Draw fog of war across unobserved territory."), map.fog, (|s: &mut Settings, v: bool| s.map.fog = v) as fn(&mut Settings, bool)),
-            ("map.day_night", "Day and night", Some("Show the moving day-and-night terminator."), map.day_night, |s, v| s.map.day_night = v),
-            ("map.allied_plans", "Allied plans", Some("Display allied battleplan arrows on the map."), map.allied_plans, |s, v| s.map.allied_plans = v),
             ("map.diagnostics", "Diagnostics overlay", Some("Show frame timing and map renderer stats."), map.diagnostics, |s, v| s.map.diagnostics = v),
             ("map.muted", "Mute map audio", Some("Silence sound effects played by the map view."), map.muted, |s, v| s.map.muted = v),
         ]

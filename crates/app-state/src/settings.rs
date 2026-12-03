@@ -183,17 +183,17 @@ impl Folders {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapSettings {
     pub vsync: bool,
     pub interface_scale: u16,
     pub map_scale: u16,
     pub frame_limit: Option<u16>,
     pub fog: bool,
-    pub day_night: bool,
-    pub allied_plans: bool,
     pub diagnostics: bool,
     pub muted: bool,
+    #[serde(default)]
+    pub choices: crate::map_settings::MapChoices,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,7 +252,7 @@ impl Default for Settings {
             themes: Vec::new(),
             sidebar: Sidebar { shown: true, width: 232, library_open: true },
             folders: Folders::default(),
-            map: MapSettings { vsync: true, interface_scale: 100, map_scale: 100, frame_limit: None, fog: true, day_night: true, allied_plans: false, diagnostics: false, muted: false },
+            map: MapSettings { vsync: true, interface_scale: 100, map_scale: 100, frame_limit: None, fog: true, diagnostics: false, muted: false, choices: crate::map_settings::MapChoices::default() },
             channel: Channel::Stable,
             export_backend: ExportBackend::Auto,
         }
@@ -299,6 +299,7 @@ impl Document for Settings {
         }
         within(f32::from(self.map.interface_scale), INTERFACE_SCALE, "Interface scale")?;
         within(f32::from(self.map.map_scale), MAP_SCALE, "Map interface scale")?;
+        self.map.choices.check()?;
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
         for theme in &self.themes {
