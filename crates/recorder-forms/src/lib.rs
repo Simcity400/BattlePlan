@@ -269,7 +269,10 @@ impl RecordedForms {
                 match writer {
                     Writer::Series(series) => series.hour(tables, hour, bytes, name)?,
                     Writer::History(history) => history.hour(tables, hour, bytes, name)?,
-                    Writer::Log(log) => log.hour(tables, hour, bytes)?,
+                    Writer::Log(log) => {
+                        log.hour(tables, hour, bytes)?;
+                        stream.closed(&mut |born: i32, id: u64| log.close(born, id));
+                    }
                     Writer::Chain { .. } | Writer::Withheld => {}
                 }
                 None

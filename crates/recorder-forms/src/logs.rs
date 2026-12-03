@@ -141,6 +141,10 @@ impl LogWriter {
         Ok(())
     }
 
+    pub(crate) fn close(&mut self, born: i32, id: u64) {
+        self.held.remove(&(born, id));
+    }
+
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8]) -> io::Result<()> {
         let entries = log::decode(hour, bytes).map_err(|why| invalid(format!("{}: the log hour does not read: {why:?}", self.name)))?;
         let mut light = self.light.clone();
