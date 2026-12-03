@@ -263,11 +263,19 @@ pub trait EpochSink {
 
     fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: Cell<'_>) -> Result<(), Refused>;
 
-    fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], values: &[i64]) -> Result<(), Refused> {
-        ordinals.iter().zip(values).try_for_each(|(&ordinal, &value)| self.change(hour, ordinal, Cell::Value(Value::Number(value))))
+    fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), Refused> {
+        states.iter().zip(numbers).enumerate().try_for_each(|(ordinal, (&state, &number))| self.snapshot(ordinal as Ordinal, number_cell(state, number)))
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], states: &[u8], values: &[i64]) -> Result<(), Refused> {
+        ordinals.iter().zip(states).zip(values).try_for_each(|((&ordinal, &state), &value)| self.change(hour, ordinal, number_cell(state, value)))
     }
 
     fn end(&mut self, last: Hour) -> Result<(), Refused>;
+}
+
+pub fn number_cell(state: u8, number: i64) -> Cell<'static> {
+    cell_of(ColumnKind::Number, state, number, &[], &[])
 }
 
 fn cell_of<'a>(kind: ColumnKind, state: u8, number: i64, heap: &'a [u8], spans: &[(u32, u32)]) -> Cell<'a> {
@@ -404,12 +412,13 @@ impl Prior {
         let number_width = bytes.width()?;
         let number_bytes = bytes.raw(packed_bytes(numbered, number_width))?;
         let number_at = |at: usize| base.wrapping_add(packed(number_bytes, number_width, at) as i64);
-        if !planed && self.kind == ColumnKind::Number {
-            let mut ordinals: Vec<Ordinal> = Vec::new();
-            let mut values: Vec<i64> = Vec::new();
+        if self.kind == ColumnKind::Number {
+            let (mut ordinals, mut states, mut values): (Vec<Ordinal>, Vec<u8>, Vec<i64>) = (Vec::new(), Vec::new(), Vec::new());
+            let mut numbers_read = 0usize;
             let mut at = 0usize;
             for &(hour, held) in &runs {
                 ordinals.clear();
+                states.clear();
                 values.clear();
                 let mut key = 0u64;
                 for at in at..at + held {
@@ -419,14 +428,21 @@ impl Prior {
                         self.numbers.resize(ordinal + 1, 0);
                         self.states.resize(ordinal + 1, ABSENT);
                     }
-                    let raw = number_at(at);
-                    let number = if self.states[ordinal] == VALUE { self.numbers[ordinal].wrapping_add(raw) } else { raw };
+                    let state = state_at(at);
+                    let raw = if carries(state) {
+                        numbers_read += 1;
+                        number_at(numbers_read - 1)
+                    } else {
+                        0
+                    };
+                    let number = if state == VALUE && self.states[ordinal] == VALUE { self.numbers[ordinal].wrapping_add(raw) } else { raw };
                     self.numbers[ordinal] = number;
-                    self.states[ordinal] = VALUE;
+                    self.states[ordinal] = state;
                     ordinals.push(ordinal as Ordinal);
+                    states.push(state);
                     values.push(number);
                 }
-                sink.numbers(hour, &ordinals, &values)?;
+                sink.numbers(hour, &ordinals, &states, &values)?;
                 at += held;
             }
             return Ok(());
@@ -452,27 +468,21 @@ impl Prior {
                 let number = if state != VALUE {
                     raw
                 } else {
-                    match self.kind {
-                        ColumnKind::Number if self.states[key] == VALUE => self.numbers[key].wrapping_add(raw),
-                        ColumnKind::Number => raw,
-                        ColumnKind::Bytes => {
-                            let keep_front = bytes.count()?;
-                            let keep_back = bytes.count()?;
-                            let middle = bytes.blob()?;
-                            let (start, length) = if self.states[key] == VALUE { self.spans.get(self.numbers[key] as usize).copied().unwrap_or((0, 0)) } else { (0, 0) };
-                            if keep_front + keep_back > length as usize {
-                                return Err(bad("keeps more of a value than it held"));
-                            }
-                            let begin = self.heap.len();
-                            let start = start as usize;
-                            let end = start + length as usize;
-                            self.heap.extend_from_within(start..start + keep_front);
-                            self.heap.extend_from_slice(middle);
-                            self.heap.extend_from_within(end - keep_back..end);
-                            self.spans.push((begin as u32, (self.heap.len() - begin) as u32));
-                            (self.spans.len() - 1) as i64
-                        }
+                    let keep_front = bytes.count()?;
+                    let keep_back = bytes.count()?;
+                    let middle = bytes.blob()?;
+                    let (start, length) = if self.states[key] == VALUE { self.spans.get(self.numbers[key] as usize).copied().unwrap_or((0, 0)) } else { (0, 0) };
+                    if keep_front + keep_back > length as usize {
+                        return Err(bad("keeps more of a value than it held"));
                     }
+                    let begin = self.heap.len();
+                    let start = start as usize;
+                    let end = start + length as usize;
+                    self.heap.extend_from_within(start..start + keep_front);
+                    self.heap.extend_from_slice(middle);
+                    self.heap.extend_from_within(end - keep_back..end);
+                    self.spans.push((begin as u32, (self.heap.len() - begin) as u32));
+                    (self.spans.len() - 1) as i64
                 };
                 self.numbers[key] = number;
                 self.states[key] = state;
@@ -503,8 +513,13 @@ pub fn decode_parts_into<S: EpochSink + ?Sized>(parts: &[&[u8]], chunks: ChunkRa
     let mut snapshot = Bytes::new(bytes.raw(snapshot_bytes)?);
     prior.decode_snapshot(&mut snapshot, keys)?;
     snapshot.finish("an epoch's snapshot")?;
-    for ordinal in 0..keys {
-        sink.snapshot(ordinal as Ordinal, prior.cell(ordinal))?;
+    match kind {
+        ColumnKind::Number => sink.snapshot_numbers(&prior.states, &prior.numbers)?,
+        ColumnKind::Bytes => {
+            for ordinal in 0..keys {
+                sink.snapshot(ordinal as Ordinal, prior.cell(ordinal))?;
+            }
+        }
     }
     prior.decode_changes(&mut bytes, count, first, through, sink)?;
     bytes.finish("an epoch")?;
@@ -612,12 +627,18 @@ impl EpochSink for EpochBuild {
         Ok(())
     }
 
-    fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], values: &[i64]) -> Result<(), Refused> {
+    fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), Refused> {
+        self.epoch.snapshot.numbers.extend_from_slice(numbers);
+        self.snapshot.extend_from_slice(states);
+        Ok(())
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[Ordinal], states: &[u8], values: &[i64]) -> Result<(), Refused> {
         let changes = &mut self.epoch.changes;
         changes.hours.resize(changes.hours.len() + ordinals.len(), hour);
         changes.keys.extend_from_slice(ordinals);
         changes.numbers.extend_from_slice(values);
-        self.changes.resize(self.changes.len() + ordinals.len(), VALUE);
+        self.changes.extend_from_slice(states);
         Ok(())
     }
 

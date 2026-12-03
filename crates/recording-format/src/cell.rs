@@ -151,7 +151,7 @@ pub(crate) fn reason_slot(reason: ReasonId) -> i64 {
     i64::from(reason.0)
 }
 
-pub(crate) fn reason_of(slot: i64) -> ReasonId {
+pub fn reason_of(slot: i64) -> ReasonId {
     StringId(u32::try_from(slot).unwrap_or(u32::MAX))
 }
 
