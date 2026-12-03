@@ -826,3 +826,30 @@ proptest! {
         prop_assert!(!shown.drawn.is_empty());
     }
 }
+
+#[test]
+fn a_dash_and_a_plain_partial_report_their_reason_once_per_data_to_the_entered_recording() {
+    let recording = std::sync::Arc::new(unheld::Unheld::default());
+    let gone = Value::NotRecorded(reason("spy table absent"));
+    let some = Value::partial(Fixed::integer(137), reason("some hours were not read"), Bound::AtLeast);
+    let options = FormatOptions { figure: Some("Casualties"), compact: false };
+    format_value(&gone, &Format::Integer, &options).unwrap();
+    assert!(recording.is_empty(), "nothing is reported while no recording is entered");
+    {
+        let _entered = recording.enter();
+        let _within = crate::missing::within("Naval losses");
+        for _ in 0..3 {
+            let dash = format_value(&gone, &Format::Integer, &options).unwrap();
+            assert_eq!(dash.drawn, crate::missing::DASH);
+            let plain = format_value(&some, &Format::Integer, &options).unwrap();
+            assert_eq!((plain.look, plain.drawn.as_str()), (Look::Figure, "137"));
+        }
+        format_text(&TextValue::NotRecorded(reason("spy table absent")), &FormatOptions::default());
+        format_value(&Value::NotApplicable(reason("no navy")), &Format::Integer, &options).unwrap();
+    }
+    let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
+    met.sort();
+    let both = || vec!["Casualties".to_owned(), "Naval losses".to_owned()];
+    assert_eq!(met, vec![("some hours were not read".to_owned(), both()), ("spy table absent".to_owned(), both())]);
+    assert_eq!(recording.len(), 2);
+}
