@@ -380,7 +380,7 @@ fn the_four_rings_are_separate_widgets_with_three_levels_in_ic() {
     let model = project(view, &options(view, &[country("KRR")]), &military[&2], &Beside::NONE, 2).unwrap();
     assert_eq!(model.spec.0.form, Form::Ring);
     assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
-    assert_eq!(model.spec.0.whole, ic(1_090_000));
+    assert_eq!(model.spec.0.whole, ic(1_040_000), "the whole is what military factories spent on land and air designs; the recorded rocket site spending is not theirs");
     let design = child_key(&child_key("land", "t7"), "v1001");
     assert_eq!(row_value(&model, &design), &ic(640_000), "a design is the third level, under its type");
 
