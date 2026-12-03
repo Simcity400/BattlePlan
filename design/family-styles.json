@@ -2033,6 +2033,8 @@
   "battleGapBandHalf": 3,
   "battleRetryWidth": 96,
   "battleRetryHeight": 28,
-  "battleScrollStep": 36
+  "battleScrollStep": 36,
+  "gameFollowWidth": 72,
+  "gameNotesHeight": 24
  }
 }
