@@ -419,6 +419,7 @@ const HANDED_OVER: &[&str] = &[
     "land.leader-command-names",
     "land.leader-commands",
     "land.service-record",
+    "naval.losses",
     "wars.faction-names",
 ];
 
