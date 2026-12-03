@@ -653,7 +653,7 @@ pub(crate) mod tests {
         assert_eq!(number(first, "KQA#0/goal/1", AVAILABLE), Some(0));
         assert_eq!(why(first, "KQA#0/goal/1", EXPIRES), NO_EXPIRY);
         assert_eq!(number(first, "KQB#1/justify/0", HELD), Some(0));
-        assert_eq!(shown(first, "KQB#1/justify/0", NAME).as_deref(), Some("syn_unnamed"));
+        assert_eq!(shown(first, "KQB#1/justify/0", NAME), None, "a goal the recording does not name is not recorded, never shown by its key");
         assert_eq!(number(first, "KQB#1/justify/0", PROGRESS), Some(10));
         assert_eq!(number(first, "KQB#1/justify/0", COST), Some(50));
         assert_eq!(number(first, "KQB#1/justify/0", COMPLETION), Some(40 * 24), "no recorded end: the remaining cost at the daily cost");

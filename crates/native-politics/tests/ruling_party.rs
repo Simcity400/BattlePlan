@@ -215,7 +215,7 @@ fn politics_parties_emits_popularity_by_token_part_and_localised_labels_with_mis
     let mod_row = s0.table.position(&RowKey::new(format!("#{mod_party}"))).unwrap();
     assert!(matches!(
         s0.table.cell(mod_row, name_col),
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "tuv_mod_party" && reason.as_str().contains("tuv_mod_party")
+        Cell::Text(TextValue::NotRecorded(_))
     ));
     assert_eq!(s0.table.cell(mod_row, paint_col), &Cell::Empty);
 

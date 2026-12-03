@@ -186,7 +186,7 @@ fn politics_power_balance_joins_members_picks_earliest_record_and_handles_missin
     let mod_row = s0.table.position(&RowKey::new(format!("#{mod_bop}"))).unwrap();
     assert!(matches!(
         s0.table.cell(mod_row, name_col),
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "vxx_mod_bop" && reason.as_str().contains("vxx_mod_bop")
+        Cell::Text(TextValue::NotRecorded(_))
     ));
     assert!(matches!(s0.table.cell(mod_row, left_col), Cell::Text(TextValue::NotRecorded(why)) if why.as_str().contains("not defined")));
 

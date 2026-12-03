@@ -257,7 +257,7 @@ fn repairs_list_each_ports_priority_and_dockyards_with_the_ships_waiting_and_nam
     assert_eq!(shown(cell(h0, "KRR#0/p7001", "name")), Some("Harrowmouth"), "a renamed port is named by its localised name");
     assert_eq!(shown(cell(h0, "KRR#0/p7002", "name")), Some("Korr Lowharbour"), "a victory point takes its owner's own name first");
     let quay = cell(h0, "MNN#1/p7003", "name");
-    assert!(partial(quay) && shown(quay) == Some("Fenwick Quay"), "a recorded name the localisation does not hold is partial: {quay:?}");
+    assert!(!partial(quay) && shown(quay) == Some("Fenwick Quay"), "a recorded rename the localisation does not hold is the text the game shows: {quay:?}");
     assert_eq!(shown(cell(h0, "MNN#1/p7006", "name")), Some("Upper Fen"), "with no rename and no victory point, the state's name");
     assert_eq!(cell(h0, "MNN#1/p7007", "name"), &Cell::Text(TextValue::Known(Text::new("Harrow Sound").unwrap())), "a stateless port falls back to its strategic region name");
     let unmapped_port = cell(h0, "MNN#1/p7008", "name");
