@@ -221,11 +221,14 @@ fn margin_preserves_cap_bound() {
     };
     let (exact, exact_shown, _) = read(&with_cap(known(8)));
     assert_eq!(exact_shown, Some(Shown::Exact));
-    let (bounded, shown, spoken) = read(&with_cap(at_least(8)));
+    let bound = with_cap(at_least(8));
+    let (bounded, shown, spoken) = read(&bound);
     assert_eq!(spoken.1, "3 / 8");
-    assert!(spoken.2.contains("at least"), "speech keeps the bound: {}", spoken.2);
-    assert_ne!(shown, Some(Shown::Exact), "a margin whose cap is a lower bound is not exact");
-    assert_ne!(bounded, exact, "and it is not drawn as the exact figure");
+    assert!(!spoken.2.contains("at least"), "speech says the plain figure: {}", spoken.2);
+    assert_eq!(shown, Some(Shown::Exact), "a margin whose cap is a lower bound draws plain");
+    assert_eq!(bounded, exact, "and draws what the exact figure draws");
+    let rows = crate::matrix::facts::row(&bound, 0).tip_rows();
+    assert!(rows.iter().any(|r| r.label == "Spies of" && matches!(r.value, TipValue::Partial { .. })), "the cap keeps its bound in the tooltip's typed state: {rows:?}");
 }
 
 #[test]

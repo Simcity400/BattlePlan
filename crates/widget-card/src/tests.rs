@@ -437,7 +437,8 @@ fn war_goals_keep_their_states_name_a_missing_expiry_and_show_unread_progress_as
         assert!(placed(&d.layout, row).spoken.spoken.contains(said), "{row}: {states:?}");
     }
     assert_eq!(shown_as(&m, &d.layout, "goal:2", "row figure"), Some(Shown::Missing), "an unrecorded expiry is a named stub, never blank");
-    assert!(placed(&d.layout, "goal:2").spoken.spoken.contains("expiry was not recorded"));
+    let said = &placed(&d.layout, "goal:2").spoken.spoken;
+    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("expiry was not recorded"), "a missing expiry is said as missing, never by its reason: {said}");
     assert_eq!(shown_as(&m, &d.layout, "unread", "fill"), Some(Shown::Missing), "progress not read is not zero");
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "fill"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &d.layout, "justify:11", "place"), Some(Shown::Exact));
@@ -459,7 +460,8 @@ fn a_narrow_card_folds_the_place_under_the_title_and_keeps_the_state_word() {
     assert!(narrow.layout.geo.state.is_some_and(|(_, w)| w > 0.0), "the state keeps its word at the minimum size");
     assert_eq!(shown_as(&m, &narrow.layout, "goal:1", "place"), Some(Shown::Exact), "the place is folded under the title, still drawn");
     assert_eq!(shown_as(&m, &narrow.layout, "goal:2", "row figure"), None, "a figure the narrow card does not draw is not claimed");
-    assert!(placed(&narrow.layout, "goal:2").spoken.spoken.contains("expiry was not recorded"), "and is still spoken");
+    let said = &placed(&narrow.layout, "goal:2").spoken.spoken;
+    assert!(said.contains(widget_core::missing::DATA_MISSING) && !said.contains("expiry was not recorded"), "and is still spoken as missing: {said}");
 }
 
 fn focus_card() -> CardModel {
