@@ -158,7 +158,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let mut sectioned = false;
     for (at, _, key, row) in &done {
         if at.is_none() && !sectioned {
-            builder.section("undated", widget_card::named("Date not recorded")).tally(widget_card::named(&undated.to_string()));
+            builder.section("undated", widget_card::named(widget_core::missing::DASH)).tally(widget_card::named(&undated.to_string()));
             sectioned = true;
         }
         let mut item = builder.item(key, text(&row[NAME_AT]));
