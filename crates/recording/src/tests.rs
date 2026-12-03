@@ -901,7 +901,7 @@ fn write_state_file(first: Hour, last: Hour, middle: Hour, rules: recording_form
     writer.fact("names", 7, &[4, 5, 6]).expect("a raw fact pack");
     let candidates = vec![Candidate { parent: RunId(5), hour: 0, evidence: Written::Unconfirmed }];
     let (index, log_index) = {
-        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates, branch: None }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates, branch: None, loaded: None }).expect("a run begins");
         for text in texts {
             started.lexicon().id(text);
         }
@@ -1191,7 +1191,7 @@ fn hours_before_a_table_was_declared_count_absent_in_a_window_in_a_mode() {
     let run = RunId(0);
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     {
-        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
         for text in ["", "the game had none", "out of reach", "not visible"] {
             started.lexicon().id(text);
         }
@@ -1574,7 +1574,7 @@ fn read_marks_the_recorder_wrote_say_whether_a_table_was_read_at_every_hour_in_a
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     let form = writer.form(hidden_log(READS));
     let (declared, marks, slice_reads) = {
-        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
         let declared: Vec<u32> =
             tables.iter().map(|&(table, refresh, _)| started.declare(TableSpec::state(table, refresh, false, &vec![(ColumnKind::Number, Class::Hourly); width(table)]))).collect();
         let slice_reads = started.declare(TableSpec::state(TableId::from(replay_data::rows::TableId::SliceReads), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
@@ -1671,7 +1671,7 @@ fn a_table_whose_columns_differ_from_its_schema_is_refused_by_name_and_the_rest_
     let run = RunId(0);
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     let (wide, kept) = {
-        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
         let wide = started.declare(TableSpec::state(changed, Refresh::Hourly, false, &vec![(ColumnKind::Number, Class::Hourly); columns]));
         (wide, started.declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)])))
     };
@@ -1774,7 +1774,7 @@ fn the_recorder_s_sections_the_census_and_the_spool_branch_come_through_one_open
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     let form = writer.form(hidden_log(TIMINGS));
     let (state, timings) = {
-        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(77) }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(77), loaded: None }).expect("a run begins");
         (started.declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)])), started.declare(timings_spec(form)))
     };
     for hour in 0..=40 {
@@ -1883,7 +1883,7 @@ fn a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     let form = writer.form(hidden_log(READS));
     let (log_index, state_index, marks) = {
-        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None, loaded: None }).expect("a run begins");
         let log_index = started.declare(TableSpec::log(log, &vec![ColumnKind::Number; log_table.schema().len()]));
         let state_index = started.declare(TableSpec::state(state, Refresh::Hourly, false, &vec![(ColumnKind::Number, Class::Hourly); state_table.schema().len()]));
         (log_index, state_index, started.declare(reads_spec(form)))
@@ -1975,12 +1975,13 @@ fn a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask
 }
 
 #[test]
-fn a_run_begun_by_a_load_says_so_and_a_run_begun_otherwise_does_not() {
+fn a_run_keeps_the_hour_it_was_loaded_at_and_a_run_begun_otherwise_names_none() {
     use recording_format::{FileWriter, RunStart, StartReason};
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
-    for (run, first, reason) in [(RunId(0), 0, StartReason::Start), (RunId(1), 10, StartReason::Load)] {
+    let runs = [(RunId(0), 0, StartReason::Start, None), (RunId(1), 10, StartReason::Load, Some(10)), (RunId(2), 20, StartReason::Load, Some(17))];
+    for (run, first, reason, loaded) in runs {
         {
-            let _started = writer.begin_run(run, RunStart { first, reason, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
+            let _started = writer.begin_run(run, RunStart { first, reason, join: None, candidates: Vec::new(), branch: None, loaded }).expect("a run begins");
         }
         for hour in first..first + 5 {
             writer.end_hour(run, hour).expect("an hour ends");
@@ -1988,6 +1989,6 @@ fn a_run_begun_by_a_load_says_so_and_a_run_begun_otherwise_does_not() {
         writer.finish_run(run).expect("the run finishes");
     }
     let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).expect("the reader opens the file");
-    let loaded: Vec<(RunId, bool)> = reader.branches().runs.iter().map(|run| (run.id, run.loaded)).collect();
-    assert_eq!(loaded, vec![(RunId(0), false), (RunId(1), true)]);
+    let loaded: Vec<(RunId, Hour, Option<Hour>)> = reader.branches().runs.iter().map(|run| (run.id, run.first, run.loaded)).collect();
+    assert_eq!(loaded, vec![(RunId(0), 0, None), (RunId(1), 10, Some(10)), (RunId(2), 20, Some(17))], "the loaded hour is kept even when it was never written");
 }

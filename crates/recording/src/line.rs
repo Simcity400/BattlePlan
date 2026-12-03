@@ -29,7 +29,7 @@ pub struct Run {
     pub first: Hour,
     pub last: Hour,
     pub live: bool,
-    pub loaded: bool,
+    pub loaded: Option<Hour>,
     pub parent: Option<Candidate>,
     pub carried: bool,
     pub candidates: Vec<Candidate>,
