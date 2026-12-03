@@ -93,7 +93,7 @@ fn dual(plan: &Plan, seed: u64, carried: bool) -> Dual {
     let mut open: Option<(i32, u32)> = None;
     let mut runs = 0u32;
     let mut failed: Option<io::Error> = None;
-    let campaign = plan.write_seen_covering(&covering, &mut |store, run, hour, recorded| {
+    let campaign = plan.write_seen_derived(&covering, &[(replay_data::rows::TableId::SupplyHealth, 2)], &mut |store, run, hour, recorded| {
         if failed.is_some() {
             return;
         }

@@ -111,19 +111,45 @@ pub fn columns_of(registrations: &[Registration]) -> Vec<ColumnId> {
     columns
 }
 
+struct HourAsk<'r> {
+    hour: i32,
+    tables: Vec<TableAsk<'r>>,
+    slots: Option<Slot<ColumnAt<'r>>>,
+}
+
+struct HourRead<'r> {
+    tables: Vec<Took<'r>>,
+    slots: Option<ColumnAt<'r>>,
+}
+
+fn ask_hour<'r>(batch: &mut Batch<'r>, at: &At, tables: &[(RecordedTable, Vec<usize>, bool)], slots: Option<recording::FormId>) -> HourAsk<'r> {
+    HourAsk { hour: at.hour, tables: ask_tables(batch, at, tables), slots: slots.map(|form| batch.column(at, ColumnId { table: TableId::Carry(form), field: Field::Value(0) }, Keys::All)) }
+}
+
+fn took_hour<'r>(answers: &mut Answers<'r>, ask: HourAsk<'r>) -> Result<(i32, HourRead<'r>), Refusal> {
+    let tables = took(answers, ask.tables)?;
+    let slots = match ask.slots.map(|slot| answers.take(slot)) {
+        None | Some(Err(Refusal::Refused { .. })) => None,
+        Some(Ok(slots)) => Some(slots),
+        Some(Err(refusal)) => return Err(refusal),
+    };
+    Ok((ask.hour, HourRead { tables, slots }))
+}
+
 pub struct Rows<'r> {
     driver: Driver,
     asked: Vec<(Registration, Instance)>,
-    before: Option<(i32, Vec<TableAsk<'r>>)>,
-    at: (i32, Vec<TableAsk<'r>>),
+    before: Option<HourAsk<'r>>,
+    at: HourAsk<'r>,
 }
 
 impl<'r> Rows<'r> {
-    pub fn plan(batch: &mut Batch<'r>, asked: &[(Registration, &Instance)], facts: &Facts, before: Option<&At>, at: &At) -> Rows<'r> {
+    pub fn plan(batch: &mut Batch<'r>, reader: &Reader, asked: &[(Registration, &Instance)], facts: &Facts, before: Option<&At>, at: &At) -> Rows<'r> {
         let registrations: Vec<Registration> = asked.iter().map(|(registration, _)| *registration).collect();
         let driver = Driver::new(&registrations, facts);
-        let before = before.map(|before| (before.hour, ask_tables(batch, before, driver.tables())));
-        let now = (at.hour, ask_tables(batch, at, driver.tables()));
+        let slots = reader.form(recording_writer::transpose::ROWS);
+        let before = before.map(|before| ask_hour(batch, before, driver.tables(), slots));
+        let now = ask_hour(batch, at, driver.tables(), slots);
         Rows { driver, asked: asked.iter().map(|(registration, instance)| (*registration, (*instance).clone())).collect(), before, at: now }
     }
 
@@ -135,19 +161,19 @@ impl<'r> Rows<'r> {
         let Rows { mut driver, asked, before, at } = self;
         let tables = driver.tables().to_vec();
         let before = match before {
-            Some((hour, asks)) => Some((hour, took(answers, asks)?)),
+            Some(ask) => Some(took_hour(answers, ask)?),
             None => None,
         };
-        let (hour, now) = (at.0, took(answers, at.1)?);
+        let (hour, now) = took_hour(answers, at)?;
         let mut store = store().map_err(|error| refused(NOT_ASSEMBLED, error.to_string()))?;
         let mut folds: Vec<Folding> = asked.iter().map(|(registration, instance)| Folding::open(*registration, instance, facts)).collect();
         let mut settled: Vec<Settled> = asked.iter().map(|_| Settled::default()).collect();
         let mut slots: Vec<HashMap<u128, u32>> = vec![HashMap::new(); tables.len()];
         store.begin_run(before.as_ref().map_or(hour, |(first, _)| *first));
-        let mut fed = |store: &mut Store, step: i32, read: &[Took<'r>], first: bool| -> io::Result<()> {
+        let mut fed = |store: &mut Store, step: i32, read: &HourRead<'r>, first: bool| -> io::Result<()> {
             store.begin_hour(step, &[])?;
-            for (((table, columns, _), held), slots) in tables.iter().zip(read).zip(&mut slots) {
-                fill(store, table.index(), columns, held, slots, first)?;
+            for (((table, columns, _), held), slots) in tables.iter().zip(&read.tables).zip(&mut slots) {
+                fill(store, table.index(), columns, held, slots, read.slots.as_ref(), first)?;
             }
             store.settle();
             let mut refs: Vec<&mut Folding> = folds.iter_mut().collect();
@@ -159,9 +185,9 @@ impl<'r> Rows<'r> {
         };
         let mut steps = Vec::with_capacity(2);
         if let Some((step, read)) = &before {
-            steps.push((*step, read.as_slice(), true));
+            steps.push((*step, read, true));
         }
-        steps.push((hour, now.as_slice(), before.is_none()));
+        steps.push((hour, &now, before.is_none()));
         for (step, read, first) in steps {
             fed(&mut store, step, read, first).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {step} could not be assembled from its rows: {error}")))?;
         }
@@ -170,7 +196,7 @@ impl<'r> Rows<'r> {
             .zip(settled)
             .zip(&asked)
             .map(|((fold, settled), (registration, _))| {
-                let standing = standing_of(registration.inputs().iter().filter_map(|input| tables.iter().position(|(table, ..)| *table == input.table)).map(|at| (tables[at].0, &now[at])));
+                let standing = standing_of(registration.inputs().iter().filter_map(|input| tables.iter().position(|(table, ..)| *table == input.table)).map(|at| (tables[at].0, &now.tables[at])));
                 match fold {
                     Folding::Chain(fold) => match fold.fault() {
                         Some(why) => Assembled::Fault(why.to_owned()),
@@ -274,7 +300,12 @@ fn stored<'c>(store: &mut Store, kind: Stored, cell: &'c Cell<'_>) -> io::Result
     }))
 }
 
-fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut HashMap<u128, u32>, whole: bool) -> io::Result<()> {
+fn recorded_slot(recorded: &ColumnAt<'_>, alive: &AliveAt<'_>, table: usize, key: u128) -> Option<u32> {
+    let ordinal = alive.keys.ordinal(key)?;
+    number_of(&recorded.values.get(recording_writer::transpose::row_key(table, u64::from(ordinal)))).and_then(|slot| u32::try_from(slot).ok())
+}
+
+fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, slots: &mut HashMap<u128, u32>, recorded: Option<&ColumnAt<'_>>, whole: bool) -> io::Result<()> {
     let (alive, columns) = match read {
         Err(reason) => {
             let reason = store.intern(reason.as_bytes())?;
@@ -298,12 +329,24 @@ fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, sl
         slots.remove(&key);
     }
     let mut born: Vec<u32> = Vec::new();
+    let mut unplaced: Vec<u128> = Vec::new();
     for (key, _) in alive.keys.iter() {
-        if let std::collections::hash_map::Entry::Vacant(vacant) = slots.entry(key) {
-            let slot = store.table(index)?.insert(key)?;
-            vacant.insert(slot);
-            born.push(slot);
+        if slots.contains_key(&key) {
+            continue;
         }
+        match recorded.and_then(|recorded| recorded_slot(recorded, alive, index, key)) {
+            Some(slot) => {
+                store.table(index)?.insert_at(slot, key)?;
+                slots.insert(key, slot);
+                born.push(slot);
+            }
+            None => unplaced.push(key),
+        }
+    }
+    for key in unplaced {
+        let slot = store.table(index)?.insert(key)?;
+        slots.insert(key, slot);
+        born.push(slot);
     }
     born.sort_unstable();
     for (&column, answer) in declared.iter().zip(columns) {
