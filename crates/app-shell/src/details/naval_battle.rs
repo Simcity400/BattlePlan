@@ -2,22 +2,20 @@ use std::sync::Arc;
 
 use app_state::details::Read;
 use game_model::battle_link::{HourSpan, NavalBattleKey};
-use game_model::land_battle::{
-    FIXED5_DECIMALS, Figure, SideCountries, format_exact_fixed5, format_whole_fixed5,
-};
+use game_model::land_battle::{FIXED5_DECIMALS, format_exact_fixed5, format_whole_fixed5};
 use game_model::naval_battle::{
-    CLASS_UNAVAILABLE, FLEETS_NOT_RECORDED, LOSSES_SO_FAR, NAMED_SHIPS_UNAVAILABLE, NO_FLEETS, NO_NAMED_SHIPS,
-    NavalBattleDetail, NavalBattleStatus, NavalFleetSide, NavalResultAt, SHIP_NAME_UNAVAILABLE, SinkingSummary,
+    NO_FLEETS, NO_NAMED_SHIPS, NavalBattleDetail, NavalBattleStatus, NavalFleetSide, NavalResultAt, SinkingSummary,
 };
 use scene_marks::{ClipId, Color, Key, Point, Rect, RectStyle, SceneBuilder, TextMeasure};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, SpaceRole, Tokens, TypeRole, TypeStyle};
-use widget_core::format::{LOADING_LABEL, NOT_RECORDED_LABEL};
+use super::land_battle::{countries_summary, figure_display};
+use crate::missing::{BUSY, DASH, DATA_MISSING};
 use widget_core::tooltip::{TipRow, TipValue, Tone};
 use widget_core::{Fixed, Format};
 
 pub const DETAIL_UNREAD: &str = "The naval battle’s details couldn’t be read.";
-pub const READING_DETAIL: &str = "Reading the naval battle’s details…";
-pub const READING_SINKING: &str = "Reading the sinking and its battle…";
+pub const READING_DETAIL: &str = BUSY;
+pub const READING_SINKING: &str = BUSY;
 pub const BATTLE_NOT_AVAILABLE: &str = "Battle not available";
 pub const TRY_AGAIN: &str = "Try again";
 pub const ATTACKER_ROLE: &str = "Attacker";
@@ -27,7 +25,6 @@ pub const DEFENDING_FLEETS: &str = "Defending fleets";
 pub const NAMED_SHIPS_LOST: &str = "Named ships lost";
 pub const SINKING_HEADING: &str = "Sinking";
 pub const RESULT_LABEL: &str = "Result";
-pub const AS_RECORDED_ON: &str = "As recorded on";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DetailState {
@@ -181,52 +178,6 @@ fn side_colours(tokens: &Tokens) -> [Color; 2] {
     [a, d]
 }
 
-fn countries_summary(countries: &SideCountries, resolve_country: &dyn Fn(u32) -> Option<String>) -> (String, Option<String>) {
-    let mut names = Vec::with_capacity(countries.slots.len());
-    for &slot in &countries.slots {
-        match resolve_country(slot) {
-            Some(name) if !name.is_empty() => names.push(name),
-            _ => names.push(format!("Slot {slot}")),
-        }
-    }
-    let suffix = match (&countries.missing_reason, names.is_empty()) {
-        (Some(_), true) => Some("Countries not recorded"),
-        (Some(_), false) => Some("Others not recorded"),
-        (None, true) => Some("Countries not recorded"),
-        (None, false) => None,
-    };
-    let line = match (names.is_empty(), suffix) {
-        (true, Some(s)) => s.to_owned(),
-        (false, Some(s)) => format!("{} · {s}", names.join(", ")),
-        (false, None) => names.join(", "),
-        (true, None) => String::new(),
-    };
-    (line, countries.missing_reason.clone())
-}
-
-fn figure_display<T: Copy>(
-    label: &'static str,
-    figure: &Figure<T>,
-    fmt: fn(T) -> String,
-    exact: Option<fn(T) -> String>,
-) -> (&'static str, String, Option<String>, bool, bool) {
-    match figure {
-        Figure::Known { value, so_far } => {
-            let shown = fmt(*value);
-            let mut notes = Vec::new();
-            if let Some(exact_fn) = exact {
-                notes.push(format!("exact {}", exact_fn(*value)));
-            }
-            if *so_far {
-                notes.push(LOSSES_SO_FAR.to_owned());
-            }
-            let detail = (!notes.is_empty()).then(|| notes.join("; "));
-            (label, shown, detail, *so_far, false)
-        }
-        Figure::Missing(why) => (label, NOT_RECORDED_LABEL.to_owned(), Some(why.clone()), false, true),
-    }
-}
-
 #[expect(clippy::too_many_arguments, reason = "draws both naval battle side cards keeping ships, convoys, losses and IC strictly separate")]
 pub fn lay_sides(
     b: &mut SceneBuilder,
@@ -289,15 +240,19 @@ pub fn lay_sides(
 
         let who_room = (role_x - inner_x - gap).max(0.0);
         let (who_text, who_missing) = match &countries {
-            Some(who) => countries_summary(&who[side], resolve_country),
+            Some(who) => countries_summary(&who[side], resolve_country, local_hour),
             None => match detail {
-                DetailState::Wanted | DetailState::Loading => (LOADING_LABEL.to_owned(), None),
-                DetailState::Missing(why) | DetailState::Failed(why) => ("Countries not recorded".to_owned(), Some(why.clone())),
+                DetailState::Wanted | DetailState::Loading => (BUSY.to_owned(), true),
+                DetailState::Missing(why) => {
+                    crate::missing::met("Naval battle details", why, Some(local_hour));
+                    (DASH.to_owned(), true)
+                }
+                DetailState::Failed(_) => (DASH.to_owned(), true),
                 DetailState::Ready(_) => unreachable!(),
             },
         };
         let who_shaped = text.shape(&who_text, &body_style, Some(who_room));
-        let who_ink = if who_missing.is_some() { ColourRole::TextSecondary } else { ColourRole::TextPrimary };
+        let who_ink = if who_missing { ColourRole::TextSecondary } else { ColourRole::TextPrimary };
         b.text(
             Key::of(("naval side who", side as u8)),
             Point::new(inner_x, widget_core::ctx::baseline(card.y0 + gap, top_h, &who_shaped)),
@@ -307,35 +262,35 @@ pub fn lay_sides(
 
         let fig_y = card.y0 + gap + top_h + gap;
         let fig_h = (card.y1 - fig_y - gap).max(0.0);
-        let items: [(&str, String, Option<String>, bool, bool); 5] = match &figures {
+        let items: [(&str, String, Option<String>, bool); 5] = match &figures {
             Some(figs) => {
                 let s = &figs[side];
                 [
-                    figure_display("Ships", &s.ships, format_u32, None),
-                    figure_display("Convoys", &s.convoys, format_u32, None),
-                    figure_display("Ships sunk", &s.ships_sunk, format_u32, None),
-                    figure_display("Convoys sunk", &s.convoys_sunk, format_u32, None),
-                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5)),
+                    figure_display("Ships", &s.ships, format_u32, None, local_hour),
+                    figure_display("Convoys", &s.convoys, format_u32, None, local_hour),
+                    figure_display("Ships sunk", &s.ships_sunk, format_u32, None, local_hour),
+                    figure_display("Convoys sunk", &s.convoys_sunk, format_u32, None, local_hour),
+                    figure_display("IC lost", &s.ic_fixed5, format_ic_whole, Some(format_exact_fixed5), local_hour),
                 ]
             }
             None => {
-                let (shown, why, missing) = match detail {
-                    DetailState::Wanted | DetailState::Loading => (LOADING_LABEL.to_owned(), None, true),
-                    DetailState::Missing(why) | DetailState::Failed(why) => (NOT_RECORDED_LABEL.to_owned(), Some(why.clone()), true),
+                let shown = match detail {
+                    DetailState::Wanted | DetailState::Loading => BUSY,
+                    DetailState::Missing(_) | DetailState::Failed(_) => DASH,
                     DetailState::Ready(_) => unreachable!(),
                 };
                 [
-                    ("Ships", shown.clone(), why.clone(), false, missing),
-                    ("Convoys", shown.clone(), why.clone(), false, missing),
-                    ("Ships sunk", shown.clone(), why.clone(), false, missing),
-                    ("Convoys sunk", shown.clone(), why.clone(), false, missing),
-                    ("IC lost", shown, why, false, missing),
+                    ("Ships", shown.to_owned(), None, true),
+                    ("Convoys", shown.to_owned(), None, true),
+                    ("Ships sunk", shown.to_owned(), None, true),
+                    ("Convoys sunk", shown.to_owned(), None, true),
+                    ("IC lost", shown.to_owned(), None, true),
                 ]
             }
         };
         let cell_w = inner_w / items.len() as f32;
         let mut summary_parts = Vec::with_capacity(items.len());
-        for (col, (label, shown, reason, so_far, missing)) in items.into_iter().enumerate() {
+        for (col, (label, shown, exact, missing)) in items.into_iter().enumerate() {
             let fx = inner_x + cell_w * col as f32;
             let cell = Rect::new(fx, fig_y, fx + cell_w, fig_y + fig_h);
             let lbl = text.shape(label, &quiet_style, Some(cell_w));
@@ -345,8 +300,7 @@ pub fn lay_sides(
                 &lbl,
                 ink(ColourRole::TextSecondary),
             );
-            let display = if so_far { format!("≥ {shown}") } else { shown.clone() };
-            let val = text.shape(&display, &figure_style, Some(cell_w));
+            let val = text.shape(&shown, &figure_style, Some(cell_w));
             let val_ink = if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary };
             b.text(
                 Key::of(("naval fig value", side as u8, col as u8)),
@@ -354,17 +308,10 @@ pub fn lay_sides(
                 &val,
                 ink(val_ink),
             );
-            let spoken = match reason {
-                Some(why) => format!("{label}: {display} ({why})"),
-                None => format!("{label}: {display}"),
-            };
-            summary_parts.push(spoken);
+            summary_parts.push(format!("{label}: {}", exact.unwrap_or(shown)));
         }
 
-        let side_value = match who_missing {
-            Some(why) => format!("{who_text} ({why}); {}", summary_parts.join("; ")),
-            None => format!("{who_text}; {}", summary_parts.join("; ")),
-        };
+        let side_value = format!("{who_text}; {}", summary_parts.join("; "));
         nodes.push(crate::access::Node {
             key: Key::of(("naval side access", side as u8)),
             parent: None,
@@ -487,13 +434,15 @@ pub fn lay_unlinked_sinking(
             &head,
             ink(ColourRole::TextPrimary),
         );
-        let why_shaped = text.shape(reason, &body_style, Some((inner_w - pad - pad).max(0.0)));
-        b.text(
-            Key::of("sinking unlinked reason"),
-            Point::new(inner_x + pad, widget_core::ctx::baseline(y + pad + row_h, row_h, &why_shaped)),
-            &why_shaped,
-            ink(ColourRole::TextSecondary),
-        );
+        if retryable {
+            let why_shaped = text.shape(reason, &body_style, Some((inner_w - pad - pad).max(0.0)));
+            b.text(
+                Key::of("sinking unlinked reason"),
+                Point::new(inner_x + pad, widget_core::ctx::baseline(y + pad + row_h, row_h, &why_shaped)),
+                &why_shaped,
+                ink(ColourRole::TextSecondary),
+            );
+        }
     }
     let retry_rect = if retryable {
         Some(draw_retry_button(b, inner_x + pad, y + pad + row_h + row_h + gap, c, pad, &strong_style, tokens, text, &mut nodes))
@@ -506,7 +455,7 @@ pub fn lay_unlinked_sinking(
         role: egui::accesskit::Role::Status,
         actionable: false,
         name: BATTLE_NOT_AVAILABLE.to_owned(),
-        value: Some(reason.to_owned()),
+        value: retryable.then(|| reason.to_owned()),
         bounds: banner,
     });
     y += banner_h + c.battle_section_gap;
@@ -523,34 +472,34 @@ pub fn lay_unlinked_sinking(
         }
         y += row_h + gap;
 
-        let country_of = |slot: Option<u32>, missing: &Option<String>| -> (String, Option<String>, bool) {
+        let country_of = |slot: Option<u32>| -> (String, bool) {
             match slot {
-                Some(s) => (resolve_country(s).unwrap_or_else(|| format!("Slot {s}")), None, false),
-                None => (NOT_RECORDED_LABEL.to_owned(), missing.clone(), true),
+                Some(s) => (resolve_country(s).unwrap_or_else(|| format!("Slot {s}")), false),
+                None => (DASH.to_owned(), true),
             }
         };
-        let text_of = |val: &Option<String>, missing: &Option<String>| -> (String, Option<String>, bool) {
+        let text_of = |val: &Option<String>| -> (String, bool) {
             match val {
-                Some(v) => (v.clone(), missing.clone(), false),
-                None => (NOT_RECORDED_LABEL.to_owned(), missing.clone(), true),
+                Some(v) => (v.clone(), false),
+                None => (DASH.to_owned(), true),
             }
         };
-        let (ship_v, ship_m, ship_miss) = text_of(&summary.ship, &summary.ship_missing);
-        let (cls_v, cls_m, cls_miss) = text_of(&summary.class_name, &summary.class_missing);
-        let (zone_v, zone_m, zone_miss) = text_of(&summary.sea_zone, &summary.sea_zone_missing);
-        let (cause_v, cause_m, cause_miss) = text_of(&summary.cause, &summary.cause_missing);
-        let (vic_v, vic_m, vic_miss) = country_of(summary.victim_slot, &summary.victim_missing);
-        let (kil_v, kil_m, kil_miss) = country_of(summary.killer_slot, &summary.killer_missing);
+        let (ship_v, ship_miss) = text_of(&summary.ship);
+        let (cls_v, cls_miss) = text_of(&summary.class_name);
+        let (zone_v, zone_miss) = text_of(&summary.sea_zone);
+        let (cause_v, cause_miss) = text_of(&summary.cause);
+        let (vic_v, vic_miss) = country_of(summary.victim_slot);
+        let (kil_v, kil_miss) = country_of(summary.killer_slot);
         let rows = [
-            ("Ship", ship_v, ship_m, ship_miss),
-            ("Class", cls_v, cls_m, cls_miss),
-            ("Date", widget_core::date::format_date_time(summary.sink_hour), None, false),
-            ("Sea zone", zone_v, zone_m, zone_miss),
-            ("Cause", cause_v, cause_m, cause_miss),
-            ("Victim", vic_v, vic_m, vic_miss),
-            ("Killer", kil_v, kil_m, kil_miss),
+            ("Ship", ship_v, ship_miss),
+            ("Class", cls_v, cls_miss),
+            ("Date", widget_core::date::format_date_time(summary.sink_hour), false),
+            ("Sea zone", zone_v, zone_miss),
+            ("Cause", cause_v, cause_miss),
+            ("Victim", vic_v, vic_miss),
+            ("Killer", kil_v, kil_miss),
         ];
-        for (idx, (label, val, why, missing)) in rows.into_iter().enumerate() {
+        for (idx, (label, val, missing)) in rows.into_iter().enumerate() {
             let r = Rect::new(inner_x, y, inner_x + inner_w, y + row_h);
             if r.y1 > body.y0 && r.y0 < body.y1 {
                 b.rect(
@@ -566,11 +515,7 @@ pub fn lay_unlinked_sinking(
                     ink(ColourRole::TextSecondary),
                 );
                 let vx = r.x0 + c.battle_figure_width;
-                let shown = match &why {
-                    Some(w) if missing => format!("{val} · {w}"),
-                    _ => val.clone(),
-                };
-                let vs = text.shape(&shown, &body_style, Some((r.x1 - vx - pad).max(0.0)));
+                let vs = text.shape(&val, &body_style, Some((r.x1 - vx - pad).max(0.0)));
                 b.text(
                     Key::of(("sinking fact val", idx)),
                     Point::new(vx, widget_core::ctx::baseline(r.y0, row_h, &vs)),
@@ -584,10 +529,7 @@ pub fn lay_unlinked_sinking(
                 role: egui::accesskit::Role::ListItem,
                 actionable: false,
                 name: label.to_owned(),
-                value: Some(match why {
-                    Some(w) => format!("{val} ({w})"),
-                    None => val,
-                }),
+                value: Some(val),
                 bounds: r,
             });
             y += row_h + gap;
@@ -652,7 +594,7 @@ pub fn lay_details(
         }
         DetailState::Missing(why) | DetailState::Failed(why) => {
             let retryable = matches!(detail, DetailState::Failed(_));
-            let msg = format!("{DETAIL_UNREAD} {why}");
+            let msg = if retryable { format!("{DETAIL_UNREAD} {why}") } else { DATA_MISSING.to_owned() };
             let shaped = text.shape(&msg, &body_style, Some(inner_w));
             let msg_y = body.y0 + pad + pad;
             b.text(
@@ -671,8 +613,8 @@ pub fn lay_details(
                 parent: None,
                 role: egui::accesskit::Role::Status,
                 actionable: false,
-                name: DETAIL_UNREAD.to_owned(),
-                value: Some(why.clone()),
+                name: if retryable { DETAIL_UNREAD } else { DATA_MISSING }.to_owned(),
+                value: retryable.then(|| why.clone()),
                 bounds: body,
             });
             b.set_clip(ClipId::WIDGET);
@@ -691,21 +633,20 @@ pub fn lay_details(
     let row_h = c.battle_detail_row_height;
     let half_w = half((inner_w - gap).max(0.0));
 
-    let (result_text, result_reason, result_missing) = match data.result_at(local_hour, settled, as_of) {
-        NavalResultAt::Ongoing => ("Ongoing".to_owned(), None, false),
-        NavalResultAt::UnderWay => ("Under way at this hour".to_owned(), None, false),
-        NavalResultAt::AttackerWon => ("Attacker won".to_owned(), None, false),
-        NavalResultAt::DefenderWon => ("Defender won".to_owned(), None, false),
-        NavalResultAt::Missing { label, reason } => (label, Some(reason), true),
+    let (result_text, result_missing) = match data.result_at(local_hour, settled, as_of) {
+        NavalResultAt::Ongoing => ("Ongoing".to_owned(), false),
+        NavalResultAt::UnderWay => ("Under way at this hour".to_owned(), false),
+        NavalResultAt::AttackerWon => ("Attacker won".to_owned(), false),
+        NavalResultAt::DefenderWon => ("Defender won".to_owned(), false),
+        NavalResultAt::Missing { label, reason } => {
+            crate::missing::met(RESULT_LABEL, &reason, Some(local_hour));
+            let shown = if label == game_model::naval_battle::RESULT_NOT_RECORDED { crate::missing::RESULT_UNKNOWN } else { DASH };
+            (shown.to_owned(), true)
+        }
     };
-    let as_of_text = widget_core::date::format_date_time(if settled { as_of } else { local_hour.min(as_of) });
-    let facts = [
-        (AS_RECORDED_ON, as_of_text, None, false),
-        (RESULT_LABEL, result_text, result_reason, result_missing),
-    ];
-    for (idx, (label, val, why, missing)) in facts.into_iter().enumerate() {
-        let fx = if idx == 0 { inner_x } else { inner_x + half_w + gap };
-        let card = Rect::new(fx, y, fx + half_w, y + fact_h);
+    let facts = [(RESULT_LABEL, result_text, result_missing)];
+    for (idx, (label, val, missing)) in facts.into_iter().enumerate() {
+        let card = Rect::new(inner_x, y, inner_x + inner_w, y + fact_h);
         if card.y1 > body.y0 && card.y0 < body.y1 {
             b.rect(
                 Key::of(("naval fact", idx as u8)),
@@ -720,11 +661,7 @@ pub fn lay_details(
                 ink(ColourRole::TextSecondary),
             );
             let vx = card.x0 + pad + lbl.width + pad;
-            let shown = match &why {
-                Some(w) if missing => format!("{val} · {w}"),
-                _ => val.clone(),
-            };
-            let vs = text.shape(&shown, &strong_style, Some((card.x1 - vx - pad).max(0.0)));
+            let vs = text.shape(&val, &strong_style, Some((card.x1 - vx - pad).max(0.0)));
             b.text(
                 Key::of(("naval fact val", idx as u8)),
                 Point::new(vx, widget_core::ctx::baseline(card.y0, fact_h, &vs)),
@@ -738,10 +675,7 @@ pub fn lay_details(
             role: egui::accesskit::Role::Label,
             actionable: false,
             name: label.to_owned(),
-            value: Some(match why {
-                Some(w) => format!("{val} ({w})"),
-                None => val,
-            }),
+            value: Some(val),
             bounds: card,
         });
     }
@@ -750,10 +684,10 @@ pub fn lay_details(
     if let Some(summary) = sinking.summary() {
         let line = format!(
             "{} ({}) · sunk {} · {}",
-            summary.ship.as_deref().unwrap_or(SHIP_NAME_UNAVAILABLE),
-            summary.class_name.as_deref().unwrap_or(CLASS_UNAVAILABLE),
+            summary.ship.as_deref().unwrap_or(DASH),
+            summary.class_name.as_deref().unwrap_or(DASH),
             widget_core::date::format_date_time(summary.sink_hour),
-            summary.cause.as_deref().unwrap_or(NOT_RECORDED_LABEL)
+            summary.cause.as_deref().unwrap_or(DASH)
         );
         let card = Rect::new(inner_x, y, inner_x + inner_w, y + fact_h);
         if card.y1 > body.y0 && card.y0 < body.y1 {
@@ -824,23 +758,13 @@ pub fn lay_details(
             &heading,
             ink(ColourRole::TextPrimary),
         );
-        if let Some(read_h) = ship_read {
-            let stamp = format!("read {}", widget_core::date::format_date_time(read_h));
-            let s = text.shape(&stamp, &label_style, None);
-            b.text(
-                Key::of("naval ships stamp"),
-                Point::new((inner_x + inner_w - s.width).max(inner_x + heading.width + pad), widget_core::ctx::baseline(y, row_h, &s)),
-                &s,
-                ink(ColourRole::TextSecondary),
-            );
-        }
     }
     y += row_h + gap;
 
     if data.unavailable.is_some() || ship_read.is_none() {
         let r = Rect::new(inner_x, y, inner_x + inner_w, y + row_h);
         if r.y1 > body.y0 && r.y0 < body.y1 {
-            let note = text.shape(NAMED_SHIPS_UNAVAILABLE, &label_style, Some(inner_w));
+            let note = text.shape(DASH, &label_style, Some(inner_w));
             b.text(
                 Key::of("naval ships unavail"),
                 Point::new(inner_x + pad, widget_core::ctx::baseline(y, row_h, &note)),
@@ -853,8 +777,8 @@ pub fn lay_details(
             parent: None,
             role: egui::accesskit::Role::ListItem,
             actionable: false,
-            name: NAMED_SHIPS_UNAVAILABLE.to_owned(),
-            value: data.unavailable.clone(),
+            name: NAMED_SHIPS_LOST.to_owned(),
+            value: Some(DASH.to_owned()),
             bounds: r,
         });
         y += row_h;
@@ -882,8 +806,8 @@ pub fn lay_details(
     } else {
         for (idx, ship) in ships.iter().enumerate() {
             let r = Rect::new(inner_x, y, inner_x + inner_w, y + row_h);
-            let name = ship.name.as_deref().unwrap_or(SHIP_NAME_UNAVAILABLE);
-            let class = ship.class_name.as_deref().unwrap_or(CLASS_UNAVAILABLE);
+            let name = ship.name.as_deref().unwrap_or(DASH);
+            let class = ship.class_name.as_deref().unwrap_or(DASH);
             let when = widget_core::date::format_date_time(ship.sink_hour);
             let right_text = match &ship.cause {
                 Some(cause) => format!("{class} · {when} · {cause}"),
@@ -992,11 +916,10 @@ fn draw_fleet_side(
         });
         sy += row_h;
     }
-    if let Some(why) = &side.unknown {
+    if side.unknown.is_some() {
         let r = Rect::new(sx, sy, sx + width, sy + row_h);
         if r.y1 > body.y0 && r.y0 < body.y1 {
-            let shown = format!("{FLEETS_NOT_RECORDED} · {why}");
-            let s = text.shape(&shown, label_style, Some(room));
+            let s = text.shape(DASH, label_style, Some(room));
             b.text(
                 Key::of(("naval fl unk", side_id)),
                 Point::new(sx + pad, widget_core::ctx::baseline(sy, row_h, &s)),
@@ -1009,8 +932,8 @@ fn draw_fleet_side(
             parent: None,
             role: egui::accesskit::Role::ListItem,
             actionable: false,
-            name: FLEETS_NOT_RECORDED.to_owned(),
-            value: Some(why.clone()),
+            name: DASH.to_owned(),
+            value: None,
             bounds: r,
         });
         sy += row_h;
@@ -1031,11 +954,9 @@ pub fn hover_tooltip_rows(read: &Read<NavalBattleDetail>, as_of: i32) -> Vec<Tip
         ..TipRow::new(label, value)
     };
     match read {
-        Read::Loading => vec![divider_row("Loading battle details…", TipValue::Text(String::new()), false, Tone::Muted)],
-        Read::Failed(why) | Read::Missing(why) | Read::Unsupported(why) => {
-            vec![divider_row("Couldn’t load battle details.", TipValue::NotRecorded(why.clone()), false, Tone::Muted)]
-        }
-        Read::Empty => vec![divider_row("Battle details unavailable.", TipValue::Text(String::new()), false, Tone::Muted)],
+        Read::Loading => vec![divider_row(BUSY, TipValue::Text(String::new()), false, Tone::Muted)],
+        Read::Failed(_) => vec![divider_row("Couldn’t load battle details.", TipValue::Text(String::new()), false, Tone::Muted)],
+        Read::Missing(_) | Read::Unsupported(_) | Read::Empty => vec![divider_row(DATA_MISSING, TipValue::Text(String::new()), false, Tone::Muted)],
         Read::Ready(detail) => {
             let mut rows = Vec::new();
             let (_, fleets) = detail.fleets_at(as_of, true, as_of);
@@ -1045,8 +966,8 @@ pub fn hover_tooltip_rows(read: &Read<NavalBattleDetail>, as_of: i32) -> Vec<Tip
                 for name in &side.names {
                     rows.push(indent_row(name.clone(), TipValue::Text(String::new()), Tone::Default));
                 }
-                if let Some(why) = &side.unknown {
-                    rows.push(indent_row("Fleet details unavailable.".to_owned(), TipValue::NotRecorded(why.clone()), Tone::Muted));
+                if side.unknown.is_some() {
+                    rows.push(indent_row(DASH.to_owned(), TipValue::Text(String::new()), Tone::Muted));
                 }
                 if side.names.is_empty() && side.unknown.is_none() {
                     rows.push(indent_row(NO_FLEETS.to_owned(), TipValue::Text(String::new()), Tone::Default));
@@ -1055,13 +976,13 @@ pub fn hover_tooltip_rows(read: &Read<NavalBattleDetail>, as_of: i32) -> Vec<Tip
             rows.push(divider_row(NAMED_SHIPS_LOST, TipValue::Text(String::new()), true, Tone::Default));
             let (ship_read, ships) = detail.named_ships_at(as_of, true, as_of);
             if detail.unavailable.is_some() || ship_read.is_none() {
-                rows.push(TipRow::new(NAMED_SHIPS_UNAVAILABLE, TipValue::Text(String::new())).tone(Tone::Muted));
+                rows.push(TipRow::new(DASH, TipValue::Text(String::new())).tone(Tone::Muted));
             } else if ships.is_empty() {
                 rows.push(TipRow::new(NO_NAMED_SHIPS, TipValue::Text(String::new())).tone(Tone::Muted));
             } else {
                 for ship in ships {
-                    let name = ship.name.as_deref().unwrap_or(SHIP_NAME_UNAVAILABLE);
-                    let class = ship.class_name.as_deref().unwrap_or(CLASS_UNAVAILABLE);
+                    let name = ship.name.as_deref().unwrap_or(DASH);
+                    let class = ship.class_name.as_deref().unwrap_or(DASH);
                     rows.push(indent_row(name.to_owned(), TipValue::Text(class.to_owned()), Tone::Default));
                     rows.push(indent_row("Sunk".to_owned(), TipValue::Text(widget_core::date::format_date_time(ship.sink_hour)), Tone::Default));
                 }

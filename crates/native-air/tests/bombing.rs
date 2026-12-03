@@ -154,10 +154,10 @@ fn bombing_dataset_accumulates_taken_and_dealt_with_names_unsupported_unattribut
 
     let t2 = &taken[&2];
     assert_eq!(cell(t2, "KRR#0", parts::VALUE), &Cell::Value(Value::known(Fixed::new(31_000_000, 7).unwrap())));
-    assert_eq!(cell(t2, "KRR#0/building:zq_roadway/state:0", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("State unknown").unwrap())));
+    assert_eq!(cell(t2, "KRR#0/building:zq_roadway/state:0", parts::NAME.key), &Cell::Text(TextValue::NotRecorded(widget_core::Reason::new("The bombed state was not recorded.").unwrap())), "a state the recording does not hold is not recorded, with its reason, never a made-up name");
     assert!(matches!(
         cell(t2, "KRR#0/building:11", parts::NAME.key),
-        Cell::Text(TextValue::Partial { text, reason, .. }) if text.as_str() == "Building 11" && reason.as_str() == BUILDING_UNSPELLED
+        Cell::Text(TextValue::NotRecorded(reason)) if reason.as_str() == BUILDING_UNSPELLED
     ));
     assert_eq!(cell(t2, "KRR#0/building:11/state:43", parts::NAME.key), &Cell::Text(TextValue::Known(Text::new("Sunken Fen").unwrap())));
     assert!(matches!(
@@ -240,6 +240,6 @@ fn bombing_dataset_is_a_function_of_the_recording_and_pinned() {
     bake::shapes::property(&campaign, reg, &taken_inst, 16).unwrap();
     bake::carried::check_dataset(&campaign, reg, &dealt_inst, &[3, 7]).unwrap();
     bake::shapes::property(&campaign, reg, &dealt_inst, 16).unwrap();
-    assert_pin(&campaign, reg, &taken_inst, &[3, 7], 2, "11434 bytes fa2b2e6c8243b638f461fde9bdaecf7b559bf1648bd82f60ab1726457af2fd2b");
-    assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 2, "11556 bytes f72b1f728f6a3e5140b87813fc936ad7567e1a0024466d549f040fe9890a39a3");
+    assert_pin(&campaign, reg, &taken_inst, &[3, 7], 2, "11299 bytes 5cd3369e54b0d85eceaedcb0e8e44af3a18c7ee732daa95269559174d035f11a");
+    assert_pin(&campaign, reg, &dealt_inst, &[3, 7], 2, "11436 bytes 06b630a76a4008faaa9a63bb5cc2ccad7a2609486eeba0b70d6ab0972082d409");
 }

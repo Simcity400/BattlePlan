@@ -3,10 +3,18 @@ use std::sync::Arc;
 
 use crate::batch::{Ctx, Needs, Placed, has_values, plane};
 use crate::plane::{Plane, VALUE};
-use crate::{At, Carried, CarriedAt, Carry, Cell, Field, FormId, Hour, Key, Reason, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, Scalar, TableId};
+use crate::{At, Carried, CarriedAt, Carry, Cell, Field, FormId, Hour, Key, Reason, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, Scalar, Standing, TableId};
 
 pub fn not_carried(title: &str) -> String {
     format!("{title} counts from the start of this session, not of the branch: what the branch held before the load is not carried into it")
+}
+
+fn unseeded(standing: &Standing) -> Option<Reason> {
+    match standing {
+        Standing::Complete => None,
+        Standing::NotRecorded(reason) | Standing::Unavailable(reason) | Standing::Withheld(reason) => Some(Arc::clone(reason)),
+        Standing::Truncated { .. } => Some(Arc::from("its carry table stands cut short")),
+    }
 }
 
 struct Group {
@@ -44,9 +52,9 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: Placed, form: FormI
     let mut hour = plan.placed.hour;
     loop {
         let run = stretches[index].run;
-        let (_, held) = match ctx.table(run, table) {
-            Ok(found) => found,
-            Err(_) => {
+        let (_, held) = match ctx.table_if_held(run, table)? {
+            Some(found) => found,
+            None => {
                 plan.note = Some(Arc::from(not_carried(&info.title)));
                 break;
             }
@@ -64,7 +72,12 @@ pub(crate) fn plan(ctx: &Ctx<'_>, needs: &mut Needs, placed: Placed, form: FormI
         let Some(parent_index) = start else { break };
         let join = plan.placed.line.line.joins.iter().find(|join| join.child == run).copied();
         let Some(join) = join else { break };
-        if join.carried {
+        if join.carried
+            && let Some((child, seeds)) = ctx.table_if_held(run, TableId::Carry(form))?
+        {
+            if let Some(reason) = unseeded(&seeds.standing_at(child.first)) {
+                plan.note = Some(Arc::from(format!("{}: {reason}", not_carried(&info.title))));
+            }
             break;
         }
         match carry {

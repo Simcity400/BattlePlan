@@ -1,22 +1,68 @@
 mod fixture;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use fixture::{LOG, Memory, OWNER, Rng, SPANS, STATE, STATE_KINDS, TOTALS, TableTruth, Ticks, World, build, build_with, column, observe, three_runs};
+use fixture::{
+    LOG, Memory, NOT_SEEDED, OWNER, Rng, SEEDED, SPANS, STATE, STATE_KINDS, TOTALS, TableTruth, Ticks, UNSEEDED, World, build, build_with, column, observe, three_runs,
+};
 use replay_frame::frame::{TableView, Tables};
 
 use crate::clock::{Clock, Wall};
-use crate::source::Source;
+use crate::source::{Mark, Marks, Refresh, Source, kind_of};
+use crate::threads::Threads;
 use crate::{
-    Born, Carried, Cell, Changed, Choices, ColumnId, CountryId, Field, Generation, Hour, Key, Keys, Limits, Line, Moves, Place, Point, Reader, Refusal, RunId, Scalar, Standing,
-    Stretch, TableId, Upcoming, Why,
+    Born, Carried, Cell, Changed, Choices, ColumnId, CountryId, Field, Generation, Hour, Interest, Key, Keys, Kind, Limits, Line, LogRow, Moves, Place, Point, Reader, Refusal,
+    RunId, Sampled, Scalar, Standing, Stretch, TableId, Upcoming, Why,
 };
 
 const KEYS: usize = 24;
 
+#[derive(Clone)]
+struct Mode {
+    threads: Threads,
+    inline: usize,
+}
+
+thread_local! {
+    static MODE: RefCell<Mode> = const { RefCell::new(Mode { threads: Threads::Global, inline: crate::batch::INLINE_LANES }) };
+}
+
+fn modes() -> Vec<Mode> {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("a two-thread pool");
+    vec![
+        Mode { threads: Threads::Global, inline: crate::batch::INLINE_LANES },
+        Mode { threads: Threads::Pool(Arc::new(pool)), inline: 0 },
+        Mode { threads: Threads::Inline, inline: 0 },
+    ]
+}
+
+fn in_modes(modes: Vec<Mode>, body: fn()) {
+    for mode in modes {
+        MODE.with(|held| *held.borrow_mut() = mode);
+        body();
+    }
+}
+
+fn in_every_mode(body: fn()) {
+    in_modes(modes(), body);
+}
+
+fn moded(mut reader: Reader) -> Reader {
+    let mode = MODE.with(|held| held.borrow().clone());
+    let inner = Arc::get_mut(&mut reader.inner).expect("a reader no one else holds yet");
+    inner.threads = mode.threads;
+    inner.inline = mode.inline;
+    reader
+}
+
 fn open_reader(memory: Arc<Memory>, limits: Limits, clock: Arc<dyn Clock>) -> Reader {
-    Reader::with(memory as Arc<dyn Source>, limits, clock)
+    moded(Reader::with(memory as Arc<dyn Source>, limits, clock))
+}
+
+fn open_file(bytes: Vec<u8>) -> Result<Reader, crate::Refused> {
+    Reader::open(Arc::new(bytes), Limits::ASSIGNED).map(moded)
 }
 
 fn wall() -> Arc<dyn Clock> {
@@ -255,6 +301,10 @@ fn same_points(got: &[Point], want: &[Point]) -> bool {
 
 #[test]
 fn a_line_follows_the_chosen_parents_and_names_its_gaps() {
+    in_every_mode(a_line_follows_the_chosen_parents_and_names_its_gaps_in_a_mode);
+}
+
+fn a_line_follows_the_chosen_parents_and_names_its_gaps_in_a_mode() {
     let (_, memory) = world();
     let reader = open_reader(memory, Limits::ASSIGNED, wall());
     let line = branch(&reader, 1);
@@ -280,6 +330,10 @@ fn a_line_follows_the_chosen_parents_and_names_its_gaps() {
 
 #[test]
 fn every_read_equals_the_generated_history_at_random_hours_both_directions_and_random_batches() {
+    in_every_mode(every_read_equals_the_generated_history_at_random_hours_both_directions_and_random_batches_in_a_mode);
+}
+
+fn every_read_equals_the_generated_history_at_random_hours_both_directions_and_random_batches_in_a_mode() {
     let (world, memory) = world();
     let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
     let lines = [branch(&reader, 1), branch(&reader, 2)];
@@ -422,6 +476,10 @@ fn reader_at(reader: &Reader, line: &Line, hour: Hour) -> crate::At {
 
 #[test]
 fn a_column_moved_forward_back_or_far_equals_one_reset_at_that_hour() {
+    in_every_mode(a_column_moved_forward_back_or_far_equals_one_reset_at_that_hour_in_a_mode);
+}
+
+fn a_column_moved_forward_back_or_far_equals_one_reset_at_that_hour_in_a_mode() {
     let (world, memory) = world();
     let moving = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
     let line = branch(&moving, 1);
@@ -464,6 +522,10 @@ fn a_column_moved_forward_back_or_far_equals_one_reset_at_that_hour() {
 
 #[test]
 fn a_cancelled_or_late_answer_is_never_returned_as_a_reading() {
+    in_every_mode(a_cancelled_or_late_answer_is_never_returned_as_a_reading_in_a_mode);
+}
+
+fn a_cancelled_or_late_answer_is_never_returned_as_a_reading_in_a_mode() {
     let built = build(11, &three_runs(), KEYS, 4, 400);
     let world = built.world;
     let ticks = Ticks::new();
@@ -527,6 +589,10 @@ fn a_cancelled_or_late_answer_is_never_returned_as_a_reading() {
 
 #[test]
 fn the_cache_stays_under_its_cap() {
+    in_every_mode(the_cache_stays_under_its_cap_in_a_mode);
+}
+
+fn the_cache_stays_under_its_cap_in_a_mode() {
     let (_, memory) = world();
     let cap = 96 << 10;
     let reader = open_reader(Arc::clone(&memory), Limits { epoch_cache: cap, materialised: 0 }, wall());
@@ -554,6 +620,10 @@ fn the_cache_stays_under_its_cap() {
 
 #[test]
 fn logs_births_spans_and_carried_forms_read_as_recorded() {
+    in_every_mode(logs_births_spans_and_carried_forms_read_as_recorded_in_a_mode);
+}
+
+fn logs_births_spans_and_carried_forms_read_as_recorded_in_a_mode() {
     let (world, memory) = world();
     let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
     let line = branch(&reader, 1);
@@ -624,12 +694,12 @@ fn logs_births_spans_and_carried_forms_read_as_recorded() {
         }
         assert!(totals.note.is_none());
         let short_totals = answers.take(short_totals).expect("totals on a carried join");
-        let form = world.table(RunId(2), TableId::Form(TOTALS));
-        if values(&form.standing_at(short_hour)) {
-            let Carried::Table { keys, .. } = &short_totals.body else { panic!("totals are a table") };
-            let want: BTreeSet<Key> = (0..form.keys.len()).filter(|&ordinal| form.alive(ordinal, short_hour)).map(|ordinal| form.keys[ordinal]).collect();
-            assert_eq!(keys.iter().copied().collect::<BTreeSet<_>>(), want, "a join the recorder carried shows the session's own forms");
+        if let Some(want) = expected_totals(&world, &short, short_hour) {
+            let Carried::Table { keys, cells, columns } = &short_totals.body else { panic!("totals are a table") };
+            let got: BTreeMap<Key, Vec<Cell<'static>>> = keys.iter().enumerate().map(|(at, &key)| (key, cells[at * columns..(at + 1) * columns].to_vec())).collect();
+            assert_eq!(got, want, "a form the recorder does not seed carries by its law on every join, a carried one too");
         }
+        assert!(short_totals.note.is_none());
     }
 }
 
@@ -642,12 +712,10 @@ fn own_totals(world: &World, run: RunId, hour: Hour) -> Option<BTreeMap<Key, Vec
 }
 
 fn expected_totals(world: &World, line: &Line, hour: Hour) -> Option<BTreeMap<Key, Vec<Cell<'static>>>> {
-    let (_, stretch) = stretch_at(line, hour)?;
+    let (index, stretch) = stretch_at(line, hour)?;
     let own = own_totals(world, stretch.run, hour)?;
-    if stretch.run == RunId(0) {
-        return Some(own);
-    }
-    let mut prior = own_totals(world, RunId(0), 5_999).unwrap_or_default();
+    let Some(parent) = line.stretches[..index].iter().rev().find(|held| held.run != stretch.run) else { return Some(own) };
+    let mut prior = own_totals(world, parent.run, parent.last).unwrap_or_default();
     for (key, cells) in own {
         let merged = match prior.get(&key) {
             Some(before) => match (&before[0], &cells[0]) {
@@ -681,6 +749,10 @@ fn expected_bucket(world: &World, line: &Line, field: Field, key: Key, first: Ho
 
 #[test]
 fn a_chart_window_is_assembled_exactly_from_stored_levels_and_the_epochs_at_its_edges() {
+    in_every_mode(a_chart_window_is_assembled_exactly_from_stored_levels_and_the_epochs_at_its_edges_in_a_mode);
+}
+
+fn a_chart_window_is_assembled_exactly_from_stored_levels_and_the_epochs_at_its_edges_in_a_mode() {
     let (world, memory) = world();
     let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
     let line = branch(&reader, 1);
@@ -716,6 +788,10 @@ fn a_chart_window_is_assembled_exactly_from_stored_levels_and_the_epochs_at_its_
 
 #[test]
 fn rows_at_an_hour_hold_the_live_keys_and_name_every_standing() {
+    in_every_mode(rows_at_an_hour_hold_the_live_keys_and_name_every_standing_in_a_mode);
+}
+
+fn rows_at_an_hour_hold_the_live_keys_and_name_every_standing_in_a_mode() {
     let table = replay_data::rows::TableId::ALL
         .into_iter()
         .find(|table| {
@@ -728,7 +804,7 @@ fn rows_at_an_hour_hold_the_live_keys_and_name_every_standing() {
         .expect("a recorded table of plain numbers");
     let kinds: Vec<crate::Kind> = table.schema().iter().map(|&kind| crate::source::kind_of(kind)).collect();
     let id = TableId::from(table);
-    let setup = fixture::Setup { state: id, kinds, owner: None, tiny: true, capture: replay_data::scope::CaptureMode::Map };
+    let setup = fixture::Setup { state: id, kinds, owner: None, tiny: true, capture: replay_data::scope::CaptureMode::Map, ..fixture::Setup::standard() };
     let built = build_with(31, &three_runs(), KEYS, 4, 400, &setup);
     let world = built.world;
     let reader = open_reader(Arc::new(built.memory), Limits::ASSIGNED, wall());
@@ -798,22 +874,34 @@ fn check_window(reader: &Reader, truth: &TableTruth, table: TableId, through: Ho
 
 #[test]
 fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
+    in_every_mode(a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode);
+}
+
+struct WrittenFile {
+    truth: TableTruth,
+    bytes: Vec<u8>,
+    partial: Vec<u8>,
+    identities: recording_format::FactTable,
+    logged: Vec<(Hour, Key, i64)>,
+}
+
+const WRITTEN_KINDS: [crate::Kind; 3] = [crate::Kind::I64, crate::Kind::I64, crate::Kind::Bytes];
+
+fn write_state_file(first: Hour, last: Hour, middle: Hour, rules: recording_format::CloseRules) -> WrittenFile {
     use recording_format::{Candidate, Capture, Class, ColumnKind, Evidence as Written, Fact, FactTable, FileWriter, Refresh, RunStart, StartReason, TableSpec};
     let mut rng = Rng::new(51);
-    let (first, last) = (0, 3_000);
-    let middle = 1_700;
-    let kinds = [crate::Kind::I64, crate::Kind::I64, crate::Kind::Bytes];
+    let kinds = WRITTEN_KINDS;
     let truth = fixture::generate_table(&mut rng, first, last, &fixture::Shape { kinds: &kinds, keys: 20, owner: None, truncatable: true, plain: false, tiny: false, churn: 30 });
     let table = STATE;
     let run = RunId(0);
     let texts = ["", "the game had none", "out of reach", "not visible", "not recorded in this stretch", "the game had no such list"];
     let identities = FactTable { columns: vec!["tag".to_owned(), "colour".to_owned()], rows: vec![(7, vec![Fact::Text("ABC".to_owned()), Fact::Number(3)]), (9, vec![Fact::None, Fact::Bytes(vec![1, 2])])] };
-    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory").with_rules(rules);
     writer.fact_table("identities", &identities).expect("a fact table");
     writer.fact("names", 7, &[4, 5, 6]).expect("a raw fact pack");
     let candidates = vec![Candidate { parent: RunId(5), hour: 0, evidence: Written::Unconfirmed }];
-    let index = {
-        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates }).expect("a run begins");
+    let (index, log_index) = {
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates, branch: None }).expect("a run begins");
         for text in texts {
             started.lexicon().id(text);
         }
@@ -821,8 +909,9 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
             .summarise(&[0, 1])
             .owned_by(1)
             .captured(Capture::Map);
-        started.declare(spec)
+        (started.declare(spec), started.declare(TableSpec::log(LOG, &[ColumnKind::Number])))
     };
+    let mut logged: Vec<(Hour, Key, i64)> = Vec::new();
     let mut partial = None;
     for hour in first..=last {
         let held = writer.run(run).expect("the run is open");
@@ -866,6 +955,13 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
                 state.read(held, read);
             }
         }
+        let log = writer.run(run).expect("the run is open").log(log_index).expect("the declared log");
+        log.standing(recording_format::Standing::Complete);
+        for born in 0..i64::from(hour % 7) {
+            let (key, value) = (Key::from(logged.len() as u64 * 3), i64::from(hour) * 10 + born);
+            assert_eq!(log.born(key, &[recording_format::Cell::number(value)]), logged.len() as u64, "rows are numbered by birth");
+            logged.push((hour, key, value));
+        }
         writer.end_hour(run, hour).expect("an hour ends");
         if hour % 700 == 0 {
             writer.commit().expect("a commit");
@@ -876,12 +972,20 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
         }
     }
     writer.finish_run(run).expect("the run finishes");
-    let bytes = writer.into_sink();
-    let unfinished = Reader::open(Arc::new(partial.expect("a mid-run copy")), Limits::ASSIGNED).expect("the reader opens a file part way");
+    WrittenFile { truth, bytes: writer.into_sink(), partial: partial.expect("a mid-run copy"), identities, logged }
+}
+
+fn a_file_the_format_wrote_reads_back_through_the_reader_as_written_in_a_mode() {
+    let (first, last) = (0, 3_000);
+    let middle = 1_700;
+    let kinds = WRITTEN_KINDS;
+    let table = STATE;
+    let WrittenFile { truth, bytes, partial, identities, logged } = write_state_file(first, last, middle, recording_format::CloseRules::START);
+    let unfinished = open_file(partial).expect("the reader opens a file part way");
     let line = unfinished.line(0, &Choices::default()).expect("the unfinished session's line");
     assert_eq!(unfinished.frontier(&line), crate::Frontier { through: middle, live: true }, "the frontier is the last committed hour");
     check_window(&unfinished, &truth, table, middle);
-    let reader = Reader::open(Arc::new(bytes), Limits::ASSIGNED).expect("the reader opens the format's own file");
+    let reader = open_file(bytes).expect("the reader opens the format's own file");
     check_window(&reader, &truth, table, last);
     assert_eq!(reader.facts().table("identities"), Some(&identities));
     assert_eq!(reader.facts().raw("names"), Some((7, &[4u8, 5, 6][..])));
@@ -924,8 +1028,88 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
                 assert_eq!(got, want, "hour {hour}: keys owned by {owner}");
             }
         }
+        let since = probe.hour(first, hour);
+        let low = logged.partition_point(|&(born, ..)| born < since) as u64;
+        let high = logged.partition_point(|&(born, ..)| born <= hour) as u64;
+        let mut batch = reader.batch(&generation);
+        let born = batch.born(&line, LOG, since..=hour);
+        let windows = [high.saturating_sub(30)..high + 5, 4_090..4_100, low..low + 3];
+        let slots: Vec<_> = windows.iter().map(|rows| batch.log(&at, LOG, rows.clone())).collect();
+        let mut answers = batch.run(None);
+        let born = answers.take(born).expect("births of the written log");
+        assert_eq!(born.stretches.iter().map(|(_, rows)| rows.clone()).collect::<Vec<_>>(), vec![low..high], "hour {hour}: rows born from hour {since}");
+        for (rows, slot) in windows.into_iter().zip(slots) {
+            let got = answers.take(slot).expect("a window of the written log");
+            let want: Vec<(u64, Key, Hour, Cell<'static>)> =
+                rows.clone().filter_map(|row| logged.get(row as usize).filter(|(born, ..)| *born <= hour).map(|&(born, key, value)| (row, key, born, Cell::Value(Scalar::Int(value))))).collect();
+            let got: Vec<(u64, Key, Hour, Cell<'static>)> = got.rows.iter().zip(&got.cells).map(|(row, cell)| (row.row, row.key, row.born, cell.clone())).collect();
+            assert_eq!(got, want, "hour {hour}: log rows {rows:?}");
+        }
+    }
+    assert!(logged.len() > 2 * recording_format::writer::LOG_BLOCK_ROWS, "the log spans more than two blocks");
+}
+
+#[test]
+fn a_column_moved_forward_hour_by_hour_through_its_epochs_decodes_each_change_once_and_equals_a_reset() {
+    let (first, last) = (0, 3_000);
+    let rule = recording_format::CloseRule { ceiling: 240, ..recording_format::CloseRule::START };
+    let written = write_state_file(first, last, 1_700, recording_format::CloseRules { hourly: rule, daily: rule, rare: rule });
+    let truth = &written.truth;
+    let shared: Arc<dyn crate::ReadAt + Send + Sync> = Arc::new(written.bytes.clone());
+    let format = recording_format::RecordingFile::open(Arc::clone(&shared)).expect("the format opens its own file");
+    let dir = format.run_dir(RunId(0)).expect("the run's directory");
+    let at_table = dir.tables.iter().position(|table| table.spec.table == STATE).expect("the written table");
+    let generation = Generation::new(0);
+    for field in [Field::Value(0), Field::Value(2), Field::Alive] {
+        let reader = Reader::open(Arc::clone(&shared), Limits::ASSIGNED).expect("the reader opens the file");
+        let line = reader.line(0, &Choices::default()).expect("the one session's line");
+        let mut served: BTreeMap<Field, (Hour, Hour)> = BTreeMap::new();
+        let mut entered = 0;
+        for hour in first..=last {
+            let standing = truth.standing_at(hour);
+            if !values(&standing) {
+                continue;
+            }
+            let mut needed = vec![field];
+            if matches!(standing, Standing::Truncated { .. }) {
+                needed.push(Field::Read);
+            }
+            let mut want = 0;
+            for &needed in &needed {
+                let at_column = dir.tables[at_table].spec.column(needed).expect("a written column");
+                let entry = format.epoch_entry(&dir, at_table, at_column, hour).expect("a readable directory").expect("an epoch holds every recorded hour");
+                let epoch = format.epoch(&entry, 0..u32::MAX).expect("a readable epoch");
+                let after = match served.get(&needed) {
+                    Some(&(held, before)) if held == entry.first => before,
+                    _ => {
+                        entered += usize::from(needed == field);
+                        entry.first
+                    }
+                };
+                want += epoch.changes.hours.iter().filter(|&&at| after < at && at <= hour).count() as u64;
+                served.insert(needed, (entry.first, hour));
+            }
+            let before = crate::counts::now();
+            let mut batch = reader.batch(&generation);
+            let slot = batch.column(&reader_at(&reader, &line, hour), column(STATE, field), Keys::All);
+            let moved = batch.run(None).take(slot).expect("a column moved forward");
+            let spent = crate::counts::now() - before;
+            assert_eq!(spent.decoded, want, "hour {hour} {field:?}: only the changes since the last asked hour are decoded");
+            let fresh = Reader::open(Arc::clone(&shared), Limits::ASSIGNED).expect("the reader opens the file");
+            let fresh_line = fresh.line(0, &Choices::default()).expect("the one session's line");
+            let mut batch = fresh.batch(&generation);
+            let slot = batch.column(&reader_at(&fresh, &fresh_line, hour), column(STATE, field), Keys::All);
+            let reset = batch.run(None).take(slot).expect("a column reset at the hour");
+            assert_eq!(moved.standing, reset.standing);
+            for &key in &truth.keys {
+                assert_eq!(moved.values.get(key), reset.values.get(key), "hour {hour} key {key} {field:?}");
+                assert_eq!(moved.values.get(key).into_owned(), expected_cell(truth, field, key, hour), "hour {hour} key {key} {field:?}");
+            }
+        }
+        assert!(entered >= 3, "{field:?}: the walk crosses several epochs ({entered})");
     }
 }
+
 #[test]
 fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
     use recording_format::{Cell as Written, Value as Number};
@@ -947,6 +1131,41 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
 }
 
 #[test]
+fn an_epoch_handed_over_whole_reads_as_its_cells_read_one_by_one() {
+    use recording_format::EpochSink;
+    let written = [(0u8, 5i64), (0, recording_format::cell::OPTIONAL_NONE), (0, -1), (1, 2), (2, 0), (3, 0), (0, 0)];
+    let (states, numbers): (Vec<u8>, Vec<i64>) = written.iter().copied().unzip();
+    let ordinals: Vec<u32> = (0..written.len() as u32).collect();
+    for kind in [crate::Kind::OptionalI32, crate::Kind::OptionalU32, crate::Kind::I32, crate::Kind::U8, crate::Kind::I64, crate::Kind::OptionalU64] {
+        let convert = || crate::file::Convert { kind, alive: false, run_first: 0 };
+        let mut sink = crate::file::Sink { convert: convert(), epoch: None };
+        sink.begin(recording_format::ColumnKind::Number, 0, 1, written.len(), written.len()).expect("an epoch begins");
+        sink.snapshot_numbers(&states, &numbers).expect("a snapshot reads whole");
+        sink.numbers(1, &ordinals, &states, &numbers).expect("a change run reads whole");
+        let epoch = sink.epoch.expect("the epoch");
+        let mut one = crate::source::Plane::new(kind);
+        for &(state, number) in &written {
+            convert().plane(&mut one, recording_format::number_cell(state, number)).expect("a cell reads alone");
+        }
+        assert_eq!(epoch.snapshot, one, "{kind:?}: a snapshot read whole equals one read cell by cell");
+        for at in 0..written.len() {
+            assert_eq!(epoch.changes.cell(kind, at), one.cell(at), "{kind:?}: change {at} read whole equals the cell read alone");
+            assert_eq!(epoch.changes.words.get(at), one.words.get(at), "{kind:?}: change {at} holds the word the cell read alone holds");
+        }
+    }
+    let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }, epoch: None };
+    sink.begin(recording_format::ColumnKind::Bytes, 0, 1, 5, 0).expect("an epoch begins");
+    sink.snapshot(0, recording_format::Cell::Value(recording_format::Value::Bytes(b"ab"))).expect("a value reads");
+    sink.snapshot_absent(1, 3).expect("absent keys read whole");
+    sink.snapshot(4, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))).expect("a value reads");
+    let mut one = crate::source::Plane::new(crate::Kind::Bytes);
+    for cell in [recording_format::Cell::Value(recording_format::Value::Bytes(b"ab")), recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Absent, recording_format::Cell::Value(recording_format::Value::Bytes(b"c"))] {
+        crate::file::Convert { kind: crate::Kind::Bytes, alive: false, run_first: 0 }.plane(&mut one, cell).expect("a cell reads alone");
+    }
+    assert_eq!(sink.epoch.expect("the epoch").snapshot, one, "absent keys read whole equal absent keys read one by one");
+}
+
+#[test]
 fn a_negative_alive_value_refuses_its_table_as_damaged() {
     use recording_format::EpochSink;
     let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::I32, alive: true, run_first: 0 }, epoch: None };
@@ -958,6 +1177,10 @@ fn a_negative_alive_value_refuses_its_table_as_damaged() {
 
 #[test]
 fn hours_before_a_table_was_declared_count_absent_in_a_window() {
+    in_every_mode(hours_before_a_table_was_declared_count_absent_in_a_window_in_a_mode);
+}
+
+fn hours_before_a_table_was_declared_count_absent_in_a_window_in_a_mode() {
     use recording_format::{Class, ColumnKind, FileWriter, Refresh, RunStart, StartReason, TableSpec};
     let mut rng = Rng::new(61);
     let (first, declared, last) = (0, 500, 1_200);
@@ -968,7 +1191,7 @@ fn hours_before_a_table_was_declared_count_absent_in_a_window() {
     let run = RunId(0);
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     {
-        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new() }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
         for text in ["", "the game had none", "out of reach", "not visible"] {
             started.lexicon().id(text);
         }
@@ -1005,7 +1228,7 @@ fn hours_before_a_table_was_declared_count_absent_in_a_window() {
         writer.end_hour(run, hour).expect("an hour ends");
     }
     writer.finish_run(run).expect("the run finishes");
-    let reader = Reader::open(Arc::new(writer.into_sink()), Limits::ASSIGNED).expect("the reader opens the file");
+    let reader = open_file(writer.into_sink()).expect("the reader opens the file");
     let line = reader.line(0, &Choices::default()).expect("the session's line");
     let generation = Generation::new(0);
     for (low, high, buckets) in [(first, last, 5), (first, last, 37), (first, 400, 3), (450, 560, 11)] {
@@ -1036,6 +1259,10 @@ fn quiet_hours(world: &World, memory: &Memory, wanted: ColumnId, span: Hour) -> 
 
 #[test]
 fn a_held_answer_never_changes_when_its_column_moves_on() {
+    in_every_mode(a_held_answer_never_changes_when_its_column_moves_on_in_a_mode);
+}
+
+fn a_held_answer_never_changes_when_its_column_moves_on_in_a_mode() {
     let (world, memory) = world();
     let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
     let line = branch(&reader, 1);
@@ -1059,6 +1286,10 @@ fn a_held_answer_never_changes_when_its_column_moves_on() {
 
 #[test]
 fn a_resident_batch_allocates_nothing_copies_nothing_and_takes_three_locks() {
+    in_modes(modes().into_iter().filter(|mode| !matches!(mode.threads, Threads::Pool(_))).collect(), a_resident_batch_allocates_nothing_copies_nothing_and_takes_three_locks_in_a_mode);
+}
+
+fn a_resident_batch_allocates_nothing_copies_nothing_and_takes_three_locks_in_a_mode() {
     let (world, memory) = world();
     let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
     let line = branch(&reader, 1);
@@ -1093,32 +1324,654 @@ fn a_resident_batch_allocates_nothing_copies_nothing_and_takes_three_locks() {
             assert_eq!(answer.values.get(key).into_owned(), expected_cell(truth, wanted.field, key, hour));
         }
     }
+    crate::release_scratch();
+    let before = crate::counts::now();
+    ask(&reader, &generation, &line, wanted, first + 24, &mut held);
+    assert!((crate::counts::now() - before).allocations > 0, "a thread that let go of its scratch makes it again");
+}
+
+fn plain(kind: replay_data::rows::Kind) -> bool {
+    matches!(kind_of(kind), Kind::U8 | Kind::U16 | Kind::U32 | Kind::I32 | Kind::U64 | Kind::I64 | Kind::Bool)
+}
+
+fn walk(rng: &mut Rng, hour: Hour, last: Hour) -> Hour {
+    match rng.below(4) {
+        0 => hour + rng.below(40) as Hour,
+        1 => hour - rng.below(40) as Hour,
+        2 => rng.hour(-20, last + 20),
+        _ => hour + 1,
+    }
 }
 
 #[test]
-fn each_asker_keeps_its_own_interest_and_withdraws_it_when_it_closes() {
-    use std::collections::HashSet;
+fn a_log_answers_the_rows_appended_in_an_hour_and_its_standing_as_recorded() {
+    in_every_mode(a_log_answers_the_rows_appended_in_an_hour_and_its_standing_as_recorded_in_a_mode);
+}
+
+fn a_log_answers_the_rows_appended_in_an_hour_and_its_standing_as_recorded_in_a_mode() {
+    let (world, memory) = world();
+    let reader = open_reader(memory, Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(71);
+    let last = line.stretches.last().map_or(0, |stretch| stretch.last);
+    let mut hour: Hour = 2_480;
+    for round in 0..400 {
+        hour = if round % 9 == 0 { rng.hour(2_480, 2_600) } else { walk(&mut rng, hour, last) };
+        let at = reader_at(&reader, &line, hour);
+        let mut batch = reader.batch(&generation);
+        let appended = batch.appended(&at, LOG);
+        let log = batch.log(&at, LOG, 0..3);
+        let mut answers = batch.run(None);
+        let (appended, log) = (answers.take(appended), answers.take(log));
+        if let Some(want) = expected_refusal(&line, hour) {
+            let refusal = appended.err().expect("an hour off the line is refused");
+            assert!(same_refusal(&refusal, &want), "hour {hour}: {refusal:?} where {want:?} was due");
+            assert!(log.is_err());
+            continue;
+        }
+        let (_, stretch) = stretch_at(&line, hour).expect("a recorded hour");
+        let truth = &world.run(stretch.run).log;
+        let got = appended.expect("the rows appended at a recorded hour");
+        assert_eq!((got.run, &got.standing), (stretch.run, &truth.standing_at(hour)), "hour {hour}: the log's session and standing");
+        assert_eq!(log.expect("a log's rows at a recorded hour").standing, truth.standing_at(hour), "hour {hour}: a log read by rows names its standing too");
+        let rows: Vec<(LogRow, Vec<Cell<'static>>)> = (0..got.rows.len()).filter_map(|index| got.row(index)).map(|(row, cells)| (*row, cells.to_vec())).collect();
+        assert_eq!(rows, truth.appended(hour), "hour {hour}: the rows appended in the hour, as amended by it");
+    }
+}
+
+#[test]
+fn rows_of_a_log_are_the_rows_appended_in_the_hour_under_its_standing() {
+    in_every_mode(rows_of_a_log_are_the_rows_appended_in_the_hour_under_its_standing_in_a_mode);
+}
+
+fn rows_of_a_log_are_the_rows_appended_in_the_hour_under_its_standing_in_a_mode() {
+    let table = replay_data::rows::LOGS.into_iter().find(|table| table.schema().iter().all(|&kind| plain(kind))).expect("a log table of plain numbers");
+    let log_kinds: Vec<Kind> = table.schema().iter().map(|&kind| kind_of(kind)).collect();
+    let id = TableId::from(table);
+    let setup = fixture::Setup { log: id, log_kinds, quiet_log: true, ..fixture::Setup::standard() };
+    let built = build_with(37, &three_runs(), KEYS, 4, 400, &setup);
+    let world = built.world;
+    let reader = open_reader(Arc::new(built.memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(39);
+    for _ in 0..200 {
+        let hour = [rng.hour(0, 5_999), rng.hour(2_480, 2_600), rng.hour(6_000, 8_999), rng.hour(9_500, 15_999)][rng.below(4) as usize];
+        let (_, stretch) = stretch_at(&line, hour).expect("a recorded hour");
+        let truth = &world.run(stretch.run).log;
+        let mut batch = reader.batch(&generation);
+        let slot = batch.rows(&reader_at(&reader, &line, hour), &[id]);
+        let rows = batch.run(None).take(slot).expect("rows of a log at a recorded hour");
+        let view = &*rows.frame().tables[table.index()];
+        let keys: Vec<Key> = truth.appended(hour).iter().map(|(row, _)| row.key).collect();
+        let held = match (truth.standing_at(hour), view) {
+            (Standing::Complete, TableView::Complete(held)) => held,
+            (Standing::Truncated { missing }, TableView::Truncated { rows: held, missing: got }) => {
+                assert_eq!(*got, missing, "hour {hour}: the rows a truncated log missed");
+                held
+            }
+            (Standing::NotRecorded(_), view) => {
+                assert_eq!(view, &TableView::NotRecorded { mode: replay_data::scope::CaptureMode::Full }, "hour {hour}");
+                continue;
+            }
+            (Standing::Unavailable(reason) | Standing::Withheld(reason), view) => {
+                assert_eq!(view, &TableView::Unavailable { reason: reason.to_string() }, "hour {hour}");
+                continue;
+            }
+            (standing, view) => panic!("hour {hour}: a log {standing:?} reads as {view:?}"),
+        };
+        assert_eq!(held.len(), keys.len(), "hour {hour}: one row for each row appended in the hour");
+        assert!(keys.iter().all(|&key| held.contains_key(key)), "hour {hour}: the rows appended in the hour");
+    }
+}
+
+const REFRESHES: [Refresh; 5] = [Refresh::Hourly, Refresh::Daily { slot: 5 }, Refresh::Daily { slot: 29 }, Refresh::Sliced, Refresh::Static];
+
+fn scheduled_by_hand(refresh: Refresh, hour: Hour) -> bool {
+    match refresh {
+        Refresh::Hourly | Refresh::Sliced => true,
+        Refresh::Static => false,
+        Refresh::Daily { slot } => hour.rem_euclid(24) == (slot % 24) as Hour,
+    }
+}
+
+fn read_flags(rng: &mut Rng, refresh: Refresh, first: Hour, last: Hour) -> Vec<Mark> {
+    (first..=last)
+        .map(|hour| {
+            if rng.chance(30) {
+                Mark::Whole
+            } else if scheduled_by_hand(refresh, hour) != rng.chance(40) {
+                Mark::Read
+            } else {
+                Mark::Unread
+            }
+        })
+        .collect()
+}
+
+fn off_rule(refresh: Refresh, hour: Hour, mark: Mark) -> bool {
+    match mark {
+        Mark::Whole => true,
+        Mark::Read => !scheduled_by_hand(refresh, hour),
+        Mark::Unread => scheduled_by_hand(refresh, hour),
+    }
+}
+
+fn marks_of(table: TableId, refresh: Refresh, first: Hour, read: &[Mark]) -> Marks {
+    let rows = read.iter().enumerate().map(|(at, &mark)| (first + at as Hour, mark)).filter(|&(hour, mark)| off_rule(refresh, hour, mark)).map(|(hour, mark)| (table, hour, mark));
+    Marks::of_rows(rows).expect("one mark a table an hour")
+}
+
+fn expected_sampling(refresh: Refresh, read: Option<&[Mark]>, first: Hour, floor: Hour, hour: Hour) -> (bool, Option<Hour>, Sampled) {
+    let on_slot = |at: Hour, slot: Hour| at - (at - slot).rem_euclid(24);
+    let Some(read) = read else {
+        return match refresh {
+            Refresh::Hourly | Refresh::Static => (true, Some(hour), Sampled::Hour(hour)),
+            Refresh::Daily { slot } => {
+                let last = on_slot(hour, (slot % 24) as Hour).max(floor);
+                (last == hour, Some(last), Sampled::Hour(last))
+            }
+            Refresh::Sliced => (true, Some(hour), Sampled::PerOwner { at: hour, slots: std::array::from_fn(|slot| Some(on_slot(hour, slot as Hour).max(floor))) }),
+        };
+    };
+    let mark = |at: Hour| read[(at - first) as usize];
+    let read_at = |at: Hour| mark(at) != Mark::Unread;
+    let last = (floor..=hour).rev().find(|&at| read_at(at));
+    let sampled = match refresh {
+        Refresh::Sliced => Sampled::PerOwner {
+            at: hour,
+            slots: std::array::from_fn(|slot| (floor..=hour).rev().find(|&at| mark(at) == Mark::Whole || (at.rem_euclid(24) == slot as Hour && mark(at) == Mark::Read))),
+        },
+        Refresh::Hourly | Refresh::Daily { .. } | Refresh::Static => last.map_or(Sampled::Unread, Sampled::Hour),
+    };
+    (read_at(hour), last, sampled)
+}
+
+#[test]
+fn a_table_s_reads_and_sampled_hours_follow_its_rule_and_its_marks_at_every_hour() {
+    in_every_mode(a_table_s_reads_and_sampled_hours_follow_its_rule_and_its_marks_at_every_hour_in_a_mode);
+}
+
+fn a_table_s_reads_and_sampled_hours_follow_its_rule_and_its_marks_at_every_hour_in_a_mode() {
+    let table = replay_data::rows::TableId::ALL
+        .into_iter()
+        .find(|table| !replay_data::rows::LOGS.contains(table) && table.schema().len() >= 2 && table.schema().iter().all(|&kind| plain(kind)))
+        .expect("a recorded table of plain numbers");
+    let kinds: Vec<Kind> = table.schema().iter().map(|&kind| kind_of(kind)).collect();
+    let id = TableId::from(table);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(83);
+    for refresh in REFRESHES {
+        for marked in [false, true] {
+            let setup = fixture::Setup { state: id, kinds: kinds.clone(), owner: None, tiny: true, capture: replay_data::scope::CaptureMode::Full, ..fixture::Setup::standard() };
+            let built = build_with(43, &three_runs(), KEYS, 4, 400, &setup);
+            let mut memory = built.memory;
+            memory.refresh(id, refresh);
+            let flags: HashMap<RunId, (Hour, Vec<Mark>)> =
+                built.world.runs.iter().map(|run| (run.info.id, (run.info.first, read_flags(&mut rng, refresh, run.info.first, run.info.last)))).collect();
+            if marked {
+                memory.marks = Some(flags.iter().map(|(&run, (first, read))| (run, marks_of(id, refresh, *first, read))).collect());
+            }
+            let reader = open_reader(Arc::new(memory), Limits::ASSIGNED, wall());
+            let line = branch(&reader, 1);
+            let last = line.stretches.last().map_or(0, |stretch| stretch.last);
+            let mut hour: Hour = 100;
+            for _ in 0..200 {
+                hour = walk(&mut rng, hour, last);
+                let at = reader_at(&reader, &line, hour);
+                let mut batch = reader.batch(&generation);
+                let sampled = batch.sampled(&at, id);
+                let values = batch.column(&at, column(id, Field::Value(0)), Keys::All);
+                let rows = batch.rows(&at, &[id]);
+                let mut answers = batch.run(None);
+                let sampled = answers.take(sampled);
+                if let Some(want) = expected_refusal(&line, hour) {
+                    let refusal = sampled.err().expect("an hour off the line is refused");
+                    assert!(same_refusal(&refusal, &want), "{refresh:?} hour {hour}: {refusal:?} where {want:?} was due");
+                    continue;
+                }
+                let (_, stretch) = stretch_at(&line, hour).expect("a recorded hour");
+                let (first, read) = &flags[&stretch.run];
+                let (read_now, last_read, want) = expected_sampling(refresh, marked.then_some(read.as_slice()), *first, stretch.first, hour);
+                let got = sampled.expect("a table's reads at a recorded hour");
+                assert_eq!((got.marked, got.read, got.last, got.sampled), (marked, read_now, last_read, want), "{refresh:?} marked {marked} hour {hour}");
+                let whole = marked && read[(hour - first) as usize] == Mark::Whole;
+                assert_eq!(got.whole, whole, "{refresh:?} marked {marked} hour {hour}: read whole");
+                for owner in [0, 7, 23, 24, 1_031] {
+                    assert_eq!(got.for_owner(owner), want.for_owner(owner), "{refresh:?} marked {marked} hour {hour} owner {owner}");
+                    let on_slot = owner % 24 == hour.rem_euclid(24) as u32;
+                    let read_owner = if refresh == Refresh::Sliced { whole || (read_now && on_slot) } else { read_now };
+                    assert_eq!(got.read_owner(owner), read_owner, "{refresh:?} marked {marked} hour {hour} owner {owner}: read at the hour");
+                }
+                assert_eq!(answers.take(values).expect("a column at a recorded hour").sampled, Some(want), "{refresh:?} marked {marked} hour {hour}: a column's sampled hour");
+                let rows = answers.take(rows).expect("rows at a recorded hour");
+                if matches!(&*rows.frame().tables[table.index()], TableView::Complete(_)) {
+                    assert_eq!(rows.table_sampled_at(table), last_read, "{refresh:?} marked {marked} hour {hour}: the rows' sampled hour");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn read_marks_the_recorder_wrote_say_whether_a_table_was_read_at_every_hour() {
+    in_every_mode(read_marks_the_recorder_wrote_say_whether_a_table_was_read_at_every_hour_in_a_mode);
+}
+
+fn read_marks_the_recorder_wrote_say_whether_a_table_was_read_at_every_hour_in_a_mode() {
+    use recording_format::marks::{READS, hidden_log, reads_key, reads_spec};
+    use recording_format::{Cell as Written, Class, ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+    let routes = replay_data::rows::TableId::TradeRoutes;
+    let sliced = TableId::from(routes);
+    let owners: u32 = 30;
+    let (first, last) = (100, 700);
+    let mut rng = Rng::new(91);
+    let tables: Vec<(TableId, Refresh, Vec<Mark>)> =
+        [(STATE, Refresh::Daily { slot: 5 }), (sliced, Refresh::Sliced)].into_iter().map(|(table, refresh)| (table, refresh, read_flags(&mut rng, refresh, first, last))).collect();
+    let width = |table: TableId| table.recorded().map_or(1, |held| held.schema().len());
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let form = writer.form(hidden_log(READS));
+    let (declared, marks, slice_reads) = {
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
+        let declared: Vec<u32> =
+            tables.iter().map(|&(table, refresh, _)| started.declare(TableSpec::state(table, refresh, false, &vec![(ColumnKind::Number, Class::Hourly); width(table)]))).collect();
+        let slice_reads = started.declare(TableSpec::state(TableId::from(replay_data::rows::TableId::SliceReads), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+        (declared, started.declare(reads_spec(form)), slice_reads)
+    };
+    let mut owner_reads: Vec<Vec<Hour>> = vec![Vec::new(); owners as usize];
+    for hour in first..=last {
+        let held = writer.run(run).expect("the run is open");
+        if hour == first {
+            let state = held.state(declared[0]).expect("the daily table");
+            let ordinal = state.born(7);
+            state.set(ordinal, 0, Written::number(1));
+        }
+        for (table, refresh, read) in &tables {
+            let mark = read[(hour - first) as usize];
+            if off_rule(*refresh, hour, mark) {
+                let (now, whole) = match mark {
+                    Mark::Unread => (0, 0),
+                    Mark::Read => (1, 0),
+                    Mark::Whole => (1, 1),
+                };
+                let key = reads_key(*table).expect("a recorded table's key");
+                held.log(marks).expect("the read marks").born(key, &[Written::number(now), Written::number(whole)]);
+            }
+        }
+        let read_now: Vec<u32> = match tables[1].2[(hour - first) as usize] {
+            Mark::Whole => (0..owners).collect(),
+            Mark::Unread => Vec::new(),
+            Mark::Read => {
+                let mut read: Vec<u32> = (0..owners).filter(|&owner| owner % 24 == hour.rem_euclid(24) as u32).collect();
+                if rng.chance(500) {
+                    read.push(rng.below(u64::from(owners)) as u32);
+                }
+                read
+            }
+        };
+        let state = held.state(slice_reads).expect("the slice reads");
+        for owner in read_now {
+            if owner_reads[owner as usize].last() == Some(&hour) {
+                continue;
+            }
+            owner_reads[owner as usize].push(hour);
+            let key = (routes.index() as u128) << 32 | u128::from(owner);
+            let ordinal = state.ordinal(key).filter(|&ordinal| state.is_alive(ordinal)).unwrap_or_else(|| state.born(key));
+            state.set(ordinal, 0, Written::number(i64::from(hour)));
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+        if hour % 97 == 0 {
+            writer.commit().expect("a commit");
+        }
+    }
+    writer.finish_run(run).expect("the run finishes");
+    let reader = open_file(writer.into_sink()).expect("the reader opens the file");
+    let line = reader.line(0, &Choices::default()).expect("the session's line");
+    let generation = Generation::new(0);
+    for hour in (first..=last).rev().chain(first..=last) {
+        for (table, refresh, read) in &tables {
+            let mut batch = reader.batch(&generation);
+            let slot = batch.sampled(&reader_at(&reader, &line, hour), *table);
+            let got = batch.run(None).take(slot).expect("whether the table was read");
+            let mark = read[(hour - first) as usize];
+            let (read_now, last_read, sampled) = expected_sampling(*refresh, Some(read.as_slice()), first, first, hour);
+            assert_eq!((got.marked, got.read, got.whole, got.last, got.sampled), (true, read_now, mark == Mark::Whole, last_read, sampled), "{refresh:?} hour {hour}");
+            for owner in (0..owners).chain([1_031]) {
+                let (own, read_owner) = match refresh {
+                    Refresh::Sliced => {
+                        let own = owner_reads.get(owner as usize).and_then(|hours| hours.iter().rev().find(|&&at| at <= hour).copied());
+                        let on_slot = owner % 24 == hour.rem_euclid(24) as u32;
+                        let read = mark == Mark::Whole || (mark != Mark::Unread && own.map_or(on_slot, |at| at == hour));
+                        (own.or_else(|| sampled.for_owner(owner)), read)
+                    }
+                    _ => (sampled.for_owner(owner), read_now),
+                };
+                assert_eq!(got.for_owner(owner), own, "{refresh:?} hour {hour} owner {owner}: its last read");
+                assert_eq!(got.read_owner(owner), read_owner, "{refresh:?} hour {hour} owner {owner}: read at the hour, whole, in its slice or off it");
+            }
+        }
+    }
+    let mut batch = reader.batch(&generation);
+    let past = batch.sampled(&reader_at(&reader, &line, last + 1), STATE);
+    assert!(batch.run(None).take(past).is_err(), "an hour past the run is not recorded, never unread");
+}
+
+#[test]
+fn a_table_whose_columns_differ_from_its_schema_is_refused_by_name_and_the_rest_still_read() {
+    in_every_mode(a_table_whose_columns_differ_from_its_schema_is_refused_by_name_and_the_rest_still_read_in_a_mode);
+}
+
+fn a_table_whose_columns_differ_from_its_schema_is_refused_by_name_and_the_rest_still_read_in_a_mode() {
+    use recording_format::{Class, ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+    let table = replay_data::rows::TableId::ALL.into_iter().find(|table| !replay_data::rows::LOGS.contains(table) && !table.schema().is_empty()).expect("a recorded state table");
+    let changed = TableId::from(table);
+    let columns = table.schema().len() + 1;
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let (wide, kept) = {
+        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
+        let wide = started.declare(TableSpec::state(changed, Refresh::Hourly, false, &vec![(ColumnKind::Number, Class::Hourly); columns]));
+        (wide, started.declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)])))
+    };
+    for hour in 0..=30 {
+        let held = writer.run(run).expect("the run is open");
+        if hour == 0 {
+            for index in [wide, kept] {
+                let table = held.state(index).expect("a declared table");
+                let ordinal = table.born(7);
+                table.set(ordinal, 0, recording_format::Cell::number(5));
+            }
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+    }
+    writer.finish_run(run).expect("the run finishes");
+    let reader = open_file(writer.into_sink()).expect("a recording with one changed table still opens");
+    let line = reader.line(0, &Choices::default()).expect("the session's line");
+    let at = reader_at(&reader, &line, 10);
+    let mut batch = reader.batch(&Generation::new(0));
+    let value = batch.column(&at, column(changed, Field::Value(0)), Keys::All);
+    let alive = batch.alive(&at, changed, Keys::All);
+    let window = batch.window(&line, column(changed, Field::Value(0)), Keys::All, 0..=30, 3);
+    let sampled = batch.sampled(&at, changed);
+    let rows = batch.rows(&at, &[changed]);
+    let intact = batch.column(&at, column(STATE, Field::Value(0)), Keys::All);
+    let mut answers = batch.run(None);
+    let detail = format!("{table:?} was recorded with {columns} columns; this build's schema has {}", columns - 1);
+    let refused = Refusal::Refused { name: "changed table", detail: Arc::from(detail.as_str()) };
+    assert_eq!(answers.take(value).err(), Some(refused.clone()), "a changed table's column");
+    assert_eq!(answers.take(alive).err(), Some(refused.clone()), "a changed table's keys");
+    assert_eq!(answers.take(window).err(), Some(refused.clone()), "a changed table's chart");
+    assert_eq!(answers.take(sampled).err(), Some(refused), "a changed table's reads");
+    let rows = answers.take(rows).expect("rows name a changed table, they do not fail");
+    assert_eq!(&*rows.frame().tables[table.index()], &TableView::Unavailable { reason: format!("changed table: {detail}") });
+    assert_eq!(answers.take(intact).expect("an unchanged table reads").values.get(7).into_owned(), Cell::Value(Scalar::Int(5)));
+}
+
+#[test]
+fn askers_keep_their_interest_apart_and_the_reader_keeps_their_union() {
     let (_, memory) = world();
     let reader = open_reader(memory, Limits::ASSIGNED, wall());
     let line = branch(&reader, 1);
-    let map = ColumnId { table: TableId::Recorded(1), field: Field::Alive };
-    let window = ColumnId { table: TableId::Recorded(2), field: Field::Value(0) };
-    let wanted = |column: ColumnId| [crate::Interest { column, keys: Keys::All }];
-    reader.interest(&line, &wanted(map));
-    let asker = reader.asker();
-    asker.interest(&line, &wanted(window));
-    assert_eq!(reader.inner.lanes().interest(), HashSet::from([map, window]), "a window's interest sits beside the map's");
+    let interest = |fields: &[u16]| fields.iter().map(|&at| Interest { column: column(STATE, Field::Value(at)), keys: Keys::All }).collect::<Vec<_>>();
+    let union = |reader: &Reader| reader.inner.lanes().interest();
+    let columns = |fields: &[u16]| fields.iter().map(|&at| column(STATE, Field::Value(at))).collect::<Vec<_>>();
+    let map = reader.asker();
+    let widgets = reader.asker();
+    map.declare(&line, &interest(&[0, 1]));
+    widgets.declare(&line, &interest(&[1, 2, 2]));
+    reader.interest(&line, &interest(&[3]));
+    assert_eq!(union(&reader), columns(&[0, 1, 2, 3]), "every asker's columns, once each");
+    widgets.declare(&line, &interest(&[2]));
+    assert_eq!(union(&reader), columns(&[0, 1, 2, 3]), "a column one asker gives up stays while another still wants it");
+    drop(map);
+    assert_eq!(union(&reader), columns(&[2, 3]), "a dropped asker withdraws only its own columns");
     reader.interest(&line, &[]);
-    assert_eq!(reader.inner.lanes().interest(), HashSet::from([window]), "the map declaring again does not replace the window's interest");
-    let other = reader.asker();
-    other.interest(&line, &wanted(map));
-    asker.interest(&line, &[]);
-    assert_eq!(reader.inner.lanes().interest(), HashSet::from([map]), "each asker replaces only its own interest");
-    asker.interest(&line, &wanted(window));
-    drop(asker);
-    assert_eq!(reader.inner.lanes().interest(), HashSet::from([map]), "closing a window withdraws its interest");
-    drop(other);
-    assert!(reader.inner.lanes().interest().is_empty());
+    assert_eq!(union(&reader), columns(&[2]));
+    drop(widgets);
+    assert_eq!(union(&reader), columns(&[]));
+    let late = reader.asker();
+    drop(reader);
+    late.declare(&line, &interest(&[0]));
+    drop(late);
+}
+
+#[test]
+fn a_reader_without_a_pool_decodes_and_moves_every_column_on_the_calling_thread() {
+    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("a two-thread pool"));
+    let here = std::thread::current().id();
+    let columns: Vec<ColumnId> = (0..STATE_KINDS.len() as u16).map(|at| column(STATE, Field::Value(at))).chain([column(STATE, Field::Alive), column(STATE, Field::Read)]).collect();
+    let hours = [700, 4_000, 7_500];
+    let mut read = Vec::new();
+    for threads in [Threads::Inline, Threads::Pool(Arc::clone(&pool))] {
+        let memory = Arc::new(build(7, &three_runs(), KEYS, 4, 400).memory);
+        let mut reader = Reader::with_threads(Arc::clone(&memory) as Arc<dyn Source>, Limits::ASSIGNED, wall(), threads.clone());
+        Arc::get_mut(&mut reader.inner).expect("a reader no one else holds yet").inline = 0;
+        let line = branch(&reader, 1);
+        let generation = Generation::new(0);
+        let mut batch = reader.batch(&generation);
+        let asked: Vec<(Hour, ColumnId)> = hours.iter().flat_map(|&hour| columns.iter().map(move |&column| (hour, column))).collect();
+        let slots: Vec<_> = asked.iter().map(|&(hour, column)| batch.column(&reader_at(&reader, &line, hour), column, Keys::All)).collect();
+        let mut answers = batch.run(None);
+        let got: Vec<Vec<(Key, Cell<'static>)>> =
+            slots.into_iter().map(|slot| answers.take(slot).expect("a column at a recorded hour").values.iter().map(|(key, cell)| (key, cell.into_owned())).collect()).collect();
+        let on = memory.decoded_on();
+        match threads {
+            Threads::Inline => assert_eq!(on, HashSet::from([here]), "a reader without a pool decodes on the calling thread alone"),
+            Threads::Pool(_) | Threads::Global => assert!(!on.is_empty() && !on.contains(&here), "a reader given a pool decodes on that pool"),
+        }
+        read.push(got);
+    }
+    assert_eq!(read[0], read[1], "the same answers with and without a pool");
+}
+
+#[test]
+fn the_recorder_s_sections_the_census_and_the_spool_branch_come_through_one_open_of_the_file() {
+    use recording_format::marks::{TIMINGS, hidden_log, timings_spec};
+    use recording_format::{Class, ColumnKind, FileWriter, RecordingFile, RunStart, StartReason, TableSpec};
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let form = writer.form(hidden_log(TIMINGS));
+    let (state, timings) = {
+        let started = writer.begin_run(run, RunStart { first: 0, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(77) }).expect("a run begins");
+        (started.declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)])), started.declare(timings_spec(form)))
+    };
+    for hour in 0..=40 {
+        let held = writer.run(run).expect("the run is open");
+        if hour == 0 {
+            let table = held.state(state).expect("the declared table");
+            let ordinal = table.born(7);
+            table.set(ordinal, 0, recording_format::Cell::number(5));
+        }
+        if hour % 3 != 0 {
+            let cells = [1, i64::from(hour) * 1_000, 4_096, 0].map(recording_format::Cell::number);
+            held.log(timings).expect("the timings").born(0, &cells);
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+    }
+    writer.named("recorder.records", &[1, 2, 3]).expect("a named section");
+    writer.finish_run(run).expect("the run finishes");
+    let bytes = writer.into_sink();
+    let reader = Reader::open_with(Arc::new(bytes.clone()), Limits::ASSIGNED, Threads::Inline).expect("the reader opens the file");
+    assert!(reader.file().is_some(), "the reader's own open of the file serves the recorder's records");
+    assert_eq!(reader.named("recorder.records"), Ok(Some(vec![1, 2, 3])));
+    assert_eq!(reader.named("recorder.none"), Ok(None));
+    let census = reader.census().expect("the file's bytes, counted");
+    assert_eq!(census.total(), bytes.len() as u64, "every byte of the file is counted once");
+    assert_eq!(Some(census), RecordingFile::open(Arc::new(bytes)).ok().and_then(|file| file.census().ok()), "the census is the file crate's own");
+    assert_eq!(reader.branches().runs[0].spool_branch, Some(77));
+    let form = reader.form(TIMINGS).expect("the recorder's timings");
+    let line = reader.line(0, &Choices::default()).expect("the session's line");
+    let generation = Generation::new(0);
+    for hour in 0..=40 {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.appended(&reader_at(&reader, &line, hour), TableId::Carry(form));
+        let got = batch.run(None).take(slot).expect("an hour's timings");
+        if hour % 3 == 0 {
+            assert!(got.rows.is_empty(), "hour {hour}: no row is timings not recorded");
+        } else {
+            assert_eq!(got.row(0).map(|(_, cells)| cells[1].clone()), Some(Cell::Value(Scalar::Int(i64::from(hour) * 1_000))), "hour {hour}");
+        }
+    }
+    let (_, memory) = world();
+    let held = open_reader(memory, Limits::ASSIGNED, wall());
+    assert!(held.file().is_none());
+    assert_eq!(held.named("recorder.records").err().map(|refused| refused.name), Some("no file"));
+    assert_eq!(held.census().err().map(|refused| refused.name), Some("no file"));
+}
+
+fn own_rows(world: &World, run: RunId, form: crate::FormId, hour: Hour) -> Option<BTreeSet<Key>> {
+    let truth = world.table(run, TableId::Form(form));
+    values(&truth.standing_at(hour)).then(|| (0..truth.keys.len()).filter(|&ordinal| truth.alive(ordinal, hour)).map(|ordinal| truth.keys[ordinal]).collect())
+}
+
+#[test]
+fn a_carried_join_carries_each_dataset_its_carry_table_says_was_seeded_and_no_other() {
+    in_every_mode(a_carried_join_carries_each_dataset_its_carry_table_says_was_seeded_and_no_other_in_a_mode);
+}
+
+fn a_carried_join_carries_each_dataset_its_carry_table_says_was_seeded_and_no_other_in_a_mode() {
+    let (world, memory) = world();
+    let reader = open_reader(memory, Limits::ASSIGNED, wall());
+    let (long, short) = (branch(&reader, 1), branch(&reader, 2));
+    assert!(short.joins[0].carried && !long.joins[0].carried);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(97);
+    let not_carried = |title: &str| crate::carry::not_carried(title);
+    for _ in 0..60 {
+        for (line, hour) in [(&short, rng.hour(3_000, 4_999)), (&long, rng.hour(6_000, 8_999)), (&long, rng.hour(0, 5_999))] {
+            let (_, stretch) = stretch_at(line, hour).expect("a recorded hour");
+            let at = reader_at(&reader, line, hour);
+            let mut batch = reader.batch(&generation);
+            let seeded = batch.carried(&at, SEEDED);
+            let unseeded = batch.carried(&at, UNSEEDED);
+            let mut answers = batch.run(None);
+            let (seeded, unseeded) = (answers.take(seeded).expect("a seeded dataset"), answers.take(unseeded).expect("an unseeded dataset"));
+            let (seeded_note, unseeded_note) = match (stretch.run, line.joins.iter().any(|join| join.child == stretch.run)) {
+                (_, false) => (None, None),
+                (RunId(2), true) => (None, Some(format!("{}: {NOT_SEEDED}", not_carried("Raids")))),
+                (_, true) => (Some(not_carried("Identities")), Some(not_carried("Raids"))),
+            };
+            assert_eq!(seeded.note.as_deref(), seeded_note.as_deref(), "hour {hour} of session {}: the seeded dataset", stretch.run.0);
+            assert_eq!(unseeded.note.as_deref(), unseeded_note.as_deref(), "hour {hour} of session {}: the dataset its fold did not take up", stretch.run.0);
+            for (form, got) in [(SEEDED, &seeded), (UNSEEDED, &unseeded)] {
+                let Some(want) = own_rows(&world, stretch.run, form, hour) else { continue };
+                let Carried::Table { keys, .. } = &got.body else { panic!("a dataset's carry is a table") };
+                assert_eq!(keys.iter().copied().collect::<BTreeSet<_>>(), want, "hour {hour}: a dataset with no carry law shows its session's own rows, carried or not");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask_reads() {
+    in_every_mode(a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask_reads_in_a_mode);
+}
+
+fn a_damaged_log_block_costs_its_table_at_the_hours_it_holds_and_every_other_ask_reads_in_a_mode() {
+    use recording_format::marks::{READS, hidden_log, reads_key, reads_spec};
+    use recording_format::{Cell as Written, Class, ColumnKind, FileWriter, RecordingFile, RunStart, StartReason, TableSpec};
+    let log_table = replay_data::rows::LOGS.into_iter().find(|table| table.schema().iter().all(|&kind| plain(kind))).expect("a log table of plain numbers");
+    let state_table = replay_data::rows::TableId::ALL
+        .into_iter()
+        .find(|table| !replay_data::rows::LOGS.contains(table) && table.schema().len() >= 2 && table.schema().iter().all(|&kind| plain(kind)))
+        .expect("a recorded table of plain numbers");
+    let (log, state) = (TableId::from(log_table), TableId::from(state_table));
+    let (first, last) = (0, 2_000);
+    let run = RunId(0);
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let form = writer.form(hidden_log(READS));
+    let (log_index, state_index, marks) = {
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
+        let log_index = started.declare(TableSpec::log(log, &vec![ColumnKind::Number; log_table.schema().len()]));
+        let state_index = started.declare(TableSpec::state(state, Refresh::Hourly, false, &vec![(ColumnKind::Number, Class::Hourly); state_table.schema().len()]));
+        (log_index, state_index, started.declare(reads_spec(form)))
+    };
+    let zeros = vec![Written::number(0); log_table.schema().len()];
+    let mut born: Vec<Hour> = Vec::new();
+    for hour in first..=last {
+        let held = writer.run(run).expect("the run is open");
+        if hour == first {
+            let table = held.state(state_index).expect("the state table");
+            let ordinal = table.born(7);
+            for field in 0..state_table.schema().len() as u16 {
+                table.set(ordinal, field, Written::number(0));
+            }
+        }
+        let rows = held.log(log_index).expect("the log");
+        for _ in 0..hour % 10 {
+            rows.born(50_000 + born.len() as Key, &zeros);
+            born.push(hour);
+        }
+        if hour % 50 == 0 {
+            held.log(marks).expect("the read marks").born(reads_key(state).expect("a recorded table's key"), &[Written::number(0), Written::number(0)]);
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+        if hour % 300 == 0 {
+            writer.commit().expect("a commit");
+        }
+    }
+    writer.finish_run(run).expect("the run finishes");
+    let mut bytes = writer.into_sink();
+    let (damaged, marks_extent) = {
+        let file = RecordingFile::open(Arc::new(bytes.clone())).expect("the written file");
+        let dir = file.run_dir(run).expect("the run's directory");
+        let blocks = &dir.table(log).expect("the log").log_blocks;
+        assert!(blocks.len() >= 3, "the log spans at least three blocks");
+        let reads = dir.table(TableId::Carry(form)).expect("the read marks").log_blocks[0].extent;
+        ((blocks[1].first, blocks[1].last, blocks[1].extent), reads)
+    };
+    for extent in [damaged.2, marks_extent] {
+        let at = (extent.offset + u64::from(extent.stored) / 2) as usize;
+        bytes[at] ^= 0x5A;
+    }
+    let reader = open_file(bytes).expect("a file with a damaged log block opens");
+    assert!(reader.census().is_ok(), "the census counts bytes, it reads no log block");
+    let line = reader.line(0, &Choices::default()).expect("the session's line");
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(103);
+    let (low, high) = (damaged.0, damaged.1);
+    let hours: Vec<Hour> = (0..150).map(|_| rng.hour(first, last)).chain([low, high, low - 1, high + 1, (low + high) / 2]).collect();
+    let damage = format!("hours {low} to {high}");
+    for hour in hours {
+        let at = reader_at(&reader, &line, hour);
+        let inside = low <= hour && hour <= high;
+        let mut batch = reader.batch(&generation);
+        let rows = batch.rows(&at, &[log, state]);
+        let appended = batch.appended(&at, log);
+        let births = batch.born(&line, log, hour..=hour);
+        let values = batch.column(&at, column(state, Field::Value(0)), Keys::All);
+        let sampled = batch.sampled(&at, state);
+        let mut answers = batch.run(None);
+        let rows = answers.take(rows).expect("rows are answered whatever one table holds");
+        assert!(
+            matches!(&*rows.frame().tables[state_table.index()], TableView::Complete(held) if held.len() == 1 && held.contains_key(7)),
+            "hour {hour}: the state table reads beside a damaged log"
+        );
+        assert_eq!(rows.table_sampled_at(state_table), None, "hour {hour}: damaged read marks leave the sampled hour unknown");
+        let values = answers.take(values).expect("a column beside a damaged log");
+        assert!(matches!(values.values.get(7), Cell::Value(scalar) if scalar.number() == Some(0)), "hour {hour}: the state table's value");
+        assert_eq!(values.sampled, None, "hour {hour}: damaged read marks leave a column's sampled hour unknown");
+        assert!(matches!(answers.take(sampled), Err(Refusal::Refused { name: "damaged", .. })), "hour {hour}: the damaged read marks, refused by name");
+        let log_view = &*rows.frame().tables[log_table.index()];
+        let appended = answers.take(appended);
+        let births = answers.take(births);
+        let (from, to) = (born.partition_point(|&at| at < hour) as u64, born.partition_point(|&at| at <= hour) as u64);
+        if inside {
+            assert!(matches!(log_view, TableView::Unavailable { reason } if reason.starts_with("damaged") && reason.contains(&damage)), "hour {hour}: the log is damaged at the hours of its damaged block, not {log_view:?}");
+            for refused in [appended.err(), births.err()] {
+                assert!(matches!(&refused, Some(Refusal::Refused { name: "damaged", detail }) if detail.contains(&damage)), "hour {hour}: {refused:?}");
+            }
+        } else {
+            let keys: Vec<Key> = (from..to).map(|row| 50_000 + Key::from(row)).collect();
+            assert!(matches!(log_view, TableView::Complete(held) if held.len() == keys.len() && keys.iter().all(|&key| held.contains_key(key))), "hour {hour}: the log's rows away from its damaged block");
+            let appended = appended.expect("the rows appended away from the damaged block");
+            assert_eq!(appended.rows.iter().map(|row| row.key).collect::<Vec<_>>(), keys, "hour {hour}");
+            let births = births.expect("births away from the damaged block");
+            assert_eq!(births.stretches.iter().map(|(_, rows)| rows.clone()).collect::<Vec<_>>(), vec![from..to], "hour {hour}");
+        }
+    }
 }
 
 #[test]
@@ -1127,7 +1980,7 @@ fn a_run_begun_by_a_load_says_so_and_a_run_begun_otherwise_does_not() {
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     for (run, first, reason) in [(RunId(0), 0, StartReason::Start), (RunId(1), 10, StartReason::Load)] {
         {
-            let _started = writer.begin_run(run, RunStart { first, reason, join: None, candidates: Vec::new() }).expect("a run begins");
+            let _started = writer.begin_run(run, RunStart { first, reason, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
         }
         for hour in first..first + 5 {
             writer.end_hour(run, hour).expect("an hour ends");

@@ -356,6 +356,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             let declared = declared_parts(table, &columns);
             let split = matches!(bind.measure, Measure::RaceParts { .. });
             let mut b = if split { BarsBuilder::race_with_parts(hour, &label, format, &declared) } else { BarsBuilder::race(hour, &label, format) };
+            b.empty(&format!("No {} at this date.", label.to_lowercase()));
             if split && columns.is_empty() {
                 b.unsplit(NO_PARTS);
             }
@@ -538,6 +539,14 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
             };
             if let Some(tag) = tag.and_then(|t| widget_core::Text::new(t.as_str().split_once('#').map_or(t.as_str(), |(tag, _)| tag)).ok()) {
                 model.rows.set(i, country, Cell::Text(TextValue::Known(tag)));
+            }
+        }
+    }
+    if let (Some(shorts), Some(short)) = (table.column(crate::model::col::SHORT), model.rows.column(crate::model::col::SHORT)) {
+        for i in 0..model.rows.len() {
+            let at = table.position(&model.rows.rows()[i].key);
+            if let Some(text) = at.and_then(|at| table.cell(at, shorts).text().and_then(TextValue::text).cloned()) {
+                model.rows.set(i, short, Cell::Text(TextValue::Known(text)));
             }
         }
     }

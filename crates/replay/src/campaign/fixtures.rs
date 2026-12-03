@@ -2,7 +2,7 @@ use super::Replay;
 use replay_recording::records::Records;
 use replay_data::{BranchId, Hour, format::FormatVersion, identity::IdentityCodec, rows::{TABLE_COUNT, TableId}};
 use replay_recording::{capture::Capture, schema::schema, control::ControlRecord};
-use replay_journal::{columnar_file::{FileWriter, HourWriter, Resumed}, columnar_journal::{JournalWriter, Witness}, native_frame::FrameWriter};
+use replay_journal::{columnar_file::{FileWriter, HourWriter, Resumed}, columnar_journal::{JournalWriter, Source, Witness}, native_frame::FrameWriter};
 use replay_settings::compression::Settings;
 use replay_frame::frame::{DecodedFrame, FrameDecoder, FrameInput, TableInput, TableView};
 use replay_capture_spool::spool::{Record, Recovery, encode_record};
@@ -247,6 +247,98 @@ impl Replay {
         let mut file = write_runs(writers, file, segments, true, None)?;
         add_records(&mut file, &records, FormatVersion::CURRENT)?;
         Self::open(file.finish_runs(&[], true, |_| Ok(()))?.0.into_inner())
+    }
+}
+
+struct Everything;
+
+impl super::live::Host for Everything {
+    fn admit(&mut self, _: &super::live::Asked) -> super::live::Admit {
+        super::live::Admit::Write
+    }
+
+    fn saves(&mut self) -> bool {
+        true
+    }
+}
+
+pub fn record(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec<Record>]) -> io::Result<()> {
+    let journal = path.with_extension("journal");
+    let _ = std::fs::remove_dir_all(&journal);
+    write_journal(&journal, 0, campaign_id, segments, true)?;
+    let mut writer = super::live::LiveWriter::open_with(path, "fixture", 0, writers)?;
+    let mut source = replay_journal::columnar_journal::Journal::open(&journal, 0);
+    source.start(writer.segments())?;
+    let progress = writer.advance(&mut source, &mut Everything, &|| false)?;
+    drop(source);
+    drop(writer);
+    std::fs::remove_dir_all(&journal)?;
+    match progress {
+        super::live::Progress::Finished => Ok(()),
+        other => Err(io::Error::other(format!("the fixture's journal was not written to its end: {other:?}"))),
+    }
+}
+
+pub struct Written {
+    recorded: super::recorded::Recorded,
+    bytes: Vec<u8>,
+}
+
+impl Written {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn into_recorded(self) -> super::recorded::Recorded {
+        self.recorded
+    }
+
+    pub fn into_history(self) -> io::Result<super::CampaignHistory> {
+        self.recorded.into_history()
+    }
+
+    pub fn write_atomic(&self, path: &Path) -> io::Result<()> {
+        let temporary = path.with_extension("write.tmp");
+        std::fs::write(&temporary, &self.bytes)?;
+        std::fs::rename(&temporary, path)
+    }
+}
+
+impl std::ops::Deref for Written {
+    type Target = super::recorded::Recorded;
+
+    fn deref(&self) -> &Self::Target {
+        &self.recorded
+    }
+}
+
+pub fn written(writers: Writers, campaign_id: Vec<u8>, segments: &[Vec<Record>]) -> io::Result<Written> {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("battleplan-recorded-{}-{made}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("recording.battleplan");
+    let bytes = record(&path, writers, &campaign_id, segments).and_then(|()| std::fs::read(&path));
+    let _ = std::fs::remove_dir_all(&folder);
+    let bytes = bytes?;
+    Ok(Written { recorded: super::recorded::Recorded::from_bytes(bytes.clone(), campaign_id)?, bytes })
+}
+
+pub fn written_recovered(writers: Writers, campaign_id: Vec<u8>, segments: &[(u32, Recovery<Record>)]) -> io::Result<Written> {
+    let mut ordered: Vec<_> = segments.iter().collect();
+    ordered.sort_unstable_by_key(|(number, _)| *number);
+    let records: Vec<Vec<Record>> = ordered.into_iter().map(|(_, recovery)| recovery.records.clone()).collect();
+    written(writers, campaign_id, &records)
+}
+
+impl super::recorded::Recorded {
+    pub fn from_records(writers: Writers, campaign_id: Vec<u8>, segments: &[Vec<Record>]) -> io::Result<Self> {
+        written(writers, campaign_id, segments).map(Written::into_recorded)
+    }
+
+    pub fn from_recovered(writers: Writers, campaign_id: Vec<u8>, segments: &[(u32, Recovery<Record>)]) -> io::Result<Self> {
+        written_recovered(writers, campaign_id, segments).map(Written::into_recorded)
     }
 }
 

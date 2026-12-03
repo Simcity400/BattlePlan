@@ -1,17 +1,19 @@
+use std::collections::HashMap;
 use std::io;
 use std::ops::{Range, RangeInclusive};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
-use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, RecordingFile, RunDir, Shape, StartReason, TableDir};
+use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, StartReason, TableDir};
 
 use crate::facts::{FactPack, Pack};
-use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED};
+use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, VALUE, Words};
 use crate::source::{
-    Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
+    Amendment, Chunks, Cursor, Epoch, EpochEntry, Lexicon, LogRows, Mark, Marks, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
 };
-use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
+use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
+use recording_format::marks::{READ, READS, WHOLE};
 
 pub(crate) struct File {
     file: RecordingFile,
@@ -19,7 +21,10 @@ pub(crate) struct File {
     runs: Vec<RunInfo>,
     dirs: Vec<RunDir>,
     facts: Facts,
+    touched: Mutex<HashMap<(RunId, TableId), Vec<Touched>>>,
 }
+
+type Touched = (u64, Arc<recording_format::LogRows>);
 
 fn refused(error: recording_format::Refused) -> Refused {
     Refused::new(error.name(), error.to_string())
@@ -54,6 +59,13 @@ fn form(table: TableId, forms: &[FormDecl]) -> Option<&FormDecl> {
         TableId::Form(id) | TableId::Carry(id) => forms.get(usize::from(id.0)),
         TableId::Recorded(_) => None,
     }
+}
+
+fn changed(table: &TableDir) -> Option<Refused> {
+    let recorded = table.spec.table.recorded()?;
+    let values = table.spec.columns.iter().filter(|column| matches!(column.field, Field::Value(_))).count();
+    let schema = recorded.schema().len();
+    (values != schema).then(|| Refused::new("changed table", format!("{recorded:?} was recorded with {values} columns; this build's schema has {schema}")))
 }
 
 fn kinds(table: &TableDir) -> Vec<Kind> {
@@ -110,6 +122,7 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
                 standing: table.standings.runs().iter().map(|&(hour, held)| (hour, standing(held, lexicon))).collect(),
                 summaries,
                 years: table.columns.iter().map(|column| column.years.len() as u32).max().unwrap_or(0).max(last_year),
+                refused: changed(table),
             }
         })
         .collect();
@@ -125,6 +138,7 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
         segments: vec![Segment { first: dir.start.first, last: dir.through, gap_after: None }],
         parent,
         candidates,
+        spool_branch: dir.start.branch,
         tables,
     }
 }
@@ -163,7 +177,7 @@ impl File {
             dirs.push(dir);
         }
         let facts = facts(&file)?;
-        Ok(File { file, revision, runs, dirs, facts })
+        Ok(File { file, revision, runs, dirs, facts, touched: Mutex::new(HashMap::new()) })
     }
 
     fn dir(&self, run: RunId) -> io::Result<&RunDir> {
@@ -181,29 +195,64 @@ impl File {
         self.runs[at].table(table).ok_or_else(|| io::Error::other(format!("session {} holds no table {table:?}", run.0)))
     }
 
-    fn row_bound(&self, table: &TableDir, hour: Hour, through: bool) -> io::Result<u64> {
-        for block in &table.log_blocks {
-            let after = if through { block.first > hour } else { block.first >= hour };
-            if after {
-                return Ok(block.first_row);
-            }
-            let inside = if through { block.last > hour } else { block.last >= hour };
-            if inside {
-                let rows = self.file.log_rows(block)?;
-                let within = if through { rows.born.partition_point(|&born| born <= hour) } else { rows.born.partition_point(|&born| born < hour) };
-                return Ok(rows.first_row + within as u64);
-            }
+    fn blocks(&self, run: RunId, table: TableId, wanted: &[&LogBlockEntry]) -> io::Result<Vec<Arc<recording_format::LogRows>>> {
+        let held = self.touched.lock().unwrap_or_else(PoisonError::into_inner).get(&(run, table)).cloned().unwrap_or_default();
+        let mut now: Vec<Touched> = Vec::with_capacity(wanted.len());
+        for block in wanted {
+            let offset = block.extent.offset;
+            let rows = match held.iter().find(|(at, _)| *at == offset) {
+                Some((_, rows)) => Arc::clone(rows),
+                None => Arc::new(self.file.log_rows(block).map_err(|error| in_hours(&self.title(run, table), "the log block", block.first, block.last, error))?),
+            };
+            now.push((offset, rows));
         }
-        Ok(table.rows())
+        let rows = now.iter().map(|(_, rows)| Arc::clone(rows)).collect();
+        self.touched.lock().unwrap_or_else(PoisonError::into_inner).insert((run, table), now);
+        Ok(rows)
     }
+}
+
+enum Bound {
+    Row(u64),
+    Inside(usize),
+}
+
+fn bound(table: &TableDir, hour: Hour, through: bool) -> Bound {
+    for (at, block) in table.log_blocks.iter().enumerate() {
+        let after = if through { block.first > hour } else { block.first >= hour };
+        if after {
+            return Bound::Row(block.first_row);
+        }
+        let inside = if through { block.last > hour } else { block.last >= hour };
+        if inside {
+            return Bound::Inside(at);
+        }
+    }
+    Bound::Row(table.rows())
+}
+
+fn bound_in(rows: &recording_format::LogRows, hour: Hour, through: bool) -> u64 {
+    let within = if through { rows.born.partition_point(|&born| born <= hour) } else { rows.born.partition_point(|&born| born < hour) };
+    rows.first_row + within as u64
 }
 
 fn damaged(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
+fn in_hours(title: &str, part: &str, first: Hour, last: Hour, error: recording_format::Refused) -> io::Error {
+    let error = io::Error::from(error);
+    if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{title}, {part} of hours {first} to {last}: {error}")) } else { error }
+}
+
+impl File {
+    fn title(&self, run: RunId, table: TableId) -> String {
+        self.info(run, table).map_or_else(|_| format!("{table:?}"), |info| info.title.to_string())
+    }
+}
+
 fn optional(kind: Kind) -> bool {
-    matches!(kind, Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64)
+    matches!(kind, Kind::OptionalI32 | Kind::OptionalU32)
 }
 
 pub(crate) enum Read<'a> {
@@ -233,7 +282,7 @@ impl Convert {
             },
             recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) if matches!(self.kind, Kind::OptionalI64 | Kind::OptionalU64) => match bytes.len() {
                 0 => Read::State(MISSING, NONE_REASON.0),
-                8 => Read::Bytes(bytes),
+                8 => Read::Number(u64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
                 other => return Err(damaged(format!("an optional 64-bit value holds {other} bytes"))),
             },
             recording_format::Cell::Value(recording_format::Value::Bytes(bytes)) => Read::Bytes(bytes),
@@ -261,6 +310,10 @@ impl Convert {
         Ok(())
     }
 
+    fn bulk(&self, words: &Words) -> bool {
+        !self.alive && !matches!(words, Words::Var(_))
+    }
+
     fn owned(&self, cell: recording_format::Cell<'_>) -> io::Result<Cell<'static>> {
         let mut plane = Plane::new(self.kind);
         self.plane(&mut plane, cell)?;
@@ -270,6 +323,32 @@ impl Convert {
 pub(crate) struct Sink {
     pub(crate) convert: Convert,
     pub(crate) epoch: Option<Epoch>,
+}
+
+const _: () = assert!(
+    VALUE == recording_format::State::Value as u8
+        && MISSING == recording_format::State::Missing as u8
+        && UNRECORDED == recording_format::State::Unrecorded as u8
+        && ABSENT == recording_format::State::Absent as u8
+);
+
+fn plain_word(number: i64) -> u64 {
+    number as u64
+}
+
+fn optional_word(number: i64) -> u64 {
+    u64::from(number as u32)
+}
+
+fn plain_missing(state: u8, number: i64) -> Option<u32> {
+    (state == MISSING).then(|| recording_format::cell::reason_of(number).0)
+}
+
+fn optional_missing(state: u8, number: i64) -> Option<u32> {
+    match state {
+        VALUE if number == OPTIONAL_NONE => Some(NONE_REASON.0),
+        _ => plain_missing(state, number),
+    }
 }
 
 fn format_damage(error: io::Error) -> recording_format::Refused {
@@ -304,11 +383,173 @@ impl recording_format::EpochSink for Sink {
         self.convert.change(&mut epoch.changes, hour, ordinal, cell).map_err(format_damage)
     }
 
+    fn snapshot_absent(&mut self, _from: u32, count: usize) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        epoch.snapshot.grow(epoch.snapshot.len() + count);
+        Ok(())
+    }
+
+    fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        if self.convert.bulk(&epoch.snapshot.words) {
+            match optional(self.convert.kind) {
+                true => epoch.snapshot.extend_numbers(states, numbers, optional_word, optional_missing),
+                false => epoch.snapshot.extend_numbers(states, numbers, plain_word, plain_missing),
+            }
+            return Ok(());
+        }
+        for (&state, &number) in states.iter().zip(numbers) {
+            self.convert.plane(&mut epoch.snapshot, recording_format::number_cell(state, number)).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a change before its epoch began"))) };
+        if self.convert.bulk(&epoch.changes.words) {
+            match optional(self.convert.kind) {
+                true => epoch.changes.extend_numbers(hour, ordinals, states, values, optional_word, optional_missing),
+                false => epoch.changes.extend_numbers(hour, ordinals, states, values, plain_word, plain_missing),
+            }
+            return Ok(());
+        }
+        for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+            self.convert.change(&mut epoch.changes, hour, ordinal, recording_format::number_cell(state, value)).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
     fn end(&mut self, last: Hour) -> Result<(), recording_format::Refused> {
         if let Some(epoch) = &mut self.epoch {
             epoch.last = epoch.last.max(last);
         }
         Ok(())
+    }
+}
+
+struct PlaneSink<'a> {
+    convert: &'a Convert,
+    plane: &'a mut Plane,
+}
+
+impl recording_format::EpochSink for PlaneSink<'_> {
+    fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, keys: usize, _changes: usize) -> Result<(), recording_format::Refused> {
+        self.plane.clear();
+        self.plane.reserve(keys);
+        Ok(())
+    }
+
+    fn snapshot(&mut self, _ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        self.convert.plane(self.plane, cell).map_err(format_damage)
+    }
+
+    fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+
+    fn change(&mut self, _hour: Hour, ordinal: u32, cell: recording_format::Cell<'_>) -> Result<(), recording_format::Refused> {
+        let ordinal = ordinal as usize;
+        match self.convert.read(cell).map_err(format_damage)? {
+            Read::Number(word) => self.plane.put_word(ordinal, word),
+            Read::Bytes(bytes) => self.plane.put_bytes(ordinal, bytes),
+            Read::State(state, reason) => self.plane.put_state(ordinal, state, reason),
+        }
+        Ok(())
+    }
+
+    fn snapshot_absent(&mut self, _from: u32, count: usize) -> Result<(), recording_format::Refused> {
+        self.plane.grow(self.plane.len() + count);
+        Ok(())
+    }
+
+    fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        if self.convert.bulk(&self.plane.words) {
+            match optional(self.convert.kind) {
+                true => self.plane.extend_numbers(states, numbers, optional_word, optional_missing),
+                false => self.plane.extend_numbers(states, numbers, plain_word, plain_missing),
+            }
+            return Ok(());
+        }
+        for (&state, &number) in states.iter().zip(numbers) {
+            self.convert.plane(self.plane, recording_format::number_cell(state, number)).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
+    fn number_run(&mut self, groups: &[(Hour, usize)], ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
+        match groups {
+            [(hour, _), ..] if self.convert.bulk(&self.plane.words) => self.numbers(*hour, ordinals, states, values),
+            _ => {
+                let mut at = 0;
+                for &(hour, held) in groups {
+                    self.numbers(hour, &ordinals[at..at + held], &states[at..at + held], &values[at..at + held])?;
+                    at += held;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
+        if self.convert.bulk(&self.plane.words) {
+            match optional(self.convert.kind) {
+                true => self.plane.put_numbers(ordinals, states, values, optional_word, optional_missing),
+                false => self.plane.put_numbers(ordinals, states, values, plain_word, plain_missing),
+            }
+            return Ok(());
+        }
+        for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+            self.change(hour, ordinal, recording_format::number_cell(state, value))?;
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, _last: Hour) -> Result<(), recording_format::Refused> {
+        Ok(())
+    }
+}
+
+struct FileCursor {
+    cursor: recording_format::EpochCursor<Vec<u8>>,
+    convert: Convert,
+    title: Arc<str>,
+}
+
+fn damaged_epoch(error: recording_format::Refused, title: &str, first: Hour) -> io::Error {
+    let error = io::Error::from(error);
+    if error.kind() == io::ErrorKind::InvalidData { damaged(format!("{title} from hour {first}: {error}")) } else { error }
+}
+
+impl Cursor for FileCursor {
+    fn first(&self) -> Hour {
+        self.cursor.first()
+    }
+
+    fn restart(&mut self, plane: &mut Plane) -> io::Result<()> {
+        let mut sink = PlaneSink { convert: &self.convert, plane };
+        self.cursor.restart(&mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()))
+    }
+
+    fn advance(&mut self, plane: &mut Plane, hour: Hour) -> io::Result<()> {
+        #[cfg(test)]
+        let before = self.cursor.decoded();
+        let mut sink = PlaneSink { convert: &self.convert, plane };
+        let advanced = self.cursor.advance(hour, &mut sink).map_err(|error| damaged_epoch(error, &self.title, self.cursor.first()));
+        #[cfg(test)]
+        crate::counts::decoded(self.cursor.decoded() - before);
+        advanced
+    }
+
+    fn done(&self) -> bool {
+        self.cursor.done()
+    }
+
+    fn held(&self) -> usize {
+        self.cursor.held() + std::mem::size_of::<Self>()
+    }
+
+    fn recycle(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+        self
     }
 }
 
@@ -353,6 +594,27 @@ impl Source for File {
         }
     }
 
+    fn cursors(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>) -> io::Result<Box<dyn Cursor>> {
+        let info = self.info(run, column.table)?;
+        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        let run_first = self.dir(run)?.start.first;
+        let convert = Convert { kind, alive: column.field == Field::Alive, run_first };
+        let mut held = match reuse.map(|held| held.recycle().downcast::<FileCursor>()) {
+            Some(Ok(held)) => held,
+            _ => Box::new(FileCursor { cursor: recording_format::EpochCursor::default(), convert: Convert { kind, alive: false, run_first }, title: Arc::clone(&info.title) }),
+        };
+        held.convert = convert;
+        held.title = Arc::clone(&info.title);
+        let FileCursor { cursor, convert, .. } = &mut *held;
+        let mut sink = PlaneSink { convert, plane };
+        self.file.reopen(entry, cursor, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        Ok(held)
+    }
+
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {
         let (_, held) = self.table(run, table)?;
         Ok(self.file.keys(held)?.keys().to_vec())
@@ -372,8 +634,8 @@ impl Source for File {
         let kinds = &self.info(run, table)?.kinds;
         let columns = kinds.len();
         let mut out = LogRows { columns, rows: Vec::new(), cells: Vec::new(), amendments: Vec::new() };
-        for block in held.log_blocks.iter().filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start) {
-            let decoded = self.file.log_rows(block)?;
+        let wanted: Vec<&LogBlockEntry> = held.log_blocks.iter().filter(|block| block.first_row < rows.end && block.first_row + u64::from(block.rows) > rows.start).collect();
+        for decoded in self.blocks(run, table, &wanted)? {
             for at in 0..decoded.rows() {
                 let row = decoded.first_row + at as u64;
                 if !rows.contains(&row) {
@@ -387,7 +649,7 @@ impl Source for File {
         }
         let column_kinds: Vec<ColumnKind> = held.spec.columns.iter().map(|column| column.kind).collect();
         for entry in held.amendments.iter().filter(|entry| entry.low < rows.end && entry.high >= rows.start) {
-            let decoded = self.file.amendments(entry, &column_kinds)?;
+            let decoded = self.file.amendments(entry, &column_kinds).map_err(|error| in_hours(&self.title(run, table), "the amendments", entry.first, entry.last, error))?;
             for at in 0..decoded.len() {
                 let row = decoded.rows[at];
                 if !rows.contains(&row) {
@@ -404,8 +666,20 @@ impl Source for File {
 
     fn births(&self, run: RunId, table: TableId, hours: RangeInclusive<Hour>) -> io::Result<Range<u64>> {
         let (_, held) = self.table(run, table)?;
-        let low = self.row_bound(held, *hours.start(), false)?;
-        let high = self.row_bound(held, *hours.end(), true)?;
+        let bounds = [bound(held, *hours.start(), false), bound(held, *hours.end(), true)];
+        let mut wanted: Vec<&LogBlockEntry> = Vec::new();
+        for bound in &bounds {
+            if let Bound::Inside(at) = *bound
+                && !wanted.iter().any(|block| block.first_row == held.log_blocks[at].first_row)
+            {
+                wanted.push(&held.log_blocks[at]);
+            }
+        }
+        let decoded = self.blocks(run, table, &wanted)?;
+        let [low, high] = [(0, false), (1, true)].map(|(side, through)| match bounds[side] {
+            Bound::Row(row) => row,
+            Bound::Inside(at) => decoded.iter().find(|rows| rows.first_row == held.log_blocks[at].first_row).map_or(held.log_blocks[at].first_row, |rows| bound_in(rows, if through { *hours.end() } else { *hours.start() }, through)),
+        });
         Ok(low..high.max(low))
     }
 
@@ -413,4 +687,42 @@ impl Source for File {
         let _ = (run, table);
         Ok(self.file.summary(entry)?)
     }
+
+    fn marks(&self, run: RunId) -> io::Result<Option<Marks>> {
+        crate::file::marks(&self.file, self.dir(run)?)
+    }
+
+    fn file(&self) -> Option<&RecordingFile> {
+        Some(&self.file)
+    }
+}
+
+fn marks(file: &RecordingFile, dir: &RunDir) -> io::Result<Option<Marks>> {
+    let Some(form) = file.root().forms.iter().position(|form| form.name == READS) else { return Ok(None) };
+    let form = u16::try_from(form).map_err(|_| damaged("the recorder's read marks name a form past the last"))?;
+    let Some(held) = dir.table(TableId::Carry(FormId(form))) else { return Ok(None) };
+    if !held.amendments.is_empty() {
+        return Err(damaged("the recorder's read marks were amended"));
+    }
+    let wide = held.spec.columns.len() > usize::from(WHOLE);
+    let mut rows = Vec::new();
+    for block in &held.log_blocks {
+        let decoded = file.log_rows(block).map_err(|error| in_hours(READS, "the log block", block.first, block.last, error))?;
+        for at in 0..decoded.rows() {
+            let table = u16::try_from(decoded.keys[at]).map(TableId::Recorded).map_err(|_| damaged(format!("a read mark names table key {}", decoded.keys[at])))?;
+            let flag = |field: u16| match decoded.cell(at, usize::from(field)) {
+                recording_format::Cell::Value(recording_format::Value::Number(0)) => Ok(false),
+                recording_format::Cell::Value(recording_format::Value::Number(1)) => Ok(true),
+                other => Err(damaged(format!("a read mark of {table:?} at hour {} holds {other:?}", decoded.born[at]))),
+            };
+            let mark = match (flag(READ)?, wide && flag(WHOLE)?) {
+                (false, false) => Mark::Unread,
+                (true, false) => Mark::Read,
+                (true, true) => Mark::Whole,
+                (false, true) => return Err(damaged(format!("a read mark of {table:?} at hour {} is whole and not read", decoded.born[at]))),
+            };
+            rows.push((table, decoded.born[at], mark));
+        }
+    }
+    Marks::of_rows(rows).map(Some).map_err(damaged)
 }

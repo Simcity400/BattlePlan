@@ -12,7 +12,7 @@ use eframe::wgpu;
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt, io,
     path::PathBuf,
     sync::{
@@ -58,6 +58,7 @@ pub const STEADY_TICK: Tick = Tick {
     dt: 0.0,
 };
 pub const DEFAULT_VIEWPORT: [u32; 2] = [2752, 1152];
+pub const DASH: &str = "\u{2014}";
 pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
 pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
@@ -72,6 +73,8 @@ const BITMAP_FORMAT: &str =
 pub enum GameWindowError {
     Refused(String),
     Failed(String),
+    Waiting(String),
+    Setup(String),
     Cancelled,
 }
 
@@ -88,7 +91,7 @@ impl GameWindowError {
 impl fmt::Display for GameWindowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(text) | Self::Failed(text) => f.write_str(text),
+            Self::Refused(text) | Self::Failed(text) | Self::Waiting(text) | Self::Setup(text) => f.write_str(text),
             Self::Cancelled => f.write_str("Request cancelled"),
         }
     }
@@ -124,6 +127,8 @@ pub struct GameWindowTooltip {
     pub title: String,
     pub body: Option<String>,
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1033,6 +1038,7 @@ pub struct ComposedPlan {
     scrollbars: Vec<ComposedSubWindow>,
     text: Vec<GameWindowText>,
     placeholders: Vec<(String, Option<[f32; 4]>, GameWindowTooltip)>,
+    art: BTreeSet<String>,
 }
 
 impl ComposedPlan {
@@ -1059,13 +1065,16 @@ impl ComposedPlan {
     pub fn placeholder(&mut self, path: &str, rect: Option<[f32; 4]>, item: &str, asset: &str, reason: &str) {
         let missing = format!("{asset}: {reason}");
         self.text(path, item, Err(missing.clone()));
+        self.warnings.push(format!("{item}: {missing}"));
+        self.art.insert(path.to_owned());
         self.placeholders.push((
             path.to_owned(),
             rect,
             GameWindowTooltip {
                 title: item.to_owned(),
-                body: Some(missing),
+                body: None,
                 detail: None,
+                missing: Vec::new(),
             },
         ));
     }
@@ -1075,11 +1084,7 @@ impl ComposedPlan {
         for (path, rect, tooltip) in std::mem::take(&mut self.placeholders) {
             let rect = rect.or_else(|| blank(layout, &path).map(|region| region.rect));
             let Some(rect) = rect else {
-                self.warnings.push(format!(
-                    "{}: {} is not drawn at {path}, so its placeholder is given in the text only.",
-                    tooltip.title,
-                    tooltip.body.as_deref().unwrap_or_default()
-                ));
+                self.warnings.push(format!("{}: not drawn at {path}", tooltip.title));
                 continue;
             };
             placed.push(GameWindowPlaceholder {
@@ -1826,26 +1831,22 @@ pub fn regions_from_layout(
                     authored.fallback(localisation, &icons, &mut tip);
                     let title = strip_markup(&tip.title);
                     let body = strip_markup(&tip.body);
-                    let detail = (!tip.refused.is_empty()).then(|| {
-                        tip.refused
-                            .keys()
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    });
+                    let missing: Vec<String> = tip.refused.keys().cloned().collect();
                     if title.is_empty() && body.is_empty() {
                         None
                     } else if title.is_empty() {
                         Some(GameWindowTooltip {
                             title: body,
                             body: None,
-                            detail,
+                            detail: None,
+                            missing,
                         })
                     } else {
                         Some(GameWindowTooltip {
                             title,
                             body: (!body.is_empty()).then_some(body),
-                            detail,
+                            detail: None,
+                            missing,
                         })
                     }
                 })
@@ -2189,6 +2190,7 @@ pub struct Composition {
     pub warnings: Vec<String>,
     pub text: Vec<GameWindowText>,
     pub placeholders: Vec<GameWindowPlaceholder>,
+    pub withheld: Vec<(String, String)>,
 }
 
 impl Composition {
@@ -2983,6 +2985,7 @@ impl Service {
             shift_region(&mut region, extent_origin);
             regions.push(region);
         }
+        let withheld = withheld(&regions, &plan.text, &plan.art, plan.title.as_deref().unwrap_or(window_name));
         for placeholder in &mut placeholders {
             placeholder.rect[0] -= extent_origin[0];
             placeholder.rect[1] -= extent_origin[1];
@@ -3022,6 +3025,7 @@ impl Service {
             warnings,
             text: std::mem::take(&mut plan.text),
             placeholders,
+            withheld,
         };
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
@@ -3095,6 +3099,19 @@ impl Service {
                 .collect(),
         }
     }
+}
+
+fn withheld(regions: &[GameWindowRegion], text: &[GameWindowText], art: &BTreeSet<String>, window: &str) -> Vec<(String, String)> {
+    let named = |title: &str| if title.is_empty() || title == DASH { window.to_owned() } else { title.to_owned() };
+    let mut out: Vec<(String, String)> = regions
+        .iter()
+        .filter_map(|region| region.tooltip.as_ref())
+        .flat_map(|tip| tip.missing.iter().map(|why| (named(&tip.title), why.clone())))
+        .chain(text.iter().filter(|entry| !art.contains(&entry.path)).filter_map(|entry| Some((named(&entry.label), entry.missing.clone()?))))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub fn load_native_guis_from_bytes(name: &str, bytes: &[u8]) -> io::Result<native::Guis> {

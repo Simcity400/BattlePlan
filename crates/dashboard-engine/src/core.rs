@@ -269,6 +269,8 @@ pub(crate) struct Source {
     waiting: Option<Arc<str>>,
     pub(crate) revision: u64,
     pub(crate) asked: Vec<Asked>,
+    stale: Vec<(Asked, u64)>,
+    late_serial: u64,
     pub(crate) answers: Vec<Answered>,
     pub(crate) picture: Option<Reading>,
     pub(crate) verdict: Option<Final>,
@@ -280,7 +282,7 @@ pub(crate) struct Source {
 
 impl Source {
     fn new(id: SourceId, instance: Instance, scope: Option<Scope>, bind: TimeBind, late: u64) -> Self {
-        Source { id, instance, scope, bind, progress: Progress::default(), waiting: None, revision: 0, asked: Vec::new(), answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None }
+        Source { id, instance, scope, bind, progress: Progress::default(), waiting: None, revision: 0, asked: Vec::new(), stale: Vec::new(), late_serial: 0, answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None }
     }
 
     fn fixed_target(&self, extent: Option<timeline::Span>) -> Option<i32> {
@@ -409,6 +411,23 @@ fn lookahead(grid: i32, stride: i32, position: f64, per_frame: f64, late: u64, l
     out.dedup();
     out.truncate(AHEAD);
     out.into_iter().filter_map(|h| i32::try_from(h).ok()).collect()
+}
+
+const STALE_KEPT: usize = 2 * (AHEAD + 1);
+
+fn late(source: &mut Source, request: &Request, found: Found, generation: u64) -> bool {
+    let Some(at) = source.stale.iter().position(|(a, _)| a.serial == request.serial && a.hour == request.hour) else { return false };
+    let (asked, left) = source.stale[at];
+    source.stale.retain(|(a, _)| a.serial > asked.serial);
+    let Found::Reading { shows, quality, content } = found else { return false };
+    let reading = Reading { hour: request.hour, shows, quality, content, generation: left };
+    let current = source.picture.as_ref().is_some_and(|r| r.generation == generation);
+    if current || asked.serial <= source.late_serial || !reading.is_exact() || !reading.picture() {
+        return false;
+    }
+    source.late_serial = asked.serial;
+    source.picture = Some(reading);
+    true
 }
 
 fn settled(source: &mut Source, broken: &[Broken], extent: Option<timeline::Span>, cadence: Option<Cadence>, generation: u64) -> Vec<Reading> {
@@ -580,12 +599,14 @@ impl Engine {
 
     pub fn frame(&mut self, clock: &Clock) -> Frame {
         if clock.generation != self.generation {
-            self.generation = clock.generation;
+            let left = std::mem::replace(&mut self.generation, clock.generation);
             for source in &mut self.sources {
                 if source.bind != TimeBind::Follow {
                     continue;
                 }
-                source.asked.clear();
+                source.stale.extend(source.asked.drain(..).map(|asked| (asked, left)));
+                let over = source.stale.len().saturating_sub(STALE_KEPT);
+                source.stale.drain(..over);
                 source.answers.clear();
                 source.ahead.clear();
                 source.late = self.floor;
@@ -743,6 +764,9 @@ impl Engine {
         };
         let source = &mut self.sources[index];
         let Some(at) = source.asked.iter().position(|a| a.serial == request.serial && a.hour == request.hour) else {
+            if late(source, &request, found, generation) {
+                return Delivered::Taken(Vec::new());
+            }
             self.dropped += 1;
             return Delivered::Dropped;
         };

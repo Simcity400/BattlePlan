@@ -340,12 +340,11 @@ pub fn write_load_capture(
 }
 
 pub fn recorded_frames(path: &std::path::Path) -> Vec<(u64, i32)> {
-    let replay = replay::campaign::Replay::open(std::fs::read(path).unwrap()).unwrap();
-    replay
+    let recorded = replay::campaign::recorded::Recorded::open_path(path).unwrap();
+    recorded
         .index
         .iter()
-        .flat_map(|block| replay.read_block(block).unwrap())
-        .map(|frame| (frame.branch, frame.hour))
+        .flat_map(|span| (span.first_hour..=span.last_hour).map(move |hour| (span.branch, hour)))
         .collect()
 }
 
@@ -391,9 +390,11 @@ pub fn allocation_test_directory(name: &str) -> std::path::PathBuf {
     path
 }
 
-pub fn replay(records: Vec<replay_capture_spool::spool::Record>) -> replay::campaign::Replay {
-    let encoded =
-        replay::campaign::Replay::from_records(recorder_derive::writers(), ALLOCATION_CAMPAIGN.to_vec(), &[records]).unwrap();
-    replay::campaign::Replay::open(encoded.bytes().to_vec()).unwrap()
+pub fn replay(records: Vec<replay_capture_spool::spool::Record>) -> replay::campaign::recorded::Recorded {
+    replay::campaign::recorded::Recorded::from_records(recorder_derive::writers(), ALLOCATION_CAMPAIGN.to_vec(), &[records]).unwrap()
+}
+
+pub fn written(records: Vec<replay_capture_spool::spool::Record>) -> replay::campaign::fixtures::Written {
+    replay::campaign::fixtures::written(recorder_derive::writers(), ALLOCATION_CAMPAIGN.to_vec(), &[records]).unwrap()
 }
 

@@ -18,6 +18,7 @@ pub enum Framed {
 }
 
 pub struct Frames {
+    reader: recording::Reader,
     asker: recording::Asker,
     choices: recording::Choices,
     generation: recording::Generation,
@@ -27,11 +28,11 @@ pub struct Frames {
 
 impl Frames {
     pub fn new(reader: &recording::Reader, choices: recording::Choices) -> Self {
-        Self { asker: reader.asker(), choices, generation: recording::Generation::new(0), lines: Mutex::default(), asks: AtomicU64::new(0) }
+        Self { reader: reader.clone(), asker: reader.asker(), choices, generation: recording::Generation::new(0), lines: Mutex::default(), asks: AtomicU64::new(0) }
     }
 
     pub fn reader(&self) -> &recording::Reader {
-        self.asker.reader()
+        &self.reader
     }
 
     pub fn choices(&self) -> &recording::Choices {
@@ -55,7 +56,7 @@ impl Frames {
     pub fn declare(&self, branch: BranchId, tables: &[TableId]) {
         let Ok(line) = self.line(branch) else { return };
         let wanted: Vec<recording::Interest> = tables.iter().flat_map(|&table| columns(table)).map(|column| recording::Interest { column, keys: recording::Keys::All }).collect();
-        self.asker.interest(&line, &wanted);
+        self.asker.declare(&line, &wanted);
     }
 
     pub fn at(&self, branch: BranchId, hour: Hour, tables: &[TableId], deadline: Option<Instant>) -> Framed {

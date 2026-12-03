@@ -6862,23 +6862,13 @@ impl Viewer {
             ui.painter().with_clip_rect(rect).rect_stroke(drag, 0.0, stroke, egui::StrokeKind::Middle);
         }
         if self.combat.loading_title() { ui.ctx().request_repaint_after(Duration::from_millis(50)); }
-        let loading_art = if self.combat.loading_art() {
-            Some("Loading combat window art...")
-        } else if self.combat.is_loading() {
-            Some("Reading the combat window...")
-        } else if document.icons.counters.gui.loading_window_art() {
-            Some("Loading map counter art...")
-        } else if window_misses != document.icons.combat.gui.window_art_misses() {
-            Some("Loading map window art...")
-        } else {
-            None
-        };
-        let software = is_software(&state.adapter);
+        let loading_art = self.combat.loading_art()
+            || self.combat.is_loading()
+            || document.icons.counters.gui.loading_window_art()
+            || window_misses != document.icons.combat.gui.window_art_misses();
         let diagnostics = self.diagnostics && !self.dashboard_map;
-        let partial = document.playback.replay().is_partial() && !self.dashboard_map;
-        let scoped = replay_data::scope::omits(document.capture_mode()).is_some();
-        let vision_refused = self.vision_refusal_line();
-        if loading_art.is_some() || software || diagnostics || partial || scoped || vision_refused.is_some() {
+        if loading_art || diagnostics {
+            let software = is_software(&state.adapter);
             let overlay_style = self.overlay_style;
             map_overlay(
                 ui,
@@ -6887,21 +6877,18 @@ impl Viewer {
                 self.interface_points,
                 &overlay_style,
                 |ui, height| {
-                    let warning = ui.visuals().warn_fg_color;
-                    if let Some(loading) = loading_art { ui.label(loading); }
-                    if let Some(refused) = &vision_refused {
-                        ui.colored_label(warning, refused);
-                    }
-                    if partial {
-                        partial_notice(ui, document.playback.replay());
-                    }
-                    if scoped {
-                        capture_mode_notice(ui, document.playback.replay());
-                    }
-                    if software {
-                        ui.colored_label(warning, SOFTWARE_RENDERER_NOTICE);
+                    if loading_art {
+                        ui.spinner();
                     }
                     if diagnostics {
+                        let warning = ui.visuals().warn_fg_color;
+                        if document.playback.replay().is_partial() {
+                            partial_notice(ui, document.playback.replay());
+                        }
+                        capture_mode_notice(ui, document.playback.replay());
+                        if software {
+                            ui.colored_label(warning, SOFTWARE_RENDERER_NOTICE);
+                        }
                         self.diagnostics_ui(ui, height);
                     }
                 },
@@ -7616,16 +7603,12 @@ impl Viewer {
                     ui.vertical_centered(|ui| {
                         ui.add_space(100.0);
                         ui.spinner();
-                        ui.heading("Opening replay");
-                        ui.label("Verifying content and loading the map...");
                     });
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
                 } else if self.building_scene() || !self.document_fallback_current() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(100.0);
                         ui.spinner();
-                        ui.heading("Loading map");
-                        ui.label("Building the map scene...");
                     });
                     ui.ctx().request_repaint_after(Duration::from_millis(100));
                 } else if let Some(error) = self.reported_error() {

@@ -811,7 +811,7 @@ pub fn series(campaign: &Campaign, registration: Registration, instance: &Instan
             Some(Held::Dark(dark)) => Some(dark.clone()),
             _ => None,
         };
-        let keys = buckets
+        let keys = std::sync::Arc::unwrap_or_clone(buckets)
             .into_iter()
             .filter(|(k, b)| *k != RECORDED && b.end != Held::Absent)
             .map(|(k, b)| (k, b.end))

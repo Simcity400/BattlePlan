@@ -202,7 +202,7 @@ fn politics_focus_dates_completions_seen_hour_by_hour_and_names_each_focus() {
     assert_eq!(number(cell(at4, "KRR#0/done/1", focus::COMPLETED_AT)), Some(3), "a focus first listed after a list read the hour before was completed by that hour");
     assert_eq!(cell(at4, "KRR#0/done/1", focus::ART_AT), &Cell::Art(dataset::art::sprite("GFX_goal_synth_charter", "Grand Charter")));
     assert_eq!(why(cell(at4, "KRR#0/done/0", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "a focus complete when the list was first read has no date");
-    assert_eq!(words(cell(at4, "KRR#0/done/0", focus::NAME_AT)).as_deref(), Some("synth_focus_start"), "a focus not in the definitions is shown by its key");
+    assert_eq!(words(cell(at4, "KRR#0/done/0", focus::NAME_AT)), None, "a focus not in the definitions is not recorded, never shown by its key");
     assert!(states[&5].missing.as_deref().is_some_and(|why| why.starts_with("National focuses are not known at this hour")), "an unread hour is refused, naming why");
     let at6 = &states[&6];
     assert_eq!(why(cell(at6, "KRR#0/done/2", focus::COMPLETED_AT)).as_deref(), Some(focus::UNDATED), "a focus completed while the list was not read has no date");
@@ -317,5 +317,5 @@ fn politics_focus_holds_the_bakes_property_and_its_pin() {
     bake::testing::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11]).unwrap();
     bake::shapes::property(&campaign, Registration::Chain(&DATASET), &instance, 16).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11], 1, "6973 bytes 14f858cfa6619fdd9462af282323617156dc9c1211c7e464532046806b61e85d");
+    bake::testing::assert_pin(&campaign, Registration::Chain(&DATASET), &instance, &[4, 11], 1, "6631 bytes ea7e54f9285d8ccae0dcf1c83e8ad3364d093b123594c577bd72077f94f317f3");
 }

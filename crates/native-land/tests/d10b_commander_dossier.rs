@@ -332,7 +332,7 @@ fn history_window(camp: &Campaign, registration: Registration, instance: &datase
 }
 
 #[test]
-fn generals_and_admirals_rows_emit_commander_dossier_detail_and_hour() {
+fn generals_and_admirals_rows_emit_commander_dossier_detail_and_carry_no_hour() {
     let camp = dossier_campaign(40);
     let reg = Registration::Chain(&leaders_ds::DATASET);
     let army_inst = leaders_ds::LEADERS.instance(leaders_ds::LEADERS.params([("force", "army")]).unwrap());
@@ -348,7 +348,7 @@ fn generals_and_admirals_rows_emit_commander_dossier_detail_and_hour() {
     let one = handle(1).to_string();
     let one_row = army.rows().position(&RowKey::from(one.as_str())).unwrap();
     let one_info = army.rows().info(one_row);
-    assert_eq!(one_info.hour, Some(20));
+    assert_eq!(one_info.hour, None, "a commander row is the table's hour, so a stamped table keeps it");
     let one_detail = one_info.detail.as_ref().expect("general row opens commander dossier");
     assert_eq!(&*one_detail.detail, generals::DETAIL);
     assert_eq!(&*one_detail.detail, DETAIL);
@@ -358,7 +358,7 @@ fn generals_and_admirals_rows_emit_commander_dossier_detail_and_hour() {
     let three = handle(3).to_string();
     let three_row = navy.rows().position(&RowKey::from(three.as_str())).unwrap();
     let three_info = navy.rows().info(three_row);
-    assert_eq!(three_info.hour, Some(20));
+    assert_eq!(three_info.hour, None);
     let three_detail = three_info.detail.as_ref().expect("admiral row opens commander dossier");
     assert_eq!(&*three_detail.detail, DETAIL);
     assert_eq!(&*three_detail.subject, three.as_str());
@@ -405,6 +405,8 @@ fn commander_dossier_builds_general_and_admiral_facts_with_assignments_and_switc
     assert_eq!(traits.len(), 2);
     assert_eq!(traits[0].name.text().map(|t| t.as_str()), Some("Korr Alpha Knack"));
     assert_eq!(traits[0].date, TraitDateRead::HeldBefore(0));
+    assert!(!traits[0].date.short_label().contains("before"), "a trait held at the recording's first hour shows its earliest date plain: {}", traits[0].date.short_label());
+    assert_eq!(traits[0].date.detail_label(), format!("Held since {}", widget_core::date::format_day(0)), "held at the recording's first hour: no \"before\"");
     assert_eq!(traits[1].name.text().map(|t| t.as_str()), Some("Gamma Craft"));
     assert_eq!(traits[1].date, TraitDateRead::Gained(25));
 
@@ -426,6 +428,13 @@ fn commander_dossier_builds_general_and_admiral_facts_with_assignments_and_switc
     assert_eq!(adm.assignments.current.len(), 1);
     assert_eq!(adm.assignments.current[0].kind_label, "Fleet");
     assert_eq!(adm.assignments.current[0].name.text().map(|t| t.as_str()), Some("Northern Zed Fleet"));
+    assert!(!adm.assignments.current[0].after_gap, "a command held at the recording's first hour is plain");
+
+    let slice55 = Slice { window: Arc::clone(&win), through: 55 };
+    let resumed = build_dossier(&three, 55, Ok(&career_states[&55]), Some(Ok(&choice_states[&55])), Some(Ok(&slice55)), Some(Ok(&names_states[&55]))).unwrap();
+    assert_eq!(resumed.assignments.current.len(), 1);
+    assert_eq!(resumed.assignments.current[0].start, 50);
+    assert!(resumed.assignments.current[0].after_gap, "a command first held after the gap inside the recording keeps saying so");
 }
 
 #[test]

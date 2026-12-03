@@ -126,6 +126,7 @@ pub fn start(token: Token, order: &Order, exits: Exits) -> Result<Tied, String> 
     let mut command = Command::new(&order.program);
     command.args(&order.args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let (tied, waiting) = platform::child::spawn(&mut command, true).map_err(|error| format!("{NOT_STARTED}: {error}"))?;
+    dashboard_base::stamps::mark("bake child spawned");
     exits.cpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(crate::measure::ProcessCpu::open(tied.pid()));
     std::thread::Builder::new()
         .name(format!("battleplan bake {}", tied.pid()))

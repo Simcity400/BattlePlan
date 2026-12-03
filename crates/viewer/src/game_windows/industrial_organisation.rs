@@ -56,7 +56,7 @@ mod tests;
 
 const FIXED5_SCALE: f64 = 100_000.0;
 const UNSELECTED_POLICY: u32 = 0x4c17;
-const NOT_RECORDED_VALUE: &str = "n/a";
+const NOT_RECORDED_VALUE: &str = super::DASH;
 const DETAIL_WINDOW_NAME: &str = "industrial_organisation_detail_window";
 const POLICY_WINDOW_NAME: &str = "industrial_organisation_policy_window";
 const TREE_STEP_X: i32 = 88;
@@ -1320,20 +1320,26 @@ fn equipment_label(types: &[Vec<u8>], loc: &Loc<'_>) -> String {
         .join(", ")
 }
 
-fn shown_lines(lines: Vec<Result<String, String>>) -> impl Iterator<Item = String> {
-    lines.into_iter().map(|line| match line {
-        Ok(text) => text,
-        Err(reason) => format!("{NOT_RECORDED_VALUE} ({reason})"),
-    })
+fn shown_lines(lines: Vec<Result<String, String>>, missing: &mut Vec<String>) -> Vec<String> {
+    lines
+        .into_iter()
+        .map(|line| match line {
+            Ok(text) => text,
+            Err(reason) => {
+                missing.push(reason);
+                NOT_RECORDED_VALUE.to_owned()
+            }
+        })
+        .collect()
 }
 
-fn policy_lines(policy: &Policy, loc: &Loc<'_>) -> Vec<String> {
+fn policy_lines(policy: &Policy, loc: &Loc<'_>, missing: &mut Vec<String>) -> Vec<String> {
     let mut lines = Vec::new();
     for (group, bonuses) in &policy.groups {
         lines.push(loc.get(&String::from_utf8_lossy(group)));
-        lines.extend(shown_lines(loc.mio_lines(MioText::Bonuses(bonuses))));
+        lines.extend(shown_lines(loc.mio_lines(MioText::Bonuses(bonuses)), missing));
     }
-    lines.extend(shown_lines(loc.mio_lines(MioText::Modifiers(&policy.organisation_modifiers))));
+    lines.extend(shown_lines(loc.mio_lines(MioText::Modifiers(&policy.organisation_modifiers)), missing));
     lines
 }
 
@@ -1554,8 +1560,9 @@ fn configure_detail_main(
                 icon_el.path.clone(),
                 GameWindowTooltip {
                     title: display_name,
-                    body: Some(data.token.clone().unwrap_or_else(|why| why)),
+                    body: data.token.clone().ok(),
                     detail: None,
+                    missing: data.token.clone().err().into_iter().collect(),
                 },
             );
         }
@@ -1582,10 +1589,9 @@ fn configure_detail_main(
                     details.size_cost_factor_raw,
                     &data.funds_defines,
                 );
-                let body = match (progress.percent, progress.threshold_reason) {
-                    (Some(pct), _) => format!("Size: {} ({pct}%)", details.size),
-                    (None, Some(reason)) => format!("Size: {}\n{reason}", details.size),
-                    (None, None) => format!("Size: {}", details.size),
+                let body = match progress.percent {
+                    Some(pct) => format!("Size: {} ({pct}%)", details.size),
+                    None => format!("Size: {}", details.size),
                 };
                 tooltips.insert(
                     size_el.path.clone(),
@@ -1593,17 +1599,14 @@ fn configure_detail_main(
                         title: "Size".to_owned(),
                         body: Some(body),
                         detail: None,
+                        missing: progress.threshold_reason.into_iter().collect(),
                     },
                 );
             }
             if let Some(points_el) = find_direct(root, "top_left_window/points") {
                 tooltips.insert(
                     points_el.path.clone(),
-                    GameWindowTooltip {
-                        title: format_points_line(loc, &details.points.to_string()),
-                        body: Some(loc.get("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS_DELAYED")),
-                        detail: None,
-                    },
+                    GameWindowTooltip { title: format_points_line(loc, &details.points.to_string()), body: Some(loc.get("INDUSTRIAL_ORG_DETAIL_TRAIT_POINTS_DELAYED")), detail: None, missing: Vec::new() },
                 );
             }
             if let Some(Spelled::Unspelled { .. }) = &details.policy {
@@ -1624,11 +1627,7 @@ fn configure_detail_main(
                 if let Some(btn) = find_direct(root, "open_policies_window/open_policies") {
                     tooltips.insert(
                         btn.path.clone(),
-                        GameWindowTooltip {
-                            title: "Not recorded".to_owned(),
-                            body: Some(reason),
-                            detail: None,
-                        },
+                        GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![reason] },
                     );
                 }
             } else if let Some(Spelled::Text(policy_token)) = &details.policy {
@@ -1656,21 +1655,18 @@ fn configure_detail_main(
                 }
                 if let Some(btn) = find_direct(root, "open_policies_window/open_policies") {
                     let mut lines = Vec::new();
+                    let mut missing = Vec::new();
                     if let Some(days) =
                         format_days_remaining(details.cooldown_hour, data.request_hour)
                     {
                         lines.push(format!("Policy cooldown: {days} days remaining"));
                     }
                     if let Some(def) = policy_def {
-                        lines.extend(policy_lines(def, loc));
+                        lines.extend(policy_lines(def, loc, &mut missing));
                     }
                     tooltips.insert(
                         btn.path.clone(),
-                        GameWindowTooltip {
-                            title: policy_name,
-                            body: (!lines.is_empty()).then(|| lines.join("\n")),
-                            detail: Some(policy_token.clone()),
-                        },
+                        GameWindowTooltip { title: policy_name, body: (!lines.is_empty()).then(|| lines.join("\n")), detail: Some(policy_token.clone()), missing },
                     );
                 }
             } else {
@@ -1679,11 +1675,7 @@ fn configure_detail_main(
                 if let Some(btn) = find_direct(root, "open_policies_window/open_policies") {
                     tooltips.insert(
                         btn.path.clone(),
-                        GameWindowTooltip {
-                            title: loc.get("INDUSTRIAL_ORG_POLICY_BUTTON"),
-                            body: Some("No policy attached at this hour.".to_owned()),
-                            detail: None,
-                        },
+                        GameWindowTooltip { title: loc.get("INDUSTRIAL_ORG_POLICY_BUTTON"), body: Some("No policy attached at this hour.".to_owned()), detail: None, missing: Vec::new() },
                     );
                 }
             }
@@ -1693,6 +1685,7 @@ fn configure_detail_main(
             {
                 let tree = organisation_tree(&prepared.catalog, &data.token).ok();
                 let org_token = data.token.as_deref().unwrap_or_default();
+                let missing: Vec<String> = details.queued.iter().filter_map(|queued| queued.missing("queued trait")).collect();
                 let body = if details.queued.is_empty() {
                     "No traits queued at this hour.".to_owned()
                 } else {
@@ -1720,10 +1713,7 @@ fn configure_detail_main(
                                             )
                                         },
                                     ),
-                                Spelled::Unspelled { .. } => format!(
-                                    "{NOT_RECORDED_VALUE} ({})",
-                                    queued.missing("queued trait").unwrap_or_default()
-                                ),
+                                Spelled::Unspelled { .. } => NOT_RECORDED_VALUE.to_owned(),
                             };
                             format!("{}. {name}", idx + 1)
                         })
@@ -1732,11 +1722,7 @@ fn configure_detail_main(
                 };
                 tooltips.insert(
                     queue_btn.path.clone(),
-                    GameWindowTooltip {
-                        title: loc.get("INDUSTRIAL_ORG_DETAIL_WINDOW_OPEN_QUEUE_BUTTON"),
-                        body: Some(body),
-                        detail: None,
-                    },
+                    GameWindowTooltip { title: loc.get("INDUSTRIAL_ORG_DETAIL_WINDOW_OPEN_QUEUE_BUTTON"), body: Some(body), detail: None, missing },
                 );
             }
 
@@ -1768,13 +1754,9 @@ fn configure_detail_main(
                 "open_policies_window/click_to_open_policies_text",
                 NOT_RECORDED_VALUE.to_owned(),
             );
-            let missing_tip = GameWindowTooltip {
-                title: "Not recorded".to_owned(),
-                body: Some(format!(
+            let missing_tip = GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![format!(
                     "Not recorded: organisation details are unavailable at this hour ({reason})."
-                )),
-                detail: None,
-            };
+                )] };
             for path in [
                 "top_left_window/size_icon_window/size_icon",
                 "top_left_window/points",
@@ -2058,11 +2040,7 @@ fn compose_funds_progressbar(
             };
             (
                 pct,
-                GameWindowTooltip {
-                    title: loc.get("INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_HEADER"),
-                    body: Some(body),
-                    detail: None,
-                },
+                GameWindowTooltip { title: loc.get("INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_HEADER"), body: Some(body), detail: None, missing: Vec::new() },
             )
         }
         RecordedDetails::Unavailable(reason) => {
@@ -2070,11 +2048,7 @@ fn compose_funds_progressbar(
             plan.text("funds_progressbar", "Funds", Err(missing.clone()));
             (
                 0,
-                GameWindowTooltip {
-                    title: loc.get("INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_HEADER"),
-                    body: Some(missing),
-                    detail: None,
-                },
+                GameWindowTooltip { title: loc.get("INDUSTRIAL_ORG_DETAIL_TOOLTIP_FUNDS_HEADER"), body: None, detail: None, missing: vec![missing] },
             )
         }
     };
@@ -2258,11 +2232,7 @@ fn compose_aggregated_bonuses(
             );
             rows.modifier(
                 NOT_RECORDED_VALUE.to_owned(),
-                Some(GameWindowTooltip {
-                    title: "Not recorded".to_owned(),
-                    body: Some(missing.clone()),
-                    detail: None,
-                }),
+                Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![missing.clone()] }),
                 Some(missing),
             )?;
         }
@@ -2360,14 +2330,10 @@ fn compose_aggregated_bonuses(
                                 match line {
                                     Ok(text) => rows.bonus(text)?,
                                     Err(reason) => {
-                                        let missing = format!("This bonus cannot be described: {reason}.");
+                                        let missing = format!("Not shown: this bonus cannot be described ({reason}).");
                                         rows.modifier(
                                             NOT_RECORDED_VALUE.to_owned(),
-                                            Some(GameWindowTooltip {
-                                                title: "Not available".to_owned(),
-                                                body: Some(missing.clone()),
-                                                detail: None,
-                                            }),
+                                            Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![missing.clone()] }),
                                             Some(missing),
                                         )?;
                                     }
@@ -2381,15 +2347,11 @@ fn compose_aggregated_bonuses(
                         loc.get("INDUSTRIAL_ORG_DETAIL_EQUIPMENT_BONUSES"),
                     )?;
                     let missing = format!(
-                        "The initial trait and equipment bonuses cannot be shown: {reason}."
+                        "Not shown: the initial trait and equipment bonuses ({reason})."
                     );
                     rows.modifier(
                         NOT_RECORDED_VALUE.to_owned(),
-                        Some(GameWindowTooltip {
-                            title: "Not available".to_owned(),
-                            body: Some(missing.clone()),
-                            detail: None,
-                        }),
+                        Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![missing.clone()] }),
                         Some(missing),
                     )?;
                 }
@@ -2535,19 +2497,17 @@ fn format_trait_tooltip(
     trait_def: &TraitName,
     name: &str,
     status_line: &str,
+    status_missing: &[String],
     loc: &Loc<'_>,
 ) -> GameWindowTooltip {
     let mut lines = vec![status_line.to_owned()];
+    let mut missing = status_missing.to_vec();
     if !trait_def.equipment_types.is_empty() {
         lines.push(equipment_label(&trait_def.equipment_types, loc));
     }
-    lines.extend(shown_lines(loc.mio_lines(MioText::Bonuses(&trait_def.bonuses))));
-    lines.extend(shown_lines(loc.mio_lines(MioText::TraitModifiers(trait_def))));
-    GameWindowTooltip {
-        title: name.to_owned(),
-        body: Some(lines.join("\n")),
-        detail: Some(trait_def.token.clone()),
-    }
+    lines.extend(shown_lines(loc.mio_lines(MioText::Bonuses(&trait_def.bonuses)), &mut missing));
+    lines.extend(shown_lines(loc.mio_lines(MioText::TraitModifiers(trait_def)), &mut missing));
+    GameWindowTooltip { title: name.to_owned(), body: Some(lines.join("\n")), detail: Some(trait_def.token.clone()), missing }
 }
 
 fn scrollbar_track_path(
@@ -2874,8 +2834,9 @@ fn compose_trait_tree(
         tree_layout.parts.retain(|part| !bg_paths.contains(&part.path));
         let tip = GameWindowTooltip {
             title: format!("{display_name} background"),
-            body: Some(format!("{bg_name}: {why}")),
+            body: None,
             detail: None,
+            missing: vec![format!("{bg_name}: {why}")],
         };
         for path in bg_paths {
             tree_tooltips.insert(path, tip.clone());
@@ -3160,8 +3121,12 @@ fn compose_trait_tree(
         );
         let trait_name =
             resolve_trait_name(trait_def, org_token, prepared.data.owner_tag.as_deref(), loc);
-        let mut status_line = match &status {
-            TraitStatus::Unknown(reason) => format!("Status: {NOT_RECORDED_VALUE} ({reason})"),
+        let mut status_missing = Vec::new();
+        let status_line = match &status {
+            TraitStatus::Unknown(reason) => {
+                status_missing.push(reason.clone());
+                format!("Status: {NOT_RECORDED_VALUE}")
+            }
             TraitStatus::Unlocked => "Status: Unlocked".to_owned(),
             TraitStatus::Queued(pos) => format!("Status: Queued (#{pos})"),
             TraitStatus::Available => "Status: Available".to_owned(),
@@ -3178,8 +3143,7 @@ fn compose_trait_tree(
         if let Some(why) = visibility_why
             && matches!(status, TraitStatus::Unlocked | TraitStatus::Queued(_))
         {
-            status_line.push('\n');
-            status_line.push_str(why);
+            status_missing.push(why.clone());
             plan.text(
                 &format!("trait:{idx}/visibility"),
                 &format!("{trait_name} visibility"),
@@ -3299,12 +3263,12 @@ fn compose_trait_tree(
         {
             overrides.insert(
                 btn.path.clone(),
-                format_trait_tooltip(trait_def, &trait_name, &status_line, loc),
+                format_trait_tooltip(trait_def, &trait_name, &status_line, &status_missing, loc),
             );
         } else if icon_choice.is_err() && !matches!(frame_ready, Some((_, Ok(())))) {
             overrides.insert(
                 trait_tpl.path.clone(),
-                format_trait_tooltip(trait_def, &trait_name, &status_line, loc),
+                format_trait_tooltip(trait_def, &trait_name, &status_line, &status_missing, loc),
             );
         }
 
@@ -3402,11 +3366,7 @@ fn history_row_text(entry: &HistoryEntry, kind: &HistoryKind, loc: &Loc<'_>) -> 
         Ok(name) => (name.clone(), None, None),
         Err(reason) => (
             NOT_RECORDED_VALUE.to_owned(),
-            Some(GameWindowTooltip {
-                title: "Not recorded".to_owned(),
-                body: Some(reason.clone()),
-                detail: None,
-            }),
+            Some(GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![reason.clone()] }),
             Some(reason.clone()),
         ),
     };
@@ -3490,11 +3450,7 @@ fn compose_history_list(
             let mut overrides = BTreeMap::new();
             overrides.insert(
                 item_tpl.path.clone(),
-                GameWindowTooltip {
-                    title: "Not recorded".to_owned(),
-                    body: Some(reason.clone()),
-                    detail: None,
-                },
+                GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![reason.clone()] },
             );
             plan.sub_windows.push(ComposedSubWindow {
                 before_part: holder.before,
@@ -3796,11 +3752,7 @@ fn compose_policy_list(
             if let Some(btn) = find_direct(item_tpl, "background_button") {
                 overrides.insert(
                     btn.path.clone(),
-                    GameWindowTooltip {
-                        title: "Not recorded".to_owned(),
-                        body: Some(missing),
-                        detail: None,
-                    },
+                    GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![missing] },
                 );
             }
             let Some(place) = plan.list_rows(list_el, holder, &[size], resources)?[0] else {
@@ -3891,11 +3843,7 @@ fn compose_policy_list(
                     if let Some(btn) = find_direct(item_tpl, "background_button") {
                         overrides.insert(
                             btn.path.clone(),
-                            GameWindowTooltip {
-                                title: "Not recorded".to_owned(),
-                                body: Some(reason),
-                                detail: None,
-                            },
+                            GameWindowTooltip { title: super::DASH.to_owned(), body: None, detail: None, missing: vec![reason] },
                         );
                     }
                     plan.sub_windows.push(ComposedSubWindow {
@@ -4010,18 +3958,13 @@ fn compose_policy_list(
                 let mut overrides = BTreeMap::new();
                 if let Some(btn) = find_direct(item_tpl, "background_button") {
                     let mut lines = Vec::new();
-                    lines.extend(undecided.get(&key).cloned());
-                    lines.extend(cost_missing);
+                    let mut missing: Vec<String> = undecided.get(&key).cloned().into_iter().chain(cost_missing).collect();
                     if let Some(def) = policy_def {
-                        lines.extend(policy_lines(def, loc));
+                        lines.extend(policy_lines(def, loc, &mut missing));
                     }
                     overrides.insert(
                         btn.path.clone(),
-                        GameWindowTooltip {
-                            title: name,
-                            body: (!lines.is_empty()).then(|| lines.join("\n")),
-                            detail: Some(token.clone()),
-                        },
+                        GameWindowTooltip { title: name, body: (!lines.is_empty()).then(|| lines.join("\n")), detail: Some(token.clone()), missing },
                     );
                 }
                 plan.sub_windows.push(ComposedSubWindow {

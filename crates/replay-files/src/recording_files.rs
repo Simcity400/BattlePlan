@@ -1,5 +1,5 @@
 
-use replay::campaign::{Replay, is_older_layout};
+use replay::campaign::{live, recorded::is_older_format};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -23,9 +23,10 @@ fn at(path: &Path, error: io::Error) -> io::Error {
 }
 
 pub fn campaign_of(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match Replay::read_campaign_uuid(path) {
-        Err(error) if is_older_layout(&error) => Ok(None),
-        result => result.map_err(|error| at(path, error)),
+    match live::newest(path) {
+        Err(error) if is_older_format(&error) => Ok(None),
+        Err(error) => Err(at(path, error)),
+        Ok(newest) => Ok(newest.campaign.filter(|campaign| replay_data::identity::is_campaign_uuid(campaign))),
     }
 }
 
@@ -107,24 +108,10 @@ pub fn recording_of(folder: &Path, campaign: &[u8]) -> io::Result<Option<PathBuf
 }
 
 pub fn uncommitted(path: &Path) -> io::Result<bool> {
-    use replay_columnar::envelope::{FOOTER_BYTES, HEADER_BYTES, check_header};
-    let file = File::open(path)?;
-    let length = file.metadata()?.len();
-    if length == 0 {
+    if fs::metadata(path)?.len() == 0 {
         return Ok(true);
     }
-    if length < HEADER_BYTES as u64 {
-        return Ok(false);
-    }
-    let mut header = [0; HEADER_BYTES];
-    io::Read::read_exact(&mut &file, &mut header)?;
-    if check_header(&header).is_err() {
-        return Ok(false);
-    }
-    if length < (HEADER_BYTES + FOOTER_BYTES) as u64 {
-        return Ok(true);
-    }
-    Ok(replay_columnar::container::Footers::new(&file)?.next()?.is_none())
+    Ok(live::holds_no_revision(path))
 }
 
 pub fn unsaved_recordings(folder: &Path) -> io::Result<BTreeMap<Vec<u8>, Result<PathBuf, String>>> {

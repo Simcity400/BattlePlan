@@ -134,6 +134,7 @@ fn run_chrome(
         pointer: None,
         details: &[],
         prepared: None,
+        recording: None,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }
@@ -246,7 +247,7 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     let tree = chrome.tree();
     assert!(tree.iter().any(|n| node_text(n) == Some(FREE_CAMERA)), "shows free camera status");
-    assert!(tree.iter().any(|n| node_text(n).is_some_and(|l| l.contains(ArtSource::CurrentInstallation.label()))), "labels art as current game installation");
+    assert!(!tree.iter().any(|n| node_text(n).is_some_and(|l| l.contains(ArtSource::CurrentInstallation.label()))), "where the art came from goes to the log, not the picker");
     assert!(find_node(&chrome, row_id("zz_kestrel_entity").accesskit_id()).is_some());
     assert!(find_node(&chrome, row_id("zz_broken_entity").accesskit_id()).is_some());
 
@@ -266,7 +267,7 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
     assert!(picker.is_open(), "popover remains open after picking so Loading/Refused feedback is visible");
 
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
-    assert!(chrome.tree().iter().any(|n| node_text(n).is_some_and(|l| l.contains("Loading Sky Kestrel"))));
+    assert!(chrome.tree().iter().any(|n| node_text(n) == Some(format!("Sky Kestrel {}", app_shell::missing::BUSY).as_str())));
 
     app.step(AppEvent::Map(
         MapSurface::Page,
@@ -282,7 +283,7 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     let tree = chrome.tree();
     assert!(tree.iter().any(|n| n.role == "Alert" && node_text(n).is_some_and(|l| l.contains("Sky Kestrel can’t be flown"))), "refused state shows alert banner");
-    assert!(tree.iter().any(|n| node_text(n) == Some("missing mesh asset")), "refused state names exact reason");
+    assert!(!tree.iter().any(|n| node_text(n).is_some_and(|l| l.contains("missing mesh asset"))), "the refusal's reason goes to the log, not the banner");
 
     let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(row_id("zz_falcon_entity"))]);
     let effects = apply_acts(&mut app, &mut picker, acts);
@@ -396,7 +397,7 @@ fn virtual_list_filters_by_search_and_origin_keeps_stable_ids_and_disables_refus
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     let hero_before = find_node(&chrome, row_id("zz_cloud_hero_entity").accesskit_id()).expect("mod hero visible");
     let broken = find_node(&chrome, row_id("zz_cloud_broken_entity").accesskit_id()).expect("refused mod aircraft stays listed");
-    assert!(node_text(&broken).is_some_and(|l| l.contains("bad entity inheritance")), "refused row names its reason: {:?}", broken);
+    assert!(node_text(&broken).is_some_and(|l| !l.contains("bad entity inheritance")), "a refused row gives no reason: {:?}", broken);
     assert!(chrome.tree().iter().any(|n| node_text(n) == Some(&format!("{CANT_BE_FLOWN} · 1"))));
 
     let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(row_id("zz_cloud_broken_entity"))]);

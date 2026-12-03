@@ -242,18 +242,18 @@ fn a_run_across_a_recording_gap_is_partial_and_the_gap_is_hatched_across_all_lan
 }
 
 #[test]
-fn a_start_held_before_the_recording_and_an_unseen_end_are_partial_with_their_reasons() {
+fn a_start_at_the_recordings_first_hour_is_its_earliest_date_and_an_unseen_end_is_partial_with_its_reason() {
     let kit = Kit::new();
     let m = gapped(FIRST + 400 * DAY, Since::HeldBefore, Until::Unseen);
     let f = crate::facts::run(&m, m.runs.row(&run_key("slot", "a")).unwrap()).unwrap();
-    assert_eq!((f.start_shown(), f.end_shown()), (Shown::Partial, Shown::Partial));
-    assert!(f.speech("Economy law").contains(crate::facts::HELD_BEFORE), "{}", f.speech("Economy law"));
+    assert_eq!((f.start_shown(), f.end_shown()), (Shown::Exact, Shown::Partial), "the time before the recording is not missing data");
+    assert!(!f.speech("Economy law").contains("recording began"), "{}", f.speech("Economy law"));
     assert!(f.speech("Economy law").contains(crate::facts::ENDED_UNSEEN));
     let d = draw(&kit, &m, 640.0, 200.0);
     let hatches = d.layout.placed(&RowKey::from("slot")).unwrap().runs.iter().filter(|mk| matches!(mk, Mark::Hatch { .. })).count();
-    assert_eq!(hatches, 2, "each uncertain end carries its hatch");
+    assert_eq!(hatches, 1, "only the unseen end carries a hatch; the recording's first hour carries none");
     let tip = crate::tooltip(&m, &d.layout, &TimelineTarget::Run(RowKey::from("slot"), run_key("slot", "a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == crate::facts::STARTED && matches!(&r.value, TipValue::Partial { reason, .. } if reason == crate::facts::HELD_BEFORE)), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.label == crate::facts::STARTED && !matches!(&r.value, TipValue::Partial { .. } | TipValue::NotRecorded(_))), "{:?}", tip.rows);
 }
 
 #[test]
@@ -399,13 +399,14 @@ fn reset_reindexes_lane_even_when_run_key_matches() {
 #[test]
 fn tiny_run_retains_partial_start() {
     let kit = Kit::new();
-    let at = |since: Since, until: Until, event: bool| {
+    let from = |start: i32, since: Since, until: Until, event: bool| {
         let mut b = TimelineBuilder::new(FIRST + 50 * YEAR, FIRST);
         b.lane("l", text("Lane"));
-        let run = if event { b.event("l", "r", FIRST + 10 * YEAR) } else { b.run("l", "r", FIRST + 10 * YEAR, Some(FIRST + 10 * YEAR)) };
+        let run = if event { b.event("l", "r", start) } else { b.run("l", "r", start, Some(start)) };
         let _ = run.since(since).until(until);
         b.build().unwrap().into_model()
     };
+    let at = |since: Since, until: Until, event: bool| from(FIRST + 10 * YEAR, since, until, event);
     let visible = |m: &TimelineModel| {
         let d = draw(&kit, m, 640.0, 300.0);
         let p = d.layout.placed(&RowKey::from("l")).unwrap();
@@ -415,6 +416,9 @@ fn tiny_run_retains_partial_start() {
     for event in [false, true] {
         let (exact_shown, exact) = visible(&at(Since::Seen, Until::Seen, event));
         assert_eq!(exact_shown, Some(Shown::Exact));
+        let (held_shown, held) = visible(&from(FIRST, Since::HeldBefore, Until::Seen, event));
+        assert_eq!(held_shown, Some(Shown::Exact), "event {event}: a run held when the recording began starts at its first recorded hour, by the owner's decision");
+        assert_eq!(held, visible(&from(FIRST, Since::Seen, Until::Seen, event)).1, "event {event}: a tiny run held when the recording began draws its start plain, with no hatch");
         for (since, until) in [(Since::HeldBefore, Until::Seen), (Since::By, Until::Seen), (Since::Seen, Until::Unseen)] {
             let (shown, marks) = visible(&at(since, until, event));
             assert_eq!(shown, Some(Shown::Partial), "{since:?} {until:?} event {event}");
@@ -916,7 +920,7 @@ fn every_state_the_reading_reports_draws_differently_from_the_exact_one() {
     let partly = || TextValue::Partial { text: Text::new("Win").unwrap(), reason: reason("cut"), bound: Bound::Partial };
     let unread = || TextValue::NotRecorded(reason("not read"));
     let cases: Vec<(&str, TimelineModel, &str, &str, Shown)> = vec![
-        ("held before", base(text("Winter War"), Since::HeldBefore, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Partial),
+        ("held from a later session", base(text("Winter War"), Since::HeldBefore, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Partial),
         ("started by", base(text("Winter War"), Since::By, Until::Seen, text("War"), false, text("Detail")), "l", "run r", Shown::Partial),
         ("unseen end", base(text("Winter War"), Since::Seen, Until::Unseen, text("War"), false, text("Detail")), "l", "run r", Shown::Partial),
         ("through a gap", base(text("Winter War"), Since::Seen, Until::Seen, text("War"), true, text("Detail")), "l", "run r", Shown::Partial),
@@ -932,6 +936,15 @@ fn every_state_the_reading_reports_draws_differently_from_the_exact_one() {
         assert_eq!(shown_as(&l, subject, fact), Some(shown), "{what}");
         assert_ne!(drawn, plain, "{what}: the reading says {shown:?}, so the drawing must differ from the exact one");
     }
+    let opening = |since: Since| {
+        let mut b = TimelineBuilder::new(FIRST + 400 * DAY, FIRST);
+        b.lane("l", text("Winter War"));
+        b.run("l", "r", FIRST, Some(FIRST + 100 * DAY)).label(text("War")).since(since);
+        b.build().unwrap().into_model()
+    };
+    let (held, drawn) = marks(&opening(Since::HeldBefore), &cx);
+    assert_eq!(shown_as(&held, "l", "run r"), Some(Shown::Exact), "held before: by the owner's decision a run held when the recording began starts at its first recorded hour");
+    assert_eq!(drawn, marks(&opening(Since::Seen), &cx).1, "held before: drawn as the exact run, with nothing said about the time before the recording");
     let body = Rect::new(0.0, 0.0, 640.0, 200.0);
     let missing = draw_with(&kit, &kit.cx().with_art(&NoSprites), &exact(), None, &TimelineState::default(), body);
     assert_eq!(shown_as(&missing.layout, "l", "art"), Some(Shown::Missing));

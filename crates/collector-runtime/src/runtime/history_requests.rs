@@ -1296,13 +1296,8 @@ mod tests {
         )
         .unwrap();
         assert!(ended.errors.is_empty(), "{:?}", ended.errors);
-        let replay = replay::campaign::Replay::open_path(&ended.replays[0]).unwrap();
-        let hours: Vec<_> = replay
-            .index
-            .iter()
-            .flat_map(|block| replay.read_block(block).unwrap())
-            .map(|frame| frame.hour)
-            .collect();
+        let replay = replay::campaign::recorded::Recorded::open_path(&ended.replays[0]).unwrap();
+        let hours: Vec<_> = replay.index.iter().flat_map(|span| span.first_hour..=span.last_hour).collect();
         assert_eq!(hours, [10, 11]);
         drop((replay, processor));
         fs::remove_dir_all(root).unwrap();
@@ -1462,13 +1457,8 @@ mod tests {
         detached(&live).unwrap();
         assert!(live.join("history-requests/detached").exists());
         let recording = save(&live);
-        let replay = replay::campaign::Replay::open(fs::read(recording).unwrap()).unwrap();
-        let hours: Vec<_> = replay
-            .index
-            .iter()
-            .flat_map(|block| replay.read_block(block).unwrap())
-            .map(|frame| frame.hour)
-            .collect();
+        let replay = replay::campaign::recorded::Recorded::open_path(&recording).unwrap();
+        let hours: Vec<_> = replay.index.iter().flat_map(|span| span.first_hour..=span.last_hour).collect();
         assert_eq!(hours, [10, 11, 20, 21]);
         fs::remove_dir_all(root).unwrap();
     }

@@ -6,6 +6,7 @@ thread_local! {
     static LOCKS: Cell<u64> = const { Cell::new(0) };
     static COPIES: Cell<u64> = const { Cell::new(0) };
     static RESETS: Cell<u64> = const { Cell::new(0) };
+    static DECODED: Cell<u64> = const { Cell::new(0) };
 }
 
 fn bump(counter: &'static std::thread::LocalKey<Cell<u64>>) {
@@ -24,17 +25,22 @@ pub fn reset() {
     bump(&RESETS);
 }
 
+pub fn decoded(changes: u64) {
+    let _ = DECODED.try_with(|held| held.set(held.get() + changes));
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub allocations: u64,
     pub locks: u64,
     pub copies: u64,
     pub resets: u64,
+    pub decoded: u64,
 }
 
 pub fn now() -> Counts {
     let read = |counter: &'static std::thread::LocalKey<Cell<u64>>| counter.try_with(Cell::get).unwrap_or(0);
-    Counts { allocations: read(&ALLOCATIONS), locks: read(&LOCKS), copies: read(&COPIES), resets: read(&RESETS) }
+    Counts { allocations: read(&ALLOCATIONS), locks: read(&LOCKS), copies: read(&COPIES), resets: read(&RESETS), decoded: read(&DECODED) }
 }
 
 impl std::ops::Sub for Counts {
@@ -46,6 +52,7 @@ impl std::ops::Sub for Counts {
             locks: self.locks - before.locks,
             copies: self.copies - before.copies,
             resets: self.resets - before.resets,
+            decoded: self.decoded - before.decoded,
         }
     }
 }

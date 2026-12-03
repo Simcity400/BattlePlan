@@ -247,8 +247,8 @@ fn players_clock_pin_v1() {
         Registration::Chain(&DATASET),
         &inst,
         &[3, 6],
-        1,
-        "3105 bytes 6230007863436f94a97d34c952dcf62da3d8cde57f0e5de5de6785454a7b76f7",
+        2,
+        "3057 bytes 44551bef0dd343dc448db9b22ff44f76734a4dac949cf64a15b44a82fad77528",
     );
 }
 

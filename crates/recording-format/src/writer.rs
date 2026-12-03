@@ -62,6 +62,7 @@ struct OpenEpoch {
     run: ChangeRun,
     written: Hour,
     committed: u32,
+    applied: u64,
 }
 
 #[derive(Debug)]
@@ -76,6 +77,7 @@ struct ColumnWriter {
     open: Option<OpenEpoch>,
     pyramid: Option<Pyramid>,
     optional: bool,
+    held: u64,
 }
 
 enum Piece {
@@ -85,7 +87,7 @@ enum Piece {
 
 impl ColumnWriter {
     fn new(kind: ColumnKind, rule: CloseRule) -> ColumnWriter {
-        ColumnWriter { kind, rule, numbers: Vec::new(), states: Vec::new(), bytes: Vec::new(), values: 0, pending: Vec::new(), open: None, pyramid: None, optional: false }
+        ColumnWriter { kind, rule, numbers: Vec::new(), states: Vec::new(), bytes: Vec::new(), values: 0, pending: Vec::new(), open: None, pyramid: None, optional: false, held: 0 }
     }
 
     fn current(&self, ordinal: Ordinal) -> Cell<'_> {
@@ -93,6 +95,7 @@ impl ColumnWriter {
     }
 
     fn set(&mut self, ordinal: Ordinal, cell: Cell<'_>) {
+        let cell = crate::cell::fit(self.kind, cell);
         let fits = match cell {
             Cell::Value(Value::Number(_)) => self.kind == ColumnKind::Number,
             Cell::Value(Value::Bytes(_)) => self.kind == ColumnKind::Bytes,
@@ -119,6 +122,7 @@ impl ColumnWriter {
         let (state, number) = match cell {
             OwnedCell::Number(value) => (VALUE, *value),
             OwnedCell::Bytes(value) => {
+                self.held = self.held.saturating_sub(self.bytes[at].len() as u64) + value.len() as u64;
                 self.bytes[at].clear();
                 self.bytes[at].extend_from_slice(value);
                 (VALUE, 0)
@@ -128,6 +132,7 @@ impl ColumnWriter {
             OwnedCell::Absent => (ABSENT, 0),
         };
         if state != VALUE && self.kind == ColumnKind::Bytes {
+            self.held = self.held.saturating_sub(self.bytes[at].len() as u64);
             self.bytes[at] = Vec::new();
         }
         self.states[at] = state;
@@ -182,6 +187,7 @@ impl ColumnWriter {
             if prior != cell.as_cell() {
                 if let Some(open) = &mut self.open {
                     open.run.push(hour, *ordinal, cell.as_cell(), prior);
+                    open.applied += CloseRule::cost_of(cell.as_cell());
                 }
                 if self.pyramid.is_some() {
                     let (state, value) = self.summarised(*ordinal as usize, blind);
@@ -207,12 +213,16 @@ impl ColumnWriter {
                 run: ChangeRun::new(hour),
                 written: hour,
                 committed: 0,
+                applied: 0,
             });
             return None;
         }
         let open = self.open.as_ref()?;
-        let changes = u64::from(open.committed) + open.run.len() as u64;
-        let closes = open.first < hour && self.rule.closes(open.first, hour, changes, live);
+        let held = match self.kind {
+            ColumnKind::Number => live.saturating_mul(CloseRule::NUMBER_BYTES),
+            ColumnKind::Bytes => self.held,
+        };
+        let closes = open.first < hour && self.rule.closes(open.first, hour, open.applied, CloseRule::held_for(held));
         if closes { self.close(hour) } else { None }
     }
 
@@ -625,7 +635,7 @@ impl LogTable {
     pub fn born(&mut self, key: Key, cells: &[Cell<'_>]) -> u64 {
         let row = self.rows;
         self.rows += 1;
-        let cells = (0..self.kinds.len()).map(|field| cells.get(field).map_or(OwnedCell::Unrecorded, Cell::owned)).collect();
+        let cells = (0..self.kinds.len()).map(|field| cells.get(field).map_or(OwnedCell::Unrecorded, |&cell| crate::cell::fit(self.kinds[field], cell).owned())).collect();
         self.births.push((key, cells));
         row
     }
@@ -633,7 +643,7 @@ impl LogTable {
     pub fn amend(&mut self, row: u64, field: u16, cell: Cell<'_>) {
         assert!(row < self.rows, "an amendment of row {row}, which was never born");
         assert!((field as usize) < self.kinds.len(), "an amendment of field {field}, which is not declared");
-        self.amends.push((row, field, cell.owned()));
+        self.amends.push((row, field, crate::cell::fit(self.kinds[field as usize], cell).owned()));
     }
 
     pub fn standing(&mut self, standing: Standing) {

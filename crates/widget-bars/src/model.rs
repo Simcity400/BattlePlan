@@ -109,6 +109,7 @@ pub mod col {
     pub const SECTION: &str = "section";
     pub const ACTION: &str = "action";
     pub const COUNTRY: &str = "country";
+    pub const SHORT: &str = "short";
     pub const RANK: &str = "rank";
     pub const VALUE: &str = "value";
     pub const TARGET: &str = "target";
@@ -290,6 +291,11 @@ impl RowMut<'_> {
         self.set(col::COUNTRY, cell, "country")
     }
 
+    pub fn short(self, short: &str) -> Self {
+        let cell = Text::new(short).ok().map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
+        self.set(col::SHORT, cell, "short")
+    }
+
     pub fn in_out(self, inflow: Value, outflow: Value) -> Self {
         self.set(col::IN, Cell::Value(inflow), "in_out").set(col::OUT, Cell::Value(outflow), "in_out")
     }
@@ -395,7 +401,7 @@ fn admits(form: Form, t: &Table, was: Form, d: &TableDelta) -> Result<(), BuildE
 }
 
 fn base_columns() -> Vec<Column> {
-    [col::NAME, col::ART, col::PAINT, col::SECTION, col::ACTION, col::COUNTRY, col::RANK].into_iter().map(|k| Column::new(k, k)).collect()
+    [col::NAME, col::ART, col::PAINT, col::SECTION, col::ACTION, col::COUNTRY, col::SHORT, col::RANK].into_iter().map(|k| Column::new(k, k)).collect()
 }
 
 impl BarsBuilder {

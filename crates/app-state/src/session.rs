@@ -62,6 +62,7 @@ pub enum Notice {
     UnrecognisedBuild { version: String },
     Mods { detail: String },
     ArtMissing { detail: String },
+    MapOnly { omits: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

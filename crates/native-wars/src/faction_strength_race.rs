@@ -3,17 +3,55 @@ use std::sync::Arc;
 use dataset::rows::reason;
 use dataset::{NAME, State};
 use views::series::{KEY, Labels};
-use views::{Beside, Family, Options, Population, Program, Read, Side, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
 use widget_bars::{BarsBuilder, BarsModel, Who};
 use widget_core::model::{Cell, Column, Paint, Table, Valid};
 use widget_core::{Direction, Format, Value};
 
-use crate::faction_strength::{FACTORIES, FACTION_STRENGTH};
+use crate::faction_strength::{FACTORIES, FACTION_STRENGTH, MEASURE_PARAM, Measure, RULE_PARAM, TERRITORY_MEASURE_PARAM, measure};
 use crate::factions::FACTION_NAMES;
 
 const NO_FACTIONS: &str = "This view reads faction names (wars.faction-names), and it was not read";
-const NO_VALUE: &str = "The dataset holds no factory count for this faction at this hour";
-const READS: &[Read] = &[Read { dataset: &FACTION_STRENGTH, params: &[] }, Read { dataset: &FACTION_NAMES, params: &[] }];
+const NO_VALUE: &str = "The dataset holds no value for this faction at this hour";
+
+pub const MEASURE: OptionSpec = OptionSpec {
+    name: "measure",
+    label: "Measure",
+    kind: OptionKind::Choice { choices: &[("factories", "Factories"), ("territory", "Territory")], default: "factories" },
+};
+
+pub const TERRITORY_MEASURE: OptionSpec = OptionSpec {
+    name: "territoryMeasure",
+    label: "Territory measure",
+    kind: OptionKind::Choice {
+        choices: &[("states", "States"), ("provinces", "Provinces"), ("victoryPoints", "Victory points"), ("area", "Map area")],
+        default: "states",
+    },
+};
+
+pub const RULE: OptionSpec = OptionSpec {
+    name: "rule",
+    label: "Territory rule",
+    kind: OptionKind::Choice { choices: &[("controlled", "Controlled"), ("owned", "Owned")], default: "controlled" },
+};
+
+pub const OPTIONS: &[OptionSpec] = &[MEASURE, TERRITORY_MEASURE, RULE];
+
+pub const READS: &[Read] = &[
+    Read {
+        dataset: &FACTION_STRENGTH,
+        params: &[
+            (MEASURE_PARAM.name, Param::Option("measure")),
+            (TERRITORY_MEASURE_PARAM.name, Param::Option("territoryMeasure")),
+            (RULE_PARAM.name, Param::Option("rule")),
+        ],
+    },
+    Read { dataset: &FACTION_NAMES, params: &[] },
+];
+
+pub fn chosen(options: &Options) -> Measure {
+    measure(options.choice(MEASURE.name), options.choice(TERRITORY_MEASURE.name), options.choice(RULE.name))
+}
 
 fn faction_labels(beside: &Beside<'_>) -> Labels {
     match beside.of(&FACTION_NAMES) {
@@ -23,16 +61,17 @@ fn faction_labels(beside: &Beside<'_>) -> Labels {
     }
 }
 
-fn race(_: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
     let table = &state.table;
     let key_col = table.column(KEY).ok_or("wars.faction-strength holds no series key column")?;
-    let val_col = table.column(FACTORIES.key).ok_or("wars.faction-strength holds no factories column")?;
+    let val_col = table.column(FACTORIES.key).ok_or("wars.faction-strength holds no value column")?;
     let names = faction_labels(beside);
-    let mut b = BarsBuilder::race(hour, FACTORIES.label, Format::Integer);
-    b.unit("factories").sorted(Direction::Descending).ranked();
+    let shown = chosen(options);
+    let mut b = BarsBuilder::race(hour, shown.label, Format::Integer);
+    b.unit(shown.unit).sorted(Direction::Descending).ranked();
     for row in table.rows() {
         let Some(faction_id) = row.cells[key_col].int().map(|k| k as u64) else { continue };
         let (name, paint, _) = names.who(faction_id);
@@ -57,7 +96,7 @@ pub static RACE: View = View {
     label: "Race",
     family: Family::Bars,
     reads: READS,
-    options: &[],
+    options: OPTIONS,
     choose: None,
     program: Program::Stamped(views::Stamped::Bars(race)),
 };

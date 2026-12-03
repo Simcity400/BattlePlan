@@ -126,6 +126,21 @@ pub fn area(c: &Ctx2<'_, '_>, rect: Rect, lines: &[Line], tab_reserve: (bool, bo
     (ListArea { rect, extent, scroll, tops, pieces, rows, tab_reserve, columns, use_tags }, entries)
 }
 
+pub fn in_view(lines: &[Line], viewport: f32, scroll: f32) -> Vec<Line> {
+    let extent: f32 = lines.iter().map(|l| l.height).sum();
+    let scroll = scroll.clamp(0.0, (extent - viewport.max(0.0)).max(0.0));
+    let mut y = 0.0;
+    lines
+        .iter()
+        .filter(|l| {
+            let top = y;
+            y += l.height;
+            top + l.height > scroll && top < scroll + viewport
+        })
+        .cloned()
+        .collect()
+}
+
 pub fn rows_below(c: &Ctx2<'_, '_>, i: usize) -> usize {
     let kids = c.kids(i);
     kids.iter().map(|&k| 1 + c.tree.kids[k].len()).sum()
@@ -400,8 +415,9 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
     let value_x = bar_x + bar_w + gap;
     let share_x = if narrow { value_x + value_w } else { value_x + value_w + gap };
 
+    let in_view = in_view(&lines, rect.height(), c.state.list.scroll);
     let use_tags = use_alt_for_group_with(
-        &lines,
+        &in_view,
         sample,
         |line| {
             let Some(i) = line.row else { return 0 };
