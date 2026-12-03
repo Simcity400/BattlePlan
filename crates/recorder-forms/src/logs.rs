@@ -384,6 +384,78 @@ impl LogWriter {
     }
 }
 
+pub(crate) struct CountsWriter {
+    counts: Counts,
+    held: BTreeMap<(i32, u64), Vec<(u8, u64)>>,
+    light: Light,
+    name: &'static str,
+}
+
+impl CountsWriter {
+    pub(crate) fn new(table: u32, decl: &'static Decl) -> CountsWriter {
+        CountsWriter { counts: Counts::new(table), held: BTreeMap::new(), light: Light::Never, name: decl.name }
+    }
+
+    pub(crate) fn close(&mut self, born: i32, id: u64) {
+        self.held.remove(&(born, id));
+    }
+
+    pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8]) -> io::Result<()> {
+        let entries = log::decode(hour, bytes).map_err(|why| invalid(format!("{}: the log hour does not read: {why:?}", self.name)))?;
+        let mut light = self.light.clone();
+        for entry in entries {
+            match entry {
+                Entry::Seed => {}
+                Entry::Sight => light = Light::Lit,
+                Entry::Dark(dark) => light = Light::Dark(dark),
+                Entry::Born(birth) => {
+                    self.counts.carry(tables, &distinct(&birth.index));
+                    self.held.insert((hour, birth.id), birth.index);
+                }
+                Entry::Amend(amendment) => {
+                    let index = self.held.get_mut(&(amendment.born, amendment.id)).ok_or_else(|| invalid(format!("{}: an amendment at hour {hour} of occurrence {} born at hour {}, which this run never saw born", self.name, amendment.id, amendment.born)))?;
+                    let gained = grow(index, &amendment);
+                    self.counts.carry(tables, &gained);
+                }
+            }
+        }
+        if light != self.light {
+            if let Some(standing) = standing(tables, &light) {
+                tables.state(self.counts.table).standing(standing);
+            }
+            self.light = light;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save(&self, w: &mut Writer) {
+        save::light(w, &self.light);
+        w.usize(self.held.len());
+        for (&(born, id), index) in &self.held {
+            save::hour(w, born);
+            w.u64(id);
+            w.list(index, |w, &(column, value)| {
+                w.u8(column);
+                w.u64(value);
+            });
+        }
+        self.counts.save(w);
+    }
+
+    pub(crate) fn load(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
+        self.light = save::light_of(r)?;
+        self.held.clear();
+        for _ in 0..r.usize()? {
+            let born = save::hour_of(r)?;
+            let id = r.u64()?;
+            let index = r.list(|r| Ok((r.u8()?, r.u64()?)))?;
+            self.held.insert((born, id), index);
+        }
+        self.counts = Counts::load(r)?;
+        Ok(())
+    }
+}
+
 pub const NEVER_AMENDED: &str = "Never amended";
 
 fn grow(index: &mut Vec<(u8, u64)>, amendment: &log::Amendment) -> Vec<(u8, u64)> {

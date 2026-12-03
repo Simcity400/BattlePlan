@@ -5,7 +5,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holder, Holding, Hour, In, Input, Seed}
 use dataset::log::{Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset, handover};
 use replay_data::rows::{DivisionDeletionDisposition as Disposition, DivisionEventRow, EquipmentDestructionCause as Cause, NameOperands, TableId, TagHolderRow};
 use widget_core::model::Cell;
 use widget_core::{TextValue, Value};
@@ -410,7 +410,7 @@ impl Stream for DivisionLog {
                 Cell::Text(status),
                 killer_cell,
             ];
-            self.out.born(Birth { id: ordinal as u64, index, cells, children: Vec::new() });
+            self.out.born_closed(Birth { id: ordinal as u64, index, cells, children: Vec::new() });
         }
     }
 
@@ -426,5 +426,22 @@ impl Stream for DivisionLog {
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::LOG, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::LOG])?;
+        self.out.import(handover::LOG, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::LOG, out)
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }

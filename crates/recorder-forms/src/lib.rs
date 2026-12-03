@@ -26,7 +26,7 @@ use crate::carry::CarryWriter;
 use crate::chain::ChainWriter;
 use crate::decl::{Decl, Shape};
 use crate::drive::{Driver, Folding};
-use crate::logs::LogWriter;
+use crate::logs::{CountsWriter, LogWriter};
 use crate::streams::{HistoryWriter, SeriesWriter};
 
 pub const SERIES: &str = "#series";
@@ -88,6 +88,7 @@ pub(crate) enum Writer {
     Series(SeriesWriter),
     History(HistoryWriter),
     Log(LogWriter),
+    Counts(CountsWriter),
     Withheld,
 }
 
@@ -166,6 +167,9 @@ impl RecordedForms {
         if decl.not_live.is_some() {
             return Writer::Withheld;
         }
+        if decl.shape == Shape::Counts {
+            return index(0).map_or(Writer::Withheld, |table| Writer::Counts(CountsWriter::new(table, decl)));
+        }
         match (kind_of(decl, registration), index(0)) {
             (_, None) => Writer::Withheld,
             (kind @ (FormKind::Totals | FormKind::Points), Some(cells)) if registration.chain() => {
@@ -184,6 +188,13 @@ impl RecordedForms {
         let seed = seed_of(registration);
         let kind = kind_of(decl, registration);
         let descriptor = registration.descriptor();
+        if decl.shape == Shape::Counts {
+            let counts_form = decl_form(tables, format!("{name}{COUNTS}"), FormKind::Totals, Carry::Local, Seed::Run);
+            dataset.tables = vec![(tables.declare(state_spec(TableId::Form(counts_form), &[(ColumnKind::Number, Class::Rare)])), false)];
+            dataset.writer = Self::writer(dataset);
+            dataset.carry = None;
+            return;
+        }
         let form = decl_form(tables, name.clone(), kind, carry, seed);
         dataset.tables = if decl.not_live.is_some() {
             vec![(tables.declare(state_spec(TableId::Form(form), &[(ColumnKind::Bytes, Class::Rare)])), false)]
@@ -262,7 +273,7 @@ impl RecordedForms {
             }
             Writer::Series(_) => dataset.name.clone(),
             Writer::Chain { series: Some(_), .. } => format!("{}{SERIES}", dataset.name),
-            Writer::Chain { series: None, .. } | Writer::Withheld => return Ok(()),
+            Writer::Chain { series: None, .. } | Writer::Counts(_) | Writer::Withheld => return Ok(()),
         };
         let (lines, dark) = carry::parent_lines(file, join.parent, &series_name, read)?;
         let gone = decl_form(tables, format!("{series_name}{}", recording::GONE), FormKind::Points, carry, seed);
@@ -271,7 +282,7 @@ impl RecordedForms {
         let inherited = streams::Inherited { lines, dark, read, gap: (!gaps.is_empty()).then_some(gaps.start), gone: table };
         match &mut dataset.writer {
             Writer::Series(series) | Writer::Chain { series: Some(series), .. } => series.inherit(inherited),
-            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Withheld => {}
+            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Withheld => {}
         }
         Ok(())
     }
@@ -315,6 +326,10 @@ impl RecordedForms {
                     Writer::Log(log) => {
                         log.hour(tables, hour, bytes)?;
                         stream.closed(&mut |born: i32, id: u64| log.close(born, id));
+                    }
+                    Writer::Counts(counts) => {
+                        counts.hour(tables, hour, bytes)?;
+                        stream.closed(&mut |born: i32, id: u64| counts.close(born, id));
                     }
                     Writer::Chain { .. } | Writer::Withheld => {}
                 }
@@ -426,6 +441,7 @@ impl Forms for RecordedForms {
                 Writer::Series(series) => series.save(&mut w),
                 Writer::History(history) => history.save(&mut w),
                 Writer::Log(log) => log.save(&mut w),
+                Writer::Counts(counts) => counts.save(&mut w),
                 Writer::Withheld => {}
             }
             let records = dataset.fold.records();
@@ -478,6 +494,7 @@ impl Forms for RecordedForms {
                     log.load(&mut r).map_err(save::codec)?;
                     log.reopen(committed).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
                 }
+                Writer::Counts(counts) => counts.load(&mut r).map_err(save::codec)?,
                 Writer::Withheld => {}
             }
             if r.u8().map_err(save::codec)? == 0 {

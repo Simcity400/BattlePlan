@@ -6,6 +6,7 @@ pub enum Shape {
     Log,
     Spans,
     Points,
+    Counts,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -98,6 +99,7 @@ pub const STREAMS: &[Decl] = &[
     decl("research.history", Shape::Spans, Carry::Local, &[]),
     decl("research.project-history", Shape::Spans, Carry::Local, &[]),
     decl("diplomacy.peace-log", Shape::Log, Carry::Concatenate, &["winner", "loser", "terms"]),
+    decl("land.division-log", Shape::Counts, Carry::Local, &[]),
 ];
 
 pub fn decl_of(name: &str) -> Option<&'static Decl> {
