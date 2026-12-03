@@ -71,7 +71,6 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 pub struct Entry {
-    page_time: Mutex<playhead::PageTime>,
     playhead: Playhead,
     pages: Arc<dyn Pages>,
     kinds: Arc<Vec<Vec<Kind>>>,
@@ -83,19 +82,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn follow_anchor(&self, anchor: dashboard_follow::registry::Anchor) {
-        let at = lock(&self.page_time).composed(anchor.timestamps, Instant::now());
-        let mut held = lock(&self.anchors);
-        let pace = (anchor.playing && anchor.speed > 0.0, anchor.speed.to_bits());
-        let previous_step = self.playhead.step_hours();
-        self.playhead.frame_rate(anchor.frame_rate);
-        if held.1.is_none_or(|(_, speed)| speed != pace.1) { self.playhead.pace(anchor.speed); }
-        let seek = anchor.sought || self.playhead.step_hours() < previous_step || (!pace.0 && held.1.is_some_and(|(moving, _)| moving));
-        held.1 = Some(pace);
-        if seek { held.0 = Some(anchor.hour); }
-        self.playhead.anchor(anchor.position, pace.0, anchor.speed, at, seek);
-    }
-
     pub fn anchor(&self, hour: Hour, playing: bool, speed: f64, sought: bool) {
         self.follow_rate();
         let mut held = lock(&self.anchors);
@@ -230,7 +216,7 @@ pub fn open_private(units: Units, settings: Settings, side: Side) -> io::Result<
     let stepper_hooks = Arc::clone(&hooks);
     let hook: playhead::Hook = Box::new(move |step: &Step, lanes: &Lanes<'_>| stepper_hooks.run(step, lanes));
     let playhead = Playhead::new(Arc::clone(&units.pages), units.timeline, settings, Some(hook))?;
-    Ok(Arc::new(Entry { page_time: Default::default(), playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Mutex::new((None, None)), capture: Default::default(), maps: Default::default(), rosters: Default::default() }))
+    Ok(Arc::new(Entry { playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Mutex::new((None, None)), capture: Default::default(), maps: Default::default(), rosters: Default::default() }))
 }
 
 pub fn open_clocked(units: Units, settings: Settings, clock: Hour, side: Side) -> io::Result<Arc<Entry>> {
@@ -245,7 +231,7 @@ pub fn open_clocked(units: Units, settings: Settings, clock: Hour, side: Side) -
     let stepper_hooks = Arc::clone(&hooks);
     let hook: playhead::Hook = Box::new(move |step: &Step, lanes: &Lanes<'_>| stepper_hooks.run(step, lanes));
     let playhead = Playhead::new(Arc::clone(&units.pages), units.timeline, settings, Some(hook))?;
-    let entry = Arc::new(Entry { page_time: Default::default(), playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Mutex::new((None, None)), capture: Default::default(), maps: Default::default(), rosters: Default::default() });
+    let entry = Arc::new(Entry { playhead, pages: units.pages, kinds: units.kinds, hooks, anchors: Mutex::new((None, None)), capture: Default::default(), maps: Default::default(), rosters: Default::default() });
     entries.push((key, Arc::downgrade(&entry)));
     Ok(entry)
 }

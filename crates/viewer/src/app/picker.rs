@@ -974,7 +974,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let folders = platform::Folders::under(&root, &root);
         let mut host = Store::open_in(&folders);
-        let service = dashboard::Service::with_parts(Arc::new(|_| true), None, Store::open_in(&folders)).unwrap();
+        let mut store = Store::open_in(&folders);
         let replay = crate::playback::tests::fixture();
         let campaign = dashboard_core::map_settings::campaign_key(&replay);
         let widget = dashboard_core::map_settings::widget_key(&campaign, "another-map");
@@ -983,10 +983,10 @@ mod tests {
         assert!(!viewer.playing);
         let hour = 60_828_400;
         let speeds = Ok(viewer_gpu::frame::GameSpeeds::test());
-        let initial = viewer.follow_map_settings(&service, campaign.clone());
+        let initial = viewer.follow_map_settings(&store, campaign.clone());
         let light = viewer.frame_day_night(hour, &speeds);
         assert_eq!(light.strength, 1.0);
-        let unchanged = viewer.follow_map_settings(&service, campaign.clone());
+        let unchanged = viewer.follow_map_settings(&store, campaign.clone());
         assert!(Arc::ptr_eq(&initial, &unchanged));
 
         let mut settings = CampaignMapSettings::default();
@@ -994,14 +994,14 @@ mod tests {
         host.save("$global".into(), settings).unwrap();
         assert!(
             viewer
-                .follow_map_settings(&service, campaign.clone())
+                .follow_map_settings(&store, campaign.clone())
                 .graphics
                 .day_night
         );
-        let generation = service.map_settings_generation();
-        service.reload_map_settings();
-        assert_ne!(service.map_settings_generation(), generation);
-        let off = viewer.follow_map_settings(&service, campaign.clone());
+        let generation = store.generation();
+        store.reload();
+        assert_ne!(store.generation(), generation);
+        let off = viewer.follow_map_settings(&store, campaign.clone());
         assert!(!Arc::ptr_eq(&initial, &off));
         assert_eq!(viewer.picker_toggles().day_night, Some(false));
         let dark = viewer.frame_day_night(hour, &speeds);
@@ -1012,8 +1012,8 @@ mod tests {
         let mut settings = CampaignMapSettings::default();
         settings.graphics.day_night = Some(true);
         host.save(widget, settings).unwrap();
-        service.reload_map_settings();
-        viewer.follow_map_settings(&service, campaign.clone());
+        store.reload();
+        viewer.follow_map_settings(&store, campaign.clone());
         assert_eq!(viewer.frame_day_night(hour, &speeds).strength, 0.0);
 
         viewer.picker_toggle("day_night_toggle");
@@ -1021,12 +1021,11 @@ mod tests {
             toggles(&mut viewer).try_into().unwrap();
         host.flip(campaign.clone(), toggle.setting).unwrap();
         assert_eq!(viewer.frame_day_night(hour, &speeds).strength, 0.0);
-        service.reload_map_settings();
-        viewer.follow_map_settings(&service, campaign);
+        store.reload();
+        viewer.follow_map_settings(&store, campaign);
         assert_eq!(viewer.picker_toggles().day_night, Some(true));
         assert_eq!(viewer.frame_day_night(hour, &speeds).strength, 1.0);
         assert!(!viewer.playing);
-        service.shutdown();
         assert!(folders.data().unwrap().join("map-settings.json").is_file());
         std::fs::remove_dir_all(root).unwrap();
     }
