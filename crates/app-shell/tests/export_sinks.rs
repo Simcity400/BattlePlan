@@ -225,6 +225,7 @@ fn encoder_request(size: [u32; 2], fps: u32, audio: bool) -> Option<EncodeReques
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs FFmpeg on PATH, which tools/linux-setup.sh does not install; run with --run-ignored where it is installed")]
 fn gpu_nv12_frames_encode_through_an_owned_encoder_and_publish_over_the_existing_file() {
     let Some(request) = encoder_request([256, 144], 30, true) else { return };
     let dir = scratch("publish");
@@ -262,6 +263,7 @@ fn gpu_nv12_frames_encode_through_an_owned_encoder_and_publish_over_the_existing
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs FFmpeg on PATH, which tools/linux-setup.sh does not install; run with --run-ignored where it is installed")]
 fn cancelling_a_running_encode_preserves_the_existing_output() {
     let Some(request) = encoder_request([256, 144], 30, false) else { return };
     let dir = scratch("cancel");
