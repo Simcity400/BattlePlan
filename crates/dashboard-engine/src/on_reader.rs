@@ -212,7 +212,7 @@ impl OnReader {
         self.declare(&registrations);
         let mut batch = self.reader.batch(asked);
         let planned = (!rows.is_empty()).then(|| Rows::plan(&mut batch, &rows, &self.facts, before.as_ref(), &reading));
-        let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &reading, decl, registration, &asks[at[position]].instance))).collect();
+        let formed: Vec<(usize, Result<Formed, recording::Refusal>)> = forms.iter().map(|&(position, decl, registration)| (position, back::plan_form(&mut batch, &self.reader, &self.line, &reading, decl, registration, &asks[at[position]].instance))).collect();
         self.counting.batches.fetch_add(1, Ordering::Relaxed);
         self.counting.hours_read.fetch_add(1 + u64::from(before.is_some() && planned.is_some()), Ordering::Relaxed);
         let mut answers = batch.run(deadline);
@@ -246,7 +246,7 @@ impl OnReader {
         }
         let run = back::place_run(&self.reader, &self.line, hour).unwrap_or(RunId(0));
         for (position, formed) in formed {
-            out[position] = formed.and_then(|formed| formed.assemble(&mut answers, &self.reader, run, countries_state.as_deref())).map_err(refusal);
+            out[position] = formed.and_then(|formed| formed.assemble(&mut answers, &self.reader, run, countries_state.as_deref(), &self.facts)).map_err(refusal);
         }
         out
     }

@@ -1,0 +1,285 @@
+use dataset::{CellKind, Descriptor, Identities, Identity};
+use widget_core::TextValue;
+use widget_core::model::Cell;
+
+pub const UNRESOLVED: &str = "names not resolved";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Country,
+    Empty,
+    Refused(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Key,
+    AfterColon,
+    Cell(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    Asked,
+    Cell(&'static str),
+    AtMost(&'static str),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Country {
+    pub name: &'static str,
+    pub paint: &'static str,
+    pub art: &'static str,
+    pub row: fn(&str) -> Row,
+    pub part: Part,
+    pub hour: When,
+    pub slots: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Naming {
+    pub dataset: &'static str,
+    pub country: Option<Country>,
+    pub rest: &'static str,
+    pub made: &'static [&'static str],
+}
+
+const BREAKDOWN_PARTS: &str = "A war or enemy row is named by the fold's own text or by the hour the enemy last fought, which the recorder does not keep in this format";
+const CAPITULATED: &str = "A capitulated country is named by who held its slot at the hour its row was first seen, which the recorder does not keep in this format";
+const WAR_LABEL: &str = "A war's label is made from its name rule and the names of its sides, whose keys the recorder does not keep in this format";
+const FACTION_NAME: &str = "A faction's name is its stored name or its template's, which the recorder does not keep per name run in this format";
+const FACTION_RULE: &str = "A faction rule, doctrine, programme or upgrade is named by its token, which the recorder does not keep per row in this format";
+const LEADER: &str = "A commander is named, pictured and ranked by its character token and kind, which the recorder does not keep per row in this format";
+const DIVISION: &str = "A division is named and pictured by its name parts, template and icon fields, which the recorder does not keep per row in this format";
+const COMMAND: &str = "A formation or trait is named by its token, which the recorder does not keep per row in this format";
+const FOCUS: &str = "A focus is named and pictured by its token, which the recorder does not keep per row in this format";
+const IDEA: &str = "An idea is named and pictured by its token, character, category and slot, which the recorder does not keep per row in this format";
+const TECHNOLOGY: &str = "A technology is named and pictured by its token and database index, and the recorder keeps only the token in this format";
+const PROJECT: &str = "A special project is named and pictured by its definition token, which the recorder does not keep per row in this format";
+const ACE: &str = "An ace's name, portrait, aircraft and killer come from its recorded names, presentation, wing and death, which the recorder does not keep in this format";
+const UNPLACED: &str = "This ace's country is not placed, and the reason is not kept in this format";
+
+fn every_row(_: &str) -> Row {
+    Row::Country
+}
+
+fn owner_or_pair(key: &str) -> Row {
+    if key.contains('>') { Row::Empty } else { Row::Country }
+}
+
+fn owner_only(key: &str) -> Row {
+    if key.contains('/') || key.starts_with('~') { Row::Refused(BREAKDOWN_PARTS) } else { Row::Country }
+}
+
+fn war_or_capitulation(key: &str) -> Row {
+    if key.starts_with("c:") { Row::Refused(CAPITULATED) } else { Row::Empty }
+}
+
+const fn country(row: fn(&str) -> Row, part: Part, hour: When, slots: bool) -> Option<Country> {
+    Some(Country { name: dataset::NAME.key, paint: dataset::PAINT.key, art: dataset::ART.key, row, part, hour, slots })
+}
+
+const fn naming(dataset: &'static str, country: Option<Country>, rest: &'static str, made: &'static [&'static str]) -> Naming {
+    Naming { dataset, country, rest, made }
+}
+
+pub const NAMINGS: &[Naming] = &[
+    naming("wars.casualty-totals", country(every_row, Part::Key, When::Asked, true), "", &[]),
+    naming("wars.casualty-pairs", country(owner_or_pair, Part::Key, When::Asked, true), "", &[]),
+    naming("wars.casualty-breakdown", country(owner_only, Part::Key, When::Asked, true), BREAKDOWN_PARTS, &[]),
+    naming("wars.territory-transfers", country(every_row, Part::Key, When::AtMost("read-hour"), false), "", &[]),
+    naming("wars.contributions", country(every_row, Part::AfterColon, When::Cell("as-of"), true), "", &[]),
+    naming("wars.war-labels", country(war_or_capitulation, Part::Key, When::Asked, true), WAR_LABEL, &[]),
+    naming("wars.faction-names", None, FACTION_NAME, &[]),
+    naming("wars.faction-rules", None, FACTION_RULE, &[]),
+    naming("land.leader-choices", None, LEADER, &[]),
+    naming("land.leader-career", None, LEADER, &[]),
+    naming("land.division-choices", None, DIVISION, &["template"]),
+    naming("land.leader-command-names", None, COMMAND, &[]),
+    naming("politics.focus", None, FOCUS, &[]),
+    naming("politics.idea-names", None, IDEA, &[]),
+    naming("politics.active-ideas", None, IDEA, &[]),
+    naming("research.technologies", None, TECHNOLOGY, &["folder-name"]),
+    naming("research.projects", None, PROJECT, &[]),
+    naming("research.project-names", None, PROJECT, &["specialization"]),
+    naming(
+        "air.aces",
+        Some(Country { name: "country", paint: "", art: "flag", row: every_row, part: Part::Cell("country-tag"), hour: When::Asked, slots: true }),
+        ACE,
+        &[],
+    ),
+];
+
+pub fn naming_of(name: &str) -> Option<&'static Naming> {
+    NAMINGS.iter().find(|naming| naming.dataset == name)
+}
+
+impl Naming {
+    pub fn country_cell(&self, key: &str) -> bool {
+        self.country.is_some_and(|country| !key.is_empty() && [country.name, country.paint, country.art].iter().any(|cell| *cell == key))
+    }
+
+    pub fn covers(&self, key: &str) -> bool {
+        self.country_cell(key) || !self.rest.is_empty()
+    }
+
+    pub fn needs_countries(&self) -> bool {
+        self.country.is_some_and(|country| country.slots)
+    }
+}
+
+pub fn refused_cell(kind: CellKind, why: &str) -> Cell {
+    let why = dataset::fold::reason(&format!("{UNRESOLVED}: {why}"));
+    match kind {
+        CellKind::Text => Cell::Text(TextValue::NotRecorded(why)),
+        CellKind::Value => Cell::Value(widget_core::Value::NotRecorded(why)),
+        CellKind::Paint | CellKind::Art => Cell::Empty,
+    }
+}
+
+fn unnamed(tag: &str, why: &str) -> [Cell; 3] {
+    Identity::unknown(tag, &format!("{UNRESOLVED}: {why}")).cells()
+}
+
+fn hour_of(cell: &Cell) -> Option<i32> {
+    let Cell::Value(value) = cell else { return None };
+    let exact = value.exact()?;
+    (exact.scale() == 0).then(|| i32::try_from(exact.units()).ok()).flatten()
+}
+
+fn text_of(cell: &Cell) -> Option<&str> {
+    match cell {
+        Cell::Text(TextValue::Known(text)) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+pub trait Shared {
+    fn cells(&self, key: &str) -> Option<[Cell; 3]>;
+}
+
+pub struct Columns {
+    name: Option<usize>,
+    paint: Option<usize>,
+    art: Option<usize>,
+    part: Option<usize>,
+    hour: Option<usize>,
+    refused: Vec<(usize, CellKind)>,
+}
+
+impl Columns {
+    pub fn of(naming: &Naming, descriptor: &Descriptor, columns: &[&str], dropped: impl Fn(&str) -> bool) -> Columns {
+        let at = |key: &str| (!key.is_empty()).then(|| columns.iter().position(|column| *column == key)).flatten();
+        let (name, paint, art, part, hour) = match naming.country {
+            Some(country) => (
+                at(country.name),
+                at(country.paint),
+                at(country.art),
+                match country.part {
+                    Part::Cell(key) => at(key),
+                    Part::Key | Part::AfterColon => None,
+                },
+                match country.hour {
+                    When::Cell(key) | When::AtMost(key) => at(key),
+                    When::Asked => None,
+                },
+            ),
+            None => (None, None, None, None, None),
+        };
+        let refused = columns
+            .iter()
+            .enumerate()
+            .filter(|&(_, &key)| !naming.country_cell(key) && (dropped(key) || naming.made.iter().any(|made| *made == key)))
+            .map(|(at, &key)| (at, descriptor.column(key).map_or(CellKind::Text, |spec| spec.kind)))
+            .collect();
+        Columns { name, paint, art, part, hour, refused }
+    }
+
+    pub fn fill(&self, naming: &Naming, key: &str, cells: &mut [Cell], asked: i32, identities: &Identities, shared: Option<&dyn Shared>) {
+        for &(at, kind) in &self.refused {
+            cells[at] = refused_cell(kind, naming.rest);
+        }
+        let Some(country) = naming.country else { return };
+        let named = match (country.row)(key) {
+            Row::Empty => [Cell::Empty, Cell::Empty, Cell::Empty],
+            Row::Refused(why) => [refused_cell(CellKind::Text, why), Cell::Empty, Cell::Empty],
+            Row::Country => self.country(country, key, cells, asked, identities, shared),
+        };
+        for (at, cell) in [self.name, self.paint, self.art].into_iter().zip(named) {
+            if let Some(at) = at {
+                cells[at] = cell;
+            }
+        }
+    }
+
+    fn country(&self, country: Country, key: &str, cells: &[Cell], asked: i32, identities: &Identities, shared: Option<&dyn Shared>) -> [Cell; 3] {
+        let part = match country.part {
+            Part::Key => Some(key),
+            Part::AfterColon => key.split_once(':').map(|(_, part)| part),
+            Part::Cell(_) => self.part.and_then(|at| text_of(&cells[at])),
+        };
+        let Some(part) = part else { return unnamed("", UNPLACED) };
+        let tag = part.split_once('#').map_or("", |(tag, _)| tag);
+        let hour = match country.hour {
+            When::Asked => Some(asked),
+            When::Cell(_) => self.hour.and_then(|at| hour_of(&cells[at])),
+            When::AtMost(_) => self.hour.and_then(|at| hour_of(&cells[at])).map(|hour| hour.min(asked)),
+        };
+        let Some(hour) = hour else { return unnamed(tag, "The hour this country is named at is not recorded in this row") };
+        named(part, hour, asked, country.slots, identities, shared).unwrap_or_else(|why| unnamed(tag, &why))
+    }
+}
+
+pub fn named(part: &str, hour: i32, asked: i32, slots: bool, identities: &Identities, shared: Option<&dyn Shared>) -> Result<[Cell; 3], String> {
+    let Some((tag, rest)) = part.split_once('#') else { return Err(format!("{part} names no country")) };
+    if tag.is_empty() && slots {
+        if hour != asked {
+            return Err(format!("Who held {part} at hour {hour} is not kept in this format"));
+        }
+        return shared.and_then(|shared| shared.cells(part)).ok_or_else(|| format!("No country holds {part} at this hour, so its name is not known"));
+    }
+    let at = match rest.split_once('@') {
+        Some((_, last)) => last.split_once('.').map_or(last, |(last, _)| last).parse::<i32>().map_err(|_| format!("{part} names no hour"))?,
+        None => hour,
+    };
+    Ok(identities.at(tag, at).cells())
+}
+
+#[cfg(test)]
+mod tests {
+    use dataset::{Identities, Identity};
+    use widget_core::model::Cell;
+
+    use super::{Shared, named};
+
+    struct SharedThree;
+
+    impl Shared for SharedThree {
+        fn cells(&self, key: &str) -> Option<[Cell; 3]> {
+            (key == "#3").then(|| Identity::unknown("ZZA", "Slot 3 holds ZZA and ZZB at this hour").cells())
+        }
+    }
+
+    #[test]
+    fn a_country_is_named_at_its_last_hour_once_departed_at_its_row_hour_while_held_and_a_shared_slot_only_at_the_hour_asked() {
+        let mut identities = Identities::default();
+        identities.known(0, 200);
+        identities.push("ZZA", 0, Identity::unknown("ZZA", "before the rename"));
+        identities.push("ZZA", 50, Identity::unknown("ZZA", "after the rename"));
+        let early = identities.at("ZZA", 40).cells();
+        let late = identities.at("ZZA", 100).cells();
+        assert_ne!(early, late, "the fixture renames the country between the two hours");
+        for key in ["ZZA#3@40", "ZZA#3@40.2"] {
+            assert_eq!(named(key, 100, 100, true, &identities, None), Ok(early.clone()), "{key} is named at its last hour, whatever hour is asked");
+        }
+        for key in ["ZZA#3", "ZZA#3.1"] {
+            assert_eq!(named(key, 100, 100, true, &identities, None), Ok(late.clone()), "{key} is named at the hour asked");
+            assert_eq!(named(key, 40, 100, true, &identities, None), Ok(early.clone()), "{key} is named at its row's own hour");
+        }
+        assert_eq!(named("#3", 100, 100, true, &identities, Some(&SharedThree)), SharedThree.cells("#3").ok_or_else(String::new), "a shared slot at the hour asked is the countries table's row");
+        assert!(named("#3", 40, 100, true, &identities, Some(&SharedThree)).is_err(), "who shared a slot at another hour is not in the form, so it is refused");
+        assert!(named("#4", 100, 100, true, &identities, Some(&SharedThree)).is_err(), "a slot no country holds is refused, never guessed");
+        assert_eq!(named("#7", 100, 100, false, &identities, None), Ok(identities.at("", 100).cells()), "where # numbers an identity, not a slot, the countries table is not read");
+        assert!(named("ZZA#3@later", 100, 100, true, &identities, None).is_err(), "a departed key whose hour does not read is refused");
+    }
+}
