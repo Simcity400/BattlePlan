@@ -451,7 +451,7 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
                     }
                     Hours::History(states) => {
                         let table = table_of(&file, &dir, name).expect("the history is declared");
-                        prop_assert_eq!(history_at(&file, &dir, &lexicon, table, hour), states[at].clone(), "{} at hour {}", name, hour);
+                        prop_assert_eq!(history_at(&file, &dir, &lexicon, table, hour), states[at].clone(), "{} at hour {}, stretches (run, campaign run, first, last) {:?}", name, hour, recorded.stretches.iter().map(|held| (held.run.0, held.campaign, held.first, held.last)).collect::<Vec<_>>());
                     }
                     Hours::Log(hours, _) => {
                         prop_assert_eq!(log_at_hour(&file, &dir, &lexicon, name, hour), blank_log(name, &hours[at].2), "{} at hour {}", name, hour);

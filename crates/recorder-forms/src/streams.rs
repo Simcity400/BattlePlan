@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
@@ -130,11 +130,16 @@ pub(crate) struct HistoryWriter {
     table: u32,
     decoder: Decoder,
     declared: Declared,
+    carried: HashMap<u64, (i32, u64, i64)>,
 }
 
 impl HistoryWriter {
     pub(crate) fn new(table: u32) -> HistoryWriter {
-        HistoryWriter { table, decoder: Decoder::default(), declared: Declared::default() }
+        HistoryWriter { table, decoder: Decoder::default(), declared: Declared::default(), carried: HashMap::new() }
+    }
+
+    pub(crate) fn carry_spans(&mut self, spans: HashMap<u64, (i32, u64, i64)>) {
+        self.carried = spans;
     }
 
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, hour: i32, bytes: &[u8], name: &str) -> io::Result<()> {
@@ -156,13 +161,15 @@ impl HistoryWriter {
         }
         for (key, presence) in opened {
             let ordinal = table.born(Key::from(key));
-            table.set(ordinal, SPAN_FROM, FileCell::number(i64::from(hour)));
+            let from = self.carried.get(&key).filter(|&&(_, lane, id)| !presence.began && lane == presence.lane && id == presence.id).map_or(hour, |&(from, ..)| from);
+            table.set(ordinal, SPAN_FROM, FileCell::number(i64::from(from)));
             table.set(ordinal, SPAN_BEGAN, FileCell::number(i64::from(presence.began)));
             table.set(ordinal, LANE, FileCell::number(presence.lane as i64));
             table.set(ordinal, ID, FileCell::number(presence.id));
             table.set(ordinal, HELD_BEFORE, FileCell::number(i64::from(!presence.began)));
         }
         self.declared = now;
+        self.carried.clear();
         Ok(())
     }
 

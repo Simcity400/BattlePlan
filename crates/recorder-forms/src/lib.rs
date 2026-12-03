@@ -309,10 +309,15 @@ impl Forms for RecordedForms {
             }
             let outcome = match (&begin.start.join, begin.committed) {
                 (None, _) => Ok(()),
-                (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name).and_then(|records| {
+                (Some(join), Some(file)) if join.carried => carry::parent_records(file, join, &dataset.name).and_then(|(records, read)| {
                     dataset.fold.import(&records)?;
-                    for hour in carry::gaps(join, begin.start.first) {
+                    for hour in carry::gaps(read, begin.start.first) {
                         dataset.fold.gap(hour);
+                    }
+                    if let Writer::History(history) = &mut dataset.writer
+                        && carry::gaps(read, begin.start.first).is_empty()
+                    {
+                        history.carry_spans(carry::parent_spans(file, join, &dataset.name, read)?);
                     }
                     Ok(())
                 }),
