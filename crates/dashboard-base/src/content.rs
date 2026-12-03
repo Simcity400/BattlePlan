@@ -642,6 +642,23 @@ impl dataset::definitions::DefinitionSource for RecordedDefinitions {
         Ok(buildings.by_token(token).map_err(|error| error.to_string())?.map(building_of))
     }
 
+    fn factory_buildings(&self) -> Result<Vec<dataset::definitions::FactoryBuilding>, String> {
+        let buildings = self.buildings()?;
+        Ok(buildings
+            .declaration_order
+            .iter()
+            .filter(|token| !buildings.ambiguous_factory_types.contains(*token))
+            .filter_map(|token| buildings.factory_flags.get(token).map(|flags| (token, flags)))
+            .map(|(token, flags)| dataset::definitions::FactoryBuilding {
+                name_key: token.clone(),
+                military_production: flags.military(),
+                naval_production: flags.naval(),
+                general_production: flags.civilian(),
+            })
+            .filter(|building| building.military_production || building.naval_production || building.general_production)
+            .collect())
+    }
+
     fn define_fixed5(&self, section: &str, name: &str) -> Result<i64, String> {
         self.decoded.define_fixed5(self, section, name)
     }
