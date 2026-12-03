@@ -15,7 +15,7 @@ use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 
 mod at_hour;
 
-pub use at_hour::Names;
+pub use at_hour::{Keyed, Marks, Names, Visited};
 
 const ABSENT: u16 = u16::MAX;
 pub const UNREAD_REASON: &str = "its recorded reason was not read";
@@ -1091,6 +1091,10 @@ impl Mirrors {
 
     pub fn apply_timed(&mut self, step: &Step, spent: &mut Vec<(u64, u64)>, split: &mut Split, notes: &mut dyn Notes) {
         self.applying(step, Some((spent, split)), notes);
+    }
+
+    pub(crate) fn apply_noted(&mut self, step: &Step, notes: &mut dyn Notes) {
+        self.applying(step, None, notes);
     }
 
     fn applying(&mut self, step: &Step, mut spent: Option<(&mut Vec<(u64, u64)>, &mut Split)>, notes: &mut dyn Notes) {
