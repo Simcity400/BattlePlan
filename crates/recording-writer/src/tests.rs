@@ -9,7 +9,7 @@ use recording_format::{
 };
 use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as Put, Kind as Held};
-use replay_columnar::store::Store;
+use replay_columnar::store::{Last, Store, TableView, Value as StoreValue};
 use replay_columnar::unit::Discard;
 
 use crate::spec::{Recorded, table_spec};
@@ -37,7 +37,7 @@ fn tables() -> Vec<Recorded> {
 }
 
 fn fresh_store() -> Store {
-    let mut store = Store::new(kinds(), vec![false; 3]);
+    let mut store = Store::new(kinds(), vec![true, false, false]);
     store.declare_logs(&[false, false, true]).expect("the fixture's logs are declared");
     store
 }
@@ -266,6 +266,11 @@ fn apply(store: &mut Store, hour: Hour, step: &Step) -> io::Result<()> {
     let appends: Vec<&[u8]> = step.strings.iter().map(Vec::as_slice).collect();
     store.begin_hour(hour, &appends)?;
     for op in &step.ops {
+        if let Op::Status { table, status, .. } = op {
+            store.status(*table, *status, true, Some(hour), *table == 0)?;
+        }
+    }
+    for op in &step.ops {
         match op {
             Op::Insert { table, key, cells } => {
                 let mut changes = store.table(*table)?;
@@ -292,7 +297,6 @@ fn apply(store: &mut Store, hour: Hour, step: &Step) -> io::Result<()> {
                 changes.delete(slot)?;
             }
             Op::Status { table, status, read } => {
-                store.status(*table, *status, true, None, false)?;
                 if matches!(status, Status::Truncated { .. }) {
                     let mut changes = store.table(*table)?;
                     let mut slots = Vec::with_capacity(read.len());
@@ -309,6 +313,7 @@ fn apply(store: &mut Store, hour: Hour, step: &Step) -> io::Result<()> {
             }
         }
     }
+    store.after(0, true);
     store.end_hour(&mut Discard)
 }
 
@@ -322,7 +327,7 @@ fn write_from<S: Sink>(writer: &mut HourWriter<S>, store: &mut Store, history: &
         apply(store, hour, &history.steps[at])?;
         writer.hour(store, hour)?;
         if writer.due() {
-            writer.commit(b"the caller's own state")?;
+            writer.commit(Some(&*store), b"the caller's own state")?;
         }
     }
     writer.finish_run(b"the caller's own state")?;
@@ -475,24 +480,72 @@ fn take_up(survived: Vec<u8>, history: &History, settings: &Settings) -> Vec<u8>
     let mut bytes = survived;
     bytes.truncate(file.revision().length as usize);
     let open = file.root().open.first().copied();
-    let mut store = fresh_store();
-    let from = match open {
-        None => history.steps.len(),
-        Some(held) => {
-            store.begin_run(history.first);
-            let through = (held.through - history.first + 1) as usize;
-            for at in 0..through {
-                apply(&mut store, hour_of(history, at), &history.steps[at]).expect("the recorder's tables replayed");
-            }
-            through
-        }
-    };
-    let (mut writer, caller) = HourWriter::resume(Stopping::holding(bytes), &file, settings.clone(), Box::new(NoForms), Some(&store)).expect("the recording is taken up");
+    let (mut writer, caller) = HourWriter::resume(Stopping::holding(bytes), &file, settings.clone(), Box::new(NoForms)).expect("the recording is taken up");
     assert_eq!(caller, b"the caller's own state");
-    if open.is_some() {
-        write_from(&mut writer, &mut store, history, from).expect("the recording goes on");
+    let mut store = fresh_store();
+    if let Some(held) = open {
+        writer.rebuild(&file, &mut store).expect("the recorder's tables are rebuilt from the recording");
+        let through = (held.through - history.first + 1) as usize;
+        let mut replayed = fresh_store();
+        replayed.begin_run(history.first);
+        for at in 0..through {
+            apply(&mut replayed, hour_of(history, at), &history.steps[at]).expect("the recorder's tables replayed");
+        }
+        same_store(&store, &replayed, held.through);
+        write_from(&mut writer, &mut store, history, through).expect("the recording goes on");
     }
     writer.into_sink().bytes
+}
+
+fn same_rows(kinds: &[Held], rebuilt: TableView<'_>, replayed: TableView<'_>, what: &str) {
+    let rows: Vec<u32> = rebuilt.rows().collect();
+    assert_eq!(rows, replayed.rows().collect::<Vec<u32>>(), "{what}: the same rows at the same slots");
+    for slot in rows {
+        assert_eq!(rebuilt.key(slot), replayed.key(slot), "{what}: the key at slot {slot}");
+        for column in 0..kinds.len() {
+            let text = |view: &TableView<'_>| match view.value(column, slot) {
+                StoreValue::Text(id) => Err(view.string(id).map(<[u8]>::to_vec)),
+                value => Ok(format!("{value:?}")),
+            };
+            assert_eq!(text(&rebuilt), text(&replayed), "{what}: slot {slot} column {column}");
+        }
+    }
+    assert_eq!(rebuilt.status(), replayed.status(), "{what}: its standing");
+    assert_eq!(rebuilt.sampled_at(), replayed.sampled_at(), "{what}: the hour it was sampled");
+    assert_eq!(rebuilt.view(), replayed.view(), "{what}: the rows it read");
+}
+
+fn same_store(rebuilt: &Store, replayed: &Store, through: Hour) {
+    let what = |table: usize| format!("table {table} rebuilt at hour {through}");
+    assert_eq!(rebuilt.strings().next(), replayed.strings().next(), "the run's strings at hour {through}");
+    for id in 0..replayed.strings().next() {
+        assert_eq!(rebuilt.strings().get(id), replayed.strings().get(id), "string {id} at hour {through}");
+    }
+    let kinds = kinds();
+    for table in 0..kinds.len() {
+        if table == LOG {
+            let listed = |store: &Store| store.table_state(table).and_then(|held| held.listed().map(|listed| listed.ones().collect::<Vec<u64>>()));
+            assert_eq!(rebuilt.table_state(table).and_then(|held| held.count()), replayed.table_state(table).and_then(|held| held.count()), "{}: its rows", what(table));
+            assert_eq!(listed(rebuilt), listed(replayed), "{}: its listed rows", what(table));
+            continue;
+        }
+        same_rows(&kinds[table], rebuilt.view(table), replayed.view(table), &what(table));
+        let last = |store: &Store| store.table_state(table).and_then(|held| held.last()).map(|last| match last {
+            Last::Held(read) => (false, *read),
+            Last::Apart(_, read) => (true, *read),
+        });
+        assert_eq!(last(rebuilt), last(replayed), "{}: its last complete read", what(table));
+        if let (Some(Last::Apart(rebuilt_kept, _)), Some(Last::Apart(replayed_kept, _))) =
+            (rebuilt.table_state(table).and_then(|held| held.last()), replayed.table_state(table).and_then(|held| held.last()))
+        {
+            same_rows(
+                &kinds[table],
+                TableView::new(rebuilt_kept, &kinds[table], rebuilt.strings()),
+                TableView::new(replayed_kept, &kinds[table], replayed.strings()),
+                &format!("{}, its last complete read", what(table)),
+            );
+        }
+    }
 }
 
 fn revisions(bytes: &[u8]) -> Vec<u64> {
@@ -552,4 +605,26 @@ fn a_long_run_taken_up_past_its_first_coarse_summary_finishes_the_same_file() {
     let history = history(41, 0, 430);
     crash_everywhere(&history, &settings(Cadence::RECORDING, CloseRule::START), 17);
     crash_everywhere(&history, &settings(Cadence { hours: 7, bytes: u64::MAX }, RULES[1]), 29);
+}
+
+#[test]
+fn a_recording_taken_up_by_a_build_that_summarises_other_columns_is_refused_by_name() {
+    let history = history(7, 30, 40);
+    let settings = settings(Cadence { hours: 6, bytes: u64::MAX }, CloseRule::START);
+    let (sink, result) = record(Stopping::after(u64::MAX), &history, &settings);
+    result.expect("an unbroken recording");
+    let unbroken = sink.expect("the recording's bytes");
+    let ends = revisions(&unbroken.bytes);
+    let cut = ends[ends.len() / 2] as usize;
+    let file = RecordingFile::open(Arc::new(unbroken.bytes[..cut].to_vec())).expect("a revision part way");
+    assert!(!file.root().open.is_empty(), "the revision part way holds a run under way");
+    let mut other = settings.clone();
+    let summarised = other.tables[0].spec.columns.iter().position(|column| column.summarised).expect("a summarised column");
+    other.tables[0].spec.columns[summarised].summarised = false;
+    let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, other, Box::new(NoForms)).expect("the file writer is taken up");
+    let refused = writer.rebuild(&file, &mut fresh_store()).expect_err("a run recorded with other summaries is not continued");
+    assert!(crate::not_continued(&refused), "refused by name: {refused}");
+    assert!(refused.to_string().starts_with(crate::NOT_CONTINUED), "{refused}");
+    let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, settings, Box::new(NoForms)).expect("the same build takes it up");
+    writer.rebuild(&file, &mut fresh_store()).expect("the same build continues it");
 }

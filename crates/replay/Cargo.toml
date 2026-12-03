@@ -15,6 +15,7 @@ recording = ["dep:recorder-derive-framework", "dep:recording-format", "dep:recor
 test-support = ["recording", "replay-journal/test-support", "replay-frame/test-support"]
 
 [dependencies]
+branch-links.workspace = true
 blake3.workspace = true
 engine-allocation.workspace = true
 recorder-derive-framework = { workspace = true, optional = true }

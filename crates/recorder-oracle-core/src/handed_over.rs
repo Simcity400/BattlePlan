@@ -201,7 +201,7 @@ fn every_cell_the_collector_handed_over_reads_back_through_the_reader_as_handed_
         store.end_hour(&mut Discard).expect("the hour settles");
         writer.hour(&store, hour).expect("the hour is written");
         if writer.due() {
-            writer.commit(&[]).expect("a revision");
+            writer.commit(Some(&store), &[]).expect("a revision");
         }
         hours.push((truth.clone(), blind.clone()));
     }
