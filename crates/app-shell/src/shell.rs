@@ -2148,6 +2148,9 @@ impl Shell {
             held.failed = out.failed;
             held.note = out.note;
             crate::missing::log_changed("battle window", &held.notes, &out.notes);
+            if let Some(why) = &out.missing {
+                crate::missing::met("Battle window", why, Some(request.hour));
+            }
             held.notes = out.notes;
             held.hover = out.hover;
             if out.close {

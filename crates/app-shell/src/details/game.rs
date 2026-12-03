@@ -673,7 +673,7 @@ impl Games {
                 held.note = Some(crate::missing::BUSY.to_owned());
             }
             Err(GameWindowError::Refused(why)) => {
-                crate::missing::log_changed("game window", &[], std::slice::from_ref(&why));
+                crate::missing::met("Game window", &why, Some(reply.hour));
                 held.shown = None;
                 held.note = Some(crate::missing::DATA_MISSING.to_owned());
             }

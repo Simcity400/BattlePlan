@@ -100,6 +100,7 @@ pub struct Output {
     pub presented: Option<(Hour, u64)>,
     pub note: Option<String>,
     pub notes: Vec<String>,
+    pub missing: Option<String>,
     pub close: bool,
     pub failed: bool,
     pub hover: Option<Hover>,
@@ -306,11 +307,8 @@ impl View {
             self.picture = None;
         }
         out.presented = reader.presented();
-        out.notes = match &reader.refused {
-            Some((_, why)) => vec![why.clone()],
-            None if out.presented.is_some() => reader.notes.clone(),
-            None => Vec::new(),
-        };
+        out.missing = reader.refused.as_ref().map(|(_, why)| why.clone());
+        out.notes = if out.presented.is_some() && reader.refused.is_none() { reader.notes.clone() } else { Vec::new() };
         out.close = std::mem::take(&mut reader.closes);
         if let (Some(pointer), Some(picture)) = (pointer.as_ref(), self.picture.as_ref()) {
             let [x, y, w, h] = placed(picture);
