@@ -1,7 +1,6 @@
 
-use crate::{Source, invalid, products::ContentOptions};
+use crate::{Source, products::ContentOptions};
 use content_reader_localisation::localisation::{self, Localisation};
-use replay_data::identity::Verification;
 use std::{io, path::PathBuf, sync::Arc};
 
 pub type ContentKey = (PathBuf, PathBuf, bool);
@@ -90,67 +89,12 @@ pub fn name_localisation(
     }
 }
 
-struct RecordedNames(Arc<Localisation>);
-
-impl dataset::NameSource for RecordedNames {
-    fn lookup(&self, key: &str) -> Result<Option<String>, String> {
-        if self.0.get(key).is_none() {
-            return Ok(None);
-        }
-        crate::catalogue::localised(&self.0, key, crate::catalogue::View::Scripted).map(Some)
-    }
-
-    fn format(&self, key: &str, args: &[(&str, dataset::Arg<'_>)]) -> Result<Option<String>, String> {
-        if self.0.get(key).is_none() {
-            return Ok(None);
-        }
-        let args: Vec<(&str, localisation::Argument<'_>)> = args
-            .iter()
-            .map(|&(name, arg)| {
-                let arg = match arg {
-                    dataset::Arg::Text(text) => localisation::Argument::Text(text),
-                    dataset::Arg::Int(value) => localisation::Argument::Int32(value),
-                    dataset::Arg::Fixed5(value) => localisation::Argument::Fixed5(value),
-                };
-                (name, arg)
-            })
-            .collect();
-        crate::catalogue::localised_with(&self.0, key, &args, crate::catalogue::View::Scripted).map(Some)
-    }
-
-    fn elided(&self, key: &str, args: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
-        let args: Vec<(&str, localisation::Argument<'_>)> = args
-            .iter()
-            .map(|&(name, arg)| {
-                let arg = match arg {
-                    dataset::Arg::Text(text) => localisation::Argument::Text(text),
-                    dataset::Arg::Int(value) => localisation::Argument::Int32(value),
-                    dataset::Arg::Fixed5(value) => localisation::Argument::Fixed5(value),
-                };
-                (name, arg)
-            })
-            .collect();
-        let text = crate::catalogue::localised_with(&self.0, key, &args, crate::catalogue::View::Plain).ok()?;
-        crate::catalogue::elide_scripted(&text)
-    }
-
-    fn digest(&self, hash: &mut blake3::Hasher) {
-        hash.update(&(self.0.len() as u64).to_le_bytes());
-        for (key, value) in self.0.iter() {
-            hash.update(&(key.len() as u64).to_le_bytes());
-            hash.update(key.as_bytes());
-            hash.update(&(value.len() as u64).to_le_bytes());
-            hash.update(value.as_bytes());
-        }
-    }
-}
-
 pub fn names(source: &Source, content: Option<&ContentOptions>) -> dataset::Names {
     let Some(content) = content else {
         return dataset::Names::unavailable("The recording's content localisation was not opened for this bake");
     };
     match localisation(source, content) {
-        Ok(localisation) => dataset::Names::with_source(Arc::new(RecordedNames(localisation))),
+        Ok(localisation) => recording_facts::names::recorded(localisation),
         Err(error) => dataset::Names::unavailable(format!("Content names are unavailable from the recording's own facts: {error}")),
     }
 }
@@ -1859,25 +1803,7 @@ pub fn recorded_language(replay: &replay::campaign::Replay) -> String {
     language.strip_prefix("l_").unwrap_or(language).to_owned()
 }
 
-pub fn check_verification(
-    context: &str,
-    state: &Verification,
-    allow_unverified: bool,
-    warnings: &mut Vec<String>,
-) -> io::Result<()> {
-    let reason = match state {
-        Verification::Verified { .. } => return Ok(()),
-        Verification::Unverified { reason, .. } => reason.as_str(),
-        Verification::Unchecked => "the collector did not verify the loaded content roster",
-    };
-    if !allow_unverified {
-        return Err(invalid(format!(
-            "{context} has unverified content: {reason}; --allow-unverified-content permits viewing with a persistent warning"
-        )));
-    }
-    warnings.push(format!("UNVERIFIED CONTENT — {context}: {reason}"));
-    Ok(())
-}
+pub use recording_facts::check_verification;
 
 pub fn strategic_regions(
     layers: &content_reader_layers::ResolvedLayers,
@@ -2290,24 +2216,6 @@ mod tests {
 
         drop(source);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn recorded_names_fill_a_template_through_the_recorded_formatter() {
-        use dataset::{Arg, NameSource};
-        let localisation: content_reader_localisation::localisation::Localisation = [
-            ("ZZ_HELD_BY".to_owned(), "Held by $WHO$".to_owned()),
-            ("ZZ_COUNTED".to_owned(), "$NUM$ quills".to_owned()),
-            ("ZZ_SCRIPTED".to_owned(), "[Root.GetName] quills".to_owned()),
-        ]
-        .into_iter()
-        .collect();
-        let names = super::RecordedNames(std::sync::Arc::new(localisation));
-        assert_eq!(names.format("ZZ_HELD_BY", &[("WHO", Arg::Text("Quorl"))]), Ok(Some("Held by Quorl".to_owned())));
-        assert_eq!(names.format("ZZ_COUNTED", &[("NUM", Arg::Int(7))]), Ok(Some("7 quills".to_owned())));
-        assert_eq!(names.format("ZZ_ABSENT", &[("WHO", Arg::Text("Quorl"))]), Ok(None));
-        let scripted = names.format("ZZ_SCRIPTED", &[]).unwrap_err();
-        assert!(scripted.contains("[Root.GetName]"), "a scripted expression is refused by name: {scripted}");
     }
 
     #[test]

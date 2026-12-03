@@ -54,12 +54,11 @@ pub fn chosen(branches: &[BranchMetadata], branch: Option<u64>) -> Option<&Branc
     }
 }
 
-pub const WITHHELD: &str = "The game content this recording was made with could not be verified, so names and definitions read from it are withheld";
+pub use recording_facts::WITHHELD;
 
 pub fn unverified(source: &Source) -> Option<String> {
-    let mut warnings = Vec::new();
-    let _ = crate::content::check_replay(source.replay_ref(), true, &mut warnings);
-    (!warnings.is_empty()).then(|| format!("{WITHHELD}: {}", warnings.join("; ")))
+    let replay = source.replay_ref();
+    recording_facts::unverified(&replay.identity, replay.sessions.iter().map(|session| &session.identity))
 }
 
 fn later<T>(name: &'static str, source: &Arc<Source>, load: &LoadContext, make: impl FnOnce(&Source, &LoadContext) -> T + Send + 'static) -> impl FnOnce() -> T + Send + 'static {
@@ -130,17 +129,32 @@ mod tests {
         crate::test_fixtures::game::enter();
         let root = std::env::temp_dir().join(format!("bp-opened-unverified-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let names = ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n");
+        let names = ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n zz_foot:0 \"Striders\"\n");
+        let units = ("common/units/zz_walkers.txt", "sub_units = {\n\tzz_walkers = {\n\t\tgroup = zz_foot\n\t}\n}\n");
         let zza = NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
         for verified in [true, false] {
             let folder = root.join(if verified { "verified" } else { "unverified" });
             std::fs::create_dir_all(&folder).unwrap();
             let frames = (100..=110).map(|hour| named_frame(hour, &[zza])).collect();
-            let (path, _) = recording_with_facts_frames(&folder, &[names], frames, verified);
+            let (path, _) = recording_with_facts_frames(&folder, &[names, units], frames, verified);
             let key = crate::SourceKey { source_id: "opened".into(), revision: path.display().to_string() };
             let source = Arc::new(crate::Source::open_choosing(key, path, &Default::default(), &AtomicBool::new(false)).unwrap());
             let opened = super::open(&source, None, &super::recorded(&folder.join("content")), |_, _| dataset::Commands::default()).expect("a recording opens whether or not its content was verified");
             let identity = opened.facts.identities.at("ZZA", 105);
+            let replay = source.replay_ref();
+            let at = replay.fact_packs.len() - 1;
+            let mut pack = vec![0; usize::try_from(replay.fact_packs[at].stored).unwrap()];
+            replay.read_facts(at, 0, &mut pack).unwrap();
+            let withheld = super::unverified(&source);
+            let from_pack = recording_facts::facts(Some((recording_facts::SESSION_FACTS_FORMAT, Arc::new(pack))), Some(&replay.identity), withheld.as_deref());
+            let digest = |names: &dataset::Names| {
+                let mut hash = blake3::Hasher::new();
+                names.digest(&mut hash);
+                hash.finalize()
+            };
+            assert_eq!(digest(&from_pack.names), digest(&opened.facts.names), "the pack's names are today's, every key in the recorded language");
+            assert_eq!(from_pack.names.get("ZZA"), opened.facts.names.get("ZZA"));
+            assert_eq!(*from_pack.groups, *opened.facts.groups, "the pack's unit groups are today's");
             match super::unverified(&source) {
                 None => {
                     assert!(verified, "an unverified recording is warned about");

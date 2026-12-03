@@ -5024,6 +5024,7 @@ dependencies = [
  "proc-macro2",
  "product-codec",
  "recorder-derive",
+ "recording-facts",
  "replay",
  "replay-capture-spool",
  "replay-columnar",
@@ -5254,6 +5255,11 @@ dependencies = [
  "proptest",
  "rayon",
  "recorder-derive-framework",
+ "recorder-forms",
+ "recording",
+ "recording-facts",
+ "recording-format",
+ "recording-writer",
  "replay",
  "replay-capture-spool",
  "replay-columnar",
@@ -11919,6 +11925,37 @@ dependencies = [
  "replay-recording",
  "smallvec",
  "test-unify",
+]
+
+[[package]]
+name = "recording-facts"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "content-reader-key-names",
+ "content-reader-layers",
+ "content-reader-localisation",
+ "content-reader-map",
+ "content-reader-parser",
+ "content-reader-province-area",
+ "content-reader-regions",
+ "content-reader-script",
+ "dataset",
+ "either",
+ "engine-executable",
+ "engine-native-land",
+ "proptest",
+ "recorder-derive-framework",
+ "recording",
+ "recording-format",
+ "recording-writer",
+ "replay-data",
+ "replay-derive",
+ "replay-identity",
+ "replay-recording",
+ "smallvec",
+ "test-unify",
+ "widget-core",
 ]
 
 [[package]]
