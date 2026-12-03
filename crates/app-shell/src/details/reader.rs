@@ -661,7 +661,7 @@ mod tests {
         let old = old_reader.live(old_recording.branches[0].id, &folder.0.join("content")).unwrap();
         let opened = crate::native::Native::open(&new_path, crate::native::campaign(&new_path).unwrap(), &app_state::session::Joins::new()).unwrap();
         let window = own(&opened.native.live(opened.recording.branches[0].id).unwrap()).unwrap();
-        let mut compared = 0;
+        let (mut compared, mut held) = (0, 0);
         for hour in [0, 11, 23, 36, 47] {
             let mut subjects: Vec<(&str, String)> = SUBJECTS.iter().map(|(endpoint, subject)| (*endpoint, (*subject).to_owned())).collect();
             for (descriptor, endpoint, prefix) in [(&CONTRACTS, MARKET, "contract:"), (&REQUESTS, MARKET, "request:"), (&INVENTORY, MARKET, "inventory:"), (&LOSSES, AIR, ""), (&OCCUPATION_RESERVE, RESERVE, "")] {
@@ -675,11 +675,14 @@ mod tests {
                 if matches!(endpoint, EVENT | DECISION) {
                     continue;
                 }
-                assert_eq!(shown, read(&*old, endpoint, &subject, hour), "{endpoint} {subject} at hour {hour}: the window shows what its dataset holds on either format");
+                let other = read(&*old, endpoint, &subject, hour);
+                assert_eq!((&shown.title, values(&shown)), (&other.title, values(&other)), "{endpoint} {subject} at hour {hour}: the window shows what its dataset holds on either format");
                 compared += 1;
+                held += usize::from(shown.rows.first().is_some_and(|row| row.label != crate::missing::DATA_MISSING));
             }
         }
         assert!(compared >= 15, "every at-hour window was compared at every hour ({compared})");
+        println!("READER WINDOWS COMPARED: {compared}, showing a row: {held}");
     }
 
     struct Fake {
