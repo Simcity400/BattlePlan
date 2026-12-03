@@ -1,15 +1,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use dataset::designs::{Design, Designs};
+use dataset::designs::{self, Designs};
 use dataset::fold::{self, Holders, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept, Scalars, StateKey};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, IndexAdd, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
 use replay_data::rows::{SharedMarketPool, TableId};
-use widget_core::model::{Cell, Codec, CodecError, Reader, Writer};
+use widget_core::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, TextValue, Value};
 
 use crate::market::{self, BASE, FIXED5};
@@ -123,7 +124,7 @@ struct Contract {
     seller: Cell,
     buyer: Cell,
     buyer_known: bool,
-    named: Option<(Cell, Cell)>,
+    named: Option<(Cell, Cell, NameKey)>,
     contracted: Option<Vec<(u64, i64)>>,
     designs: BTreeMap<u64, (usize, Delivered)>,
     refused: Option<Arc<str>>,
@@ -203,7 +204,7 @@ impl Contract {
     }
 
     fn cells(&self) -> Vec<Cell> {
-        let (name, art) = self.named.clone().unwrap_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_EQUIPMENT))), Cell::Empty));
+        let (name, art) = equipment_cells(self.named.as_ref().map(|(name, art, _)| (name, art)));
         let contracted = match &self.contracted {
             Some(items) => Cell::Value(known(items.iter().fold(0i64, |sum, &(_, amount)| sum.saturating_add(amount)))),
             None => Cell::Value(Value::NotRecorded(reason(NO_TERMS))),
@@ -222,6 +223,23 @@ impl Contract {
             Cell::Empty,
         ]
     }
+}
+
+const NO_EQUIPMENT_KEY: u8 = 0;
+
+fn equipment_cells(named: Option<(&Cell, &Cell)>) -> (Cell, Cell) {
+    named.map_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_EQUIPMENT))), Cell::Empty), |(name, art)| (name.clone(), art.clone()))
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let (name, art) = match key? {
+        NameKey::Code(NO_EQUIPMENT_KEY) => equipment_cells(None),
+        key => {
+            let design = designs::design_of_key(&facts.names, &facts.definitions, key)?;
+            equipment_cells(Some((&design.name_cell(), &design.art_cell())))
+        }
+    };
+    Some(Named::Cells(vec![name, art]))
 }
 
 fn child(hour: i32, what: Cell, art: Cell, delivered: Cell, paid: Cell, status: &str) -> Child {
@@ -274,6 +292,7 @@ pub struct Ledger {
     next: u64,
     dark: Option<(i32, Arc<str>)>,
     told: Scalars,
+    keyed: Keyed,
 }
 
 const SCALARS: u8 = handover::OWN;
@@ -314,9 +333,10 @@ fn put_contract(c: &Contract, w: &mut Writer) {
     c.seller.encode(w);
     c.buyer.encode(w);
     w.bool(c.buyer_known);
-    w.opt(&c.named, |w, (name, art)| {
+    w.opt(&c.named, |w, (name, art, key)| {
         name.encode(w);
         art.encode(w);
+        key.put(w);
     });
     w.opt(&c.contracted, |w, items| {
         w.list(items, |w, &(variant, amount)| {
@@ -356,7 +376,7 @@ fn contract_of(r: &mut Reader<'_>) -> Result<Contract, CodecError> {
     let seller = Cell::decode(r)?;
     let buyer = Cell::decode(r)?;
     let buyer_known = r.bool()?;
-    let named = r.opt(|r| Ok((Cell::decode(r)?, Cell::decode(r)?)))?;
+    let named = r.opt(|r| Ok((Cell::decode(r)?, Cell::decode(r)?, NameKey::take(r)?)))?;
     let contracted = r.opt(|r| r.list(|r| Ok((r.u64()?, r.i64()?))))?;
     let designs: BTreeMap<u64, (usize, Delivered)> = r
         .list(|r| {
@@ -447,6 +467,7 @@ impl Ledger {
             next: 0,
             dark: None,
             told: Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -515,9 +536,9 @@ impl Ledger {
         }
     }
 
-    fn design(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Cell, Cell) {
-        let design: Design = self.designs.design(at, holders, variant);
-        (design.name_cell(), design.art_cell())
+    fn design(&mut self, at: &Hour<'_>, holders: &Holders, variant: u64) -> (Cell, Cell, NameKey) {
+        let (design, key) = self.designs.design_keyed(at, holders, variant);
+        (design.name_cell(), design.art_cell(), key)
     }
 
     fn terms(&self, terms: &In<'_>, seller: Option<i64>, agreement: u64, request: bool) -> Option<Vec<(u64, i64)>> {
@@ -673,7 +694,7 @@ impl Ledger {
             return;
         }
         let unavailable = (event.kind == 34).then(|| refusal(event.ordinal));
-        let (name, art) = named.clone().unwrap_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_DESIGN))), Cell::Empty));
+        let (name, art) = named.as_ref().map_or_else(|| (Cell::Text(TextValue::NotRecorded(reason(NO_DESIGN))), Cell::Empty), |(name, art, _)| (name.clone(), art.clone()));
         if contract.named.is_none() {
             contract.named.clone_from(&named);
         }
@@ -707,6 +728,7 @@ impl Ledger {
             let Some(contract) = self.contracts.get_mut(&id) else { continue };
             contract.touched = false;
             let cells = contract.cells();
+            self.keyed.set(&RowKey::new(id.to_string()), contract.named.as_ref().map_or(NameKey::Code(NO_EQUIPMENT_KEY), |(_, _, key)| key.clone()));
             let children = std::mem::take(&mut contract.children);
             let added = std::mem::take(&mut contract.pending_countries);
             if contract.born_pending {
@@ -736,7 +758,12 @@ impl Ledger {
 }
 
 impl Stream for Ledger {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.reset();
