@@ -234,6 +234,10 @@ impl<S: EpochSink + ?Sized> EpochSink for Checked<'_, S> {
         self.sink.change(hour, ordinal, cell)
     }
 
+    fn snapshot_absent(&mut self, from: Ordinal, count: usize) -> Result<(), Refused> {
+        self.sink.snapshot_absent(from, count)
+    }
+
     fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), Refused> {
         self.sink.snapshot_numbers(states, numbers)
     }
