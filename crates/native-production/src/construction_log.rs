@@ -1,14 +1,15 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::log::{Amendment, Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use replay_data::rows::{ConstructionProjectRow as P, TableId};
-use widget_core::model::Cell;
+use widget_core::model::{Cell, Codec, CodecError, Reader, Writer};
 use widget_core::{Text, TextValue, Value};
 
 pub static LOG: Descriptor = Descriptor {
@@ -107,9 +108,23 @@ fn words(text: &str) -> Cell {
     Text::new(text).map_or_else(|_| missing(NO_STATUS), |t| Cell::Text(TextValue::Known(t)))
 }
 
+#[derive(Clone, PartialEq)]
 struct Project {
     born: i32,
     cells: Vec<Cell>,
+}
+
+const SCALARS: u8 = handover::OWN;
+const OPEN: u8 = handover::OWN + 1;
+
+fn put_project(project: &Project, w: &mut Writer) {
+    w.i64(i64::from(project.born));
+    w.list(&project.cells, |w, cell| cell.encode(w));
+}
+
+fn project_of(r: &mut Reader<'_>) -> Result<Project, CodecError> {
+    let born = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+    Ok(Project { born, cells: r.list(Cell::decode)? })
 }
 
 pub struct ConstructionLog {
@@ -119,8 +134,9 @@ pub struct ConstructionLog {
     holding: Holding,
     columns: [usize; 18],
     literal: usize,
-    open: HashMap<u64, Project>,
+    open: Kept<u64, Project>,
     stale: bool,
+    told: Scalars,
 }
 
 impl ConstructionLog {
@@ -132,15 +148,23 @@ impl ConstructionLog {
             holding: Holding::default(),
             columns: FIELDS.map(|name| fold::column(TableId::ConstructionProjects, name)),
             literal: fold::column(TableId::LexicalTokens, "literal"),
-            open: HashMap::new(),
+            open: Kept::new(),
             stale: true,
+            told: Scalars::default(),
         }
     }
 
     fn reset(&mut self) {
         self.holding = Holding::default();
+        for (&id, project) in self.open.iter() {
+            self.out.close(project.born, id);
+        }
         self.open.clear();
         self.stale = true;
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.stale))
     }
 
     fn number(&self, rows: &In<'_>, field: usize, row: u32) -> Option<i64> {
@@ -267,13 +291,15 @@ impl ConstructionLog {
         gone.sort_unstable();
         for id in gone {
             let Some(mut project) = self.open.remove(&id) else { continue };
+            let born = project.born;
             if self.stale {
                 project.cells[STATUS] = missing(UNSEEN_END);
                 if let Cell::Value(Value::Known(_)) | Cell::Int(_) = project.cells[FACTORIES] {
                     project.cells[FACTORIES] = Cell::Value(Value::NotApplicable(reason(OUT_OF_QUEUE)));
                 }
-                self.out.amend(Amendment { index: Vec::new(), born: project.born, id, cells: project.cells, children: Vec::new() });
+                self.out.amend(Amendment { index: Vec::new(), born, id, cells: project.cells, children: Vec::new() });
             }
+            self.out.close(born, id);
         }
     }
 }
@@ -302,7 +328,9 @@ impl Stream for ConstructionLog {
             self.unseen(&present);
         } else {
             for &(_, key) in rows.deleted() {
-                self.open.remove(&(key as u64));
+                if let Some(project) = self.open.remove(&(key as u64)) {
+                    self.out.close(project.born, key as u64);
+                }
             }
         }
         self.stale = false;
@@ -335,10 +363,39 @@ impl Stream for ConstructionLog {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.open.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out) && self.open.export(OPEN, out, put_project)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, OPEN])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the construction log's loose fields are not one record".to_owned());
+        };
+        self.stale = handover::read("construction log's fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.open.import(OPEN, records, project_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let open = self.open.changed(OPEN, out, put_project);
+        scalars && log && open
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }
