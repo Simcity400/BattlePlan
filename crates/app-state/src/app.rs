@@ -15,7 +15,7 @@ use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut, Surface};
 use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, Reads};
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
-use crate::library::{Library, LibraryEffect, LibraryEvent};
+use crate::library::{Edits, EditsEffect, EditsEvent, Job as EditJob, Library, LibraryEffect, LibraryEvent, Task};
 use crate::machine::{Ignored, Machine, Mint, Outcome, Refusal, Token};
 use crate::map::{Map, MapEffect, MapEvent, MapSurface, Showing};
 use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
@@ -73,6 +73,7 @@ pub enum AppEvent {
     Notice(NoticeEvent),
     Files(FilesEvent),
     Library(LibraryEvent),
+    Edits(EditsEvent),
     Note(NoteEdit),
     NotesWrite(SaveEvent<CampaignNotes>),
     Playback(PlaybackEvent),
@@ -106,6 +107,7 @@ pub enum AppEffect {
     Map(MapSurface, MapEffect),
     Files(FilesEffect),
     Library(LibraryEffect),
+    Edits(EditsEffect),
     Notes(SaveEffect<CampaignNotes>),
     Layouts(SaveEffect<PagesDocument>),
     Settings(SaveEffect<Settings>),
@@ -127,6 +129,7 @@ impl AppEvent {
             AppEvent::Map(_, event) => event.reply().is_some(),
             AppEvent::Files(event) => event.reply().is_some(),
             AppEvent::Library(event) => event.reply().is_some(),
+            AppEvent::Edits(event) => event.reply().is_some(),
             AppEvent::NotesWrite(event) => event.reply().is_some(),
             AppEvent::LayoutsWrite(event) => event.reply().is_some(),
             AppEvent::SettingsWrite(event) => event.reply().is_some(),
@@ -145,7 +148,7 @@ impl AppEvent {
             AppEvent::Map(..) => "map",
             AppEvent::Notice(_) => "notices",
             AppEvent::Files(_) => "appearance files",
-            AppEvent::Library(_) => "library",
+            AppEvent::Library(_) | AppEvent::Edits(_) => "library",
             AppEvent::Note(_) | AppEvent::NotesWrite(_) => "campaign notes",
             AppEvent::Playback(_) => "playback",
             AppEvent::Pages(_) | AppEvent::LayoutsWrite(_) => "pages",
@@ -175,6 +178,7 @@ pub struct App {
     campaigns: Campaigns,
     bakes: Bakes,
     library: Library,
+    edits: Edits,
     notes: Persisted<CampaignNotes>,
     playback: Playback,
     pages: Pages,
@@ -233,6 +237,7 @@ impl App {
             campaigns: Campaigns::default(),
             bakes: Bakes::default(),
             library: Library::default(),
+            edits: Edits::default(),
             notes: Persisted::loaded(notes),
             playback: Playback::default(),
             layouts: Persisted::loaded(pages.document().clone()),
@@ -300,6 +305,10 @@ impl App {
 
     pub fn library(&self) -> &Library {
         &self.library
+    }
+
+    pub fn edits(&self) -> &Edits {
+        &self.edits
     }
 
     pub fn notes(&self) -> &Persisted<CampaignNotes> {
@@ -808,6 +817,18 @@ impl App {
                 if listed && outcome.applied() {
                     let mut effects = outcome.effects();
                     effects.extend(self.relocate());
+                    return Outcome::Applied(effects);
+                }
+                outcome
+            }
+            AppEvent::Edits(event) => {
+                let renamed = matches!((&event, self.edits.task()), (EditsEvent::Done { result: Ok(_), .. }, Task::Running { job: EditJob::Rename { .. }, .. }));
+                let outcome = self.edits.step(event).map(AppEffect::Edits);
+                if renamed && outcome.applied() {
+                    let mut effects = outcome.effects();
+                    if let Outcome::Applied(listed) = self.library.step(LibraryEvent::Refresh).map(AppEffect::Library) {
+                        effects.extend(listed);
+                    }
                     return Outcome::Applied(effects);
                 }
                 outcome
