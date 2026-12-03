@@ -710,3 +710,116 @@ fn rows_at_an_hour_hold_the_live_keys_and_name_every_standing() {
         }
     }
 }
+
+fn written(cell: &Cell<'static>) -> Option<recording_format::Cell<'_>> {
+    use recording_format::{Cell as Written, Value as Number};
+    Some(match cell {
+        Cell::Value(Scalar::Int(value)) => Written::Value(Number::Number(*value)),
+        Cell::Value(Scalar::Uint(value)) => Written::Value(Number::Number(*value as i64)),
+        Cell::Value(Scalar::Bool(value)) => Written::Value(Number::Number(i64::from(*value))),
+        Cell::Value(Scalar::None) => Written::Value(Number::Number(recording_format::cell::OPTIONAL_NONE)),
+        Cell::Value(Scalar::Bytes(bytes)) => Written::Value(Number::Bytes(bytes.as_ref())),
+        Cell::Missing(reason) => Written::Missing(*reason),
+        Cell::Unrecorded => Written::Unrecorded,
+        Cell::Absent => return None,
+    })
+}
+
+#[test]
+fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
+    use recording_format::{Class, ColumnKind, FileWriter, Refresh, RunStart, StartReason, TableSpec};
+    let mut rng = Rng::new(51);
+    let (first, last) = (0, 3_000);
+    let kinds = [crate::Kind::I64, crate::Kind::I64, crate::Kind::Bytes];
+    let truth = fixture::generate_table(&mut rng, first, last, &fixture::Shape { kinds: &kinds, keys: 20, owner: None, truncatable: true, plain: false, tiny: false, churn: 30 });
+    let table = STATE;
+    let run = RunId(0);
+    let texts = ["", "the game had none", "out of reach", "not visible", "not recorded in this stretch", "the game had no such list"];
+    let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
+    let index = {
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None }).expect("a run begins");
+        for text in texts {
+            started.lexicon().id(text);
+        }
+        started.declare(TableSpec::state(table, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]))
+    };
+    for hour in first..=last {
+        let held = writer.run(run).expect("the run is open");
+        let standing = truth.standing.iter().find(|(at, _)| *at == hour).map(|(_, standing)| standing.clone());
+        let standing = standing.map(|standing| {
+            let mut id = |text: &str| held.lexicon().id(text);
+            match standing {
+                Standing::Complete => recording_format::Standing::Complete,
+                Standing::Truncated { missing } => recording_format::Standing::Truncated { missing },
+                Standing::Unavailable(reason) => recording_format::Standing::Unavailable(id(&reason)),
+                Standing::NotRecorded(reason) => recording_format::Standing::NotRecorded(id(&reason)),
+                Standing::Withheld(reason) => recording_format::Standing::Withheld(id(&reason)),
+            }
+        });
+        let state = held.state(index).expect("the declared table");
+        if let Some(standing) = standing {
+            state.standing(standing);
+        }
+        for ordinal in 0..truth.keys.len() {
+            let key = truth.keys[ordinal];
+            let at = |field: Field| truth.points[&field][ordinal].iter().find(|(when, _)| *when == hour).map(|(_, cell)| cell.clone());
+            match at(Field::Alive) {
+                Some(Cell::Absent) => {
+                    if let Some(held) = state.ordinal(key) {
+                        state.died(held);
+                    }
+                    continue;
+                }
+                Some(_) => {
+                    state.born(key);
+                }
+                None => {}
+            }
+            let Some(held) = state.ordinal(key) else { continue };
+            if !state.is_alive(held) {
+                continue;
+            }
+            for field in 0..kinds.len() as u16 {
+                if let Some(cell) = at(Field::Value(field))
+                    && let Some(cell) = written(&cell)
+                {
+                    state.set(held, field, cell);
+                }
+            }
+            if let Some(Cell::Value(Scalar::Bool(read))) = at(Field::Read) {
+                state.read(held, read);
+            }
+        }
+        writer.end_hour(run, hour).expect("an hour ends");
+        if hour % 700 == 0 {
+            writer.commit().expect("a commit");
+        }
+    }
+    writer.finish_run(run).expect("the run finishes");
+    let bytes = writer.into_sink();
+    let reader = Reader::open(Arc::new(bytes), Limits::ASSIGNED).expect("the reader opens the format's own file");
+    let line = reader.line(0, &Choices::default()).expect("the one session's line");
+    let generation = Generation::new(0);
+    let mut probe = Rng::new(52);
+    for _ in 0..300 {
+        let hour = probe.hour(first, last);
+        let at = reader_at(&reader, &line, hour);
+        let mut batch = reader.batch(&generation);
+        let slots: Vec<_> = (0..kinds.len() as u16).map(|field| batch.column(&at, column(table, Field::Value(field)), Keys::All)).collect();
+        let alive = batch.alive(&at, table, Keys::All);
+        let mut answers = batch.run(None);
+        for (field, slot) in slots.into_iter().enumerate() {
+            let got = answers.take(slot).expect("a column of the written file");
+            assert_eq!(got.standing, truth.standing_at(hour), "hour {hour} standing");
+            for &key in &truth.keys {
+                assert_eq!(got.values.get(key).into_owned(), expected_cell(&truth, Field::Value(field as u16), key, hour), "hour {hour} key {key} field {field}");
+            }
+        }
+        if values(&truth.standing_at(hour)) {
+            let alive = answers.take(alive).expect("alive keys of the written file");
+            let got: BTreeSet<Key> = alive.keys.iter().map(|(key, _)| key).collect();
+            let want: BTreeSet<Key> = (0..truth.keys.len()).filter(|&ordinal| truth.alive(ordinal, hour)).map(|ordinal| truth.keys[ordinal]).collect();
+            assert_eq!(got, want, "hour {hour} alive keys");
+        }
+    }
+}
