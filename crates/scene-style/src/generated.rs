@@ -3934,6 +3934,8 @@ pub struct ChromeStyle {
     pub battle_retry_width: f32,
     pub battle_retry_height: f32,
     pub battle_scroll_step: f32,
+    pub game_follow_width: f32,
+    pub game_notes_height: f32,
 }
 
 impl ChromeStyle {
@@ -4384,6 +4386,8 @@ impl ChromeStyle {
             battle_retry_width: scale.px(96.0),
             battle_retry_height: scale.px(28.0),
             battle_scroll_step: scale.px(36.0),
+            game_follow_width: scale.px(72.0),
+            game_notes_height: scale.px(24.0),
         }
     }
 }
