@@ -1,8 +1,9 @@
 use super::{
-    ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion,
+    ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRegion,
     GameWindowRender, GameWindowRequest, GameWindowScroll, GameWindowScrollControl,
-    GameWindowTooltip, Prepared, RenderParams, SETTLE_TICK, STEADY_TICK, Service, SharedInterface,
-    WindowCacheKey, blank, container_holder,
+    GameWindowTooltip, Made, NO_FRAMES, Prepared, RenderParams, SETTLE_TICK, STEADY_TICK, Service, SharedInterface,
+    Wanted, WindowCacheKey, blank, container_holder,
+    facts::{Art, Facts, View, Window, context_of, request_of, subject_of},
     equipment_designer::{
         RenderContext, compute_read_hour, designer_database, script_tables, witnessed_rows,
         witnessed_single_key,
@@ -4221,6 +4222,22 @@ pub fn render_data(
     admitted_gen: Option<(u64, u64)>,
     cancel: &AtomicBool,
 ) -> Result<GameWindowRender, GameWindowError> {
+    made_data(service, layers, content, key, data, text, (sub_view, scale, scroll), admitted_gen, cancel, Wanted::Bitmap)?.bitmap()
+}
+
+#[expect(clippy::too_many_arguments, reason = "window render entry mirrors the host's request parts and which output is wanted")]
+fn made_data(
+    service: &Service,
+    layers: &ResolvedLayers,
+    content: Option<&Arc<ResolvedContent>>,
+    key: WindowCacheKey,
+    data: OrganisationViewData,
+    text: (&DecodedFrame, &Result<Arc<ScriptedContent>, String>),
+    (sub_view, scale, scroll): (SubView, f32, &BTreeMap<String, f32>),
+    admitted_gen: Option<(u64, u64)>,
+    cancel: &AtomicBool,
+    wanted: Wanted,
+) -> Result<Made, GameWindowError> {
     let (frame, scripted) = text;
     let window_name = sub_view.window_name();
     let catalog = trait_catalog(layers);
@@ -4252,7 +4269,8 @@ pub fn render_data(
         force_pow2_textures: key.force_pow2_textures,
     };
 
-    service.render_composed_from_layers(
+    service.made_from_layers(
+        wanted,
         key,
         layers,
         RenderParams {
@@ -4538,12 +4556,34 @@ pub fn render_data(
     )
 }
 
-pub fn render(
+pub const SUBJECT: &str = "mio:";
+
+pub struct Organisation;
+
+pub const ORGANISATION: Organisation = Organisation;
+
+impl Window for Organisation {
+    fn compose(&self, service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+        let organisation = subject_of(facts, SUBJECT, "military industrial organisation")?;
+        compose(service, context_of(service, art, facts)?, request_of(facts, view, serde_json::json!({ "organisation": organisation })), cancel)
+    }
+}
+
+pub fn render(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<GameWindowRender, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Bitmap)?.bitmap()
+}
+
+pub fn compose(service: &Service, ctx: RenderContext<'_>, request: GameWindowRequest, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
+    made(service, ctx, request, cancel, Wanted::Panel)?.panel()
+}
+
+fn made(
     service: &Service,
     ctx: RenderContext<'_>,
     request: GameWindowRequest,
     cancel: &AtomicBool,
-) -> Result<GameWindowRender, GameWindowError> {
+    wanted: Wanted,
+) -> Result<Made, GameWindowError> {
     let RenderContext {
         source,
         frames,
@@ -4555,6 +4595,7 @@ pub fn render(
         decode,
         admitted_gen,
         mut extra_warnings,
+        intelligence: _,
     } = ctx;
     let sub_view = SubView::from_request(request.sub_view.as_deref())?;
     let target: Target = serde_json::from_value(request.target.clone()).map_err(|error| {
@@ -4572,9 +4613,10 @@ pub fn render(
         GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id))
     })?;
 
-    let frame = match frames {
-        Some(frames) => service.frame_through(frames, &request, admitted_gen, branch_id, sub_view.required_tables())?,
-        None => service.frame_at(
+    let frame = match (frames, source) {
+        (Some(frames), _) => service.frame_through(frames, &request, admitted_gen, branch_id, sub_view.required_tables())?,
+        (None, None) => return Err(GameWindowError::refused(NO_FRAMES)),
+        (None, Some(source)) => service.frame_at(
             source.replay_ref(),
             &request,
             admitted_gen,
@@ -4718,17 +4760,16 @@ pub fn render(
         window: sub_view.window_name().to_owned(),
     };
     let scripted = cached_scripted_content(layers, content, language);
-    render_data(
+    made_data(
         service,
         layers,
         Some(content),
         key,
         data,
         (&frame, &scripted),
-        sub_view,
-        request.scale,
-        &request.scroll,
+        (sub_view, request.scale, &request.scroll),
         Some(admitted_gen),
         cancel,
+        wanted,
     )
 }

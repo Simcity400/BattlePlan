@@ -218,13 +218,26 @@ pub fn resolve_sinking(
     Ok(SinkingResolution { summary: Some(summary), linked, retryable: false })
 }
 
-pub fn read_log(store: &std::sync::Mutex<dashboard_engine::store::Store>, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
+pub enum Logs {
+    Store(std::sync::Arc<std::sync::Mutex<dashboard_engine::store::Store>>),
+    Live(std::sync::Arc<dashboard_engine::Live>),
+}
+
+pub const NO_ANSWER: &str = "The recording gave no answer for this battle's log";
+
+pub fn read_log(logs: &Logs, descriptor: &'static dataset::Descriptor, hour: i32, ask: Ask) -> Result<Page, String> {
     use dashboard_engine::store::Read as _;
     let instance = descriptor.instance(descriptor.defaults());
     let limit = ask.limit;
     let log = views::LogAsk { offset: u32::try_from(ask.offset).unwrap_or(u32::MAX), limit, filter: ask.filter };
     let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: Some(views::Scope { trailing: None, px: 0, zoom: None, log: Some(log) }) };
-    let delivery = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read(&instance, &request);
+    let delivery = match logs {
+        Logs::Store(store) => store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read(&instance, &request),
+        Logs::Live(live) => {
+            let wanted = dashboard_engine::Wanted::of([request.serial]);
+            live.deliver(&[(instance, request)], &wanted).into_iter().next().ok_or(NO_ANSWER)?
+        }
+    };
     match delivery.found {
         dashboard_engine::Found::Reading { content: dashboard_engine::Content::Window(slice), .. } => match &slice.window.base {
             views::window::Base::Log(page) => Ok((**page).clone()),
@@ -1442,6 +1455,29 @@ mod tests {
             as_of_hour: 200,
             playback_span: HourSpan::new(100, 131),
             initial_hour: 100,
+        }
+    }
+
+    #[test]
+    fn a_battle_log_of_a_recording_in_the_new_format_is_read_through_its_branchs_reader() {
+        struct Folder(std::path::PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let folder = Folder(std::env::temp_dir().join(format!("bp-battle-logs-{}", std::process::id())));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let path = folder.0.join("native.battleplan");
+        dashboard_base::test_fixtures::bakeable_native_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        let opened = crate::native::Native::open(&path, crate::native::campaign(&path).unwrap(), &app_state::session::Joins::new()).unwrap();
+        let branch = opened.recording.branches[0].id;
+        let logs = Logs::Live(opened.native.live(branch).unwrap());
+        for kind in [BattleKind::Land, BattleKind::Naval] {
+            let page = read_log(&logs, links(kind), 10, Ask { offset: 0, limit: 50, filter: None }).unwrap_or_else(|why| panic!("{kind:?}: the battle log is read through the reader: {why}"));
+            assert_eq!((page.hour, page.total, page.rows.len()), (10, 0, 0), "{kind:?}: the campaign records no battle");
+            let gaps = format!("{:?}", page.gaps);
+            assert!(gaps.contains("not available") && gaps.contains("first: 0, last: 10"), "{kind:?}: hours without recorded combats are named, never an empty log: {gaps}");
         }
     }
 

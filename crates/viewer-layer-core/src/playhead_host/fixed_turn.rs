@@ -1,10 +1,10 @@
-use super::{LayerParts, MapSide, OverlayStep, Overlaying, PlaybackProducts, hand_naval, reads_held};
+use super::{LayerParts, MapSide, OverlayStep, PlaybackProducts, hand_naval, reads_held};
 use crate::layers::{Installs, Settling, Upstream, UploadReceipt};
 use replay_data::{BranchId, Hour};
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
 };
 use viewer_runtime::frame_budget::{TurnAllowance, begin_fixed};
 
@@ -420,9 +420,10 @@ impl<P: PlaybackProducts> MapSide<P> {
         required_layers: Vec<String>,
         require_overlay: bool,
     ) -> io::Result<FixedTurnTrace> {
+        let Some(entry) = self.feed.entry() else { return Err(io::Error::new(io::ErrorKind::Unsupported, super::NO_FIXED_TURN)) };
+        entry.playhead.pause();
+        entry.playhead.seek(hour);
         self.set_branch(branch);
-        self.entry.playhead.pause();
-        self.entry.playhead.seek(hour);
         let layer_count = self.layers.len().max(1) as u32;
         let allowance = TurnAllowance {
             replay_advances: 64,
@@ -464,17 +465,21 @@ impl<P: PlaybackProducts> MapSide<P> {
         request: &FixedTurnRequest,
         installers: &mut [Box<dyn Installs>],
     ) -> io::Result<FixedTurnTrace> {
+        if self.feed.entry().is_none() {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, super::NO_FIXED_TURN));
+        }
         let _fixed_guard = begin_fixed(request.allowance);
         self.fixed_turn.ensure_len(self.layers.len());
-        let was_blocking = self.consumer.set_blocking(true);
+        let was_blocking = self.feed.set_blocking(true);
         let result = self.run_fixed_turn(request, installers);
-        self.consumer.set_blocking(was_blocking);
+        self.feed.set_blocking(was_blocking);
         result
     }
 
     fn drain_consumer_up_to(&mut self, clamped: Hour, superseded: &mut u64) -> usize {
-        let taken = self.consumer.take(clamped, &mut self.taken);
-        let epoch = self.entry.playhead.epoch();
+        let super::Feed::Playhead { entry, consumer, .. } = &mut self.feed else { return 0 };
+        let taken = consumer.take(clamped, &mut self.taken);
+        let epoch = entry.playhead.epoch();
         let before_retain = self.pending.len();
         self.pending.retain(|step| step.epoch() == epoch);
         *superseded += (before_retain - self.pending.len()) as u64;
@@ -489,17 +494,19 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
     fn wait_playhead_for_fixed_turn(&mut self, target_hour: Hour, superseded: &mut u64) -> io::Result<()> {
-        let clamped = self.entry.playhead.timeline().clamp(target_hour);
+        let Some(entry) = self.feed.entry().map(Arc::clone) else { return Err(io::Error::new(io::ErrorKind::Unsupported, super::NO_FIXED_TURN)) };
+        let clamped = entry.playhead.timeline().clamp(target_hour);
         let _ = self.whole_progress().try_recv();
-        self.consumer.advance(clamped);
+        if let super::Feed::Playhead { consumer, .. } = &self.feed {
+            consumer.advance(clamped);
+        }
         loop {
             let _ = self.whole_progress().try_recv();
-            if let Some(error) = self.entry.playhead.error() {
+            if let Some(error) = entry.playhead.error() {
                 return Err(io::Error::other(format!("The playhead stopped: {error}")));
             }
-            let epoch = self.entry.playhead.epoch();
-            let newest_reached = self
-                .entry
+            let epoch = entry.playhead.epoch();
+            let newest_reached = entry
                 .playhead
                 .newest()
                 .is_some_and(|newest| newest >= clamped);
@@ -513,7 +520,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 return Ok(());
             }
             if taken > 0 {
-                self.entry.playhead.wake_waiters();
+                entry.playhead.wake_waiters();
                 continue;
             }
             self.whole_progress()

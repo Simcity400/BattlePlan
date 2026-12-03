@@ -4,7 +4,7 @@ use viewer_layers_counters::{air_mission_counters, base_counters, counters, gun_
 use viewer_layers_forces::{aircraft, convoys, intel_icons, orders, ships, units as ground_units};
 use viewer_layers_infrastructure::{buildings, intel, radar, rails, snow, sounds, strikes, trains};
 use viewer_layers_political::{labels, map_text, mode_fills, names, naval, occupation_marks, political, resource_icons};
-use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, OrdersPolicy, PlaybackProducts, Side, at_hour::{Composer, Reading}, combat::Asking, engaged_form::EngagedForm, keep_registered, open, open_private, settings, units, views::{self, RowsFrom}}};
+use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, MapClock, OrdersPolicy, PlaybackProducts, Side, at_hour::{Composer, HourTables, Reading}, combat::Asking, engaged_form::EngagedForm, feed::ReaderClock, keep_registered, open, open_private, settings, units, views::{self, RowsFrom}}};
 use crate::{document::Content, overlay::{Ask, Made, Overlay}};
 use replay_data::Hour;
 use std::{io, sync::Arc};
@@ -57,9 +57,14 @@ pub fn for_document_private(document: &crate::document::Document, at: Option<At>
     ForMap::of(document, at).made(true, OrdersPolicy::MayLag)
 }
 
+enum Source {
+    Replay(Arc<replay::campaign::Replay>),
+    Reader(Arc<crate::on_reader::OnReader>),
+}
+
 pub struct ForMap {
     content: Arc<crate::document::Content>,
-    replay: Arc<replay::campaign::Replay>,
+    source: Source,
     branch: replay_data::BranchId,
     hour: Hour,
     at: Option<At>,
@@ -70,7 +75,10 @@ impl ForMap {
     pub fn of(document: &crate::document::Document, at: Option<At>) -> Self {
         Self {
             content: Arc::clone(&document.content),
-            replay: document.playback.replay_handle(),
+            source: match document.playback.recording() {
+                crate::on_reader::Held::Replay(replay) => Source::Replay(Arc::clone(replay)),
+                crate::on_reader::Held::Reader(on) => Source::Reader(Arc::clone(on)),
+            },
             branch: at.map_or_else(|| document.playback.branch(), |at| at.branch),
             hour: at.map_or_else(|| document.playback.hour(), |at| at.hour),
             at,
@@ -79,7 +87,11 @@ impl ForMap {
     }
 
     fn made(self, private: bool, policy: OrdersPolicy) -> io::Result<MapSide> {
-        let Self { content: document, replay, branch: recording, hour, at, weather } = self;
+        let Self { content: document, source, branch: recording, hour, at, weather } = self;
+        let replay = match source {
+            Source::Replay(replay) => replay,
+            Source::Reader(on) => return on_reader(&document, &on, weather, recording, hour, at, policy),
+        };
         let units = units::of(&replay, recording)?;
         let engaged = crate::engaged_index::lanes::shared(&replay, &units, recording, &viewer_foundation::perspective::Country::Recorded)?;
         let entry = if private {
@@ -100,6 +112,27 @@ impl ForMap {
         }
         Ok(side)
     }
+}
+
+pub fn reading_of(on: &crate::on_reader::OnReader, branch: replay_data::BranchId) -> io::Result<Reading> {
+    let line = on.line(branch).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("branch {branch} is not one of this recording's histories")))?;
+    let kinds: Vec<Vec<replay_columnar::state::Kind>> = replay_data::rows::TableId::ALL.iter().map(|table| replay_recording::column_kind::columns(table.schema()).unwrap_or_default()).collect();
+    Ok(Reading::new(on.reader().clone(), line, Arc::new(kinds), Some(on.recorded().capture_mode)))
+}
+
+fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: Box<dyn Layer>, branch: replay_data::BranchId, hour: Hour, at: Option<At>, policy: OrdersPolicy) -> io::Result<MapSide> {
+    let tables: HourTables = reading_of(on, branch)?.tables();
+    let engaged = EngagedForm::of(tables.reader());
+    let history = engaged.as_ref().map(|form| Arc::clone(form.history()));
+    let layers = layers(document, weather, RowsFrom::from(tables.reading()), branch, history, policy)?;
+    let (first, last) = on.range(branch).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("branch {branch} holds no recorded hour")))?;
+    let clock = Arc::new(ReaderClock::new(first, last, at.map_or(hour, |at| at.hour)));
+    let mut side = MapSide::on_reader(Arc::clone(&clock), tables, branch, engaged, layers, View::default(), policy)?;
+    side.set_sight(Arc::clone(document));
+    side.set_overlay(Box::new(Overlay::new(Arc::clone(document))));
+    let (position, playing, speed) = at.map_or((f64::from(hour), false, 0.0), |at| (f64::from(at.hour) + at.fraction, at.playing, at.speed));
+    clock.follow(position, playing, speed, std::time::Instant::now(), true);
+    Ok(side)
 }
 
 pub fn composer(document: &crate::document::Document, reading: Reading, branch: replay_data::BranchId, policy: OrdersPolicy) -> io::Result<Composer> {

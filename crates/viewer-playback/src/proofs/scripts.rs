@@ -54,7 +54,7 @@ impl Line {
             return Ok(());
         }
         let ours = document.hour()?.vision(&perspective::Choice::default())?.ours();
-        let today: Arc<DecodedFrame> = match document.playback.replay().seek_selected(document.playback.branch(), hour, None)? {
+        let today: Arc<DecodedFrame> = match document.playback.older_format()?.seek_selected(document.playback.branch(), hour, None)? {
             SeekResult::Frame(frame) => Arc::new(*frame),
             SeekResult::Gap { reason, .. } => return Err(io::Error::other(format!("Today's reader finds a gap at {hour}: {reason}"))),
         };

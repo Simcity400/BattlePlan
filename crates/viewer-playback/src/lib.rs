@@ -13,6 +13,7 @@ pub mod map_icons;
 pub mod map_open;
 pub mod map_source;
 pub mod map_views;
+pub mod on_reader;
 pub mod overlay;
 pub mod perf_log;
 pub mod playback;

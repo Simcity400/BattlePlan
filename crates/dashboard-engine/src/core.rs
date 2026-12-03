@@ -36,6 +36,12 @@ pub struct Request {
 pub struct Wanted(Arc<Mutex<HashSet<u64>>>);
 
 impl Wanted {
+    pub fn of(serials: impl IntoIterator<Item = u64>) -> Self {
+        let wanted = Self::default();
+        wanted.set(serials);
+        wanted
+    }
+
     pub fn wants(&self, request: &Request) -> bool {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).contains(&request.serial)
     }

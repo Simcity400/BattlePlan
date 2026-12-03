@@ -55,7 +55,7 @@ pub(crate) struct DumpHead {
 }
 
 pub(crate) fn open(document: &Document) -> io::Result<DumpHead> {
-    let units = playhead_host::units::of(document.playback.replay(), document.playback.branch())?;
+    let units = playhead_host::units::of(document.playback.older_format()?, document.playback.branch())?;
     let name = units.name.clone();
     let entry = playhead_host::open(units, playhead_host::settings())?;
     entry.set_capture(document.capture_mode());
@@ -121,7 +121,7 @@ impl DumpHead {
     }
 
     pub(crate) fn lines(&self) -> Vec<String> {
-        let (now, peak, _) = self.side.entry().playhead().held();
+        let (now, peak, _) = self.side.playhead_entry().map(|entry| entry.playhead().held()).unwrap_or_default();
         let held = self.side.views().held();
         let megabytes = |bytes: usize| bytes as f64 / 1e6;
         vec![
