@@ -436,8 +436,9 @@ fn records_chunk(records: &Records, runs: &[RunEntry]) -> io::Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
-fn forms() -> Box<dyn Forms> {
-    Box::new(recorder_forms::RecordedForms::recorder())
+fn forms(pack: Option<&Arc<Vec<u8>>>, identity: Option<&Identity>) -> Box<dyn Forms> {
+    let withheld = identity.and_then(|identity| recording_facts::unverified(identity, [identity]));
+    Box::new(recorder_forms::RecordedForms::new(recording_facts::facts(pack.map(|pack| (SESSION_FACTS_FORMAT, Arc::clone(pack))), identity, withheld.as_deref())))
 }
 
 fn hour_settings(mode: CaptureMode) -> io::Result<HourSettings> {
@@ -678,6 +679,7 @@ pub struct LiveWriter {
     spent: Spent,
     saved: Option<Revision>,
     defined: bool,
+    pack: Option<Arc<Vec<u8>>>,
 }
 
 impl LiveWriter {
@@ -720,6 +722,7 @@ impl LiveWriter {
             spent: Spent::default(),
             saved: None,
             defined: false,
+            pack: None,
         };
         match fs::metadata(path) {
             Ok(_) => writer.take_up()?,
@@ -836,10 +839,12 @@ impl LiveWriter {
             self.finished = cursor.finished;
         }
         if let Some((_, pack)) = recording.fact(SESSION_FACTS)? {
+            let pack = Arc::new(pack);
+            self.pack = Some(Arc::clone(&pack));
             if !self.writers.wanted().is_empty() {
                 let _label = label("definitions");
                 match self.known.sessions.last() {
-                    Some(session) => self.writers.define_from(&Facts::held(Arc::new(pack)), &session.identity),
+                    Some(session) => self.writers.define_from(&Facts::held(pack), &session.identity),
                     None => self.writers.define(Definitions::absent("the recording's game facts name no session")),
                 }
             }
@@ -854,7 +859,7 @@ impl LiveWriter {
             None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
         let taken = revision_of(recording.revision());
-        let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, forms())?;
+        let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, forms(self.pack.as_ref(), self.known.sessions.last().map(|session| &session.identity)))?;
         let ResumeState { source, capture, at, saved, identity, campaign: _, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
         let mut refused = None;
         let saved = match saved {
@@ -1303,7 +1308,7 @@ impl LiveWriter {
 
     fn hour(&mut self, witness: Option<Witness>, manifest: &[u8], sections: Sections<'_>, host: &mut dyn Host) -> io::Result<Taken> {
         let run = self.run.ok_or_else(|| invalid("An hour needs a run under way"))?;
-        if !run.skipped && !self.defined && !self.known.facts && !self.writers.wanted().is_empty() && host.facts_packing() {
+        if !run.skipped && !self.defined && !self.known.facts && host.facts_packing() {
             return Ok(Taken::AwaitsFacts);
         }
         if let Some(witness) = witness {
@@ -1402,7 +1407,6 @@ impl LiveWriter {
         if run.first_hour < start.first_hour {
             return Err(invalid("frame precedes its branch start"));
         }
-        self.file()?;
         self.begin_store_run(run.first_hour);
         self.writers.start_run();
         self.run.as_mut().expect("a run under way").started = true;
@@ -1410,6 +1414,7 @@ impl LiveWriter {
     }
 
     fn begin_file_run(&mut self, run: Run) -> io::Result<()> {
+        self.file()?;
         let start = self.known.branches.get(&run.branch).cloned().ok_or_else(|| invalid("A run's branch has no start among its capture's records"))?;
         let reason = match self.last_branch {
             None => StartReason::Start,
@@ -1499,8 +1504,9 @@ impl LiveWriter {
 
     fn file(&mut self) -> io::Result<&mut HourWriter<FileSink>> {
         if self.file.is_none() {
+            let forms = forms(self.pack.as_ref(), self.session().ok().map(|session| &session.identity));
             let file = super::writer::open_for_writing(held().create_new(true), &self.path)?;
-            let writer = HourWriter::create(FileSink::new(file)?, self.settings()?, forms())?;
+            let writer = HourWriter::create(FileSink::new(file)?, self.settings()?, forms)?;
             self.file = Some(writer);
         }
         Ok(self.file.as_mut().expect("created"))
@@ -1590,14 +1596,11 @@ impl LiveWriter {
     }
 
     fn take_facts(&mut self, host: &mut dyn Host) -> io::Result<()> {
-        if self.writers.wanted().is_empty() {
-            self.defined = true;
-            return Ok(());
-        }
         let identity = self.session()?.identity.clone();
         if let Some(pack) = given_facts(host, &identity) {
             self.put_facts(pack)?;
         }
+        self.defined |= self.writers.wanted().is_empty();
         Ok(())
     }
 
@@ -1616,6 +1619,7 @@ impl LiveWriter {
             }
         };
         let pack = Arc::new(pack);
+        self.pack = Some(Arc::clone(&pack));
         if !self.defined {
             let _label = label("definitions");
             self.writers.define_from(&Facts::held(Arc::clone(&pack)), &identity);

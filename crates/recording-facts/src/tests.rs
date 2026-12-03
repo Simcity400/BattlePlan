@@ -145,7 +145,7 @@ fn a_part_the_pack_does_not_hold_is_unavailable_with_its_reason_never_empty() {
     let unread = broken.definitions.idea("zz_idea").expect_err("an unreadable pack gives no definition");
     assert!(unread.contains("cannot be read"), "{unread}");
     assert_eq!(broken.definitions.sprite("GFX_zz_any"), Err(NO_DEFINITIONS.to_owned()), "a definition not yet read from this format is refused by name");
-    let folder = broken.definitions.technology_details("zz_tech", None).expect_err("a technology's folder is refused");
-    assert_eq!(folder, crate::definitions::NO_TECHNOLOGY_DETAILS);
+    let folder = broken.definitions.technology_details("zz_tech", None).expect_err("an unreadable pack gives no technology");
+    assert!(folder.contains("cannot be read"), "{folder}");
 }
 

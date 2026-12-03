@@ -21,6 +21,9 @@ mod identity_tests;
 mod present_tests;
 
 #[cfg(test)]
+mod recorder_facts_tests;
+
+#[cfg(test)]
 mod review_tests;
 
 #[cfg(test)]

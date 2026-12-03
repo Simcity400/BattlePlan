@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU32, Ordering as Counted};
 use std::time::{Duration, Instant};
 
 use bake::shapes::{HistoryState, Hours, LogState, OpenRun};
-use dataset::definitions::Definitions;
 use dataset::level::{bucket_of, bucket_start};
 use dataset::stream::Kind;
 use dataset::stream_replay::HistoryReplay;
@@ -122,7 +121,7 @@ fn dual(plan: &Plan, seed: u64, carried: bool) -> Dual {
 }
 
 fn dual_covering(plan: &Plan, covering: &Covering, carried: bool) -> Dual {
-    dual_with(plan, covering, carried, Box::new(RecordedForms::new(Arc::new(Definitions::default()))))
+    dual_with(plan, covering, carried, Box::new(RecordedForms::new(Facts::default())))
 }
 
 fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn recording_writer::Forms>) -> Dual {
