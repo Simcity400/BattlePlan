@@ -61,14 +61,14 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let unread = one(2, &[("a", known(5)), ("b", Value::NotRecorded(reason("Fleet unread")))], None, false);
     let declared = || Some(reason("Army not read"));
     let is_partial = |p: &widget_core::Panel<TableFamily>| match shown_in(p, "a", "v") {
-        Some(Shown::Partial) => Ok(()),
+        Some(Shown::Exact) => Ok(()),
         other => Err(format!("a's value shown as {other:?}")),
     };
     let withheld = |p: &widget_core::Panel<TableFamily>| {
         let d = p.drawn();
-        let ranking = d.iter().any(|x| x.fact == "ranking" && x.shown == Shown::Withheld);
+        let dashed = d.iter().any(|x| x.fact == "rank" && x.shown == Shown::Withheld);
         let exact = d.iter().any(|x| x.fact == "rank" && x.shown == Shown::Exact);
-        if ranking && !exact { Ok(()) } else { Err(format!("{d:?}")) }
+        if dashed && !exact { Ok(()) } else { Err(format!("{d:?}")) }
     };
     let missing_after_reverse = |p: &widget_core::Panel<TableFamily>| match (shown_in(p, "a", "w"), shown_in(p, "b", "w")) {
         (Some(Shown::Missing), Some(Shown::Missing)) => Ok(()),
@@ -79,7 +79,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         other => Err(format!("ranks shown as {other:?}")),
     };
     let facts = [
-        Expected { name: "a reading that becomes partial is reported partial", steps: vec![step(read.clone()), step(became_partial)], holds: &is_partial },
+        Expected { name: "a reading that becomes partial is a plain number", steps: vec![step(read.clone()), step(became_partial)], holds: &is_partial },
         Expected { name: "an unread contender arriving withholds every rank", steps: vec![step(read.clone()), step(unread.clone())], holds: &withheld },
         Expected { name: "the contender read again ranks every row", steps: vec![step(unread), step(read)], holds: &ranked },
         Expected {
@@ -92,14 +92,14 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
 }
 
 #[test]
-fn every_state_the_reading_reports_changes_the_scene() {
+fn every_missing_state_the_reading_reports_changes_the_scene_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let at = |v: Value| one(1, &[("a", v)], None, false);
     let exact = draw(&kit, &at(known(5)), None, &TableState::default(), body(700.0, 300.0));
     let five = Fixed::integer(5);
     let states = [
-        (Value::partial(five, reason("Ports unread"), Bound::Partial), Shown::Partial),
-        (Value::partial(five, reason("Ports unread"), Bound::AtLeast), Shown::AtLeast),
+        (Value::partial(five, reason("Ports unread"), Bound::Partial), Shown::Exact),
+        (Value::partial(five, reason("Ports unread"), Bound::AtLeast), Shown::Exact),
         (Value::NotRecorded(reason("Fleet unread")), Shown::Missing),
         (Value::Pending(reason("Fleet loading")), Shown::Missing),
         (Value::NotApplicable(reason("No fleet")), Shown::Withheld),
@@ -109,7 +109,13 @@ fn every_state_the_reading_reports_changes_the_scene() {
         let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
         let got = TableFamily::drawn(&m, &d.layout).into_iter().find(|x| &*x.subject == "a" && x.fact == "v").map(|x| x.shown);
         assert_eq!(got, Some(want), "{value:?}");
-        assert_ne!(d.patch, exact.patch, "{value:?} is reported as {want:?} but draws what the exact 5 draws");
+        if matches!(value, Value::Partial { bound: Bound::AtLeast, .. }) {
+            assert!(d.layout.order.unranked.is_some(), "{value:?} contends for its rank, so the rank is a dash and the figure stays plain");
+        } else if want == Shown::Exact {
+            assert_eq!(d.patch, exact.patch, "{value:?} is a plain number and draws what the exact 5 draws");
+        } else {
+            assert_ne!(d.patch, exact.patch, "{value:?} is reported as {want:?} but draws what the exact 5 draws");
+        }
     }
     let mk = |text: TextValue, flags: Option<Reason>| {
         let mut t = TableBuilder::new(1);
@@ -128,7 +134,7 @@ fn every_state_the_reading_reports_changes_the_scene() {
     for (m, fact) in [(partial_text, "t"), (partial_list, "f")] {
         let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
         let got = TableFamily::drawn(&m, &d.layout).into_iter().find(|x| &*x.subject == "a" && x.fact == fact).map(|x| x.shown);
-        assert_eq!(got, Some(Shown::Partial), "{fact}");
-        assert_ne!(d.patch, plain.patch, "{fact} is reported partial but draws what the exact one draws");
+        assert_eq!(got, Some(Shown::Exact), "{fact}");
+        assert_eq!(d.patch, plain.patch, "{fact} is partial in the data and draws exactly what the plain one draws");
     }
 }

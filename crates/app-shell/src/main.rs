@@ -1,7 +1,11 @@
+#![windows_subsystem = "windows"]
+
+use std::ffi::OsString;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use app_shell::args::{self, Args};
+use app_shell::args::{self, Args, Asked};
+use app_shell::console::{self, Stream};
 use app_shell::shell::{Folders, Gpu, Overrides, Shell};
 
 #[global_allocator]
@@ -31,10 +35,11 @@ fn disjoint(args: &Args, chosen: &platform::Folders) -> Result<(Vec<std::path::P
     Ok((roots, set_aside))
 }
 
-fn folders(args: &Args) -> Result<(Folders, app_state::settings::Folders), String> {
-    let chosen = args::folders(args);
+fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
     let (roots, set_aside) = disjoint(args, &chosen)?;
-    app_shell::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
+    if args.headless {
+        app_shell::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
+    }
     let entered = platform::enter(chosen).map_err(|error| error.to_string())?;
     shader_pipeline::cache::persist_in(entered);
     let data = entered.cache().map_err(|error| error.to_string())?;
@@ -61,12 +66,39 @@ fn overrides(args: &Args, set_aside: app_state::settings::Folders) -> Overrides 
     Overrides { game: args.game.clone(), user: args.user.clone(), library: args.library.clone(), launch: args.recording.clone(), set_aside }
 }
 
+fn hand_off(running: app_shell::instance::Running, args: &Args) -> Result<(), String> {
+    let arrival = match &args.recording {
+        Some(path) => app_shell::instance::Arrival::Open(args::resolved(path)?),
+        None => app_shell::instance::Arrival::Activate,
+    };
+    running.hand_off(&arrival, app_shell::instance::ACKNOWLEDGE_WITHIN)
+}
+
+#[cfg(windows)]
+fn start_recorder(chosen: &platform::Folders) {
+    if let Err(refusal) = app_shell::recorder_launch::start_with_replay(chosen) {
+        eprintln!("battleplan: {refusal}");
+        std::thread::spawn(move || console::alert(&refusal));
+    }
+}
+
 fn run(args: Args) -> Result<(), String> {
     #[cfg(windows)]
     if !args.headless && app_update::refused_during_setup(app_update::app_name()) {
         return Ok(());
     }
-    let (folders, set_aside) = folders(&args)?;
+    let chosen = args::folders(&args);
+    let owner = if args.headless {
+        None
+    } else {
+        match app_shell::instance::claim(&chosen.config().map_err(|error| error.to_string())?)? {
+            app_shell::instance::Claimed::Running(running) => return hand_off(running, &args),
+            app_shell::instance::Claimed::Owner(owner) => Some(owner),
+        }
+    };
+    #[cfg(windows)]
+    let recorder_folders = chosen.clone();
+    let (folders, set_aside) = folders(&args, chosen)?;
     let overrides = overrides(&args, set_aside);
     let size = args.size.unwrap_or(DEFAULT_SIZE);
     viewer_runtime::parallel::name_shared_pool();
@@ -86,6 +118,9 @@ fn run(args: Args) -> Result<(), String> {
         let frames = std::thread::Builder::new().name("battleplan frames".into()).stack_size(app_shell::window::FRAME_STACK).spawn(headless).map_err(|error| error.to_string())?;
         return frames.join().map_err(|_| "The headless run stopped unexpectedly.".to_owned())?;
     }
+    let arrivals = owner.map(app_shell::instance::Owner::serve);
+    #[cfg(windows)]
+    start_recorder(&recorder_folders);
     let build: app_shell::window::Build = Box::new(move |gpu, size, scale, wake: Arc<dyn Fn() + Send + Sync>| Shell::new(gpu, folders, &overrides, size, scale, wake));
     let script = match &args.script {
         Some(path) => {
@@ -94,31 +129,56 @@ fn run(args: Args) -> Result<(), String> {
         }
         None => Vec::new(),
     };
-    app_shell::window::run(app_shell::chrome::app_name().to_owned(), size, build, script)
+    app_shell::window::run(app_shell::chrome::app_name().to_owned(), size, build, script, arrivals)
 }
+
+type Command = fn(Vec<OsString>) -> u8;
+
+fn worker(args: Vec<OsString>) -> u8 {
+    u8::try_from(bake_app::cli::run(args)).unwrap_or(1)
+}
+
+fn data(args: Vec<OsString>) -> u8 {
+    match args.into_iter().map(OsString::into_string).collect::<Result<Vec<String>, OsString>>() {
+        Ok(args) => u8::try_from(bake_app::data::run(args)).unwrap_or(1),
+        Err(unread) => {
+            eprintln!("battleplan {}: every argument must be Unicode text, and {} is not", bake_app::data::COMMAND, unread.to_string_lossy());
+            2
+        }
+    }
+}
+
+const COMMANDS: [(&str, bool, Command); 2] = [(app_shell::bake::WORKER, false, worker), (bake_app::data::COMMAND, true, data)];
 
 fn main() -> ExitCode {
     dashboard_base::stamps::start();
-    let mut raw = std::env::args().skip(1).peekable();
-    if raw.peek().is_some_and(|arg| arg == app_shell::bake::WORKER) {
+    let mut raw = std::env::args_os().skip(1).peekable();
+    if let Some((_, console_command, command)) = raw.peek().and_then(|first| COMMANDS.into_iter().find(|(name, ..)| first == name)) {
         raw.next();
-        return ExitCode::from(u8::try_from(bake_app::cli::run(raw)).unwrap_or(1));
-    }
-    if raw.next_if(|arg| arg == bake_app::data::COMMAND).is_some() {
-        return ExitCode::from(u8::try_from(bake_app::data::run(raw)).unwrap_or(1));
+        if console_command {
+            console::attach();
+        }
+        return ExitCode::from(command(raw.collect()));
     }
     engine_heap::return_freed_memory_promptly();
     let parsed = match args::parse(raw) {
-        Ok(parsed) => parsed,
+        Ok(Asked::Run(parsed)) => *parsed,
+        Ok(Asked::Help) => {
+            console::show(Stream::Out, args::USAGE);
+            return ExitCode::SUCCESS;
+        }
         Err(why) => {
-            eprintln!("battleplan: {why}");
+            console::show(Stream::Err, &format!("battleplan: {why}"));
             return ExitCode::from(2);
         }
     };
+    if parsed.headless {
+        console::attach();
+    }
     match run(parsed) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("battleplan: {why}");
+            console::show(Stream::Err, &format!("battleplan: {why}"));
             ExitCode::FAILURE
         }
     }

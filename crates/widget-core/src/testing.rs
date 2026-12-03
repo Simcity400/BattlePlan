@@ -171,7 +171,7 @@ pub fn draw_words(list: Vec<(Record, SlotRecord)>, keep_slot: bool) -> Vec<u32> 
         out.extend(r.a.iter().chain(&r.f).chain(&r.b).map(|v| v.to_bits()));
         let slot = if keep_slot { r.slot } else { 0 };
         out.extend([r.color, r.color2, u32::from(r.kind), u32::from(r.flags), u32::from(slot), u32::from(r.clip), u32::from(r.widget)]);
-        out.extend(s.translate.iter().chain(&s.scale).chain(&s.wave).chain([&s.pad]).map(|v| v.to_bits()));
+        out.extend(s.translate.iter().chain(&s.scale).chain(&s.wave).chain([&s.phase]).map(|v| v.to_bits()));
         out.push(s.opacity.to_bits());
     }
     out
@@ -186,7 +186,7 @@ fn resolved_words(shown: &Presented) -> Vec<u32> {
         let c = usize::from(r.clip).checked_sub(1).and_then(|i| shown.clips.get(i)).copied().unwrap_or(unclipped);
         let clip = [c.x0, c.y0, c.x1, c.y1];
         out.extend(clip.iter().map(|v| v.to_bits()));
-        out.extend(s.translate.iter().chain(&s.scale).chain(&s.wave).chain([&s.pad]).map(|v| v.to_bits()));
+        out.extend(s.translate.iter().chain(&s.scale).chain(&s.wave).chain([&s.phase]).map(|v| v.to_bits()));
         out.push(s.opacity.to_bits());
     }
     out.extend([shown.fraction.to_bits(), shown.opacity.to_bits()]);
@@ -663,7 +663,7 @@ mod tests {
     use super::{MonoMeasure, Poke, poke};
     use crate::body::{Body, Subject};
     use crate::ctx::Ctx;
-    use crate::family::{Family, Input, Intent, Skeleton};
+    use crate::family::{Family, Input, Intent};
     use crate::frame::FrameContent;
     use crate::out::Out;
     use crate::panel::Panel;
@@ -677,8 +677,6 @@ mod tests {
         type Layout = ();
         type Target = u8;
         type Hover = ();
-
-        const SKELETON: Skeleton = Skeleton::Rows;
 
         fn layout(_: &(), _: Option<&()>, _: &Vec<String>, _: Rect, _: &Ctx<'_>) {}
 

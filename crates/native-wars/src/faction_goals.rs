@@ -12,7 +12,7 @@ use widget_core::{Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 
 use crate::factions::{FACTION, key, text};
 
-pub const GOAL: ColumnSpec = ColumnSpec::new(dataset::NAME.key, CellKind::Text, "The goal's name, as its definition in the recording's content gives it; a goal the content does not define, or whose name its definition cannot give, is shown by its token, marked as not named, with why").label("Goal");
+pub const GOAL: ColumnSpec = ColumnSpec::new(dataset::NAME.key, CellKind::Text, "The goal's name, as its definition in the recording's content gives it; a goal the content does not define, or whose name its definition cannot give, is not named, with why, and never shown by its token").label("Goal");
 pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "How far the held goal has come, in percent; the recording holds thousandths of a percent. A goal in the faction's completed or cancelled lists, or one with no progress measure, has none").label("Progress").unit("%").decimals(3);
 pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "The goal's state: in progress, completing, cancelling, completed or cancelled").label("State");
 pub const TERM: ColumnSpec = ColumnSpec::new("term", CellKind::Text, "The goal's term category (short, medium or long term), localised when the recording's content names it").label("Term");

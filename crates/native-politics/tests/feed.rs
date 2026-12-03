@@ -726,7 +726,7 @@ fn event_feed_view_lists_events_newest_first_with_details_countries_and_counts()
     assert!(widget_table::exact_text(&model, equipment, model.column("amount").unwrap()).contains("2.5"));
     let buildings = model.rows().position(&RowKey::from("6-7/6")).expect("the strike's building levels detail");
     assert!(widget_table::exact_text(&model, buildings, model.column("amount").unwrap()).contains("2.5"));
-    assert!(model.spec().end_note.as_deref().is_some_and(|note| note.starts_with("At least 9 events")), "{:?}", model.spec().end_note);
+    assert!(model.spec().end_note.as_deref().is_some_and(|note| note == "9 events"), "{:?}", model.spec().end_note);
     assert!(!model.spec().gaps.is_empty(), "the unread hours are placed");
 
     let chosen = DEFAULT.options([("countries".to_owned(), OptionValue::Countries(vec![Arc::from("QEL#1"), Arc::from("ZAR#0")]))]).unwrap();

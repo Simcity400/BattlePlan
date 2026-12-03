@@ -72,7 +72,7 @@ pub fn peace_table(_: &Options, page: &Page, _: &Beside<'_>, hour: i32) -> Resul
                 .text(terms, text(&cells[peace_log::TERMS]));
         }
     }
-    let shown = if page.bounded { format!("At least {} peace deals: some hours' peace settlements were not recorded", page.total) } else { format!("{} peace deals", page.total) };
+    let shown = format!("{} peace deals", page.total);
     t.end_note(&shown);
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {

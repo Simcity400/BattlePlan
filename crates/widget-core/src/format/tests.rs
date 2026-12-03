@@ -2,6 +2,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::fixed::MAX_SCALE;
+use crate::value::Bound;
 
 fn f(x: f64) -> Fixed {
     Fixed::from_f64(x).unwrap()
@@ -44,8 +45,9 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
     let missing = state(&Value::NotRecorded(reason("Unrecorded")), &Format::Integer);
     assert_eq!(
         (missing.look, missing.drawn.as_str()),
-        (Look::NotRecorded, "Not recorded")
+        (Look::NotRecorded, "\u{2014}")
     );
+    assert_eq!(missing.reason, Some(reason("Unrecorded")), "the reason is kept, typed, for the recording details");
     let not_applicable = state(
         &Value::NotApplicable(reason("Not at war")),
         &Format::Integer,
@@ -59,44 +61,39 @@ fn zero_prints_zero_and_absent_and_partial_values_carry_their_reasons() {
         &Value::partial(f(120.0), reason("Gaps excluded"), Bound::Partial),
         &Format::Integer,
     );
-    assert_eq!((part.look, part.drawn.as_str()), (Look::Partial, "120"));
+    assert_eq!((part.look, part.drawn.as_str()), (Look::Figure, "120"), "a partial figure is a plain number");
     assert_eq!(part.reason, Some(reason("Gaps excluded")));
     let pending = state(&Value::Pending(reason("Name is loading")), &Format::Integer);
     assert_eq!(pending.look, Look::Pending);
-    assert_eq!(pending.drawn, "Loading…");
-    assert_eq!(pending.spoken, "Loading: Name is loading");
+    assert_eq!(pending.drawn, "\u{2026}");
+    assert_eq!(pending.spoken, "Loading");
     assert_eq!(pending.reason, Some(reason("Name is loading")));
 
     assert_eq!(spoken(&Value::Zero, &Format::Integer), "0");
-    assert_eq!(
-        spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer),
-        "Not recorded: No sensor"
-    );
-    assert_eq!(
-        spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer),
-        "Not applicable: Peacetime"
-    );
+    assert_eq!(spoken(&Value::NotRecorded(reason("No sensor")), &Format::Integer), "Data missing");
+    assert_eq!(spoken(&Value::NotApplicable(reason("Peacetime")), &Format::Integer), "\u{2014}");
     assert_eq!(
         spoken(
             &Value::partial(f(15.0), reason("Gaps"), Bound::Partial),
             &Format::Integer
         ),
-        "15, partial: Gaps"
+        "15"
     );
     let at_least = state(
         &Value::partial(f(15.0), reason("Gaps"), Bound::AtLeast),
         &Format::Integer,
     );
-    assert_eq!(at_least.look, Look::AtLeast);
+    assert_eq!(at_least.look, Look::Figure);
     assert_eq!(
         (
             at_least.drawn.as_str(),
             at_least.exact.as_str(),
             at_least.spoken.as_str()
         ),
-        ("15", "15", "at least 15: Gaps")
+        ("15", "15", "15")
     );
-    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::AtLeast { figure: "15".into(), reason: "Gaps".into() });
+    assert_eq!(crate::tooltip::TipValue::of(&at_least), crate::tooltip::TipValue::Partial { figure: "15".into(), reason: "Gaps".into() });
+    assert_eq!(crate::tooltip::TipValue::of(&missing), crate::tooltip::TipValue::NotRecorded("Unrecorded".into()));
 }
 
 #[test]
@@ -204,14 +201,6 @@ fn no_format_spells_a_number_with_an_exponent() {
 
 #[test]
 fn missing_vocabulary_and_compact_suffixes_keep_the_exact_figure() {
-    assert_eq!(not_recorded_label(None), "Not recorded");
-    assert_eq!(
-        not_recorded_label(Some("Manpower")),
-        "Manpower not recorded"
-    );
-    assert_eq!(not_recorded_label(Some("  ")), "Not recorded");
-    assert_eq!(GAME_WINDOW_MISSING_LABEL, "n/a");
-
     let named = format_value(
         &Value::NotRecorded(reason("Sensor offline")),
         &Format::Integer,
@@ -222,22 +211,9 @@ fn missing_vocabulary_and_compact_suffixes_keep_the_exact_figure() {
     )
     .unwrap();
     assert_eq!(
-        (named.look, named.drawn.as_str()),
-        (Look::NotRecorded, "Fuel not recorded")
-    );
-    assert_eq!(named.spoken, "Fuel not recorded: Sensor offline");
-    let window = format_value(
-        &Value::NotRecorded(reason("Not read in this build")),
-        &Format::Integer,
-        &FormatOptions {
-            game_window: true,
-            ..FormatOptions::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        (window.look, window.drawn.as_str()),
-        (Look::GameWindowMissing, "n/a")
+        (named.look, named.drawn.as_str(), named.spoken.as_str()),
+        (Look::NotRecorded, "\u{2014}", "Data missing"),
+        "a named figure is a dash too; its name and reason go to the recording details"
     );
 
     assert_eq!(
@@ -519,7 +495,7 @@ fn the_tooltip_carries_the_recorded_figure_not_the_shortened_one() {
         &trade_flow,
     );
     assert_eq!(partial.drawn, "+0.1");
-    assert_eq!(partial.spoken, "+0.16, partial: One market not read");
+    assert_eq!(partial.spoken, "+0.16", "a partial figure is spoken as a plain number");
 }
 
 #[test]
@@ -798,8 +774,8 @@ fn compact_magnitude(text: &str, unit: &str) -> (bool, Fixed) {
 
 proptest! {
     #[test]
-    fn formatting_never_panics(value in any_value(), format in any_format(), compact in any::<bool>(), game_window in any::<bool>()) {
-        let options = FormatOptions { figure: Some("Fuel"), game_window, compact };
+    fn formatting_never_panics(value in any_value(), format in any_format(), compact in any::<bool>()) {
+        let options = FormatOptions { figure: Some("Fuel"), compact };
         let _ = format_value(&value, &format, &options);
         let _ = format_value(&value, &format, &FormatOptions::default());
     }
@@ -837,16 +813,43 @@ proptest! {
     }
 
     #[test]
-    fn a_missing_state_never_draws_digits(reason in any_reason(), format in any_format(), figure in "[A-Za-z ]{0,12}", game_window in any::<bool>(), which in 0_u8..3) {
+    fn a_missing_state_never_draws_digits(reason in any_reason(), format in any_format(), figure in "[A-Za-z ]{0,12}", which in 0_u8..3) {
         let value = match which {
             0 => Value::NotRecorded(reason),
             1 => Value::NotApplicable(reason),
             _ => Value::Pending(reason),
         };
-        let options = FormatOptions { figure: Some(&figure), game_window, compact: false };
+        let options = FormatOptions { figure: Some(&figure), compact: false };
         let shown = format_value(&value, &format, &options).unwrap();
         prop_assert!(shown.look.is_missing());
         prop_assert!(!shown.drawn.chars().any(|c| c.is_ascii_digit()), "{}", shown.drawn);
         prop_assert!(!shown.drawn.is_empty());
     }
+}
+
+#[test]
+fn a_dash_and_a_plain_partial_report_their_reason_once_per_data_to_the_entered_recording() {
+    let recording = std::sync::Arc::new(unheld::Unheld::default());
+    let gone = Value::NotRecorded(reason("spy table absent"));
+    let some = Value::partial(Fixed::integer(137), reason("some hours were not read"), Bound::AtLeast);
+    let options = FormatOptions { figure: Some("Casualties"), compact: false };
+    format_value(&gone, &Format::Integer, &options).unwrap();
+    assert!(recording.is_empty(), "nothing is reported while no recording is entered");
+    {
+        let _entered = recording.enter();
+        let _within = crate::missing::within("Naval losses");
+        for _ in 0..3 {
+            let dash = format_value(&gone, &Format::Integer, &options).unwrap();
+            assert_eq!(dash.drawn, crate::missing::DASH);
+            let plain = format_value(&some, &Format::Integer, &options).unwrap();
+            assert_eq!((plain.look, plain.drawn.as_str()), (Look::Figure, "137"));
+        }
+        format_text(&TextValue::NotRecorded(reason("spy table absent")), &FormatOptions::default());
+        format_value(&Value::NotApplicable(reason("no navy")), &Format::Integer, &options).unwrap();
+    }
+    let mut met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
+    met.sort();
+    let both = || vec!["Casualties".to_owned(), "Naval losses".to_owned()];
+    assert_eq!(met, vec![("some hours were not read".to_owned(), both()), ("spy table absent".to_owned(), both())]);
+    assert_eq!(recording.len(), 2);
 }

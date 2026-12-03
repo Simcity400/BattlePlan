@@ -3,7 +3,7 @@ use std::sync::Arc;
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous};
 
 use crate::draw::reading;
 use crate::facts::{Meters, RowFacts, compose, detail_of, hero, shown_text, text_of};
@@ -25,8 +25,6 @@ impl Family for Card {
     type Layout = CardLayout;
     type Target = CardTarget;
     type Hover = Option<CardTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn retime(_: &CardModel, _: &CardLayout, hour: i32) -> Option<crate::model::CardDelta> {
         Some(crate::model::CardDelta { hour: Some(hour), meters: widget_meter::MeterDelta { hour: Some(hour), ..widget_meter::MeterDelta::default() }, ..crate::model::CardDelta::default() })

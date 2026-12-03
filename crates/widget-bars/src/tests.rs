@@ -96,7 +96,7 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
     let m = race_model();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 540.0, 260.0));
     assert_eq!(d.layout.visible.len(), 4);
-    for (key, shown) in [("GER", Shown::Exact), ("USA", Shown::Partial), ("LUX", Shown::Exact), ("TIB", Shown::Missing)] {
+    for (key, shown) in [("GER", Shown::Exact), ("USA", Shown::Exact), ("LUX", Shown::Exact), ("TIB", Shown::Missing)] {
         assert_eq!(shown_as(&m, &d.layout, key, "value"), Some(shown), "{key}");
     }
     assert!(!d.layout.visible.iter().flat_map(|p| texts(&d.layout, p.key.as_str())).any(|t| t == "1"), "no rank numbers unless ranked");
@@ -109,29 +109,30 @@ fn race_rows_print_their_recorded_figures_and_missing_reads_as_missing() {
 }
 
 #[test]
-fn a_warning_line_says_what_the_bars_withhold_above_the_rows_and_to_assistive_technology() {
+fn a_warning_travels_with_the_model_and_is_never_drawn_above_the_rows() {
     let kit = Kit::new();
-    let plain = race_model();
-    let mut b = BarsBuilder::race(100, "Factories", Format::Integer);
-    b.warn("2 rows are withheld: their country is not known").warn("2 rows are withheld: their country is not known").caption(tv("Factories"), None);
-    b.row("GER", who("Gerlan", 0), known(293));
-    let m = b.build().unwrap();
+    let built = |warned: bool| {
+        let mut b = BarsBuilder::race(100, "Factories", Format::Integer);
+        if warned {
+            b.warn("2 rows are withheld: their country is not known").warn("2 rows are withheld: their country is not known");
+        }
+        b.caption(tv("Factories"), None);
+        b.row("GER", who("Gerlan", 0), known(293));
+        b.build().unwrap()
+    };
+    let plain = built(false);
+    let m = built(true);
     assert_eq!(&*m.spec.0.warnings, [Arc::<str>::from("2 rows are withheld: their country is not known")], "one line per distinct warning");
     let body = canvas(&kit, 540.0, 260.0);
     let d = draw(&kit, &m, None, &BarsState::default(), body);
-    let line = d.scene.semantics().into_iter().find(|n| n.role == Role::Alert).expect("the warning is an alert");
-    assert_eq!(line.name, "2 rows are withheld: their country is not known");
-    assert_eq!(d.layout.warnings.len(), 1);
-    let (rect, _) = &d.layout.warnings[0];
-    assert!((rect.height() - kit.styles.table.warning_height).abs() < 1e-3, "the table's warning line height");
-    assert!(d.layout.caption.is_some_and(|c| c.y0 >= rect.y1) && d.layout.rows_top >= rect.y1, "the caption and rows sit below it");
+    assert!(d.scene.semantics().iter().all(|n| n.role != Role::Alert && !n.name.contains("withheld")), "no notice line is drawn or spoken");
     let quiet = draw(&kit, &plain, None, &BarsState::default(), body);
-    assert!(quiet.layout.warnings.is_empty() && quiet.scene.semantics().iter().all(|n| n.role != Role::Alert));
+    assert_eq!(d.layout.rows_top, quiet.layout.rows_top, "the rows start where they would with no warning");
     assert_eq!(Valid::<BarsModel>::read(&m.to_bytes()).unwrap(), m, "the warning travels with the model");
 }
 
 #[test]
-fn a_missing_picture_is_a_placeholder_that_names_what_is_missing_and_why() {
+fn a_missing_picture_is_a_placeholder_that_says_nothing_about_why() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Operatives", Format::Integer);
     b.row("a", who("Ash Vole", 0).art(Art::missing("Portrait", "No single character is linked")), known(3));
@@ -140,10 +141,9 @@ fn a_missing_picture_is_a_placeholder_that_names_what_is_missing_and_why() {
     assert!(d.picture.wants.art.is_empty(), "a missing picture is never asked for");
     let p = d.layout.placed(&RowKey::from("a")).unwrap();
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Art { art, .. } if art.why_missing() == Some("No single character is linked"))), "it keeps its cell");
-    let words = "Portrait (No single character is linked) picture not available";
-    assert!(p.spoken.spoken.contains(words), "{}", p.spoken.spoken);
+    assert!(!p.spoken.spoken.contains("picture not available"), "{}", p.spoken.spoken);
     let tip = crate::tooltip(&m, &d.layout, &crate::BarTarget::Row(RowKey::from("a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(words.into())));
+    assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn share_rows_label_parts_with_their_share_and_drop_the_count_column_when_small(
 }
 
 #[test]
-fn a_known_share_beside_an_unrecorded_part_fills_its_share_and_hatches_the_rest() {
+fn a_known_share_beside_an_unrecorded_part_fills_its_share_and_greys_the_rest() {
     let kit = Kit::new();
     let parts = [PartSpec::new("a", "A", Paint::Series(0)), PartSpec::new("b", "B", Paint::Series(1))];
     let mut b = BarsBuilder::shares(9, "Total", Format::Integer, &parts);
@@ -303,8 +303,8 @@ fn row_names_carry_their_value_state_into_print_and_speech() {
     let m = b.build().unwrap();
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 500.0, 200.0));
     let p = &d.layout.visible[0];
-    assert!(texts(&d.layout, "X").contains(&"Name not recorded".to_owned()));
-    assert_eq!(p.spoken.name, "Name not recorded: Name table absent");
+    assert!(texts(&d.layout, "X").contains(&"\u{2014}".to_owned()), "a name the recording cannot give is a dash");
+    assert_eq!(p.spoken.name, "Data missing");
     let missing = kit.cx().ink(ColourRole::Missing);
     assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { colour, .. } if *colour == missing)), "an unnamed row's bar is grey, not a guessed colour");
 }
@@ -401,7 +401,7 @@ fn a_model_whose_columns_do_not_fit_its_form_is_refused_and_a_missing_cell_is_no
 }
 
 #[test]
-fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_hatches_the_unaccounted_rest() {
+fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_greys_the_unaccounted_rest() {
     let kit = Kit::new();
     let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
     let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &parts);
@@ -411,32 +411,33 @@ fn a_segmented_race_sizes_each_part_against_the_recorded_total_and_hatches_the_u
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let p = &l.visible[0];
     let bars = bar_rects(p);
-    assert_eq!(bars.len(), 1);
+    assert_eq!(bars.len(), 2, "the recorded part and the grey rest: {bars:?}");
     assert!((bars[0].to.x1 - 40.0).abs() < 0.5, "{:?}", bars[0]);
-    assert!(p.marks.iter().any(|m| matches!(m, Mark::Hatch { axis: Some(0), rect } if (rect.from.x0 - 40.0).abs() < 0.5 && (rect.from.x1 - 100.0).abs() < 0.5)), "{:?}", p.marks);
+    let grey = kit.cx().ink(ColourRole::Missing);
+    assert!(p.marks.iter().any(|m| matches!(m, Mark::Bar { axis: 0, rect, colour, .. } if *colour == grey && (rect.from.x0 - 40.0).abs() < 0.5 && (rect.from.x1 - 100.0).abs() < 0.5)), "{:?}", p.marks);
 }
 
 #[test]
-fn tooltips_call_only_exact_figures_exact() {
+fn tooltips_keep_the_exact_digits_and_the_typed_partial_state() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Divisions", Format::Decimal1);
     b.row("r", who("Region", 1), Value::partial(Fixed::new(29237, 2).unwrap(), reason("1 state unread"), Bound::Partial));
     let m = b.build().unwrap();
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
-    assert!(tip.rows.iter().all(|r| r.label != widget_core::tooltip::EXACT_VALUE), "a partial figure gets no exact row: {:?}", tip.rows);
+    assert!(tip.rows.iter().any(|r| r.exact.as_deref() == Some("292.37") && matches!(r.value, TipValue::Partial { .. })), "a partial figure keeps its exact digits and its typed state: {:?}", tip.rows);
     let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
     let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts);
     b.share_row("r", who("Region", 1), Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), [(Arc::from("a"), known(40)), (Arc::from("b"), known(60))]);
     let m = b.build().unwrap();
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).expect("tooltip");
-    let alpha = tip.rows.iter().find(|r| r.label == "Alpha share").expect("share row");
+    let alpha = tip.rows.iter().find(|r| r.label == "Alpha").expect("count and share row");
     assert!(!matches!(alpha.value, TipValue::Figure(_)), "a share of a partial whole is not exact: {:?}", alpha.value);
 }
 
 #[test]
-fn a_share_row_speaks_each_share_with_its_qualification_and_names_missing_parts() {
+fn a_share_row_speaks_each_share_as_a_plain_number_and_names_missing_parts() {
     let kit = Kit::new();
     let parts = [PartSpec::new("a", "Alpha", Paint::Series(0)), PartSpec::new("b", "Beta", Paint::Series(1))];
     let mut b = BarsBuilder::shares(1, "Total", Format::Integer, &parts);
@@ -445,11 +446,11 @@ fn a_share_row_speaks_each_share_with_its_qualification_and_names_missing_parts(
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     let p = &l.visible[0];
     assert!(p.spoken.spoken.contains("Beta"), "{}", p.spoken.spoken);
-    assert_ne!(p.spoken.spoken, p.spoken.printed, "the share of a partial whole is spoken with its qualification");
+    assert!(!p.spoken.spoken.contains("partial") && !p.spoken.spoken.contains("at least"), "the share of a partial whole is spoken plain: {}", p.spoken.spoken);
 }
 
 #[test]
-fn an_unformattable_value_is_unavailable_with_a_reason_not_a_bare_figure() {
+fn an_unformattable_value_is_a_dash_not_a_bare_figure() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Share", Format::Share);
     b.row("r", who("Region", 1), Value::partial(Fixed::new(12, 1).unwrap(), reason("1 state unread"), Bound::Partial));
@@ -458,7 +459,7 @@ fn an_unformattable_value_is_unavailable_with_a_reason_not_a_bare_figure() {
     let p = &l.visible[0];
     assert_ne!(p.spoken.printed, "1.2");
     assert!(!texts(&l, "r").contains(&"1.2".to_owned()), "{:?}", texts(&l, "r"));
-    assert!(p.spoken.spoken.contains("share"), "{}", p.spoken.spoken);
+    assert!(texts(&l, "r").contains(&"\u{2014}".to_owned()) && !p.spoken.spoken.contains("cannot be printed"), "{}", p.spoken.spoken);
 }
 
 #[test]
@@ -1097,7 +1098,7 @@ fn share_speech_comes_from_the_data_not_from_what_has_width() {
 }
 
 #[test]
-fn a_total_whose_parts_are_all_unread_is_hatched_not_solid() {
+fn a_total_whose_parts_are_all_unread_is_grey_not_solid() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &two_parts());
     b.scale_max(Fixed::integer(100));
@@ -1137,7 +1138,7 @@ fn a_readout_is_spoken_however_the_row_is_drawn() {
 }
 
 #[test]
-fn the_unread_hatch_follows_the_segments_between_readings() {
+fn the_unread_rest_follows_the_segments_between_readings() {
     let kit = Kit::new();
     let race = |a: i64| {
         let mut x = BarsBuilder::race_with_parts(1, "Total", Format::Integer, &two_parts());
@@ -1146,9 +1147,12 @@ fn the_unread_hatch_follows_the_segments_between_readings() {
         x.build().unwrap()
     };
     let (now, next) = (race(40), race(80));
+    let l = layout_of(&kit, &now, Some(&next), 600.0, 200.0);
+    let grey = kit.cx().ink(ColourRole::Missing);
+    let rest = l.visible[0].marks.iter().find_map(|m| if let Mark::Bar { rect, colour, .. } = m { (*colour == grey).then_some(*rect) } else { None }).expect("a grey rest");
+    assert!((rest.from.x0 - 40.0).abs() < 0.5 && (rest.to.x0 - 80.0).abs() < 0.5, "{rest:?}");
     let d = draw(&kit, &now, Some(&next), &BarsState::default(), canvas(&kit, 600.0, 200.0));
-    let hatch = d.scene.draw_list().into_iter().map(|(r, _)| r).find(|r| r.kind == scene_marks::record::kind::HATCH).expect("a hatch");
-    assert!((hatch.f[0] - 40.0).abs() < 0.5 && (hatch.a[0] - 80.0).abs() < 0.5, "from {:?} to {:?}", hatch.f, hatch.a);
+    assert!(d.scene.draw_list().into_iter().all(|(r, _)| r.kind != scene_marks::record::kind::HATCH), "no hatching for a missing value");
 }
 
 #[test]
@@ -1174,14 +1178,14 @@ fn a_tooltip_names_an_absent_required_value() {
 }
 
 #[test]
-fn a_partial_side_of_a_paired_row_carries_the_partial_mark() {
+fn a_partial_side_of_a_paired_row_is_a_plain_number() {
     let kit = Kit::new();
     let mut b = BarsBuilder::butterfly(1, "Left", "Right", Format::Integer);
     b.sides_row("r", who("Region", 1), Value::partial(Fixed::integer(17), reason("2 days unread"), Bound::Partial), known(20));
     let m = b.build().unwrap();
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
-    assert_eq!(shown_as(&m, &l, "r", "left"), Some(Shown::Partial));
-    assert_eq!(shown_as(&m, &l, "r", "right"), Some(Shown::Exact), "the exact side has none");
+    assert_eq!(shown_as(&m, &l, "r", "left"), Some(Shown::Exact));
+    assert_eq!(shown_as(&m, &l, "r", "right"), Some(Shown::Exact));
 }
 
 #[test]
@@ -1399,7 +1403,7 @@ fn partial(v: i64) -> Value {
 fn finite(m: &Mark) -> bool {
     let rect = |r: &scene_marks::Tween<Rect>| [r.from, r.to].iter().all(|r| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()));
     match m {
-        Mark::Bar { rect: r, .. } | Mark::Outline { rect: r, .. } | Mark::Hatch { rect: r, .. } => rect(r),
+        Mark::Bar { rect: r, .. } | Mark::Outline { rect: r, .. } => rect(r),
         Mark::Tick { x, .. } => x.from.is_finite() && x.to.is_finite(),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
         Mark::Band { rect: r, .. } | Mark::Focus { rect: r } | Mark::Art { rect: r, .. } | Mark::Rule { rect: r, .. } => [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite()),
@@ -1482,7 +1486,7 @@ fn every_drawn_fact_is_spoken_and_in_the_tooltip() {
 }
 
 #[test]
-fn a_partial_figure_is_shown_as_partial_wherever_it_is_drawn() {
+fn a_partial_figure_is_a_plain_number_wherever_it_is_drawn() {
     let kit = Kit::new();
     let net = |v: Value, inflow: Value| {
         let mut b = BarsBuilder::net(9, "Net", Format::Integer, ("In", "Out"), Format::Integer);
@@ -1524,24 +1528,10 @@ fn a_partial_figure_is_shown_as_partial_wherever_it_is_drawn() {
             let l = layout_of(&kit, &m, None, w, 200.0);
             shown_as(&m, &l, "r", fact)
         };
-        assert_eq!(at(partial(17)), Some(Shown::Partial), "{what}: a partial 17 is shown as partial");
+        assert_eq!(at(partial(17)), Some(Shown::Exact), "{what}: a partial 17 is a plain number");
         assert_eq!(at(known(17)), Some(Shown::Exact), "{what}: an exact 17 is shown as exact");
     }
     assert!(layout_of(&kit, &race(known(1), false), None, inside, 200.0).geo.value_inside);
-}
-
-#[test]
-fn the_partial_tab_moves_with_its_label() {
-    let kit = Kit::new();
-    let race = |v: i64| {
-        let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
-        b.scale_max(Fixed::integer(20)).axis(AxisChoice::Off);
-        b.row("r", who("Region", 1), partial(v));
-        b.build().unwrap()
-    };
-    let moved = layout_of(&kit, &race(10), Some(&race(15)), 900.0, 200.0);
-    let tab = moved.visible[0].marks.iter().find_map(|m| if let Mark::Hatch { axis: Some(0), rect } = m { Some(*rect) } else { None }).expect("a partial tab");
-    assert!(tab.to.x0 > tab.from.x0, "{tab:?}");
 }
 
 #[test]
@@ -1559,7 +1549,7 @@ fn share_tooltips_give_each_count_and_each_share_its_own_state() {
     assert!(said.matches("3 days unread").count() >= 2, "a partial zero whole keeps its reason in every share: {:?}", tip.rows);
     let kit = Kit::new();
     let p = &layout_of(&kit, &m, None, 600.0, 200.0).visible[0];
-    assert!(p.spoken.spoken.contains("3 days unread"), "{}", p.spoken.spoken);
+    assert!(!p.spoken.spoken.contains("3 days unread"), "the reason is never spoken: {}", p.spoken.spoken);
 }
 
 #[test]
@@ -1573,7 +1563,7 @@ fn parts_that_exceed_their_whole_withhold_the_composition_and_keep_the_counts() 
         assert!(shown.contains(&("composition".to_owned(), Shown::Withheld)), "{a}+{b} of 100: {shown:?}");
         assert!(!shown.iter().any(|(f, _)| f.ends_with("share")), "no share is drawn: {shown:?}");
         assert!(p.spoken.spoken.contains(&format!("Alpha {a}")), "{}", p.spoken.spoken);
-        assert!(p.spoken.spoken.contains("more than the whole"), "{}", p.spoken.spoken);
+        assert!(!p.spoken.spoken.contains("more than the whole"), "the reason is never spoken: {}", p.spoken.spoken);
         let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("r"))).unwrap();
         assert!(tip.rows.iter().any(|r| r.label == "Alpha" && r.value == TipValue::Figure(a.to_string())), "{:?}", tip.rows);
         assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotApplicable(x) if x.contains("more than the whole"))), "{:?}", tip.rows);
@@ -1762,7 +1752,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     let withheld = |p: &Panel<Bars>| {
         let r = row(p)?;
         let shown = p.drawn();
-        if shown.iter().any(|d| d.fact == "composition" && d.shown == Shown::Withheld) && r.spoken.spoken.contains("more than the whole") { Ok(()) } else { Err(format!("{shown:?} {:?}", r.spoken)) }
+        if shown.iter().any(|d| d.fact == "composition" && d.shown == Shown::Withheld) && !r.spoken.spoken.contains("more than the whole") { Ok(()) } else { Err(format!("{shown:?} {:?}", r.spoken)) }
     };
     let unread_whole = shares_of(Value::NotRecorded(reason("whole unread")), known(40), known(60));
     let over_row = {
@@ -1781,19 +1771,19 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     };
     let shown_in = |p: &Panel<Bars>, fact: &str| p.drawn().into_iter().find(|d| d.fact == fact).map(|d| d.shown);
     let narrow_partial = move |p: &Panel<Bars>| match shown_in(p, "part:a share") {
-        Some(Shown::Partial) => Ok(()),
+        Some(Shown::Exact) => Ok(()),
         other => Err(format!("shown as {other:?}")),
     };
     let filled_partial = move |p: &Panel<Bars>| match (shown_in(p, "part:a share"), shown_in(p, "part:b share"), shown_in(p, "whole")) {
-        (Some(Shown::Partial), Some(Shown::Partial), Some(Shown::AtLeast)) => Ok(()),
+        (Some(Shown::Exact), Some(Shown::Exact), Some(Shown::Exact)) => Ok(()),
         other => Err(format!("shown as {other:?}")),
     };
     let facts = [
         Expected { name: "pinning Alpha still highlights Alpha after the columns reverse", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Click(alpha), Poke::Key(widget_core::Nav::Pin)]), step(split(["b", "a"]), None, Vec::new())], holds: &lit },
         Expected { name: "a known 1 of 8 shows an exact 12.5%", steps: vec![step(shares_of(known(8), known(1), known(7)), None, Vec::new())], holds: &eighth },
         Expected { name: "parts over their whole withhold the shares and keep the counts", steps: vec![step(shares_of(known(100), known(80), known(80)), None, Vec::new())], holds: &withheld },
-        Expected { name: "a partial share too narrow for its label is still shown as partial", steps: vec![step(shares_of(known(100), partial(2), known(98)), None, Vec::new())], holds: &narrow_partial },
-        Expected { name: "an at-least whole filled by known parts marks every share", steps: vec![step(shares_of(Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), known(60), known(40)), None, Vec::new())], holds: &filled_partial },
+        Expected { name: "a partial share too narrow for its label is a plain share", steps: vec![step(shares_of(known(100), partial(2), known(98)), None, Vec::new())], holds: &narrow_partial },
+        Expected { name: "an at-least whole filled by known parts shows every share plain", steps: vec![step(shares_of(Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), known(60), known(40)), None, Vec::new())], holds: &filled_partial },
         Expected { name: "a known count beside an unread whole stays exact", steps: vec![step(unread_whole.clone(), None, Vec::new()), step(unread_whole, None, vec![Poke::Move(over_row)])], holds: &count_exact },
     ];
     let result = expected_facts_hold(&check, &facts);
@@ -1819,27 +1809,26 @@ fn clearing_hands_back_the_pending_model_and_retires_the_shown_one() {
 }
 
 #[test]
-fn a_partial_share_is_marked_however_narrow_its_segment() {
+fn a_partial_share_is_a_plain_share_however_narrow_its_segment() {
     let kit = Kit::new();
     let m = shares_of(known(100), partial(2), known(98));
     for w in [600.0, 320.0] {
         let l = layout_of(&kit, &m, None, w, 200.0);
-        assert_eq!(shown_as(&m, &l, "r", "part:a share"), Some(Shown::Partial), "at {w}: a 2% partial share too narrow for its label");
+        assert_eq!(shown_as(&m, &l, "r", "part:a share"), Some(Shown::Exact), "at {w}: a 2% partial share too narrow for its label");
         assert_eq!(shown_as(&m, &l, "r", "part:b share"), Some(Shown::Exact), "at {w}: an exact share beside it stays exact");
     }
 }
 
 #[test]
-fn a_partial_whole_whose_known_parts_fill_the_track_marks_every_share() {
+fn a_partial_whole_whose_known_parts_fill_the_track_shows_every_share_plain() {
     let kit = Kit::new();
     let m = shares_of(Value::partial(Fixed::integer(100), reason("2 days unread"), Bound::AtLeast), known(60), known(40));
     for w in [900.0, 320.0] {
         let l = layout_of(&kit, &m, None, w, 200.0);
         for fact in ["part:a share", "part:b share"] {
-            assert_ne!(shown_as(&m, &l, "r", fact), Some(Shown::Exact), "at {w}: {fact} of an at-least whole");
-            assert!(shown_as(&m, &l, "r", fact).is_some(), "at {w}: {fact} is drawn");
+            assert_eq!(shown_as(&m, &l, "r", fact), Some(Shown::Exact), "at {w}: {fact} of an at-least whole is plain");
         }
-        assert_eq!(shown_as(&m, &l, "r", "whole"), Some(Shown::AtLeast), "at {w}");
+        assert_eq!(shown_as(&m, &l, "r", "whole"), Some(Shown::Exact), "at {w}");
     }
 }
 
@@ -1880,16 +1869,16 @@ fn a_negative_whole_with_withheld_parts_is_a_signed_fact_at_every_width() {
 }
 
 #[test]
-fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
+fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     let kit = Kit::new();
     let cx = kit.cx();
     let m = race_model();
     let l = Bars::layout(&m, None, &BarsState::default(), canvas(&kit, 540.0, 260.0), &cx);
     let ger = l.placed(&RowKey::from("GER")).expect("GER placed");
-    assert!(ger.spoken.spoken.contains("GER picture not available"), "{}", ger.spoken.spoken);
+    assert!(!ger.spoken.spoken.contains("picture not available"), "{}", ger.spoken.spoken);
     assert_eq!(shown_as(&m, &l, "GER", "art"), Some(Shown::Missing));
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("GER"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Picture" && matches!(&r.value, TipValue::NotRecorded(x) if x.contains("GER"))), "{:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
     assert_eq!(shown_as(&m, &l, "USA", "art"), None, "a row without art says nothing about it");
     struct Placeholder;
     impl widget_core::ArtAtlas for Placeholder {
@@ -1927,7 +1916,7 @@ fn a_row_with_no_recorded_paint_takes_the_missing_mark_binding() {
 }
 
 #[test]
-fn a_withheld_rank_is_shown_as_withheld_and_the_list_says_why() {
+fn a_withheld_rank_is_a_dash_and_the_list_says_nothing_about_why() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
     b.row("a", who("Alpha", 1), known(10));
@@ -1939,8 +1928,8 @@ fn a_withheld_rank_is_shown_as_withheld_and_the_list_says_why() {
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 300.0));
     assert_eq!(shown_as(&m, &d.layout, "a", "rank"), Some(Shown::Withheld));
     assert_eq!(shown_as(&m, &d.layout, "a", "value"), Some(Shown::Exact));
-    assert!(Bars::drawn(&m, &d.layout).iter().any(|x| x.fact == "ranking" && x.shown == Shown::Withheld), "the list reports the withheld ranking");
-    assert!(d.scene.semantics().iter().any(|n| n.role == Role::List && n.name.contains("not recorded")), "the list names why");
+    assert!(texts(&d.layout, "a").contains(&"\u{2014}".to_owned()), "the withheld rank is a dash");
+    assert!(d.scene.semantics().iter().all(|n| !n.name.contains("not recorded") && !n.name.contains("incomplete")), "nothing says why");
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("a"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Rank" && matches!(r.value, TipValue::NotApplicable(_))), "{:?}", tip.rows);
     let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
@@ -1963,13 +1952,13 @@ fn a_missing_breakdown_draws_the_missing_mark_beside_its_known_whole() {
     assert_eq!(shown_as(&m, &l, "GER", "whole"), Some(Shown::Exact));
     assert_eq!(shown_as(&m, &l, "GER", "composition"), Some(Shown::Missing));
     let p = &l.visible[0];
-    assert!(p.spoken.spoken.contains("composition table is unavailable"), "{}", p.spoken.spoken);
+    assert!(!p.spoken.spoken.contains("composition table is unavailable"), "the reason is never spoken: {}", p.spoken.spoken);
     let tip = crate::tooltip(&m, &l, &BarTarget::Row(RowKey::from("GER"))).unwrap();
     assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::NotRecorded(x) if x.contains("unavailable"))), "{:?}", tip.rows);
 }
 
 #[test]
-fn a_partly_known_caption_keeps_its_state_and_reason() {
+fn a_partly_known_caption_is_plain_and_keeps_its_reason_in_the_data() {
     let kit = Kit::new();
     let mut b = BarsBuilder::race(1, "Factories", Format::Integer);
     b.row("civ", who("Civilian", 1), known(40));
@@ -1978,10 +1967,10 @@ fn a_partly_known_caption_keeps_its_state_and_reason() {
     let m = b.build().unwrap();
     assert_eq!(BarsModel::from_bytes(&m.to_bytes()).unwrap().spec.0.caption, Some(name), "the codec keeps the typed caption");
     let d = draw(&kit, &m, None, &BarsState::default(), canvas(&kit, 600.0, 300.0));
-    assert!(Bars::drawn(&m, &d.layout).iter().any(|x| x.fact == "caption" && x.shown == Shown::Partial), "the reading reports the caption as partial");
-    assert!(d.scene.semantics().iter().any(|n| n.role == Role::List && n.name.contains("German Reich") && n.name.contains("older hour")), "the list speaks it with its reason");
+    assert!(Bars::drawn(&m, &d.layout).iter().any(|x| x.fact == "caption" && x.shown == Shown::Exact), "the caption is drawn plain");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::List && n.name.contains("German Reich") && !n.name.contains("older hour")), "the list speaks it without its reason");
     let tip = crate::tooltip(&m, &d.layout, &BarTarget::Row(RowKey::from("civ"))).unwrap();
-    assert!(tip.note.as_deref().is_some_and(|n| n.contains("older hour")), "{:?}", tip.note);
+    assert!(tip.note.as_deref().is_none_or(|n| !n.contains("older hour")), "{:?}", tip.note);
 }
 
 #[test]
@@ -2093,7 +2082,7 @@ fn b2_a_kept_row_and_a_full_layout_decide_alike_whether_the_next_reading_is_the_
 }
 
 #[test]
-fn b3_an_at_least_value_is_a_contender_and_an_unknown_order_is_said_with_or_without_numerals() {
+fn b3_an_at_least_value_is_a_contender_and_an_unknown_order_draws_a_dash_rank_and_no_notice() {
     let kit = Kit::new();
     let race = |b_value: Value, ranks: bool| {
         let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
@@ -2105,18 +2094,16 @@ fn b3_an_at_least_value_is_a_contender_and_an_unknown_order_is_said_with_or_with
         }
         b.build().unwrap()
     };
-    let ranking = |m: &BarsModel, l: &BarsLayout| Bars::drawn(m, l).into_iter().find(|d| d.fact == "ranking").map(|d| d.shown);
     let m = race(at_least(9), true);
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
     assert_eq!(shown_as(&m, &l, "A", "rank"), Some(Shown::Withheld), "B could be 11, so A is not drawn as rank 1");
-    assert_eq!(ranking(&m, &l), Some(Shown::Withheld));
+    assert!(m.spec.0.unranked.is_some());
     let m = race(at_least(9), false);
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
-    assert_eq!(ranking(&m, &l), Some(Shown::Withheld), "a top one with numerals off still says its membership is not known");
-    assert!(l.caption.is_some(), "and draws the notice");
+    assert!(m.spec.0.unranked.is_some() && l.caption.is_none(), "a top one with numerals off keeps the fact in the data and draws no notice");
     let m = race(at_least(12), true);
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
-    assert_eq!((shown_as(&m, &l, "B", "rank"), ranking(&m, &l)), (Some(Shown::Exact), None), "at least 12 is certainly above 10");
+    assert_eq!((shown_as(&m, &l, "B", "rank"), m.spec.0.unranked.clone()), (Some(Shown::Exact), None), "at least 12 is certainly above 10");
     let column = widget_core::model::Column::new;
     let mut t = widget_core::model::Table::new(vec![column("name", "name"), column("paint", "paint"), column("art", "art"), column("v", "Divisions")]);
     for (k, v) in [("A", known(10)), ("B", at_least(9))] {
@@ -2130,7 +2117,7 @@ fn b3_an_at_least_value_is_a_contender_and_an_unknown_order_is_said_with_or_with
 }
 
 #[test]
-fn b4_row_text_keeps_its_state_in_speech_tooltip_and_reading() {
+fn b4_row_text_keeps_its_typed_state_in_the_tooltip_and_draws_plain() {
     let kit = Kit::new();
     let partial_text = TextValue::Partial { text: widget_core::value::Text::new("17 divisions").unwrap(), reason: reason("2 days unread"), bound: Bound::Partial };
     let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
@@ -2138,10 +2125,10 @@ fn b4_row_text_keeps_its_state_in_speech_tooltip_and_reading() {
     b.row("B", who("B", 1), known(9)).readout(Readout::of(TextValue::NotRecorded(reason("Readout unread"))));
     let m = b.build().unwrap();
     let l = layout_of(&kit, &m, None, 600.0, 200.0);
-    assert_eq!((shown_as(&m, &l, "A", "readout"), shown_as(&m, &l, "B", "readout")), (Some(Shown::Partial), Some(Shown::Missing)));
+    assert_eq!((shown_as(&m, &l, "A", "readout"), shown_as(&m, &l, "B", "readout")), (Some(Shown::Exact), Some(Shown::Missing)));
     let said = |k: &str| l.placed(&RowKey::from(k)).unwrap().spoken.spoken.clone();
-    assert!(said("A").contains("2 days unread"), "{}", said("A"));
-    assert!(said("B").contains("Readout unread"), "{}", said("B"));
+    assert!(!said("A").contains("2 days unread"), "{}", said("A"));
+    assert!(!said("B").contains("Readout unread"), "{}", said("B"));
     let tip = tip_of(&m, "A", BarTarget::Row(RowKey::from("A")));
     assert!(tip.rows.iter().any(|r| matches!(&r.value, TipValue::Partial { reason, .. } if reason == "2 days unread")), "{:?}", tip.rows);
     let mut b = BarsBuilder::net(1, "Net", Format::Number(NumberFormat::new(0).signed()), ("In", "Out"), Format::Integer);
@@ -2158,14 +2145,14 @@ fn row_drawing(m: &BarsModel, key: &str) -> (Vec<Mark>, Vec<Rect>) {
     let area = |r: &scene_marks::Tween<Rect>| [r.from, r.to].iter().any(|r| r.width() > 0.0 && r.height() > 0.0);
     let drawn = |m: &&Mark| match m {
         Mark::Shown { .. } | Mark::Own(_) => false,
-        Mark::Bar { rect, .. } | Mark::Outline { rect, .. } | Mark::Hatch { rect, .. } => area(rect),
+        Mark::Bar { rect, .. } | Mark::Outline { rect, .. } => area(rect),
         _ => true,
     };
     (p.marks.iter().filter(drawn).cloned().collect(), p.labels.clone())
 }
 
 #[test]
-fn b5_every_state_bars_reports_draws_differently_from_the_exact_one() {
+fn b5_a_partial_state_draws_as_the_exact_one_and_a_missing_state_never_does() {
     let race = |v: Value, target: Value| {
         let mut b = BarsBuilder::race(1, "Divisions", Format::Integer);
         b.row("r", who("Region", 1), v).target(target);
@@ -2234,7 +2221,8 @@ fn b5_every_state_bars_reports_draws_differently_from_the_exact_one() {
         ("name missing", named(text("Region")), named(TextValue::NotRecorded(reason("Not recorded")))),
     ];
     let same: Vec<&str> = cases.iter().filter(|(_, exact, other)| row_drawing(exact, "r") == row_drawing(other, "r")).map(|(n, ..)| *n).collect();
-    assert!(same.is_empty(), "these states draw exactly as the exact one: {same:?}");
+    let plain: Vec<&str> = cases.iter().map(|(n, ..)| *n).filter(|n| n.contains("partial") || n.contains("at least")).collect();
+    assert_eq!(same, plain, "a partial figure draws exactly as the exact one; a missing one never does");
 }
 
 #[test]

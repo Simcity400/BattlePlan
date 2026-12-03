@@ -5,6 +5,7 @@ use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
 use scene_style::{ColourRole, Density, TableStyle, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::date::format_date_range;
+use widget_core::missing::RECORDING_GAP;
 use widget_core::model::{Paint, RowKey};
 use widget_core::stamp;
 use widget_core::value::Direction;
@@ -169,7 +170,6 @@ pub struct Head {
     pub sorted: Option<Direction>,
     pub sortable: bool,
     pub parts: Vec<(f32, ShapedText)>,
-    pub hatch: Option<Rect>,
     pub scrolled: bool,
 }
 
@@ -258,7 +258,6 @@ pub struct TableLayout {
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
     pub heads: Vec<Head>,
-    pub warnings: Vec<(Rect, ShapedText)>,
     pub notice: Option<(Rect, ShapedText, String)>,
     pub rows_top: f32,
     pub viewport: f32,
@@ -435,16 +434,11 @@ fn geometry(model: &TableModel, o: &Ordered, range: std::ops::Range<usize>, pick
     Geometry { base, specials, count, lead, trail }
 }
 
-fn notice(model: &TableModel, order: &Ordered) -> Option<(String, String)> {
+fn notice(model: &TableModel, order: &Ordered) -> Option<String> {
     let gaps = &model.spec().gaps;
-    let spans: Vec<(i32, i32, String)> = order.unplaced.iter().filter_map(|&g| gaps.get(usize::from(g))).map(|g| (g.first, g.last.min(model.hour), g.reason.to_string())).collect();
-    let (first, last) = (spans.iter().map(|s| s.0).min()?, spans.iter().map(|s| s.1).max()?);
-    let words: Vec<String> = spans.iter().map(|(a, b, r)| format!("{} · {r}", format_date_range(*a, *b))).collect();
-    let drawn = match spans.as_slice() {
-        [_] => format!("Not recorded · {}", words[0]),
-        _ => format!("Not recorded · {} spans · {}", spans.len(), format_date_range(first, last)),
-    };
-    Some((drawn, format!("Not recorded · {}", words.join("; "))))
+    let spans = order.unplaced.iter().filter_map(|&g| gaps.get(usize::from(g))).map(|g| (g.first, g.last.min(model.hour)));
+    let (first, last) = spans.reduce(|(a, b), (x, y)| (a.min(x), b.max(y)))?;
+    Some(format!("{RECORDING_GAP} \u{b7} {}", format_date_range(first, last)))
 }
 
 pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>) -> TableLayout {
@@ -557,17 +551,16 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
     let noticed = notice(model, &order);
-    let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == noticed.as_ref().map(|n| &n.1));
+    let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == noticed.as_ref());
     let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
 
+    widget_core::states::withhold(&spec.warnings, Some(model.hour));
     let mut y = body.y0;
-    let warning_rects = widget_core::states::warning_rects(spec.warnings.len(), body, y, cx);
-    y = warning_rects.last().map_or(y, |r| r.y1);
-    let notice = noticed.map(|(drawn, spoken)| {
+    let notice = noticed.map(|words| {
         let r = Rect::new(body.x0, y, body.x1, y + st.gap_row_height);
         y += st.gap_row_height;
         let room = (body.width() - st.row_margin_x - st.row_margin_x - st.cell_pad_x - st.cell_pad_x).max(0.0);
-        (r, cx.shape(&drawn, st.missing_font, Some(room)), spoken)
+        (r, cx.shape(&words, st.missing_font, Some(room)), words)
     });
     if !spec.panes.is_empty() {
         y += st.pane_title_height;
@@ -585,7 +578,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
     let kept_chrome = match old.as_mut() {
         Some(o) if chrome_kept => {
             let titles: Vec<_> = o.panes.iter_mut().map(|p| p.title.take()).collect();
-            Some((std::mem::take(&mut o.heads), std::mem::take(&mut o.warnings), o.end_note.take(), titles, o.chrome))
+            Some((std::mem::take(&mut o.heads), o.end_note.take(), titles, o.chrome))
         }
         _ => None,
     };
@@ -597,12 +590,12 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         let x = body.x0 + p as f32 * (pane_w + gutter);
         panes.push(PaneGeo { index: p, x, width: pane_w, lines: range, pick, geo, ghost, title: None });
     }
-    let (heads, warnings, end_note, chrome) = match kept_chrome {
-        Some((heads, warnings, end_note, titles, chrome)) => {
+    let (heads, end_note, chrome) = match kept_chrome {
+        Some((heads, end_note, titles, chrome)) => {
             for (p, t) in panes.iter_mut().zip(titles) {
                 p.title = t;
             }
-            (heads, warnings, end_note, chrome)
+            (heads, end_note, chrome)
         }
         None => {
             for p in &mut panes {
@@ -612,7 +605,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                     (cx.shape(&f.drawn, TypeRole::BodyStrong, Some(pane_w - st.flag_w - st.flag_gap)), pane.art.clone(), ink)
                 });
             }
-            let warnings = spec.warnings.iter().zip(&warning_rects).map(|(w, r)| (*r, widget_core::states::warning_text(w, body, cx))).collect();
             let mut heads = Vec::new();
             if let Some(h) = head {
                 for p in &panes {
@@ -622,7 +614,7 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
                 }
             }
             let end_note = spec.end_note.as_ref().map(|n| (Rect::new(body.x0, body.y1 - end_note_h, body.x1, body.y1), cx.shape(n, TypeRole::Label, Some(body.width()))));
-            (heads, warnings, end_note, Stamp::fresh())
+            (heads, end_note, Stamp::fresh())
         }
     };
     let extent = panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
@@ -726,7 +718,6 @@ fn build(model: &TableModel, next: Option<&TableModel>, state: &TableState, body
         panes,
         head,
         heads,
-        warnings,
         notice,
         rows_top,
         viewport,
@@ -781,9 +772,15 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let sorted = sort.filter(|(s, _)| usize::from(*s) == c.column).map(|(_, d)| d);
     let sortable = order::sortable(model.spec(), c.column);
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
-    let declared = look.missing.is_some() || look.partial.is_some();
-    let tab = if declared { st.partial_tab_w + st.bar_gap } else { 0.0 };
-    let text = cx.shape(&col.label, st.head_font, Some((x1 - x0 - arrow - tab).max(0.0)));
+    for reason in look.missing.iter().chain(&look.partial) {
+        widget_core::missing::met_as(&col.label, reason.as_str(), reason.cause(), Some(model.hour));
+    }
+    if let Some(crate::model::HeadGroup::Parts(parts)) = &look.head {
+        for (part, reason) in parts.iter().filter_map(|p| Some((p, p.missing.as_ref()?))) {
+            widget_core::missing::met_as(&part.label, reason.as_str(), reason.cause(), Some(model.hour));
+        }
+    }
+    let text = cx.shape(&col.label, st.head_font, Some((x1 - x0 - arrow).max(0.0)));
     let ink = cx.ink(st.primary_ink);
     let lead = if sorted.is_some() { arrow } else { 0.0 };
     let x = if c.end { x1 - text.width } else { x0 + lead };
@@ -791,11 +788,6 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         let t = cx.shape(u, TypeRole::Label, Some((x1 - x0).max(0.0)));
         let ux = if c.end { x1 - t.width } else { x0 + lead };
         (ux.round(), t)
-    });
-    let hatch = declared.then(|| {
-        let hx = if c.end { x - lead - st.bar_gap - st.partial_tab_w } else { x + text.width + st.bar_gap };
-        let mid = f32::midpoint(h.y0, h.y1);
-        Rect::from_size(hx, (mid - f32::midpoint(st.partial_tab_h, 0.0)).round(), st.partial_tab_w, st.partial_tab_h)
     });
     let mut parts = Vec::new();
     if let Some(group) = &look.head {
@@ -816,7 +808,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    Head { column: c.column, rect, text, x: x.round(), unit, ink, sorted, sortable, parts, hatch, scrolled: !c.pinned }
+    Head { column: c.column, rect, text, x: x.round(), unit, ink, sorted, sortable, parts, scrolled: !c.pinned }
 }
 
 pub const ROW: u16 = u16::MAX;
@@ -1000,7 +992,7 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
         LineKind::Gap(gi) => {
             let gap = &model.spec().gaps[usize::from(gi)];
             let last = gap.last.min(model.hour);
-            let words = format!("Not recorded · {} · {}", format_date_range(gap.first, last), gap.reason);
+            let words = format!("{RECORDING_GAP} \u{b7} {}", format_date_range(gap.first, last));
             let inset = st.row_margin_x;
             let band = Rect::new(x0 + inset, cx.hairline(), x1 - inset, height - cx.hairline());
             p.marks.push((ROW, Mark::Hatch { rect: band }));

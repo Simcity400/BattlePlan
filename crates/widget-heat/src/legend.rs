@@ -1,24 +1,24 @@
 use std::borrow::Cow;
 use std::hash::Hash;
 
-use scene_marks::{Color, Corners, GradientStyle, Key, Paint, Point, Rect, RectStyle, ShapedText};
+use scene_marks::{Color, Corners, GradientStyle, Key, Point, Rect, RectStyle, ShapedText};
 use scene_style::RampKind;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
-use widget_core::paint::{hatch, partial_tab, ramp_id};
+use widget_core::missing::{DATA_MISSING, RECORDING_GAP};
+use widget_core::paint::{hatch, swatch};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
 use crate::scale::Ramp;
 use crate::span::{Seen, Span};
 
-pub const NOT_RECORDED: &str = "Not recorded";
-pub const PARTLY: &str = "Partly recorded, at least";
+pub const NOT_ACCOUNTED: &str = "Not accounted for";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sample {
     Fill(Color),
     Hatch,
-    Partial,
+    Missing,
     Outline(Color),
     Blank,
 }
@@ -68,10 +68,13 @@ pub fn ramp_key(span: &Span, format: &Format) -> RampKey {
 pub fn states(seen: &Seen) -> Vec<Entry> {
     let mut entries = Vec::new();
     if seen.missing {
-        entries.push(Entry { label: NOT_RECORDED.into(), look: Sample::Hatch });
+        entries.push(Entry { label: DATA_MISSING.into(), look: Sample::Missing });
     }
-    if seen.partial {
-        entries.push(Entry { label: PARTLY.into(), look: Sample::Partial });
+    if seen.unaccounted {
+        entries.push(Entry { label: NOT_ACCOUNTED.into(), look: Sample::Missing });
+    }
+    if seen.gap {
+        entries.push(Entry { label: RECORDING_GAP.into(), look: Sample::Hatch });
     }
     entries
 }
@@ -91,16 +94,11 @@ pub enum Mark {
     Ramp { rect: Rect, kind: RampKind, radius: f32 },
     Swatch { rect: Rect, look: Sample, kind: RampKind },
     Text { origin: Point, text: ShapedText, ink: Color },
-    Tab { x: f32, middle: f32 },
 }
 
 fn entry_width(e: &Entry, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
     l.swatch + l.swatch_gap + cx.text.width(&e.label, &cx.ty(l.font))
-}
-
-fn tabbed(look: Look) -> bool {
-    matches!(look, Look::Partial | Look::AtLeast)
 }
 
 fn ramp_bar_width(kind: RampKind, step: f32, cx: &Ctx<'_>) -> f32 {
@@ -109,25 +107,17 @@ fn ramp_bar_width(kind: RampKind, step: f32, cx: &Ctx<'_>) -> f32 {
 }
 
 fn high_label(r: &RampKey, unit: Option<&str>) -> String {
-    match (unit, tabbed(r.high.1)) {
-        (Some(u), false) => format!("{} {u}", r.high.0),
-        _ => r.high.0.clone(),
+    match unit {
+        Some(u) => format!("{} {u}", r.high.0),
+        None => r.high.0.clone(),
     }
 }
 
 fn ramp_width(r: &RampKey, unit: Option<&str>, step: f32, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
     let font = cx.ty(l.font);
-    let tab = l.swatch_gap + cx.styles.table.partial_tab_w;
     let high = high_label(r, unit);
-    let mut w = cx.text.width(&r.low.0, &font) + l.swatch_gap + ramp_bar_width(r.kind, step, cx) + l.swatch_gap + cx.text.width(&high, &font);
-    w += if tabbed(r.low.1) { tab } else { 0.0 } + if tabbed(r.high.1) { tab } else { 0.0 };
-    if tabbed(r.high.1)
-        && let Some(u) = unit
-    {
-        w += l.swatch_gap + cx.text.width(u, &font);
-    }
-    w
+    cx.text.width(&r.low.0, &font) + l.swatch_gap + ramp_bar_width(r.kind, step, cx) + l.swatch_gap + cx.text.width(&high, &font)
 }
 
 fn states_width(legend: &Legend, cx: &Ctx<'_>) -> f32 {
@@ -172,23 +162,12 @@ pub fn place(legend: &Legend, rect: Rect, step: f32, ramp_radius: f32, cx: &Ctx<
     if ramp_fits && let Some(k) = &legend.ramp {
         ramp = true;
         x = text(&mut marks, x, r, &k.low.0);
-        if tabbed(k.low.1) {
-            marks.push(Mark::Tab { x: x + l.swatch_gap, middle: middle(r) });
-            x += l.swatch_gap + cx.styles.table.partial_tab_w;
-        }
         x += l.swatch_gap;
         let bw = ramp_bar_width(k.kind, step, cx);
         marks.push(Mark::Ramp { rect: Rect::from_size(x, (middle(r) - f32::midpoint(l.swatch, 0.0)).round(), bw, l.swatch), kind: k.kind, radius: ramp_radius });
         x += bw + l.swatch_gap;
         let high = high_label(k, legend.unit.as_deref());
         x = text(&mut marks, x, r, &high);
-        if tabbed(k.high.1) {
-            marks.push(Mark::Tab { x: x + l.swatch_gap, middle: middle(r) });
-            x += l.swatch_gap + cx.styles.table.partial_tab_w;
-            if let Some(u) = &legend.unit {
-                x = text(&mut marks, x + l.swatch_gap, r, u);
-            }
-        }
         x += l.entry_gap;
     }
     for e in &legend.states {
@@ -236,21 +215,14 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
                     out.b.gradient(k.child(j), Rect::new(x0, rect.y0, x1, rect.y1), &style);
                 }
             }
-            Mark::Swatch { rect, look, kind } => match look {
+            Mark::Swatch { rect, look, .. } => match look {
                 Sample::Fill(c) => out.b.rect(k, *rect, &RectStyle::fill(*c).radius(radius)),
                 Sample::Hatch => out.b.hatch(k, *rect, &hatch(cx, radius)),
-                Sample::Partial => {
-                    let mid = f32::midpoint(0.0, 1.0);
-                    out.b.rect(k, *rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(*kind), t: mid.into(), alpha: 1.0 }).radius(radius));
-                    out.b.hatch(k.child("hatch"), *rect, &hatch(cx, radius));
-                }
+                Sample::Missing => out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
                 Sample::Outline(c) => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), *c)),
                 Sample::Blank => {}
             },
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
-            Mark::Tab { x, middle } => {
-                partial_tab(out, k, *x, *middle, cx);
-            }
         }
     }
 }

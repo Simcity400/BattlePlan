@@ -6,12 +6,12 @@ use widget_core::list::{ListEvent, ListRules, clamp_scroll};
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 use widget_core::value::Direction;
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown, Skeleton};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Nav, Out, Previous, Rows, Shown};
 
 use crate::facts::{self, name_of};
 use crate::layout::{self, Mark, TableLayout, TableState, TableTarget};
 use crate::marks;
-use crate::model::{HeadGroup, Kind, TableCell, TableModel};
+use crate::model::{Kind, TableCell, TableModel};
 use crate::order;
 
 pub struct TableFamily;
@@ -22,8 +22,6 @@ impl Family for TableFamily {
     type Layout = TableLayout;
     type Target = TableTarget;
     type Hover = Option<TableTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn retime(model: &TableModel, layout: &TableLayout, hour: i32) -> Option<crate::model::TableModelDelta> {
         let (lo, hi) = (hour.min(model.hour), hour.max(model.hour));
@@ -314,21 +312,12 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
 fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Tooltip> {
     let look = model.spec().looks.get(column)?;
     let label = model.columns()[column].label.to_string();
-    let mut rows = Vec::new();
-    if let Some(r) = &look.missing {
-        rows.push(TipRow::new(label.clone(), TipValue::NotRecorded(r.to_string())));
-    } else if let Some(r) = &look.partial {
-        rows.push(TipRow::new(label.clone(), TipValue::Partial { figure: label.clone(), reason: r.to_string() }));
-    }
-    if let Some(HeadGroup::Parts(parts)) = &look.head {
-        rows.extend(parts.iter().filter_map(|p| p.missing.as_ref().map(|r| TipRow::new(p.label.to_string(), TipValue::NotRecorded(r.to_string())))));
-    }
     let anchor = l.heads.iter().find(|h| h.column == column).map_or(l.body, |h| h.rect);
     let title = match crate::layout::head_unit(&label, look.unit.as_deref()) {
         Some(u) => format!("{label} ({u})"),
         None => label,
     };
-    Some(Tooltip::new(title, None, rows, anchor).note(look.hint.as_ref().map(ToString::to_string)))
+    Some(Tooltip::new(title, None, Vec::new(), anchor).note(look.hint.as_ref().map(ToString::to_string)))
 }
 
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
@@ -343,7 +332,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let order::LineKind::Gap(g) = gl.kind else { return None };
         let gap = model.spec().gaps.get(usize::from(g))?;
         let span = format_hour_span(gap.first, gap.last.min(model.hour));
-        return Some(Tooltip::new("Not recorded", None, vec![TipRow::new("Span", TipValue::Text(span))], anchor).note(Some(gap.reason.to_string())));
+        return Some(Tooltip::new(widget_core::missing::RECORDING_GAP, None, vec![TipRow::new("Span", TipValue::Text(span))], anchor));
     }
     let key = target.row()?;
     let anchor = line_anchor(&order::LineId::Row(key.clone()));
@@ -352,9 +341,6 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let name = name_of(&info.name);
     let title = info.tip_title.as_ref().map_or_else(|| name.drawn.clone(), ToString::to_string);
     let mut rows = Vec::new();
-    if name.look.is_missing() || matches!(name.look, widget_core::Look::Partial | widget_core::Look::AtLeast) {
-        rows.push(TipRow::of("Name", &name));
-    }
     let placed = l.placed(key);
     if l.fit.rank_w > 0.0 && info.parent.is_none() && !info.total {
         let rank = l.order.position(&order::LineId::Row(key.clone())).map_or(0, |i| l.order.lines[i].rank);
@@ -387,14 +373,6 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
 pub fn drawn(model: &TableModel, l: &TableLayout) -> Vec<Drawn> {
     let mut out = Vec::new();
     let chrome: Arc<str> = Arc::from("");
-    if l.fit.rank_w > 0.0 && l.order.unranked.is_some() {
-        out.push(Drawn { subject: chrome.clone(), fact: "ranking".into(), shown: Shown::Withheld });
-    }
-    for h in l.heads.iter().filter(|h| h.hatch.is_some()) {
-        let look = model.look(h.column);
-        let shown = if look.missing.is_some() { Shown::Missing } else { Shown::Partial };
-        out.push(Drawn { subject: chrome.clone(), fact: format!("head {}", model.columns()[h.column].key), shown });
-    }
     if l.notice.is_some() {
         out.push(Drawn { subject: chrome, fact: "notice".into(), shown: Shown::Missing });
     }

@@ -7,7 +7,7 @@ use widget_core::art::unshown;
 use widget_core::ctx::readable_on;
 use widget_core::model::RowKey;
 use widget_core::stamp::{row_stamp, unchanged};
-use widget_core::{Art, Ctx, ListState, Look, Previous, Rows, Shown, TextValue};
+use widget_core::{Art, Ctx, ListState, Previous, Rows, Shown, TextValue};
 
 use crate::legend::{self, Entry, Legend, Sample};
 use crate::matrix::facts::{self, CellFacts, Census, Said, Tally};
@@ -45,8 +45,8 @@ pub struct MatrixState {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CellLook {
-    Ramp { t: Tween<f32>, hatch: bool },
-    Hatch,
+    Ramp { t: Tween<f32> },
+    Missing,
     Fill(Color),
     Track,
     Nothing,
@@ -69,9 +69,7 @@ pub struct PlacedCell {
 pub struct PlacedMargin {
     pub rect: Rect,
     pub bar: Option<Rect>,
-    pub hatch: Option<Rect>,
     pub text: Option<(f32, ShapedText)>,
-    pub tab: Option<f32>,
     pub shown: Shown,
 }
 
@@ -84,7 +82,6 @@ pub struct PlacedRow {
     pub art: Option<(Rect, Art)>,
     pub stripe: Option<(Rect, Color)>,
     pub name: Option<(f32, ShapedText, Color)>,
-    pub name_tab: Option<f32>,
     pub name_shown: Shown,
     pub art_unshown: Option<Arc<str>>,
     pub divider: bool,
@@ -442,12 +439,7 @@ fn geometry(model: &MatrixModel, body: Rect, legend: &Legend, sums: &Sums, cx: &
                 if h.name.look.is_missing() || !h.short.is_some_and(|t| !t.is_empty()) {
                     return None;
                 }
-                let tab_room = if matches!(h.name.look, Look::Partial | Look::AtLeast) {
-                    st.partial_tab_gap + cx.styles.table.partial_tab_w
-                } else {
-                    0.0
-                };
-                Some(cx.text.width(&h.name.drawn, &row_name_style) <= fits(row_name_room - tab_room))
+                Some(cx.text.width(&h.name.drawn, &row_name_style) <= fits(row_name_room))
             },
         )
     } else {
@@ -524,15 +516,15 @@ fn look_of(cell: &CellFacts<'_>, now: &Census, next: Option<(&CellFacts<'_>, &Ce
             let at = |c: &Census, f: &widget_core::Fact<'_>| f.value().measured().and_then(|v| c.span.position(v));
             let t = at(now, f);
             match (shown, t) {
-                (Shown::Exact | Shown::Partial | Shown::AtLeast, Some(t)) => {
+                (Shown::Exact, Some(t)) => {
                     let to = next.and_then(|(n, c)| match &n.said {
-                        Said::Figure(g) if matches!(Shown::of(g.text().look), Shown::Exact | Shown::Partial | Shown::AtLeast) && c.span.ramp == now.span.ramp => at(c, g),
+                        Said::Figure(g) if Shown::of(g.text().look) == Shown::Exact && c.span.ramp == now.span.ramp => at(c, g),
                         _ => None,
                     });
-                    (CellLook::Ramp { t: Tween::new(t, to.unwrap_or(t)), hatch: shown != Shown::Exact }, shown)
+                    (CellLook::Ramp { t: Tween::new(t, to.unwrap_or(t)) }, shown)
                 }
                 (Shown::Withheld, _) => (CellLook::Nothing, Shown::Withheld),
-                _ => (CellLook::Hatch, Shown::Missing),
+                _ => (CellLook::Missing, Shown::Missing),
             }
         }
         Said::Word(w) if is_dash(w) => (CellLook::Nothing, Shown::Exact),
@@ -604,9 +596,7 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
     let name_right = g.grid.x0 - st.pad;
     let name_look = rf.head.name.look;
     let ink = if name_look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let partial_name = matches!(name_look, Look::Partial | Look::AtLeast);
-    let tab_room = if partial_name { st.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
-    let name_room = fits(name_right - x - tab_room);
+    let name_room = fits(name_right - x);
     let name = if g.names {
         let tag = (!name_look.is_missing()).then_some(rf.head.short).flatten();
         let t = cx.fit_group_label(&rf.head.name.drawn, tag, g.use_row_tags, st.name_font, name_room);
@@ -618,7 +608,6 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
         let t = cx.fit_label(&s, st.name_font, name_room);
         Some((x, t, ink))
     };
-    let name_tab = partial_name.then(|| name.as_ref().map_or(x, |(x, t, _)| x + t.width) + st.partial_tab_gap);
     let name_shown = Shown::of(name_look);
     let group_at = m.rows.column(col::GROUP);
     let group = |j: usize| group_at.and_then(|c| m.rows.get(j, c)).and_then(|c| c.base().key().cloned());
@@ -658,42 +647,16 @@ fn place_row(f: &Frame<'_>, i: usize, cx: &Ctx<'_>) -> PlacedRow {
             (fig_x1 - t.width, t)
         });
         match (shown, fact.amount(), f.most) {
-            (Shown::Missing | Shown::Withheld, ..) => PlacedMargin {
-                rect,
-                bar: None,
-                hatch: (shown == Shown::Missing).then(|| bar_rect(bar_max, st.margin_hatch_height)),
-                text: (shown == Shown::Withheld).then_some(text).flatten(),
-                tab: None,
-                shown,
-            },
-            (_, Some(a), Some(most)) if most > 0.0 => {
+            (Shown::Exact, Some(a), Some(most)) if most > 0.0 => {
                 let w = (bar_max * (a / most).clamp(0.0, 1.0) as f32).max(0.0);
-                let partial = shown != Shown::Exact;
-                PlacedMargin {
-                    rect,
-                    bar: (w > 0.0).then(|| bar_rect(w, st.margin_bar_height)),
-                    hatch: partial.then(|| bar_rect(bar_max, st.margin_bar_height)),
-                    tab: partial.then(|| text.as_ref().map_or(fig_x1, |(x, _)| *x) - st.partial_tab_gap - cx.styles.table.partial_tab_w),
-                    text,
-                    shown,
-                }
+                PlacedMargin { rect, bar: (w > 0.0).then(|| bar_rect(w, st.margin_bar_height)), text, shown }
             }
-            _ => {
-                let partial = shown != Shown::Exact;
-                PlacedMargin {
-                    rect,
-                    bar: None,
-                    hatch: partial.then(|| bar_rect(bar_max, st.margin_bar_height)),
-                    tab: partial.then(|| text.as_ref().map_or(fig_x1, |(x, _)| *x) - st.partial_tab_gap - cx.styles.table.partial_tab_w),
-                    text,
-                    shown,
-                }
-            }
+            _ => PlacedMargin { rect, bar: None, text, shown },
         }
     });
     let printed = rf.margin_printed().unwrap_or_default();
     let spoken = (rf.head.name.spoken.clone(), printed, rf.speech());
-    PlacedRow { index: i, key, y, head, art, stripe, name, name_tab, name_shown, art_unshown: rf.art, divider, cells, trailing, margin, spoken, stamp: Stamp::fresh() }
+    PlacedRow { index: i, key, y, head, art, stripe, name, name_shown, art_unshown: rf.art, divider, cells, trailing, margin, spoken, stamp: Stamp::fresh() }
 }
 
 fn place_columns(model: &MatrixModel, geo: &Geo, cols: (usize, usize), cx: &Ctx<'_>) -> (Vec<PlacedColumn>, Vec<Band>) {

@@ -68,6 +68,18 @@ impl Progress {
     pub fn daily(&self) -> f64 {
         share(self.days_baked, self.days)
     }
+
+    pub fn complete(&self) -> bool {
+        self.hours_baked >= self.hours && self.days_baked >= self.days
+    }
+
+    pub fn percents(&self) -> String {
+        format!("{}% hourly, {}% daily", whole_percent(self.hours_baked, self.hours), whole_percent(self.days_baked, self.days))
+    }
+}
+
+fn whole_percent(part: u64, whole: u64) -> u64 {
+    if whole == 0 { 0 } else { u64::try_from(u128::from(part.min(whole)) * 100 / u128::from(whole)).unwrap_or(100) }
 }
 
 fn share(part: u64, whole: u64) -> f64 {
@@ -270,7 +282,8 @@ pub(crate) struct Source {
     pub(crate) revision: u64,
     pub(crate) asked: Vec<Asked>,
     stale: Vec<(Asked, u64)>,
-    late_serial: u64,
+    taken: u64,
+    took_late: Option<(u64, i32)>,
     pub(crate) answers: Vec<Answered>,
     pub(crate) picture: Option<Reading>,
     pub(crate) verdict: Option<Final>,
@@ -282,7 +295,7 @@ pub(crate) struct Source {
 
 impl Source {
     fn new(id: SourceId, instance: Instance, scope: Option<Scope>, bind: TimeBind, late: u64) -> Self {
-        Source { id, instance, scope, bind, progress: Progress::default(), waiting: None, revision: 0, asked: Vec::new(), stale: Vec::new(), late_serial: 0, answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None }
+        Source { id, instance, scope, bind, progress: Progress::default(), waiting: None, revision: 0, asked: Vec::new(), stale: Vec::new(), taken: 0, took_late: None, answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None }
     }
 
     fn fixed_target(&self, extent: Option<timeline::Span>) -> Option<i32> {
@@ -422,10 +435,11 @@ fn late(source: &mut Source, request: &Request, found: Found, generation: u64) -
     let Found::Reading { shows, quality, content } = found else { return false };
     let reading = Reading { hour: request.hour, shows, quality, content, generation: left };
     let current = source.picture.as_ref().is_some_and(|r| r.generation == generation);
-    if current || asked.serial <= source.late_serial || !reading.is_exact() || !reading.picture() {
+    if current || asked.serial <= source.taken || !reading.is_exact() || !reading.picture() {
         return false;
     }
-    source.late_serial = asked.serial;
+    source.taken = asked.serial;
+    source.took_late = Some((left, reading.shows));
     source.picture = Some(reading);
     true
 }
@@ -474,6 +488,7 @@ pub struct Decision {
     pub progress: Option<Progress>,
     pub waiting: Option<Arc<str>>,
     pub generation: Option<u64>,
+    pub behind: bool,
 }
 
 impl Engine {
@@ -671,6 +686,9 @@ impl Engine {
             }
             let at = source.at(cadence.slot, cadence.hour);
             let failed = blocking(broken, source, extent, at).next().is_some();
+            if failed {
+                source.stale.clear();
+            }
             out.due.extend(source.settle(at, cadence.hour, generation, failed).into_iter().map(|r| (id, r)));
             let unanswered = source.asked.iter().filter(|a| a.hour < kept).map(|a| shown - a.shown + 1).max();
             source.late = source.late.max(unanswered.unwrap_or(0));
@@ -722,6 +740,7 @@ impl Engine {
         }
         if cleared || unsettled {
             source.asked.clear();
+            source.stale.clear();
             source.read = None;
             self.publish();
         }
@@ -745,6 +764,7 @@ impl Engine {
                 continue;
             }
             source.asked.clear();
+            source.stale.clear();
             source.read = None;
             for a in source.answers.iter_mut().filter(|a| matches!(&a.answer, Answer::Damaged(d) if chosen(d))) {
                 a.answer = Answer::Retried;
@@ -764,13 +784,15 @@ impl Engine {
         };
         let source = &mut self.sources[index];
         let Some(at) = source.asked.iter().position(|a| a.serial == request.serial && a.hour == request.hour) else {
-            if late(source, &request, found, generation) {
+            let blocked = cadence.is_some_and(|c| blocking(&self.broken, source, extent, source.at(c.slot, c.hour)).next().is_some());
+            if !blocked && late(source, &request, found, generation) {
                 return Delivered::Taken(Vec::new());
             }
             self.dropped += 1;
             return Delivered::Dropped;
         };
         let asked = source.asked.swap_remove(at);
+        source.taken = source.taken.max(asked.serial);
         self.wanted.drop_serial(asked.serial);
         source.late = source.late.max(self.shown - asked.shown);
         let source_gen = if source.bind == TimeBind::Follow { generation } else { 0 };
@@ -843,6 +865,7 @@ impl Engine {
             progress: Some(source.progress),
             waiting: source.waiting.clone(),
             generation: None,
+            behind: false,
         };
         let broken = |failure: widget_core::body::Failure, waiting: &Decision| Decision { body: Body::Failed { failure, retry: widget_core::body::Retry::Local }, chip: TimeChip::Reading { hour, spinner: false }, progress: None, waiting: None, generation: Some(generation), ..waiting.clone() };
         if let Some(damage) = blocking(&self.broken, source, self.extent, hour).min_by_key(|b| b.damage.chunk.first()) {
@@ -891,6 +914,7 @@ impl Engine {
                 now: Some(r.content.clone()),
                 hour: r.shows,
                 generation: Some(r.generation),
+                behind: source.took_late == Some((r.generation, r.shows)),
                 ..waiting
             };
         }
@@ -915,6 +939,7 @@ impl Engine {
             progress: None,
             waiting: None,
             generation,
+            behind: false,
         };
         let covers = extent.map(|e| widget_core::body::Span { first: e.first(), last: e.last() });
         match source.bind {
@@ -945,6 +970,7 @@ impl Engine {
             progress: Some(source.progress),
             waiting: source.waiting.clone(),
             generation: None,
+            behind: false,
         };
         let broken = |failure: widget_core::body::Failure| Decision {
             body: Body::Failed { failure, retry: widget_core::body::Retry::Local },
@@ -989,6 +1015,7 @@ impl Engine {
                 progress: None,
                 waiting: None,
                 generation: Some(0),
+                behind: false,
             };
         }
         if source.answer(hour).is_some_and(|a| !matches!(a.answer, Answer::Retried)) {

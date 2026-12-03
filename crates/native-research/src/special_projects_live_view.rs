@@ -157,7 +157,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     }
 
     if !unknown.is_empty() {
-        b.section("__unknown", known("State not recorded")).tally(known(&unknown.len().to_string()));
+        b.section("__unknown", known(widget_core::missing::DASH)).tally(known(&unknown.len().to_string()));
         for (_, key, cells) in unknown {
             total_items += 1;
             let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));
@@ -189,7 +189,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             let _ = item;
         }
         if !undated.is_empty() {
-            b.section("__undated", known("Date not recorded")).tally(known(&undated.len().to_string()));
+            b.section("__undated", known(widget_core::missing::DASH)).tally(known(&undated.len().to_string()));
             for (_, key, cells) in undated {
                 total_items += 1;
                 let title = cells[c.name].text().cloned().unwrap_or_else(|| TextValue::NotRecorded(reason("Project name was not recorded")));

@@ -131,7 +131,7 @@ impl Pose {
         for p in &picture.pulses {
             let live = !clock.reduced && (clock.playing || !p.only_playing) && p.period > 0.0;
             scene.set_transform(p.key, Transform::IDENTITY.with_opacity(p.high));
-            scene.set_wave(p.key, live.then(|| Wave::between(p.low, p.high, p.period)));
+            scene.set_wave(p.key, live.then(|| Wave::between(p.low, p.high, p.period).phased(p.phase)));
         }
     }
 }

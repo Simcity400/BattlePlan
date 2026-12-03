@@ -43,7 +43,7 @@ struct Slot {
     opacity: f32,
     low: f32,
     period: f32,
-    pad0: f32,
+    phase: f32,
 };
 
 struct Glyph {
@@ -115,7 +115,7 @@ fn waved(s: Slot) -> f32 {
     if (!(s.period > 0.0)) {
         return s.opacity;
     }
-    let dip = sin(fract(u.clock / s.period) * 3.1415927);
+    let dip = sin(fract(u.clock / s.period + s.phase) * 3.1415927);
     return s.opacity * (1.0 - (1.0 - s.low) * dip * dip);
 }
 

@@ -113,7 +113,7 @@ fn days_left(row: &[Cell], hour: i32) -> Value {
 }
 
 fn end_note(page: &Page, noun: &str) -> String {
-    if page.bounded { format!("At least {} {noun}: some hours' feed events were not recorded", page.total) } else { format!("{} {noun}", page.total) }
+    format!("{} {noun}", page.total)
 }
 
 pub fn decisions_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

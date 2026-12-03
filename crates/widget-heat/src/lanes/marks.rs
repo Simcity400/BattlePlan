@@ -3,7 +3,7 @@ use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::out::{Moving, Out};
-use widget_core::paint::{focus_ring, hatch, partial_tab, ramp_id};
+use widget_core::paint::{focus_ring, hatch, ramp_id};
 use widget_core::project::{Projection, Window};
 
 use crate::lanes::layout::{DateChip, LaneTarget, LanesLayout, LanesState, PlacedLane, PlacedTile, TileLook};
@@ -63,8 +63,8 @@ fn draw_date_chip(key: Key, chip: &DateChip, plate: Color, ink: Color, edged: bo
 pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     let g = &l.geo;
     if l.visible.is_empty() && model.spec.0.gaps.is_empty() {
-        let said = Nothing { said: model.spec.0.empty.as_deref(), detail: None, ranked: false };
-        nothing("heat-lanes", model.hour, &said, (&[], &[]), g.body, cx, out);
+        let said = Nothing { said: model.spec.0.empty.as_deref(), ranked: false };
+        nothing("heat-lanes", model.hour, &said, g.body, cx, out);
         return;
     }
     out.moving(Moving { key: lanes_slot(), x: 0.0, y: g.rows_top - l.scroll, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
@@ -139,13 +139,11 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, 
         }
         _ => {
             out.owned(t.target.clone(), Reach::EXACT, |out| match &t.look {
-                TileLook::Ramp { t: at, hatch: h } => {
+                TileLook::Ramp { t: at } => {
                     out.b.rect(key, rect, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*at).into(), alpha: 1.0 }).radius(radius).corners(corners));
-                    if *h {
-                        out.b.hatch(key.child("hatch"), rect, &hatch(cx, 0.0));
-                    }
                 }
                 TileLook::Hatch => out.b.hatch(key, rect, &hatch(cx, 0.0)),
+                TileLook::Missing => out.b.rect(key, rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius).corners(corners)),
                 TileLook::Fill(c) => out.b.rect(key, rect, &RectStyle::fill(*c).radius(radius).corners(corners)),
                 TileLook::Stripes { stripes, rest } => {
                     let single = stripes.len() == 1 && rest.is_none();
@@ -155,7 +153,7 @@ fn tile_marks(out: &mut Out<LaneTarget>, key: Key, t: &PlacedTile, track: Rect, 
                         out.b.rect(key.child(i), r, &style);
                     }
                     if let Some((y0, y1)) = rest {
-                        out.b.hatch(key.child("rest"), rect.map(|r| Rect::new(r.x0, *y0, r.x1, *y1)), &hatch(cx, 0.0));
+                        out.b.rect(key.child("rest"), rect.map(|r| Rect::new(r.x0, *y0, r.x1, *y1)), &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)));
                     }
                 }
                 TileLook::Track | TileLook::Nothing => {}
@@ -190,9 +188,6 @@ fn done(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
     if let Some((x, t, ink)) = &p.name {
         out.b.text(k("name"), Point::new(x.round(), baseline(p.top, p.height, t)), t, *ink);
     }
-    if let Some(x) = p.name_tab {
-        partial_tab(out, k("name-tab"), x, f32::midpoint(p.top, p.top + p.height), cx);
-    }
     out.area(LaneTarget::Lane(p.key.clone()), Rect::new(g.body.x0, p.top, g.name_x1, p.top + p.height));
     out.b.rect(k("track"), p.track, &RectStyle::fill(cx.ink(st.track_ground)).radius(st.tile_radius));
     select(out, lanes_slot(), Some(plot_clip(l)));
@@ -220,21 +215,16 @@ fn live(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
         if let Some((r, look)) = &ro.swatch {
             let radius = cx.radius(cx.styles.legend.swatch_radius).min(cx.styles.legend.swatch_radius_max);
             match look {
-                TileLook::Ramp { t, hatch: h } => {
+                TileLook::Ramp { t } => {
                     out.b.rect(k("swatch"), *r, &RectStyle::paint(Paint::Ramp { ramp: ramp_id(kind), t: (*t).into(), alpha: 1.0 }).radius(radius));
-                    if *h {
-                        out.b.hatch(k("swatch-hatch"), *r, &hatch(cx, radius));
-                    }
                 }
                 TileLook::Fill(c) => out.b.rect(k("swatch"), *r, &RectStyle::fill(*c).radius(radius)),
-                TileLook::Stripes { stripes, rest } => {
+                TileLook::Stripes { stripes, .. } => {
                     let c = stripes.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).map_or(cx.ink(st.track_ground), |s| s.2);
                     out.b.rect(k("swatch"), *r, &RectStyle::fill(c).radius(radius));
-                    if rest.is_some() {
-                        out.b.hatch(k("swatch-hatch"), *r, &hatch(cx, radius));
-                    }
                 }
                 TileLook::Hatch => out.b.hatch(k("swatch"), *r, &hatch(cx, radius)),
+                TileLook::Missing => out.b.rect(k("swatch"), *r, &widget_core::paint::swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
                 TileLook::Track | TileLook::Nothing => out.b.rect(k("swatch"), *r, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(st.track_ground))),
             }
         }
@@ -244,13 +234,7 @@ fn live(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
         if let Some((x, t, ink)) = &ro.secondary {
             out.b.text(k("readout-sec"), Point::new(x.round(), baseline(p.top, p.height, t)), t, *ink);
         }
-        if let Some(x) = ro.tab {
-            partial_tab(out, k("readout-tab"), x, f32::midpoint(p.top, p.top + p.height), cx);
-        }
         if let Some(m) = &ro.missing {
-            if let Some(h) = m.hatch {
-                out.b.hatch(k("readout-hatch"), h, &hatch(cx, cx.radius(cx.styles.missing.stub_radius)));
-            }
             if let Some((x, t, ink)) = &m.words {
                 out.b.text(k("readout-words"), Point::new(x.round(), baseline(p.top, p.height, t)), t, *ink);
             }

@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
 use scene_marks::Rect;
+use widget_core::date::format_hour_span;
 use widget_core::list::{ListEvent, ListRules};
+use widget_core::missing::RECORDING_GAP;
 use widget_core::model::Cell;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Rows, Shown, Skeleton, TextValue};
+use widget_core::value::Reason;
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Rows, Shown, TextValue};
 
 use crate::lanes::facts;
 use crate::lanes::layout::{self, LaneTarget, LanesLayout, LanesState};
@@ -22,8 +25,6 @@ impl Family for HeatLanes {
     type Layout = LanesLayout;
     type Target = LaneTarget;
     type Hover = Option<LaneTarget>;
-
-    const SKELETON: Skeleton = Skeleton::Rows;
 
     fn layout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState, body: Rect, cx: &Ctx<'_>) -> LanesLayout {
         layout::layout(model, next, state, body, cx)
@@ -122,7 +123,10 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
         }
         LaneTarget::Hole(_, start) => {
             let (a, b, why) = facts::uncovered(model, &runs).into_iter().find(|(a, ..)| a == start)?;
-            vec![TipRow::new(label, TipValue::NotRecorded(why.map_or(facts::UNCOVERED, |r| r.as_str()).to_owned())), facts::when(a, b)]
+            match why {
+                Some(_) => vec![TipRow::new(RECORDING_GAP, TipValue::Text(format_hour_span(a, b)))],
+                None => vec![TipRow::new(label, TipValue::NotRecorded(Reason::from(facts::UNCOVERED))), facts::when(a, b)],
+            }
         }
         LaneTarget::Lane(_) | LaneTarget::Readout(_) => match facts::at_hour(model, &runs, model.hour) {
             Some(run) => {
@@ -130,14 +134,11 @@ pub fn tooltip(model: &LanesModel, layout: &LanesLayout, target: &LaneTarget) ->
                 rows.push(facts::when(run.start, run.last(model.hour)));
                 rows
             }
-            None => vec![TipRow::new(label, TipValue::NotRecorded(facts::missing_at(model, model.hour).to_owned()))],
+            None => vec![TipRow::new(label, TipValue::NotRecorded(facts::missing_at(model, model.hour)))],
         },
     };
-    if let Some(a) = layout.placed(target.lane()).and_then(|p| p.art_unshown.clone()) {
-        rows.push(TipRow::new("Picture", TipValue::NotRecorded(format!("{a} {}", widget_core::art::ART_UNSHOWN))));
-    }
     if let Some(TextValue::Pending(reason)) = model.lanes.column(col::NAME).and_then(|c| model.lanes.get(i, c)).and_then(Cell::text) {
-        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
+        rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.clone())));
     }
     let anchor = layout.lane_rect(model, target.lane()).unwrap_or(layout.geo.body);
     Some(Tooltip::new(name.drawn, Some(model.hour), rows, anchor))

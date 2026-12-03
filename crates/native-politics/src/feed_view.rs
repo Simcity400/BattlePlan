@@ -81,7 +81,7 @@ fn hour_of(cell: &Cell, born: i32) -> i32 {
 }
 
 fn end_note(page: &Page) -> String {
-    if page.bounded { format!("At least {} events: some hours' events were not recorded", page.total) } else { format!("{} events", page.total) }
+    format!("{} events", page.total)
 }
 
 pub fn feed_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

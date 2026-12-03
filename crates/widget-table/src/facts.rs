@@ -2,7 +2,6 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::sync::Arc;
 
-use widget_core::art::ART_UNSHOWN;
 use widget_core::date::format_date_time;
 use widget_core::format::{FormatOptions, NOT_APPLICABLE_LABEL, format_text};
 use widget_core::model::Paint;
@@ -13,7 +12,6 @@ use widget_core::{Art, Fact, Fixed, Format, Formatted, Look, Ratio, Share, Shown
 use crate::model::{Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Segment, SortKey, Status, StockForm, TableCell, TableModel, TipFigure, TipLine, TipTone, Who};
 
 pub const RANK: &str = "Rank";
-pub const PICTURE: &str = "Picture";
 pub const NONE: &str = "None";
 pub const PRODUCED: &str = "Produced";
 pub const NEEDED: &str = "Needed";
@@ -131,10 +129,7 @@ fn signed(mut f: Formatted) -> Formatted {
 fn counted(mut f: Formatted, count: u32) -> Formatted {
     let mark = format!(" \u{d7}{count}");
     f.exact.push_str(&mark);
-    match f.spoken.find(", partial:") {
-        Some(at) => f.spoken.insert_str(at, &mark),
-        None => f.spoken.push_str(&mark),
-    }
+    f.spoken.push_str(&mark);
     f
 }
 
@@ -274,10 +269,10 @@ fn list_text(items: &[Item<'_>], partial: Option<&Reason>) -> Formatted {
     let joined = |f: fn(&Formatted) -> &str| items.iter().map(|i| f(i.text()).to_owned()).collect::<Vec<_>>().join(", ");
     let (exact, spoken) = if items.is_empty() { (NONE.to_owned(), NONE.to_owned()) } else { (joined(|f| &f.exact), joined(|f| &f.spoken)) };
     let drawn = if items.is_empty() { NOT_APPLICABLE_LABEL.to_owned() } else { String::new() };
-    match partial {
-        Some(r) => Formatted { look: Look::Partial, drawn, spoken: format!("{spoken}, partial: {r}"), exact, reason: Some(r.clone()) },
-        None => Formatted { look: Look::Figure, drawn, exact, spoken, reason: None },
+    if let Some(r) = partial {
+        widget_core::missing::met_reason(r, None);
     }
+    Formatted { look: Look::Figure, drawn, exact, spoken, reason: None }
 }
 
 pub fn heads(look: &crate::model::Look) -> (&str, &str) {
@@ -463,10 +458,6 @@ impl CellFacts<'_> {
         self.items().into_iter().find(|i| i.field == field)
     }
 
-    fn pictures(&self) -> String {
-        self.art.iter().map(|(_, a)| format!("{a} {ART_UNSHOWN}")).collect::<Vec<_>>().join(", ")
-    }
-
     pub fn speech(&self) -> String {
         let body = match &self.shape {
             Shape::Blank => String::new(),
@@ -486,7 +477,7 @@ impl CellFacts<'_> {
             Shape::Stock { operands, ranked, .. } => operands.iter().chain(ranked).map(|o| format!("{} {}", o.label.to_lowercase(), said(o.text()))).collect::<Vec<_>>().join(", "),
             Shape::Pair { a, b, heads: (la, lb), .. } => format!("{la} {}, {lb} {}", said(a.text()), said(b.text())),
         };
-        with([Some(body.as_str()), Some(&self.pictures())], ", ")
+        body
     }
 
     pub fn copy(&self) -> String {
@@ -536,12 +527,8 @@ impl CellFacts<'_> {
                     row.indent = k > 0;
                     rows.push(row);
                 }
-                if l.items.is_empty() || !exact(l.list.text()) {
-                    let t = l.list.text();
-                    rows.push(match t.look {
-                        Look::Partial => TipRow::new(self.label, TipValue::Partial { figure: if l.items.is_empty() { NONE.to_owned() } else { format!("{} listed", l.items.len()) }, reason: t.reason.as_ref().map(|r| r.as_str().to_owned()).unwrap_or_default() }),
-                        _ => TipRow::new(self.label, TipValue::Figure(t.exact.clone())),
-                    });
+                if l.items.is_empty() {
+                    rows.push(TipRow::new(self.label, TipValue::Figure(l.list.text().exact.clone())));
                 }
             }
             Shape::Absent(i) | Shape::Date(i, _) => rows.push(tone(i.row())),
@@ -555,14 +542,13 @@ impl CellFacts<'_> {
             }
             Shape::Pair { a, b, .. } => rows.extend([a.row(), b.row()]),
         }
-        rows.extend(self.art.iter().map(|(_, a)| TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}")))));
         rows
     }
 }
 
 pub fn rank_row(rank: u32, unranked: Option<&str>) -> Option<TipRow> {
     match (rank, unranked) {
-        (_, Some(why)) => Some(TipRow::new(RANK, TipValue::NotApplicable(why.to_owned()))),
+        (_, Some(why)) => Some(TipRow::new(RANK, TipValue::NotApplicable(Reason::from(why)))),
         (0, None) => None,
         (n, None) => Some(TipRow::new(RANK, TipValue::Figure(n.to_string()))),
     }

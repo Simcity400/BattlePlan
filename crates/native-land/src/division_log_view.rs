@@ -99,11 +99,7 @@ pub fn division_log_table(_options: &Options, page: &Page, beside: &Beside<'_>, 
             .status(event, status(&cells[division_log::EVENT]))
             .flags(killer, killer_flags);
     }
-    let shown = if page.bounded {
-        format!("At least {} division events: some hours were not recorded", page.total)
-    } else {
-        format!("{} division events", page.total)
-    };
+    let shown = format!("{} division events", page.total);
     t.end_note(&shown);
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {

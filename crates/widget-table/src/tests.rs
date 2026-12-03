@@ -199,10 +199,11 @@ fn a_missing_value_prints_its_state_and_never_a_digit() {
     assert_eq!(cell_of(lux, 2).printed, "0", "zero prints as 0");
     let fra = d.layout.placed(&RowKey::from("FRA")).unwrap();
     let cell = fra.cells().find(|c| c.column == 3).unwrap();
-    assert_eq!(cell.spoken, "Not applicable: No army");
+    assert_eq!(cell.spoken, "\u{2014}");
+    assert_eq!(cell_of(tib, 2).printed, "\u{2014}", "a missing figure is a dash");
     let usa = d.layout.placed(&RowKey::from("USA")).unwrap();
     let cell = usa.cells().find(|c| c.column == 2).unwrap();
-    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("300", "300, partial: 1 state unread"));
+    assert_eq!((cell.printed.as_str(), cell.spoken.as_str()), ("300", "300"), "a partial figure is a plain number");
 }
 
 #[test]
@@ -296,7 +297,7 @@ fn a_column_with_a_sort_key_sorts_by_the_key_and_shows_its_text() {
 }
 
 #[test]
-fn a_missing_picture_is_a_placeholder_that_names_what_is_missing_and_why() {
+fn a_missing_picture_is_a_placeholder_that_says_nothing_about_why() {
     let kit = Kit::new();
     let mut t = TableBuilder::new(1);
     let name = t.who("name", "Operative").pinned().id();
@@ -304,11 +305,10 @@ fn a_missing_picture_is_a_placeholder_that_names_what_is_missing_and_why() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(500.0, 200.0));
     assert!(d.picture.wants.art.is_empty(), "a missing picture is never asked for");
-    let words = "Portrait (No single character is linked) picture not available";
     let row = d.layout.placed(&RowKey::from("a")).unwrap();
-    assert!(row.cells().any(|c| c.spoken.contains(words)), "{:?}", row.cells().map(|c| c.spoken.clone()).collect::<Vec<_>>());
+    assert!(row.cells().all(|c| !c.spoken.contains("picture not available")), "{:?}", row.cells().map(|c| c.spoken.clone()).collect::<Vec<_>>());
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("a"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.value == TipValue::NotRecorded(words.into())));
+    assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
 }
 
 #[test]
@@ -438,9 +438,9 @@ fn a_log_shows_newest_first_suppresses_repeated_dates_and_interleaves_recording_
     assert_eq!(date("e1").printed, widget_core::date::format_day(base), "the cell prints the day");
     assert_eq!(date("e1").spoken, widget_core::date::format_date_time(base), "and speaks the day and hour");
     let gap = &d.layout.placed[2];
-    assert!(gap.name.starts_with("Not recorded"));
+    assert!(gap.name.starts_with("Recording gap · ") && !gap.name.contains("Collector stopped"), "{}", gap.name);
     let tip = tooltip(&m, &d.layout, &TableTarget::Gap { pane: 0, first: base + day }).unwrap();
-    assert_eq!(tip.note.as_deref(), Some("Collector stopped"));
+    assert_eq!((tip.title.as_str(), tip.note.as_deref()), ("Recording gap", None));
     let e4 = d.layout.placed(&RowKey::from("e4")).unwrap();
     assert!(e4.height > d.layout.panes[0].geo.base, "the live block ends with a gap");
 }
@@ -521,7 +521,7 @@ fn the_mirror_is_a_real_table_with_headers_rows_and_cells_that_speak_their_hour(
     let sorted = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name == "Factories").unwrap();
     assert_eq!(sorted.value.as_ref().unwrap().spoken, "sorted descending");
     let table = nodes.iter().find(|n| n.role == Role::Table).unwrap();
-    assert!(table.value.as_ref().is_some_and(|v| v.spoken.contains("ranking is incomplete")), "Tibet's unread factories withhold the ranks, and the table says why");
+    assert!(table.value.is_none(), "Tibet's unread factories withhold the ranks without a sentence about it");
     let ger = nodes.iter().find(|n| n.role == Role::Row && n.name == "German Reich").unwrap();
     assert_eq!(ger.value.as_ref().unwrap().spoken, "");
     let cells: Vec<_> = nodes.iter().filter(|n| n.role == Role::Cell && n.bounds.y0 >= ger.bounds.y0 - 1e-3 && n.bounds.y1 <= ger.bounds.y1 + 1e-3).collect();
@@ -554,8 +554,8 @@ fn a_pending_name_reads_as_loading_in_print_speech_and_tooltip() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(500.0, 200.0));
     let p = &d.layout.placed[0];
-    assert!(texts(p).iter().any(|t| t.starts_with("Loading")));
-    assert_eq!(p.name, "Loading: Identity loading");
+    assert!(texts(p).iter().any(|t| t.starts_with('\u{2026}')), "{:?}", texts(p));
+    assert_eq!(p.name, "Loading");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("X"))).unwrap();
     assert_eq!(tip.rows[0].value, TipValue::Pending("Identity loading".into()));
 }
@@ -581,7 +581,7 @@ fn activating_rows_navigates_and_ctrl_c_copies_the_exact_value() {
     let mut st = TableState { cell: Some("factories".into()), ..TableState::default() };
     st.list.focus = Some(TableTarget::Row(RowKey::from("USA")));
     let (_, intents) = TableFamily::reduce(&s5, &d5.layout, &st, &Input::Key { nav: Nav::Char('c'), mods: Mods { ctrl: true, ..Mods::default() }, time_ms: 0 }, &cx);
-    assert_eq!(intents, vec![Intent::Copy { text: "300, partial: 1 state unread".into() }]);
+    assert_eq!(intents, vec![Intent::Copy { text: "300".into() }]);
 }
 
 #[test]
@@ -707,6 +707,28 @@ fn a_paged_log_scrolls_over_the_rows_it_does_not_hold_and_says_which_row_is_at_t
     assert_eq!(settled.seen, Some(100), "the table says which row of the log is at the top, so its window can be asked for");
     let unpaged = <TableFamily as widget_core::Family>::settle(&event_feed(5, &[("e1", 3, "GER", "War", true)]), &at.layout, &state);
     assert_eq!(unpaged.seen, None, "a table that holds its whole log asks for nothing");
+}
+
+#[test]
+fn a_date_in_the_tree_column_keeps_room_beside_its_chevron_and_is_never_cut() {
+    let kit = Kit::new();
+    let at = widget_core::date::engine_hour(widget_core::date::GameDate { year: 2000, month: 7, day: 3, hour: 9 }).unwrap();
+    let whole = widget_core::date::format_day(at);
+    let mut t = TableBuilder::log(at, None);
+    let date = t.date("date", "Date").id();
+    let kind = t.text("kind", "Kind").id();
+    let countries = t.flags("countries", "Countries").id();
+    let event = t.who("event", "Event").id();
+    t.row("e1").at(date, at).label(kind, "Decision removed").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision")).open();
+    t.row("e1/0").parent("e1").at(date, at).label(kind, "Option chosen").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Option"));
+    t.row("e2").at(date, at - 24).label(kind, "Decision selected").flags(countries, vec![Who::named("ITA")]).who(event, Who::named("Decision"));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(410.0, 400.0));
+    for (key, day) in [("e1", whole.clone()), ("e1/0", whole), ("e2", widget_core::date::format_day(at - 24))] {
+        let row = d.layout.placed(&RowKey::from(key)).unwrap();
+        let drawn: Vec<String> = marks_of(row, 1).into_iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(glyphs(text)) } else { None }).collect();
+        assert_eq!(drawn, [day], "row {key} draws its whole date beside the tree's chevron lanes");
+    }
 }
 
 #[test]
@@ -920,8 +942,7 @@ proptest! {
                 let f = compose(&m, row, c, None);
                 let cell = p.cells().find(|x| x.column == c).unwrap();
                 let value = f.item(Field::Value).unwrap().text();
-                let drawn = if value.look == widget_core::Look::AtLeast { format!("\u{2265} {}", value.exact) } else { value.drawn.clone() };
-                prop_assert_eq!(&cell.printed, &drawn);
+                prop_assert_eq!(&cell.printed, &value.drawn);
                 prop_assert_eq!(&cell.spoken, &f.speech());
             }
         }
@@ -1062,13 +1083,13 @@ fn win_rate_sorts_and_ranks_by_the_exact_rate_and_withholds_it_for_incomplete_re
 }
 
 #[test]
-fn copy_carries_every_component_and_the_qualification_of_each_figure() {
+fn copy_carries_every_component_of_each_figure_without_a_qualification() {
     let kit = Kit::new();
     let s5 = five();
     let d5 = draw(&kit, &s5, None, &TableState::default(), body(700.0, 300.0));
     let mut st = TableState { cell: Some("factories".into()), ..TableState::default() };
     st.list.focus = Some(TableTarget::Row(RowKey::from("USA")));
-    assert_eq!(copy_of(&s5, &d5.layout, &st, &kit), vec![Intent::Copy { text: "300, partial: 1 state unread".into() }]);
+    assert_eq!(copy_of(&s5, &d5.layout, &st, &kit), vec![Intent::Copy { text: "300".into() }]);
     let mut t = TableBuilder::new(1);
     let who = t.who("who", "Who").id();
     let of = t.figure_as("of", "Of", Format::Integer, Kind::OutOf).id();
@@ -1080,9 +1101,9 @@ fn copy_carries_every_component_and_the_qualification_of_each_figure() {
         .icons(icons, vec![Icon { art: Art::new("icon:t", "T"), name: Text::new("Brave").unwrap(), count: Some(2) }])
         .pair(pair, known(3), Value::NotRecorded(reason("Losses unread")), Vec::new());
     let m = t.build().unwrap().into_model();
-    assert_eq!(exact_text(&m, 0, of.index()), "3 / at least 20: 2 days unread");
+    assert_eq!(exact_text(&m, 0, of.index()), "3 / 20");
     assert_eq!(exact_text(&m, 0, icons.index()), "Brave \u{d7}2");
-    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Not recorded: Losses unread");
+    assert_eq!(exact_text(&m, 0, pair.index()), "3 / Data missing");
 }
 
 #[test]
@@ -1101,15 +1122,15 @@ fn a_column_declaration_and_its_cells_read_the_same_everywhere() {
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "A" && x.fact == fact).map(|x| x.shown);
     assert!(!cell_of(p, army.index()).printed.contains("42"), "a column declared not recorded never draws a supplied figure");
     assert_eq!(shown("army"), Some(widget_core::Shown::Missing), "and shows it as missing");
-    assert_eq!(cell_of(p, army.index()).spoken, "Not recorded: Army not read");
-    assert_eq!(exact_text(&m, 0, army.index()), "Not recorded: Army not read");
+    assert_eq!((cell_of(p, army.index()).printed.as_str(), cell_of(p, army.index()).spoken.as_str()), ("\u{2014}", "Data missing"));
+    assert_eq!(exact_text(&m, 0, army.index()), "Data missing");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("A"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())));
-    assert_eq!(cell_of(p, navy.index()).spoken, "7, partial: Fleets in port unread");
-    assert_eq!(exact_text(&m, 0, navy.index()), "7, partial: Fleets in port unread");
-    assert_eq!(shown("navy"), Some(widget_core::Shown::Partial), "a partial column's figures are shown as partial");
+    assert!(tip.rows.iter().any(|r| r.label == "Army" && r.value == TipValue::NotRecorded("Army not read".into())), "the tooltip keeps the typed reason for the recording details");
+    assert_eq!(cell_of(p, navy.index()).spoken, "7");
+    assert_eq!(exact_text(&m, 0, navy.index()), "7");
+    assert_eq!(shown("navy"), Some(widget_core::Shown::Exact), "a partial column's figures are plain numbers");
     assert!(tip.rows.iter().any(|r| r.label == "Navy" && r.value == TipValue::Partial { figure: "7".into(), reason: "Fleets in port unread".into() }));
-    assert!(reading.iter().any(|x| x.fact == "head navy" && x.shown == widget_core::Shown::Partial), "the partial column's header shows its qualification");
+    assert!(!reading.iter().any(|x| x.fact.starts_with("head")), "a column header carries no qualification mark");
 }
 
 #[test]
@@ -1133,8 +1154,8 @@ fn compound_cells_keep_the_state_of_every_figure() {
     let reading = TableFamily::drawn(&m, &d.layout);
     let shown = |fact: &str| reading.iter().find(|x| &*x.subject == "r" && x.fact == fact).map(|x| x.shown);
     assert_eq!(shown("net balance"), Some(widget_core::Shown::Missing), "an unrecorded balance is shown as missing");
-    assert_eq!(shown("sum balance"), Some(widget_core::Shown::Partial), "a partial balance in a sum is shown as partial");
-    assert_eq!(shown("pair a"), Some(widget_core::Shown::AtLeast), "a lower-bound operand in a pair is shown as one");
+    assert_eq!(shown("sum balance"), Some(widget_core::Shown::Exact), "a partial balance in a sum is a plain number");
+    assert_eq!(shown("pair a"), Some(widget_core::Shown::Exact), "a lower-bound operand in a pair is a plain number");
     let _ = (net, sum, pair);
 }
 
@@ -1148,9 +1169,9 @@ fn an_absent_flags_cell_keeps_its_reason_and_only_decorative_cells_may_be_blank(
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 200.0));
     let p = &d.layout.placed[0];
-    assert_eq!(cell_of(p, allies.index()).spoken, "Not recorded: Alliances unread");
+    assert_eq!(cell_of(p, allies.index()).spoken, "Data missing");
     assert!(TableFamily::drawn(&m, &d.layout).iter().any(|x| &*x.subject == "r" && x.fact == "allies" && x.shown == widget_core::Shown::Missing), "and is shown as missing");
-    assert_eq!(exact_text(&m, 0, allies.index()), "Not recorded: Alliances unread");
+    assert_eq!(exact_text(&m, 0, allies.index()), "Data missing");
     let tip = tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Allies" && r.value == TipValue::NotRecorded("Alliances unread".into())), "{:?}", tip.rows);
     let mut t = TableBuilder::new(1);
@@ -1313,7 +1334,7 @@ fn a_grouped_table_with_a_recording_gap_says_so_above_its_groups() {
     let m = t.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &TableState::default(), body(600.0, 400.0));
     assert!(!d.layout.placed.iter().any(|p| p.kind == PlacedKind::Gap), "groups are not one time order, so no gap line goes among them");
-    assert!(d.layout.notice.as_ref().is_some_and(|n| n.2.contains("Collector stopped")), "the table says what is missing");
+    assert!(d.layout.notice.as_ref().is_some_and(|n| n.2.starts_with("Recording gap · ") && !n.2.contains("Collector stopped")), "the table marks the gap with its dates and no reason");
     assert!(d.layout.placed.iter().any(|p| p.kind == PlacedKind::Group));
 }
 
@@ -2320,7 +2341,7 @@ fn press(p: &mut widget_core::Panel<TableFamily>, cx: &Ctx<'_>, nav: Nav, times:
 }
 
 #[test]
-fn a_group_header_counts_its_own_members_and_speaks_its_qualified_label() {
+fn a_group_header_counts_its_own_members_and_speaks_its_label_plain() {
     let kit = Kit::new();
     let mut t = TableBuilder::log(100, None);
     let n = t.text("n", "Event").id();
@@ -2332,7 +2353,7 @@ fn a_group_header_counts_its_own_members_and_speaks_its_qualified_label() {
     let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 400.0));
     let head = d.layout.placed.iter().find(|p| p.kind == PlacedKind::Group).unwrap();
     assert!(head.name.ends_with(", 2 rows"), "a gap after the header is not a member's end: {}", head.name);
-    assert!(head.name.contains("Fronts unread"), "the spoken label keeps its qualification: {}", head.name);
+    assert_eq!(head.name, "War, 2 rows", "a partial label is said plain, never by its reason");
 
     let mut t = TableBuilder::new(1);
     let who = t.who("c", "Country").id();
@@ -2584,7 +2605,7 @@ fn gaps_stay_in_chronological_views_and_otherwise_become_a_table_notice() {
     let d = draw(&kit, &m, None, &by_score, body(700.0, 400.0));
     assert_eq!(kinds(&d), ["e2", "e3", "e1"], "a gap is not placed among rows that are not in time order");
     assert_eq!(d.layout.order.unplaced, [0], "the missing span is said once for the table");
-    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Status && n.name.contains("Collector stopped")), "and spoken");
+    assert!(d.scene.semantics().iter().any(|n| n.role == Role::Status && n.name.starts_with("Recording gap · ")), "and spoken");
 
     let m = dated(base + day * 3, &[("e1", base, 1), ("e2", base, 3), ("e3", base + day * 2, 2), ("e4", base + day * 2, 2)], true);
     let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 400.0));

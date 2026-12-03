@@ -63,8 +63,7 @@ pub fn active_research(hour: i32, slots: &[ResearchSlot]) -> Result<Valid<MeterM
     let mut b = MeterBuilder::new(hour, "Progress", Format::Number(NumberFormat::new(2).percent(Percent::Fraction)));
     b.pictures().note_label("Time");
     let researching = slots.iter().filter(|s| s.technology.is_some()).count();
-    let unread = slots.iter().filter(|s| s.unread.is_some()).count();
-    let count = if unread > 0 { format!("{researching} of {} slots \u{b7} {unread} not recorded", slots.len()) } else { format!("{researching} of {} slots", slots.len()) };
+    let count = format!("{researching} of {} slots", slots.len());
     b.section("researching", text("Researching")).count(text(&count));
     for (i, s) in slots.iter().enumerate() {
         let key = format!("slot{i}");

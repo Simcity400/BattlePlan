@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -13,16 +14,28 @@ const USAGE: &str = "battleplan-bake RECORDING --cache DIR [--content-cache DIR]
 
 exit status: 0 done; 1 failed, or a dataset failed and was withheld (the others baked); 3 some timelines were skipped; 4 interrupted; 5 a check (--verify, --compare or --verify-pictures) found a difference, or a unit it was asked to check is missing, short or damaged in either cache, which wins over 3";
 
-fn value(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+fn raw<'a>(args: &'a [OsString], name: &str) -> Option<&'a OsString> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1))
 }
 
-fn values(args: &[String], name: &str) -> Vec<String> {
-    args.iter().enumerate().filter(|(_, a)| *a == name).filter_map(|(i, _)| args.get(i + 1).cloned()).collect()
+pub(crate) fn path(args: &[OsString], name: &str) -> Option<PathBuf> {
+    raw(args, name).map(PathBuf::from)
 }
 
-fn parse<T: std::str::FromStr>(args: &[String], name: &str) -> io::Result<Option<T>> {
-    value(args, name).map(|v| v.parse::<T>().map_err(|_| io::Error::other(format!("{name} takes a number")))).transpose()
+fn text(name: &str, value: &OsString) -> io::Result<String> {
+    value.to_str().map(str::to_owned).ok_or_else(|| io::Error::other(format!("{name} takes text, and {} is not Unicode", value.to_string_lossy())))
+}
+
+pub(crate) fn value(args: &[OsString], name: &str) -> io::Result<Option<String>> {
+    raw(args, name).map(|value| text(name, value)).transpose()
+}
+
+pub(crate) fn values(args: &[OsString], name: &str) -> io::Result<Vec<String>> {
+    args.iter().enumerate().filter(|(_, a)| *a == name).filter_map(|(i, _)| args.get(i + 1)).map(|value| text(name, value)).collect()
+}
+
+fn parse<T: std::str::FromStr>(args: &[OsString], name: &str) -> io::Result<Option<T>> {
+    value(args, name)?.map(|v| v.parse::<T>().map_err(|_| io::Error::other(format!("{name} takes a number")))).transpose()
 }
 
 fn once(instances: impl IntoIterator<Item = Instance>) -> Vec<Instance> {
@@ -105,10 +118,10 @@ fn stop_on_interrupt() {
     }
 }
 
-pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
+pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
     STOP.store(false, std::sync::atomic::Ordering::Relaxed);
     stop_on_interrupt();
-    let args: Vec<String> = args.into_iter().collect();
+    let args: Vec<OsString> = args.into_iter().collect();
     match execute(&args) {
         Ok(status) => status,
         Err(error) => {
@@ -138,7 +151,7 @@ fn interrupted_check() -> i32 {
     INTERRUPTED
 }
 
-fn execute(args: &[String]) -> io::Result<i32> {
+fn execute(args: &[OsString]) -> io::Result<i32> {
     if args.iter().any(|a| a == "--list") {
         for d in catalogue::datasets() {
             let tables: Vec<String> = d.inputs().iter().map(|i| format!("{:?}", i.table)).collect();
@@ -146,7 +159,7 @@ fn execute(args: &[String]) -> io::Result<i32> {
         }
         return Ok(0);
     }
-    let recording = args.first().filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
+    let recording = args.first().filter(|a| !a.as_encoded_bytes().starts_with(b"--")).map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
     if args.iter().any(|a| a == "--identity") {
         let (cpu, bytes) = (platform::meter::thread_cpu_ns(), std::fs::metadata(&recording)?.len());
         let identity = dataset::recording_identity(&recording)?;
@@ -154,10 +167,10 @@ fn execute(args: &[String]) -> io::Result<i32> {
         println!("{{\"identity\":\"{}\",\"bytes\":{bytes},\"cpuMs\":{:.1}}}", identity.iter().map(|b| format!("{b:02x}")).collect::<String>(), spent as f64 / 1e6);
         return Ok(0);
     }
-    let cache_dir = value(args, "--cache").map(PathBuf::from).ok_or_else(|| io::Error::other(USAGE))?;
+    let cache_dir = path(args, "--cache").ok_or_else(|| io::Error::other(USAGE))?;
     platform::refuse_overwriting(&recording, &cache_dir)?;
     let inputs = crate::cli_inputs(args, &recording, &cache_dir)?;
-    let named = |flag: &str| values(args, flag).iter().map(|t| instance(t)).collect::<io::Result<Vec<Instance>>>();
+    let named = |flag: &str| values(args, flag)?.iter().map(|t| instance(t)).collect::<io::Result<Vec<Instance>>>();
     let ahead = named("--first")?;
     let registered = if args.iter().any(|a| a == "--not-live") { not_live(crate::registered()) } else { crate::registered() };
     let instances = planned_of(&registered, &named("--dataset")?, &named("--also")?);
@@ -242,8 +255,8 @@ fn execute(args: &[String]) -> io::Result<i32> {
         }
     }
     let mut compared = Vec::new();
-    if let Some(other) = value(args, "--compare") {
-        let other = bake::other_cache_root(&PathBuf::from(other));
+    if let Some(other) = path(args, "--compare") {
+        let other = bake::other_cache_root(&other);
         for instance in &plan.instances {
             let v = bake::compare(&opened, &cache, &plan.registered, &other, instance, checked, &STOP)?;
             if v.stopped {
@@ -341,7 +354,40 @@ mod tests {
 
     #[test]
     fn cli_run_lists_datasets_and_rejects_missing_arguments() {
-        assert_eq!(super::run(["--list".to_owned()]), 0);
+        assert_eq!(super::run([std::ffi::OsString::from("--list")]), 0);
         assert_eq!(super::run(std::iter::empty()), 1);
+    }
+
+    #[cfg(windows)]
+    fn not_unicode(text: &str) -> std::ffi::OsString {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&text.encode_utf16().chain([0xD834]).collect::<Vec<_>>())
+    }
+
+    #[cfg(unix)]
+    fn not_unicode(text: &str) -> std::ffi::OsString {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(text.bytes().chain([0x80]).collect())
+    }
+
+    #[test]
+    fn worker_paths_keep_every_unit_and_text_options_must_be_unicode() {
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+        let root = std::env::temp_dir().join(format!("battleplan-worker-paths-{}", std::process::id())).join(format!("{} 戦役 Ünïcødé", "with spaces ".repeat(20)));
+        let recording = root.join(not_unicode("campaign ")).with_extension("battleplan");
+        let cache = root.join(not_unicode("cache "));
+        let content = root.join(not_unicode("content "));
+        assert!(recording.as_os_str().len() > 260);
+        let args: Vec<OsString> = [recording.as_os_str(), "--cache".as_ref(), cache.as_os_str(), "--content-cache".as_ref(), content.as_os_str(), "--branch".as_ref(), "7".as_ref(), "--join".as_ref(), "3:1".as_ref()].into_iter().map(OsString::from).collect();
+        assert_eq!(super::path(&args, "--cache"), Some(cache.clone()), "a path keeps every unit, Unicode or not");
+        let inputs = crate::cli_inputs(&args, &recording, &cache).expect("paths that are not Unicode are still paths");
+        assert_eq!(inputs.content_cache, content);
+        assert_eq!(inputs.branch, Some(7));
+        assert_eq!(inputs.joins, std::collections::BTreeMap::from([(3, 1)]));
+        let garbled: Vec<OsString> = vec!["--branch".into(), not_unicode("7")];
+        let why = crate::cli_inputs(&garbled, &recording, &cache).err().expect("a text option that is not Unicode is refused");
+        assert!(why.to_string().contains("--branch takes text"), "{why}");
+        assert_eq!(PathBuf::from(&args[0]), recording);
     }
 }

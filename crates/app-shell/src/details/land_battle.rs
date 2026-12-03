@@ -420,10 +420,13 @@ pub fn lay_details(
         ResultAt::UnderWay => ("Under way at this hour".to_owned(), false),
         ResultAt::AttackerWon => ("Attacker won".to_owned(), false),
         ResultAt::DefenderWon => ("Defender won".to_owned(), false),
-        ResultAt::Missing { label, reason } => {
+        ResultAt::Unknown { reason } => {
             crate::missing::met(RESULT_LABEL, &reason, Some(local_hour));
-            let shown = if label == game_model::land_battle::RESULT_NOT_RECORDED { crate::missing::RESULT_UNKNOWN } else { DASH };
-            (shown.to_owned(), true)
+            (crate::missing::RESULT_UNKNOWN.to_owned(), true)
+        }
+        ResultAt::Gap { reason } => {
+            crate::missing::met(RESULT_LABEL, &reason, Some(local_hour));
+            (DASH.to_owned(), true)
         }
     };
 

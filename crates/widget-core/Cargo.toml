@@ -13,6 +13,7 @@ doctest = false
 game-base.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
+unheld.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

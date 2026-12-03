@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use widget_core::art::ART_UNSHOWN;
-use widget_core::date::{format_date_range, format_day};
+use widget_core::date::{format_day, format_hour_span};
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::{Cell, Paint, Row, RowKey, Table};
 use widget_core::tooltip::{TipRow, TipValue};
@@ -21,8 +20,6 @@ pub const LANE: &str = "Lane";
 pub const STARTED: &str = "Started";
 pub const ENDED: &str = "Ended";
 pub const ON: &str = "On";
-pub const PICTURE: &str = "Picture";
-pub const NOT_RECORDED_FROM: &str = "Not recorded";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -121,7 +118,6 @@ impl LaneFacts<'_> {
         out.extend(self.sub.map(|s| said(s, DETAIL).spoken));
         out.extend(self.outcome.map(|o| said(o, OUTCOME).spoken));
         out.extend(open.map(|o| if o { "expanded".to_owned() } else { "collapsed".to_owned() }));
-        out.extend(self.unshown.iter().map(|a| format!("{a} {ART_UNSHOWN}")));
         out.retain(|s| !s.is_empty());
         out.join(", ")
     }
@@ -129,17 +125,16 @@ impl LaneFacts<'_> {
     pub fn tip_rows(&self) -> Vec<TipRow> {
         let mut rows = Vec::new();
         for (label, t) in [(NAME, Some(self.name)), (NAME, self.pair)] {
-            if let Some(f) = t.map(|t| said(t, label)).filter(|f| f.look != Look::Figure) {
+            if let Some(f) = t.map(|t| said(t, label)).filter(|f| f.look != Look::Figure || f.reason.is_some()) {
                 rows.push(TipRow::of(label, &f));
             }
         }
         for (label, t) in [(DETAIL, self.sub), (OUTCOME, self.outcome)] {
             if let Some(t) = t {
                 let f = said(t, label);
-                rows.push(TipRow::new(label, if f.look == Look::Figure { TipValue::Text(f.drawn) } else { TipValue::of(&f) }));
+                rows.push(TipRow::new(label, if f.look == Look::Figure && f.reason.is_none() { TipValue::Text(f.drawn) } else { TipValue::of(&f) }));
             }
         }
-        rows.extend(self.unshown.iter().map(|a| TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}")))));
         rows
     }
 }
@@ -155,15 +150,16 @@ pub struct GapFacts<'a> {
 
 impl GapFacts<'_> {
     pub fn range(&self) -> String {
-        format_date_range(self.first, self.last)
+        format_hour_span(self.first, self.last)
     }
 
     pub fn speech(&self) -> String {
-        format!("{NOT_RECORDED_FROM} {}: {}. {}", self.range(), self.kind.words(), self.reason.as_str())
+        widget_core::missing::met_reason(self.reason, Some(self.first));
+        format!("{} {}", widget_core::missing::RECORDING_GAP, self.range())
     }
 
     pub fn tip(&self) -> TipRow {
-        TipRow::new(format!("{NOT_RECORDED_FROM} {}", self.range()), TipValue::NotRecorded(self.reason.as_str().to_owned()))
+        TipRow::new(widget_core::missing::RECORDING_GAP, TipValue::Text(self.range()))
     }
 }
 
@@ -255,7 +251,7 @@ impl RunFacts<'_> {
     }
 
     pub fn shown(&self) -> Shown {
-        if self.start_shown() == Shown::Exact && self.end_shown() == Shown::Exact && self.gaps.is_empty() { Shown::Exact } else { Shown::Partial }
+        [self.start_shown(), self.end_shown()].into_iter().find(|s| *s != Shown::Exact).unwrap_or(Shown::Exact)
     }
 
     pub fn label_said(&self) -> Option<Formatted> {
@@ -282,7 +278,7 @@ impl RunFacts<'_> {
     pub fn tip_rows(&self, lane: &LaneFacts<'_>) -> Vec<TipRow> {
         let name = said(lane.name, LANE);
         let mut rows = vec![TipRow::new(LANE, if name.look == Look::Figure { TipValue::Text(lane.title()) } else { TipValue::of(&name) })];
-        if let Some(l) = self.label_said().filter(|l| l.look != Look::Figure) {
+        if let Some(l) = self.label_said().filter(|l| l.look != Look::Figure || l.reason.is_some()) {
             rows.push(TipRow::of(LABEL, &l));
         }
         match self.shape {

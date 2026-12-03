@@ -2,13 +2,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::fixed::{Fixed, Ratio};
-use crate::value::{Bound, Reason, TextValue, Value};
+use crate::missing::{BUSY, DASH, DATA_MISSING};
+use crate::value::{Reason, TextValue, Value};
 
 pub const NOT_RECORDED_LABEL: &str = "Not recorded";
-pub const NOT_APPLICABLE_LABEL: &str = "\u{2014}";
-pub const GAME_WINDOW_MISSING_LABEL: &str = "n/a";
+pub const NOT_APPLICABLE_LABEL: &str = DASH;
 pub const LOADING_LABEL: &str = "Loading…";
-pub const PARTIAL_LABEL: &str = "partial";
+pub const PENDING_SPOKEN: &str = "Loading";
 pub const MINUS: char = '\u{2212}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,7 +106,6 @@ pub enum Format {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FormatOptions<'a> {
     pub figure: Option<&'a str>,
-    pub game_window: bool,
     pub compact: bool,
 }
 
@@ -114,20 +113,14 @@ pub struct FormatOptions<'a> {
 pub enum Look {
     Figure,
     Zero,
-    Partial,
-    AtLeast,
     NotRecorded,
-    GameWindowMissing,
     NotApplicable,
     Pending,
 }
 
 impl Look {
     pub fn is_missing(self) -> bool {
-        matches!(
-            self,
-            Look::NotRecorded | Look::GameWindowMissing | Look::NotApplicable | Look::Pending
-        )
+        matches!(self, Look::NotRecorded | Look::NotApplicable | Look::Pending)
     }
 }
 
@@ -739,73 +732,76 @@ pub fn format_compact(value: Fixed, format: &Format) -> Result<Compact, FormatEr
     })
 }
 
-pub fn not_recorded_label(figure: Option<&str>) -> String {
-    match figure.map(str::trim).filter(|figure| !figure.is_empty()) {
-        Some(figure) => format!("{figure} not recorded"),
-        None => NOT_RECORDED_LABEL.to_owned(),
+pub fn shorter_forms(value: Fixed, format: &Format) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Format::Number(number) = format
+        && number.percent == Percent::No
+    {
+        let decimal = Decimal::of(value);
+        let suffix = number.suffix();
+        for decimals in (0..usize::from(number.decimals)).rev() {
+            candidates.push(render(decimal.cut(decimals), Style { decimals, fixed: number.fixed, signed: number.signed, percent: false, suffix: &suffix }));
+        }
+    }
+    if let Ok(compact) = format_compact(value, format)
+        && compact.compacted
+    {
+        candidates.push(compact.text);
+    }
+    let mut longest = format_shown(value, format).map_or(usize::MAX, |shown| shown.chars().count());
+    candidates
+        .into_iter()
+        .filter(|form| {
+            let length = form.chars().count();
+            let shorter = length < longest;
+            if shorter {
+                longest = length;
+            }
+            shorter
+        })
+        .collect()
+}
+
+fn met(reason: &Reason, options: &FormatOptions<'_>) {
+    crate::missing::met_reason(reason, None);
+    if let Some(figure) = options.figure {
+        crate::missing::met_as(figure, reason.as_str(), reason.cause(), None);
     }
 }
 
-fn missing(look: Look, label: String, lead: &str, reason: &Reason) -> Formatted {
-    let spoken = format!("{lead}: {reason}");
+fn missing(look: Look, drawn: &str, spoken: &str, reason: &Reason) -> Formatted {
     Formatted {
         look,
-        drawn: label,
-        exact: spoken.clone(),
-        spoken,
+        drawn: drawn.to_owned(),
+        exact: drawn.to_owned(),
+        spoken: spoken.to_owned(),
         reason: Some(reason.clone()),
     }
 }
 
 fn not_recorded(reason: &Reason, options: &FormatOptions<'_>) -> Formatted {
-    let lead = not_recorded_label(options.figure);
-    if options.game_window {
-        missing(
-            Look::GameWindowMissing,
-            GAME_WINDOW_MISSING_LABEL.to_owned(),
-            &lead,
-            reason,
-        )
-    } else {
-        missing(Look::NotRecorded, lead.clone(), &lead, reason)
-    }
+    met(reason, options);
+    missing(Look::NotRecorded, DASH, DATA_MISSING, reason)
 }
 
 fn not_applicable(reason: &Reason) -> Formatted {
-    missing(
-        Look::NotApplicable,
-        NOT_APPLICABLE_LABEL.to_owned(),
-        "Not applicable",
-        reason,
-    )
+    missing(Look::NotApplicable, DASH, DASH, reason)
 }
 
 fn pending(reason: &Reason) -> Formatted {
-    missing(Look::Pending, LOADING_LABEL.to_owned(), "Loading", reason)
+    missing(Look::Pending, BUSY, PENDING_SPOKEN, reason)
 }
 
-fn figure(look: Look, drawn: String, exact: String, reason: Option<(&Reason, Bound)>) -> Formatted {
-    match reason {
-        None => Formatted {
-            look,
-            drawn,
-            spoken: exact.clone(),
-            exact,
-            reason: None,
-        },
-        Some((reason, bound)) => Formatted {
-            look: match bound {
-                Bound::Partial => Look::Partial,
-                Bound::AtLeast => Look::AtLeast,
-            },
-            drawn,
-            spoken: match bound {
-                Bound::Partial => format!("{exact}, partial: {reason}"),
-                Bound::AtLeast => format!("at least {exact}: {reason}"),
-            },
-            exact,
-            reason: Some(reason.clone()),
-        },
+fn figure(look: Look, drawn: String, exact: String, partial: Option<(&Reason, &FormatOptions<'_>)>) -> Formatted {
+    if let Some((reason, options)) = partial {
+        met(reason, options);
+    }
+    Formatted {
+        look,
+        drawn,
+        spoken: exact.clone(),
+        exact,
+        reason: partial.map(|(reason, _)| reason.clone()),
     }
 }
 
@@ -835,15 +831,11 @@ pub fn format_value(
             let text = format_shown(Fixed::ZERO, format)?;
             figure(Look::Zero, text.clone(), text, None)
         }
-        Value::Partial {
-            value,
-            reason,
-            bound,
-        } => figure(
-            Look::Partial,
+        Value::Partial { value, reason, .. } => figure(
+            Look::Figure,
             drawn(*value)?,
             format_exact(*value, format)?,
-            Some((reason, *bound)),
+            Some((reason, options)),
         ),
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
@@ -872,13 +864,9 @@ pub fn format_share_value(
             figure(Look::Figure, drawn, exact, None)
         }
         Value::Zero => figure(Look::Zero, "0%".to_owned(), "0%".to_owned(), None),
-        Value::Partial {
-            value,
-            reason,
-            bound,
-        } => {
+        Value::Partial { value, reason, .. } => {
             let (drawn, exact) = texts(*value)?;
-            figure(Look::Partial, drawn, exact, Some((reason, *bound)))
+            figure(Look::Figure, drawn, exact, Some((reason, options)))
         }
         Value::NotRecorded(reason) => not_recorded(reason, options),
         Value::NotApplicable(reason) => not_applicable(reason),
@@ -894,19 +882,22 @@ pub fn format_text(value: &TextValue, options: &FormatOptions<'_>) -> Formatted 
             text.as_str().to_owned(),
             None,
         ),
-        TextValue::Partial {
-            text,
-            reason,
-            bound,
-        } => figure(
-            Look::Partial,
+        TextValue::Partial { text, reason, .. } => figure(
+            Look::Figure,
             text.as_str().to_owned(),
             text.as_str().to_owned(),
-            Some((reason, *bound)),
+            Some((reason, options)),
         ),
         TextValue::NotRecorded(reason) => not_recorded(reason, options),
         TextValue::NotApplicable(reason) => not_applicable(reason),
         TextValue::Pending(reason) => pending(reason),
+    }
+}
+
+pub fn name_or_tag(name: Formatted, tag: Option<&str>) -> Formatted {
+    match tag.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if name.look == Look::NotRecorded => Formatted { look: Look::Figure, drawn: t.to_owned(), exact: t.to_owned(), spoken: t.to_owned(), reason: name.reason },
+        _ => name,
     }
 }
 

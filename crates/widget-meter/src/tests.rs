@@ -197,26 +197,25 @@ fn every_rule_refuses_its_bytes_and_its_delta_by_name_and_leaves_the_model_uncha
 }
 
 #[test]
-fn a_lower_bound_fills_its_recorded_part_and_marks_the_rest() {
+fn a_lower_bound_fills_its_recorded_part_and_draws_a_plain_figure() {
     let m = one(at_least(30), known(100));
     let t = &m.rows;
     let f = compose(t, &Cols::of(t), &m.spec.0, 0);
     assert!(matches!(f.fill, Value::Partial { bound: Bound::AtLeast, .. }), "{:?}", f.fill);
     assert_eq!(f.printed().drawn, "30");
-    assert!(f.printed().bound);
     let kit = Kit::new();
     let d = draw(&kit, &m, 480.0, 120.0);
-    assert_eq!(shown_as(&m, &d.layout, "r", "fill"), Some(Shown::AtLeast));
-    assert_eq!(shown_as(&m, &d.layout, "r", "value"), Some(Shown::AtLeast));
+    assert_eq!(shown_as(&m, &d.layout, "r", "fill"), Some(Shown::Exact));
+    assert_eq!(shown_as(&m, &d.layout, "r", "value"), Some(Shown::Exact));
     let r = &placed(&d.layout, "r").row.spoken;
     assert_eq!(r.printed, "30", "the node prints what the shared fact prints");
-    assert!(r.spoken.contains("at least 30: 3 days unread"), "and speaks the bound as the shared fact does: {}", r.spoken);
+    assert!(!r.spoken.contains("at least") && !r.spoken.contains("3 days unread"), "and speaks a plain figure: {}", r.spoken);
     let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
-    assert!(tip.rows.iter().any(|row| matches!(&row.value, TipValue::AtLeast { figure, .. } if figure == "30")), "{:?}", tip.rows);
+    assert!(tip.rows.iter().any(|row| matches!(&row.value, TipValue::Partial { figure, .. } if figure == "30")), "{:?}", tip.rows);
 }
 
 #[test]
-fn a_missing_reading_hatches_the_track_and_prints_no_digit() {
+fn a_missing_reading_lays_its_track_on_the_missing_ground_and_prints_a_dash() {
     let kit = Kit::new();
     let m = one(unread(), known(100));
     let d = draw(&kit, &m, 480.0, 120.0);
@@ -224,7 +223,13 @@ fn a_missing_reading_hatches_the_track_and_prints_no_digit() {
     assert_eq!(shown_as(&m, &d.layout, "r", "fill"), Some(Shown::Missing));
     let p = placed(&d.layout, "r");
     assert!(!p.row.spoken.printed.chars().any(|c| c.is_ascii_digit()), "{}", p.row.spoken.printed);
-    assert!(p.row.spoken.spoken.contains("Autonomy is not recorded at this hour"), "{}", p.row.spoken.spoken);
+    assert!(p.row.spoken.printed.contains('\u{2014}') && p.row.spoken.spoken.contains("Data missing") && !p.row.spoken.spoken.contains("Autonomy is not recorded"), "{}", p.row.spoken.spoken);
+    let cx = kit.cx();
+    assert!(p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.missing.hatch_ground))), "a missing value's track lies on the neutral missing ground, never an empty track that reads as zero");
+    assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Fill { .. })), "and draws no fill");
+    let pending = one(Value::Pending(reason("Loading hour 12")), known(100));
+    let d = draw(&kit, &pending, 480.0, 120.0);
+    assert!(placed(&d.layout, "r").row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.meter.track))), "a value still loading keeps the plain track");
     let not_applicable = one(Value::NotApplicable(reason("No subdoctrine chosen")), known(100));
     let d = draw(&kit, &not_applicable, 480.0, 120.0);
     assert_eq!(shown_as(&not_applicable, &d.layout, "r", "value"), Some(Shown::Withheld));
@@ -252,14 +257,23 @@ fn a_track_without_its_extent_withholds_the_fill_and_keeps_the_reading() {
     let f = compose(&missing.rows, &Cols::of(&missing.rows), &missing.spec.0, 0);
     assert_eq!(f.fill, Value::NotRecorded(reason(NO_TRACK)));
     assert_eq!(f.printed().drawn, "40");
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let track_ink = |m: &MeterModel| {
+        let d = draw(&kit, m, 480.0, 120.0);
+        let p = placed(&d.layout, "r");
+        assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Fill { .. })), "a withheld fill draws no fill");
+        p.row.marks.iter().find_map(|mk| if let crate::row::Mark::Track { ink, .. } = mk { Some(*ink) } else { None }).expect("track")
+    };
+    assert_eq!(track_ink(&missing), cx.ink(cx.styles.missing.hatch_ground), "a fill withheld for an unknown extent lies on the neutral missing ground, never an empty track that reads as zero");
     let flat = one(known(40), Value::Zero);
     let f = compose(&flat.rows, &Cols::of(&flat.rows), &flat.spec.0, 0);
     assert_eq!(f.fill, Value::NotApplicable(reason(FLAT_TRACK)));
-    assert!(f.speech().contains(FLAT_TRACK), "{}", f.speech());
-    let kit = Kit::new();
+    assert!(!f.speech().contains(FLAT_TRACK), "the reason is never spoken: {}", f.speech());
     let d = draw(&kit, &flat, 480.0, 120.0);
     assert_eq!(shown_as(&flat, &d.layout, "r", "fill"), Some(Shown::Withheld));
     assert_eq!(shown_as(&flat, &d.layout, "r", "value"), Some(Shown::Exact));
+    assert_eq!(track_ink(&flat), cx.ink(cx.styles.meter.track), "a flat track is known, so it stays the plain track");
 }
 
 #[test]
@@ -292,8 +306,8 @@ fn a_figure_of_its_maximum_names_both_and_marks_an_unknown_maximum() {
     let a = compose(&m.rows, &cols, &m.spec.0, 0).printed();
     assert_eq!((a.drawn.as_str(), a.shown), ("124 / 200", Shown::Exact));
     let b = compose(&m.rows, &cols, &m.spec.0, 1).printed();
-    assert_eq!((b.drawn.as_str(), b.shown), ("12 / \u{2014}", Shown::Partial));
-    assert!(b.spoken.contains("Autonomy is not recorded at this hour"), "{}", b.spoken);
+    assert_eq!((b.drawn.as_str(), b.shown), ("12 / \u{2014}", Shown::Exact));
+    assert!(b.spoken.contains("Data missing") && !b.spoken.contains("Autonomy is not recorded"), "{}", b.spoken);
 }
 
 fn doctrine() -> MeterModel {
@@ -409,19 +423,19 @@ impl ArtAtlas for NoSprites {
 }
 
 #[test]
-fn art_that_is_not_shown_is_named_in_drawing_speech_and_tooltip() {
+fn art_that_is_not_shown_is_a_placeholder_and_never_a_sentence() {
     let kit = Kit::new();
     let cx = kit.cx().with_art(&NoSprites);
     let m = autonomy(&[("RAJ", "British Raj", known(1))]);
     let d = draw_with(&kit, &cx, &m, None, &MeterState::default(), Rect::new(0.0, 0.0, 600.0, 200.0));
     assert_eq!(shown_as(&m, &d.layout, "RAJ", "art"), Some(Shown::Missing));
-    assert!(placed(&d.layout, "RAJ").row.spoken.spoken.contains("RAJ picture not available"));
+    assert!(!placed(&d.layout, "RAJ").row.spoken.spoken.contains("picture not available"));
     let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("RAJ"))).unwrap();
-    assert!(tip.rows.iter().any(|r| r.label == "Picture"), "{:?}", tip.rows);
+    assert!(tip.rows.iter().all(|r| r.label != "Picture"), "{:?}", tip.rows);
 }
 
 #[test]
-fn every_state_the_reading_can_report_changes_the_scene() {
+fn every_missing_state_the_reading_can_report_changes_the_scene_and_a_partial_one_draws_plain() {
     let kit = Kit::new();
     let exact = |value: Value, max: Value, name: TextValue, at: Value, note: TextValue| {
         let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
@@ -435,32 +449,34 @@ fn every_state_the_reading_can_report_changes_the_scene() {
     let plain_patch = patch(&plain);
     let partly = || TextValue::Partial { text: Text::new("Rail").unwrap(), reason: reason("name cut"), bound: Bound::Partial };
     let cases: Vec<(&str, MeterModel, &str, Shown)> = vec![
-        ("partial value", { let (_, mx, n, a, no) = base(); exact(partial(40), mx, n, a, no) }, "value", Shown::Partial),
-        ("at-least value", { let (_, mx, n, a, no) = base(); exact(at_least(40), mx, n, a, no) }, "fill", Shown::AtLeast),
+        ("partial value", { let (_, mx, n, a, no) = base(); exact(partial(40), mx, n, a, no) }, "value", Shown::Exact),
+        ("at-least value", { let (_, mx, n, a, no) = base(); exact(at_least(40), mx, n, a, no) }, "fill", Shown::Exact),
         ("missing value", { let (_, mx, n, a, no) = base(); exact(unread(), mx, n, a, no) }, "value", Shown::Missing),
         ("not applicable value", { let (_, mx, n, a, no) = base(); exact(Value::NotApplicable(reason("none")), mx, n, a, no) }, "value", Shown::Withheld),
         ("missing extent", { let (v, _, n, a, no) = base(); exact(v, unread(), n, a, no) }, "fill", Shown::Missing),
         ("flat extent", { let (v, _, n, a, no) = base(); exact(v, Value::Zero, n, a, no) }, "fill", Shown::Withheld),
-        ("partial threshold", { let (v, mx, n, _, no) = base(); exact(v, mx, n, partial(50), no) }, "threshold 0", Shown::Partial),
-        ("partial name", { let (v, mx, _, a, no) = base(); exact(v, mx, partly(), a, no) }, "name", Shown::Partial),
+        ("partial threshold", { let (v, mx, n, _, no) = base(); exact(v, mx, n, partial(50), no) }, "threshold 0", Shown::Exact),
+        ("partial name", { let (v, mx, _, a, no) = base(); exact(v, mx, partly(), a, no) }, "name", Shown::Exact),
         ("missing name", { let (v, mx, _, a, no) = base(); exact(v, mx, TextValue::NotRecorded(reason("unnamed")), a, no) }, "name", Shown::Missing),
-        ("partial note", { let (v, mx, n, a, _) = base(); exact(v, mx, n, a, partly()) }, "note", Shown::Partial),
+        ("partial note", { let (v, mx, n, a, _) = base(); exact(v, mx, n, a, partly()) }, "note", Shown::Exact),
     ];
     for (what, m, fact, shown) in cases {
         let d = draw(&kit, &m, 640.0, 120.0);
         assert_eq!(shown_as(&m, &d.layout, "r", fact), Some(shown), "{what}");
-        assert_ne!(d.patch, plain_patch, "{what}: the reading says {shown:?}, so the picture must differ from the exact one");
+        if shown != Shown::Exact {
+            assert_ne!(d.patch, plain_patch, "{what}: the reading says {shown:?}, so the picture must differ from the exact one");
+        }
     }
     let tiny = |v: Value| {
         let mut b = MeterBuilder::new(1, "Progress", Format::Integer);
         b.meter("r", Who::named("Rail lines"), v, known(1_000_000));
         b.build().unwrap().into_model()
     };
-    assert_ne!(patch(&tiny(partial(1))), patch(&tiny(known(1))), "a partial fill too thin to see is still marked");
+    assert_eq!(patch(&tiny(partial(1))), patch(&tiny(known(1))), "a partial fill draws as the plain one");
     let full = one(at_least(120), known(100));
     let d = draw(&kit, &full, 640.0, 120.0);
-    assert_eq!(shown_as(&full, &d.layout, "r", "fill"), Some(Shown::Exact), "an at-least reading past the end fills the whole track, which is exact");
-    assert_eq!(shown_as(&full, &d.layout, "r", "value"), Some(Shown::AtLeast));
+    assert_eq!(shown_as(&full, &d.layout, "r", "fill"), Some(Shown::Exact), "an at-least reading past the end fills the whole track");
+    assert_eq!(shown_as(&full, &d.layout, "r", "value"), Some(Shown::Exact));
 }
 
 #[test]
@@ -473,7 +489,7 @@ fn the_fill_moves_between_readings_only_when_both_ends_support_it() {
     let moving = fill(&one(known(20), known(100)), &one(known(60), known(100)));
     assert!(moving.to.x1 > moving.from.x1, "exact to exact glides");
     let held = fill(&one(known(20), known(100)), &one(at_least(60), known(100)));
-    assert_eq!(held.from, held.to, "exact to a lower bound switches at the reading");
+    assert!(held.to.x1 > held.from.x1, "exact to a lower bound glides: both are plain figures");
     let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
     b.figure(Figure::OfMax);
     b.meter("r", Who::named("Rail lines"), known(60), known(100));
@@ -517,7 +533,7 @@ fn one_meter_is_placed_and_drawn_inside_the_span_it_is_given() {
     for mk in &row.marks {
         let r = match mk {
             crate::row::Mark::Track { rect, .. } | crate::row::Mark::Art { rect, .. } => Some(*rect),
-            crate::row::Mark::Fill { rect, .. } | crate::row::Mark::Hatch { rect, .. } => Some(rect.from),
+            crate::row::Mark::Fill { rect, .. } => Some(rect.from),
             _ => None,
         };
         if let Some(r) = r {
@@ -772,7 +788,7 @@ proptest! {
             let fill = shown_as(&m, &d.layout, p.key.as_str(), "fill");
             if v.measured().is_none() {
                 prop_assert!(matches!(value, Some(Shown::Missing | Shown::Withheld)), "row {:?} showed {:?} for {:?}", p.key, value, v);
-                prop_assert!(!matches!(fill, Some(Shown::Exact | Shown::Partial | Shown::AtLeast)), "row {:?} filled {:?} for {:?}", p.key, fill, v);
+                prop_assert!(!matches!(fill, Some(Shown::Exact)), "row {:?} filled {:?} for {:?}", p.key, fill, v);
                 prop_assert!(!p.row.spoken.printed.chars().any(|c| c.is_ascii_digit()), "row {:?} printed {}", p.key, p.row.spoken.printed);
             }
         }
@@ -790,7 +806,7 @@ proptest! {
             prop_assert_eq!(&p.row.spoken.printed, &printed.drawn);
             prop_assert!(p.row.spoken.spoken.contains(&printed.spoken), "{} lacks {}", p.row.spoken.spoken, printed.spoken);
             if let Some(r) = f.value.value().reason() {
-                prop_assert!(p.row.spoken.spoken.contains(r.as_str()), "the reason is spoken: {}", p.row.spoken.spoken);
+                prop_assert!(!p.row.spoken.spoken.contains(r.as_str()), "a reason is never spoken: {}", p.row.spoken.spoken);
             }
             prop_assert!(nodes.iter().any(|n| n.role == Role::ListItem && n.name == p.row.spoken.name && n.value.as_ref().is_some_and(|v| v.printed == p.row.spoken.printed)));
         }
@@ -883,7 +899,7 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
         other => Err(format!("{:?}", other.map(|t| t.title))),
     };
     let bound = move |p: &Panel<Meters>| match (shown_in(p, "r", "fill"), shown_in(p, "r", "value")) {
-        (Some(Shown::AtLeast), Some(Shown::AtLeast)) => Ok(()),
+        (Some(Shown::Exact), Some(Shown::Exact)) => Ok(()),
         other => Err(format!("{other:?}")),
     };
     let unread_no_digit = |p: &Panel<Meters>| {
@@ -896,8 +912,8 @@ fn independent_facts_hold_on_the_kept_and_the_rebuilt_panel() {
     };
     let facts = [
         Expected { name: "Beta, clicked and pinned, is still named after the rows swap with the pointer resting on Alpha", steps: vec![step(first.clone(), None, Vec::new()), step(first, None, vec![Poke::Move(beta), Poke::Click(beta), Poke::Key(widget_core::Nav::Pin)]), step(two([("b", "Beta"), ("a", "Alpha")]), None, Vec::new())], holds: &pinned_beta },
-        Expected { name: "a lower bound shows its fill and its figure as at least", steps: vec![step(one(at_least(30), known(100)), None, Vec::new())], holds: &bound },
-        Expected { name: "an unread meter prints no digit and hatches its track", steps: vec![step(one(known(30), known(100)), Some(one(unread(), known(100))), Vec::new()), step(one(unread(), known(100)), None, Vec::new())], holds: &unread_no_digit },
+        Expected { name: "a lower bound shows its fill and its figure plain", steps: vec![step(one(at_least(30), known(100)), None, Vec::new())], holds: &bound },
+        Expected { name: "an unread meter prints no digit and leaves its track empty", steps: vec![step(one(known(30), known(100)), Some(one(unread(), known(100))), Vec::new()), step(one(unread(), known(100)), None, Vec::new())], holds: &unread_no_digit },
         Expected { name: "125 of 100 fills the track and says 125", steps: vec![step(one(known(125), known(100)), None, Vec::new())], holds: &over },
     ];
     assert_eq!(expected_facts_hold(&check, &facts), Ok(()));
@@ -921,7 +937,7 @@ fn texts(row: &crate::row::Row) -> Vec<String> {
 }
 
 #[test]
-fn of_max_keeps_both_bounds() {
+fn of_max_draws_both_bounds_plain() {
     let kit = Kit::new();
     let figure = |max: Value| {
         let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
@@ -934,14 +950,13 @@ fn of_max_keeps_both_bounds() {
     };
     let (known_max, _) = figure(known(100));
     let (bound_max, tip) = figure(at_least(100));
-    assert!(tip.rows.iter().filter(|r| matches!(r.value, TipValue::AtLeast { .. })).count() == 2, "the tooltip qualifies both: {:?}", tip.rows);
-    assert_ne!(bound_max, known_max, "a lower-bound maximum is not drawn as a known one");
-    assert_eq!(bound_max.matches('\u{2265}').count(), 2, "both bounds are drawn: {bound_max}");
-    assert!(bound_max.contains("\u{2265}100"), "the maximum carries its own sign: {bound_max}");
+    assert!(tip.rows.iter().filter(|r| matches!(r.value, TipValue::Partial { .. })).count() == 2, "the tooltip keeps both typed reasons: {:?}", tip.rows);
+    assert_eq!(bound_max, known_max, "a lower-bound maximum draws as a known one");
+    assert!(!bound_max.contains('\u{2265}'), "no bound sign is drawn: {bound_max}");
 }
 
 #[test]
-fn tick_inherits_extent_state() {
+fn a_tick_over_a_partial_extent_is_plain() {
     let kit = Kit::new();
     let with = |max: Value| {
         let mut b = MeterBuilder::new(10, "Progress", Format::Integer);
@@ -951,9 +966,8 @@ fn tick_inherits_extent_state() {
     let (exact, partly) = (with(known(100)), with(partial(100)));
     let (de, dp) = (draw(&kit, &exact, 640.0, 300.0), draw(&kit, &partly, 640.0, 300.0));
     assert_eq!(shown_as(&exact, &de.layout, "r", "threshold 0"), Some(Shown::Exact));
-    assert_eq!(shown_as(&partly, &dp.layout, "r", "threshold 0"), Some(Shown::Partial), "a tick placed over a partial maximum is placed partly");
-    let hatches = |d: &Drawn| placed(&d.layout, "r").row.marks.iter().filter(|m| matches!(m, crate::row::Mark::Hatch { .. })).count();
-    assert!(hatches(&dp) > hatches(&de) + 1, "the tick is qualified as well as the figure");
+    assert_eq!(shown_as(&partly, &dp.layout, "r", "threshold 0"), Some(Shown::Exact), "a tick over a partial maximum is placed plain");
+    assert_eq!(de.patch, dp.patch, "the partial maximum draws as the exact one");
 }
 
 #[test]
@@ -979,21 +993,14 @@ fn reached_tick_tracks_fill() {
 }
 
 #[test]
-fn bound_tween_keeps_uncertain_remainder() {
+fn a_lower_bound_tween_draws_a_plain_fill() {
     let kit = Kit::new();
     let (now, next) = (one(at_least(100), known(100)), one(at_least(20), known(100)));
     let d = draw_with(&kit, &kit.cx(), &now, Some(&next), &MeterState::default(), Rect::new(0.0, 0.0, 640.0, 300.0));
     let row = &placed(&d.layout, "r").row;
-    let half = |r: scene_marks::Tween<Rect>| Rect::new(f32::midpoint(r.from.x0, r.to.x0), r.from.y0, f32::midpoint(r.from.x1, r.to.x1), r.from.y1);
-    let fill = row.marks.iter().find_map(|m| if let crate::row::Mark::Fill { rect, .. } = m { Some(half(*rect)) } else { None }).unwrap();
-    let track = row.marks.iter().find_map(|m| if let crate::row::Mark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
-    if fill.x1 < track.x1 - 0.5 {
-        let covered = row.marks.iter().any(|m| matches!(m, crate::row::Mark::Hatch { rect, .. } if half(*rect).x0 <= fill.x1 + 0.5 && half(*rect).x1 >= track.x1 - 0.5));
-        assert!(covered, "halfway the fill ends at {} of a track ending at {}, and the unknown rest is not marked", fill.x1, track.x1);
-        assert_ne!(shown_as(&now, &d.layout, "r", "fill"), Some(Shown::Exact), "a track that is not full is not exact for a lower bound");
-    } else {
-        assert_eq!(shown_as(&now, &d.layout, "r", "fill"), Some(Shown::Exact), "a full track is all the picture claims");
-    }
+    let fill = row.marks.iter().find_map(|m| if let crate::row::Mark::Fill { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+    assert!(fill.to.x1 < fill.from.x1, "the fill glides down to the next plain figure: {fill:?}");
+    assert_eq!(shown_as(&now, &d.layout, "r", "fill"), Some(Shown::Exact));
 }
 
 #[test]
@@ -1005,7 +1012,7 @@ fn pending_extent_stays_pending() {
     assert_eq!(f.fill, Value::Pending(reason("Loading hour 12")), "a fill over a pending maximum is pending, with its reason");
     let d = draw(&kit, &m, 640.0, 300.0);
     let said = &placed(&d.layout, "r").row.spoken.spoken;
-    assert!(said.contains("Loading hour 12") && !said.contains("not recorded"), "{said}");
+    assert!(said.contains("Loading") && !said.contains("Loading hour 12") && !said.contains(widget_core::missing::DATA_MISSING), "pending, said without its reason and never as missing: {said}");
     let tip = crate::tooltip(&m, &d.layout, &MeterTarget::Row(RowKey::from("r"))).unwrap();
     assert!(tip.rows.iter().any(|r| r.label == "Fill" && r.value == TipValue::Pending("Loading hour 12".into())), "{:?}", tip.rows);
     assert!(!tip.rows.iter().any(|r| matches!(r.value, TipValue::NotRecorded(_))), "{:?}", tip.rows);
@@ -1038,7 +1045,7 @@ fn zero_width_track_has_no_reading() {
             let d = draw(&kit, &m, 1.0, 120.0);
             let row = &placed(&d.layout, "r").row;
             let flat = |r: &scene_marks::Tween<Rect>| r.from.width() <= 0.0 && r.to.width() <= 0.0;
-            let empty = row.marks.iter().filter(|m| matches!(m, crate::row::Mark::Hatch { rect, .. } | crate::row::Mark::Fill { rect, .. } if flat(rect))).count();
+            let empty = row.marks.iter().filter(|m| matches!(m, crate::row::Mark::Fill { rect, .. } if flat(rect))).count();
             assert_eq!(empty, 0, "{value:?} over {max:?}: a state mark without area is emitted: {:?}", row.marks);
             let track = row.marks.iter().any(|m| matches!(m, crate::row::Mark::Track { rect, .. } if rect.width() > 0.0));
             if !track {
@@ -1102,11 +1109,11 @@ fn hovering_a_meter_draws_its_band_and_rebuilds_only_that_row() {
 }
 
 #[test]
-fn a_missing_reading_reserves_room_for_its_stub_words_without_a_partial_tab() {
+fn a_missing_reading_draws_a_dash_in_its_figure_slot() {
     let kit = Kit::new();
     let m = one(unread(), known(100));
     let d = draw(&kit, &m, 750.0, 120.0);
-    assert!(!d.layout.columns.tab, "no partial tab is reserved when no row is partial");
     let shown = texts(&placed(&d.layout, "r").row);
-    assert!(shown.iter().any(|t| t == "Not recorded"), "missing figure slot keeps its words: {shown:?}");
+    assert!(shown.iter().any(|t| t == "\u{2014}"), "the missing figure is a dash: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("Not recorded")), "{shown:?}");
 }

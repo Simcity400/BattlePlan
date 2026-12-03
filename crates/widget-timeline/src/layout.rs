@@ -473,13 +473,12 @@ fn desired_label_width(model: &TimelineModel, lines: &[Line], index: &Index, com
     (widest > 0.0).then_some(widest)
 }
 
-pub const NOT_RECORDED_LEGEND: &str = "Not recorded";
 
 pub fn legend_entries(model: &TimelineModel, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let spec = &model.spec.0;
     let mut out = Vec::new();
     if !spec.gaps.is_empty() {
-        out.push(LegendEntry { label: NOT_RECORDED_LEGEND.to_owned(), colour: Color::TRANSPARENT, hatched: true });
+        out.push(LegendEntry { label: widget_core::missing::RECORDING_GAP.to_owned(), colour: Color::TRANSPARENT, hatched: true });
     }
     for e in &spec.legend {
         let colour = e.paint.map_or_else(|| cx.ink(cx.styles.timeline.run_fill), |p| p.resolve(cx.tokens));
@@ -694,28 +693,16 @@ fn words(marks: &mut Vec<Mark>, (x, width, mid): (f32, f32, f32), t: &TextValue,
     if f.look.is_missing() {
         let slot = Rect::new(x, mid - st.bar_height, x + width.max(0.0), mid + st.bar_height);
         let stub = missing_stub(slot, &f, false, cx);
-        if let Some(r) = stub.hatch {
-            marks.push(Mark::Hatch { rect: Tween::from(r), radius: cx.radius(cx.styles.missing.stub_radius) });
-        }
         if let Some((wx, text, _)) = stub.words {
             let y = baseline(slot.y0, slot.height(), &text);
             marks.push(Mark::Text { origin: Tween::from(Point::new(wx.round(), y)), text, ink: cx.ink(st.sub_ink) });
         }
         return (stub.extent.x1, shown);
     }
-    let tab = &cx.styles.table;
-    let partial = matches!(f.look, Look::Partial | Look::AtLeast);
-    let room = if partial { width - st.media_gap - tab.partial_tab_w } else { width };
-    let text = cx.fit_label(&f.drawn, font, room.max(0.0));
+    let text = cx.fit_label(&f.drawn, font, width.max(0.0));
     let end = x + text.width;
     let y = baseline(mid - st.bar_height, st.bar_height + st.bar_height, &text);
     marks.push(Mark::Text { origin: Tween::from(Point::new(x.round(), y)), text, ink });
-    if partial {
-        let tx = end + st.media_gap;
-        let r = Rect::from_size(tx, (mid - f32::midpoint(tab.partial_tab_h, 0.0)).round(), tab.partial_tab_w, tab.partial_tab_h);
-        marks.push(Mark::Hatch { rect: Tween::from(r), radius: cx.radius(scene_style::RadiusRole::Mark).min(tab.partial_tab_w) });
-        return (tx + tab.partial_tab_w, shown);
-    }
     (end, shown)
 }
 
@@ -1019,11 +1006,11 @@ fn label_of<'a>(it: &Item<'_>, caches: &'a [RunCache]) -> Option<&'a (ShapedText
     it.caches.last().and_then(|&k| caches.get(k)).and_then(|rc| rc.label.as_ref())
 }
 
-fn tabs(c: &Context<'_, '_>, it: &Item<'_>) -> (f32, f32) {
-    let tab = c.cx.styles.table.partial_tab_w;
+fn gap_edges(c: &Context<'_, '_>, it: &Item<'_>) -> (f32, f32) {
+    let edge = c.cx.styles.table.partial_tab_w;
     let lead = it.facts.first().is_some_and(|f| f.since == Since::By);
     let trail = !it.open && it.facts.last().is_some_and(|f| f.until == Until::Unseen);
-    (if lead { tab } else { 0.0 }, if trail { tab } else { 0.0 })
+    (if lead { edge } else { 0.0 }, if trail { edge } else { 0.0 })
 }
 
 fn inside_step(c: &Context<'_, '_>) -> i32 {
@@ -1045,7 +1032,7 @@ fn place_of(c: &Context<'_, '_>, scale: Scale, step: i32, kind: Kind, items: &[I
         let exact = 1.0 / crate::window::hours_px(c.window, c.geo.plot);
         let (least, most) = if it.open { (exact, exact) } else { ((f64::from(step) / n).exp2(), (f64::from(step.saturating_add(1)) / n).exp2()) };
         let px = (hours / most) as f32;
-        let (lead, trail) = tabs(c, it);
+        let (lead, trail) = gap_edges(c, it);
         let lead = if start == it.start { lead } else { 0.0 };
         let room = px - lead - trail - st.run_label_gap - st.run_label_gap;
         if px >= st.inside_min && room > 0.0 {
@@ -1132,7 +1119,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let hours = f64::from(end_now - it.start);
     let tick_hours = f64::from(st.min_run) * scale.grain;
     let half_tick = (tick_hours * f64::from(f32::midpoint(0.0, 1.0))) as f32;
-    let uncertain = first.since == Since::By || (!it.open && last.until == Until::Unseen);
+    let in_gap = first.since == Since::By || (!it.open && last.until == Until::Unseen);
     let run = |f: &RunFacts<'_>| Mark::Own(Some(TimelineTarget::Run(lane.key.clone(), f.key.clone())));
     let band = match it.shape {
         Shape::Event => {
@@ -1140,7 +1127,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             let band = (mid - f32::midpoint(0.0, st.event_size), mid + f32::midpoint(0.0, st.event_size));
             out.push(run(first));
             out.push(Mark::Line { ends: Tween::from((Point::new(x, mid), Point::new(x, mid))), width: st.event_size, ink });
-            if uncertain {
+            if in_gap {
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(hx0, band.0, hx1, band.1)), radius: 0.0 });
             }
             band
@@ -1150,7 +1137,7 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             let inset = f32::midpoint(0.0, st.min_run);
             out.push(run(last));
             out.push(Mark::Line { ends: x.map(|x| (Point::new(x, y0 + inset), Point::new(x, y1 - inset))), width: st.min_run, ink });
-            if uncertain {
+            if in_gap {
                 out.push(Mark::Hatch { rect: x.map(|x| Rect::new(x - half_tick, y0, x + half_tick, y1)), radius: 0.0 });
             }
             (y0, y1)
@@ -1159,13 +1146,13 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
             let radius = cx.radius(st.bar_radius).min(bar_h);
             out.push(run(last));
             out.push(Mark::Rect { rect: Tween::new(Rect::new(x0, y0, xe0, y1), Rect::new(x0, y0, xe1, y1)), radius, ink });
-            let tab = (f64::from(cx.styles.table.partial_tab_w) * scale.grain) as f32;
+            let edge = (f64::from(cx.styles.table.partial_tab_w) * scale.grain) as f32;
             if first.since == Since::By {
-                let w = tab.min(xe0 - x0);
+                let w = edge.min(xe0 - x0);
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(x0, y0, x0 + w, y1)), radius: 0.0 });
             }
             if !it.open && last.until == Until::Unseen {
-                let w = tab.min(xe0 - x0);
+                let w = edge.min(xe0 - x0);
                 out.push(Mark::Hatch { rect: Tween::from(Rect::new(xe0 - w, y0, xe0, y1)), radius: 0.0 });
             }
             (y0, y1)
@@ -1174,24 +1161,14 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     if let Place::Inside { room, from } = place
         && let Some(said) = last.label_said()
     {
-        let tab = &cx.styles.table;
-        let partial = matches!(said.look, Look::Partial | Look::AtLeast);
-        let room = if partial { room - tab.partial_tab_w - st.run_label_gap } else { room };
-        let lead = if from == it.start { tabs(c, it).0 } else { 0.0 };
+        let lead = if from == it.start { gap_edges(c, it).0 } else { 0.0 };
         let lx = c.data(from);
         let text = cx.shape(&said.drawn, st.inside_font, Some(room.max(0.0)));
         let ground = mix(cx.ink(scene_style::ColourRole::GlassPanelFlat), Color::rgba(ink.r(), ink.g(), ink.b(), u8::MAX), f32::from(ink.a()) / f32::from(u8::MAX));
         let on = widget_core::ctx::readable_on(ground, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
-        let used = lead + st.run_label_gap + text.width;
         let shown = shifted(text, lead + st.run_label_gap);
         let y = baseline(0.0, h, &shown);
         out.push(Mark::Text { origin: Tween::from(Point::new(lx, y)), text: shown, ink: on });
-        if partial {
-            let tx = lx + (f64::from(used + st.run_label_gap) * scale.coarse()) as f32;
-            let tw = (f64::from(tab.partial_tab_w) * scale.grain) as f32;
-            let ty = (mid - f32::midpoint(tab.partial_tab_h, 0.0)).round();
-            out.push(Mark::Hatch { rect: Tween::from(Rect::new(tx, ty, tx + tw, ty + tab.partial_tab_h)), radius: 0.0 });
-        }
         let id = last.id;
         out.push(Mark::Shown { subject: subject.clone(), fact: format!("label {id}"), shown: Shown::of(said.look) });
     }
@@ -1202,12 +1179,6 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
         let shown = shifted(text.clone(), st.run_label_gap);
         let y = baseline(0.0, h, &shown);
         out.push(Mark::Text { origin: Tween::new(Point::new(xe0, y), Point::new(xe1, y)), text: shown, ink });
-        if matches!(look, Look::Partial | Look::AtLeast) {
-            let tab = &cx.styles.table;
-            let tw = (f64::from(tab.partial_tab_w) * scale.grain) as f32;
-            let ty = (mid - f32::midpoint(tab.partial_tab_h, 0.0)).round();
-            out.push(Mark::Hatch { rect: Tween::new(Rect::new(xe0, ty, xe0 + tw, ty + tab.partial_tab_h), Rect::new(xe1, ty, xe1 + tw, ty + tab.partial_tab_h)), radius: 0.0 });
-        }
         let id = last.id;
         out.push(Mark::Shown { subject: subject.clone(), fact: format!("label {id}"), shown: Shown::of(*look) });
     }

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use widget_core::model::Table;
 use widget_core::tooltip::{TipRow, TipValue, exact_of};
 use widget_core::value::Reason;
-use widget_core::art::ART_UNSHOWN;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
 use widget_core::{Fact, Fixed, Format, Formatted, Look, Share, Shown, TextValue, Value};
@@ -18,7 +17,6 @@ pub const NEGATIVE_WHOLE: &str = "The whole is below zero, so it cannot be split
 const SHARES: &str = "Shares";
 const PARTS: &str = "Parts";
 const CAPTION: &str = "Caption";
-const PICTURE: &str = "Picture";
 const RANK: &str = "Rank";
 
 fn fixed(text: &'static str) -> Reason {
@@ -49,7 +47,7 @@ pub fn text_of(t: &TextValue) -> Formatted {
 }
 
 fn tip_text(f: Formatted, printed: String) -> TipValue {
-    if matches!(f.look, Look::Figure | Look::Zero) { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), drawn: printed, ..f }) }
+    if matches!(f.look, Look::Figure | Look::Zero) && f.reason.is_none() { TipValue::Text(printed) } else { TipValue::of(&Formatted { exact: printed.clone(), drawn: printed, ..f }) }
 }
 
 pub fn tween_to<'a>(model: &BarsModel, next: Option<&'a BarsModel>) -> Option<&'a BarsModel> {
@@ -110,7 +108,7 @@ impl Said<'_> {
 
     fn tip(&self) -> Option<TipValue> {
         let printed = self.printed()?;
-        let worst = self.items().map(text_of).max_by_key(|f| Shown::of(f.look))?;
+        let worst = self.items().map(text_of).max_by_key(|f| (Shown::of(f.look), f.reason.is_some()))?;
         Some(tip_text(worst, printed))
     }
 }
@@ -223,7 +221,12 @@ fn part_rows(p: &Part<'_>, rows: &mut Vec<(About, TipRow)>) {
             let share = s.text();
             let (whole, part) = (exact_of(count), exact_of(share));
             let exact = (whole.is_some() || part.is_some()).then(|| format!("{} ({})", whole.unwrap_or(&count.drawn), part.unwrap_or(&share.drawn)));
-            rows.push(dress(TipRow { exact, ..TipRow::new(p.count.label, TipValue::Figure(format!("{} ({})", count.drawn, share.drawn))) }));
+            let figure = format!("{} ({})", count.drawn, share.drawn);
+            let value = match count.reason.as_ref().or(share.reason.as_ref()) {
+                Some(reason) => TipValue::Partial { figure, reason: reason.clone() },
+                None => TipValue::Figure(figure),
+            };
+            rows.push(dress(TipRow { exact, ..TipRow::new(p.count.label, value) }));
         }
         Some(s) => {
             rows.push(dress(tip_row(&p.count)));
@@ -281,11 +284,7 @@ impl Facts<'_> {
                 said.extend(inflow.iter().chain(outflow).map(spoken_as));
             }
         }
-        if let Some(r) = self.withheld.as_ref().or(self.unsplit.as_ref()) {
-            said.push(r.as_str().to_owned());
-        }
         said.extend(self.readout.joined());
-        said.extend(self.art.iter().chain(&self.opp_art).map(|a| format!("{a} {ART_UNSHOWN}")));
         said.join(", ")
     }
 
@@ -327,22 +326,19 @@ impl Facts<'_> {
             }
         }
         if let Some(r) = &self.withheld {
-            rows.push((About::Row, TipRow::new(SHARES, TipValue::NotApplicable(r.as_str().to_owned()))));
+            rows.push((About::Row, TipRow::new(SHARES, TipValue::NotApplicable(r.clone()))));
         }
         if let Some(r) = &self.unsplit {
             let label = if matches!(self.shape, Shape::Race { .. }) { PARTS } else { SHARES };
-            rows.push((About::Row, TipRow::new(label, TipValue::NotRecorded(r.as_str().to_owned()))));
+            rows.push((About::Row, TipRow::new(label, TipValue::NotRecorded(r.clone()))));
         }
         if let Some(v) = self.readout.tip() {
             rows.push((About::Row, TipRow::new(readout_label, v)));
         }
         match &self.rank {
             Some(Rank::At(n)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::Figure(n.to_string())))),
-            Some(Rank::Withheld(why)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::NotApplicable(why.to_string())))),
+            Some(Rank::Withheld(why)) => rows.insert(0, (About::Row, TipRow::new(RANK, TipValue::NotApplicable(Reason::from(why.to_string()))))),
             None => {}
-        }
-        if let Some(a) = if opponent { &self.opp_art } else { &self.art } {
-            rows.push((About::Row, TipRow::new(PICTURE, TipValue::NotRecorded(format!("{a} {ART_UNSHOWN}")))));
         }
         rows
     }

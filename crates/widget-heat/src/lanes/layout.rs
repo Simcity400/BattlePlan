@@ -9,7 +9,7 @@ use widget_core::date::{format_day, month_tick, year_tick};
 use widget_core::model::{Cell, RowKey};
 use widget_core::paint::{MissingStub, missing_stub};
 use widget_core::stamp::row_stamp;
-use widget_core::{Art, Ctx, Fact, ListState, Look, Previous, Rows, Shown, TextValue};
+use widget_core::{Art, Ctx, Fact, ListState, Previous, Rows, Shown, TextValue};
 
 use crate::lanes::facts::{self, Census, Index, Said, TileFacts};
 use crate::lanes::family::HeatLanes;
@@ -39,8 +39,9 @@ pub struct LanesState {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TileLook {
-    Ramp { t: f32, hatch: bool },
+    Ramp { t: f32 },
     Hatch,
+    Missing,
     Fill(Color),
     Track,
     Nothing,
@@ -63,7 +64,6 @@ pub struct PlacedReadout {
     pub text: Option<(f32, ShapedText, Color)>,
     pub secondary: Option<(f32, ShapedText, Color)>,
     pub missing: Option<MissingStub>,
-    pub tab: Option<f32>,
     pub shown: Shown,
 }
 
@@ -84,7 +84,6 @@ pub struct PlacedLane {
     pub art: Option<(Rect, Art)>,
     pub art_unshown: Option<Arc<str>>,
     pub name: Option<(f32, ShapedText, Color)>,
-    pub name_tab: Option<f32>,
     pub name_shown: Shown,
     pub track: Rect,
     pub done: Vec<PlacedTile>,
@@ -326,9 +325,9 @@ fn ticks(geo: &Geo, chips: &[Rect], cx: &Ctx<'_>) -> Vec<(f32, ShapedText)> {
 fn ramp_look(f: &Fact<'_>, census: &Census) -> (TileLook, Shown) {
     let shown = Shown::of(f.text().look);
     match (shown, f.value().measured().and_then(|v| census.span.position(v))) {
-        (Shown::Exact | Shown::Partial | Shown::AtLeast, Some(t)) => (TileLook::Ramp { t, hatch: shown != Shown::Exact }, shown),
+        (Shown::Exact, Some(t)) => (TileLook::Ramp { t }, shown),
         (Shown::Withheld, _) => (TileLook::Nothing, Shown::Withheld),
-        _ => (TileLook::Hatch, Shown::Missing),
+        _ => (TileLook::Missing, Shown::Missing),
     }
 }
 
@@ -347,9 +346,8 @@ fn look_of(t: &TileFacts<'_>, track: Rect, census: &Census, cx: &Ctx<'_>) -> (Ti
                 stripes.push((y, y + dh, colour));
                 y += dh;
             }
-            let shown = t.shown();
-            let rest = (shown != Shown::Exact).then_some((y.min(track.y1), track.y1));
-            (TileLook::Stripes { stripes, rest }, shown)
+            let rest = (!t.whole()).then_some((y.min(track.y1), track.y1));
+            (TileLook::Stripes { stripes, rest }, t.shown())
         }
     }
 }
@@ -384,36 +382,32 @@ fn readout(f: &Frame<'_>, runs: &[&Run], rect: Rect, cx: &Ctx<'_>) -> PlacedRead
         Some(run) => {
             let t = facts::tile(m, &run.tile);
             let (look, shown) = look_of(&t, sw, f.census, cx);
-            let tab_room = if matches!(shown, Shown::Partial | Shown::AtLeast) { st.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
             if shown == Shown::Missing {
                 let fact = match &t.said {
                     Said::Figure(f) => f.text().clone(),
                     _ => Fact::new("", std::borrow::Cow::Owned(facts::unread()), &m.spec.0.scale.format).text().clone(),
                 };
-                return PlacedReadout { rect, swatch: None, text: None, secondary: None, missing: Some(missing_stub(rect, &fact, false, cx)), tab: None, shown };
+                return PlacedReadout { rect, swatch: None, text: None, secondary: None, missing: Some(missing_stub(rect, &fact, false, cx)), shown };
             }
             let swatch = (!matches!(look, TileLook::Nothing)).then_some((sw, look));
             if let Said::Parts(parts, _) = &t.said
                 && let Some(dom) = parts.iter().max_by_key(|p| p.share.value().measured())
             {
-                let slot = st.readout_value_width.min(fits(rect.x1 - text_x - tab_room));
+                let slot = st.readout_value_width.min(fits(rect.x1 - text_x));
                 let primary = cx.shape(&dom.share.text().drawn, TypeRole::Data, Some(slot));
                 let px = (text_x + slot - primary.width).max(text_x);
                 let after = text_x + slot + st.swatch_gap;
-                let rest = fits(rect.x1 - after - tab_room);
+                let rest = fits(rect.x1 - after);
                 let secondary = (rest > 0.0).then(|| (after, cx.shape(dom.label, TypeRole::Body, Some(rest)), cx.ink(st.muted_ink)));
-                let end_x = secondary.as_ref().map_or(px + primary.width, |(sx, stxt, _)| sx + stxt.width);
-                let tab = (tab_room > 0.0).then(|| end_x + st.partial_tab_gap);
-                return PlacedReadout { rect, swatch, text: Some((px, primary, cx.ink(st.name_ink))), secondary, missing: None, tab, shown };
+                return PlacedReadout { rect, swatch, text: Some((px, primary, cx.ink(st.name_ink))), secondary, missing: None, shown };
             }
             let printed = t.printed();
-            let text = cx.shape(&printed, TypeRole::Data, Some(fits(rect.x1 - text_x - tab_room)));
-            let tab = (tab_room > 0.0).then(|| text_x + text.width + st.partial_tab_gap);
-            PlacedReadout { rect, swatch, text: Some((text_x, text, cx.ink(st.name_ink))), secondary: None, missing: None, tab, shown }
+            let text = cx.shape(&printed, TypeRole::Data, Some(fits(rect.x1 - text_x)));
+            PlacedReadout { rect, swatch, text: Some((text_x, text, cx.ink(st.name_ink))), secondary: None, missing: None, shown }
         }
         None => {
             let fact = Fact::new("", std::borrow::Cow::Owned(facts::unread_at(m, m.hour)), &m.spec.0.scale.format);
-            PlacedReadout { rect, swatch: None, text: None, secondary: None, missing: Some(missing_stub(rect, fact.text(), false, cx)), tab: None, shown: Shown::Missing }
+            PlacedReadout { rect, swatch: None, text: None, secondary: None, missing: Some(missing_stub(rect, fact.text(), false, cx)), shown: Shown::Missing }
         }
     }
 }
@@ -434,7 +428,6 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
             art: None,
             art_unshown: None,
             name: None,
-            name_tab: None,
             name_shown: Shown::Exact,
             track: Rect::default(),
             done: Vec::new(),
@@ -454,11 +447,8 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         (r, a.clone())
     });
     let art_unshown = art.as_ref().and_then(|(_, a)| unshown(a, cx));
-    let partial_name = matches!(name.look, Look::Partial | Look::AtLeast);
-    let tab_room = if partial_name { st.partial_tab_gap + cx.styles.table.partial_tab_w } else { 0.0 };
     let ink = if name.look.is_missing() { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let shaped = cx.shape(&name.drawn, TypeRole::Body, Some(fits(g.name_x1 - x - tab_room)));
-    let name_tab = partial_name.then(|| x + shaped.width + st.partial_tab_gap);
+    let shaped = cx.shape(&name.drawn, TypeRole::Body, Some(fits(g.name_x1 - x)));
     let track = Rect::new(g.plot.x0, top + st.track_inset, g.plot.x1, top + height - st.track_inset);
     let runs: Vec<&Run> = index.runs(m, &key).collect();
     let next_runs: Vec<&Run> = match (f.next, &f.next_index) {
@@ -496,8 +486,8 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
     let settled = runs.iter().filter(|r| r.end.is_some()).map(|r| r.last(m.hour)).max();
     for (a, b, why) in facts::uncovered(m, &runs) {
         let (rect, reach) = tile_rect(g, track, (a, b), None, playhead, cx);
-        let tile = PlacedTile { target: LaneTarget::Hole(key.clone(), a), part: 0, rect: rect.into(), look: TileLook::Hatch, shown: Shown::Missing };
-        let _ = why;
+        let look = if why.is_some() { TileLook::Hatch } else { TileLook::Missing };
+        let tile = PlacedTile { target: LaneTarget::Hole(key.clone(), a), part: 0, rect: rect.into(), look, shown: Shown::Missing };
         match settled {
             Some(s) if b < s => {
                 if !kept {
@@ -510,10 +500,8 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
     }
     let ro = g.readout.map(|r| readout(f, &runs, Rect::new(r.x0, top, r.x1, top + height), cx));
     let current = facts::at_hour(m, &runs, m.hour).map(|r| facts::tile(m, &r.tile));
-    let printed = current.as_ref().map_or_else(|| facts::missing_at(m, m.hour).to_owned(), TileFacts::printed);
-    let spoken_now = current.as_ref().map_or_else(|| format!("Not recorded: {}", facts::missing_at(m, m.hour)), TileFacts::spoken);
-    let mut said = vec![spoken_now];
-    said.extend(art_unshown.as_ref().map(|a| format!("{a} {}", widget_core::art::ART_UNSHOWN)));
+    let printed = current.as_ref().map_or_else(|| facts::missing_word(m, m.hour).to_owned(), TileFacts::printed);
+    let said = current.as_ref().map_or_else(|| facts::missing_word(m, m.hour).to_owned(), TileFacts::spoken);
     let closed = runs.iter().filter(|r| r.end.is_some()).count();
     let last_closed = runs.iter().rev().find(|r| r.end.is_some()).map(|r| Run::key(&r.lane, r.start));
     let signature = (closed, last_closed, runs.len(), runs.last().map(|r| (*r).clone()));
@@ -526,13 +514,12 @@ fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32),
         art,
         art_unshown,
         name: Some((x, shaped, ink)),
-        name_tab,
         name_shown: Shown::of(name.look),
         track,
         done,
         live,
         readout: ro,
-        spoken: (name.spoken, printed, said.join(", ")),
+        spoken: (name.spoken, printed, said),
         signature,
         done_stamp: Stamp::fresh(),
         live_stamp: Stamp::fresh(),

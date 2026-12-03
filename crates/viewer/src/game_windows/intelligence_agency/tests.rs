@@ -169,7 +169,8 @@ fn the_overview_keeps_only_branches_inside_the_authored_grid_extent() {
     assert_eq!(plan.text.iter().filter(|entry| entry.label == "Branch").count(), 7);
     assert!(plan.text.iter().any(|entry| {
         entry.label == "Synthetic Branch 6"
-            && entry.value.as_deref().is_some_and(|value| value.contains("separate upgrades window") && value.contains("BattlePlan"))
+            && entry.value.is_none()
+            && entry.missing.as_deref().is_some_and(|reason| reason.contains("separate upgrades window") && reason.contains("BattlePlan"))
     }));
     assert!(plan.text.iter().any(|entry| entry.label == "archive" && entry.value.as_deref() == Some("2 / 3")));
 }

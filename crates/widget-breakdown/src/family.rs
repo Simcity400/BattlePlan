@@ -3,7 +3,7 @@ use std::sync::Arc;
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::tooltip::{TipRow, Tooltip};
-use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous, Skeleton};
+use widget_core::{Ctx, Drawn, Family, Input, Intent, Out, Previous};
 
 use crate::facts::{self, Cols, Tree};
 use crate::layout::{self, BreakdownLayout, BreakdownState, Mark, Piece, printed};
@@ -18,8 +18,6 @@ impl Family for Breakdown {
     type Layout = BreakdownLayout;
     type Target = Piece;
     type Hover = Option<Piece>;
-
-    const SKELETON: Skeleton = Skeleton::Ring;
 
     fn retime(_: &BreakdownModel, _: &BreakdownLayout, hour: i32) -> Option<crate::model::BreakdownDelta> {
         Some(crate::model::BreakdownDelta { hour: Some(hour), ..crate::model::BreakdownDelta::default() })

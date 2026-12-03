@@ -17,8 +17,6 @@ pub trait Family {
     type Target: Clone + Eq + Hash + Debug;
     type Hover: Clone + Default + PartialEq + Debug;
 
-    const SKELETON: Skeleton;
-
     fn layout(model: &Self::Model, next: Option<&Self::Model>, state: &Self::State, body: Rect, cx: &Ctx<'_>) -> Self::Layout;
 
     fn relayout(
@@ -86,13 +84,6 @@ pub struct Previous<'a, F: Family + ?Sized> {
     pub state: &'a F::State,
     pub body: Rect,
     pub layout: F::Layout,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Skeleton {
-    Rows,
-    Ring,
-    Lines,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

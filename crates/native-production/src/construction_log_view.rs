@@ -109,7 +109,7 @@ pub fn construction_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i
             r.muted();
         }
     }
-    let shown = if page.bounded { format!("At least {} construction projects: some hours' construction was not recorded", page.total) } else { format!("{} construction projects", page.total) };
+    let shown = format!("{} construction projects", page.total);
     t.end_note(&shown);
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
     if page.total == 0 {

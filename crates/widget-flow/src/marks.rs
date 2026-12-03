@@ -4,7 +4,7 @@ use scene_marks::{BandStyle, ClipId, Key, Node, Reach, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Moving, Out};
-use widget_core::paint::{focus_ring, hatch, legend};
+use widget_core::paint::{focus_ring, legend};
 use widget_core::states::{Nothing, nothing};
 
 use crate::layout::{FlowLayout, FlowState, FlowTarget, Mark};
@@ -23,9 +23,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
         let k = key.child(n);
         match m {
             Mark::Rect { rect, radius, ink } => out.b.rect(k, *rect, &RectStyle::fill(*ink).radius(*radius)),
-            Mark::Hatch { rect } => out.b.hatch(k, *rect, &hatch(cx, 0.0)),
             Mark::Band { x, edges, curvature, ink } => out.b.band(k, *x, *edges, &BandStyle::solid(*ink).curvature(*curvature)),
-            Mark::BandHatch { x, edges, curvature } => out.b.band(k, *x, *edges, &BandStyle::hatch(hatch(cx, 0.0)).curvature(*curvature)),
             Mark::Line { ends, width, ink } => out.b.line(k, *ends, *width, *ink),
             Mark::Text { origin, text, ink } => out.b.text(k, *origin, text, *ink),
             Mark::Art { rect, art: a, radius } => art(out, k, *rect, a, *radius, cx),
@@ -36,8 +34,8 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
 
 pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>, out: &mut Out<FlowTarget>) {
     if l.fixed.none.is_some() {
-        let said = Nothing { said: Some(&model.spec.0.none), detail: None, ranked: false };
-        nothing("flow", model.hour, &said, (&[], &[]), l.body, cx, out);
+        let said = Nothing { said: Some(&model.spec.0.none), ranked: false };
+        nothing("flow", model.hour, &said, l.body, cx, out);
         return;
     }
     if let Some((rect, entries, note, stamp)) = &l.fixed.legend {
