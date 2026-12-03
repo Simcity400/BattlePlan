@@ -77,17 +77,18 @@ pub fn amended_kinds(fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
     kinds
 }
 
-pub fn child_kinds(fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
+pub fn child_fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
+    if keyed(decl) { (0..descriptor.columns.len()).map(|at| u16::try_from(at).ok()).collect() } else { fields(descriptor, decl) }
+}
+
+pub fn child_kinds(child_fields: &[Option<u16>]) -> Vec<ColumnKind> {
     let mut kinds = vec![ColumnKind::Number, ColumnKind::Number];
-    kinds.extend(fields.iter().flatten().map(|_| ColumnKind::Bytes));
-    if keyed {
-        kinds.push(ColumnKind::Bytes);
-    }
+    kinds.extend(child_fields.iter().flatten().map(|_| ColumnKind::Bytes));
     kinds
 }
 
-pub fn child_key(id: u64, hour: i32) -> RowKey {
-    RowKey::new(format!("{id}@{hour}"))
+fn kept_cells(fields: &[Option<u16>], cells: &[Cell]) -> Vec<Vec<u8>> {
+    fields.iter().zip(cells).filter(|(field, _)| field.is_some()).map(|(_, cell)| cells::bytes(cell)).collect()
 }
 
 fn key_bytes(key: Option<&NameKey>) -> Vec<u8> {
@@ -176,6 +177,7 @@ pub(crate) struct LogWriter {
     table: u32,
     children: u32,
     fields: Vec<Option<u16>>,
+    child_fields: Vec<Option<u16>>,
     keyed: bool,
     held: BTreeMap<(i32, u64), Held>,
     light: Light,
@@ -189,7 +191,7 @@ fn invalid(what: String) -> io::Error {
 
 impl LogWriter {
     pub(crate) fn new(table: u32, children: u32, descriptor: &'static Descriptor, decl: &'static Decl) -> LogWriter {
-        LogWriter { table, children, fields: fields(descriptor, decl), keyed: keyed(decl), held: BTreeMap::new(), light: Light::Never, name: decl.name, inherit: None }
+        LogWriter { table, children, fields: fields(descriptor, decl), child_fields: child_fields(descriptor, decl), keyed: keyed(decl), held: BTreeMap::new(), light: Light::Never, name: decl.name, inherit: None }
     }
 
     pub(crate) fn inherit(&mut self, line: (LineReader, Line), given: Inherited) {
@@ -204,19 +206,17 @@ impl LogWriter {
     }
 
     fn file_cells(&self, cells: &[Cell]) -> Vec<Vec<u8>> {
-        self.fields.iter().zip(cells).filter(|(field, _)| field.is_some()).map(|(_, cell)| cells::bytes(cell)).collect()
+        kept_cells(&self.fields, cells)
     }
 
-    fn child(&self, tables: &mut FormTables<'_>, row: u64, child: &Child, name: Option<&NameKey>) {
-        self.child_keyed(tables, Key::from(row), row, child, name);
+    fn child(&self, tables: &mut FormTables<'_>, row: u64, child: &Child) {
+        self.child_keyed(tables, Key::from(row), row, child);
     }
 
-    fn child_keyed(&self, tables: &mut FormTables<'_>, key: Key, row: u64, child: &Child, name: Option<&NameKey>) {
-        let encoded = self.file_cells(&child.cells);
+    fn child_keyed(&self, tables: &mut FormTables<'_>, key: Key, row: u64, child: &Child) {
+        let encoded = kept_cells(&self.child_fields, &child.cells);
         let mut file = vec![FileCell::number(row as i64), FileCell::number(i64::from(child.hour))];
         file.extend(encoded.iter().map(|bytes| FileCell::bytes(bytes)));
-        let name = self.keyed.then(|| key_bytes(name));
-        file.extend(name.iter().map(|bytes| FileCell::bytes(bytes)));
         tables.log(self.children).born(key, &file);
     }
 
@@ -273,7 +273,7 @@ impl LogWriter {
         if let Some((origin, _)) = inherit.amended.get(&occurrence) {
             let key = ((Key::from(origin.run.0) + 1) << 64) | Key::from(origin.row);
             for child in &amendment.children {
-                self.child_keyed(tables, key, origin.row, child, Self::named(keys, &child_key(amendment.id, child.hour)));
+                self.child_keyed(tables, key, origin.row, child);
             }
         }
         Ok(true)
@@ -288,7 +288,7 @@ impl LogWriter {
         file.extend(name.iter().map(|bytes| FileCell::bytes(bytes)));
         let row = tables.log(self.table).born(Key::from(birth.id), &file);
         for child in &birth.children {
-            self.child(tables, row, child, Self::named(keys, &child_key(birth.id, child.hour)));
+            self.child(tables, row, child);
         }
         self.held.insert((hour, birth.id), Held { row, cells: birth.cells, index: birth.index });
     }
@@ -320,7 +320,7 @@ impl LogWriter {
             log.amend(row, key_at, FileCell::bytes(&name.bytes()));
         }
         for child in &amendment.children {
-            self.child(tables, row, child, Self::named(keys, &child_key(amendment.id, child.hour)));
+            self.child(tables, row, child);
         }
         Ok(())
     }

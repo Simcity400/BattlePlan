@@ -208,7 +208,7 @@ impl RecordedForms {
                     let fields = logs::fields(descriptor, decl);
                     let index = tables.declare(TableSpec::log(TableId::Form(form), &logs::kinds(&fields, logs::keyed(decl))));
                     let children_form = decl_form(tables, format!("{name}{CHILDREN}"), FormKind::Log, carry, seed);
-                    let children = tables.declare(TableSpec::log(TableId::Form(children_form), &logs::child_kinds(&fields, logs::keyed(decl))));
+                    let children = tables.declare(TableSpec::log(TableId::Form(children_form), &logs::child_kinds(&logs::child_fields(descriptor, decl))));
                     vec![(index, true), (children, true)]
                 }
             }

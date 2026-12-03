@@ -294,13 +294,14 @@ fn log_at_hour(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str
     let decl = crate::decl::decl_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
+    let child_fields = logs::child_fields(descriptor, decl);
     let table = table_of(file, dir, name).expect("the log is declared");
     let children = table_of(file, dir, &format!("{name}{CHILDREN}")).expect("the log's children are declared");
     let mut grown: BTreeMap<u64, Vec<Child>> = BTreeMap::new();
     for row in log_at(file, dir, children, hour).expect("children read") {
         let parent = number_of(&row.cells[logs::CHILD_PARENT as usize]).expect("a parent") as u64;
         let at = number_of(&row.cells[logs::CHILD_HOUR as usize]).expect("an hour") as i32;
-        grown.entry(parent).or_default().push(Child { hour: at, cells: log_cells(descriptor, &fields, &row.cells[logs::CHILD_FIRST_CELL as usize..]) });
+        grown.entry(parent).or_default().push(Child { hour: at, cells: log_cells(descriptor, &child_fields, &row.cells[logs::CHILD_FIRST_CELL as usize..]) });
     }
     let occurrences = log_at(file, dir, table, hour)
         .expect("the log reads")
@@ -321,13 +322,14 @@ fn blank_log(name: &str, state: &LogState) -> LogState {
     let decl = crate::decl::decl_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
-    let blank = |cells: &[Cell]| cells.iter().zip(&fields).map(|(cell, field)| if field.is_some() { cell.clone() } else { Cell::Empty }).collect::<Vec<Cell>>();
+    let child_fields = logs::child_fields(descriptor, decl);
+    let blank = |cells: &[Cell], fields: &[Option<u16>]| cells.iter().zip(fields).map(|(cell, field)| if field.is_some() { cell.clone() } else { Cell::Empty }).collect::<Vec<Cell>>();
     let occurrences = state
         .occurrences
         .iter()
         .map(|occurrence| Occurrence {
-            cells: blank(&occurrence.cells),
-            children: occurrence.children.iter().map(|child| Child { hour: child.hour, cells: blank(&child.cells) }).collect(),
+            cells: blank(&occurrence.cells, &fields),
+            children: occurrence.children.iter().map(|child| Child { hour: child.hour, cells: blank(&child.cells, &child_fields) }).collect(),
             ..occurrence.clone()
         })
         .collect();
@@ -642,6 +644,7 @@ fn log_on_line(reader: &recording::Reader, at: &recording::At, line: &recording:
     let decl = crate::decl::decl_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
+    let child_fields = logs::child_fields(descriptor, decl);
     let form = reader.form(name).expect("the log is declared");
     let children = reader.form(&format!("{name}{CHILDREN}")).expect("the log's children are declared");
     let mut grown: BTreeMap<(u32, u64), Vec<Child>> = BTreeMap::new();
@@ -650,7 +653,7 @@ fn log_on_line(reader: &recording::Reader, at: &recording::At, line: &recording:
             let held = page_cells(&page, index);
             let parent = number_of(&held[logs::CHILD_PARENT as usize]).expect("a parent") as u64;
             let hour = number_of(&held[logs::CHILD_HOUR as usize]).expect("an hour") as i32;
-            grown.entry((child_owner(run, row.key), parent)).or_default().push(Child { hour, cells: log_cells(descriptor, &fields, &held[logs::CHILD_FIRST_CELL as usize..]) });
+            grown.entry((child_owner(run, row.key), parent)).or_default().push(Child { hour, cells: log_cells(descriptor, &child_fields, &held[logs::CHILD_FIRST_CELL as usize..]) });
         }
     }
     let (held, pages) = line_pages(reader, at, line, form);
