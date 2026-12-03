@@ -79,7 +79,7 @@ fn ready_fly_app() -> (App, Token) {
         })
         .expect("page map create effect");
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Created { token: map_token }));
-    let fly = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly);
+    let fly = app.map().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly)));
     (app, map_token)
 }
@@ -104,8 +104,8 @@ fn run_chrome(
     flags: &BTreeMap<String, Result<egui::TextureId, String>>,
     events: Vec<egui::Event>,
 ) -> Vec<Act> {
-    let map = app.map(MapSurface::Page).map(|map| map.state().clone());
-    let status = app.map(MapSurface::Page).and_then(|map| map.feedback().aircraft.as_ref());
+    let map = (!app.map().closed()).then(|| app.map().state().clone());
+    let status = app.map().feedback().aircraft.as_ref();
     let empty_art = BTreeMap::new();
     let empty_flags = BTreeMap::new();
     let empty_unavailable = BTreeMap::new();
@@ -227,12 +227,12 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
         Vec::new(),
     ));
 
-    let map_mode = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Map);
+    let map_mode = app.map().camera().with_mode(CameraMode::Map);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(map_mode)));
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
     assert!(find_node(&chrome, trigger_id().accesskit_id()).is_none(), "aircraft picker trigger is hidden in Map mode");
 
-    let fly_mode = app.map(MapSurface::Page).unwrap().camera().with_mode(CameraMode::Fly);
+    let fly_mode = app.map().camera().with_mode(CameraMode::Fly);
     app.step(AppEvent::Map(MapSurface::Page, MapEvent::Camera(fly_mode)));
     picker.sync_scope(Some(sample_scope(0, "alpha", "rev-1")));
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());
@@ -334,7 +334,7 @@ fn trigger_opens_popover_selects_and_ejects_through_note_edit_and_shows_loading_
     let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![key_press(egui::Key::Escape)]);
     apply_acts(&mut app, &mut picker, acts);
     assert!(!picker.is_open(), "Escape closes the popover");
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera().mode, CameraMode::Fly, "Escape on popover does not leave Fly mode");
+    assert_eq!(app.map().camera().mode, CameraMode::Fly, "Escape on popover does not leave Fly mode");
 
     let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(trigger_id())]);
     apply_acts(&mut app, &mut picker, acts);
@@ -404,7 +404,7 @@ fn virtual_list_filters_by_search_and_origin_keeps_stable_ids_and_disables_refus
     let acts = run_chrome(&mut chrome, &app, &picker, &flags, vec![click_id(row_id("zz_cloud_broken_entity"))]);
     let effects = apply_acts(&mut app, &mut picker, acts);
     assert!(effects.is_empty(), "clicking a refused row cannot select it to fly");
-    assert_eq!(app.map(MapSurface::Page).unwrap().camera().aircraft, None);
+    assert_eq!(app.map().camera().aircraft, None);
 
     picker.apply(AircraftAction::Query("Zephyr Mod Hero".into()));
     let _ = run_chrome(&mut chrome, &app, &picker, &flags, Vec::new());

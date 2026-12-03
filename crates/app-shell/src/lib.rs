@@ -27,6 +27,7 @@ pub mod missing;
 pub mod native;
 pub mod pool;
 pub mod popovers;
+pub mod popout;
 pub mod progress;
 pub mod publish;
 #[cfg(windows)]

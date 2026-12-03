@@ -17,7 +17,7 @@ use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, 
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
 use crate::library::{Library, LibraryEffect, LibraryEvent};
 use crate::machine::{Ignored, Machine, Mint, Outcome, Refusal, Token};
-use crate::map::{Map, MapEffect, MapEvent, MapSurface, Showing};
+use crate::map::{Map, MapEffect, MapEvent, MapSurface, PopOut, PopOutEffect, PopOutEvent, Shows, Showing};
 use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
@@ -70,6 +70,8 @@ pub enum AppEvent {
     ChooseJoin { role: Role, segment: String, parent: Option<String> },
     Header(Role, HeaderEvent),
     Map(MapSurface, MapEvent),
+    PopOut(PopOutEvent),
+    MapHere(PlacementId),
     Notice(NoticeEvent),
     Files(FilesEvent),
     Library(LibraryEvent),
@@ -104,6 +106,7 @@ pub enum AppEffect {
     Bake(BakeEffect),
     Header(Role, HeaderEffect),
     Map(MapSurface, MapEffect),
+    PopOut(PopOutEffect),
     Files(FilesEffect),
     Library(LibraryEffect),
     Notes(SaveEffect<CampaignNotes>),
@@ -125,6 +128,7 @@ impl AppEvent {
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
             AppEvent::Map(_, event) => event.reply().is_some(),
+            AppEvent::PopOut(event) => event.reply().is_some(),
             AppEvent::Files(event) => event.reply().is_some(),
             AppEvent::Library(event) => event.reply().is_some(),
             AppEvent::NotesWrite(event) => event.reply().is_some(),
@@ -142,7 +146,7 @@ impl AppEvent {
             AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Show(_) | AppEvent::Campaign(..) | AppEvent::ChooseJoin { .. } => "campaign",
             AppEvent::Bake(_) | AppEvent::Missing { .. } | AppEvent::RetryBake { .. } | AppEvent::Damaged { .. } => "bake",
             AppEvent::Header(..) => "header country",
-            AppEvent::Map(..) => "map",
+            AppEvent::Map(..) | AppEvent::PopOut(_) | AppEvent::MapHere(_) => "map",
             AppEvent::Notice(_) => "notices",
             AppEvent::Files(_) => "appearance files",
             AppEvent::Library(_) => "library",
@@ -190,7 +194,10 @@ pub struct App {
     details: Details,
     width: u32,
     headers: BTreeMap<Role, (Option<RecordingId>, Header)>,
-    maps: BTreeMap<MapSurface, Map>,
+    map: Map,
+    popout: PopOut,
+    chosen: BTreeMap<crate::layout::PageId, PlacementId>,
+    place: Option<MapSurface>,
     borrowed: bool,
     notices: Notices,
     files: FileJobs,
@@ -248,7 +255,10 @@ impl App {
             details: Details::default(),
             width: crate::layout::BREAKPOINTS[0].0,
             headers: BTreeMap::new(),
-            maps: BTreeMap::new(),
+            map: Map::default(),
+            popout: PopOut::default(),
+            chosen: BTreeMap::new(),
+            place: None,
             borrowed: false,
             notices: Notices::new(notices),
             files: FileJobs::default(),
@@ -416,16 +426,28 @@ impl App {
         self.theme = theme;
     }
 
-    pub fn map(&self, surface: MapSurface) -> Option<&Map> {
-        self.maps.get(&surface)
+    pub fn map(&self) -> &Map {
+        &self.map
+    }
+
+    pub fn popout(&self) -> &PopOut {
+        &self.popout
+    }
+
+    pub fn map_place(&self) -> Option<MapSurface> {
+        self.place
+    }
+
+    pub fn map_shows(&self, surface: MapSurface) -> Shows {
+        match self.place {
+            Some(place) if place == surface => Shows::Live,
+            Some(place) => Shows::Plate { at: place },
+            None => Shows::Nothing,
+        }
     }
 
     pub fn map_borrowed(&self) -> bool {
         self.borrowed
-    }
-
-    pub fn maps(&self) -> impl Iterator<Item = (MapSurface, &Map)> {
-        self.maps.iter().map(|(surface, map)| (*surface, map))
     }
 
     pub fn headers(&self) -> impl Iterator<Item = (Role, &Header)> {
@@ -583,12 +605,19 @@ impl App {
         }
     }
 
-    fn map_shown(&self) -> bool {
-        self.location == Location::Map && self.maps.get(&MapSurface::Page).is_some_and(|map| matches!(map.state(), crate::map::MapView::Ready { .. }))
+    pub fn map_input(&self) -> Option<Surface> {
+        if !matches!(self.map.state(), crate::map::MapView::Ready { .. }) {
+            return None;
+        }
+        match self.place? {
+            MapSurface::Page => Some(Surface::Map(0)),
+            MapSurface::PopOut => Some(Surface::Map(1)),
+            MapSurface::Widget(_) | MapSurface::Battle => None,
+        }
     }
 
     fn follow_grab(&mut self, effects: &mut Vec<AppEffect>) {
-        if !self.map_shown() {
+        if self.input.grab().is_some() && self.input.grab() != self.map_input() {
             effects.extend(self.release_grab());
         }
     }
@@ -718,23 +747,34 @@ impl App {
                 None if crate::machine::Event::reply(&event).is_some() => Outcome::Ignored(Ignored::Stale),
                 None => Outcome::refuse(crate::session::NO_CAMPAIGN),
             },
-            AppEvent::Map(MapSurface::Page | MapSurface::Widget(_), MapEvent::Open | MapEvent::Close) | AppEvent::Map(MapSurface::Page | MapSurface::Widget(_), MapEvent::NextMonitor) | AppEvent::Map(_, MapEvent::Shows(_)) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Map(MapSurface::PopOut, MapEvent::Open) if self.showing().is_none() => Outcome::refuse(NOTHING_TO_POP_OUT),
-            AppEvent::Map(surface, event) => {
-                let mut map = self.maps.get(&surface).cloned().unwrap_or_default();
-                if event == MapEvent::Open {
-                    map.step(MapEvent::Shows(self.showing()));
+            AppEvent::Map(_, MapEvent::Open | MapEvent::Close | MapEvent::Shows(_)) => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::PopOut(PopOutEvent::Open) if self.showing().is_none() => Outcome::refuse(NOTHING_TO_POP_OUT),
+            AppEvent::PopOut(event) => self.popout.step(event).map(AppEffect::PopOut),
+            AppEvent::MapHere(id) => {
+                let on_page = self.location == Location::Analytics && self.map_tiles().contains(&id);
+                if !on_page || self.popout.open() || self.borrowed {
+                    return Outcome::Ignored(Ignored::NotNow);
                 }
-                let notes = match (&event, surface, self.campaigns.shown()) {
-                    (MapEvent::Camera(camera), MapSurface::Page, Some((recording, _))) if camera.aircraft != map.camera().aircraft => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
+                let page = self.pages.shown().clone();
+                if self.place == Some(MapSurface::Widget(id)) {
+                    return Outcome::Ignored(Ignored::Unchanged);
+                }
+                self.chosen.insert(page, id);
+                Outcome::none()
+            }
+            AppEvent::Map(_, event) => {
+                let key = self.map_key();
+                let mut map = self.map.clone();
+                let notes = match (&event, self.campaigns.shown()) {
+                    (MapEvent::Camera(camera), Some((recording, _))) if camera.aircraft != map.camera().aircraft => Some(self.notes.value().edited(NoteEdit::Aircraft(recording.id.clone(), camera.aircraft.clone()))),
                     _ => None,
                 };
                 if let Some(Err(refusal)) = notes.as_ref().map(Document::check) {
                     return Outcome::Refused(refusal);
                 }
-                let outcome = map.step(event).map(|effect| AppEffect::Map(surface, effect));
+                let outcome = map.step(event).map(|effect| AppEffect::Map(key, effect));
                 if outcome.applied() {
-                    self.maps.insert(surface, map);
+                    self.map = map;
                 }
                 match (outcome, notes) {
                     (Outcome::Applied(mut effects), Some(next)) => {
@@ -950,7 +990,7 @@ impl App {
                 Ok(effects) => Outcome::Applied(effects),
                 Err(outcome) => outcome,
             },
-            AppEvent::Input(InputEvent::Grab { on: true, .. }) if !self.map_shown() => Outcome::Ignored(Ignored::NotNow),
+            AppEvent::Input(InputEvent::Grab { on: true, surface }) if self.map_input() != Some(surface) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Input(event) => {
                 let effects = match self.input.step(event).split() {
                     Ok(effects) => effects,
@@ -1319,41 +1359,63 @@ impl App {
         }
     }
 
+    fn map_tiles(&self) -> Vec<PlacementId> {
+        let catalogue = self.pages.catalogue();
+        self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| placement.id).collect()
+    }
+
+    fn placed(&self) -> Option<MapSurface> {
+        self.campaigns.shown()?;
+        if self.popout.open() {
+            return Some(MapSurface::PopOut);
+        }
+        let in_app = matches!(self.location, Location::Map | Location::Analytics);
+        if in_app && self.borrowed {
+            return Some(MapSurface::Battle);
+        }
+        match self.location {
+            Location::Map => Some(MapSurface::Page),
+            Location::Analytics => {
+                let tiles = self.map_tiles();
+                let chosen = self.chosen.get(self.pages.shown()).filter(|id| tiles.contains(id));
+                chosen.or(tiles.first()).map(|id| MapSurface::Widget(*id))
+            }
+            Location::Settings(_) => None,
+        }
+    }
+
+    fn map_key(&self) -> MapSurface {
+        self.place.unwrap_or(if self.popout.opening() { MapSurface::PopOut } else { MapSurface::Page })
+    }
+
     fn follow_maps(&mut self, effects: &mut Vec<AppEffect>) {
-        let mut wanted = Vec::new();
-        if self.campaigns.shown().is_some() {
-            if self.location == Location::Map || (self.location == Location::Analytics && self.borrowed) {
-                wanted.push(MapSurface::Page);
-            }
-            if self.location == Location::Analytics {
-                let catalogue = self.pages.catalogue();
-                wanted.extend(self.pages.placements().iter().filter(|placement| catalogue.view(&placement.view).is_some_and(|entry| entry.map)).map(|placement| MapSurface::Widget(placement.id)));
-            }
+        let showing = self.showing();
+        if showing.is_none() && !self.popout.closed() {
+            effects.extend(self.popout.step(PopOutEvent::Close).effects().into_iter().map(AppEffect::PopOut));
         }
-        let stale: Vec<MapSurface> = self.maps.iter().filter(|(surface, map)| **surface != MapSurface::PopOut && !map.closed() && !wanted.contains(surface)).map(|(surface, _)| *surface).collect();
-        for surface in stale {
-            let map = self.maps.get_mut(&surface).expect("listed above");
-            effects.extend(map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
+        let tiles = self.map_tiles();
+        let page = self.pages.shown().clone();
+        if self.chosen.get(&page).is_some_and(|id| !tiles.contains(id)) {
+            self.chosen.remove(&page);
         }
-        let Some(showing) = self.showing() else { return };
+        let left = self.map_key();
+        self.place = self.placed();
+        let wanted = showing.is_some() && (self.place.is_some() || self.popout.opening());
+        if !wanted {
+            effects.extend(self.map.step(MapEvent::Close).effects().into_iter().map(|effect| AppEffect::Map(left, effect)));
+        }
+        let Some(showing) = showing else { return };
+        let key = self.map_key();
         let aircraft = self.notes.value().of(&showing.recording).and_then(|notes| notes.aircraft.clone());
-        if let Some(page) = self.maps.get_mut(&MapSurface::Page)
-            && !page.same_history(&showing)
-        {
-            page.set_aircraft(aircraft.clone());
+        if !self.map.same_history(&showing) {
+            self.map.set_aircraft(aircraft.clone());
         }
-        for (surface, map) in &mut self.maps {
-            effects.extend(map.step(MapEvent::Shows(Some(showing.clone()))).effects().into_iter().map(|effect| AppEffect::Map(*surface, effect)));
-        }
-        for surface in wanted {
-            let map = self.maps.entry(surface).or_default();
-            if surface == MapSurface::Page {
-                let camera = crate::map::Camera { aircraft: aircraft.clone(), ..map.camera().clone() };
-                effects.extend(map.step(MapEvent::Camera(camera)).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
-            }
-            if map.closed() {
-                map.step(MapEvent::Shows(Some(showing.clone())));
-                effects.extend(map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(surface, effect)));
+        effects.extend(self.map.step(MapEvent::Shows(Some(showing))).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
+        if wanted {
+            let camera = crate::map::Camera { aircraft, ..self.map.camera().clone() };
+            effects.extend(self.map.step(MapEvent::Camera(camera)).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
+            if self.map.closed() {
+                effects.extend(self.map.step(MapEvent::Open).effects().into_iter().map(|effect| AppEffect::Map(key, effect)));
             }
         }
     }

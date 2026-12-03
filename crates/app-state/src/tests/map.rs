@@ -27,7 +27,7 @@ fn a_map_view_is_asked_for_ready_failed_or_closed_follows_its_recording_and_neve
                 1 => MapEvent::Close,
                 2 => MapEvent::Retry,
                 3 => MapEvent::Camera(Camera { mode: [CameraMode::Map, CameraMode::Fly, CameraMode::Walk][pick as usize % 3], overlays: pick % 2 == 0, aircraft: None }),
-                4 => MapEvent::NextMonitor,
+                4 => MapEvent::Close,
                 5 | 6 => MapEvent::Created { token: t },
                 7 => MapEvent::NotCreated { token: t, why: "The graphics device was lost.".into() },
                 8 => MapEvent::Stopped { token: t, why: "The map stopped.".into() },

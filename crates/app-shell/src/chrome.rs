@@ -180,6 +180,12 @@ pub struct Shown<'a> {
     pub recording: Option<&'a crate::io::Reader>,
 }
 
+pub struct PopOutShown<'a> {
+    pub map: Option<&'a app_state::map::MapView>,
+    pub loading: bool,
+    pub access: Option<crate::access::MapTree<'a>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct HeaderShown {
     pub role: Role,
@@ -494,6 +500,50 @@ impl Chrome {
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
         self.causes = self.ctx.repaint_causes().iter().map(|cause| cause.to_string()).collect();
         Out { acts, scroll, central, typing, repaint, platform: output.platform_output }
+    }
+
+    pub fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, pixels_per_point: f32, focused: bool) -> Out {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32) / pixels_per_point);
+        let mut raw = egui::RawInput { screen_rect: Some(screen), focused, events, ..Default::default() };
+        let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.native_pixels_per_point = Some(pixels_per_point);
+        viewport.inner_rect = Some(screen);
+        viewport.focused = Some(focused);
+        let kit = self.kit.clone();
+        let mut acts = Vec::new();
+        let output = self.ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match shown.map {
+                Some(app_state::map::MapView::Failed { why, .. }) => {
+                    if kit_ui::empty_state(
+                        ui,
+                        &kit,
+                        egui::Id::new("pop-out map failed"),
+                        kit_ui::EmptyState { icon: crate::icons::Icon::Alert, title: crate::map::COULD_NOT_OPEN, detail: why, action: Some((None, TRY_AGAIN)), error: true, dashed: false },
+                    ) {
+                        acts.push(Act::RetryMap);
+                    }
+                }
+                Some(app_state::map::MapView::Creating { .. }) | None => {
+                    kit_ui::empty_state(
+                        ui,
+                        &kit,
+                        egui::Id::new("pop-out map creating"),
+                        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title: OPENING, detail: OPENING_DETAIL, action: None, error: false, dashed: false },
+                    );
+                }
+                Some(_) => {
+                    crate::access::graft(ui, shown.access.as_ref(), &mut acts);
+                    if shown.loading {
+                        kit.busy(ui, ui.max_rect());
+                    }
+                }
+            });
+        });
+        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        self.textures.append(output.textures_delta);
+        self.painting = Some((primitives, egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point }));
+        let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
+        Out { acts, scroll: 0.0, central: screen, typing: None, repaint, platform: output.platform_output }
     }
 
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) -> Vec<wgpu::CommandBuffer> {
@@ -1376,7 +1426,12 @@ fn header(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, slider_min_width: f32
         if analytics {
             crate::arrange::toolbar(ui, kit, app, medium, narrow, acts);
         }
+        let controlled = matches!(app.map_place(), Some(app_state::map::MapSurface::Page | app_state::map::MapSurface::PopOut));
+        if app.location() == Location::Map && controlled && shown.map.is_some() {
+            crate::map_controls::popout(ui, kit, app, acts);
+        }
         if app.location() == Location::Map
+            && controlled
             && let Some(app_state::map::MapView::Ready { camera, .. }) = shown.map
         {
             crate::map_controls::camera(ui, kit, camera, acts);
@@ -2018,6 +2073,12 @@ fn notices(ui: &mut egui::Ui, shown: &Shown<'_>, kit: &Kit, acts: &mut Vec<Act>)
         let dismiss = (notice.dismissal != app_state::notice::Dismissal::BySender).then(|| (DISMISS, Act::app(AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(notice.about.clone())))));
         lines.push((notice.text.clone(), Severity::Warning, dismiss));
     }
+    if let app_state::map::Window::Failed { why } = app.popout().state() {
+        lines.push((format!("{}: {why}", crate::map::POPOUT_STOPPED), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::PopOut(app_state::map::PopOutEvent::Retry))))));
+    }
+    if let Some(why) = app.popout().refused() {
+        lines.push((format!("{}: {why}", crate::map::NOT_MOVED), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::PopOut(app_state::map::PopOutEvent::Retry))))));
+    }
     if let Some(why) = failed_write(app.settings().state()) {
         lines.push((format!("Couldn’t save your settings: {why}"), Severity::Error, Some((TRY_AGAIN, Act::app(AppEvent::SettingsWrite(app_state::document::SaveEvent::Retry))))));
     }
@@ -2101,6 +2162,19 @@ fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, editing: bool, acts: &mut 
     }
 }
 
+pub fn map_plate(ui: &mut egui::Ui, kit: &Kit, at: app_state::map::MapSurface, acts: &mut Vec<Act>) {
+    let (title, action) = crate::popout::plate(at);
+    let pressed = kit_ui::empty_state(
+        ui,
+        kit,
+        egui::Id::new("map plate"),
+        kit_ui::EmptyState { icon: crate::icons::Icon::Map, title, detail: "", action: action.map(|label| (None, label)), error: false, dashed: false },
+    );
+    if pressed && let Some(event) = crate::popout::plate_act(at, None) {
+        acts.push(Act::app(event));
+    }
+}
+
 fn map_refused_note(ui: &mut egui::Ui, kit: &Kit, refused: &str) {
     ui.label(kit.text(refused, TypeRole::Body, kit.c.quiet_ink));
 }
@@ -2134,7 +2208,13 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         }
         return;
     }
+    let elsewhere = app.map_place().filter(|at| *at != app_state::map::MapSurface::Page);
     match app.location() {
+        Location::Map if elsewhere.is_some() => {
+            if let Some(at) = elsewhere {
+                map_plate(ui, kit, at, acts);
+            }
+        }
         Location::Map => match shown.map {
             Some(app_state::map::MapView::Failed { why, .. }) => {
                 if kit_ui::empty_state(
