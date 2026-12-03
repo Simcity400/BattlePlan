@@ -4,6 +4,7 @@ pub mod facts;
 pub mod hosted;
 pub mod live;
 mod on_reader;
+mod reader_windows;
 pub mod page;
 pub mod store;
 mod windows;

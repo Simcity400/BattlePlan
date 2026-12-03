@@ -4,10 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering as Counted};
 use std::time::{Duration, Instant};
 
-use bake::shapes::Hours;
+use bake::shapes::{HistoryState, Hours, LogState, OpenRun};
 use dataset::definitions::Definitions;
+use dataset::level::{bucket_of, bucket_start};
 use dataset::stream::Kind;
-use dataset::testing::{Campaign, Covering, Plan, plans};
+use dataset::stream_replay::HistoryReplay;
+use dataset::testing::{Campaign, Covering, HourPlan, Plan, RunPlan, plans};
 use dataset::{Facts, Instance, Registration, State};
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::TestRunner;
@@ -18,11 +20,12 @@ use recording_format::{CloseRules, Evidence, Join, RecordingFile, RunStart, Star
 use recording_writer::{Cadence, HourWriter, Settings};
 use replay_data::scope::CaptureMode;
 use timeline::Span;
+use views::{Base, Gain, LogAsk, Scope};
 use widget_core::TextValue;
 use widget_core::model::Cell;
 
 use super::OnReader;
-use crate::live::{Answer, Ask, Generation, Live, Recorded, Recording, Refusal};
+use crate::live::{Answer, Ask, Generation, Live, Recorded, Recording, Refusal, WindowAnswer, WindowAsk};
 
 struct Old(Campaign);
 
@@ -75,8 +78,33 @@ const DAILY_EPOCHS: CloseRules = {
     CloseRules { hourly: daily, daily, rare: daily }
 };
 
+fn summarised() -> Vec<(usize, Vec<u16>)> {
+    use replay_columnar::summary::{Shape, Source};
+    replay_recording::summaries::registry()
+        .expect("the summary registry")
+        .into_iter()
+        .filter_map(|(table, shape)| match shape {
+            Shape::Values(columns) => {
+                let fields: Vec<u16> = columns
+                    .iter()
+                    .filter_map(|column| match column.source {
+                        Source::Cell(at) => u16::try_from(at).ok(),
+                        Source::Computed { .. } => None,
+                    })
+                    .collect();
+                (!fields.is_empty()).then_some((table, fields))
+            }
+            Shape::Lifetimes | Shape::Log(_) => None,
+        })
+        .collect()
+}
+
 fn settings() -> Settings {
-    Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(CaptureMode::Full, &[]) }
+    Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(CaptureMode::Full, &summarised()) }
+}
+
+fn everything(seed: u64) -> Covering {
+    Covering::of(catalogue::datasets().flat_map(|registration| registration.inputs().iter().map(|input| input.table)), seed)
 }
 
 fn recorded_whole(plan: Plan) -> Plan {
@@ -90,12 +118,19 @@ fn recorded_whole(plan: Plan) -> Plan {
 }
 
 fn dual(plan: &Plan, seed: u64, carried: bool) -> Dual {
-    let covering = Covering::of(catalogue::datasets().flat_map(|registration| registration.inputs().iter().map(|input| input.table)), seed);
-    let mut writer = HourWriter::create(Vec::new(), settings(), Box::new(RecordedForms::new(Arc::new(Definitions::default())))).expect("a recording in memory");
+    dual_covering(plan, &everything(seed), carried)
+}
+
+fn dual_covering(plan: &Plan, covering: &Covering, carried: bool) -> Dual {
+    dual_with(plan, covering, carried, Box::new(RecordedForms::new(Arc::new(Definitions::default()))))
+}
+
+fn dual_with(plan: &Plan, covering: &Covering, carried: bool, forms: Box<dyn recording_writer::Forms>) -> Dual {
+    let mut writer = HourWriter::create(Vec::new(), settings(), forms).expect("a recording in memory");
     let mut open: Option<(i32, u32)> = None;
     let mut runs = 0u32;
     let mut failed: Option<io::Error> = None;
-    let campaign = plan.write_seen_derived(&covering, &[(replay_data::rows::TableId::SupplyHealth, 2)], &mut |store, run, hour, recorded| {
+    let campaign = plan.write_seen_derived(covering, &[(replay_data::rows::TableId::SupplyHealth, 2)], &mut |store, run, hour, recorded| {
         if failed.is_some() {
             return;
         }
@@ -337,6 +372,151 @@ fn named_where_today_did_not(old: &Answer, new: &Answer) -> bool {
     named > 0
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum WindowToday {
+    Charted,
+    Paged,
+    Spanned,
+    Refused,
+}
+
+const PAGE: u32 = 5;
+
+fn chart_scopes() -> [Scope; 2] {
+    [Scope { trailing: None, px: 64, zoom: None, log: None }, Scope { trailing: Some(24), px: 16, zoom: None, log: None }]
+}
+
+fn page_scope() -> Scope {
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None }) }
+}
+
+fn logged(registration: Registration) -> bool {
+    registration.streams().filter(|_| !registration.chain()) == Some(Kind::Log)
+}
+
+fn window_today(registration: Registration, instance: &Instance) -> WindowToday {
+    let scope = if logged(registration) { page_scope() } else { chart_scopes()[0].clone() };
+    match crate::reader_windows::windowed(catalogue::dataset, catalogue::recorded_series, instance, &scope) {
+        Ok(crate::reader_windows::Windowed::Chart(..)) => WindowToday::Charted,
+        Ok(crate::reader_windows::Windowed::Log(decl, held)) if back::names_resolve(decl, held).is_ok() => WindowToday::Paged,
+        Ok(crate::reader_windows::Windowed::Spans(_)) => WindowToday::Spanned,
+        Ok(crate::reader_windows::Windowed::Log(..)) | Err(_) => WindowToday::Refused,
+    }
+}
+
+fn ask_window(live: &Live, instance: &Instance, scope: &Scope, hour: i32) -> Result<WindowAnswer, Refusal> {
+    live.windows(&[WindowAsk { instance: instance.clone(), at: live.at(hour), scope: scope.clone() }], &Generation::new(1)).remove(0)
+}
+
+fn same_chart(old: &WindowAnswer, new: &WindowAnswer) -> Option<String> {
+    if (old.first, old.last, old.shift) != (new.first, new.last, new.shift) {
+        return Some(format!("the window's hours differ: {:?} against {:?}", (old.first, old.last, old.shift), (new.first, new.last, new.shift)));
+    }
+    if old.coverage != new.coverage {
+        return Some(format!("the coverage differs: {:?} against {:?}", old.coverage, new.coverage));
+    }
+    let (Base::Series(today), Base::Series(read)) = (&old.slice.window.base, &new.slice.window.base) else {
+        return Some("a window is not a series".to_owned());
+    };
+    if (today.shift, today.first) != (read.shift, read.first) || today.entered != read.entered {
+        return Some("the window enters its open bucket otherwise".to_owned());
+    }
+    if !today.closed.iter().map(|held| &**held).eq(read.closed.iter().map(|held| &**held)) {
+        return Some("the closed buckets differ".to_owned());
+    }
+    let gains = |answer: &WindowAnswer| answer.slice.window.gains(None, answer.slice.through, <[(i32, Gain)]>::to_vec);
+    (gains(old) != gains(new)).then(|| "the open bucket's hours differ".to_owned())
+}
+
+fn same_page(answer: &WindowAnswer, want: &LogState) -> Option<String> {
+    let Base::Log(page) = &answer.slice.window.base else { return Some("a log window is not a page".to_owned()) };
+    if page.total != want.occurrences.len() as u64 {
+        return Some(format!("the page counts {} occurrences where today holds {}", page.total, want.occurrences.len()));
+    }
+    let wanted: Vec<(u64, &dataset::log::Occurrence)> = want.occurrences.iter().enumerate().rev().take(PAGE as usize).map(|(at, occurrence)| (at as u64, occurrence)).collect();
+    let got: Vec<(u64, &dataset::log::Occurrence)> = page.rows.iter().map(|row| (row.position, &row.occurrence)).collect();
+    if got != wanted {
+        return Some("the page's occurrences differ".to_owned());
+    }
+    (page.light != want.light).then(|| format!("the page's light {:?} where today's is {:?}", page.light, want.light))
+}
+
+fn same_history(answer: &WindowAnswer, want: &HistoryState) -> Option<String> {
+    let mut replay = HistoryReplay::default();
+    answer.slice.window.gains(None, answer.slice.through, |gains| {
+        for (_, gain) in gains {
+            if let Gain::History { hour, records } = gain {
+                replay.hour(*hour, records);
+            }
+        }
+    });
+    let shown = replay.shown(i32::MIN);
+    let mut open: Vec<OpenRun> = shown.open.iter().map(|run| OpenRun { key: run.key, lane: run.lane, id: run.id, start: run.start, held_before: run.held_before }).collect();
+    open.sort_unstable();
+    (open != want.open || shown.dark != want.dark).then(|| format!("open {open:?} dark {:?} where today holds open {:?} dark {:?}", shown.dark, want.open, want.dark))
+}
+
+fn windows_differ(dual: &Dual, old_live: &Live, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>) -> Vec<(String, i32, String)> {
+    let old = &dual.old.0;
+    let mut out = Vec::new();
+    let Some(&first_stretch) = old.stretches.first() else { return out };
+    let (run, first, last) = first_stretch;
+    for &(registration, ref instance, _) in listed {
+        let name = format!("{instance} window");
+        let kind = window_today(registration, instance);
+        *compared.entry(kind).or_default() += 1;
+        match kind {
+            WindowToday::Charted => {
+                for scope in chart_scopes() {
+                    for hour in hours_both_ways(old.span) {
+                        let found = match (ask_window(old_live, instance, &scope, hour), ask_window(new_live, instance, &scope, hour)) {
+                            (Ok(today), Ok(read)) => same_chart(&today, &read),
+                            (Err(today), Err(read)) if today == read || matches!((&today, &read), (Refusal::Gap(_), Refusal::Gap(_))) => None,
+                            (today, read) => Some(format!("today {:?}, through the reader {:?}", today.err(), read.err())),
+                        };
+                        if let Some(what) = found {
+                            out.push((name.clone(), hour, what));
+                        }
+                    }
+                }
+            }
+            WindowToday::Paged => {
+                let Hours::Log(states, _) = bake::shapes::fold(old, registration, instance, &[first_stretch], first..=last) else { continue };
+                for (hour, (_, _, state)) in (first..=last).zip(&states) {
+                    let found = match ask_window(new_live, instance, &page_scope(), hour) {
+                        Ok(answer) => same_page(&answer, state),
+                        Err(refusal) => Some(format!("refused {refusal:?}")),
+                    };
+                    if let Some(what) = found {
+                        out.push((name.clone(), hour, format!("session {run}: {what}")));
+                    }
+                }
+            }
+            WindowToday::Spanned => {
+                let Hours::History(states) = bake::shapes::fold(old, registration, instance, &[first_stretch], first..=last) else { continue };
+                for (hour, state) in (first..=last).zip(&states) {
+                    let found = match ask_window(new_live, instance, &chart_scopes()[0], hour) {
+                        Ok(answer) => same_history(&answer, state),
+                        Err(refusal) => Some(format!("refused {refusal:?}")),
+                    };
+                    if let Some(what) = found {
+                        out.push((name.clone(), hour, format!("session {run}: {what}")));
+                    }
+                }
+            }
+            WindowToday::Refused => {
+                let scope = if logged(registration) { page_scope() } else { chart_scopes()[0].clone() };
+                match ask_window(new_live, instance, &scope, first) {
+                    Err(Refusal::Refused { .. } | Refusal::Gap(_) | Refusal::Outside { .. } | Refusal::Beyond { .. }) => {}
+                    Ok(_) => out.push((name.clone(), first, "a window this package does not put on the reader answered with a reading".to_owned())),
+                    Err(other) => out.push((name.clone(), first, format!("refused without a name: {other:?}"))),
+                }
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour_of_a_dual_written_campaign() {
     let listed = listed();
@@ -344,6 +524,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let strategy = plans().prop_map(recorded_whole);
     let mut diffs: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut compared: BTreeMap<Today, usize> = BTreeMap::new();
+    let mut windows_compared: BTreeMap<WindowToday, usize> = BTreeMap::new();
     let mut joined = 0usize;
     let mut returned: Vec<(u64, i32)> = Vec::new();
     for case in 0..6u64 {
@@ -359,6 +540,9 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
             let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
             held.0 += 1;
         };
+        for (name, hour, what) in windows_differ(&dual, &old_live, &new_live, &listed, &mut windows_compared) {
+            note(name, hour, what);
+        }
         for hour in hours_both_ways(old.span) {
             let generation = Generation::new(1);
             let new = new_live.answer(&asks(&new_live, &listed, hour), &generation);
@@ -415,6 +599,10 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     }
     assert!(joined > 0, "no generated case held a load, so no join was compared");
     assert!([Today::Folded, Today::Baked, Today::Named].iter().all(|how| compared.get(how).copied().unwrap_or(0) > 0), "every shape was compared: {compared:?}");
+    assert!(
+        [WindowToday::Charted, WindowToday::Paged, WindowToday::Spanned, WindowToday::Refused].iter().all(|kind| windows_compared.get(kind).copied().unwrap_or(0) > 0),
+        "every kind of window was compared: {windows_compared:?}"
+    );
     let dataset_of = |name: &str| name.split('?').next().unwrap_or_default().to_owned();
     let open_of = |name: &str| OPEN.iter().find(|open| open.dataset == dataset_of(name));
     let line = |(name, (count, first)): (&String, &(usize, String))| format!("{name}: {count} hours differ; first {first}");
@@ -477,4 +665,32 @@ fn a_late_answer_never_reaches_a_widget_as_a_reading() {
         }
     }
     assert!(late > 0, "the deadline passed before a decode at least once, so Late was exercised");
+}
+
+#[test]
+fn a_year_wide_chart_window_walks_no_hour_beyond_its_open_bucket() {
+    const HOURS: usize = 8_784;
+    let air = &native_world::air_force::AIR_FORCE;
+    let instance = air.instance(air.defaults());
+    let registration = catalogue::dataset(air.name).expect("the air force series is registered");
+    let covering = Covering::of(registration.inputs().iter().map(|input| input.table), 11);
+    let plan = Plan::new(vec![RunPlan::new((0..HOURS).map(|_| HourPlan::recorded(Vec::new())).collect())]);
+    let dual = dual_with(&plan, &covering, false, Box::new(recording_writer::NoForms));
+    let span = dual.old.0.span;
+    let scope = Scope { trailing: None, px: 256, zoom: None, log: None };
+    let hour = span.last();
+    let (first, shift) = crate::store::window_at(span, &scope, hour);
+    let window = i64::from(hour) - i64::from(first) + 1;
+    assert!(window >= 8_760, "the window spans a year of hours: {window}");
+    let (on, live) = dual.on_reader(None);
+    let before = on.counts();
+    let read = ask_window(&live, &instance, &scope, hour).expect("a year-wide window reads through the reader");
+    let after = on.counts();
+    let edge = i32::try_from(bucket_start(bucket_of(hour, shift), shift)).expect("an hour").max(span.first());
+    let open = u64::try_from(i64::from(hour) - i64::from(edge) + 1 + i64::from(edge > span.first())).expect("a count");
+    let fed = after.hours_fed - before.hours_fed;
+    assert_eq!(fed, open, "the stream is fed the open bucket's hours and the hour before it, and no hour of a closed bucket");
+    assert!(fed * 64 <= u64::try_from(window).expect("a count"), "today's bake folds every one of the window's {window} hours; through the reader the window folds {fed}");
+    let today = ask_window(&dual.old_live(), &instance, &scope, hour).expect("today's window of the same campaign");
+    assert_eq!(same_chart(&today, &read), None, "the year-wide window through the reader is today's");
 }
