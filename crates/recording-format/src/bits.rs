@@ -236,17 +236,7 @@ impl<'a> Bytes<'a> {
     pub fn unpack(&mut self, count: usize, out: &mut Vec<u64>) -> Result<(), Refused> {
         let width = self.width()?;
         let bytes = self.raw(packed_bytes(count, width))?;
-        match width {
-            0 => out.resize(out.len() + count, 0),
-            8 => out.extend(bytes.iter().map(|&byte| u64::from(byte))),
-            16 => out.extend(bytes.chunks_exact(2).map(|two| u64::from(u16::from_le_bytes([two[0], two[1]])))),
-            32 => out.extend(bytes.chunks_exact(4).map(|four| u64::from(u32::from_le_bytes([four[0], four[1], four[2], four[3]])))),
-            64 => out.extend(bytes.chunks_exact(8).map(|eight| u64::from_le_bytes([eight[0], eight[1], eight[2], eight[3], eight[4], eight[5], eight[6], eight[7]]))),
-            _ => {
-                out.reserve(count);
-                unpack_into(bytes, count, width, |value| out.push(value));
-            }
-        }
+        unpack_range(bytes, width, 0..count, out, |value| value);
         Ok(())
     }
 
@@ -254,17 +244,7 @@ impl<'a> Bytes<'a> {
         let base = self.zigzag()?;
         let width = self.width()?;
         let bytes = self.raw(packed_bytes(count, width))?;
-        match width {
-            0 => out.resize(out.len() + count, base),
-            8 => out.extend(bytes.iter().map(|&byte| base.wrapping_add(i64::from(byte)))),
-            16 => out.extend(bytes.chunks_exact(2).map(|two| base.wrapping_add(i64::from(u16::from_le_bytes([two[0], two[1]]))))),
-            32 => out.extend(bytes.chunks_exact(4).map(|four| base.wrapping_add(i64::from(u32::from_le_bytes([four[0], four[1], four[2], four[3]]))))),
-            64 => out.extend(bytes.chunks_exact(8).map(|eight| base.wrapping_add(i64::from_le_bytes([eight[0], eight[1], eight[2], eight[3], eight[4], eight[5], eight[6], eight[7]])))),
-            _ => {
-                out.reserve(count);
-                unpack_into(bytes, count, width, |value| out.push(base.wrapping_add(value as i64)));
-            }
-        }
+        unpack_range(bytes, width, 0..count, out, |value| base.wrapping_add(value as i64));
         Ok(())
     }
 
@@ -311,42 +291,17 @@ pub fn packed(bytes: &[u8], width: u32, at: usize) -> u64 {
     }
 }
 
-fn unpack_into(bytes: &[u8], count: usize, width: u32, mut put: impl FnMut(u64)) {
-    if width == 0 {
-        for _ in 0..count {
-            put(0);
-        }
-        return;
-    }
-    let mask = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
-    let mut acc: u128 = 0;
-    let mut held = 0u32;
-    let mut at = 0usize;
-    for _ in 0..count {
-        while held < width {
-            if held <= 64 && at + 8 <= bytes.len() {
-                let word = u64::from_le_bytes([
-                    bytes[at],
-                    bytes[at + 1],
-                    bytes[at + 2],
-                    bytes[at + 3],
-                    bytes[at + 4],
-                    bytes[at + 5],
-                    bytes[at + 6],
-                    bytes[at + 7],
-                ]);
-                acc |= u128::from(word) << held;
-                at += 8;
-                held += 64;
-            } else {
-                acc |= u128::from(bytes[at]) << held;
-                at += 1;
-                held += 8;
-            }
-        }
-        put((acc as u64) & mask);
-        acc >>= width;
-        held -= width;
+pub fn unpack_range<T>(bytes: &[u8], width: u32, range: std::ops::Range<usize>, out: &mut Vec<T>, map: impl Fn(u64) -> T) {
+    let (start, end) = (range.start, range.end);
+    match width {
+        0 => out.extend((start..end).map(|_| map(0))),
+        8 => out.extend(bytes[start..end].iter().map(|&byte| map(u64::from(byte)))),
+        16 => out.extend(bytes[2 * start..2 * end].chunks_exact(2).map(|two| map(u64::from(u16::from_le_bytes([two[0], two[1]]))))),
+        32 => out.extend(bytes[4 * start..4 * end].chunks_exact(4).map(|four| map(u64::from(u32::from_le_bytes([four[0], four[1], four[2], four[3]]))))),
+        64 => out.extend(
+            bytes[8 * start..8 * end].chunks_exact(8).map(|eight| map(u64::from_le_bytes([eight[0], eight[1], eight[2], eight[3], eight[4], eight[5], eight[6], eight[7]]))),
+        ),
+        _ => out.extend((start..end).map(|at| map(packed(bytes, width, at)))),
     }
 }
 
