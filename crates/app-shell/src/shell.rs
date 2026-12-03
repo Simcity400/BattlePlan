@@ -2293,11 +2293,7 @@ impl Shell {
         let (branch, subject, hour) = (branch.id, hovered.subject.to_string(), hovered.hour);
         self.pool.run(
             move || {
-                let read = match reader
-                    .store(branch)
-                    .map_err(|why| why.to_string())
-                    .and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()))
-                    .and_then(|store| {
+                let read = match reader.logs(branch).and_then(|store| {
                         let descriptor = &native_naval::detail::naval_battle::BATTLE_DETAILS;
                         let mut read_page = |h: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, h, ask);
                         crate::details::battle::read_naval_detail(&subject, hour, &mut read_page)
@@ -2321,11 +2317,7 @@ impl Shell {
         if want.sinking {
             self.pool.run(
                 move || {
-                    let resolved = reader
-                        .store(branch)
-                        .map_err(|why| why.to_string())
-                        .and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()))
-                        .and_then(|store| {
+                    let resolved = reader.logs(branch).and_then(|store| {
                             let sinkings_desc = &native_naval::sinkings_log::SINKINGS_LOG;
                             let links_desc = &native_naval::battle_link::BATTLE_LINKS;
                             let mut read_sinkings = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, sinkings_desc, hour, ask);
@@ -2340,7 +2332,7 @@ impl Shell {
         }
         self.pool.run(
             move || {
-                let linked = reader.store(branch).map_err(|why| why.to_string()).and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned())).and_then(|store| {
+                let linked = reader.logs(branch).and_then(|store| {
                     let descriptor = crate::details::battle::links(want.kind);
                     let mut read = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, hour, ask);
                     crate::details::battle::resolve(want.kind, &want.subject, &scope, want.as_of, span, &mut read)
@@ -2360,11 +2352,7 @@ impl Shell {
             game_model::battle_link::BattleKind::Land => {
                 self.pool.run(
                     move || {
-                        let course = reader
-                            .store(branch)
-                            .map_err(|why| why.to_string())
-                            .and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()))
-                            .and_then(|store| {
+                        let course = reader.logs(branch).and_then(|store| {
                                 let descriptor = &native_land::detail::land_battle::BATTLE_DETAILS;
                                 let mut read = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, hour, ask);
                                 crate::details::battle::read_land_course(&want.subject, want.as_of, &mut read)
@@ -2377,11 +2365,7 @@ impl Shell {
             game_model::battle_link::BattleKind::Naval => {
                 self.pool.run(
                     move || {
-                        let detail = reader
-                            .store(branch)
-                            .map_err(|why| why.to_string())
-                            .and_then(|store| store.ok_or_else(|| crate::details::battle::NOT_BAKED.to_owned()))
-                            .and_then(|store| {
+                        let detail = reader.logs(branch).and_then(|store| {
                                 let descriptor = &native_naval::detail::naval_battle::BATTLE_DETAILS;
                                 let mut read = |hour: i32, ask: dataset::log_read::Ask| crate::details::battle::read_log(&store, descriptor, hour, ask);
                                 crate::details::battle::read_naval_detail(&want.subject, want.as_of, &mut read)
