@@ -1,0 +1,322 @@
+use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
+
+use crate::batch::{Ctx, Placed, Scope, filter, has_values};
+use crate::plane::{ABSENT, Plane, VALUE};
+use crate::source::{Epoch, RunInfo, TableInfo};
+use crate::{At, Cell, Changed, ColumnId, Field, History, Hour, Key, Line, Point, Refusal, Upcoming, Why};
+
+fn ordered(from: Hour, to: Hour) -> (Hour, Hour, bool) {
+    if to < from { (to, from, true) } else { (from, to, false) }
+}
+
+pub fn changed(ctx: &Ctx<'_>, from: &At, to: &At, columns: &[ColumnId]) -> Result<Changed, Refusal> {
+    if from.revision != to.revision {
+        return Ok(Changed::Whole(Why::Revision));
+    }
+    if from.line != to.line {
+        return Ok(Changed::Whole(Why::Line));
+    }
+    let placed = match ctx.place(to) {
+        Ok(placed) => placed,
+        Err(Refusal::Gap(_)) => return Ok(Changed::Whole(Why::Gap)),
+        Err(other) => return Err(other),
+    };
+    let before = match ctx.place(from) {
+        Ok(before) => before,
+        Err(Refusal::Gap(_)) => return Ok(Changed::Whole(Why::Gap)),
+        Err(other) => return Err(other),
+    };
+    if before.index != placed.index {
+        return Ok(Changed::Whole(Why::Stretch));
+    }
+    let (low, high, backward) = ordered(from.hour, to.hour);
+    let run = placed.stretch.run;
+    let held = ctx.run(run)?;
+    let mut tables: Vec<crate::TableId> = columns.iter().map(|column| column.table).collect();
+    tables.sort_unstable();
+    tables.dedup();
+    let mut born = BTreeSet::new();
+    let mut died = BTreeSet::new();
+    let mut revived = BTreeSet::new();
+    let mut infos: Vec<&TableInfo> = Vec::with_capacity(tables.len());
+    for &table in &tables {
+        let (_, info) = ctx.table(run, table)?;
+        if info.standing_changes(low, high) {
+            return Ok(Changed::Whole(Why::Standing));
+        }
+        infos.push(info);
+    }
+    let mut cells = Vec::with_capacity(columns.len());
+    for &column in columns {
+        let info = infos[tables.binary_search(&column.table).unwrap_or(0)];
+        if !has_values(&info.standing_at(high)) {
+            cells.push((column, Vec::new()));
+            continue;
+        }
+        let Some(slice) = slice(ctx, held, info, column, low, high)? else { return Ok(Changed::Whole(Why::Far)) };
+        let keys = ctx.keys(run, column.table)?;
+        let mut ordinals: Vec<u32> = slice.0.changes.ordinals[slice.1.clone()].to_vec();
+        ordinals.sort_unstable();
+        ordinals.dedup();
+        cells.push((column, ordinals.iter().filter_map(|&ordinal| keys.key(ordinal as usize)).collect()));
+    }
+    for (&table, info) in tables.iter().zip(&infos) {
+        if !has_values(&info.standing_at(high)) {
+            continue;
+        }
+        let column = ColumnId { table, field: Field::Alive };
+        let Some((epoch, range)) = slice(ctx, held, info, column, low, high)? else { return Ok(Changed::Whole(Why::Far)) };
+        let keys = ctx.keys(run, table)?;
+        let mut first: std::collections::HashMap<u32, (u8, u8, u32)> = std::collections::HashMap::new();
+        for at in range {
+            let ordinal = epoch.changes.ordinals[at];
+            let state = epoch.changes.states[at];
+            first.entry(ordinal).and_modify(|held| {
+                held.1 = state;
+                held.2 += 1;
+            }).or_insert((state, state, 1));
+        }
+        for (ordinal, (opening, closing, _)) in first {
+            let Some(key) = keys.key(ordinal as usize) else { continue };
+            let alive_low = opening != VALUE;
+            let alive_high = closing == VALUE;
+            match (alive_low, alive_high) {
+                (false, true) => {
+                    if backward { died.insert(key) } else { born.insert(key) };
+                }
+                (true, false) => {
+                    if backward { born.insert(key) } else { died.insert(key) };
+                }
+                (true, true) => {
+                    revived.insert(key);
+                }
+                (false, false) => {}
+            }
+        }
+    }
+    Ok(Changed::Keys { born: born.into_iter().collect(), died: died.into_iter().collect(), revived: revived.into_iter().collect(), cells })
+}
+
+type Slice = (Arc<Epoch>, std::ops::Range<usize>);
+
+fn slice(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId, low: Hour, high: Hour) -> Result<Option<Slice>, Refusal> {
+    let start = ctx.entry(run, info, column, low)?;
+    let end = ctx.entry(run, info, column, high)?;
+    if start.first != end.first {
+        return Ok(None);
+    }
+    let epoch = ctx.epoch(run.id, column, &start)?;
+    let range = epoch.changes.through(low)..epoch.changes.through(high);
+    Ok(Some((epoch, range)))
+}
+
+fn end_of(placed: &Placed) -> Upcoming {
+    let stretches = &placed.line.line.stretches;
+    match stretches.get(placed.index + 1) {
+        None if placed.line.live => Upcoming::Beyond { through: placed.line.frontier().through },
+        None => Upcoming::Never,
+        Some(next) if next.first == placed.stretch.last + 1 => Upcoming::StretchEnds { hour: placed.stretch.last },
+        Some(next) => Upcoming::Gap(placed.line.gaps.get(placed.index).cloned().unwrap_or_else(|| crate::Gap {
+            first: placed.stretch.last + 1,
+            last: next.first - 1,
+            reason: Arc::from(crate::line::JOIN_GAP),
+        })),
+    }
+}
+
+enum Found {
+    Set { hour: Hour, column: usize, cell: Cell<'static> },
+    Dies { hour: Hour },
+}
+
+impl Found {
+    fn hour(&self) -> Hour {
+        match *self {
+            Found::Set { hour, .. } | Found::Dies { hour } => hour,
+        }
+    }
+}
+
+pub fn next(ctx: &Ctx<'_>, at: &At, placed: &Placed, columns: &[ColumnId], scope: &Scope, alive: Option<Arc<Plane>>, owner: Option<Arc<Plane>>) -> Result<Vec<(Key, Upcoming)>, Refusal> {
+    let run = placed.stretch.run;
+    let table = columns.first().map(|column| column.table).ok_or_else(|| Refusal::refused("no columns", "a next change was asked of no column"))?;
+    let (held, info) = ctx.table(run, table)?;
+    let Some(alive) = alive else {
+        return Err(Refusal::refused("not recorded", format!("{} holds no values at hour {}", info.title, at.hour)));
+    };
+    let keys = ctx.keys(run, table)?;
+    let filter = filter(scope, &keys, owner);
+    let wanted: Vec<u32> = filter.ordinals(alive.len() as u32).filter(|&ordinal| alive.state(ordinal as usize) == VALUE).collect();
+    let mut slot = vec![u32::MAX; alive.len()];
+    for (index, &ordinal) in wanted.iter().enumerate() {
+        slot[ordinal as usize] = index as u32;
+    }
+    let mut best: Vec<Option<Found>> = (0..wanted.len()).map(|_| None).collect();
+    let stop = placed.stretch.last;
+    let mut seen = vec![false; wanted.len()];
+    let mut scans: Vec<(usize, ColumnId)> = columns.iter().copied().enumerate().collect();
+    scans.push((usize::MAX, ColumnId { table, field: Field::Alive }));
+    for (which, column) in scans {
+        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+        seen.iter_mut().for_each(|flag| *flag = false);
+        let mut left = wanted.len();
+        let (mut entry, mut epoch) = ctx.epoch_at(held, info, column, at.hour)?;
+        let mut start = epoch.changes.through(at.hour);
+        'epochs: loop {
+            for change in start..epoch.changes.len() {
+                let hour = epoch.changes.hours[change];
+                if hour > stop {
+                    break 'epochs;
+                }
+                let ordinal = epoch.changes.ordinals[change] as usize;
+                let Some(&index) = slot.get(ordinal) else { continue };
+                if index == u32::MAX || seen[index as usize] {
+                    continue;
+                }
+                let index = index as usize;
+                seen[index] = true;
+                left -= 1;
+                let state = epoch.changes.states[change];
+                let found = if which == usize::MAX {
+                    (state == ABSENT).then_some(Found::Dies { hour })
+                } else {
+                    Some(Found::Set { hour, column: which, cell: epoch.changes.cell(kind, change).into_owned() })
+                };
+                if let Some(found) = found {
+                    let replace = match &best[index] {
+                        None => true,
+                        Some(held) => found.hour() < held.hour() || (found.hour() == held.hour() && matches!(found, Found::Dies { .. })),
+                    };
+                    if replace {
+                        best[index] = Some(found);
+                    }
+                }
+                if left == 0 {
+                    break 'epochs;
+                }
+            }
+            if epoch.last >= stop || entry.last >= held.last {
+                break;
+            }
+            entry = ctx.entry(held, info, column, entry.last + 1)?;
+            epoch = ctx.epoch(run, column, &entry)?;
+            start = 0;
+        }
+    }
+    let end = end_of(placed);
+    Ok(wanted
+        .iter()
+        .zip(best)
+        .filter_map(|(&ordinal, found)| {
+            let key = keys.key(ordinal as usize)?;
+            let upcoming = match found {
+                Some(Found::Set { hour, column, cell }) => Upcoming::Set { hour, column: columns[column], cell },
+                Some(Found::Dies { hour }) => Upcoming::Dies { hour },
+                None => end.clone(),
+            };
+            Some((key, upcoming))
+        })
+        .collect())
+}
+
+fn initial(epoch: &Epoch, kind: crate::Kind, ordinal: u32, hour: Hour) -> Cell<'static> {
+    let through = epoch.changes.through(hour);
+    let last = (0..through).rev().find(|&at| epoch.changes.ordinals[at] == ordinal);
+    match last {
+        Some(at) => epoch.changes.cell(kind, at).into_owned(),
+        None => epoch.snapshot.cell(ordinal as usize).into_owned(),
+    }
+}
+
+fn push(points: &mut Vec<Point>, point: Point) {
+    if let (Point::Value { cell, run, .. }, Some(Point::Value { cell: before, run: held, .. })) = (&point, points.last())
+        && cell == before
+        && run == held
+    {
+        return;
+    }
+    points.push(point);
+}
+
+fn standing_segments(info: &TableInfo, first: Hour, last: Hour) -> Vec<(Hour, Hour, bool)> {
+    let mut segments = Vec::new();
+    let mut start = first;
+    let mut values = has_values(&info.standing_at(first));
+    for &(hour, ref standing) in info.standing.iter().filter(|(hour, _)| *hour > first && *hour <= last) {
+        let now = has_values(standing);
+        if now != values {
+            segments.push((start, hour - 1, values));
+            start = hour;
+            values = now;
+        }
+    }
+    segments.push((start, last, values));
+    segments
+}
+
+pub fn history(ctx: &Ctx<'_>, line: &Line, column: ColumnId, key: Key, hours: RangeInclusive<Hour>) -> Result<History, Refusal> {
+    let resolved = ctx.line(line)?;
+    let (low, high) = (*hours.start(), *hours.end());
+    let stretches = &resolved.line.stretches;
+    let (Some(head), Some(tail)) = (stretches.first(), stretches.last()) else {
+        return Err(Refusal::Outside { first: low, last: high });
+    };
+    if high < head.first || (low > tail.last && !resolved.live) || low > high {
+        return Err(Refusal::Outside { first: head.first, last: tail.last });
+    }
+    let mut points: Vec<Point> = Vec::new();
+    for (index, stretch) in stretches.iter().enumerate() {
+        if index > 0
+            && let Some(gap) = resolved.gaps.get(index - 1)
+            && gap.first <= high
+            && gap.last >= low
+        {
+            points.push(Point::Gap(gap.clone()));
+        }
+        let first = stretch.first.max(low);
+        let last = stretch.last.min(high);
+        if first > last {
+            continue;
+        }
+        let run = stretch.run;
+        let (held, info) = ctx.table(run, column.table)?;
+        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+        let keys = ctx.keys(run, column.table)?;
+        let Some(ordinal) = keys.ordinal(key) else {
+            push(&mut points, Point::Value { hour: first, run, cell: Cell::Absent });
+            continue;
+        };
+        for (start, end, values) in standing_segments(info, first, last) {
+            if !values {
+                push(&mut points, Point::Value { hour: start, run, cell: Cell::Unrecorded });
+                continue;
+            }
+            let (mut entry, mut epoch) = ctx.epoch_at(held, info, column, start)?;
+            push(&mut points, Point::Value { hour: start, run, cell: initial(&epoch, kind, ordinal, start) });
+            let mut from = epoch.changes.through(start);
+            loop {
+                for change in from..epoch.changes.len() {
+                    let hour = epoch.changes.hours[change];
+                    if hour > end {
+                        break;
+                    }
+                    if epoch.changes.ordinals[change] == ordinal {
+                        push(&mut points, Point::Value { hour, run, cell: epoch.changes.cell(kind, change).into_owned() });
+                    }
+                }
+                if epoch.last >= end || entry.last >= held.last {
+                    break;
+                }
+                entry = ctx.entry(held, info, column, entry.last + 1)?;
+                epoch = ctx.epoch(run, column, &entry)?;
+                from = 0;
+            }
+        }
+    }
+    if high > tail.last && resolved.live {
+        points.push(Point::Beyond { through: tail.last });
+    }
+    Ok(History { column, key, points })
+}

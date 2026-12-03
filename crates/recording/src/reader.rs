@@ -236,6 +236,28 @@ impl Inner {
         Ok(epoch)
     }
 
+    pub fn has_epoch(&self, run: RunId, column: ColumnId, first: Hour) -> bool {
+        self.cache().contains(&Item::Epoch { run, column, first })
+    }
+
+    pub fn decode_if_room(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> io::Result<bool> {
+        let epoch = self.source.epoch(run, column, entry)?;
+        let bytes = epoch.held() as u64;
+        let mut cache = self.cache();
+        if !cache.room(bytes) {
+            return Ok(false);
+        }
+        cache.insert(Item::Epoch { run, column, first: entry.first }, Held::Epoch(Arc::new(epoch)), bytes);
+        Ok(true)
+    }
+
+    pub fn cached_keys(&self, run: RunId, table: TableId) -> Option<Arc<KeyMap>> {
+        match self.cache().get(&Item::Keys { run, table }) {
+            Some(Held::Keys(keys)) => Some(keys),
+            _ => None,
+        }
+    }
+
     pub fn keys(&self, run: RunId, table: TableId) -> io::Result<Arc<KeyMap>> {
         let item = Item::Keys { run, table };
         if let Some(Held::Keys(keys)) = self.cache().get(&item) {

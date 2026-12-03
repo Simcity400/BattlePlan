@@ -14,6 +14,17 @@ pub(crate) enum Filter {
     Listed(Arc<[u32]>),
 }
 
+impl Filter {
+    pub(crate) fn ordinals(&self, len: u32) -> Box<dyn Iterator<Item = u32> + '_> {
+        match self {
+            Filter::Chunks(chunks) => Box::new(chunks.start.saturating_mul(crate::CHUNK).min(len)..chunks.end.saturating_mul(crate::CHUNK).min(len)),
+            Filter::Listed(listed) => Box::new(listed.iter().copied().filter(move |&ordinal| ordinal < len)),
+            Filter::All => Box::new(0..len),
+            Filter::Owned { plane, country } => Box::new((0..len).filter(move |&at| plane.state(at as usize) == VALUE && plane.word(at as usize) == *country)),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ColumnRef<'r> {
     plane: Option<Arc<Plane>>,
@@ -163,13 +174,7 @@ impl<'r> AliveRef<'r> {
 
     pub fn iter(&self) -> impl Iterator<Item = (Key, Born)> + '_ {
         let end = self.plane.as_ref().map_or(0, |plane| plane.len()) as u32;
-        let ordinals: Box<dyn Iterator<Item = u32> + '_> = match &self.filter {
-            Filter::Chunks(chunks) => Box::new(chunks.start.saturating_mul(crate::CHUNK).min(end)..chunks.end.saturating_mul(crate::CHUNK).min(end)),
-            Filter::Listed(listed) => Box::new(listed.iter().copied()),
-            Filter::All => Box::new(0..end),
-            Filter::Owned { plane, country } => Box::new((0..end).filter(move |&at| plane.state(at as usize) == VALUE && plane.word(at as usize) == *country)),
-        };
-        ordinals.filter_map(move |ordinal| Some((self.keys.key(ordinal as usize)?, self.born(ordinal)?)))
+        self.filter.ordinals(end).filter_map(move |ordinal| Some((self.keys.key(ordinal as usize)?, self.born(ordinal)?)))
     }
 
     pub fn count(&self) -> usize {
