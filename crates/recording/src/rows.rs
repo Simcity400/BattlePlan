@@ -7,7 +7,7 @@ use replay_frame::rows::{Field as RowField, TableSchema};
 
 use crate::batch::{Ctx, Needs, Placed, has_values, plane};
 use crate::plane::{MISSING, Plane, UNRECORDED, VALUE, Width, width};
-use crate::{At, Field, Kind, Refusal, Standing, TableId};
+use crate::{At, Field, Kind, Refusal, RunId, Standing, TableId};
 
 #[derive(Clone, Debug)]
 pub struct HourRows {
@@ -151,25 +151,33 @@ fn view(planned: &Planned, keys: &crate::cache::KeyMap, alive: &Plane, columns: 
     })
 }
 
+fn table_view(ctx: &Ctx<'_>, at: &At, run: RunId, planned: &Planned, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<TableView, Refusal> {
+    Ok(match &planned.standing {
+        Err(reason) => TableView::Unavailable { reason: reason.clone() },
+        Ok(Standing::Unavailable(reason) | Standing::Withheld(reason)) => TableView::Unavailable { reason: reason.to_string() },
+        Ok(Standing::NotRecorded(_)) => TableView::NotRecorded { mode: planned.capture },
+        Ok(standing) if planned.log => {
+            let (_, info) = ctx.table(run, planned.table)?;
+            crate::logs::view(ctx, at, planned.table, planned.recorded, &info.kinds, standing)?
+        }
+        Ok(standing) => {
+            let keys = ctx.keys(run, planned.table)?;
+            let alive = plane(planes, planned.alive)?.ok_or(Refusal::Late)?;
+            let columns = planned.columns.iter().map(|&at| plane(planes, Some(at)).and_then(|held| held.ok_or(Refusal::Late))).collect::<Result<Vec<_>, _>>()?;
+            let read = plane(planes, planned.read)?;
+            view(planned, &keys, &alive, &columns, read.as_deref(), standing).unwrap_or_else(|error| TableView::Unavailable { reason: error.to_string() })
+        }
+    })
+}
+
 pub(crate) fn answer(ctx: &Ctx<'_>, at: &At, placed: &Placed, tables: Vec<Planned>, planes: &[Result<Arc<Plane>, Refusal>]) -> Result<HourRows, Refusal> {
     let run = placed.stretch.run;
     let mut views: [SharedView; replay_frame::rows::TABLE_COUNT] = std::array::from_fn(|_| not_selected());
     for planned in tables {
-        let made = match &planned.standing {
-            Err(reason) => TableView::Unavailable { reason: reason.clone() },
-            Ok(Standing::Unavailable(reason) | Standing::Withheld(reason)) => TableView::Unavailable { reason: reason.to_string() },
-            Ok(Standing::NotRecorded(_)) => TableView::NotRecorded { mode: planned.capture },
-            Ok(standing) if planned.log => {
-                let (_, info) = ctx.table(run, planned.table)?;
-                crate::logs::view(ctx, at, planned.table, planned.recorded, &info.kinds, standing)?
-            }
-            Ok(standing) => {
-                let keys = ctx.keys(run, planned.table)?;
-                let alive = plane(planes, planned.alive)?.ok_or(Refusal::Late)?;
-                let columns = planned.columns.iter().map(|&at| plane(planes, Some(at)).and_then(|held| held.ok_or(Refusal::Late))).collect::<Result<Vec<_>, _>>()?;
-                let read = plane(planes, planned.read)?;
-                view(&planned, &keys, &alive, &columns, read.as_deref(), standing).unwrap_or_else(|error| TableView::Unavailable { reason: error.to_string() })
-            }
+        let made = match table_view(ctx, at, run, &planned, planes) {
+            Ok(made) => made,
+            Err(Refusal::Refused { name, detail }) => TableView::Unavailable { reason: format!("{name}: {detail}") },
+            Err(refusal) => return Err(refusal),
         };
         let complete = matches!(made, TableView::Complete(_));
         let mut shared = SharedView::from(made);
