@@ -1317,6 +1317,14 @@ impl SceneBuilder {
         self.push(Record { a, f, b: [width * 0.5, 0.0, 0.0, 0.0], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
     }
 
+    pub fn dashed(&mut self, key: Key, ends: impl Into<Tween<(Point, Point)>>, width: f32, color: Color, dash: (f32, f32), phase: f32) {
+        let t = ends.into();
+        self.begin(key);
+        let (a, f, two) =
+            Self::two([t.to.0.x, t.to.0.y, t.to.1.x, t.to.1.y], [t.from.0.x, t.from.0.y, t.from.1.x, t.from.1.y]);
+        self.push(Record { a, f, b: [width * 0.5, dash.0.max(0.0), dash.1.max(0.0), phase], kind: kind::CAPSULE, flags: two, color: color.0, ..Record::default() });
+    }
+
     pub fn area(&mut self, key: Key, area: impl Into<Tween<Area>>, paint: &AreaPaint) {
         self.trapezoid(key, area.into(), paint, 0);
     }

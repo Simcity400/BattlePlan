@@ -1024,6 +1024,25 @@ fn legend_hit_rows_are_the_painted_rows_when_a_unit_note_wraps_them() {
 }
 
 #[test]
+fn a_reused_colour_is_told_apart_by_its_stroke_on_the_line_and_its_legend_key() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.legend(true);
+    b.line("A", who("A", 3)).readings([(H1936, known(1)), (H1936 + 100, known(5))]);
+    b.line("B", who("B", 3).stroke(1)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
+    let dash = crate::dash(1).expect("a reuse has a stroke pattern");
+    assert_eq!(crate::dash(0), None, "the first use of a colour is solid");
+    let (_, entries, _) = d.layout.legend.as_ref().unwrap();
+    let keyed: std::collections::BTreeMap<&str, Option<(f32, f32)>> = entries.iter().map(|e| (e.label.as_str(), e.dash)).collect();
+    assert_eq!(keyed, std::collections::BTreeMap::from([("A", None), ("B", Some(dash))]), "each legend key carries its line's stroke");
+    let drawn = presented(&d);
+    let line_strokes: std::collections::BTreeSet<(u32, u32)> = drawn.iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s)).map(|(r, _)| (r.b[1].to_bits(), r.b[2].to_bits())).collect();
+    assert_eq!(line_strokes, std::collections::BTreeSet::from([(0, 0), (dash.0.to_bits(), dash.1.to_bits())]), "one line is drawn solid and the other with its pattern");
+    assert!(drawn.iter().any(|(r, s)| r.kind == kind::CAPSULE && !in_data(s) && r.b[1] == dash.0 && r.b[2] == dash.1), "the legend key draws the same pattern");
+}
+
+#[test]
 fn far_from_the_first_hour_every_hour_lands_on_its_pixel() {
     let kit = Kit::new();
     for end in [87_599, 438_000] {

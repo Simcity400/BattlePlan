@@ -737,15 +737,15 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], cx
             let r = &model.parts.rows()[p];
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
             let colour = r.cells[cols.part_paint].paint().map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
-            entries.push(LegendEntry { label, colour, hatched: false });
+            entries.push(LegendEntry { label, colour, hatched: false, dash: None });
         }
     }
     let ground = cx.ink(cx.styles.missing.hatch_ground);
     if shown(&["bar", "amount", "unaccounted"], &[Shown::Missing]) {
-        entries.push(LegendEntry { label: widget_core::missing::DATA_MISSING.into(), colour: ground, hatched: false });
+        entries.push(LegendEntry { label: widget_core::missing::DATA_MISSING.into(), colour: ground, hatched: false, dash: None });
     }
     if shown(&["unaccounted", "rest"], &[Shown::Exact]) {
-        entries.push(LegendEntry { label: crate::facts::UNACCOUNTED.into(), colour: ground, hatched: false });
+        entries.push(LegendEntry { label: crate::facts::UNACCOUNTED.into(), colour: ground, hatched: false, dash: None });
     }
     entries
 }
