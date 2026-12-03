@@ -167,8 +167,8 @@ impl Remembered {
 
 const SCALARS: u8 = handover::OWN;
 const ACTIVE: u8 = handover::OWN + 1;
-const MEDALS: u8 = handover::OWN + 2;
-const AWARDS: u8 = handover::OWN + 3;
+const MEDALS_PART: u8 = handover::OWN + 2;
+const AWARDS_PART: u8 = handover::OWN + 3;
 const REMOVALS: u8 = handover::OWN + 4;
 const REMEMBERED: u8 = handover::OWN + 5;
 
@@ -878,14 +878,14 @@ impl Fold for DivisionChoices {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
         self.shown.export(handover::SHOWN, out)
             && self.active.export(ACTIVE, out, put_active)
-            && self.medals.export(MEDALS, out, put_medals)
-            && self.awards.export(AWARDS, out, put_awards)
+            && self.medals.export(MEDALS_PART, out, put_medals)
+            && self.awards.export(AWARDS_PART, out, put_awards)
             && self.removals.export(REMOVALS, out, put_removal)
             && self.remembered.export(REMEMBERED, out, put_remembered)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS, AWARDS, REMOVALS, REMEMBERED])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, ACTIVE, MEDALS_PART, AWARDS_PART, REMOVALS, REMEMBERED])?;
         let mut scalars = handover::of(records, SCALARS);
         let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
             return Err("the division choices' loose fields are not one record".to_owned());
@@ -896,8 +896,8 @@ impl Fold for DivisionChoices {
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.active.import(ACTIVE, records, active_of)?;
-        self.medals.import(MEDALS, records, medals_of)?;
-        self.awards.import(AWARDS, records, awards_of)?;
+        self.medals.import(MEDALS_PART, records, medals_of)?;
+        self.awards.import(AWARDS_PART, records, awards_of)?;
         self.removals.import(REMOVALS, records, removal_of)?;
         self.remembered.import(REMEMBERED, records, remembered_of)?;
         self.by_template.clear();
@@ -911,8 +911,8 @@ impl Fold for DivisionChoices {
         let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
         let shown = self.shown.changed(handover::SHOWN, out);
         let active = self.active.changed(ACTIVE, out, put_active);
-        let medals = self.medals.changed(MEDALS, out, put_medals);
-        let awards = self.awards.changed(AWARDS, out, put_awards);
+        let medals = self.medals.changed(MEDALS_PART, out, put_medals);
+        let awards = self.awards.changed(AWARDS_PART, out, put_awards);
         let removals = self.removals.changed(REMOVALS, out, put_removal);
         let remembered = self.remembered.changed(REMEMBERED, out, put_remembered);
         scalars && shown && active && medals && awards && removals && remembered
