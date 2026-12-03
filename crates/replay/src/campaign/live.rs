@@ -210,16 +210,8 @@ pub struct RunEntry {
     pub first_hour: Hour,
 }
 
-struct Started {
-    entry: RunEntry,
-    at: Position,
-    adapter: Vec<u8>,
-    writers: Vec<u8>,
-}
-
-enum Catching {
-    Skip { to: Position },
-    Replay { to: Position },
+struct Catching {
+    to: Position,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -332,7 +324,9 @@ struct ResumeState {
     saved: Saved,
     identity: Vec<u8>,
     records: Vec<u8>,
-    started: Option<Started>,
+    run: Option<RunEntry>,
+    adapter: Vec<u8>,
+    writers: Vec<u8>,
 }
 
 impl ResumeState {
@@ -355,20 +349,18 @@ impl ResumeState {
         }
         put_blob(&mut out, &self.identity)?;
         put_blob(&mut out, &self.records)?;
-        match &self.started {
+        match &self.run {
             None => out.u8(0)?,
-            Some(started) => {
+            Some(run) => {
                 out.u8(1)?;
-                out.varint(u64::from(started.entry.run.0))?;
-                out.varint(started.entry.branch)?;
-                out.u8(started.entry.epoch)?;
-                out.varint(u64::from(started.entry.first_hour as u32))?;
-                out.varint(u64::from(started.at.segment))?;
-                out.varint(started.at.read)?;
-                put_blob(&mut out, &started.adapter)?;
-                put_blob(&mut out, &started.writers)?;
+                out.varint(u64::from(run.run.0))?;
+                out.varint(run.branch)?;
+                out.u8(run.epoch)?;
+                out.varint(u64::from(run.first_hour as u32))?;
             }
         }
+        put_blob(&mut out, &self.adapter)?;
+        put_blob(&mut out, &self.writers)?;
         Ok(out.into_bytes())
     }
 
@@ -388,21 +380,28 @@ impl ResumeState {
         };
         let identity = blob(&mut reader)?;
         let records = blob(&mut reader)?;
-        let started = match reader.u8()? {
+        let run = match reader.u8()? {
             0 => None,
-            _ => Some(Started {
-                entry: RunEntry { run: RunId(reader.varint_u32()?), branch: reader.varint()?, epoch: reader.u8()?, first_hour: reader.varint_u32()? as i32 },
-                at: Position { segment: reader.varint_u32()?, read: reader.varint()? },
-                adapter: blob(&mut reader)?,
-                writers: blob(&mut reader)?,
-            }),
+            _ => Some(RunEntry { run: RunId(reader.varint_u32()?), branch: reader.varint()?, epoch: reader.u8()?, first_hour: reader.varint_u32()? as i32 }),
         };
+        let adapter = blob(&mut reader)?;
+        let writers = blob(&mut reader)?;
         reader.finish()?;
-        Ok(ResumeState { source, capture, at, saved, identity, records, started })
+        Ok(ResumeState { source, capture, at, saved, identity, records, run, adapter, writers })
     }
 
     fn outside() -> ResumeState {
-        ResumeState { source: Vec::new(), capture: 0, at: Position::default(), saved: Saved::No, identity: Vec::new(), records: Vec::new(), started: None }
+        ResumeState {
+            source: Vec::new(),
+            capture: 0,
+            at: Position::default(),
+            saved: Saved::No,
+            identity: Vec::new(),
+            records: Vec::new(),
+            run: None,
+            adapter: Vec::new(),
+            writers: Vec::new(),
+        }
     }
 }
 
@@ -428,7 +427,7 @@ pub fn create(path: &Path, records: &Records, mode: CaptureMode) -> io::Result<R
     let file = super::writer::open_for_writing(held().create_new(true), path)?;
     let mut writer = HourWriter::create(FileSink::new(file)?, hour_settings(mode)?, Box::new(NoForms))?;
     records::append(writer.file(), &records_chunk(records, &[])?)?;
-    let revision = writer.commit(&ResumeState::outside().encode()?)?;
+    let revision = writer.commit(None, &ResumeState::outside().encode()?)?;
     writer.into_sink().into_inner().sync_all()?;
     Ok(revision_of(revision))
 }
@@ -445,7 +444,7 @@ pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, save
         None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
     };
     let has_facts = recording.fact(SESSION_FACTS)?.is_some();
-    let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(NoForms), None)?;
+    let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(NoForms))?;
     drop(recording);
     let mut state = ResumeState::decode(&caller)?;
     state.saved = match (saved, state.saved) {
@@ -459,7 +458,7 @@ pub fn revise(path: &Path, records: Option<&Records>, facts: Option<&[u8]>, save
     if let Some(pack) = facts.filter(|_| !has_facts) {
         writer.file().fact(SESSION_FACTS, SESSION_FACTS_FORMAT, pack)?;
     }
-    let revision = writer.commit(&state.encode()?)?;
+    let revision = writer.commit(None, &state.encode()?)?;
     writer.into_sink().into_inner().sync_all()?;
     Ok(revision_of(revision))
 }
@@ -583,7 +582,7 @@ pub struct LiveWriter {
     last_branch: Option<BranchId>,
     segments: u32,
     read: u64,
-    started: Option<Started>,
+    started: Option<RunEntry>,
     catching: Option<Catching>,
     hours: u64,
     finished: bool,
@@ -646,10 +645,7 @@ impl LiveWriter {
     }
 
     pub fn segments(&self) -> u32 {
-        match &self.catching {
-            Some(Catching::Replay { .. }) => self.started.as_ref().map_or(self.segments, |started| started.at.segment),
-            _ => self.segments,
-        }
+        self.segments
     }
 
     pub fn finished(&self) -> bool {
@@ -760,9 +756,8 @@ impl LiveWriter {
             None => HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: Vec::new() },
         };
         let taken = revision_of(recording.revision());
-        let (writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(NoForms), None)?;
-        drop(recording);
-        let ResumeState { source, capture, at, saved, identity, records: records_state, started } = ResumeState::decode(&caller)?;
+        let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(NoForms))?;
+        let ResumeState { source, capture, at, saved, identity, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
         let saved = match saved {
             Saved::No => None,
             Saved::This => Some(taken),
@@ -775,6 +770,9 @@ impl LiveWriter {
                     self.path.display(),
                     String::from_utf8_lossy(&source),
                 )));
+            }
+            if writer.open_run().is_some() {
+                return Err(invalid(format!("{}: a run under way in it is of another capture than its resume state names", self.path.display())));
             }
             self.file = Some(writer);
             self.segments = 0;
@@ -795,15 +793,23 @@ impl LiveWriter {
         if !records_state.is_empty() {
             self.restore_records(&records_state)?;
         }
-        self.catching = match started {
-            Some(started) => {
-                self.segments = started.at.segment;
-                self.started = Some(started);
-                Some(Catching::Replay { to: at })
+        if let Some(entry) = run {
+            let open = writer.open_run().ok_or_else(|| invalid(format!("{}: its resume state names a run the recording does not hold under way", self.path.display())))?;
+            if open.run != entry.run || open.branch != entry.branch || open.first != entry.first_hour {
+                return Err(invalid(format!("{}: its resume state and its run under way differ", self.path.display())));
             }
-            None if at.read > 0 => Some(Catching::Skip { to: at }),
-            None => None,
-        };
+            let through = open.next - 1;
+            writer.rebuild(&recording, &mut self.store)?;
+            self.adapter.load(&adapter)?;
+            self.writers.start_run();
+            self.writers.load(&writers, &mut self.store)?;
+            self.writers.prime(&self.store, entry.branch, through);
+            let hours = u32::try_from(through - entry.first_hour + 1).map_err(|_| invalid("A run taken up ends before it begins"))?;
+            self.run = Some(Run { branch: entry.branch, epoch: entry.epoch, first_hour: entry.first_hour, hours, skipped: false, started: true });
+            self.started = Some(entry);
+        }
+        drop(recording);
+        self.catching = (at.read > 0).then_some(Catching { to: at });
         if under_way && cursor.as_ref().is_some_and(|cursor| cursor.segments > 0) && self.begun.is_none() {
             return Err(invalid(format!(
                 "{}: capture {} of {} is under way in it, and its resume state is gone, so its hours cannot go on",
@@ -818,12 +824,11 @@ impl LiveWriter {
 
     fn resume_state(&self, at: Position, saves: bool) -> io::Result<Vec<u8>> {
         let open = self.file.as_ref().is_some_and(|file| file.open_run().is_some());
-        let started = self.started.as_ref().filter(|_| open).map(|started| Started {
-            entry: started.entry.clone(),
-            at: started.at,
-            adapter: started.adapter.clone(),
-            writers: started.writers.clone(),
-        });
+        let run = self.started.clone().filter(|_| open);
+        let (adapter, writers) = match run {
+            Some(_) => (self.adapter.save(), self.writers.save()?),
+            None => (Vec::new(), Vec::new()),
+        };
         ResumeState {
             source: self.source.as_bytes().to_vec(),
             capture: self.capture,
@@ -831,7 +836,9 @@ impl LiveWriter {
             saved: if saves { Saved::This } else { self.saved.map_or(Saved::No, Saved::Earlier) },
             identity: self.begun_raw.clone(),
             records: if self.begun.is_some() { self.records_state()? } else { Vec::new() },
-            started,
+            run,
+            adapter,
+            writers,
         }
         .encode()
     }
@@ -917,13 +924,6 @@ impl LiveWriter {
         reader.finish()
     }
 
-    fn keep_from(&self) -> u32 {
-        match (&self.started, self.run) {
-            (Some(started), Some(run)) if run.started && !run.skipped => started.at.segment,
-            _ => self.segments,
-        }
-    }
-
     pub fn advance(&mut self, source: &mut dyn Source, host: &mut dyn Host, stop: &dyn Fn() -> bool) -> io::Result<Progress> {
         loop {
             if self.finished {
@@ -948,11 +948,11 @@ impl LiveWriter {
                 }
                 Taken::Settled => {
                     source.advance();
-                    source.retire(self.keep_from())?;
+                    source.retire(self.segments)?;
                 }
                 Taken::Finished => {
                     source.advance();
-                    source.retire(self.keep_from())?;
+                    source.retire(self.segments)?;
                     return Ok(Progress::Finished);
                 }
             }
@@ -963,46 +963,16 @@ impl LiveWriter {
     }
 
     fn catch_up(&mut self, record: Record<'_>) -> io::Result<()> {
-        let to = match &self.catching {
-            Some(Catching::Skip { to } | Catching::Replay { to }) => *to,
-            None => return Ok(()),
-        };
-        let replaying = matches!(self.catching, Some(Catching::Replay { .. }));
+        let Some(Catching { to }) = self.catching else { return Ok(()) };
         match record {
             Record::Next | Record::Finish { .. } => {
                 self.segments = self.segments.checked_add(1).ok_or_else(|| invalid("A capture's segments pass 2^32"))?;
                 self.read = 0;
             }
-            Record::Run { branch, epoch, first_hour } if replaying => {
-                let started = self.started.as_ref().ok_or_else(|| invalid("A run taken up names no start"))?;
-                if started.entry.branch != branch || started.entry.epoch != epoch || started.entry.first_hour != first_hour {
-                    return Err(invalid("The journal's run differs from the one the recording took up"));
-                }
-                self.run = Some(Run { branch, epoch, first_hour, hours: 0, skipped: false, started: false });
-                self.read += 1;
-            }
-            Record::Hour { manifest, sections, .. } if replaying && self.run.is_some_and(|run| !run.skipped) => {
-                let run = self.run.expect("a run under way");
-                if !run.started {
-                    let started = self.started.as_ref().ok_or_else(|| invalid("A run taken up names no start"))?;
-                    let (adapter, writers) = (started.adapter.clone(), started.writers.clone());
-                    self.begin_store_run(run.first_hour);
-                    self.adapter.load(&adapter)?;
-                    self.writers.start_run();
-                    self.writers.load(&writers, &mut self.store)?;
-                    self.run.as_mut().expect("a run under way").started = true;
-                }
-                let hour = run.first_hour.checked_add_unsigned(run.hours).ok_or_else(|| invalid("A run's hours pass 2^31"))?;
-                self.apply(manifest, sections, run.branch, hour)?;
-                self.read += 1;
-            }
             _ => self.read += 1,
         }
         if self.position() == to {
-            let replayed = matches!(self.catching.take(), Some(Catching::Replay { .. }));
-            if replayed {
-                self.file.as_mut().ok_or_else(|| invalid("A run taken up needs its file"))?.catch_up(&self.store)?;
-            }
+            self.catching = None;
         } else if self.position() > to {
             return Err(invalid("The journal passed the place its recording committed"));
         }
@@ -1034,7 +1004,7 @@ impl LiveWriter {
             Record::Run { branch, epoch, first_hour } => {
                 self.end_run(host)?;
                 self.run = Some(Run { branch, epoch, first_hour, hours: 0, skipped: false, started: false });
-                self.started = Some(Started { entry: RunEntry { run: RunId(self.runs), branch, epoch, first_hour }, at: self.position(), adapter: Vec::new(), writers: Vec::new() });
+                self.started = Some(RunEntry { run: RunId(self.runs), branch, epoch, first_hour });
                 Ok(Taken::Moved)
             }
             Record::Hour { witness, manifest, sections } => self.hour(witness, manifest, sections, host),
@@ -1307,10 +1277,7 @@ impl LiveWriter {
         self.file()?;
         self.begin_store_run(run.first_hour);
         self.writers.start_run();
-        let started = self.started.as_mut().ok_or_else(|| invalid("A run needs its start"))?;
-        started.adapter = self.adapter.save();
-        started.writers = self.writers.save()?;
-        let entry = started.entry.clone();
+        let entry = self.started.clone().ok_or_else(|| invalid("A run needs its start"))?;
         let file = self.file.as_mut().expect("created");
         file.begin_run(entry.run, run.branch, RunStart { first: run.first_hour, reason, join: None, candidates: Vec::new() }, None)?;
         self.runs += 1;
@@ -1402,7 +1369,7 @@ impl LiveWriter {
         records::append(file.file(), &chunk)?;
         let resume = self.resume_state(at, saves)?;
         let file = self.file.as_mut().expect("created");
-        let revision = if finishing { file.finish_run(&resume)? } else { file.commit(&resume)? };
+        let revision = if finishing { file.finish_run(&resume)? } else { file.commit(Some(&self.store), &resume)? };
         let revision = revision_of(revision);
         if saves {
             self.saved = Some(revision);

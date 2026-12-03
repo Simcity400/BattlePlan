@@ -747,6 +747,10 @@ impl RunWriter {
         index
     }
 
+    pub fn declared(&self, table: TableId) -> Option<&TableSpec> {
+        self.dir.tables.iter().find(|held| held.spec.table == table).map(|held| &held.spec)
+    }
+
     pub fn table_index(&self, table: TableId) -> Option<u32> {
         self.dir.tables.iter().position(|held| held.spec.table == table).map(|at| at as u32)
     }
