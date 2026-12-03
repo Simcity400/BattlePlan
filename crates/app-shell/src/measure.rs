@@ -273,6 +273,11 @@ struct Work {
     requests: Vec<f64>,
     rebuilt: Vec<f64>,
     patch_bytes: Vec<f64>,
+    rows_projected: Vec<f64>,
+    model_ms: Vec<f64>,
+    build_ms: Vec<f64>,
+    chart_lines: Vec<f64>,
+    chart_points: Vec<f64>,
 }
 
 impl Work {
@@ -284,10 +289,27 @@ impl Work {
         self.requests.push(stats.requests as f64);
         self.rebuilt.push(stats.rebuilt as f64);
         self.patch_bytes.push(stats.patch_bytes as f64);
+        self.rows_projected.push(stats.rows_projected as f64);
+        self.model_ms.push(stats.model_ns as f64 / 1e6);
+        self.build_ms.push(stats.build_ns as f64 / 1e6);
+        let charts: Vec<(usize, u64)> = (0..shell.dashboard.widgets().len()).filter_map(|at| shell.dashboard.chart(at)).collect();
+        if !charts.is_empty() {
+            self.chart_lines.push(charts.iter().map(|(lines, _)| *lines as f64).sum());
+            self.chart_points.push(charts.iter().map(|(_, points)| *points as f64).sum());
+        }
     }
 
     fn report(mut self) -> Value {
-        json!({ "requestsPerFrame": spread(&mut self.requests), "modelsRebuiltPerFrame": spread(&mut self.rebuilt), "patchBytesPerFrame": spread(&mut self.patch_bytes) })
+        json!({
+            "requestsPerFrame": spread(&mut self.requests),
+            "modelsRebuiltPerFrame": spread(&mut self.rebuilt),
+            "patchBytesPerFrame": spread(&mut self.patch_bytes),
+            "rowsProjectedPerFrame": spread(&mut self.rows_projected),
+            "modelMsPerFrame": spread(&mut self.model_ms),
+            "buildMsPerFrame": spread(&mut self.build_ms),
+            "chartLinesDrawn": (!self.chart_lines.is_empty()).then(|| spread(&mut self.chart_lines)),
+            "chartPointsDrawn": (!self.chart_points.is_empty()).then(|| spread(&mut self.chart_points)),
+        })
     }
 }
 
@@ -829,6 +851,34 @@ impl Session {
         });
         crate::script::say(&out.to_string())
     }
+}
+
+pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
+    shell.confine(path, false)?;
+    let views: Vec<Value> = ::catalogue::views()
+        .map(|view| {
+            let options: Vec<Value> = view
+                .options
+                .iter()
+                .map(|option| {
+                    let kind = match option.kind {
+                        views::OptionKind::Choice { .. } => "choice",
+                        views::OptionKind::Toggle { .. } => "toggle",
+                        views::OptionKind::Count { .. } => "count",
+                        views::OptionKind::Country => "country",
+                        views::OptionKind::Countries => "countries",
+                        views::OptionKind::Row(_) => "row",
+                        views::OptionKind::Rows(_) => "rows",
+                    };
+                    json!({ "name": option.name, "kind": kind })
+                })
+                .collect();
+            json!({ "kind": view.kind, "view": view.view, "title": view.title, "group": view.group, "options": options })
+        })
+        .collect();
+    let countries: Vec<Value> = shell.countries_shown().map(|((_, list), _)| list.iter().map(|country| json!({ "tag": country.tag, "slot": country.slot, "name": country.name })).collect()).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&json!({ "views": views, "countries": countries })).map_err(|error| error.to_string())?;
+    std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 pub fn timeline() -> Value {
