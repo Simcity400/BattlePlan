@@ -7,13 +7,13 @@ use dataset::{Commands, Facts, Identities, Names};
 use replay_data::identity::Identity;
 
 use crate::content::Content;
+use crate::definitions::Recorded;
 
 pub const SESSION_FACTS: &str = "session facts";
 pub const SESSION_FACTS_FORMAT: u32 = 1;
 
 pub const NO_CONTENT: &str = "The recording holds no content facts, so names and definitions are not read from it";
 pub const NO_SESSION: &str = "The recording names no session its content facts belong to, so names and definitions are not read from them";
-pub const NO_DEFINITIONS: &str = "Content definitions are not yet read from this recording format, so values that need them are not recorded";
 pub const NO_IDENTITIES: &str = "Country identities are not yet read from this recording format, so countries show their tags";
 pub const NO_TENURES: &str = "Who held each tag over the branch is read only from a written recording";
 pub const NO_COMMANDS: &str = "Player commands are not written in this recording format";
@@ -34,8 +34,8 @@ pub fn facts(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, wit
     let (names, groups, definitions) = match content(pack, identity, withheld) {
         Ok(content) => {
             let content = Arc::new(content);
-            let named = Arc::clone(&content);
-            (Names::later(move || named.names()), Groups::later(move || content.groups()), Definitions::unavailable(NO_DEFINITIONS))
+            let (named, grouped) = (Arc::clone(&content), Arc::clone(&content));
+            (Names::later(move || named.names()), Groups::later(move || grouped.groups()), Definitions::with_source(Arc::new(Recorded::new(content))))
         }
         Err(why) => (Names::unavailable(Arc::clone(&why)), Groups::default(), Definitions::unavailable(why)),
     };
