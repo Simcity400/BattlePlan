@@ -109,7 +109,9 @@ fn every_missing_state_the_reading_reports_changes_the_scene_and_a_partial_one_d
         let d = draw(&kit, &m, None, &TableState::default(), body(700.0, 300.0));
         let got = TableFamily::drawn(&m, &d.layout).into_iter().find(|x| &*x.subject == "a" && x.fact == "v").map(|x| x.shown);
         assert_eq!(got, Some(want), "{value:?}");
-        if want == Shown::Exact {
+        if matches!(value, Value::Partial { bound: Bound::AtLeast, .. }) {
+            assert!(d.layout.order.unranked.is_some(), "{value:?} contends for its rank, so the rank is a dash and the figure stays plain");
+        } else if want == Shown::Exact {
             assert_eq!(d.patch, exact.patch, "{value:?} is a plain number and draws what the exact 5 draws");
         } else {
             assert_ne!(d.patch, exact.patch, "{value:?} is reported as {want:?} but draws what the exact 5 draws");
