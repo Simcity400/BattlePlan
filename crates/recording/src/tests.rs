@@ -758,7 +758,7 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
     writer.fact_table("identities", &identities).expect("a fact table");
     writer.fact("names", 7, &[4, 5, 6]).expect("a raw fact pack");
     let candidates = vec![Candidate { parent: RunId(5), hour: 0, evidence: Written::Unconfirmed }];
-    let index = {
+    let (index, log_index) = {
         let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates }).expect("a run begins");
         for text in texts {
             started.lexicon().id(text);
@@ -767,8 +767,9 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
             .summarise(&[0, 1])
             .owned_by(1)
             .captured(Capture::Map);
-        started.declare(spec)
+        (started.declare(spec), started.declare(TableSpec::log(LOG, &[ColumnKind::Number])))
     };
+    let mut logged: Vec<(Hour, Key, i64)> = Vec::new();
     let mut partial = None;
     for hour in first..=last {
         let held = writer.run(run).expect("the run is open");
@@ -811,6 +812,13 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
             if let Some(Cell::Value(Scalar::Bool(read))) = at(Field::Read) {
                 state.read(held, read);
             }
+        }
+        let log = writer.run(run).expect("the run is open").log(log_index).expect("the declared log");
+        log.standing(recording_format::Standing::Complete);
+        for born in 0..i64::from(hour % 7) {
+            let (key, value) = (Key::from(logged.len() as u64 * 3), i64::from(hour) * 10 + born);
+            assert_eq!(log.born(key, &[recording_format::Cell::number(value)]), logged.len() as u64, "rows are numbered by birth");
+            logged.push((hour, key, value));
         }
         writer.end_hour(run, hour).expect("an hour ends");
         if hour % 700 == 0 {
@@ -870,7 +878,25 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
                 assert_eq!(got, want, "hour {hour}: keys owned by {owner}");
             }
         }
+        let since = probe.hour(first, hour);
+        let low = logged.partition_point(|&(born, ..)| born < since) as u64;
+        let high = logged.partition_point(|&(born, ..)| born <= hour) as u64;
+        let mut batch = reader.batch(&generation);
+        let born = batch.born(&line, LOG, since..=hour);
+        let windows = [high.saturating_sub(30)..high + 5, 4_090..4_100, low..low + 3];
+        let slots: Vec<_> = windows.iter().map(|rows| batch.log(&at, LOG, rows.clone())).collect();
+        let mut answers = batch.run(None);
+        let born = answers.take(born).expect("births of the written log");
+        assert_eq!(born.stretches.iter().map(|(_, rows)| rows.clone()).collect::<Vec<_>>(), vec![low..high], "hour {hour}: rows born from hour {since}");
+        for (rows, slot) in windows.into_iter().zip(slots) {
+            let got = answers.take(slot).expect("a window of the written log");
+            let want: Vec<(u64, Key, Hour, Cell<'static>)> =
+                rows.clone().filter_map(|row| logged.get(row as usize).filter(|(born, ..)| *born <= hour).map(|&(born, key, value)| (row, key, born, Cell::Value(Scalar::Int(value))))).collect();
+            let got: Vec<(u64, Key, Hour, Cell<'static>)> = got.rows.iter().zip(&got.cells).map(|(row, cell)| (row.row, row.key, row.born, cell.clone())).collect();
+            assert_eq!(got, want, "hour {hour}: log rows {rows:?}");
+        }
     }
+    assert!(logged.len() > 2 * recording_format::writer::LOG_BLOCK_ROWS, "the log spans more than two blocks");
 }
 #[test]
 fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
