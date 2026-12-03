@@ -176,6 +176,7 @@ dashboard-research = { workspace = true, features = ["export-types", "test-suppo
 dashboard-wars = { workspace = true, features = ["export-types", "test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
+engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recording", "test-support"] }
@@ -208,6 +209,7 @@ dashboard-research = { workspace = true, features = ["export-types", "test-suppo
 dashboard-wars = { workspace = true, features = ["export-types", "test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "arboard", "bytemuck", "clipboard", "smithay-clipboard", "wayland", "x11"] }
+engagement-fold = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 recorder-derive = { workspace = true, features = ["test-support"] }
 replay = { workspace = true, features = ["default", "recording", "test-support"] }

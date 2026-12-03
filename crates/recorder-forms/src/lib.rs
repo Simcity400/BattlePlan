@@ -4,6 +4,7 @@ pub mod cells;
 pub mod chain;
 pub mod decl;
 mod drive;
+pub mod engaged;
 pub mod logs;
 pub mod named;
 mod save;
@@ -112,6 +113,7 @@ pub struct RecordedForms {
     facts: Facts,
     datasets: Vec<Recorded>,
     driver: Driver,
+    engaged: engaged::EngagedForm,
     last: Option<Hour>,
     resumed: bool,
 }
@@ -152,7 +154,7 @@ impl RecordedForms {
         }
         let registrations: Vec<Registration> = datasets.iter().map(|dataset| dataset.registration).collect();
         let driver = Driver::new(&registrations, &facts);
-        RecordedForms { facts, datasets, driver, last: None, resumed: false }
+        RecordedForms { facts, datasets, driver, engaged: engaged::EngagedForm::default(), last: None, resumed: false }
     }
 
     pub fn recorder() -> RecordedForms {
@@ -332,6 +334,7 @@ impl Forms for RecordedForms {
                 carry.seeded(tables, outcome);
             }
         }
+        self.engaged.begin_run(begin, tables);
         Ok(())
     }
 
@@ -351,6 +354,7 @@ impl Forms for RecordedForms {
                 }
             }
         }
+        self.engaged.hour(hour, tables);
         self.resumed = false;
         self.last = Some(hour.hour);
         Ok(())
@@ -402,6 +406,7 @@ impl Forms for RecordedForms {
                 save::records(&mut w, &records);
             }
         }
+        self.engaged.save(&mut w);
         Ok(w.bytes)
     }
 
@@ -455,6 +460,7 @@ impl Forms for RecordedForms {
                 carry.resume(Some(&records));
             }
         }
+        self.engaged.load(&mut r)?;
         self.last = last;
         self.resumed = true;
         Ok(())

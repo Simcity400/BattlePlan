@@ -4,7 +4,7 @@ use viewer_layers_counters::{air_mission_counters, base_counters, counters, gun_
 use viewer_layers_forces::{aircraft, convoys, intel_icons, orders, ships, units as ground_units};
 use viewer_layers_infrastructure::{buildings, intel, radar, rails, snow, sounds, strikes, trains};
 use viewer_layers_political::{labels, map_text, mode_fills, names, naval, occupation_marks, political, resource_icons};
-use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, OrdersPolicy, PlaybackProducts, Side, at_hour::{Composer, Reading}, combat::Asking, keep_registered, open, open_private, settings, units, views::{self, RowsFrom}}};
+use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, OrdersPolicy, PlaybackProducts, Side, at_hour::{Composer, Reading}, combat::Asking, engaged_form::EngagedForm, keep_registered, open, open_private, settings, units, views::{self, RowsFrom}}};
 use crate::{document::Content, overlay::{Ask, Made, Overlay}};
 use replay_data::Hour;
 use std::{io, sync::Arc};
@@ -103,8 +103,11 @@ impl ForMap {
 }
 
 pub fn composer(document: &crate::document::Document, reading: Reading, branch: replay_data::BranchId, policy: OrdersPolicy) -> io::Result<Composer> {
-    let layers = layers(&document.content, crate::layer_sources::weather(document), RowsFrom::from(reading.clone()), branch, None, policy)?;
-    Ok(Composer::new(reading.tables(), branch, layers, View::default()))
+    let tables = reading.tables();
+    let engaged = EngagedForm::of(tables.reader());
+    let history = engaged.as_ref().map(|form| Arc::clone(form.history()));
+    let layers = layers(&document.content, crate::layer_sources::weather(document), RowsFrom::from(reading), branch, history, policy)?;
+    Ok(Composer::new(tables, branch, layers, View::default()).with_engaged(engaged))
 }
 
 fn layers(

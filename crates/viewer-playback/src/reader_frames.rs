@@ -31,6 +31,10 @@ impl Frames {
         Self { reader: reader.clone(), asker: reader.asker(), choices, generation: recording::Generation::new(0), lines: Mutex::default(), asks: AtomicU64::new(0) }
     }
 
+    pub fn generation(&self) -> &recording::Generation {
+        &self.generation
+    }
+
     pub fn reader(&self) -> &recording::Reader {
         &self.reader
     }
