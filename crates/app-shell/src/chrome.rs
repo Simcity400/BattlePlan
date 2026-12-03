@@ -295,6 +295,17 @@ impl Chrome {
         chrome
     }
 
+    pub fn replace_device(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        self.renderer = egui_wgpu::Renderer::new(device, format, egui_wgpu::RendererOptions::default());
+        self.painting = None;
+        self.textures.clear();
+        self.brand = None;
+        if self.ctx.cumulative_pass_nr() > 0 {
+            let atlas = self.ctx.fonts(|fonts| fonts.image());
+            self.textures.set.entry(egui::TextureId::default()).or_default().push(egui::epaint::ImageDelta::full(atlas, egui::epaint::TextureAtlas::texture_options()));
+        }
+    }
+
     pub fn restyle(&mut self, tokens: &Tokens, styles: &FamilyStyles, reduced: bool) {
         let style = crate::style::egui_style(tokens, styles, reduced);
         for theme in [egui::Theme::Dark, egui::Theme::Light] {
