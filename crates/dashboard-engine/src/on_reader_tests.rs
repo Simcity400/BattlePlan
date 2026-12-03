@@ -68,8 +68,13 @@ struct Dual {
     tip: u64,
 }
 
+const DAILY_EPOCHS: CloseRules = {
+    let daily = recording_format::CloseRule { ceiling: 24, ..recording_format::CloseRule::START };
+    CloseRules { hourly: daily, daily, rare: daily }
+};
+
 fn settings() -> Settings {
-    Settings { codec: recording_format::codec::CHOSEN, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(CaptureMode::Full, &[]) }
+    Settings { codec: recording_format::codec::CHOSEN, rules: DAILY_EPOCHS, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(CaptureMode::Full, &[]) }
 }
 
 fn recorded_whole(plan: Plan) -> Plan {
