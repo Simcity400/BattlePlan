@@ -34,8 +34,7 @@ fn whole(cell: &Cell) -> Option<i64> {
 
 fn since(row: &[Cell]) -> TextValue {
     match (whole(&row[SINCE_AT]).and_then(|hour| i32::try_from(hour).ok()), whole(&row[HELD_BEFORE_AT])) {
-        (Some(hour), Some(0)) => widget_card::named(&format!("Active since {}", format_day(hour))),
-        (Some(hour), Some(_)) => widget_card::named(&format!("Held before {}", format_day(hour))),
+        (Some(hour), Some(_)) => widget_card::named(&format!("Active since {}", format_day(hour))),
         _ => TextValue::NotRecorded(reason(NO_SINCE)),
     }
 }

@@ -16,7 +16,7 @@ use widget_timeline::{Gap, L, Since, TimelineBuilder, TimelineDelta, TimelineMod
 
 use crate::leader_career::{
     ATTACK, COUNTRY as CAREER_COUNTRY, DATE_HOUR, DATE_KIND, DEFENSE, EXPERIENCE, FLAG, FOUGHT, FOURTH, LEADER_CAREER, LEADER_KIND, LOST, MAX_SKILL,
-    PARENT, RANK, REQUIRED, ROW_KIND, ROW_TRAINING, ROW_TRAIT, SERVICE_BEFORE, SERVICE_SINCE, SKILL, THIRD, TRAINING_STATUS, TRAIT_HELD_BEFORE,
+    PARENT, RANK, REQUIRED, ROW_KIND, ROW_TRAINING, ROW_TRAIT, SERVICE_BEFORE, SERVICE_SINCE, SKILL, THIRD, TRAINING_STATUS,
     TRAITS_STATUS, WON,
 };
 use crate::leader_choices::{COMMANDER_OPTION, COUNTRY as CHOICE_COUNTRY, LEADER_CHOICES, SERVING};
@@ -94,7 +94,7 @@ fn xp_whole_value(value: &Value) -> Value {
     }
 }
 
-fn format_trait_item(name: &TextValue, date_kind: &Cell, date_hour: &Cell) -> TextValue {
+fn format_trait_item(name: &TextValue, date_hour: &Cell) -> TextValue {
     let base = match name {
         TextValue::Known(t) => t.as_str().to_owned(),
         TextValue::Partial { text, .. } => text.as_str().to_owned(),
@@ -103,11 +103,7 @@ fn format_trait_item(name: &TextValue, date_kind: &Cell, date_hour: &Cell) -> Te
     let suffix = match whole_i64(date_hour).and_then(|h| i32::try_from(h).ok()) {
         Some(hour) => {
             let shown = game_date(hour).map_or_else(|| format_day(hour), |d| d.year.to_string());
-            if known_str(date_kind) == Some(TRAIT_HELD_BEFORE) {
-                format!("before {shown}")
-            } else {
-                shown
-            }
+            shown
         }
         None => "date not recorded".to_owned(),
     };
@@ -261,8 +257,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     }
 
     let service_item = match (known_str(t.cell(row, dkind_c)), whole_i64(t.cell(row, dhour_c)).and_then(|h| i32::try_from(h).ok())) {
-        (Some(SERVICE_SINCE), Some(h)) => Ok(known_text(&format!("Serving since {}", format_day(h)))),
-        (Some(SERVICE_BEFORE), Some(h)) => Ok(known_text(&format!("Serving before {}", format_day(h)))),
+        (Some(SERVICE_SINCE | SERVICE_BEFORE), Some(h)) => Ok(known_text(&format!("Serving since {}", format_day(h)))),
         _ => Err(t.cell(row, dhour_c).value().and_then(Value::reason).cloned().unwrap_or_else(|| reason("Service start was not recorded"))),
     };
     match service_item {
@@ -287,7 +282,7 @@ fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         match known_str(t.cell(r, kind_c)) {
             Some(ROW_TRAIT) => {
                 let tname = cell_text(t.cell(r, name_c), UNNAMED_TRAIT);
-                trait_items.push(format_trait_item(&tname, t.cell(r, dkind_c), t.cell(r, dhour_c)));
+                trait_items.push(format_trait_item(&tname, t.cell(r, dhour_c)));
             }
             Some(ROW_TRAINING) => {
                 let tname = cell_text(t.cell(r, name_c), UNNAMED_TRAIT);

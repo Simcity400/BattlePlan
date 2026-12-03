@@ -1259,7 +1259,8 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
     for (first, last, kind, why) in &spans {
         b.gap(*first, *last, *kind, why);
     }
-    for (i, _) in read.closed.iter().enumerate().filter(|(_, m)| partly(m.get(&RECORDED))) {
+    let straddles = bucket_start(read.first, shift) < i64::from(first);
+    for (i, _) in read.closed.iter().enumerate().filter(|(i, m)| partly(m.get(&RECORDED)) && !(*i == 0 && straddles)) {
         let at = read.first + i as i64;
         let (a, z) = (i32::try_from(bucket_start(at, shift)).unwrap_or(i32::MIN).max(first), i32::try_from(bucket_start(at + 1, shift) - 1).unwrap_or(i32::MAX));
         b.partly(a, z);
