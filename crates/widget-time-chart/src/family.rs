@@ -206,7 +206,10 @@ pub fn settle(model: &TimeChartModel, l: &ChartLayout, state: &ChartState) -> Ch
             Some(k) => gap_hours(model, &k).map(|(a, z)| Pin { hour: p.hour.clamp(a, z.max(a)), gap: Some(k) }),
         })
         .filter(|p| inside(&p.hour));
-    s.drag = s.drag.take().filter(|d| inside(&d.window.0) && inside(&d.window.1)).map(|d| Drag { pin: d.pin.filter(|p| inside(&p.hour) && p.gap.as_ref().is_none_or(|k| gap_hours(model, k).is_some_and(|(a, z)| (a..=z).contains(&p.hour)))), ..d });
+    s.drag = s.drag.take().and_then(|d| match rebased(Zoom::Window(d.window.0, d.window.1), first, last) {
+        Zoom::Window(a, z) => Some(Drag { window: (a, z), pin: d.pin.filter(|p| inside(&p.hour) && p.gap.as_ref().is_none_or(|k| gap_hours(model, k).is_some_and(|(a, z)| (a..=z).contains(&p.hour)))), ..d }),
+        Zoom::Whole => None,
+    });
     s.zoom = s.zoom.map(|z| rebased(z, first, last));
     s.line = s.line.take().filter(line);
     s.focus = s.focus.take().filter(line);
