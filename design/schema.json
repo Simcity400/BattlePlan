@@ -292,7 +292,8 @@
    "wrapMinHeight",
    "unitMaxRatio",
    "font",
-   "ink"
+   "ink",
+   "missingSwatchMark"
   ],
   "missing": [
    "stubWidth",
