@@ -184,7 +184,7 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("land.battle-details", None, LAND_PLACE, &[]), Some("place"), &["place", "terrain"], native_land::detail::land_battle::named),
     resolved(naming("naval.battles-log", None, SEA_PLACE, &[]), Some("battle"), &["battle"], native_naval::battles_log::named),
     resolved(naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]), Some("place"), &["place"], native_naval::detail::naval_battle::named),
-    naming("naval.sinkings-log", None, SINKING, &[]),
+    resolved(naming("naval.sinkings-log", None, SINKING, &[]), Some("ship"), &["ship", "class", "art", "sea_zone", "cause"], native_naval::sinkings_log::named),
     naming("politics.decisions", None, DECISION, &[]),
     naming("politics.event-choices", None, EVENT, &[]),
     naming("production.construction-log", None, CONSTRUCTION, &[]),
