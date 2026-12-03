@@ -164,7 +164,7 @@ const BONUS_FIELDS: [&str; 7] = [
     "cost_reduction_raw",
 ];
 
-pub static DATASET: Dataset = Dataset {
+pub static QUERY: Dataset = Dataset {
     descriptor: &SLOT_DETAILS,
     inputs: &[
         HOLDER_TABLES[0],
@@ -181,7 +181,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(SlotDetails::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(SlotDetails::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
 };
 
 pub fn table_columns() -> Vec<Column> {
@@ -1931,7 +1931,7 @@ pub(crate) mod tests {
     #[test]
     fn slot_details_records_full_modifiers_applied_bonuses_grants_and_countdown() {
         let campaign = full_slot_detail_campaign();
-        let registration = dataset::Registration::Chain(&DATASET);
+        let registration = dataset::Registration::Chain(&QUERY);
         let instance = SLOT_DETAILS.instance(SLOT_DETAILS.defaults());
         bake::testing::check_dataset(&campaign, registration, &instance, &[24]).unwrap();
         bake::carried::check_dataset(&campaign, registration, &instance, &[24]).unwrap();
@@ -1967,7 +1967,7 @@ pub(crate) mod tests {
     #[test]
     fn slot_details_on_older_recording_with_absent_operands_names_every_missing_reason_and_never_zeros() {
         let campaign = older_recording_absent_operands_campaign();
-        let registration = dataset::Registration::Chain(&DATASET);
+        let registration = dataset::Registration::Chain(&QUERY);
         let instance = SLOT_DETAILS.instance(SLOT_DETAILS.defaults());
         bake::testing::check_dataset(&campaign, registration, &instance, &[12]).unwrap();
         bake::carried::check_dataset(&campaign, registration, &instance, &[12]).unwrap();

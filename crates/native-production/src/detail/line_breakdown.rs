@@ -71,13 +71,13 @@ const INPUTS: [Input; 10] = [
     Input { table: TableId::IndustrialOrganisations, columns: &ORG_FIELDS, keyed: true },
 ];
 
-pub static DATASET: Dataset = Dataset {
+pub static QUERY: Dataset = Dataset {
     descriptor: &LINE_BREAKDOWN,
     inputs: &INPUTS,
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(LineBreakdownFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(LineBreakdownFold::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
 };
 
 const NO_MIO: &str = "No MIO assigned";
@@ -169,7 +169,7 @@ pub struct LineBreakdownFold {
 impl LineBreakdownFold {
     fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
         Self {
-            designs: Designs::new(Arc::clone(&names), FIRST),
+            designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             names,
             definitions,
             fields: Fields::new(),
@@ -317,11 +317,11 @@ impl LineBreakdownFold {
             let payload_cell = match self.read_line_mods(&lmods, handle) {
                 Ok(m) => {
                     let encoded = encode_line_modifiers(&run, Some(&m));
-                    Cell::Text(Text::new(&encoded).map_or_else(|_| TextValue::NotRecorded(reason("Empty line breakdown payload")), TextValue::Known))
+                    Cell::Text(Text::new(encoded.as_str()).map_or_else(|_| TextValue::NotRecorded(reason("Empty line breakdown payload")), TextValue::Known))
                 }
                 Err(why) => {
                     let encoded = encode_line_modifiers(&run, None);
-                    Cell::Text(Text::new(&encoded).map_or_else(
+                    Cell::Text(Text::new(encoded.as_str()).map_or_else(
                         |_| TextValue::NotRecorded(reason(&why)),
                         |text| TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
                     ))
@@ -337,7 +337,7 @@ impl LineBreakdownFold {
             let c_payload = match self.read_country_mods(&cmods, raw_country) {
                 Ok(cm) => {
                     let encoded = encode_country_modifiers(&cm);
-                    Cell::Text(Text::new(&encoded).map_or_else(|_| TextValue::NotRecorded(reason("Empty country modifiers payload")), TextValue::Known))
+                    Cell::Text(Text::new(encoded.as_str()).map_or_else(|_| TextValue::NotRecorded(reason("Empty country modifiers payload")), TextValue::Known))
                 }
                 Err(why) => Cell::Text(TextValue::NotRecorded(reason(&why))),
             };

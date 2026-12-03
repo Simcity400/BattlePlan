@@ -7,8 +7,10 @@ pub mod land_battle;
 pub mod layout;
 pub mod leaders;
 pub mod naval_battle;
-pub mod research;
 pub mod production;
+pub mod reading;
+pub mod research;
+pub mod table_windows;
 
 pub use host::{Census, Host};
 pub use layout::Part;
@@ -31,8 +33,14 @@ pub fn spec(endpoint: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.endpoint == endpoint).or_else(|| game::spec(endpoint))
 }
 
+pub const NATIVE_ONLY: [&str; 7] = [game::ENDPOINTS[0], game::ENDPOINTS[1], game::ENDPOINTS[2], research::ENDPOINTS[0], research::ENDPOINTS[1], production::ENDPOINTS[0], production::ENDPOINTS[1]];
+
 pub fn withheld(native: bool) -> &'static [&'static str] {
     if native { &[] } else { &game::ENDPOINTS }
+}
+
+pub fn withheld_from_rows(native: bool) -> &'static [&'static str] {
+    if native { &[] } else { &NATIVE_ONLY }
 }
 
 pub fn panel(b: &mut scene_marks::SceneBuilder, key: scene_marks::Key, rect: scene_marks::Rect, radius: f32, stroke: f32, tokens: &scene_style::Tokens) {

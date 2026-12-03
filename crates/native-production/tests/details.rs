@@ -293,7 +293,7 @@ fn states(campaign: &Campaign, dataset: &'static dataset::fold::Dataset) -> BTre
 #[test]
 fn produced_models_dataset_handles_refit_periods_rockets_slot_swaps_and_missing_states() {
     let campaign = produced_campaign();
-    let by_hour = states(&campaign, &produced::DATASET);
+    let by_hour = states(&campaign, &produced::QUERY);
 
     let h0 = produced::read_country_snapshot(&by_hour[&BASE_HOUR], "KQA#0", BASE_HOUR, false).unwrap().unwrap();
     let h24 = produced::read_country_snapshot(&by_hour[&(BASE_HOUR + 24)], "KQA#0", BASE_HOUR + 24, false).unwrap().unwrap();
@@ -337,7 +337,7 @@ fn produced_models_dataset_handles_refit_periods_rockets_slot_swaps_and_missing_
 #[test]
 fn line_breakdown_dataset_scales_all_fourteen_factors_and_keeps_witnessed_fallbacks() {
     let campaign = breakdown_campaign();
-    let by_hour = states(&campaign, &line_breakdown::DATASET);
+    let by_hour = states(&campaign, &line_breakdown::QUERY);
 
     let mil = line_breakdown::read_line_breakdown_inputs(&by_hour[&BASE_HOUR], &format!("KQA#0/{LINE_MIL}"), BASE_HOUR).unwrap();
     assert_eq!(mil.line_name.as_deref(), Some("Keqqa Carbine Mk 1"));
@@ -381,19 +381,17 @@ fn line_breakdown_dataset_scales_all_fourteen_factors_and_keeps_witnessed_fallba
 }
 
 #[test]
-fn produced_models_stored_bytes_and_version_pin() {
+fn produced_models_query_read_fresh_at_an_hour_equals_the_continuous_fold() {
     let campaign = produced_campaign();
     let cuts = [BASE_HOUR + 12, BASE_HOUR + 25];
     let instance = produced::PRODUCED_MODELS.instance(produced::PRODUCED_MODELS.params([]).unwrap());
-    bake::testing::check_dataset(&campaign, Registration::Chain(&produced::DATASET), &instance, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&produced::DATASET), &instance, &cuts, 1, "PENDING");
+    bake::testing::check_dataset(&campaign, Registration::Chain(&produced::QUERY), &instance, &cuts).unwrap();
 }
 
 #[test]
-fn line_breakdown_stored_bytes_and_version_pin() {
+fn line_breakdown_query_read_fresh_at_an_hour_equals_the_continuous_fold() {
     let campaign = breakdown_campaign();
     let cuts = [BASE_HOUR + 1];
     let instance = line_breakdown::LINE_BREAKDOWN.instance(line_breakdown::LINE_BREAKDOWN.params([]).unwrap());
-    bake::testing::check_dataset(&campaign, Registration::Chain(&line_breakdown::DATASET), &instance, &cuts).unwrap();
-    bake::testing::assert_pin(&campaign, Registration::Chain(&line_breakdown::DATASET), &instance, &cuts, 1, "PENDING");
+    bake::testing::check_dataset(&campaign, Registration::Chain(&line_breakdown::QUERY), &instance, &cuts).unwrap();
 }

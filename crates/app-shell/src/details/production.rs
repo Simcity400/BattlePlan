@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use app_state::details::{DetailId, Details, Fit};
-use dashboard_engine::store::{Read as _, Store};
+use app_state::details::{DetailId, Details, Fit, Window};
 use game_model::production_detail::{
     CountryProducedSnapshot, FACTORS, LineBreakdownInputs, MEASURES, ProducedAmount, ProducedCount, ProducedDetailView, ProducedMeasure, ProductionLineBreakdown, evaluate_line_breakdown,
     evaluate_produced, format_fixed5_exact, format_ic_fixed5, format_units, sort_produced_models, window_back,
@@ -14,8 +13,10 @@ use scene_marks::{Build, ClipId, Color, Fades, Key, Point, Rect, RectStyle, Scen
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{ChromeStyle, ColourRole, SpaceRole, Tokens, TypeRole, TypeStyle};
 
+use super::reading::{Handle, Missing};
 use super::{Census, Spec};
 use crate::headless::draw::PixelClip;
+use crate::missing::{BUSY, DASH, DATA_MISSING, RECORDING_GAP};
 
 pub const PRODUCED: &str = native_production::produced_view::DETAIL;
 pub const LINE: &str = native_production::lines_view::DETAIL;
@@ -30,11 +31,7 @@ pub const HEADER: f32 = app_state::details::HEADER;
 pub const PRODUCED_TITLE: &str = "Equipment produced";
 pub const LINE_TITLE: &str = "Production line";
 pub const CLOSE: &str = "Close";
-pub const RETRY: &str = "Retry";
-pub const LOADING_PRODUCED: &str = "Loading produced equipment…";
-pub const LOADING_LINE: &str = "Loading production line breakdown…";
-pub const NOT_BAKED: &str = "This campaign's production tables have not been built yet.";
-pub const NOT_A_TABLE: &str = "The production detail dataset was not read as a table.";
+pub const ENDPOINTS: [&str; 2] = [PRODUCED, LINE];
 
 pub fn is_production(endpoint: &str) -> bool {
     matches!(endpoint, PRODUCED | LINE)
@@ -55,46 +52,31 @@ pub struct ProducedRead {
     pub before_hour: Option<i32>,
 }
 
-enum TableRead {
-    Table(Arc<dataset::State>),
-    Absent,
-}
-
-fn read_table(store: &Mutex<Store>, descriptor: &'static dataset::Descriptor, hour: i32) -> Result<TableRead, String> {
-    let instance = descriptor.instance(descriptor.defaults());
-    let request = dashboard_engine::Request { source: 0, hour, generation: 0, serial: 0, window: None };
-    let delivery = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read(&instance, &request);
-    match delivery.found {
-        dashboard_engine::Found::Reading { content: dashboard_engine::Content::Table(state), .. } => Ok(TableRead::Table(state)),
-        dashboard_engine::Found::Reading { .. } => Err(NOT_A_TABLE.to_owned()),
-        dashboard_engine::Found::Nothing | dashboard_engine::Found::Outside => Ok(TableRead::Absent),
-        dashboard_engine::Found::Failed(why) | dashboard_engine::Found::Damaged { why, .. } => Err(why),
+fn produced_at(handle: &Handle, subject: &str, hours: &[i32]) -> Result<Vec<Option<CountryProducedSnapshot>>, Missing> {
+    let query = &produced::PRODUCED_MODELS;
+    let instance = query.instance(query.defaults());
+    let asks: Vec<(dataset::Instance, i32)> = hours.iter().map(|&hour| (instance.clone(), hour)).collect();
+    let mut out = Vec::with_capacity(hours.len());
+    for (at, (&hour, state)) in hours.iter().zip(handle.read_hours(&asks)).enumerate() {
+        let state = state?;
+        out.push(produced::read_country_snapshot(&state, subject, hour, at > 0).map_err(Missing::Refused)?);
     }
+    Ok(out)
 }
 
-pub fn read_produced_detail(store: &Mutex<Store>, subject: &str, hour: i32, measure: ProducedMeasure, from_hour: Option<i32>) -> Result<ProducedRead, String> {
-    let state_now = match read_table(store, &produced::PRODUCED_MODELS, hour)? {
-        TableRead::Table(state) => state,
-        TableRead::Absent => return Err(NOT_BAKED.to_owned()),
-    };
-    let now = produced::read_country_snapshot(&state_now, subject, hour, false)?;
+pub fn read_produced_detail(handle: &Handle, subject: &str, hour: i32, measure: ProducedMeasure, from_hour: Option<i32>) -> Result<ProducedRead, Missing> {
     let before_hour = if measure == ProducedMeasure::Total { from_hour } else { window_back(measure, hour) };
-    let before = match before_hour {
-        Some(prev) => match read_table(store, &produced::PRODUCED_MODELS, prev)? {
-            TableRead::Table(state_prev) => produced::read_country_snapshot(&state_prev, subject, prev, true)?,
-            TableRead::Absent => None,
-        },
-        None => None,
-    };
+    let hours: Vec<i32> = std::iter::once(hour).chain(before_hour).collect();
+    let mut read = produced_at(handle, subject, &hours)?.into_iter();
+    let now = read.next().flatten();
+    let before = read.next().flatten();
     Ok(ProducedRead { now, before, before_hour })
 }
 
-pub fn read_line_detail(store: &Mutex<Store>, subject: &str, hour: i32) -> Result<LineBreakdownInputs, String> {
-    let state = match read_table(store, &line_breakdown::LINE_BREAKDOWN, hour)? {
-        TableRead::Table(state) => state,
-        TableRead::Absent => return Err(NOT_BAKED.to_owned()),
-    };
-    line_breakdown::read_line_breakdown_inputs(&state, subject, hour)
+pub fn read_line_detail(handle: &Handle, subject: &str, hour: i32) -> Result<LineBreakdownInputs, Missing> {
+    let query = &line_breakdown::LINE_BREAKDOWN;
+    let state = handle.read(&[query.instance(query.defaults())], hour).remove(0)?;
+    line_breakdown::read_line_breakdown_inputs(&state, subject, hour).map_err(Missing::Refused)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,7 +88,6 @@ pub enum Hit {
     Measure(ProducedMeasure),
     ToggleRefits,
     Factor(usize),
-    Retry,
     Row(usize),
 }
 
@@ -119,21 +100,19 @@ pub fn key(hit: Hit) -> Key {
         Hit::Measure(measure) => Key::of(("prod detail measure", measure as u8)),
         Hit::ToggleRefits => Key::of("prod detail refits"),
         Hit::Factor(idx) => Key::of(("prod detail factor", idx)),
-        Hit::Retry => Key::of("prod detail retry"),
         Hit::Row(idx) => Key::of(("prod detail row", idx)),
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wanted {
-    Produced { id: DetailId, seq: u64, subject: String, hour: i32, measure: ProducedMeasure, from_hour: Option<i32> },
-    Line { id: DetailId, seq: u64, subject: String, hour: i32 },
+    Produced { id: DetailId, seq: u64, subject: String, hour: i32, measure: ProducedMeasure, from_hour: Option<i32>, handle: Arc<Handle> },
+    Line { id: DetailId, seq: u64, subject: String, hour: i32, handle: Arc<Handle> },
 }
 
 enum Load<T> {
     Loading { seq: u64 },
     Ready { seq: u64, data: T },
-    Error { seq: u64, message: String },
+    Error { seq: u64, missing: Missing },
 }
 
 impl<T> Load<T> {
@@ -177,6 +156,7 @@ struct Laid {
 }
 
 struct Held {
+    handle: Option<Arc<Handle>>,
     subject: String,
     hour: i32,
     kind: Kind,
@@ -192,13 +172,14 @@ struct Held {
 }
 
 impl Held {
-    fn new(endpoint: &str, subject: String, hour: i32, seq: u64) -> Self {
+    fn new(endpoint: &str, subject: String, hour: i32, seq: u64, handle: Option<Handle>) -> Self {
         let kind = if endpoint == LINE {
             Kind::Line { factor: 0, state: Load::Loading { seq } }
         } else {
             Kind::Produced { count: ProducedCount::Ic, measure: ProducedMeasure::Total, refits: false, from_hour: None, state: Load::Loading { seq } }
         };
         Self {
+            handle: handle.map(Arc::new),
             subject,
             hour,
             kind,
@@ -294,7 +275,11 @@ impl ProductionDetails {
         }
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer) -> Vec<Wanted> {
+    pub fn handle(&self, id: DetailId) -> Option<&Arc<Handle>> {
+        self.held.get(&id)?.handle.as_ref()
+    }
+
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, handle: &dyn Fn(&Window) -> Option<Handle>) -> Vec<Wanted> {
         let open: Vec<DetailId> = details.windows().iter().filter(|w| is_production(&w.endpoint)).map(|w| w.id).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.contains(id)).copied().collect();
         for id in gone {
@@ -306,40 +291,43 @@ impl ProductionDetails {
         }
         let mut wanted = Vec::new();
         for window in details.windows().iter().filter(|w| is_production(&w.endpoint)) {
-            if !self.held.contains_key(&window.id) {
+            let fresh = !self.held.contains_key(&window.id);
+            if fresh {
                 let seq = self.take_seq();
-                let held = Held::new(&window.endpoint, window.subject.clone(), window.hour, seq);
-                let ask = match &held.kind {
-                    Kind::Produced { measure, from_hour, .. } => {
-                        Wanted::Produced { id: window.id, seq, subject: window.subject.clone(), hour: window.hour, measure: *measure, from_hour: *from_hour }
-                    }
-                    Kind::Line { .. } => Wanted::Line { id: window.id, seq, subject: window.subject.clone(), hour: window.hour },
-                };
-                self.held.insert(window.id, held);
-                wanted.push(ask);
-            } else if self.held.get(&window.id).is_some_and(|h| h.needs_read) {
+                self.held.insert(window.id, Held::new(&window.endpoint, window.subject.clone(), window.hour, seq, handle(window)));
+            } else if self.held.get(&window.id).is_some_and(|held| held.needs_read) {
                 let seq = self.take_seq();
                 if let Some(held) = self.held.get_mut(&window.id) {
-                    held.needs_read = false;
-                    held.bump();
-                    let ask = match &mut held.kind {
-                        Kind::Produced { measure, from_hour, state, .. } => {
-                            *state = Load::Loading { seq };
-                            Wanted::Produced { id: window.id, seq, subject: held.subject.clone(), hour: held.hour, measure: *measure, from_hour: *from_hour }
-                        }
-                        Kind::Line { state, .. } => {
-                            *state = Load::Loading { seq };
-                            Wanted::Line { id: window.id, seq, subject: held.subject.clone(), hour: held.hour }
-                        }
-                    };
-                    wanted.push(ask);
+                    match &mut held.kind {
+                        Kind::Produced { state, .. } => *state = Load::Loading { seq },
+                        Kind::Line { state, .. } => *state = Load::Loading { seq },
+                    }
                 }
+            } else {
+                continue;
             }
+            let Some(held) = self.held.get_mut(&window.id) else { continue };
+            held.needs_read = false;
+            held.bump();
+            let Some(reader) = held.handle.clone() else {
+                let missing = Missing::Refused(super::reading::NO_READER.to_owned());
+                match &mut held.kind {
+                    Kind::Produced { state, .. } => *state = Load::Error { seq: state.seq(), missing },
+                    Kind::Line { state, .. } => *state = Load::Error { seq: state.seq(), missing },
+                }
+                continue;
+            };
+            wanted.push(match &held.kind {
+                Kind::Produced { measure, from_hour, state, .. } => {
+                    Wanted::Produced { id: window.id, seq: state.seq(), subject: held.subject.clone(), hour: held.hour, measure: *measure, from_hour: *from_hour, handle: reader }
+                }
+                Kind::Line { state, .. } => Wanted::Line { id: window.id, seq: state.seq(), subject: held.subject.clone(), hour: held.hour, handle: reader },
+            });
         }
         wanted
     }
 
-    pub fn deliver_produced(&mut self, id: DetailId, seq: u64, result: Result<ProducedRead, String>) {
+    pub fn deliver_produced(&mut self, id: DetailId, seq: u64, result: Result<ProducedRead, Missing>) {
         let Some(held) = self.held.get_mut(&id) else { return };
         let Kind::Produced { state, .. } = &mut held.kind else { return };
         if state.seq() != seq {
@@ -347,13 +335,13 @@ impl ProductionDetails {
         }
         *state = match result {
             Ok(data) => Load::Ready { seq, data },
-            Err(message) => Load::Error { seq, message },
+            Err(missing) => Load::Error { seq, missing },
         };
         held.scroll = 0.0;
         held.bump();
     }
 
-    pub fn deliver_line(&mut self, id: DetailId, seq: u64, result: Result<LineBreakdownInputs, String>) {
+    pub fn deliver_line(&mut self, id: DetailId, seq: u64, result: Result<LineBreakdownInputs, Missing>) {
         let Some(held) = self.held.get_mut(&id) else { return };
         let Kind::Line { state, .. } = &mut held.kind else { return };
         if state.seq() != seq {
@@ -361,7 +349,7 @@ impl ProductionDetails {
         }
         *state = match result {
             Ok(data) => Load::Ready { seq, data },
-            Err(message) => Load::Error { seq, message },
+            Err(missing) => Load::Error { seq, missing },
         };
         held.scroll = 0.0;
         held.bump();
@@ -425,12 +413,6 @@ impl ProductionDetails {
                     held.scroll = 0.0;
                     held.bump();
                 }
-                true
-            }
-            Hit::Retry => {
-                held.focus = Some(hit);
-                held.needs_read = true;
-                held.bump();
                 true
             }
             Hit::Row(_) => {
@@ -673,7 +655,7 @@ fn format_produced_amount(amount: ProducedAmount, count: ProducedCount) -> (Stri
             ProducedCount::Ic => (format!("{} IC", format_ic_fixed5(v)), None, false),
             ProducedCount::Units => (format_units(v), None, false),
         },
-        None => (widget_core::format::NOT_RECORDED_LABEL.to_owned(), amount.reason.map(|r| r.reason_text()), true),
+        None => (DASH.to_owned(), None, true),
     }
 }
 
@@ -694,7 +676,7 @@ fn draw_chip(
     focus_order: &mut Vec<Hit>,
 ) {
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
-    let radius = tokens.radii.get(chrome.chip_radius);
+    let radius = tokens.radius.get(chrome.chip_radius);
     let fill = ink(if selected { ColourRole::FillControlSelected } else { ColourRole::FillControl });
     let mut style = RectStyle::fill(fill).radius(radius);
     if focused {
@@ -729,7 +711,7 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
     let header = HEADER * ppp;
     let pad = tokens.space.get(SpaceRole::Sm);
     let gap = tokens.space.get(SpaceRole::Xs);
-    let panel_radius = tokens.radii.get(chrome.overlay_radius);
+    let panel_radius = tokens.radius.get(chrome.overlay_radius);
     let title = resolved_title(fallback_title, held);
 
     let mut b = SceneBuilder::new();
@@ -850,13 +832,10 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
 
     let (content, rows) = match &held.kind {
         Kind::Produced { count, measure, refits, from_hour, state } => match state {
-            Load::Loading { .. } => lay_message(&mut b, body, held.scroll, LOADING_PRODUCED, ColourRole::TextSecondary, false, held.focus, tokens, chrome, text, &mut hits, &mut nodes, &mut focus_order),
-            Load::Error { message, .. } => lay_message(&mut b, body, held.scroll, message, ColourRole::TextWarning, true, held.focus, tokens, chrome, text, &mut hits, &mut nodes, &mut focus_order),
+            Load::Loading { .. } => lay_message(&mut b, body, held.scroll, BUSY, ColourRole::TextSecondary, tokens, chrome, text, &mut nodes),
+            Load::Error { missing, .. } => lay_message(&mut b, body, held.scroll, &missing_text(missing), ColourRole::Missing, tokens, chrome, text, &mut nodes),
             Load::Ready { data, .. } => match &data.now {
-                None => {
-                    let msg = format!("Production was not recorded for this country at {date_text}.");
-                    lay_message(&mut b, body, held.scroll, &msg, ColourRole::TextSecondary, false, held.focus, tokens, chrome, text, &mut hits, &mut nodes, &mut focus_order)
-                }
+                None => lay_message(&mut b, body, held.scroll, DATA_MISSING, ColourRole::Missing, tokens, chrome, text, &mut nodes),
                 Some(snap) => {
                     let mut view = evaluate_produced(snap, data.before.as_ref(), *measure, *refits, *from_hour);
                     sort_produced_models(&mut view.models, *count);
@@ -865,8 +844,8 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
             },
         },
         Kind::Line { factor, state } => match state {
-            Load::Loading { .. } => lay_message(&mut b, body, held.scroll, LOADING_LINE, ColourRole::TextSecondary, false, held.focus, tokens, chrome, text, &mut hits, &mut nodes, &mut focus_order),
-            Load::Error { message, .. } => lay_message(&mut b, body, held.scroll, message, ColourRole::TextWarning, true, held.focus, tokens, chrome, text, &mut hits, &mut nodes, &mut focus_order),
+            Load::Loading { .. } => lay_message(&mut b, body, held.scroll, BUSY, ColourRole::TextSecondary, tokens, chrome, text, &mut nodes),
+            Load::Error { missing, .. } => lay_message(&mut b, body, held.scroll, &missing_text(missing), ColourRole::Missing, tokens, chrome, text, &mut nodes),
             Load::Ready { data, .. } => {
                 let factor_id = FACTORS.get(*factor).map_or("efficiency", |(id, _, _)| *id);
                 let reply = evaluate_line_breakdown(data, factor_id);
@@ -879,25 +858,17 @@ fn lay_window(fallback_title: &str, held: &Held, size: (f32, f32), ppp: f32, tok
     Laid { build: b.finish(), hits, nodes, focus_order, body, content, rows }
 }
 
-#[expect(clippy::too_many_arguments, reason = "shared body state painter for loading, empty and retryable error states")]
-fn lay_message(
-    b: &mut SceneBuilder,
-    body: Rect,
-    scroll: f32,
-    message: &str,
-    tone: ColourRole,
-    retry: bool,
-    focused: Option<Hit>,
-    tokens: &Tokens,
-    chrome: &ChromeStyle,
-    text: &dyn TextMeasure,
-    hits: &mut Vec<(Rect, Hit)>,
-    nodes: &mut Vec<crate::access::Node>,
-    focus_order: &mut Vec<Hit>,
-) -> (f32, usize) {
+fn missing_text(missing: &Missing) -> String {
+    match missing {
+        Missing::Gap { first, last } => format!("{RECORDING_GAP} · {} – {}", widget_core::date::format_date_time(*first), widget_core::date::format_date_time(*last)),
+        Missing::Refused(_) => DATA_MISSING.to_owned(),
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "shared body state painter for loading, gap and missing states")]
+fn lay_message(b: &mut SceneBuilder, body: Rect, scroll: f32, message: &str, tone: ColourRole, tokens: &Tokens, chrome: &ChromeStyle, text: &dyn TextMeasure, nodes: &mut Vec<crate::access::Node>) -> (f32, usize) {
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let pad = tokens.space.get(SpaceRole::Sm);
-    let gap = tokens.space.get(SpaceRole::Sm);
     let style = tokens.type_scale.get(TypeRole::Body);
     let line_h = chrome.row_height;
     let lines = wrap_lines(message, &style, (body.width() - pad - pad).max(0.0), text);
@@ -918,16 +889,7 @@ fn lay_message(
         value: None,
         bounds: Rect::new(pad, body.y0 + pad - scroll, body.width() - pad, y),
     });
-    if retry {
-        y += gap;
-        let btn_font = tokens.type_scale.get(chrome.button_font);
-        let bw = text.width(RETRY, &btn_font) + chrome.button_pad_x + chrome.button_pad_x;
-        let rect = Rect::new(pad, y, (pad + bw).min(body.width() - pad), y + chrome.button_small_height);
-        draw_chip(b, rect, RETRY, RETRY, Hit::Retry, false, focused == Some(Hit::Retry), tokens, chrome, text, hits, nodes, focus_order);
-        y = rect.y1 + pad;
-    } else {
-        y += pad;
-    }
+    y += pad;
     ((y - (body.y0 - scroll)).max(0.0), 0)
 }
 
@@ -959,8 +921,7 @@ fn lay_produced_body(
     let transparent = Color::TRANSPARENT;
 
     if !view.recorded {
-        let msg = format!("Production was not recorded for this country at {date_text}.");
-        return lay_message(b, body, scroll, &msg, ColourRole::TextSecondary, false, focused, tokens, chrome, text, hits, nodes, focus_order);
+        return lay_message(b, body, scroll, DATA_MISSING, ColourRole::Missing, tokens, chrome, text, nodes);
     }
 
     let mut y = body.y0 - scroll;
@@ -987,18 +948,14 @@ fn lay_produced_body(
         ProducedCount::Ic => view.ic_total,
         ProducedCount::Units => view.units_total,
     };
-    let (total_text, total_reason, total_missing) = format_produced_amount(total_amount, count);
-    let total_h = if total_reason.is_some() { row_h + chrome.tab_height } else { row_h };
+    let (total_text, _, total_missing) = format_produced_amount(total_amount, count);
+    let total_h = row_h;
     if y + total_h > body.y0 && y < body.y1 {
         let shaped_val = text.shape(&total_text, &fig_style, None);
         let val_ink = ink(if total_missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary });
         b.text(Key::of("prod total val"), Point::new(w - pad - shaped_val.width, widget_core::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, val_ink);
         let shaped_lbl = text.shape("Total", &strong_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
         b.text(Key::of("prod total lbl"), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, ink(ColourRole::TextPrimary));
-        if let Some(why) = total_reason {
-            let shaped_why = text.shape(why, &quiet_style, Some((w - pad - pad).max(0.0)));
-            b.text(Key::of("prod total why"), Point::new(pad, widget_core::ctx::baseline(y + row_h, chrome.tab_height, &shaped_why)), &shaped_why, ink(ColourRole::TextSecondary));
-        }
         b.rect(Key::of("prod total div"), Rect::new(pad, y + total_h - chrome.control_stroke.max(1.0), w - pad, y + total_h), &RectStyle::fill(ink(ColourRole::Hairline)));
     }
     nodes.push(crate::access::Node {
@@ -1007,10 +964,7 @@ fn lay_produced_body(
         role: egui::accesskit::Role::ListItem,
         actionable: false,
         name: "Total".to_owned(),
-        value: Some(match total_reason {
-            Some(why) => format!("{total_text}, {why}"),
-            None => total_text,
-        }),
+        value: Some(total_text),
         bounds: Rect::new(0.0, y, w, y + total_h),
     });
     y += total_h;
@@ -1039,15 +993,14 @@ fn lay_produced_body(
             ProducedCount::Ic => model.ic,
             ProducedCount::Units => model.units,
         };
-        let (val_text, val_reason, val_missing) = format_produced_amount(amount, count);
-        let design_name = model.name.as_deref().unwrap_or(widget_core::format::NOT_RECORDED_LABEL);
+        let (val_text, _, val_missing) = format_produced_amount(amount, count);
+        let design_name = model.name.as_deref().unwrap_or(DASH);
         let type_suffix = match (model.type_recorded, model.type_name.as_deref()) {
             (true, Some(t)) => format!(" · {t}"),
-            _ => " · Type not recorded".to_owned(),
+            _ => format!(" · {DASH}"),
         };
         let full_label = format!("{design_name}{type_suffix}");
-        let note = val_reason.or(model.name_reason.as_deref()).or(model.type_reason.as_deref());
-        let rh = if note.is_some() { row_h + chrome.tab_height } else { row_h };
+        let rh = row_h;
         let rect = Rect::new(0.0, y, w, y + rh);
 
         if rect.y1 > body.y0 && rect.y0 < body.y1 {
@@ -1057,10 +1010,6 @@ fn lay_produced_body(
             let lbl_ink = ink(if model.name.is_none() { ColourRole::TextTertiary } else { ColourRole::TextPrimary });
             let shaped_lbl = text.shape(&full_label, &body_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
             b.text(key(Hit::Row(idx)), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, lbl_ink);
-            if let Some(why) = note {
-                let shaped_why = text.shape(why, &quiet_style, Some((w - pad - pad).max(0.0)));
-                b.text(Key::of(("prod row why", idx)), Point::new(pad, widget_core::ctx::baseline(y + row_h, chrome.tab_height, &shaped_why)), &shaped_why, ink(ColourRole::TextSecondary));
-            }
             if focused == Some(Hit::Row(idx)) {
                 b.rect(Key::of(("prod row focus", idx)), rect, &RectStyle::fill(transparent).stroke(chrome.focus_stroke, ink(ColourRole::FocusRing)));
             }
@@ -1073,10 +1022,7 @@ fn lay_produced_body(
             role: egui::accesskit::Role::ListItem,
             actionable: false,
             name: full_label,
-            value: Some(match note {
-                Some(why) => format!("{val_text}, {why}"),
-                None => val_text,
-            }),
+            value: Some(val_text),
             bounds: rect,
         });
         y += rh;
@@ -1114,24 +1060,11 @@ fn lay_line_body(
     let mut y = body.y0 - scroll;
     let mut row_count = 0_usize;
 
-    if reply.line_name.is_none()
-        && let Some(why) = reply.line_name_reason.as_deref()
-    {
-        let lines = wrap_lines(why, &quiet_style, (w - pad - pad).max(0.0), text);
-        for (idx, line) in lines.iter().enumerate() {
-            if y + chrome.tab_height > body.y0 && y < body.y1 {
-                let shaped = text.shape(line, &quiet_style, Some((w - pad - pad).max(0.0)));
-                b.text(Key::of(("line name why", idx)), Point::new(pad, widget_core::ctx::baseline(y, chrome.tab_height, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-            }
-            y += chrome.tab_height;
-        }
-    }
-
     match (&reply.group, &reply.missing) {
         (Some(group), _) => {
             let (total_text, total_missing) = match group.total_raw {
                 Some(raw) => (format_fixed5_exact(i128::from(raw), group.decimals, &group.unit), false),
-                None => ("Unproven".to_owned(), true),
+                None => (DASH.to_owned(), true),
             };
             if y + row_h > body.y0 && y < body.y1 {
                 let shaped_val = text.shape(&total_text, &fig_style, None);
@@ -1157,11 +1090,7 @@ fn lay_line_body(
                 let label = part.label.as_deref().unwrap_or("Other / not identified");
                 let raw_fmt = format_fixed5_exact(part.raw, group.decimals, &group.unit);
                 let val_text = if idx > 0 && part.raw > 0 { format!("+{raw_fmt}") } else { raw_fmt };
-                let reason_lines = match part.unknown.as_deref() {
-                    Some(why) => wrap_lines(why, &quiet_style, (w - pad - pad).max(0.0), text),
-                    None => Vec::new(),
-                };
-                let rh = row_h + reason_lines.len() as f32 * chrome.tab_height;
+                let rh = row_h;
                 let rect = Rect::new(0.0, y, w, y + rh);
 
                 if rect.y1 > body.y0 && rect.y0 < body.y1 {
@@ -1171,12 +1100,6 @@ fn lay_line_body(
                     let lbl_ink = ink(if is_other { ColourRole::TextSecondary } else { ColourRole::TextPrimary });
                     let shaped_lbl = text.shape(label, &body_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
                     b.text(key(Hit::Row(idx)), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, lbl_ink);
-                    let mut ry = y + row_h;
-                    for (li, rline) in reason_lines.iter().enumerate() {
-                        let shaped_r = text.shape(rline, &quiet_style, Some((w - pad - pad).max(0.0)));
-                        b.text(Key::of(("line part why", idx, li)), Point::new(pad, widget_core::ctx::baseline(ry, chrome.tab_height, &shaped_r)), &shaped_r, ink(ColourRole::TextSecondary));
-                        ry += chrome.tab_height;
-                    }
                     if focused == Some(Hit::Row(idx)) {
                         b.rect(Key::of(("line part focus", idx)), rect, &RectStyle::fill(transparent).stroke(chrome.focus_stroke, ink(ColourRole::FocusRing)));
                     }
@@ -1189,10 +1112,7 @@ fn lay_line_body(
                     role: egui::accesskit::Role::ListItem,
                     actionable: false,
                     name: label.to_owned(),
-                    value: Some(match part.unknown.as_deref() {
-                        Some(why) => format!("{val_text}, {why}"),
-                        None => val_text,
-                    }),
+                    value: Some(val_text),
                     bounds: rect,
                 });
                 y += rh;
@@ -1215,22 +1135,13 @@ fn lay_line_body(
                 }
             }
         }
-        (None, Some(why)) => {
+        (None, Some(_)) => {
             let factor_title = FACTORS.iter().find(|(id, _, _)| *id == reply.selected).map_or(reply.selected.as_str(), |(_, full, _)| *full);
             if y + row_h > body.y0 && y < body.y1 {
-                let shaped_val = text.shape(widget_core::format::NOT_RECORDED_LABEL, &fig_style, None);
-                b.text(Key::of("line miss val"), Point::new(w - pad - shaped_val.width, widget_core::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, ink(ColourRole::TextTertiary));
+                let shaped_val = text.shape(DASH, &fig_style, None);
+                b.text(Key::of("line miss val"), Point::new(w - pad - shaped_val.width, widget_core::ctx::baseline(y, row_h, &shaped_val)), &shaped_val, ink(ColourRole::Missing));
                 let shaped_lbl = text.shape(factor_title, &strong_style, Some((w - pad - pad - pad - shaped_val.width).max(0.0)));
                 b.text(Key::of("line miss lbl"), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped_lbl)), &shaped_lbl, ink(ColourRole::TextPrimary));
-            }
-            y += row_h + gap;
-            let lines = wrap_lines(why, &body_style, (w - pad - pad).max(0.0), text);
-            for (li, line) in lines.iter().enumerate() {
-                if y + row_h > body.y0 && y < body.y1 {
-                    let shaped = text.shape(line, &body_style, Some((w - pad - pad).max(0.0)));
-                    b.text(Key::of(("line miss why", li)), Point::new(pad, widget_core::ctx::baseline(y, row_h, &shaped)), &shaped, ink(ColourRole::TextSecondary));
-                }
-                y += row_h;
             }
             nodes.push(crate::access::Node {
                 key: Key::of("line missing"),
@@ -1238,36 +1149,12 @@ fn lay_line_body(
                 role: egui::accesskit::Role::Label,
                 actionable: false,
                 name: factor_title.to_owned(),
-                value: Some(format!("{}, {why}", widget_core::format::NOT_RECORDED_LABEL)),
-                bounds: Rect::new(0.0, body.y0 - scroll, w, y),
+                value: Some(DASH.to_owned()),
+                bounds: Rect::new(0.0, y, w, y + row_h),
             });
+            y += row_h;
         }
-        (None, None) => {
-            let msg = "No breakdown data is available for this factor.";
-            return lay_message(b, body, scroll, msg, ColourRole::TextSecondary, false, focused, tokens, chrome, text, hits, nodes, focus_order);
-        }
-    }
-
-    for (wi, warning) in reply.warnings.iter().enumerate() {
-        y += gap;
-        let wlines = wrap_lines(warning, &quiet_style, (w - pad - pad).max(0.0), text);
-        let start_y = y;
-        for (li, line) in wlines.iter().enumerate() {
-            if y + chrome.tab_height > body.y0 && y < body.y1 {
-                let shaped = text.shape(line, &quiet_style, Some((w - pad - pad).max(0.0)));
-                b.text(Key::of(("line warn", wi, li)), Point::new(pad, widget_core::ctx::baseline(y, chrome.tab_height, &shaped)), &shaped, ink(ColourRole::TextWarning));
-            }
-            y += chrome.tab_height;
-        }
-        nodes.push(crate::access::Node {
-            key: Key::of(("line warn node", wi)),
-            parent: None,
-            role: egui::accesskit::Role::Label,
-            actionable: false,
-            name: warning.clone(),
-            value: None,
-            bounds: Rect::new(pad, start_y, w - pad, y),
-        });
+        (None, None) => return lay_message(b, body, scroll, DATA_MISSING, ColourRole::Missing, tokens, chrome, text, nodes),
     }
 
     y += pad;
