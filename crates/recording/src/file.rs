@@ -8,7 +8,7 @@ use recording_format::ids::year_of;
 use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
 
 use crate::facts::{FactPack, Pack};
-use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, Words};
+use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, VALUE, Words};
 use crate::source::{
     Amendment, Chunks, Epoch, EpochEntry, Lexicon, LogRows, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
 };
@@ -288,6 +288,10 @@ impl Convert {
         Ok(())
     }
 
+    fn bulk(&self, words: &Words) -> bool {
+        !self.alive && !optional(self.kind) && !matches!(words, Words::Var(_))
+    }
+
     fn owned(&self, cell: recording_format::Cell<'_>) -> io::Result<Cell<'static>> {
         let mut plane = Plane::new(self.kind);
         self.plane(&mut plane, cell)?;
@@ -297,6 +301,17 @@ impl Convert {
 pub(crate) struct Sink {
     pub(crate) convert: Convert,
     pub(crate) epoch: Option<Epoch>,
+}
+
+const _: () = assert!(
+    VALUE == recording_format::State::Value as u8
+        && MISSING == recording_format::State::Missing as u8
+        && UNRECORDED == recording_format::State::Unrecorded as u8
+        && ABSENT == recording_format::State::Absent as u8
+);
+
+fn reason_word(number: i64) -> u32 {
+    recording_format::cell::reason_of(number).0
 }
 
 fn format_damage(error: io::Error) -> recording_format::Refused {
@@ -331,14 +346,26 @@ impl recording_format::EpochSink for Sink {
         self.convert.change(&mut epoch.changes, hour, ordinal, cell).map_err(format_damage)
     }
 
-    fn numbers(&mut self, hour: Hour, ordinals: &[u32], values: &[i64]) -> Result<(), recording_format::Refused> {
+    fn snapshot_numbers(&mut self, states: &[u8], numbers: &[i64]) -> Result<(), recording_format::Refused> {
+        let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a snapshot before its epoch began"))) };
+        if self.convert.bulk(&epoch.snapshot.words) {
+            epoch.snapshot.extend_numbers(states, numbers, reason_word);
+            return Ok(());
+        }
+        for (&state, &number) in states.iter().zip(numbers) {
+            self.convert.plane(&mut epoch.snapshot, recording_format::number_cell(state, number)).map_err(format_damage)?;
+        }
+        Ok(())
+    }
+
+    fn numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64]) -> Result<(), recording_format::Refused> {
         let Some(epoch) = &mut self.epoch else { return Err(format_damage(io::Error::other("a change before its epoch began"))) };
-        if self.convert.alive || optional(self.convert.kind) || matches!(epoch.changes.words, Words::Var(_)) {
-            for (&ordinal, &value) in ordinals.iter().zip(values) {
-                self.convert.change(&mut epoch.changes, hour, ordinal, recording_format::Cell::Value(recording_format::Value::Number(value))).map_err(format_damage)?;
-            }
-        } else {
-            epoch.changes.push_values(hour, ordinals, values);
+        if self.convert.bulk(&epoch.changes.words) {
+            epoch.changes.extend_numbers(hour, ordinals, states, values, reason_word);
+            return Ok(());
+        }
+        for ((&ordinal, &state), &value) in ordinals.iter().zip(states).zip(values) {
+            self.convert.change(&mut epoch.changes, hour, ordinal, recording_format::number_cell(state, value)).map_err(format_damage)?;
         }
         Ok(())
     }

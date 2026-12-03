@@ -267,6 +267,18 @@ impl Plane {
         self.states.push(VALUE);
     }
 
+    pub fn extend_numbers(&mut self, states: &[u8], numbers: &[i64], reason: impl Fn(i64) -> u32) {
+        let start = self.states.len();
+        self.states.extend_from_slice(states);
+        self.words.extend(numbers);
+        for (at, &state) in states.iter().enumerate().filter(|&(_, &state)| state != VALUE) {
+            self.words.set(start + at, 0);
+            if state == MISSING {
+                self.set_reason((start + at) as u32, reason(numbers[at]));
+            }
+        }
+    }
+
     pub fn push_bytes(&mut self, bytes: &[u8]) {
         let span = Span { at: self.heap.len() as u64, len: u32::try_from(bytes.len()).unwrap_or(u32::MAX) };
         self.heap.extend_from_slice(bytes);
@@ -449,11 +461,18 @@ impl Changes {
         self.words.push(word);
     }
 
-    pub fn push_values(&mut self, hour: Hour, ordinals: &[u32], values: &[i64]) {
-        self.hours.resize(self.hours.len() + ordinals.len(), hour);
+    pub fn extend_numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64], reason: impl Fn(i64) -> u32) {
+        let start = self.hours.len();
+        self.hours.resize(start + ordinals.len(), hour);
         self.ordinals.extend_from_slice(ordinals);
-        self.states.resize(self.states.len() + ordinals.len(), VALUE);
+        self.states.extend_from_slice(states);
         self.words.extend(values);
+        for (at, &state) in states.iter().enumerate().filter(|&(_, &state)| state != VALUE) {
+            self.words.set(start + at, 0);
+            if state == MISSING {
+                self.reasons.push(((start + at) as u32, reason(values[at])));
+            }
+        }
     }
 
     pub fn push_bytes(&mut self, hour: Hour, ordinal: u32, bytes: &[u8]) {
