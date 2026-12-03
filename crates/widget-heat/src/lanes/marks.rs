@@ -1,6 +1,7 @@
 use scene_marks::{ClipId, Color, Corners, Key, Node, Paint, Point, Reach, Rect, RectStyle, Role, Tween};
 use widget_core::art::art;
 use widget_core::ctx::{Ctx, baseline};
+use widget_core::states::{Nothing, nothing};
 use widget_core::out::{Moving, Out};
 use widget_core::paint::{focus_ring, hatch, partial_tab, ramp_id};
 use widget_core::project::{Projection, Window};
@@ -61,6 +62,11 @@ fn draw_date_chip(key: Key, chip: &DateChip, plate: Color, ink: Color, edged: bo
 
 pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, out: &mut Out<LaneTarget>) {
     let g = &l.geo;
+    if l.visible.is_empty() && model.spec.0.gaps.is_empty() {
+        let said = Nothing { said: model.spec.0.empty.as_deref(), detail: None, ranked: false };
+        nothing("heat-lanes", model.hour, &said, (&[], &[]), g.body, cx, out);
+        return;
+    }
     out.moving(Moving { key: lanes_slot(), x: 0.0, y: g.rows_top - l.scroll, offset: 0.0, glide: false, axis: None, opacity: 1.0 });
     let span = (g.end - g.start) as f32 + 1.0;
     let at = |x: f32| {

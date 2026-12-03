@@ -18,7 +18,7 @@ const LEGEND: &str = "legend";
 
 fn step_column(model: &MatrixModel, layout: &MatrixLayout, state: &MatrixState, right: bool) -> Option<MatrixState> {
     let focus = state.list.focus.as_ref()?;
-    let row = focus.row().clone();
+    let row = focus.row()?.clone();
     let n = model.columns.len();
     let at = match focus {
         MatrixTarget::Cell(_, c) => model.columns.position(&RowKey(c.clone())),
@@ -86,10 +86,20 @@ impl Family for HeatMatrix {
         }
         let (list, events) = s.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
         s.list = list;
+        if matches!(s.list.focus, Some(MatrixTarget::Column(_))) {
+            s.list.focus = None;
+        }
         let intents = events
             .into_iter()
             .filter_map(|e| match e {
-                ListEvent::Menu { target, at } => Some(Intent::Menu { at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)), subject: target.map(|t| t.row().0.clone()), hour: None }),
+                ListEvent::Menu { target, at } => Some(Intent::Menu {
+                    at: at.map(|p| (p.x.round() as i32, p.y.round() as i32)),
+                    subject: target.map(|t| match t {
+                        MatrixTarget::Column(c) => c,
+                        MatrixTarget::Row(k) | MatrixTarget::Cell(k, _) | MatrixTarget::Margin(k) => k.0,
+                    }),
+                    hour: None,
+                }),
                 ListEvent::Activate(_) => None,
             })
             .collect();
@@ -161,9 +171,25 @@ fn pending_name(model: &MatrixModel, i: usize, rows: &mut Vec<TipRow>) {
 }
 
 pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget) -> Option<Tooltip> {
+    if let MatrixTarget::Column(c) = target {
+        let ci = model.columns.position(&RowKey(c.clone()))?;
+        let head = facts::column_head(model, ci);
+        let mut rows = Vec::new();
+        if let Some(short) = head.short.filter(|s| *s != head.name.drawn) {
+            rows.push(TipRow::new("Tag", TipValue::Text(short.to_owned())));
+        }
+        if let Some((_, group)) = head.group {
+            rows.push(TipRow::new("Group", TipValue::Text(group.to_owned())));
+        }
+        if let Some(TextValue::Pending(reason)) = model.columns.column(col::NAME).and_then(|col| model.columns.get(ci, col)).and_then(|c| c.text()) {
+            rows.insert(0, TipRow::new("Name", TipValue::Pending(reason.as_str().to_owned())));
+        }
+        return Some(Tooltip::new(head.name.drawn, Some(model.hour), rows, layout.column_rect(model, c)?));
+    }
+    let row = target.row()?;
     let i = layout.rows(model).position(target)?;
     let mut rf = facts::row(model, i);
-    rf.art = layout.placed(target.row()).and_then(|p| p.art_unshown.clone());
+    rf.art = layout.placed(row).and_then(|p| p.art_unshown.clone());
     let (title, mut rows, anchor) = match target {
         MatrixTarget::Cell(_, c) => {
             let ci = model.columns.position(&RowKey(c.clone()))?;
@@ -174,10 +200,11 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
                 rows.push(TipRow::new(facts::OWN, TipValue::Text(own.to_string())));
             }
             let title = format!("{} → {}", rf.head.name.drawn, facts::column_head(model, ci).name.drawn);
-            (title, rows, layout.cell_rect(model, target.row(), c)?)
+            (title, rows, layout.cell_rect(model, row, c)?)
         }
-        MatrixTarget::Row(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, target.row())?),
-        MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, target.row())?),
+        MatrixTarget::Row(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.head_rect(model, row)?),
+        MatrixTarget::Margin(_) => (rf.head.name.drawn.clone(), rf.tip_rows(), layout.margin_rect(model, row)?),
+        MatrixTarget::Column(_) => unreachable!(),
     };
     pending_name(model, i, &mut rows);
     Some(Tooltip::new(title, Some(model.hour), rows, anchor))

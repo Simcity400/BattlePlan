@@ -181,7 +181,7 @@ fn resolve_name_key(names: &Names, fallback_token: &str, key: Result<Option<Stri
     match key {
         Ok(Some(k)) => names.text(&k),
         Ok(None) => names.text(fallback_token),
-        Err(why) => partial_text(fallback_token, &why),
+        Err(why) => TextValue::NotRecorded(reason(&why)),
     }
 }
 
@@ -282,7 +282,7 @@ impl Doctrine {
             }
             Ok(None) => (self.names.text(spelling), Cell::Empty),
             Err(why) if why == NOT_OPENED => (self.names.text(spelling), Cell::Empty),
-            Err(why) => (partial_text(spelling, &why), Cell::Empty),
+            Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty),
         }
     }
 
@@ -295,7 +295,7 @@ impl Doctrine {
             }
             Ok(None) => (self.names.text(spelling), Cell::Empty),
             Err(why) if why == NOT_OPENED => (self.names.text(spelling), Cell::Empty),
-            Err(why) => (partial_text(spelling, &why), Cell::Empty),
+            Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty),
         }
     }
 
@@ -453,7 +453,7 @@ impl Doctrine {
                                 )
                             }
                             Err(why) => {
-                                let sub_name = if why == NOT_OPENED { self.names.text(spelling) } else { partial_text(spelling, &why) };
+                                let sub_name = if why == NOT_OPENED { self.names.text(spelling) } else { TextValue::NotRecorded(reason(&why)) };
                                 let r = reason(&why);
                                 (
                                     Cell::Text(sub_name),
@@ -713,7 +713,7 @@ impl Fold for DoctrineFolders {
                             (name, art)
                         }
                         Ok(None) => (self.names.text(&token), Cell::Empty),
-                        Err(why) => (partial_text(&token, &why), Cell::Empty),
+                        Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty),
                     };
                     self.shown.set(
                         row_id,
@@ -969,7 +969,7 @@ pub(crate) mod tests {
         assert_eq!(s0.table.cell(t1, col(COL_TRACK_NAME)).text().and_then(TextValue::text).map(|t| t.as_str()), Some("Flank Wing"));
 
         let t2 = s0.table.position(&RowKey::from("KQA#0/f/0/t/2")).expect("unlocalised mod subdoctrine");
-        assert!(matches!(s0.table.cell(t2, col(COL_SUB_NAME)), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "zz_mod_sub"));
+        assert!(matches!(s0.table.cell(t2, col(COL_SUB_NAME)), Cell::Text(TextValue::NotRecorded(r)) if r.as_str().contains("no localised name")));
         assert!(matches!(s0.table.cell(t2, col(COL_MAX)), Cell::Value(Value::NotRecorded(r)) if r.as_str().contains("absent")));
 
         assert!(s0.table.position(&RowKey::from("KQA#0/f/1")).is_some(), "folder with no tracks gets a folder-only row");

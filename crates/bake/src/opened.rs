@@ -73,7 +73,7 @@ pub fn snapshot_identity(replay: &Replay) -> io::Result<Vec<u8>> {
     let revision = recording.revision();
     let held = Held { extents: recording.extents(), length: revision.length };
     replay_columnar::container::root_at(&held, revision).map_err(|_| io::Error::other("the opened recording does not hold the snapshot it names"))?;
-    snapshot_identity_of(held.extents, held.length)
+    Ok(dataset::revision_identity(revision.into()))
 }
 
 pub fn snapshot_identity_of(extents: &dyn replay_columnar::unit::reader::Extents, length: u64) -> io::Result<Vec<u8>> {

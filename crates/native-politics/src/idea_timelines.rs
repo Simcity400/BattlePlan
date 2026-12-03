@@ -34,7 +34,7 @@ pub const ENDED: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("shown", "Shown"), ("hidden", "Hidden")], default: "shown" },
 };
 
-fn first_category(_country: &str, state: &State) -> Result<String, String> {
+fn first_category(_country: &str, state: &State) -> Result<views::Followed<String>, String> {
     let mut best: Option<(i64, usize, &str)> = None;
     for (idx, row) in state.table.rows().iter().enumerate() {
         if matches!(row.cells.get(CAT_NAME_AT), None | Some(Cell::Empty)) {
@@ -49,7 +49,7 @@ fn first_category(_country: &str, state: &State) -> Result<String, String> {
             best = Some(candidate);
         }
     }
-    best.map(|(_, _, key)| key.to_owned()).ok_or_else(|| NO_IDEAS.to_owned())
+    best.map(|(_, _, key)| views::Followed::Row(key.to_owned())).ok_or_else(|| NO_IDEAS.to_owned())
 }
 
 pub static CATEGORY_CHOICES: Choices = Choices {

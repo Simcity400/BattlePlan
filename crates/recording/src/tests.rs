@@ -894,20 +894,12 @@ fn an_optional_value_that_is_none_is_missing_and_never_a_number() {
 
 #[test]
 fn a_negative_alive_value_refuses_its_table_as_damaged() {
-    use recording_format::epoch::{Changes, Snapshot};
-    let decoded = recording_format::Epoch {
-        kind: recording_format::ColumnKind::Number,
-        first: 0,
-        last: 0,
-        chunks: 0..1,
-        snapshot: Snapshot { numbers: vec![1, -3], states: None },
-        changes: Changes::default(),
-        days: Vec::new(),
-        heap: Vec::new(),
-        spans: Vec::new(),
-    };
-    let error = crate::file::Convert { kind: crate::Kind::I32, alive: true, run_first: 0 }.epoch(&decoded).err().expect("a negative alive value is damage");
-    assert_eq!(crate::reader::unreadable(&error).name, "damaged");
+    use recording_format::EpochSink;
+    let mut sink = crate::file::Sink { convert: crate::file::Convert { kind: crate::Kind::I32, alive: true, run_first: 0 }, epoch: None };
+    sink.begin(recording_format::ColumnKind::Number, 0, 0, 2, 0).expect("an epoch begins");
+    sink.snapshot(0, recording_format::Cell::number(1)).expect("a birth reads");
+    let error = sink.snapshot(1, recording_format::Cell::number(-3)).err().expect("a negative alive value is damage");
+    assert!(matches!(error, recording_format::Refused::Damaged { .. }), "{error}");
 }
 
 #[test]
@@ -974,6 +966,77 @@ fn hours_before_a_table_was_declared_count_absent_in_a_window() {
                     assert_eq!(bucket.summary.absent as Hour, bucket.last - bucket.first + 1, "hours before the table are absent");
                 }
             }
+        }
+    }
+}
+fn quiet_hours(world: &World, memory: &Memory, wanted: ColumnId, span: Hour) -> Hour {
+    let truth = world.table(RunId(0), STATE);
+    (100..5_000)
+        .find(|&first| {
+            memory.epoch_first(RunId(0), wanted, first).is_some()
+                && memory.epoch_first(RunId(0), wanted, first) == memory.epoch_first(RunId(0), wanted, first + span)
+                && (first..=first + span).all(|hour| truth.standing_at(hour) == Standing::Complete)
+        })
+        .expect("an epoch of a complete stretch long enough to walk")
+}
+
+#[test]
+fn a_held_answer_never_changes_when_its_column_moves_on() {
+    let (world, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let wanted = column(STATE, Field::Value(0));
+    let first = quiet_hours(&world, &memory, wanted, 12);
+    let truth = world.table(RunId(0), STATE);
+    let mut held = Vec::new();
+    for hour in first..=first + 12 {
+        let mut batch = reader.batch(&generation);
+        let slot = batch.column(&reader_at(&reader, &line, hour), wanted, Keys::All);
+        let got = batch.run(None).take(slot).expect("a resident column");
+        held.push((hour, got));
+        for (at, answer) in &held {
+            for &key in &truth.keys {
+                assert_eq!(answer.values.get(key).into_owned(), expected_cell(truth, wanted.field, key, *at), "an answer of hour {at} still held at hour {hour}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_resident_batch_allocates_nothing_copies_nothing_and_takes_three_locks() {
+    let (world, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let wanted = column(STATE, Field::Value(0));
+    let first = quiet_hours(&world, &memory, wanted, 24);
+    let truth = world.table(RunId(0), STATE);
+    let mut held: Option<crate::ColumnAt<'_>> = None;
+    fn ask<'r>(reader: &'r Reader, generation: &Generation, line: &Line, wanted: ColumnId, hour: Hour, held: &mut Option<crate::ColumnAt<'r>>) {
+        let mut batch = reader.batch(generation);
+        let slot = batch.column(&reader_at(reader, line, hour), wanted, Keys::All);
+        let mut answers = batch.run(None);
+        *held = Some(answers.take(slot).expect("a resident column"));
+    }
+    for _ in 0..2 {
+        for hour in first..=first + 24 {
+            ask(&reader, &generation, &line, wanted, hour, &mut held);
+        }
+    }
+    ask(&reader, &generation, &line, wanted, first, &mut held);
+    ask(&reader, &generation, &line, wanted, first + 1, &mut held);
+    for hour in first + 2..=first + 24 {
+        let before = crate::counts::now();
+        ask(&reader, &generation, &line, wanted, hour, &mut held);
+        let spent = crate::counts::now() - before;
+        assert_eq!(spent.allocations, 0, "hour {hour}: a resident batch allocates nothing");
+        assert_eq!(spent.copies, 0, "hour {hour}: no plane is copied while the last answer is held");
+        assert_eq!(spent.resets, 0, "hour {hour}: a forward move inside an epoch only applies changes");
+        assert_eq!(spent.locks, 3, "hour {hour}: one shared read of the cache and two short takes of the lanes");
+        let answer = held.as_ref().expect("an answer");
+        for &key in &truth.keys {
+            assert_eq!(answer.values.get(key).into_owned(), expected_cell(truth, wanted.field, key, hour));
         }
     }
 }

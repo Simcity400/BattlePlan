@@ -602,3 +602,42 @@ fn a_cell_too_narrow_for_its_missing_mark_still_shows_the_state_with_area() {
         assert_eq!(shown, Some(Shown::of(formatted(end, &Format::Integer).look)), "{key}");
     }
 }
+
+#[test]
+fn column_headers_never_repeat_unit_and_stack_distinct_unit_on_subline() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    let who = t.who("c", "Country").id();
+    let fac = t.figure("f", "Factories", Format::Integer).unit("factories").id();
+    let pp = t.figure("p", "PP cost", Format::Integer).unit("PP").id();
+    let spent = t.figure("s", "Spent", Format::Integer).unit("PP").id();
+    t.row("a").who(who, Who::named("Kandor")).value(fac, known(10)).value(pp, known(50)).value(spent, known(25));
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    let head = |key: &str| d.layout.heads.iter().find(|h| &*m.columns()[h.column].key == key).expect("header");
+    assert_eq!(glyphs(&head("f").text), "Factories");
+    assert!(head("f").unit.is_none(), "unit matching label word is suppressed");
+    assert_eq!(glyphs(&head("p").text), "PP cost");
+    assert!(head("p").unit.is_none(), "unit already inside label is suppressed");
+    assert_eq!(glyphs(&head("s").text), "Spent");
+    assert_eq!(head("s").unit.as_ref().map(|(_, u)| glyphs(u)).as_deref(), Some("PP"));
+    let nodes = d.scene.semantics();
+    let fac_node = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Factories")).expect("factories header");
+    assert_eq!(fac_node.name, "Factories");
+    let spent_node = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Spent")).expect("spent header");
+    assert!(spent_node.name.contains("PP"), "distinct unit is kept in header semantics: {}", spent_node.name);
+}
+
+#[test]
+fn empty_table_draws_sentence_and_hides_column_headers() {
+    let kit = Kit::new();
+    let mut t = TableBuilder::new(1);
+    t.text("d", "Date").id();
+    t.text("b", "Battle").id();
+    t.empty("No land battles yet at this date.", None);
+    let m = t.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    let nodes = d.scene.semantics();
+    assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No land battles yet at this date."), "empty table states why: {nodes:?}");
+    assert!(!nodes.iter().any(|n| n.role == Role::ColumnHeader), "empty table does not draw empty column headers: {nodes:?}");
+}

@@ -2,7 +2,7 @@
 use super::{BlockIndex, Replay, SeekResult};
 pub use branch_links::{Evidence, Link};
 use branch_links::{Counters, Extent, counters, found_link};
-use replay_data::{BranchId, Hour, codec::invalid_static, rows::{ClockRow, TableId, TableRows}};
+use replay_data::{BranchId, Hour, codec::invalid_static, rows::{TableId, TableRows}};
 use replay_frame::{branches::{BranchStart, Gap, Parentage}, frame::TableView};
 use std::{
     collections::{BTreeMap, HashMap},

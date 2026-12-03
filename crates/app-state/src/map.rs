@@ -143,9 +143,23 @@ pub struct AircraftStatus {
     pub state: AircraftState,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub x: f32,
+    pub z: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub place: Option<Place>,
+    pub options: Option<ViewerOptions>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ViewerChange {
     Options(ViewerOptions),
+    Place(Place),
     Toggle(MapSetting),
     Modes(Vec<MapModeChoice>),
     Observe(ObservedCountry),
@@ -163,15 +177,16 @@ pub struct ViewerFeedback {
     pub aircraft: Option<AircraftStatus>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Map {
     state: MapView,
     mint: Mint,
     generation: u64,
     feedback: ViewerFeedback,
+    kept: Kept,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MapEvent {
     Open,
     Close,
@@ -186,9 +201,9 @@ pub enum MapEvent {
     Changed { token: Token, generation: u64, change: ViewerChange },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MapEffect {
-    Create { token: Token, generation: u64, camera: Camera, showing: Showing },
+    Create { token: Token, generation: u64, camera: Camera, showing: Showing, kept: Box<Kept> },
     Configure { token: Token, generation: u64, camera: Camera },
     NextMonitor { token: Token },
     Destroy { token: Token },
@@ -233,7 +248,7 @@ impl Kind for MapEffect {
 
 impl Default for Map {
     fn default() -> Self {
-        Map { state: MapView::Closed { camera: Camera::default(), showing: None }, mint: Mint::default(), generation: 0, feedback: ViewerFeedback::default() }
+        Map { state: MapView::Closed { camera: Camera::default(), showing: None }, mint: Mint::default(), generation: 0, feedback: ViewerFeedback::default(), kept: Kept::default() }
     }
 }
 
@@ -248,6 +263,10 @@ impl Map {
 
     pub fn feedback(&self) -> &ViewerFeedback {
         &self.feedback
+    }
+
+    pub fn kept(&self) -> &Kept {
+        &self.kept
     }
 
     pub fn camera(&self) -> &Camera {
@@ -289,7 +308,7 @@ impl Map {
         self.generation += 1;
         self.feedback = ViewerFeedback::default();
         self.state = MapView::Creating { token, camera: camera.clone(), showing: showing.clone() };
-        effects.push(MapEffect::Create { token, generation: self.generation, camera, showing });
+        effects.push(MapEffect::Create { token, generation: self.generation, camera, showing, kept: Box::new(self.kept.clone()) });
         Outcome::Applied(effects)
     }
 
@@ -300,6 +319,9 @@ impl Map {
         let camera = self.camera().clone();
         let live: Vec<MapEffect> = self.awaiting().into_iter().map(|token| MapEffect::Destroy { token }).collect();
         let same = self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.same_history(next));
+        if !same {
+            self.kept = Kept::default();
+        }
         match (&mut self.state, next) {
             (MapView::Closed { showing, .. }, next) => {
                 *showing = next;
@@ -388,7 +410,15 @@ impl Machine for Map {
                         if self.feedback.options.as_ref() == Some(&options) {
                             return Outcome::Ignored(Ignored::Unchanged);
                         }
+                        self.kept.options = Some(options.clone());
                         self.feedback.options = Some(options);
+                        Outcome::none()
+                    }
+                    ViewerChange::Place(place) => {
+                        if self.kept.place == Some(place) {
+                            return Outcome::Ignored(Ignored::Unchanged);
+                        }
+                        self.kept.place = Some(place);
                         Outcome::none()
                     }
                     ViewerChange::Modes(modes) => {
@@ -407,6 +437,8 @@ impl Machine for Map {
                                 return Outcome::Ignored(Ignored::Stale);
                             }
                         }
+                        let kept = self.kept.options.get_or_insert_with(ViewerOptions::default);
+                        (kept.country, kept.country_slot) = (Some(observed.tag.clone()), Some(observed.slot));
                         self.feedback.observed = Some(observed);
                         Outcome::none()
                     }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use bake::Opened;
-use dashboard_base::products::{ContentOptions, LoadContext};
+use dashboard_base::products::LoadContext;
 use dashboard_base::{Source, SourceKey};
 use dataset::Facts;
 
@@ -45,14 +45,13 @@ pub fn cli_inputs(args: &[String], recording: &Path, cache: &Path) -> io::Result
     Ok(Inputs { branch, joins, content_cache })
 }
 
-fn recorded(cache: &Path) -> LoadContext {
-    LoadContext {
-        content: Some(ContentOptions {
-            options: content_reader_layers::ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: cache.to_path_buf() },
-            allow_unverified: false,
-            presentation: Default::default(),
-        }),
-    }
+use dashboard_base::opened::recorded;
+#[cfg(test)]
+pub(crate) use dashboard_base::opened::chosen;
+
+pub fn commands(source: &Source, branch: u64, stretches: &[(u32, i32, i32)]) -> dataset::Commands {
+    let (replay, tables, stretches) = (source.replay(), source.tables(), stretches.to_vec());
+    dataset::Commands::lazy(move || engine_executable::executable_tables::scope(tables, || bake::commands::load(&replay, branch, &stretches)))
 }
 
 pub(crate) fn content_key(load: &LoadContext, resolve: impl FnOnce(&content_reader_layers::ResolveOptions) -> io::Result<([u8; 32], String)>) -> io::Result<Option<([u8; 32], String)>> {
@@ -91,54 +90,23 @@ pub fn open(path: &Path, content: Option<&Content>, branch: Option<u64>) -> io::
 
 fn sourced_from(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>) -> io::Result<Sourced> {
     let held = Arc::clone(&source);
-    held.in_scope(|| read(path, source, load, branch, true))
+    held.in_scope(|| read(path, source, load, branch))
 }
 
-pub fn live(path: &Path, inputs: &Inputs) -> io::Result<Opened> {
-    let key = SourceKey { source_id: "battleplan-live".into(), revision: dashboard_core::protocol::replay_revision(path)? };
-    let source = Arc::new(Source::open_choosing(key, path.into(), &inputs.joins, &AtomicBool::new(false))?);
-    let held = Arc::clone(&source);
-    held.in_scope(|| read(path, source, recorded(&inputs.content_cache), inputs.branch, false)).map(|sourced| sourced.opened)
-}
-
-fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>, keyed: bool) -> io::Result<Sourced> {
-    let metadata = source.metadata().map_err(|e| io::Error::other(e.to_string()))?;
-    let chosen = chosen(&metadata.branches, branch).ok_or_else(|| io::Error::other("the recording holds no such branch"))?;
-    let branch: u64 = chosen.id.parse().map_err(io::Error::other)?;
-    let query = dashboard_base::queries::query(&source, branch)?;
-    let stretches: Vec<(u32, i32, i32)> = query.timeline.stretches.iter().map(|s| (s.run, s.first, s.last)).collect();
-    let (span, _coverage) = bake::extent(chosen.first_hour, chosen.last_hour, &stretches).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
-    drop(query);
+fn read(path: &Path, source: Arc<Source>, load: LoadContext, branch: Option<u64>) -> io::Result<Sourced> {
+    let opened = dashboard_base::opened::open(&source, branch, &load, |branch, stretches| commands(&source, branch, stretches))?;
+    let span = timeline::Span::new(opened.first, opened.last).ok_or_else(|| io::Error::other("the branch holds no recorded hour"))?;
     let replay = source.replay();
     let tables = source.tables();
-    let identity = if keyed { bake::snapshot_identity(&replay)? } else { Vec::new() };
-    let (commands_replay, commands_stretches) = (Arc::clone(&replay), stretches.clone());
-    let facts = Facts {
-        identities: Arc::new(dashboard_world::datasets::identities(&source, &load, branch)),
-        groups: Arc::new(dashboard_land::products::army::groups(&source, &load)),
-        names: Arc::new(dashboard_base::content::names(&source, load.content.as_ref())),
-        definitions: Arc::new(dashboard_base::content::definitions(&source, load.content.as_ref())),
-        commands: Arc::new(dataset::Commands::lazy(move || {
-            engine_executable::executable_tables::scope(tables, || bake::commands::load(&commands_replay, branch, &commands_stretches))
-        })),
-        tenures: Arc::new(dataset::tenures::Tenures::read(replay.recording(), &stretches)),
-    };
-    let content = if keyed { content_key(&load, |options| resolved_key(&source, options, &facts))? } else { None };
-    let recording = bake::recording(identity, branch, &stretches, content);
-    let opened = Opened { path: path.to_path_buf(), replay, tables, branch, span, recording, facts };
+    let identity = bake::snapshot_identity(&replay)?;
+    let content = content_key(&load, |options| resolved_key(&source, options, &opened.facts))?;
+    let recording = bake::recording(identity, opened.branch, &opened.stretches, content);
+    let opened = Opened { path: path.to_path_buf(), replay, tables, branch: opened.branch, span, recording, facts: opened.facts };
     Ok(Sourced { opened, source, load })
 }
 
 impl Sourced {
     pub fn load(&self) -> LoadContext {
         LoadContext { content: self.load.content.clone() }
-    }
-}
-
-pub(crate) fn chosen(branches: &[dashboard_core::dto::BranchMetadata], branch: Option<u64>) -> Option<&dashboard_core::dto::BranchMetadata> {
-    let id = |b: &dashboard_core::dto::BranchMetadata| b.id.parse::<u64>().ok();
-    match branch {
-        Some(wanted) => branches.iter().find(|b| id(b) == Some(wanted)),
-        None => branches.iter().min_by_key(|b| (!b.main, id(b).is_none(), id(b))),
     }
 }

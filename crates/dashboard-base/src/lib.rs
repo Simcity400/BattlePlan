@@ -3,6 +3,7 @@
 #[global_allocator]
 static TEST_ALLOCATOR: engine_heap::Heap = engine_heap::Heap;
 
+pub mod army_groups;
 pub mod catalogue;
 pub mod datasets;
 pub mod latest;
@@ -15,9 +16,11 @@ pub mod queries;
 pub mod ranking;
 pub mod research_dto;
 pub mod map_tables;
+pub mod opened;
 pub mod source;
 pub mod span;
 pub mod tile_runs;
+pub mod world;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_fixtures;
 

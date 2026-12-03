@@ -2025,6 +2025,7 @@ static SERIES_TABLE: View = View {
             ranked: true,
             absent: "No nuclear reading at this hour.",
             missing: "The dataset holds no nukes column",
+            empty: "No country holds a nuclear weapon at this hour.",
         };
         views::table::table(&LOOK, o, s, p, h)
     }),

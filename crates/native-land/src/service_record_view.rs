@@ -266,6 +266,9 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
     };
     t.end_note(&shown);
     t.paged(page.ask.offset, page.total.saturating_sub(page.ask.offset.saturating_add(page.rows.len() as u64)));
+    if page.total == 0 {
+        t.empty("No service record entries yet at this date.", None);
+    }
     t.build().map_err(|e| e.to_string())
 }
 

@@ -468,7 +468,37 @@ pub fn layout(c: &Ctx2<'_, '_>, body: Rect, prior: Option<&mut Prior<'_>>) -> Br
             None => c.whole.rest.as_ref().is_some_and(|r| qualified(c.look(r))),
         });
         let share_tab = qualified(c.whole_look()) && c.whole.withheld.is_none() && c.whole.unsplit.is_none();
-        let (area, more) = list::area(c, rect, &lines, (val_tab, share_tab), prior, |_| true, |line| legend_row(c, line, rect, (x, x + w), (val_tab, share_tab)));
+        let sample = cx.styles.frame.label_sample_count as usize;
+        let name_style = cx.ty(st.name_font);
+        let item_style = cx.ty(st.item_font);
+        let value_left = x + w - st.legend_share_width - st.legend_gap - st.legend_value_width;
+        let use_tags = widget_core::fit::use_alt_for_group_with(
+            &lines,
+            sample,
+            |line| {
+                let Some(i) = line.row else { return 0 };
+                if facts::country_of(&c.model.rows, &c.cols, i).is_none() {
+                    return 0;
+                }
+                c.model.rows.cell(i, c.cols.name).text().and_then(widget_core::TextValue::text).map_or(0, |s| s.as_str().len()) + usize::from(line.depth)
+            },
+            |line| {
+                let i = line.row?;
+                let _ = facts::country_of(&c.model.rows, &c.cols, i)?;
+                let tv = c.model.rows.cell(i, c.cols.name).text()?;
+                let f = facts::name_of(tv);
+                if f.look.is_missing() {
+                    return Some(true);
+                }
+                let sw_size = if line.depth == 0 { st.swatch } else { st.child_swatch };
+                let sw_x = x + if line.depth == 0 { st.legend_swatch_x } else { st.legend_name_x + st.child_indent * f32::from(line.depth.saturating_sub(1)) };
+                let name_x = sw_x + sw_size + st.legend_name_gap;
+                let room = (value_left - st.legend_name_gap - name_x).max(0.0);
+                let font = if line.depth == 0 { &name_style } else { &item_style };
+                Some(cx.text.width(&f.drawn, font) <= room)
+            },
+        );
+        let (area, more) = list::area(c, rect, &lines, (val_tab, share_tab), (w, 0.0, 0.0, 0.0), use_tags, prior, |_| true, |line| legend_row(c, line, rect, (x, x + w), (val_tab, share_tab), use_tags));
         entries.extend(more);
         area
     });
@@ -598,7 +628,7 @@ fn chevron(key: Key, x: f32, mid: f32, open: bool, cx: &widget_core::Ctx<'_>, ma
     marks.push(Mark::Line { key: key.child("b"), from: b, to: d, width: f.chevron_stroke, colour });
 }
 
-fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f32), (val_tab, share_tab): (bool, bool)) -> (Vec<Mark>, Spoken) {
+fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f32), (val_tab, share_tab): (bool, bool), use_tags: bool) -> (Vec<Mark>, Spoken) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
@@ -620,7 +650,7 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f3
     let Some(i) = line.row else {
         let rest = c.whole.rest.clone().expect("a rest line has a rest");
         marks.push(Mark::Hatch { key: k("swatch"), rect: Tween::from(sw), radius: st.swatch_radius });
-        marks.push(text_mark(k("name"), name_x, 0.0, h, cx.shape(facts::REST, st.name_font, Some(name_w)), ink.secondary));
+        marks.push(text_mark(k("name"), name_x, 0.0, h, cx.fit_label(facts::REST, st.name_font, name_w), ink.secondary));
         legend_value(c, &rest, value_right, h, k("value"), st.value_font, ink.primary, val_tab, &mut marks);
         shown_as(&mut marks, &Arc::from(""), "unaccounted", Shown::Missing);
         return (marks, rest_spoken(c, &rest));
@@ -643,7 +673,8 @@ fn legend_row(c: &Ctx2<'_, '_>, line: &Line, rect: Rect, (left, right): (f32, f3
     let name = facts::name_of(it.name);
     let font = if line.depth == 0 { st.name_font } else { st.item_font };
     let name_ink = if name.look.is_missing() || f.look.is_missing() || line.depth > 0 { ink.secondary } else { ink.primary };
-    marks.push(text_mark(k("name"), name_x, 0.0, h, cx.shape(&name.drawn, font, Some(name_w)), name_ink));
+    let tag = (!name.look.is_missing()).then(|| facts::country_of(&c.model.rows, &c.cols, i)).flatten();
+    marks.push(text_mark(k("name"), name_x, 0.0, h, cx.fit_group_label(&name.drawn, tag, use_tags, font, name_w), name_ink));
     shown(&mut marks, &subject, "name", name.look);
     if f.look.is_missing() {
         let t = cx.shape(&f.drawn, st.share_font, Some((share_right - value_left).max(0.0)));

@@ -119,7 +119,14 @@ fn format_trait_item(name: &TextValue, date_kind: &Cell, date_hour: &Cell) -> Te
 }
 
 fn dossier(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, String> {
-    let picked = views::choices::one(options, beside, &COMMANDER_OPTION)?;
+    let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
+        views::Followed::Row(picked) => picked,
+        views::Followed::Absent(why) => {
+            let mut b = CardBuilder::new(hour, "Experience", Format::Integer);
+            b.empty(&why);
+            return b.build().map_err(|e| e.to_string());
+        }
+    };
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -417,7 +424,14 @@ fn project_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, hour:
     if !matches!(slice.window.base, Base::History { .. }) {
         return Err(NOT_HISTORY.to_owned());
     }
-    let picked = views::choices::one(options, beside, &COMMANDER_OPTION)?;
+    let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
+        views::Followed::Row(picked) => picked,
+        views::Followed::Absent(why) => {
+            let mut b = TimelineBuilder::new(hour, slice.window.first);
+            b.empty(Text::new(why.as_str()).map_err(|e| e.to_string())?);
+            return b.build().map_err(|e| e.to_string());
+        }
+    };
     let leader: u64 = picked.key.parse().map_err(|_| format!("Leader key {:?} is not a valid 64-bit reference", picked.key))?;
     let first = slice.window.first;
     let hour = hour.min(slice.through).max(first);
@@ -531,7 +545,13 @@ fn step_timeline(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
     let first = slice.window.first;
     let target = hour.min(slice.through).max(first);
     let base = model.hour;
-    let picked = views::choices::one(options, beside, &COMMANDER_OPTION)?;
+    let picked = match views::choices::one_followed(options, beside, &COMMANDER_OPTION)? {
+        views::Followed::Row(picked) => picked,
+        views::Followed::Absent(_) => {
+            *model = project_timeline(options, slice, beside, hour)?;
+            return Ok(());
+        }
+    };
     let (leader_name, portrait, sub) = timeline_heading(&picked);
     let same_heading = model.lanes.position(&RowKey::from("leader")).is_some_and(|pos| {
         model.lanes.cell(pos, L::Name.at()) == &Cell::Text(leader_name)

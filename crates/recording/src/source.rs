@@ -10,7 +10,7 @@ use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogR
 
 pub const YEAR: Hour = 8760;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Chunks {
     pub first: u32,
     pub end: u32,

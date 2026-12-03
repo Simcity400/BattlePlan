@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
-use crate::cell::ColumnKind;
+use crate::cell::{Cell, ColumnKind};
 use crate::directory::{
     AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, SummaryEntry, TableDir, YearPage, decode_run_list,
 };
 use crate::facts::{FACT_TABLE, FactTable};
 use crate::summary::SummaryBlock;
 use crate::envelope::{Extent, SectionKind, last_footer, open_section};
-use crate::epoch::{ChunkRange, Epoch};
+use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochSink, decode_parts_into};
 use crate::header::{HEADER_BYTES, check};
-use crate::ids::{Hour, RunId, year_of};
+use crate::ids::{Hour, Ordinal, RunId, year_of};
 use crate::keys::KeyMap;
 use crate::lexicon::Lexicon;
 use crate::log::{Amendments, LogRows};
@@ -144,6 +144,12 @@ impl RecordingFile {
     }
 
     pub fn epoch(&self, entry: &EpochEntry, chunks: ChunkRange) -> Result<Epoch, Refused> {
+        let mut build = EpochBuild::default();
+        self.epoch_into(entry, chunks, &mut build)?;
+        Ok(build.finish())
+    }
+
+    pub fn epoch_into<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
         let differs = || Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", entry.first));
         let mut raws = Vec::with_capacity(entry.parts.len());
         let mut after = entry.first;
@@ -155,18 +161,14 @@ impl RecordingFile {
             after = part.through;
         }
         let parts: Vec<&[u8]> = raws.iter().map(Vec::as_slice).collect();
-        let mut epoch = Epoch::decode_parts(&parts, chunks)?;
         let last_part = entry.parts.last().map_or(entry.first, |part| part.through);
-        let fits = epoch.first == entry.first
-            && epoch.last == last_part
-            && last_part <= entry.last
-            && epoch.keys() == entry.keys as usize
-            && epoch.changes.len() == entry.changes as usize;
+        let mut checked = Checked { sink, entry, first: None, keys: 0, changes: 0 };
+        decode_parts_into(&parts, chunks, &mut checked)?;
+        let fits = checked.first == Some(entry.first) && last_part <= entry.last && checked.keys == entry.keys as usize && checked.changes == entry.changes as usize;
         if !fits {
             return Err(differs());
         }
-        epoch.extend_to(entry.last);
-        Ok(epoch)
+        checked.sink.end(entry.last)
     }
 
     pub fn keys(&self, table: &TableDir) -> Result<KeyMap, Refused> {
@@ -199,5 +201,44 @@ impl RecordingFile {
             return Err(Refused::damaged("a log's amendments", format!("differ from their directory entry at hour {}", entry.first)));
         }
         Ok(amendments)
+    }
+}
+
+struct Checked<'s, S: EpochSink + ?Sized> {
+    sink: &'s mut S,
+    entry: &'s EpochEntry,
+    first: Option<Hour>,
+    keys: usize,
+    changes: usize,
+}
+
+impl<S: EpochSink + ?Sized> EpochSink for Checked<'_, S> {
+    fn begin(&mut self, kind: ColumnKind, first: Hour, through: Hour, keys: usize, changes: usize) -> Result<(), Refused> {
+        self.first = Some(first);
+        self.keys = keys;
+        self.changes = changes;
+        let total = (self.entry.changes as usize).max(changes);
+        self.sink.begin(kind, first, through, keys, total)
+    }
+
+    fn snapshot(&mut self, ordinal: Ordinal, cell: Cell<'_>) -> Result<(), Refused> {
+        self.sink.snapshot(ordinal, cell)
+    }
+
+    fn part(&mut self, after: Hour, through: Hour, changes: usize) -> Result<(), Refused> {
+        self.changes += changes;
+        self.sink.part(after, through, changes)
+    }
+
+    fn change(&mut self, hour: Hour, ordinal: Ordinal, cell: Cell<'_>) -> Result<(), Refused> {
+        self.sink.change(hour, ordinal, cell)
+    }
+
+    fn end(&mut self, last: Hour) -> Result<(), Refused> {
+        let last_part = self.entry.parts.last().map_or(self.entry.first, |part| part.through);
+        if last != last_part {
+            return Err(Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", self.entry.first)));
+        }
+        Ok(())
     }
 }

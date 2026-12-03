@@ -995,3 +995,37 @@ fn the_holders_table_lists_every_stretch_a_tag_held_a_slot_with_its_hours_and_ke
     let (states, _) = drive_gapped(&held, &crate::holders::DATASET, &unread, &[], 2, &[]);
     assert!(states[1].missing.as_deref().is_some_and(|why| why.contains("holder history was not read")), "with no holder history every hour is refused by name: {:?}", states[1].missing);
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48), failure_persistence: None, ..proptest::prelude::ProptestConfig::default() })]
+    #[test]
+    fn tenures_from_spans_equal_tenures_stepped(plan in crate::testing::plans()) {
+        let campaign = plan.write();
+        let stepped = crate::tenures::stepped::read(&campaign.recording, &campaign.stretches).expect("the hour walk reads the generated holders");
+        proptest::prop_assert_eq!(crate::tenures::Tenures::read(&campaign.recording, &campaign.stretches), crate::tenures::Tenures::new(stepped));
+    }
+}
+
+#[test]
+fn tenures_from_spans_cross_blocks_and_break_where_the_holders_were_not_recorded() {
+    let held = recording(3, |synthetic, hour| {
+        if (1000..1003).contains(&hour) {
+            synthetic.table::<TagHolderRow>(TableId::TagHolders, replay_journal::synthetic::Input::Unavailable { reason: "withheld for the test", read: false, sample: replay_journal::synthetic::Sample::FromReadBit }).unwrap();
+            return;
+        }
+        let mut rows = vec![holder("AAA", 1, if hour < 700 { 7 } else { 3 }, 70)];
+        if hour % 900 < 450 {
+            rows.push(holder("BBB", 2, 4, 20));
+        }
+        snapshot(synthetic, TableId::TagHolders, &rows);
+    });
+    let stretches = [(0, 0, 1500), (0, 1600, 2159)];
+    let tenures = crate::tenures::Tenures::read(&held, &stretches);
+    assert_eq!(tenures, crate::tenures::Tenures::new(crate::tenures::stepped::read(&held, &stretches).unwrap()), "the spans read what stepping every hour reads");
+    let spans: Vec<(&str, u32, i32, i32)> = tenures.list().iter().map(|t| (&*t.tag, t.slot, t.first, t.last)).collect();
+    assert_eq!(
+        spans,
+        [("BBB", 4, 0, 449), ("AAA", 7, 0, 699), ("AAA", 3, 700, 999), ("BBB", 4, 900, 999), ("AAA", 3, 1003, 1500), ("BBB", 4, 1003, 1349), ("AAA", 3, 1600, 2159), ("BBB", 4, 1800, 2159)],
+        "a tenure runs across blocks, breaks at the hours its holders were not recorded and at a gap between stretches"
+    );
+}

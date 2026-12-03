@@ -510,7 +510,7 @@ mod tests {
         assert!(matches!(cell(&states[0], "9001>9004", COL_PROGRESS), Cell::Value(Value::NotRecorded(r)) if r.as_str() == NO_AUTONOMY_ROW));
 
         assert!(matches!(cell(&states[1], "9001>9004", COL_PROGRESS), Cell::Value(Value::NotApplicable(r)) if r.as_str() == game_model::autonomy::NO_AUTONOMY_RANGE));
-        assert!(matches!(cell(&states[1], "9001>9004", COL_TIER), Cell::Text(TextValue::Partial { text, .. }) if text.as_str() == "syn_tier_unlisted"));
+        assert!(matches!(cell(&states[1], "9001>9004", COL_TIER), Cell::Text(TextValue::NotRecorded(r)) if r.as_str().contains("no localised name")));
 
         assert!(states[2].table.position(&RowKey::from("9001>9003")).is_none(), "subject expires at end_hour=2 with no Subjects edit");
 

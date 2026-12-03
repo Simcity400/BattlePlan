@@ -4,7 +4,7 @@ use crate::campaign::fixtures;
 use replay_journal::columnar_journal::Journal;
 use replay_data::{identity::{CaptureMode, SampleBoundary, Verification}, rows::{CampaignRow, ClockRow, TableId, TableRows}};
 use replay_capture_spool::spool::Record as Spooled;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const CAMPAIGN: &[u8; 36] = b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6";
 const SESSION: u64 = 7;
@@ -367,12 +367,12 @@ fn a_killed_writer_goes_on_from_its_newest_revision_to_the_unbroken_file() {
             taken.get() >= records
         }
     };
-    for (at, stops) in [vec![5], vec![300], vec![1_000, 37], vec![2_900], vec![2_950, 30, 11]].into_iter().enumerate() {
+    for (at, stops) in [vec![5], vec![300], vec![1_000, 37], vec![1_460], vec![1_490, 30, 11]].into_iter().enumerate() {
         let folder = Folder::new(&format!("killed-{at}"));
         fixtures::write_journal(&folder.journal(), 0, CAMPAIGN, &[records.clone()], true).unwrap();
         for stop in stops {
             let (writer, _, progress) = folder.write_until(0, &mut Deciding::everything(true), &after(stop));
-            assert_eq!(progress, Progress::Paused);
+            assert_eq!(progress, Progress::Paused, "killed at {at}: the writer stops after {stop} records");
             let committed_segment = writer.segments();
             drop(writer);
             assert!(

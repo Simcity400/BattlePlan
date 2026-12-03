@@ -31,6 +31,7 @@ const LOOK: TableLook = TableLook {
     ranked: false,
     absent: "The recording holds no reading for this production line at this hour.",
     missing: "The dataset holds no production line readings",
+    empty: "No production lines at this date.",
 };
 
 fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {
