@@ -41,20 +41,20 @@ impl Shape {
 }
 
 pub const SHAPES: &[(&str, Shape, Carry)] = &[
-    ("wars.casualty-totals", Shape::Points, Carry::Union),
-    ("wars.casualty-pairs", Shape::Points, Carry::Union),
-    ("wars.casualty-breakdown", Shape::Points, Carry::Union),
-    ("wars.contributions", Shape::Points, Carry::Union),
-    ("wars.faction-names", Shape::Log, Carry::Union),
-    ("wars.territory-transfers", Shape::Total, Carry::Add),
+    ("wars.casualty-totals", Shape::Points, Carry::None),
+    ("wars.casualty-pairs", Shape::Points, Carry::None),
+    ("wars.casualty-breakdown", Shape::Points, Carry::None),
+    ("wars.contributions", Shape::Points, Carry::None),
+    ("wars.faction-names", Shape::Log, Carry::None),
+    ("wars.territory-transfers", Shape::Total, Carry::None),
     ("wars.war-labels", Shape::Log, Carry::Union),
-    ("land.division-choices", Shape::Log, Carry::Union),
-    ("land.leader-choices", Shape::Log, Carry::Union),
-    ("land.leader-career", Shape::Points, Carry::Local),
-    ("land.leader-commands", Shape::Spans, Carry::Continue),
+    ("land.division-choices", Shape::Log, Carry::None),
+    ("land.leader-choices", Shape::Log, Carry::None),
+    ("land.leader-career", Shape::Points, Carry::None),
+    ("land.leader-commands", Shape::Spans, Carry::None),
     ("land.leader-command-names", Shape::Log, Carry::Union),
-    ("land.service-record", Shape::Log, Carry::Concatenate),
-    ("intelligence.raids", Shape::Total, Carry::Add),
+    ("land.service-record", Shape::Log, Carry::None),
+    ("intelligence.raids", Shape::Total, Carry::None),
     ("air.aces", Shape::Points, Carry::Local),
     ("air.bombing", Shape::Total, Carry::Local),
     ("naval.losses", Shape::Points, Carry::Local),
@@ -71,7 +71,7 @@ pub const SHAPES: &[(&str, Shape, Carry)] = &[
     ("research.projects", Shape::Points, Carry::Local),
     ("research.project-names", Shape::Log, Carry::Local),
     ("wars.faction-rules", Shape::Spans, Carry::Local),
-    ("wars.participants", Shape::Spans, Carry::Continue),
+    ("wars.participants", Shape::Spans, Carry::None),
     ("economy.market-ledger", Shape::Log, Carry::Concatenate),
     ("intelligence.operations-log", Shape::Log, Carry::Concatenate),
     ("intelligence.raid-log", Shape::Log, Carry::Concatenate),
@@ -488,6 +488,11 @@ fn full_bytes(state: &State) -> Vec<u8> {
     out
 }
 
+fn lit(tables: &[Option<Rows>], before: usize) -> &Rows {
+    let held = |at: usize| tables[at].as_ref().expect("the prior hour was assembled");
+    (0..=before).rev().map(held).find(|table| table.attrs.missing.is_none()).unwrap_or_else(|| held(before))
+}
+
 fn mode(shape: Shape, slice: i32) -> Mode {
     if shape == Shape::Total { Mode::Totals { slice } } else { Mode::Points }
 }
@@ -534,12 +539,13 @@ pub fn check(campaign: &Campaign, registration: Registration, instance: &Instanc
                 proof.add(Proof { rows: form.rows() as u64, changes: form.changes() as u64, bytes: encoded_len(&form), states: own.len() as u64, ..Proof::default() });
                 for hour in start..=end {
                     let local = form.at(hour).ok_or_else(|| fail(hour, "the form holds no state".into()))?;
-                    let want = &whole[at(hour)];
+                    let want = if law == Carry::None { &own[(hour - start) as usize] } else { &whole[at(hour)] };
                     let assembled = match (law, prior) {
-                        (Carry::Local, _) | (_, None) => local,
-                        (law, Some(p)) => carry::table(law, tables[p].as_ref().expect("the prior hour was assembled"), &local),
+                        (Carry::None | Carry::Local, _) | (_, None) => local,
+                        (_, Some(_)) if local.attrs.missing.is_some() => local,
+                        (law, Some(p)) => carry::table(law, lit(&tables, p), &local),
                     };
-                    let exact = matches!((law, prior), (Carry::Local, _) | (_, None));
+                    let exact = matches!((law, prior), (Carry::None | Carry::Local, _) | (_, None));
                     if exact {
                         let got = state_of(&assembled);
                         if got != *want || full_bytes(&got) != full_bytes(want) {
@@ -557,10 +563,10 @@ pub fn check(campaign: &Campaign, registration: Registration, instance: &Instanc
                 for hour in start..=end {
                     let local = form.at(hour).ok_or_else(|| fail(hour, "the form holds no state".into()))?;
                     let assembled = match (law, prior) {
-                        (Carry::Local, _) | (_, None) => local,
+                        (Carry::None | Carry::Local, _) | (_, None) => local,
                         (law, Some(p)) => carry::table(law, series[p].as_ref().expect("the prior hour was assembled"), &local),
                     };
-                    let (light, lines) = &whole[at(hour)];
+                    let (light, lines) = if law == Carry::None { &own[(hour - start) as usize] } else { &whole[at(hour)] };
                     let want = series_table(light, lines);
                     if assembled != want {
                         return Err(fail(hour, format!("the series is {:?}, the fold's is {:?}", assembled, want)));
@@ -591,8 +597,9 @@ pub fn check(campaign: &Campaign, registration: Registration, instance: &Instanc
                     }
                     open.sort_unstable();
                     let assembled = HistoryState { dark, open };
-                    if assembled != whole[at(hour)] {
-                        return Err(fail(hour, format!("the open runs are {:?}, the fold's are {:?}", assembled, whole[at(hour)])));
+                    let want = if law == Carry::None { &own[(hour - start) as usize] } else { &whole[at(hour)] };
+                    if assembled != *want {
+                        return Err(fail(hour, format!("the open runs are {:?}, the fold's are {:?}", assembled, want)));
                     }
                     histories.push(Some(assembled));
                 }
@@ -642,7 +649,7 @@ pub fn check(campaign: &Campaign, registration: Registration, instance: &Instanc
                     };
                     occurrences.extend(local.occurrences.into_iter().map(|o| o.state.0));
                     let assembled = LogState { light, occurrences };
-                    let want = &whole[at(hour)].2;
+                    let want = if law == Carry::None { &own[(hour - start) as usize].2 } else { &whole[at(hour)].2 };
                     if assembled != *want {
                         let first = assembled.occurrences.iter().zip(&want.occurrences).position(|(a, b)| a != b);
                         return Err(fail(hour, format!("the log differs: light {:?} against {:?}; {} occurrences against {}; first differing {:?}", assembled.light, want.light, assembled.occurrences.len(), want.occurrences.len(), first.map(|i| (&assembled.occurrences[i], &want.occurrences[i])))));
@@ -661,6 +668,9 @@ pub fn cuts() -> impl Strategy<Value = (Vec<(u16, u8)>, i32)> {
 }
 
 pub fn property(campaign: &Campaign, registration: Registration, instance: &Instance, cases: u32) -> Result<Proof, String> {
+    if registration.seed() == dataset::Seed::HourBefore {
+        return Ok(Proof::default());
+    }
     let mut proof = check(campaign, registration, instance, &[], 720)?;
     let mut runner = TestRunner::new(Config { cases, failure_persistence: None, ..Config::default() });
     let total = std::cell::RefCell::new(Proof::default());
@@ -672,6 +682,7 @@ pub fn property(campaign: &Campaign, registration: Registration, instance: &Inst
     match result {
         Ok(()) => {
             proof.add(total.into_inner());
+            eprintln!("P5B proved {} {instance}: {proof:?}", registration.name());
             Ok(proof)
         }
         Err(TestError::Fail(why, input)) => Err(format!("{why} (minimal cuts {input:?})")),

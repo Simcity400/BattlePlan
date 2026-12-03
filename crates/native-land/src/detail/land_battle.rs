@@ -1458,6 +1458,7 @@ mod tests {
 
         bake::testing::check_dataset(&campaign, reg, &inst, &[5, 11]).unwrap();
         bake::carried::check_dataset(&campaign, reg, &inst, &[5, 11]).unwrap();
+        bake::shapes::property(&campaign, reg, &inst, 16).unwrap();
         bake::testing::check_dataset(&bake::testing::fixed_campaign(), reg, &inst, &[50, 120]).unwrap();
     }
 }

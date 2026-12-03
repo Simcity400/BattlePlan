@@ -643,6 +643,7 @@ fn the_training_queue_is_a_function_of_the_recording_and_pinned() {
     let campaign = training_campaign();
     bake::testing::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance, &[3, 10]).unwrap();
+    bake::shapes::property(&campaign, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance, &[3, 10], 2, "7362 bytes ff4987ea18dc10d092e0f67b0010812607e48228cdac015ee344aace1068a40c");
 }

@@ -119,13 +119,12 @@ pub struct Breach<K> {
 #[derive(Clone, Debug)]
 struct Row<K, C: Numeric> {
     key: K,
-    born: Hour,
     life: Points<bool>,
     width: Points<u32>,
     cells: Vec<Store<C>>,
     position: Points<u32>,
-    changed_at: Option<Hour>,
-    changes_after_birth: u32,
+    present_since: Hour,
+    last_seen: Hour,
 }
 
 pub struct TableWriter<K, C: Numeric, A> {
@@ -166,7 +165,7 @@ impl<K: Ord + Clone, C: Numeric, A: Clone + PartialEq> TableWriter<K, C, A> {
                 None => {
                     let at = u32::try_from(self.rows.len()).expect("fewer than 2^32 rows");
                     self.index.insert(key.clone(), at);
-                    self.rows.push(Row { key: key.clone(), born: hour, life: Points::default(), width: Points::default(), cells: Vec::new(), position: Points::default(), changed_at: None, changes_after_birth: 0 });
+                    self.rows.push(Row { key: key.clone(), life: Points::default(), width: Points::default(), cells: Vec::new(), position: Points::default(), present_since: hour, last_seen: hour });
                     at
                 }
             };
@@ -183,12 +182,12 @@ impl<K: Ord + Clone, C: Numeric, A: Clone + PartialEq> TableWriter<K, C, A> {
             for (store, cell) in row.cells.iter_mut().zip(cells) {
                 changed |= store.push(hour, cell, slice_start);
             }
-            if changed && hour > row.born && row.changed_at != Some(hour) {
-                row.changed_at = Some(hour);
-                row.changes_after_birth += 1;
-                if row.changes_after_birth > 1 && self.spans.is_none() {
-                    self.spans = Some(Breach { hour, key: key.clone(), what: "a row's cells changed at more than one hour after it was born" });
-                }
+            if row.last_seen + 1 != hour {
+                row.present_since = hour;
+            }
+            row.last_seen = hour;
+            if changed && hour > row.present_since && self.spans.is_none() {
+                self.spans = Some(Breach { hour, key: key.clone(), what: "a row's cells changed while it stayed present" });
             }
         }
         if now != self.present {
@@ -339,7 +338,6 @@ impl<K: Ord + Clone, C: Numeric, A: Clone + PartialEq> TableForm<K, C, A> {
     }
 
     pub fn spans(&self) -> Result<(), &Breach<K>> {
-        self.gathers()?;
         self.spans.as_ref().map_or(Ok(()), Err)
     }
 

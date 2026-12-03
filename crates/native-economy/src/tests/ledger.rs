@@ -204,5 +204,6 @@ fn economy_market_ledger_holds_the_bakes_property_and_its_pin() {
     let registration = Registration::Stream(&DATASET);
     bake::testing::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
     bake::carried::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
+    bake::shapes::property(&campaign, registration, &instance(), 16).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance(), &[5, 12], 2, "5408 bytes 5b1d1659a42d2ae8c5148c1565c3a0afe5f3bb9d280a960a60b5bede14528ec9");
 }
