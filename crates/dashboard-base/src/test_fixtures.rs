@@ -306,6 +306,18 @@ pub fn recording_with_facts_frames(
     (path, options)
 }
 
+pub fn native_recording_with_facts(root: &std::path::Path, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let (options, identity) = game_folder(root, files);
+    let mut input = records(1, vec![source(1, 100, Some(1))]);
+    let Record::SessionStart(session) = &mut input[0] else {
+        unreachable!("a recording starts with its session")
+    };
+    session.identity = identity.clone();
+    let path = root.join("native.battleplan");
+    write_native_with_facts(&path, &options, &identity, CAMPAIGN, &[input], recorded_tables());
+    path
+}
+
 pub fn recording_with_facts_sessions(
     root: &std::path::Path,
     files: &[(&str, &str)],
