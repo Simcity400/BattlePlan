@@ -1115,3 +1115,67 @@ pub fn encode_part(kind: ColumnKind, after: Hour, through: Hour, run: &ChangeRun
     run.encode(through, &mut out);
     section(SectionKind::EpochPart, &out.bytes)
 }
+
+pub(crate) struct StoredRun {
+    pub(crate) kind: ColumnKind,
+    pub(crate) after: Hour,
+    pub(crate) through: Hour,
+    pub(crate) run: ChangeRun,
+}
+
+pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
+    let head = raw.first() == Some(&SectionKind::Epoch.tag());
+    let (kind, after, through, start, count) = if head {
+        let mut bytes = open_section(SectionKind::Epoch, raw)?;
+        let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
+        let first = bytes.hour()?;
+        let through = Hour::try_from(i64::from(first) + i64::from(bytes.varint_u32()?)).map_err(|_| Refused::damaged("an epoch", "ends out of range"))?;
+        bytes.count()?;
+        let count = bytes.count()?;
+        let snapshot = bytes.count()?;
+        bytes.raw(snapshot)?;
+        (kind, first, through, bytes.at(), count)
+    } else {
+        let mut bytes = open_section(SectionKind::EpochPart, raw)?;
+        let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
+        let after = bytes.hour()?;
+        let through = Hour::try_from(i64::from(after) + i64::from(bytes.varint_u32()?)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
+        let count = bytes.count()?;
+        (kind, after, through, bytes.at(), count)
+    };
+    let mut parsed = Run::default();
+    parsed.parse(raw, PartHead { start, after, through, count })?;
+    let mut deltas = Vec::with_capacity(count);
+    unpack_range(&raw[parsed.keys.clone()], parsed.key_width, 0..count, &mut deltas, |delta| delta);
+    let mut keys = Vec::with_capacity(count);
+    let mut at = 0;
+    for &(_, held) in &parsed.groups {
+        let mut key = 0u64;
+        for &delta in &deltas[at..at + held] {
+            key = key.saturating_add(delta);
+            keys.push(Ordinal::try_from(key).map_err(|_| Refused::damaged("an epoch's change run", "names a key out of range"))?);
+        }
+        at += held;
+    }
+    let plane = &raw[parsed.plane.clone()];
+    let states: Vec<u8> = if parsed.planed { (0..count).map(|at| (plane[at / 4] >> ((at % 4) * 2)) & 3).collect() } else { vec![VALUE; count] };
+    let numbered = states.iter().filter(|&&state| carries(state)).count();
+    let mut numbers = Vec::with_capacity(numbered);
+    let base = parsed.base;
+    unpack_range(&raw[parsed.numbers.clone()], parsed.number_width, 0..numbered, &mut numbers, |delta| base.wrapping_add(delta as i64));
+    let groups = parsed.groups.iter().map(|&(hour, held)| (hour, held as u32)).collect();
+    let marked = states.iter().any(|&state| state != VALUE);
+    let edits = Out { bytes: raw[parsed.edits..].to_vec() };
+    Ok(StoredRun { kind, after, through, run: ChangeRun { first: after, groups, keys, states, marked, numbers, edits } })
+}
+
+impl ChangeRun {
+    pub(crate) fn append(&mut self, later: ChangeRun) {
+        self.groups.extend(later.groups);
+        self.keys.extend(later.keys);
+        self.states.extend(later.states);
+        self.marked |= later.marked;
+        self.numbers.extend(later.numbers);
+        self.edits.bytes.extend(later.edits.bytes);
+    }
+}

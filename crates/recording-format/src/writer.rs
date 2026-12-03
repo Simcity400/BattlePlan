@@ -21,7 +21,7 @@ use crate::log::{AmendWriter, LogBlockWriter};
 use crate::read_at::Sink;
 use crate::standing::Standing;
 
-pub mod compact;
+pub mod cycle;
 mod resume;
 
 pub const LOG_BLOCK_ROWS: usize = 4_096;
