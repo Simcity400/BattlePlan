@@ -143,7 +143,7 @@ mod tests {
         holders.insert(1, vec![("ZZB".to_owned(), 0, 100)]);
         holders.insert(2, vec![("ZZA".to_owned(), 0, 100)]);
         holders.insert(3, vec![("ZZA".to_owned(), 0, 100)]);
-        let countries = Countries { holders, identities: Arc::new(identities) };
+        let countries = Countries { holders, identities: Arc::new(identities), idea_presets: Vec::new() };
         let list = countries.at(10);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].tag, "ZZA");
