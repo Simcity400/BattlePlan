@@ -1,5 +1,5 @@
 use super::{Report, complete};
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay_data::{Hour, rows::NavalResultSourceRow, rows::TableId, rows::tables};
 use replay_frame::{frame::DecodedFrame, frame::TableView};
 use std::{
@@ -13,7 +13,7 @@ const TABLES: [TableId; 3] = [
     TableId::NavalCombats,
 ];
 
-pub fn compare(replay: &Replay, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
+pub fn compare(replay: &Recording, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
     report.limitation(
         "recording self-check only: naval-result fill/merge/save retain no source-combat reference, fleet/task-force identity, start hour or duration. Text saves contain retained results and live combats, but no live reference for an ended combat, so they cannot certify the captured mapping or transient source identity. Complete consecutive branch reads certify observed new-result and result_hour transitions against events; results retired before a read and same-hour merges that leave result_hour unchanged are invisible to those checks. Callback context, hook counters and native probes still require the live run; no save difference is waived",
         "NavalResultSources",
@@ -43,10 +43,10 @@ pub fn compare(replay: &Replay, frame: &DecodedFrame, report: &mut Report) -> io
         .collect();
     blocks.sort_by_key(|block| block.first_hour);
     for block in blocks {
-        replay.visit_blocks(
+        replay.visit(
             &[block],
             &TABLES,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }

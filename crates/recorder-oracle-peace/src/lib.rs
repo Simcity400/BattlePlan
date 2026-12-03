@@ -5,7 +5,7 @@ use content_reader_save::Decimal;
 use content_reader_save::Save;
 use recorder_oracle_support::report::Report;
 use recorder_oracle_support::support::*;
-use replay::campaign::Replay;
+use replay::campaign::recorded::Recorded as Recording;
 use replay::campaign::SeekResult;
 use replay_data::BranchId;
 use replay_data::Hour;

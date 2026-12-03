@@ -292,6 +292,16 @@ impl Written {
     pub fn into_recorded(self) -> super::recorded::Recorded {
         self.recorded
     }
+
+    pub fn into_history(self) -> io::Result<super::CampaignHistory> {
+        self.recorded.into_history()
+    }
+
+    pub fn write_atomic(&self, path: &Path) -> io::Result<()> {
+        let temporary = path.with_extension("write.tmp");
+        std::fs::write(&temporary, &self.bytes)?;
+        std::fs::rename(&temporary, path)
+    }
 }
 
 impl std::ops::Deref for Written {
@@ -315,9 +325,20 @@ pub fn written(writers: Writers, campaign_id: Vec<u8>, segments: &[Vec<Record>])
     Ok(Written { recorded: super::recorded::Recorded::from_bytes(bytes.clone(), campaign_id)?, bytes })
 }
 
+pub fn written_recovered(writers: Writers, campaign_id: Vec<u8>, segments: &[(u32, Recovery<Record>)]) -> io::Result<Written> {
+    let mut ordered: Vec<_> = segments.iter().collect();
+    ordered.sort_unstable_by_key(|(number, _)| *number);
+    let records: Vec<Vec<Record>> = ordered.into_iter().map(|(_, recovery)| recovery.records.clone()).collect();
+    written(writers, campaign_id, &records)
+}
+
 impl super::recorded::Recorded {
     pub fn from_records(writers: Writers, campaign_id: Vec<u8>, segments: &[Vec<Record>]) -> io::Result<Self> {
         written(writers, campaign_id, segments).map(Written::into_recorded)
+    }
+
+    pub fn from_recovered(writers: Writers, campaign_id: Vec<u8>, segments: &[(u32, Recovery<Record>)]) -> io::Result<Self> {
+        written_recovered(writers, campaign_id, segments).map(Written::into_recorded)
     }
 }
 

@@ -476,7 +476,7 @@ fn compare_certified_history(
     Ok(count)
 }
 pub fn compare_events(
-    replay: &Replay,
+    replay: &Recording,
     frame: &DecodedFrame,
     saved: &Saved,
     report: &mut Report,
@@ -496,10 +496,10 @@ pub fn compare_events(
         .collect::<Vec<_>>();
     blocks.sort_by_key(|b| b.first_hour);
     for b in blocks {
-        replay.visit_blocks(
+        replay.visit(
             &[&b],
             &SELECTED,
-            |_, _, hour_frame| {
+            |_, hour_frame| {
             if hour_frame.hour > frame.hour {
                 return Ok(false);
             }
@@ -548,7 +548,7 @@ pub fn compare_events(
     Ok(())
 }
 
-pub fn compare_damage(replay: &Replay, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
+pub fn compare_damage(replay: &Recording, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
     const SELECTED: [TableId; 5] = [
         TableId::LandDivisionDamage,
         TableId::LandCombatResultObservers,
@@ -564,10 +564,10 @@ pub fn compare_damage(replay: &Replay, frame: &DecodedFrame, report: &mut Report
         .collect::<Vec<_>>();
     blocks.sort_by_key(|b| b.first_hour);
     for b in blocks {
-        replay.visit_blocks(
+        replay.visit(
             &[&b],
             &SELECTED,
-            |_, _, decoded| {
+            |_, decoded| {
                 if decoded.hour > frame.hour {
                     return Ok(false);
                 }
@@ -713,7 +713,7 @@ fn check_damage(recorded: &Recorded, report: &mut Report) {
 }
 
 pub fn compare_edges(
-    replay: &Replay,
+    replay: &Recording,
     frame: &DecodedFrame,
     killed: &BTreeMap<u64, i32>,
     report: &mut Report,
@@ -727,10 +727,10 @@ pub fn compare_edges(
         .collect::<Vec<_>>();
     blocks.sort_by_key(|b| b.first_hour);
     for b in blocks {
-        replay.visit_blocks(
+        replay.visit(
             &[&b],
             &SELECTED,
-            |_, _, decoded| {
+            |_, decoded| {
                 if decoded.hour > frame.hour {
                     return Ok(false);
                 }
