@@ -78,6 +78,7 @@ const TABLE_LOOK: TableLook = TableLook {
     ranked: true,
     absent: "The recording holds no battalion count for this country at this hour.",
     missing: "The dataset holds no battalion totals",
+    empty: "No countries have armies at this date.",
 };
 
 fn army_table(options: &Options, state: &State, population: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<Valid<TableModel>, String> {

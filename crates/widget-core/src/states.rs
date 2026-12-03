@@ -4,7 +4,7 @@ use std::hash::Hash;
 use scene_marks::{Key, Node, Point, Rect, RectStyle, Role, ShapedText};
 use scene_style::{RadiusRole, SpaceRole, TypeRole};
 
-use crate::body::{Body, EmptyReason, StateText};
+use crate::body::{Body, EmptyReason, NOTHING_RANKED, NOTHING_SHOWN, StateText};
 use crate::ctx::{Ctx, baseline};
 use crate::family::Skeleton;
 use crate::out::{Out, Pulse};
@@ -39,6 +39,23 @@ pub fn warning_marks<T: Hash + Clone>(family: &'static str, lines: &[(Rect, Shap
             None => out.node(node),
         };
     }
+}
+
+pub struct Nothing<'a> {
+    pub said: Option<&'a str>,
+    pub detail: Option<&'a str>,
+    pub ranked: bool,
+}
+
+pub fn nothing<T: Hash + Clone>(family: &'static str, hour: i32, said: &Nothing<'_>, warnings: (&[(Rect, ShapedText)], &[std::sync::Arc<str>]), body: Rect, cx: &Ctx<'_>, out: &mut Out<T>) {
+    out.clock(hour);
+    warning_marks(family, warnings.0, warnings.1, None, cx, out);
+    let top = warnings.0.last().map_or(body.y0, |(r, _)| r.y1);
+    let message = said.said.unwrap_or(if said.ranked { NOTHING_RANKED } else { NOTHING_SHOWN }).to_owned();
+    let partial = said.detail.is_some() || !warnings.1.is_empty();
+    let state = Body::Empty { reason: EmptyReason::Nothing { message: Some(message.clone()), partial } };
+    let text = StateText { title: Some(message), detail: said.detail.map(str::to_owned), ..StateText::default() };
+    marks(&state, &text, Skeleton::Rows, Rect::new(body.x0, top, body.x1, body.y1), cx, out);
 }
 
 pub fn opacity(body: &Body, cx: &Ctx<'_>) -> f32 {

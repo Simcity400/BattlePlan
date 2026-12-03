@@ -4,6 +4,7 @@ pub mod ctx;
 pub mod date;
 pub mod fact;
 pub mod family;
+pub mod fit;
 pub mod fixed;
 pub mod format;
 pub mod frame;

@@ -300,6 +300,10 @@ impl Labels {
         TextValue::NotRecorded(why)
     }
 
+    pub fn shared(&self, slot: u64) -> bool {
+        self.many.contains_key(&slot)
+    }
+
     pub fn vacant(&self, slot: u64) -> bool {
         matches!(self.kind, Kind::Countries | Kind::Holders) && self.why.is_none() && self.state.is_some() && !self.slots.contains_key(&slot) && !self.many.contains_key(&slot)
     }
@@ -357,5 +361,17 @@ impl Labels {
             return Some(format!("{}#{key}", self.tag_of(row)));
         }
         self.state.as_ref()?.table.rows().get(row).map(|r| r.key.as_str().to_owned())
+    }
+
+    pub fn tag(&self, key: u64) -> Option<String> {
+        if self.kind == Kind::Other || self.many.contains_key(&key) {
+            return None;
+        }
+        let row = *self.slots.get(&key)?;
+        let state = self.state.as_ref()?;
+        let t = &state.table;
+        let col = t.column(dataset::TAG.key)?;
+        let tag = t.cell(row, col).text().and_then(TextValue::text)?.as_str();
+        (!tag.is_empty()).then(|| tag.to_owned())
     }
 }

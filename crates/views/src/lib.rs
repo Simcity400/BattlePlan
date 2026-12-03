@@ -25,7 +25,7 @@ use widget_bars::{BarsModel, Bind};
 use widget_core::model::Valid;
 
 pub use dataset;
-pub use options::{Choices, Follow, OptionError, OptionKind, OptionSpec, OptionValue, Options, Unset};
+pub use options::{Choices, Follow, Followed, OptionError, OptionKind, OptionSpec, OptionValue, Options, Unset};
 pub use window::{Base, Gain, LogAsk, Scope, Slice, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

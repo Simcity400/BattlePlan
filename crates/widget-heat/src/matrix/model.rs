@@ -145,6 +145,7 @@ pub struct MatrixSpec {
     pub margin: Option<Margin>,
     pub own: Option<Arc<str>>,
     pub categories: Vec<Category>,
+    pub empty: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -383,7 +384,7 @@ impl MatrixBuilder {
         let cols = |keys: &[&str]| keys.iter().map(|k| Column::new(*k, *k)).collect::<Vec<_>>();
         Self {
             hour,
-            spec: MatrixSpec { scale, corner: None, wide: false, margin: None, own: None, categories: Vec::new() },
+            spec: MatrixSpec { scale, corner: None, wide: false, margin: None, own: None, categories: Vec::new(), empty: None },
             columns: Table::new(cols(HEAD_COLUMNS)),
             rows: Table::new(cols(ROW_COLUMNS)),
             pending: HashMap::new(),
@@ -417,6 +418,11 @@ impl MatrixBuilder {
 
     pub fn category(&mut self, category: Category) -> &mut Self {
         self.spec.categories.push(category);
+        self
+    }
+
+    pub fn empty(&mut self, message: &str) -> &mut Self {
+        self.spec.empty = Some(message.into());
         self
     }
 
@@ -528,6 +534,7 @@ impl Codec for MatrixSpec {
         });
         w.opt(&self.own, |w, s| w.str(s));
         w.list(&self.categories, |w, c| c.encode(w));
+        w.opt(&self.empty, |w, s| w.str(s));
     }
 
     fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
@@ -538,6 +545,7 @@ impl Codec for MatrixSpec {
             margin: r.opt(|r| Ok(Margin { header: r.str()?, format: Format::decode(r)? }))?,
             own: r.opt(Reader::str)?,
             categories: r.list(Category::decode)?,
+            empty: r.opt(Reader::str)?,
         })
     }
 }

@@ -55,10 +55,16 @@ pub fn flow(look: &FlowLook, state: &State, beside: &Beside<'_>, hour: i32) -> R
     let froms: BTreeSet<u64> = read.pairs.keys().map(|(from, _)| *from).collect();
     let tos: BTreeSet<u64> = read.pairs.keys().map(|(_, to)| *to).collect();
     for &end in &froms {
-        b.node(&format!("l:{end}"), Side::Left, who(&labels, end));
+        let node = b.node(&format!("l:{end}"), Side::Left, who(&labels, end));
+        if let Some(tag) = labels.tag(end).and_then(|t| widget_core::Text::new(t).ok()) {
+            node.country(TextValue::Known(tag));
+        }
     }
     for &end in &tos {
-        b.node(&format!("r:{end}"), Side::Right, who(&labels, end));
+        let node = b.node(&format!("r:{end}"), Side::Right, who(&labels, end));
+        if let Some(tag) = labels.tag(end).and_then(|t| widget_core::Text::new(t).ok()) {
+            node.country(TextValue::Known(tag));
+        }
     }
     for (&(from, to), &row) in &read.pairs {
         let mut edge = b.edge(&format!("l:{from}"), &format!("r:{to}"), amount(pairs::value(state, row, at, look.unread), &t.columns()[at].label));

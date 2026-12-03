@@ -8,7 +8,7 @@ use dataset::rows::{Population, count, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, State, TAG};
 use replay_data::rows::TableId;
 use widget_core::model::{Cell, Paint, RowKey};
-use widget_core::{Bound, Fixed, Text, TextValue, Value};
+use widget_core::{Fixed, Text, TextValue, Value};
 
 use crate::factions::{FACTION, columns, key, link, text};
 
@@ -259,10 +259,7 @@ impl FactionPools {
                         let name = match info.name_key {
                             Ok(Some(key)) => self.names.text(&key),
                             Ok(None) => self.names.text(&spelling),
-                            Err(why) => Text::new(spelling.as_str()).map_or_else(
-                                |_| TextValue::NotRecorded(reason(&why)),
-                                |text| TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
-                            ),
+                            Err(why) => TextValue::NotRecorded(reason(&why)),
                         };
                         let art = match info.icon {
                             Ok(Some(sprite)) => {
@@ -275,13 +272,7 @@ impl FactionPools {
                     }
                     Ok(None) => (self.names.text(&spelling), Cell::Empty),
                     Err(why) if why == NOT_OPENED => (self.names.text(&spelling), Cell::Empty),
-                    Err(why) => (
-                        Text::new(spelling.as_str()).map_or_else(
-                            |_| TextValue::NotRecorded(reason(&why)),
-                            |text| TextValue::Partial { text, reason: reason(&why), bound: Bound::Partial },
-                        ),
-                        Cell::Empty,
-                    ),
+                    Err(why) => (TextValue::NotRecorded(reason(&why)), Cell::Empty),
                 };
                 let name = reject_scripted(name, &format!("Doctrine {spelling}"));
                 [Cell::Text(name), Cell::Empty, art, Cell::Empty]

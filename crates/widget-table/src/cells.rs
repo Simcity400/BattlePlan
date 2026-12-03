@@ -109,14 +109,14 @@ impl CellCx<'_, '_> {
     }
 
     fn right_text(&mut self, right: f32, s: &str, role: TypeRole, ink: Color, room: f32) -> f32 {
-        let t = self.shape(s, role, Some(room.max(0.0)));
+        let t = self.cx.fit_label(s, role, room);
         let x = right - t.width;
         self.text_at(x, t, ink);
         x
     }
 
     fn left_text(&mut self, left: f32, s: &str, role: TypeRole, ink: Color, room: f32) -> f32 {
-        let t = self.shape(s, role, Some(room.max(0.0)));
+        let t = self.cx.fit_label(s, role, room);
         left + self.text_at(left, t, ink)
     }
 
@@ -489,7 +489,13 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     };
     let role = if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
     cc.shown(Field::Value, facts::shown(f));
-    let end = cc.left_text(x, &f.drawn, role, ink, right - x);
+    let tag = who.filter(|_| cc.col.country_who && !f.look.is_missing()).and_then(|who| crate::fit::country_tag(cc.model, cc.row, who));
+    let end = if tag.is_some() {
+        let t = cc.cx.fit_group_label(&f.drawn, tag, cc.col.use_tags, role, (right - x).max(0.0));
+        x + cc.text_at(x, t, ink)
+    } else {
+        cc.left_text(x, &f.drawn, role, ink, right - x)
+    };
     cc.partial_tab(f, end);
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
