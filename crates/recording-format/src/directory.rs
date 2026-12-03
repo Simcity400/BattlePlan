@@ -537,6 +537,7 @@ pub struct RunStart {
     pub reason: StartReason,
     pub join: Option<Join>,
     pub candidates: Vec<Candidate>,
+    pub branch: Option<u64>,
 }
 
 impl RunStart {
@@ -559,6 +560,13 @@ impl RunStart {
             out.zigzag(i64::from(candidate.hour));
             out.u8(candidate.evidence.tag());
         }
+        match self.branch {
+            None => out.u8(0),
+            Some(branch) => {
+                out.u8(1);
+                out.varint(branch);
+            }
+        }
     }
 
     fn read(bytes: &mut Bytes<'_>) -> Result<RunStart, Refused> {
@@ -573,7 +581,11 @@ impl RunStart {
         for _ in 0..count {
             candidates.push(Candidate { parent: RunId(bytes.varint_u32()?), hour: bytes.hour()?, evidence: Evidence::from_tag(bytes.u8()?)? });
         }
-        Ok(RunStart { first, reason, join, candidates })
+        let branch = match bytes.u8()? {
+            0 => None,
+            _ => Some(bytes.varint()?),
+        };
+        Ok(RunStart { first, reason, join, candidates, branch })
     }
 }
 

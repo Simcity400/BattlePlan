@@ -254,7 +254,7 @@ fn name_lost_hours(
         publication::create_unsaved_folder(replay_dir)
             .map_err(|error| failure(replay_dir, error))?;
         let path = publication::unsaved_path(replay_dir, campaign);
-        replay::campaign::live::create(&path, &records, mode).map_err(|error| failure(&path, error))?;
+        replay::campaign::live::create(&path, &records, mode, campaign.as_bytes()).map_err(|error| failure(&path, error))?;
         return Ok(Some(path));
     };
     let newest = Replay::open_newest(path).map_err(|error| failure(path, error))?;

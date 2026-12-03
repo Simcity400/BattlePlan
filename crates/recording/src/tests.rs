@@ -759,7 +759,7 @@ fn a_file_the_format_wrote_reads_back_through_the_reader_as_written() {
     writer.fact("names", 7, &[4, 5, 6]).expect("a raw fact pack");
     let candidates = vec![Candidate { parent: RunId(5), hour: 0, evidence: Written::Unconfirmed }];
     let index = {
-        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates, branch: None }).expect("a run begins");
         for text in texts {
             started.lexicon().id(text);
         }
@@ -914,7 +914,7 @@ fn hours_before_a_table_was_declared_count_absent_in_a_window() {
     let run = RunId(0);
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     {
-        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new() }).expect("a run begins");
+        let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
         for text in ["", "the game had none", "out of reach", "not visible"] {
             started.lexicon().id(text);
         }
