@@ -188,7 +188,7 @@ pub const NAMINGS: &[Naming] = &[
     naming("politics.decisions", None, DECISION, &[]),
     naming("politics.event-choices", None, EVENT, &[]),
     resolved(naming("production.construction-log", None, CONSTRUCTION, &[]), Some("building"), &["building", "building-art", "place"], native_production::construction_log::named),
-    naming("land.service-record", None, SERVICE, &[]),
+    resolved(naming("land.service-record", None, SERVICE, &[]), Some("title"), &["art", "title", "place"], native_land::service_record::named),
 ];
 
 pub fn naming_of(name: &str) -> Option<&'static Naming> {

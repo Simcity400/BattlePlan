@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
@@ -15,9 +16,9 @@ use game_model::division_career::{
 };
 use replay_data::rows::{DivisionEventRow, SunkShipEntry, TableId, TagHolderRow};
 use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
-use widget_core::{Text, TextValue, Value};
+use widget_core::{Art, Text, TextValue, Value};
 
-use crate::division_log::{CREATED_LABEL, PlaceTables, event_status, resolve_place};
+use crate::division_log::{CREATED_LABEL, PlaceTables, event_status, place_key, place_name, place_of_key, place_query};
 use crate::division_name;
 use crate::template;
 
@@ -186,9 +187,154 @@ pub struct ServiceRecord {
     emitted_history: Kept<u128, i32>,
     was_dark: bool,
     told: handover::Scalars,
+    keyed: Keyed,
 }
 
 const SCALARS: u8 = handover::OWN;
+const NONE: u8 = 0;
+const UNKNOWN: u8 = 1;
+const UNREAD: u8 = 2;
+const BATTLE_ENTRY: u8 = 0;
+const AWARD_ENTRY: u8 = 1;
+const CAREER_ENTRY: u8 = 2;
+const EVENT_ENTRY: u8 = 3;
+
+fn province_list(names: &Names, items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => match names.format("HISTORY_PROVINCE_LIST_TWO_ITEMS", &[("FIRST", Arg::Text(first)), ("SECOND", Arg::Text(second))]) {
+            Ok(Some(text)) => text,
+            _ => format!("{first}, {second}"),
+        },
+        _ => {
+            let sep = names.format("HISTORY_PROVINCE_LIST_TWO_PLUS_ITEMS_SEPARATOR", &[]).ok().flatten().unwrap_or_else(|| ", ".to_owned());
+            let last_sep = names.format("HISTORY_PROVINCE_LIST_TWO_PLUS_ITEMS_LATTER_SEPARATOR", &[]).ok().flatten().unwrap_or_else(|| ", ".to_owned());
+            let (final_item, preceding) = items.split_last().expect("at least three items");
+            format!("{}{}{}", preceding.join(&sep), last_sep, final_item)
+        }
+    }
+}
+
+fn number_key(value: i64) -> NameKey {
+    NameKey::Id(value as u64)
+}
+
+fn number_of(key: &NameKey) -> Option<i64> {
+    match key {
+        NameKey::Id(value) => Some(*value as i64),
+        _ => None,
+    }
+}
+
+fn career_title(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<TextValue> {
+    let [ship, kind, NameKey::Bytes(subject_bytes), NameKey::Bytes(custom_bytes), country, provinces, entry_hour, multiplier, medal_count, orders] = key.list() else { return None };
+    if let NameKey::Bytes(ship) = ship {
+        return Some(match std::str::from_utf8(ship).ok().and_then(|s| Text::new(s).ok()) {
+            Some(text) => TextValue::Known(text),
+            None => TextValue::NotRecorded(reason("Sunk ship name is not valid text")),
+        });
+    }
+    let kind = i32::try_from(number_of(kind)?).ok()?;
+    let raw_subject = match std::str::from_utf8(subject_bytes) {
+        Ok(s) => s,
+        Err(_) => return Some(TextValue::NotRecorded(reason("Entry subject is not UTF-8"))),
+    };
+    let subject = if raw_subject.is_empty() { String::new() } else { names.text(raw_subject).text().map_or_else(|| raw_subject.to_owned(), |t| t.as_str().to_owned()) };
+    if matches!(kind, HISTORY_OPERATION | HISTORY_OPERATION_EXCELLED) && !subject.is_empty() {
+        return Some(Text::new(subject).map_or_else(|_| TextValue::NotRecorded(reason("Entry subject is blank")), TextValue::Known));
+    }
+    let key_bytes = match history_event_key(kind, custom_bytes) {
+        Ok(bytes) => bytes,
+        Err(why) => return Some(TextValue::NotRecorded(reason(&why))),
+    };
+    let Ok(event_key) = std::str::from_utf8(key_bytes) else {
+        return Some(TextValue::NotRecorded(reason("Division history event key is not UTF-8")));
+    };
+    let country = match country {
+        NameKey::Code(NONE) => String::new(),
+        NameKey::Recorded(tag) => names.text(tag).text().map_or_else(|| tag.to_string(), |t| t.as_str().to_owned()),
+        _ => return Some(TextValue::NotRecorded(reason("The entry's country is not recorded"))),
+    };
+    let listed = match provinces {
+        NameKey::Recorded(why) => return Some(TextValue::NotRecorded(reason(&format!("History provinces are unreadable: {why}")))),
+        listed => listed.list(),
+    };
+    let mut prov_names = Vec::with_capacity(listed.len());
+    for entry in listed {
+        let [NameKey::Id(id), query] = entry.list() else { return None };
+        let resolved = place_name(place_of_key(query)?.as_ref(), names, definitions);
+        prov_names.push(resolved.text().map_or_else(|| format!("Province {id}"), |t| t.as_str().to_owned()));
+    }
+    let province = province_list(names, &prov_names);
+    let date = dotted_date(i32::try_from(number_of(entry_hour)?).ok()?);
+    let (multiplier, medal_count, orders) = (number_of(multiplier)?, i32::try_from(number_of(medal_count)?).ok()?, i32::try_from(number_of(orders)?).ok()?);
+    Some(names.text_with(
+        event_key,
+        &[
+            ("DATE", Arg::Text(&date)),
+            ("SUBJECT", Arg::Text(&subject)),
+            ("TARGET_COUNTRY", Arg::Text(&country)),
+            ("PROVINCE", Arg::Text(&province)),
+            ("VALUE", Arg::Fixed5(multiplier)),
+            ("AMOUNT", Arg::Int(medal_count)),
+            ("ORDERS", Arg::Int(orders)),
+        ],
+    ))
+}
+
+fn medal_cells(names: &Names, definitions: &Definitions, medal: &NameKey, definition: &NameKey) -> Option<(TextValue, Option<Art>)> {
+    let def_opt = match definition {
+        NameKey::Code(NONE) => None,
+        other => Some(i32::try_from(number_of(other)?).ok()?),
+    };
+    Some(match medal {
+        NameKey::Code(NONE) => (TextValue::NotRecorded(reason(NO_MEDAL_TOKEN)), None),
+        NameKey::Spelling(spelling) => {
+            let named = names.text(spelling);
+            let short = named.text().map_or(&**spelling, |t| t.as_str());
+            let art = division_name::resolve_medal_art(definitions, def_opt, spelling, short).ok();
+            (named, art)
+        }
+        NameKey::List(parts) => match parts.as_slice() {
+            [NameKey::Code(UNREAD), NameKey::Recorded(why)] => (TextValue::NotRecorded(reason(why)), None),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+fn entry_cells(names: &Names, definitions: &Definitions, key: &NameKey) -> Option<[Cell; 3]> {
+    let battle_art = || Cell::Art(dataset::art::sprite_frame(BATTLE_SPRITE, 0, BATTLE_TITLE));
+    let place = |query: &NameKey| -> Option<Cell> { Some(Cell::Text(place_name(place_of_key(query)?.as_ref(), names, definitions))) };
+    Some(match key.list() {
+        [NameKey::Code(BATTLE_ENTRY), query] => [battle_art(), Cell::Text(template::known(BATTLE_TITLE)), place(query)?],
+        [NameKey::Code(AWARD_ENTRY), medal, definition] => {
+            let (title, art) = medal_cells(names, definitions, medal, definition)?;
+            [art.map_or(Cell::Empty, Cell::Art), Cell::Text(title), Cell::Text(TextValue::NotApplicable(reason(NO_PLACE_FOR_AWARD)))]
+        }
+        [NameKey::Code(CAREER_ENTRY), title, first] => {
+            let place = match first {
+                NameKey::Code(UNKNOWN) => Cell::Text(TextValue::NotRecorded(reason(NO_PROVINCE))),
+                query => place(query)?,
+            };
+            [battle_art(), Cell::Text(career_title(names, definitions, title)?), place]
+        }
+        [NameKey::Code(EVENT_ENTRY), NameKey::Code(created), counter, query] => {
+            let art = match counter.list() {
+                [NameKey::Id(priority), NameKey::Bytes(unit), NameKey::Id(custom)] => template::counter(*priority as i64, unit, *custom as i64).map_or(Cell::Empty, Cell::Art),
+                _ => return None,
+            };
+            let title = if *created != 0 { template::known(CREATED_LABEL) } else { template::known("Division removed") };
+            [art, Cell::Text(title), place(query)?]
+        }
+        _ => return None,
+    })
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    Some(Named::Cells(entry_cells(&facts.names, &facts.definitions, key?)?.into()))
+}
 const PARTICIPATED: u8 = handover::OWN + 1;
 const EMITTED_HISTORY: u8 = handover::OWN + 2;
 
@@ -218,6 +364,7 @@ impl ServiceRecord {
             emitted_history: Kept::new(),
             was_dark: true,
             told: handover::Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -253,105 +400,39 @@ impl ServiceRecord {
         }
     }
 
-    fn province_list(&self, names: &[String]) -> Result<String, String> {
-        match names {
-            [] => Ok(String::new()),
-            [one] => Ok(one.clone()),
-            [first, second] => match self.names.format("HISTORY_PROVINCE_LIST_TWO_ITEMS", &[("FIRST", Arg::Text(first)), ("SECOND", Arg::Text(second))]) {
-                Ok(Some(text)) => Ok(text),
-                _ => Ok(format!("{first}, {second}")),
-            },
-            _ => {
-                let sep = self.names.format("HISTORY_PROVINCE_LIST_TWO_PLUS_ITEMS_SEPARATOR", &[]).ok().flatten().unwrap_or_else(|| ", ".to_owned());
-                let last_sep = self.names.format("HISTORY_PROVINCE_LIST_TWO_PLUS_ITEMS_LATTER_SEPARATOR", &[]).ok().flatten().unwrap_or_else(|| ", ".to_owned());
-                let (final_item, preceding) = names.split_last().expect("at least three items");
-                Ok(format!("{}{}{}", preceding.join(&sep), last_sep, final_item))
-            }
-        }
-    }
-
-    fn describe_career(&self, history: &In<'_>, slot: u32, links: &In<'_>, provinces: &In<'_>, province_names: &In<'_>, states: &In<'_>) -> TextValue {
-        if let Some(Ok(Some(ship))) = history.opaque::<Option<SunkShipEntry>>(self.fields.hist[13], slot) {
-            return match std::str::from_utf8(&ship.ship_name).ok().and_then(|s| Text::new(s).ok()) {
-                Some(text) => TextValue::Known(text),
-                None => TextValue::NotRecorded(reason("Sunk ship name is not valid text")),
-            };
-        }
+    fn career_key(&self, history: &In<'_>, slot: u32, links: &In<'_>, place_tables: &PlaceTables<'_>) -> NameKey {
+        let ship = match history.opaque::<Option<SunkShipEntry>>(self.fields.hist[13], slot) {
+            Some(Ok(Some(ship))) => NameKey::Bytes(ship.ship_name.as_slice().into()),
+            _ => NameKey::Code(NONE),
+        };
         let kind = history.number(self.fields.hist[3], slot).and_then(|v| i32::try_from(v).ok()).unwrap_or(-1);
-        let subject_bytes = history.text(self.fields.hist[1], slot).unwrap_or_default();
-        let raw_subject = match std::str::from_utf8(subject_bytes) {
-            Ok(s) => s,
-            Err(_) => return TextValue::NotRecorded(reason("Entry subject is not UTF-8")),
-        };
-        let subject = if raw_subject.is_empty() {
-            String::new()
-        } else {
-            self.names.text(raw_subject).text().map_or_else(|| raw_subject.to_owned(), |t| t.as_str().to_owned())
-        };
-        if matches!(kind, HISTORY_OPERATION | HISTORY_OPERATION_EXCELLED) && !subject.is_empty() {
-            return Text::new(subject).map_or_else(|_| TextValue::NotRecorded(reason("Entry subject is blank")), TextValue::Known);
-        }
-        let custom_bytes = history.text(self.fields.hist[2], slot).unwrap_or_default();
-        let key_bytes = match history_event_key(kind, custom_bytes) {
-            Ok(bytes) => bytes,
-            Err(why) => return TextValue::NotRecorded(reason(&why)),
-        };
-        let Ok(key) = std::str::from_utf8(key_bytes) else {
-            return TextValue::NotRecorded(reason("Division history event key is not UTF-8"));
-        };
         let target_raw = history.number(self.fields.hist[4], slot).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
         let country = if target_raw == 0 {
-            String::new()
+            NameKey::Code(NONE)
         } else if let Some(target_slot) = self.slot_of_country(target_raw, links)
             && let Some(tag) = self.tag_of_slot(target_slot)
         {
-            self.names.text(tag).text().map_or_else(|| tag.to_owned(), |t| t.as_str().to_owned())
+            NameKey::Recorded(Arc::from(tag))
         } else {
-            return TextValue::NotRecorded(reason("The entry's country is not recorded"));
+            NameKey::Code(UNKNOWN)
         };
-        let prov_ids = match history.u32s(self.fields.hist[12], slot) {
-            Some(Ok(list)) => list,
-            Some(Err(why)) => return TextValue::NotRecorded(reason(&format!("History provinces are unreadable: {why}"))),
-            None => Vec::new(),
+        let provinces = match history.u32s(self.fields.hist[12], slot) {
+            Some(Ok(list)) => NameKey::List(list.iter().map(|&id| NameKey::List(vec![NameKey::Id(u64::from(id)), place_key(place_query(Some(id), place_tables).as_ref())])).collect()),
+            Some(Err(why)) => NameKey::Recorded(Arc::from(why.to_string().as_str())),
+            None => NameKey::List(Vec::new()),
         };
-        let place_tables = PlaceTables {
-            holding: &self.holding,
-            links,
-            link_col: self.fields.link,
+        NameKey::List(vec![
+            ship,
+            number_key(i64::from(kind)),
+            NameKey::Bytes(history.text(self.fields.hist[1], slot).unwrap_or_default().into()),
+            NameKey::Bytes(history.text(self.fields.hist[2], slot).unwrap_or_default().into()),
+            country,
             provinces,
-            province_state_col: self.fields.province_state,
-            province_names,
-            province_name_col: self.fields.province_name,
-            states,
-            state_owner_country_col: self.fields.state_owner_country,
-            state_custom_col: self.fields.state_custom,
-            state_owner_col: self.fields.state_owner,
-        };
-        let prov_names: Vec<String> = prov_ids
-            .iter()
-            .map(|&id| {
-                let resolved = resolve_place(Some(id), &place_tables, &self.names, &self.definitions);
-                resolved.text().map_or_else(|| format!("Province {id}"), |t| t.as_str().to_owned())
-            })
-            .collect();
-        let province = self.province_list(&prov_names).unwrap_or_default();
-        let entry_hour = history.number(self.fields.hist[5], slot).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
-        let date = dotted_date(entry_hour);
-        let multiplier = history.number(self.fields.hist[10], slot).unwrap_or(0);
-        let medal_count = history.number(self.fields.hist[8], slot).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
-        let orders = history.number(self.fields.hist[11], slot).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
-        self.names.text_with(
-            key,
-            &[
-                ("DATE", Arg::Text(&date)),
-                ("SUBJECT", Arg::Text(&subject)),
-                ("TARGET_COUNTRY", Arg::Text(&country)),
-                ("PROVINCE", Arg::Text(&province)),
-                ("VALUE", Arg::Fixed5(multiplier)),
-                ("AMOUNT", Arg::Int(medal_count)),
-                ("ORDERS", Arg::Int(orders)),
-            ],
-        )
+            number_key(i64::from(history.number(self.fields.hist[5], slot).and_then(|v| i32::try_from(v).ok()).unwrap_or(0))),
+            number_key(history.number(self.fields.hist[10], slot).unwrap_or(0)),
+            number_key(i64::from(history.number(self.fields.hist[8], slot).and_then(|v| i32::try_from(v).ok()).unwrap_or(0))),
+            number_key(i64::from(history.number(self.fields.hist[11], slot).and_then(|v| i32::try_from(v).ok()).unwrap_or(0))),
+        ])
     }
 }
 
@@ -370,7 +451,12 @@ fn other_cell(slot: Option<u32>) -> Cell {
 }
 
 impl Stream for ServiceRecord {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.holding = Holding::default();
@@ -410,7 +496,9 @@ impl Stream for ServiceRecord {
         let rescan = self.was_dark;
         self.was_dark = false;
 
-        let mut pending: Vec<((i32, u8, u64, u128), Vec<(u8, u64)>, Vec<Cell>)> = Vec::new();
+        let mut pending: Vec<((i32, u8, u64, u128), Vec<(u8, u64)>, Vec<Cell>, NameKey)> = Vec::new();
+        let (names, definitions) = (Arc::clone(&self.names), Arc::clone(&self.definitions));
+        let named_cells = |key: &NameKey| entry_cells(&names, &definitions, key).unwrap_or([Cell::Empty, Cell::Empty, Cell::Empty]);
 
         let combat_keys: Vec<u128> = if rescan || (combats.whole && !combats.resumed) || combats.moved || (battles.whole && !battles.resumed) || battles.moved {
             combats.rows().into_iter().map(|(_, k)| k).collect()
@@ -454,7 +542,8 @@ impl Stream for ServiceRecord {
                 state_custom_col: self.fields.state_custom,
                 state_owner_col: self.fields.state_owner,
             };
-            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
+            let entry_key = NameKey::List(vec![NameKey::Code(BATTLE_ENTRY), place_key(place_query(province, &place_tables).as_ref())]);
+            let [art, title, place] = named_cells(&entry_key);
             let battle_key = LandBattleKey { combat: combat_id, start_hour, result_only_hour: None }.encode();
             for (col, other_slot) in [(self.fields.combat[1], att_other), (self.fields.combat[2], def_other)] {
                 let Some(Ok(participants)) = combats.u64s(col, combat_slot) else { continue };
@@ -467,17 +556,17 @@ impl Stream for ServiceRecord {
                     let cells = vec![
                         Cell::Key(RowKey::new(div_id.to_string())),
                         Cell::Text(template::known(KIND_BATTLE)),
-                        Cell::Art(dataset::art::sprite_frame(BATTLE_SPRITE, 0, BATTLE_TITLE)),
+                        art.clone(),
                         Cell::Int(i64::from(at.hour)),
-                        Cell::Text(template::known(BATTLE_TITLE)),
+                        title.clone(),
                         Cell::Text(template::known(STATUS_TOOK_PART)),
                         slot_cell(owner_slot, NO_OWNER),
                         other_cell(other_slot),
-                        Cell::Text(place.clone()),
+                        place.clone(),
                         Cell::Key(RowKey::new(battle_key.clone())),
                     ];
                     let index = vec![(DIVISION as u8, div_id), (KIND as u8, div_id)];
-                    pending.push(((at.hour, 1, div_id, combat_key), index, cells));
+                    pending.push(((at.hour, 1, div_id, combat_key), index, cells, entry_key.clone()));
                 }
             }
         }
@@ -525,34 +614,31 @@ impl Stream for ServiceRecord {
             if is_award {
                 let token_opt = history.number(self.fields.hist[6], slot).and_then(|v| i32::try_from(v).ok());
                 let def_opt = history.number(self.fields.hist[7], slot).and_then(|v| i32::try_from(v).ok());
-                let (title, art) = match token_opt {
+                let medal = match token_opt {
                     Some(token) => match template::literal(&lexical, self.fields.literal, token as u32) {
-                        Ok(spelling) => {
-                            let named = self.names.text(&spelling);
-                            let short = named.text().map_or(spelling.as_str(), |t| t.as_str());
-                            let art = division_name::resolve_medal_art(&self.definitions, def_opt, &spelling, short).ok();
-                            (named, art)
-                        }
-                        Err(why) => (TextValue::NotRecorded(reason(&why)), None),
+                        Ok(spelling) => NameKey::Spelling(Arc::from(spelling.as_str())),
+                        Err(why) => NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(why.as_str()))]),
                     },
-                    None => (TextValue::NotRecorded(reason(NO_MEDAL_TOKEN)), None),
+                    None => NameKey::Code(NONE),
                 };
+                let definition = def_opt.map_or(NameKey::Code(NONE), |def| number_key(i64::from(def)));
+                let entry_key = NameKey::List(vec![NameKey::Code(AWARD_ENTRY), medal, definition]);
+                let [art, title, place] = named_cells(&entry_key);
                 let cells = vec![
                     Cell::Key(RowKey::new(div_id.to_string())),
                     Cell::Text(template::known(KIND_AWARD)),
-                    art.map_or(Cell::Empty, Cell::Art),
+                    art,
                     Cell::Int(i64::from(date)),
-                    Cell::Text(title),
+                    title,
                     Cell::Text(status),
                     slot_cell(owner_slot, NO_OWNER),
                     other_cell(other_slot),
-                    Cell::Text(TextValue::NotApplicable(reason(NO_PLACE_FOR_AWARD))),
+                    place,
                     Cell::Empty,
                 ];
                 let index = vec![(DIVISION as u8, div_id), (ART as u8, div_id)];
-                pending.push(((date, 3, div_id, key), index, cells));
+                pending.push(((date, 3, div_id, key), index, cells, entry_key));
             } else {
-                let title = self.describe_career(&history, slot, &links, &provinces, &province_names, &states);
                 let first_province = history.u32s(self.fields.hist[12], slot).and_then(Result::ok).and_then(|list| list.first().copied()).filter(|&p| p != 0);
                 let place_tables = PlaceTables {
                     holding: &self.holding,
@@ -567,24 +653,27 @@ impl Stream for ServiceRecord {
                     state_custom_col: self.fields.state_custom,
                     state_owner_col: self.fields.state_owner,
                 };
-                let place = match first_province {
-                    Some(p) => resolve_place(Some(p), &place_tables, &self.names, &self.definitions),
-                    None => TextValue::NotRecorded(reason(NO_PROVINCE)),
+                let title_key = self.career_key(&history, slot, &links, &place_tables);
+                let first = match first_province {
+                    Some(p) => place_key(place_query(Some(p), &place_tables).as_ref()),
+                    None => NameKey::Code(UNKNOWN),
                 };
+                let entry_key = NameKey::List(vec![NameKey::Code(CAREER_ENTRY), title_key, first]);
+                let [art, title, place] = named_cells(&entry_key);
                 let cells = vec![
                     Cell::Key(RowKey::new(div_id.to_string())),
                     Cell::Text(template::known(KIND_CAREER)),
-                    Cell::Art(dataset::art::sprite_frame(BATTLE_SPRITE, 0, BATTLE_TITLE)),
+                    art,
                     Cell::Int(i64::from(date)),
-                    Cell::Text(title),
+                    title,
                     Cell::Text(status),
                     slot_cell(owner_slot, NO_OWNER),
                     other_cell(other_slot),
-                    Cell::Text(place),
+                    place,
                     Cell::Empty,
                 ];
                 let index = vec![(DIVISION as u8, div_id), (KIND as u8, div_id)];
-                pending.push(((date, 2, div_id, key), index, cells));
+                pending.push(((date, 2, div_id, key), index, cells, entry_key));
             }
         }
 
@@ -614,40 +703,37 @@ impl Stream for ServiceRecord {
                 state_custom_col: self.fields.state_custom,
                 state_owner_col: self.fields.state_owner,
             };
-            let place = resolve_place(province, &place_tables, &self.names, &self.definitions);
-            let counter = template::counter(
-                events.number(self.fields.event[5], slot).unwrap_or(0),
-                events.text(self.fields.event[7], slot).unwrap_or_default(),
-                events.number(self.fields.event[6], slot).unwrap_or(-1),
-            );
-            let (kind_label, title, status, order_group) = if created {
-                (KIND_CREATED, template::known(CREATED_LABEL), TextValue::NotApplicable(reason(NO_STATUS)), 0u8)
+            let counter = NameKey::List(vec![
+                number_key(events.number(self.fields.event[5], slot).unwrap_or(0)),
+                NameKey::Bytes(events.text(self.fields.event[7], slot).unwrap_or_default().into()),
+                number_key(events.number(self.fields.event[6], slot).unwrap_or(-1)),
+            ]);
+            let entry_key = NameKey::List(vec![NameKey::Code(EVENT_ENTRY), NameKey::Code(u8::from(created)), counter, place_key(place_query(province, &place_tables).as_ref())]);
+            let [art, title, place] = named_cells(&entry_key);
+            let (kind_label, status, order_group) = if created {
+                (KIND_CREATED, TextValue::NotApplicable(reason(NO_STATUS)), 0u8)
             } else {
-                (
-                    KIND_REMOVED,
-                    template::known("Division removed"),
-                    event_status(kind, events.number(self.fields.event[0], slot), events.number(self.fields.event[1], slot)),
-                    4u8,
-                )
+                (KIND_REMOVED, event_status(kind, events.number(self.fields.event[0], slot), events.number(self.fields.event[1], slot)), 4u8)
             };
             let cells = vec![
                 Cell::Key(RowKey::new(div_id.to_string())),
                 Cell::Text(template::known(kind_label)),
-                counter.map_or(Cell::Empty, Cell::Art),
+                art,
                 Cell::Int(i64::from(date)),
-                Cell::Text(title),
+                title,
                 Cell::Text(status),
                 slot_cell(owner_slot, NO_OWNER),
                 other_cell(killer_slot),
-                Cell::Text(place),
+                place,
                 Cell::Empty,
             ];
             let index = vec![(DIVISION as u8, div_id), (KIND as u8, div_id)];
-            pending.push(((date, order_group, div_id, key), index, cells));
+            pending.push(((date, order_group, div_id, key), index, cells, entry_key));
         }
 
-        pending.sort_by_key(|(sort_key, _, _)| *sort_key);
-        for (ordinal, (_, index, cells)) in pending.into_iter().enumerate() {
+        pending.sort_by_key(|(sort_key, ..)| *sort_key);
+        for (ordinal, (_, index, cells, entry_key)) in pending.into_iter().enumerate() {
+            self.keyed.set(&RowKey::new(ordinal.to_string()), entry_key);
             self.out.born_closed(Birth { id: ordinal as u64, index, cells, children: Vec::new() });
         }
     }
