@@ -1,3 +1,6 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
+
 use widget_core::model::{CodecError, Reader, Writer};
 
 use crate::stream::{Dark, Reading};
@@ -131,6 +134,227 @@ tuple_key!(A 0, B 1);
 tuple_key!(A 0, B 1, C 2);
 tuple_key!(A 0, B 1, C 2, D 3);
 tuple_key!(A 0, B 1, C 2, D 3, E 4);
+
+struct KeptTold<K, V> {
+    next: u64,
+    was: BTreeMap<K, Option<(u64, V)>>,
+}
+
+pub struct Kept<K, V> {
+    map: BTreeMap<K, (u64, V)>,
+    fresh: BTreeSet<K>,
+    next: u64,
+    told: Option<KeptTold<K, V>>,
+}
+
+impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Default for Kept<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
+    pub fn new() -> Self {
+        Self { map: BTreeMap::new(), fresh: BTreeSet::new(), next: 1, told: None }
+    }
+
+    fn touch(&mut self, key: K) {
+        if let Some(told) = &mut self.told {
+            told.was.entry(key).or_insert_with(|| self.map.get(&key).cloned());
+        }
+    }
+
+    pub fn get(&self, key: &K) -> Option<&V> {
+        self.map.get(key).map(|(_, value)| value)
+    }
+
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.map.contains_key(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> + '_ {
+        self.map.iter().map(|(key, (_, value))| (key, value))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &K> + '_ {
+        self.map.keys()
+    }
+
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+        self.touch(key);
+        match self.map.get_mut(&key) {
+            Some((_, held)) => Some(std::mem::replace(held, value)),
+            None => {
+                self.map.insert(key, (0, value));
+                self.fresh.insert(key);
+                None
+            }
+        }
+    }
+
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        if !self.map.contains_key(key) {
+            return None;
+        }
+        self.touch(*key);
+        self.map.get_mut(key).map(|(_, value)| value)
+    }
+
+    pub fn get_or_insert_with(&mut self, key: K, value: impl FnOnce() -> V) -> &mut V {
+        self.touch(key);
+        let fresh = &mut self.fresh;
+        &mut self
+            .map
+            .entry(key)
+            .or_insert_with(|| {
+                fresh.insert(key);
+                (0, value())
+            })
+            .1
+    }
+
+    pub fn remove(&mut self, key: &K) -> Option<V> {
+        if !self.map.contains_key(key) {
+            return None;
+        }
+        self.touch(*key);
+        self.fresh.remove(key);
+        self.map.remove(key).map(|(_, value)| value)
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
+        let gone: Vec<K> = self.map.iter().filter(|(key, (_, value))| !keep(key, value)).map(|(key, _)| *key).collect();
+        for key in gone {
+            self.remove(&key);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        let gone: Vec<K> = self.map.keys().copied().collect();
+        for key in gone {
+            self.remove(&key);
+        }
+    }
+
+    pub fn settle(&mut self) {
+        for key in std::mem::take(&mut self.fresh) {
+            if let Some((handle, _)) = self.map.get_mut(&key)
+                && *handle == 0
+            {
+                *handle = self.next;
+                self.next += 1;
+            }
+        }
+    }
+
+    fn record(key: &K, value: &V, put: &impl Fn(&V, &mut Writer)) -> Vec<u8> {
+        bytes(|w| {
+            key.put(w);
+            put(value, w);
+        })
+    }
+
+    pub fn export(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&V, &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        out(self::key(part, 0), bytes(|w| w.u64(self.next)).as_slice());
+        for (key, (handle, value)) in &self.map {
+            out(self::key(part, u128::from(*handle)), Self::record(key, value, &put).as_slice());
+        }
+        true
+    }
+
+    pub fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)], take: impl Fn(&mut Reader<'_>) -> Result<V, CodecError>) -> Result<(), String> {
+        if !self.map.is_empty() || self.next != 1 {
+            return Err("a kept map is handed over only into a freshly opened fold".to_owned());
+        }
+        let mut next = None;
+        let mut map = BTreeMap::new();
+        let mut handles = BTreeSet::new();
+        for (low, record) in of(records, part) {
+            if low == 0 {
+                if next.replace(read("map header", record, |r| r.u64())?).is_some() {
+                    return Err("the handed-over map holds two headers".to_owned());
+                }
+                continue;
+            }
+            let handle = u64::try_from(low).map_err(|_| format!("a handed-over entry's handle {low} is out of range"))?;
+            let (key, value) = read("map entry", record, |r| Ok((K::take(r)?, take(r)?)))?;
+            if !handles.insert(handle) || map.insert(key, (handle, value)).is_some() {
+                return Err(format!("the handed-over map holds entry {key:?} or handle {handle} twice"));
+            }
+        }
+        let next = next.ok_or_else(|| "the handed-over map holds no header".to_owned())?;
+        if handles.last().is_some_and(|&last| last >= next) {
+            return Err(format!("the handed-over map gives out handles up to {next}, and holds a later one"));
+        }
+        self.map = map;
+        self.next = next;
+        self.told = None;
+        Ok(())
+    }
+
+    pub fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&V, &mut Writer)) -> bool {
+        if !self.fresh.is_empty() {
+            return false;
+        }
+        let Some(told) = self.told.replace(KeptTold { next: self.next, was: BTreeMap::new() }) else {
+            return false;
+        };
+        if told.next != self.next {
+            out(self::key(part, 0), Some(bytes(|w| w.u64(self.next)).as_slice()));
+        }
+        for (key, was) in told.was {
+            let now = self.map.get(&key);
+            match (was, now) {
+                (Some((before, value)), Some((handle, held))) if before == *handle => {
+                    if value != *held {
+                        out(self::key(part, u128::from(*handle)), Some(Self::record(&key, held, &put).as_slice()));
+                    }
+                }
+                (was, now) => {
+                    if let Some((before, _)) = was {
+                        out(self::key(part, u128::from(before)), None);
+                    }
+                    if let Some((handle, held)) = now {
+                        out(self::key(part, u128::from(*handle)), Some(Self::record(&key, held, &put).as_slice()));
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+pub struct Scalars {
+    told: Option<Vec<u8>>,
+}
+
+impl Scalars {
+    pub fn import(&mut self) {
+        self.told = None;
+    }
+
+    pub fn changed(&mut self, key: u128, now: Vec<u8>, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let Some(was) = self.told.replace(now) else {
+            return false;
+        };
+        if let Some(now) = self.told.as_deref().filter(|now| *now != was.as_slice()) {
+            out(key, Some(now));
+        }
+        true
+    }
+}
 
 pub fn light(w: &mut Writer, light: &Light) {
     match light {
