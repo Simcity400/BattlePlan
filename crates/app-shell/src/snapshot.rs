@@ -106,6 +106,7 @@ pub fn snapshot(shell: &Shell) -> Value {
             "readersOpened": counts.readers_opened,
             "readersReleased": counts.readers_released,
             "readersDroppedStale": counts.readers_stale,
+            "recordingReaders": crate::native::readers_open(),
             "inFlight": shell.in_flight(),
         },
         "frames": { "drawn": counts.frames, "hidden": counts.hidden_turns, "idle": counts.idle_turns, "lastDrawnBecause": shell.because, "deviceLosses": counts.device_losses, "lastLoss": shell.last_lost, "lastFrameCpuNs": shell.frame_cpu_ns(), "threadCpuNs": crate::shell::cpu_now(), "seconds": shell.seconds() },
