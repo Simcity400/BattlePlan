@@ -1364,15 +1364,15 @@ impl Shell {
         let folders = self.app.folders();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         if let Some(set) = self.art.show(Some(set)) {
-            let (token, choices, cache, guard, revision, source, native) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision(), reader.source(), reader.native().is_some());
+            let (token, choices, cache, guard, revision, source, held) = (self.art.token(), reader.choices.clone(), self.folders.content_cache.clone(), self.guard(), reader.revision(), reader.source(), Arc::clone(reader));
             self.pool.run(move || {
                 let started = platform::meter::thread_cpu_ns();
                 let result = match (&set.game, &set.user, guard.check(&cache).err().or_else(|| crate::revision::follow(&set.recording, &revision).err())) {
                     (_, _, Some(why)) => Err(why),
-                    (Some(_), Some(_), None) if native => Err(crate::native::NO_ART.to_owned()),
-                    (Some(game), Some(user), None) => match source {
-                        Some(source) => crate::art::read_from(source, game, user, &cache),
-                        None => crate::art::read(&set.recording, &choices, game, user, &cache),
+                    (Some(game), Some(user), None) => match (held.native(), source) {
+                        (Some(native), _) => Ok(crate::art::read_native(native.recorded(), game, user, &cache)),
+                        (None, Some(source)) => crate::art::read_from(source, game, user, &cache),
+                        (None, None) => crate::art::read(&set.recording, &choices, game, user, &cache),
                     },
                     (_, _, None) => Err(crate::art::NO_GAME_FOLDER.to_owned()),
                 };

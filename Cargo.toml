@@ -148,6 +148,7 @@ replay-columnar = { path = "crates/replay-columnar" }
 replay-frame = { path = "crates/replay-frame" }
 recording = { path = "crates/recording" }
 recording-facts = { path = "crates/recording-facts" }
+recording-identities = { path = "crates/recording-identities" }
 replay-derive = { path = "crates/replay-derive" }
 replay-spool = { path = "crates/replay-spool" }
 replay-spool-derive = { path = "crates/replay-spool-derive" }
