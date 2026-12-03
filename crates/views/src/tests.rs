@@ -36,6 +36,10 @@ fn an_option_feeds_the_dataset_key_and_bad_values_are_refused_by_name() {
     assert_eq!(race.sources(&host).unwrap()[0].to_string(), "land.army?count=host");
     let owner = race.options(Vec::new()).unwrap();
     assert_eq!(race.sources(&owner).unwrap()[0].to_string(), "land.army?count=owner");
+    let Program::Bars(bind) = race.program else { panic!("the army race is a plain binding") };
+    assert_eq!(bind(&owner).label.as_deref(), Some("Fielded manpower"), "an unset measure is the recorded fielded manpower, as the old view chose it");
+    let lines = find("army-size", "lines").unwrap();
+    assert_eq!(lines.options(Vec::new()).unwrap().choice("measure"), "manpower", "the army lines start on fielded manpower too");
     assert!(matches!(race.options([("countFor".to_owned(), OptionValue::Choice(Arc::from("both")))]), Err(ViewError::Option(_))));
     assert!(matches!(race.options([("top".to_owned(), OptionValue::Count(Some(0)))]), Err(ViewError::Option(_))));
     assert!(matches!(race.options([("colour".to_owned(), OptionValue::Toggle(true))]), Err(ViewError::Option(_))));
