@@ -267,12 +267,6 @@ fn relink(index: &mut HashMap<u32, BTreeSet<u64>>, handle: u64, old: &[u32], new
     }
 }
 
-#[derive(Default)]
-struct Records {
-    reset: bool,
-    dirty: BTreeSet<u128>,
-}
-
 pub struct LeaderCareerFold {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -301,7 +295,7 @@ pub struct LeaderCareerFold {
     refused: bool,
     why: Option<String>,
     whole: bool,
-    records: Records,
+    records: BTreeSet<u128>,
 }
 
 impl LeaderCareerFold {
@@ -341,7 +335,7 @@ impl LeaderCareerFold {
             refused: false,
             why: None,
             whole: false,
-            records: Records { reset: true, dirty: BTreeSet::new() },
+            records: BTreeSet::new(),
         }
     }
 
@@ -422,7 +416,14 @@ impl LeaderCareerFold {
             None => self.service_starts.remove(&handle),
         };
         if was != start {
-            self.records.dirty.insert(LEADER_RECORD | u128::from(handle));
+            self.records.insert(LEADER_RECORD | u128::from(handle));
+        }
+    }
+
+    fn forget_starts(&mut self) {
+        let handles: Vec<u64> = self.service_starts.keys().copied().collect();
+        for handle in handles {
+            self.set_start(handle, None);
         }
     }
 
@@ -462,7 +463,7 @@ impl LeaderCareerFold {
     fn set_prior(&mut self, prior: PriorLeaders) {
         if self.prior != prior {
             self.prior = prior;
-            self.records.dirty.insert(HEADER);
+            self.records.insert(HEADER);
         }
     }
 
@@ -486,7 +487,7 @@ impl LeaderCareerFold {
             }
             if self.trait_dates.insert(date_key, next) != Some(next) {
                 dirty.insert(leader);
-                self.records.dirty.insert(LEADER_RECORD | u128::from(leader));
+                self.records.insert(LEADER_RECORD | u128::from(leader));
             }
         }
     }
@@ -694,7 +695,7 @@ impl LeaderCareerFold {
         self.refused = true;
         if self.why.as_deref() != Some(why) {
             self.why = Some(why.to_owned());
-            self.records.dirty.insert(HEADER);
+            self.records.insert(HEADER);
         }
     }
 
@@ -815,10 +816,7 @@ impl Fold for LeaderCareerFold {
             self.set_prior(PriorLeaders::Complete);
         } else {
             self.set_prior(prior_from_refusal(&leaders.refusal(TableId::UnitLeaders)));
-            if !self.service_starts.is_empty() {
-                self.service_starts.clear();
-                self.records.reset = true;
-            }
+            self.forget_starts();
             self.forget_leaders();
         }
 
@@ -927,7 +925,7 @@ impl Fold for LeaderCareerFold {
             self.shown.refuse(None);
             self.refused = false;
             self.why = None;
-            self.records.dirty.insert(HEADER);
+            self.records.insert(HEADER);
         }
         if all {
             dirty.extend(self.leaders.keys().copied());
@@ -949,12 +947,11 @@ impl Fold for LeaderCareerFold {
 
     fn gap(&mut self, why: &str) {
         self.set_prior(PriorLeaders::Gap);
-        self.service_starts.clear();
+        self.forget_starts();
         self.forget_leaders();
         self.traits.clear();
         self.training.clear();
         self.lexicon.forget();
-        self.records.reset = true;
         self.refuse(why);
     }
 
@@ -1007,20 +1004,19 @@ impl Fold for LeaderCareerFold {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.whole = true;
-        self.records = Records::default();
+        self.records.clear();
         Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        let shown = self.shown.changed(handover::SHOWN, out);
-        if std::mem::take(&mut self.records.reset) {
-            self.records.dirty.clear();
+        let records = std::mem::take(&mut self.records);
+        if !self.shown.changed(handover::SHOWN, out) {
             return false;
         }
-        for key in std::mem::take(&mut self.records.dirty) {
+        for key in records {
             let bytes = if key == HEADER { Some(self.header()) } else { self.leader_bytes(key as u64) };
             out(key, bytes.as_deref());
         }
-        shown
+        true
     }
 }
