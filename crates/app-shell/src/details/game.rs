@@ -968,7 +968,7 @@ fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::B
             b.rect(Key::of(("game focus", key(hit).0)), rect, &RectStyle::fill(Color::hex(0x000000).with_alpha(0.0)).stroke(chrome.focus_stroke, ink(chrome.focus_line)));
         }
     };
-    b.rect(Key::of("game panel"), Rect::new(0.0, 0.0, w, h), &RectStyle::fill(ink(ColourRole::GlassPanelFlat)).radius(pad).stroke(chrome.control_stroke, ink(ColourRole::HairlineStrong)));
+    super::panel(&mut b, Key::of("game panel"), Rect::new(0.0, 0.0, w, h), pad, chrome.control_stroke, tokens);
     b.rect(Key::of("game header"), Rect::new(0.0, 0.0, w, header), &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));
     let close = Rect::new(w - header, 0.0, w, header);
     let follow = Rect::new(close.x0 - pad - chrome.game_follow_width, pad / 2.0, close.x0 - pad, header - pad / 2.0);
@@ -1000,7 +1000,7 @@ fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::B
     let note = held.note().map(str::to_owned);
     if let (Some(note), None) = (&note, shown) {
         let shaped = text.shape(note, &body_style, Some((body.width() - 2.0 * pad).max(0.0)));
-        b.text(key(Hit::Body), Point::new(body.x0 + (body.width() - shaped.width) / 2.0, widget_core::ctx::baseline(body.y0, body.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
+        b.text(key(Hit::Body).child("note"), Point::new(body.x0 + (body.width() - shaped.width) / 2.0, widget_core::ctx::baseline(body.y0, body.height(), &shaped)), &shaped, ink(ColourRole::TextSecondary));
     }
     hits.push((body, Hit::Body));
     nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: WINDOW.to_owned(), value: note.filter(|_| shown.is_none()), bounds: body });
