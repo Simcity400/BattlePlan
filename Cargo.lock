@@ -4327,6 +4327,7 @@ dependencies = [
  "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-localisation",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-script",
