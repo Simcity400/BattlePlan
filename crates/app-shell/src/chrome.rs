@@ -62,7 +62,6 @@ pub const MODS: &str = "Mods";
 pub const ART: &str = "Art";
 pub const RECORDED_WITH: &str = "Recorded with";
 pub const OLDER_RECORDING: &str = "Older recording";
-pub const SHOWN_NAMES: usize = 5;
 pub const OPEN_FOLDER_SETTINGS: &str = "Open folder settings";
 pub const SETUP_NOTE: &str = "Choose your game folders to see flags and art";
 
@@ -1902,27 +1901,28 @@ pub fn unheld_title(group: &unheld::Group) -> String {
     format!("{title} · {values} values")
 }
 
-pub fn shown_names(names: &[String]) -> Vec<String> {
-    let mut shown: Vec<String> = names.iter().take(SHOWN_NAMES).cloned().collect();
-    if names.len() > SHOWN_NAMES {
-        shown.push(format!("+{}", names.len() - SHOWN_NAMES));
+pub fn shown_names(names: &[String], limit: usize) -> Vec<String> {
+    let mut shown: Vec<String> = names.iter().take(limit).cloned().collect();
+    if names.len() > limit {
+        shown.push(format!("+{}", names.len() - limit));
     }
     shown
 }
 
-pub fn recorded_with_lines(with: &crate::io::RecordedWith) -> Vec<String> {
+pub fn recorded_with_lines(with: &crate::io::RecordedWith, limit: usize) -> Vec<String> {
     let mut lines = vec![format!("Game {}", with.game_version), format!("Format {}", with.format)];
     if !with.mods.is_empty() {
-        lines.push(format!("{MODS} · {}", shown_names(&with.mods).join(", ")));
+        lines.push(format!("{MODS} · {}", shown_names(&with.mods, limit).join(", ")));
     }
     if !with.dlc.is_empty() {
-        lines.push(format!("DLC · {}", shown_names(&with.dlc).join(", ")));
+        lines.push(format!("DLC · {}", shown_names(&with.dlc, limit).join(", ")));
     }
     lines
 }
 
 fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice], reader: Option<&crate::io::Reader>) {
     let groups = detail_groups(notices);
+    let limit = kit.c.recording_details_names_count as usize;
     let count = groups.iter().map(|(_, lines)| lines.len()).sum::<usize>() + reader.map_or(0, |reader| reader.unheld.len());
     let label = format!("{RECORDING_DETAILS} · {count}");
     let heading = |ui: &mut egui::Ui, text: String| {
@@ -1948,14 +1948,14 @@ fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice], reader: O
                     Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
                     None => data.clone(),
                 }).collect();
-                for name in shown_names(&names) {
+                for name in shown_names(&names, limit) {
                     line(ui, &format!("  {name}"));
                 }
             }
         }
         if let Some(with) = reader.and_then(crate::io::Reader::recorded_with) {
             heading(ui, RECORDED_WITH.to_owned());
-            for text in recorded_with_lines(&with) {
+            for text in recorded_with_lines(&with, limit) {
                 line(ui, &text);
             }
         }
@@ -2228,9 +2228,9 @@ mod tests {
         assert_eq!(unheld_title(&group(Some(unheld::Cause::Dlc { name: "Naval pack".into() }), &["Ships"])), "Requires Naval pack · 1 values");
         assert_eq!(unheld_title(&group(None, &["Men", "Casualties"])), "the stored layout is unread · 2 values");
         let names: Vec<String> = (0..8).map(|at| format!("Data {at}")).collect();
-        assert_eq!(shown_names(&names), ["Data 0", "Data 1", "Data 2", "Data 3", "Data 4", "+3"]);
+        assert_eq!(shown_names(&names, 5), ["Data 0", "Data 1", "Data 2", "Data 3", "Data 4", "+3"]);
         let with = crate::io::RecordedWith { game_version: "v1".into(), format: 42, mods: vec!["Overhaul".into()], dlc: Vec::new() };
-        assert_eq!(recorded_with_lines(&with), ["Game v1", "Format 42", "Mods · Overhaul"]);
+        assert_eq!(recorded_with_lines(&with, 5), ["Game v1", "Format 42", "Mods · Overhaul"]);
     }
 
     #[test]
