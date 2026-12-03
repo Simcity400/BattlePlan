@@ -788,7 +788,7 @@ mod tests {
         drop(held);
         let Ok(Claimed::Owner(owner)) = endpoint.clone().claim(&config) else { panic!("the lock owner replaces the stale socket") };
         let arrivals = owner.serve();
-        let Ok(Claimed::Running(second)) = endpoint.clone().claim(&config) else { panic!("the replaced socket listens") };
+        let Ok(Claimed::Running(second)) = endpoint.claim(&config) else { panic!("the replaced socket listens") };
         second.hand_off(&Arrival::Activate, ACKNOWLEDGE_WITHIN).unwrap();
         assert_eq!(arrivals.take(), [Arrival::Activate]);
         drop(arrivals);
