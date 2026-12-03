@@ -52,7 +52,7 @@ fn item_r4_4_the_picture_check_expects_the_choose_body_when_no_country_is_chosen
     let mut missing = State::default();
     missing.missing = Some("the hour is not recorded".into());
     for state in [State::default(), missing] {
-        crate::pictures::expect(&mut direct, view, &options, &state, 0);
+        crate::pictures::expect(&mut direct, view, &options, &state, &views::Beside::NONE, 0);
         assert_eq!(*direct.body(), Body::Choose { choice: Choice::Country { prompt: Some("Choose a country to see its factories".into()) } }, "missing {:?}", state.missing);
     }
 }

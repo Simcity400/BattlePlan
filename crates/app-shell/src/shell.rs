@@ -1020,6 +1020,10 @@ impl Shell {
         let sample = self.app.sample();
         let location = self.app.location();
         self.battles_pass(dt);
+        let borrow = self.battles.borrow_map();
+        if borrow != self.app.map_borrowed() {
+            self.drain([AppEvent::MapBorrowed(borrow)].into());
+        }
         self.hover_reads_pass();
         let lend = if self.details_shown() { self.battles.lend(self.app.details()) } else { None };
         if location == Location::Map || lend.is_some() {
@@ -2776,7 +2780,7 @@ impl Shell {
         }
         match self.app.location() {
             Location::Map if self.map.is_open() => Surface::Map(0),
-            Location::Analytics if crate::arrange::editing(&self.app).is_some() => Surface::Chrome,
+            Location::Analytics if crate::arrange::editing(&self.app).is_some() || self.dashboard.widgets().is_empty() => Surface::Chrome,
             Location::Analytics if self.app.campaigns().shown().is_some() => {
                 let px = [at.x * self.pixels_per_point, at.y * self.pixels_per_point];
                 self.dashboard.widget_at(px).and_then(|index| self.dashboard.widgets().get(index)).map_or(Surface::Dashboard, |widget| Surface::Widget(widget.placement))
@@ -3430,10 +3434,10 @@ impl Shell {
                 None => queue.push_back(AppEvent::Header(role, app_state::country::HeaderEvent::Resolved { token, holder: None })),
             },
             AppEffect::Header(_, HeaderEffect::Dropped { .. }) => {}
-            AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing }) => {
+            AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
                 let folders = self.map_folders();
                 let source = self.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins)).and_then(|reader| reader.replay());
-                let made = self.map.create(surface, (token, generation), camera, &showing, source, &self.gpu.map, self.gpu.format, &folders);
+                let made = self.map.create(surface, (token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, &folders);
                 queue.push_back(AppEvent::Map(surface, match made {
                     Ok(()) => MapEvent::Created { token },
                     Err(why) => MapEvent::NotCreated { token, why },

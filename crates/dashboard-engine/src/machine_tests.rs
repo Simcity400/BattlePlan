@@ -596,7 +596,7 @@ impl Run {
 
     fn bars(&self, widget: usize, content: &Content, hour: i32) -> Result<widget_core::model::Valid<widget_bars::BarsModel>, String> {
         let (view, options) = &self.views[widget];
-        model(&BuiltProgram::of(view, options), options, content.table().ok_or("a bars widget reads a table")?, hour)
+        model(&BuiltProgram::of(view, options), options, content.table().ok_or("a bars widget reads a table")?, &views::Beside::NONE, hour)
     }
 
     fn refusal(&self, widget: usize, content: &Content, hour: i32) -> Option<String> {

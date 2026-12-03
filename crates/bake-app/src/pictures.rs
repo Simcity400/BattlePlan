@@ -48,12 +48,12 @@ pub(crate) fn reference(view: &View, rect: Rect) -> Panel<Bars> {
     Panel::<Bars>::new(expected_frame(view), expected_subject(view), (rect.width(), rect.height()))
 }
 
-pub(crate) fn expect(direct: &mut Panel<Bars>, view: &View, options: &Options, state: &State, hour: i32) {
+pub(crate) fn expect(direct: &mut Panel<Bars>, view: &View, options: &Options, state: &State, beside: &views::Beside<'_>, hour: i32) {
     if let Some(choose) = view.unbound(options) {
         direct.set_body(Body::Choose { choice: Choice::Country { prompt: Some(choose.prompt.to_owned()) } });
         return;
     }
-    let body = match (&state.missing, dashboard_engine::model(&BuiltProgram::of(view, options), options, state, hour)) {
+    let body = match (&state.missing, dashboard_engine::model(&BuiltProgram::of(view, options), options, state, beside, hour)) {
         (Some(missing), _) => Body::NotRecorded { reason: Some(missing.to_string()), span: None },
         (None, Ok(model)) => {
             direct.set_model(model, None);
@@ -139,11 +139,19 @@ pub(crate) fn pictures_in(opened: &Opened, cache: &Cache, candidates: &[&'static
         page.update(&cx, &clock, 0.0, Fades::NONE, |_, _| {});
         for (w, view) in all.iter().enumerate() {
             let options = options(view, country.clone())?;
-            let source = view.sources(&options).map_err(|e| io::Error::other(e.to_string()))?.remove(0);
-            let state = &fresh[&source];
+            let mut sources = view.sources(&options).map_err(|e| io::Error::other(e.to_string()))?;
+            let state = &fresh[&sources.remove(0)];
+            let sides: Vec<views::Side> = sources
+                .iter()
+                .map(|instance| {
+                    let side = &fresh[instance];
+                    side.missing.as_ref().map_or_else(|| views::Side::Read(Arc::clone(side)), |why| views::Side::Without(Arc::clone(why)))
+                })
+                .collect();
+            let reads = view.sides();
             let shown = page.panel(w);
             let mut direct = reference(view, rect);
-            expect(&mut direct, view, &options, state, hour);
+            expect(&mut direct, view, &options, state, &views::Beside::new(&reads, &sides), hour);
             direct.rebuild(&cx, Fades::NONE);
             direct.pose(&cx, &widget_core::Clock::still(0.0));
             out.compared += 1;

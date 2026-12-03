@@ -295,8 +295,8 @@ impl BuiltProgram {
 
 const NOT_BARS: &str = "This view is not a bars view";
 
-pub fn model(built: &BuiltProgram, options: &Options, state: &State, hour: i32) -> Result<Valid<BarsModel>, String> {
-    projected(built, options, state, &dataset::rows::population(state), &Beside::NONE, hour)
+pub fn model(built: &BuiltProgram, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
+    projected(built, options, state, &dataset::rows::population(state), beside, hour)
 }
 
 fn projected(built: &BuiltProgram, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, String> {
