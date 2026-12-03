@@ -632,7 +632,7 @@ fn ribbon_ends_glide_between_readings_and_a_vanishing_ribbon_narrows_to_nothing(
     let bound = centred(partial(20), known(14), known(74));
     let bound_next = centred(partial(30), known(14), known(74));
     let d = draw_with(&kit, &bound, Some(&bound_next), &FlowState::default(), Rect::new(0.0, 0.0, 846.0, 360.0));
-    assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Band { edges, .. } if edges.from != edges.to)), "a partial ribbon keeps its extent until the reading switches");
+    assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().any(|m| matches!(m, Mark::Band { edges, .. } if edges.from != edges.to)), "a partial ribbon is a plain ribbon, so it glides as an exact one does");
     let unread_next = centred(unread(), known(14), known(74));
     let d = draw_with(&kit, &now, Some(&unread_next), &FlowState::default(), Rect::new(0.0, 0.0, 846.0, 360.0));
     assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Band { edges, .. } if edges.from != edges.to)), "a ribbon whose next reading is unread changes at the reading");
