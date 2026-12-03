@@ -12,6 +12,7 @@ const KEY: &str = "TAURI_SIGNING_PRIVATE_KEY";
 const PASSWORD: &str = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD";
 const USAGE: &str = "usage: battleplan-release-signer --version SEMVER --file PACKAGE --output SIGNATURE";
 const UNTRUSTED: &str = "signature from the BattlePlan release signer";
+const MINISIGN_SECRET_KEY_BYTES: usize = 158;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
@@ -77,6 +78,14 @@ fn sign_file(key: &str, password: String, file: &Path, version: &str, timestamp:
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .ok_or_else(|| format!("{KEY} is not base64-wrapped minisign text"))?;
+    let holds_secret_key = text
+        .lines()
+        .nth(1)
+        .and_then(|line| STANDARD.decode(line.trim()).ok())
+        .is_some_and(|bytes| bytes.len() == MINISIGN_SECRET_KEY_BYTES);
+    if !holds_secret_key {
+        return Err(format!("{KEY} does not hold a minisign secret key"));
+    }
     let secret = minisign::SecretKeyBox::from_string(&text)
         .map_err(|_| format!("{KEY} does not hold a minisign secret key"))?
         .into_secret_key(Some(password))
