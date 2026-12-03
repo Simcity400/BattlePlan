@@ -114,13 +114,14 @@ impl SeriesWriter {
 
     pub(crate) fn save(&self, w: &mut Writer) {
         crate::save::series(w, &self.replay, &self.light);
+        self.decoder.put(w);
     }
 
     pub(crate) fn load(&mut self, r: &mut widget_core::model::Reader<'_>) -> Result<(), widget_core::model::CodecError> {
         let (replay, light) = crate::save::series_of(r)?;
         self.replay = replay;
         self.light = light;
-        self.decoder = Decoder::default();
+        self.decoder = Decoder::take(r)?;
         Ok(())
     }
 }
@@ -167,11 +168,12 @@ impl HistoryWriter {
 
     pub(crate) fn save(&self, w: &mut Writer) {
         crate::save::declared(w, &self.declared);
+        self.decoder.put(w);
     }
 
     pub(crate) fn load(&mut self, r: &mut widget_core::model::Reader<'_>) -> Result<(), widget_core::model::CodecError> {
         self.declared = crate::save::declared_of(r)?;
-        self.decoder = Decoder::default();
+        self.decoder = Decoder::take(r)?;
         Ok(())
     }
 }

@@ -31,7 +31,7 @@ impl CarryWriter {
     }
 
     pub(crate) fn hour(&mut self, tables: &mut FormTables<'_>, records: Option<Vec<(u128, Vec<u8>)>>) {
-        let Some(records) = records else {
+        let Some(mut records) = records else {
             if !self.blind {
                 let reason = tables.lexicon().id(NO_STATE);
                 tables.state(self.table).standing(Standing::Withheld(reason));
@@ -39,6 +39,7 @@ impl CarryWriter {
             }
             return;
         };
+        records.sort_unstable_by_key(|&(key, _)| key);
         let table = tables.state(self.table);
         let mut now: HashMap<u128, u64> = HashMap::with_capacity(records.len());
         for (key, record) in &records {
@@ -57,7 +58,8 @@ impl CarryWriter {
         self.held = now;
     }
 
-    pub(crate) fn changed(&mut self, tables: &mut FormTables<'_>, changed: Vec<(u128, Option<Vec<u8>>)>) {
+    pub(crate) fn changed(&mut self, tables: &mut FormTables<'_>, mut changed: Vec<(u128, Option<Vec<u8>>)>) {
+        changed.sort_unstable_by_key(|&(key, _)| key);
         let table = tables.state(self.table);
         for (key, record) in changed {
             match record {

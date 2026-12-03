@@ -346,8 +346,12 @@ fn where_forms_differ(want: &[u8], got: &[u8]) -> String {
             if ta.standings != tb.standings {
                 return format!("{at}: run {run}, {title}: standings {:?} against {:?}", ta.standings, tb.standings);
             }
-            if a.keys(ta).expect("keys").keys() != b.keys(tb).expect("keys").keys() {
-                return format!("{at}: run {run}, {title}: the keys differ");
+            let (ka, kb) = (a.keys(ta).expect("keys"), b.keys(tb).expect("keys"));
+            if ka.keys() != kb.keys() {
+                let ordinal = ka.keys().iter().zip(kb.keys()).position(|(x, y)| x != y).unwrap_or(ka.keys().len().min(kb.keys().len()));
+                let (sa, sb): (BTreeSet<Key>, BTreeSet<Key>) = (ka.keys().iter().copied().collect(), kb.keys().iter().copied().collect());
+                let order = if sa == sb { "the same keys in another order" } else { "other keys" };
+                return format!("{at}: run {run}, {title}: {order}, first differing at ordinal {ordinal}: {:x?} against {:x?}", ka.keys().get(ordinal..).map(|keys| &keys[..keys.len().min(4)]), kb.keys().get(ordinal..).map(|keys| &keys[..keys.len().min(4)]));
             }
             for hour in da.start.first..=da.through {
                 if ta.log_blocks.is_empty() && ta.columns.len() > 1 {
@@ -470,10 +474,23 @@ proptest! {
 
     #[test]
     fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), seed in any::<u64>(), stop in 1usize..60) {
-        let unbroken = record(&plan, &covering(seed), Some((stop, false)), None);
-        let resumed = record(&plan, &covering(seed), Some((stop, true)), None);
-        prop_assert!(unbroken.bytes == resumed.bytes, "the forms written after a stop at hour {} differ from an unbroken run: {}", stop, where_forms_differ(&unbroken.bytes, &resumed.bytes));
+        stopped_and_loaded(&plan, seed, stop)?;
     }
+}
+
+fn stopped_and_loaded(plan: &Plan, seed: u64, stop: usize) -> Result<(), TestCaseError> {
+    let unbroken = record(plan, &covering(seed), Some((stop, false)), None);
+    let resumed = record(plan, &covering(seed), Some((stop, true)), None);
+    prop_assert!(unbroken.bytes == resumed.bytes, "the forms written after a stop at hour {} differ from an unbroken run: {}", stop, where_forms_differ(&unbroken.bytes, &resumed.bytes));
+    Ok(())
+}
+
+#[test]
+fn a_stop_and_a_load_continue_to_the_same_bytes_in_the_cases_of_seed_5528884836220772488() {
+    let config = ProptestConfig { cases: 16, failure_persistence: None, rng_seed: proptest::test_runner::RngSeed::Fixed(5_528_884_836_220_772_488), ..ProptestConfig::default() };
+    TestRunner::new(config)
+        .run(&(plans(), any::<u64>(), 1usize..60), |(plan, seed, stop)| stopped_and_loaded(&plan, seed, stop))
+        .unwrap_or_else(|why| panic!("{why}"));
 }
 
 #[test]
