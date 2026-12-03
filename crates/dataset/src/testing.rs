@@ -762,6 +762,7 @@ struct Generating {
     written: Option<(TableRows, Coverage)>,
     snapshotted: bool,
     scripted: bool,
+    added: bool,
     at: (u64, i32),
 }
 
@@ -791,7 +792,7 @@ impl Generating {
         let links = (0..kinds.len().min(64))
             .filter(|&field| linked && (names[field].iter().any(|word| LINK_WORDS.contains(word)) || (table == TableId::OperationCompletions && names[field] == ["id"])))
             .fold(0u64, |mask, field| mask | (1u64 << field));
-        Self { table, names, set, nullable, links, linked, late: LATE.contains(&table), blind: BLIND_EARLY.contains(&table), planned: 0, sunk: Vec::new(), log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false, scripted: scripted::SCRIPTED.contains(&table), at: (0, 0) }
+        Self { table, names, set, nullable, links, linked, late: LATE.contains(&table), blind: BLIND_EARLY.contains(&table), planned: 0, sunk: Vec::new(), log: is_log(table), rows: BTreeMap::new(), counter: 0, refusal: None, written: None, snapshotted: false, scripted: scripted::SCRIPTED.contains(&table), added: scripted::ADDED.contains(&table), at: (0, 0) }
     }
 
     fn field_value(&self, field: usize, kind: Kind, hour: i32, rng: &mut Rng) -> Val {
@@ -881,8 +882,10 @@ impl Generating {
             self.refusal = Some((Coverage::NotRecorded, 1));
             changed = true;
         }
-        if self.scripted {
+        if self.scripted || self.added {
             self.at = (seed, hour);
+        }
+        if self.scripted {
             return true;
         }
         if self.table == TableId::SunkShips {
@@ -953,10 +956,11 @@ impl Generating {
         }
         let keys: Vec<u128> = self.rows.keys().copied().collect();
         let values: Vec<&Vec<Val>> = self.rows.values().collect();
-        built(self.table, self.set, &keys, &values)
+        let rows = built(self.table, self.set, &keys, &values)
             .or_else(|_| built(self.table, self.set & !self.nullable, &keys, &values))
             .or_else(|_| built(self.table, 0, &keys, &values))
-            .unwrap_or_else(|_| TableRows::empty(self.table))
+            .unwrap_or_else(|_| TableRows::empty(self.table));
+        if self.added { scripted::added(rows, self.at.0, self.at.1) } else { rows }
     }
 }
 
@@ -995,7 +999,7 @@ impl Generated {
     fn write(&mut self, synthetic: &mut Synthetic, hour: i32, planned: bool) {
         for table in &mut self.tables {
             if planned {
-                let changed = table.evolve(self.seed, hour);
+                let changed = table.evolve(self.seed, hour) || table.added;
                 let coverage = table.refusal.map_or(Coverage::Complete, |(coverage, _)| coverage);
                 if changed || table.written.is_none() {
                     table.written = Some((table.rows(), coverage));

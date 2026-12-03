@@ -170,23 +170,26 @@ fn derived_command_fails_on_wrong_current_witness_and_incomplete_comparison() {
             _ => {}
         }
     }
-    let recording = root.join("test.battleplan");
-    let args = || {
+    let args = |recording: &std::path::Path| {
         vec![
             "derived".into(),
-            recording.clone().into_os_string(),
+            recording.as_os_str().to_owned(),
             "--game-dir".into(),
             game.clone().into_os_string(),
             "--user-dir".into(),
             user.clone().into_os_string(),
         ]
     };
-    for (bad_witness, missing_pass, bad_clock) in [
+    for (case, (bad_witness, missing_pass, bad_clock)) in [
         (false, false, false),
         (true, false, false),
         (false, true, false),
         (false, false, true),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let recording = root.join(format!("test-{case}.battleplan"));
         let mut records = records.clone();
         for record in &mut records {
             if let Record::Frame(frame) = record
@@ -216,7 +219,7 @@ fn derived_command_fails_on_wrong_current_witness_and_incomplete_comparison() {
             &[records],
         )
         .unwrap();
-        let outcome = crate::recording::command(args());
+        let outcome = crate::recording::command(args(&recording));
         if bad_witness || missing_pass || bad_clock {
             let error = outcome.unwrap_err();
             let expected = if bad_witness || bad_clock {

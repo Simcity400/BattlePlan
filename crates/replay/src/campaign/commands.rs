@@ -6,9 +6,10 @@ pub use replay_capture_spool::commands::{
 };
 use replay_data::identity::SessionStart;
 use replay_recording::{command_packet::Actor, control::ControlRecord};
-use std::{fmt::Write, io, path::Path};
+use std::{fmt::Write, io};
 
-pub fn open_path(path: &Path) -> io::Result<Recording> {
+#[cfg(any(test, feature = "recording"))]
+pub fn open_path(path: &std::path::Path) -> io::Result<Recording> {
     if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("battleplan")) {
         let recorded = super::recorded::Recorded::open_path(path)?;
         return Ok(Recording {

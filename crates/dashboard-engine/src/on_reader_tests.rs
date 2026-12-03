@@ -375,7 +375,7 @@ enum WindowToday {
 
 const PAGE: u32 = 5;
 
-const NEVER_GENERATED: [&str; 2] = ["politics.decisions", "politics.event-choices"];
+const NEVER_GENERATED: [&str; 0] = [];
 
 fn chart_scopes() -> [Scope; 2] {
     [Scope { trailing: None, px: 64, zoom: None, log: None }, Scope { trailing: Some(24), px: 16, zoom: None, log: None }]
