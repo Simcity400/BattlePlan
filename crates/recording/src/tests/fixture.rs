@@ -312,7 +312,7 @@ pub fn encode(points: &[Vec<(Hour, Cell<'static>)>], kind: Kind, first: Hour, la
         }
         let live = current.states.iter().filter(|&&state| state != ABSENT).count().max(1);
         if run.len() >= r * live || hour - opened + 1 >= ceiling || hour == last {
-            epochs.push(Epoch { first: opened, last: hour, through: hour, snapshot: snapshot.take().expect("an open epoch"), changes: std::mem::replace(&mut run, Changes::new(kind)) });
+            epochs.push(Epoch { first: opened, last: hour, snapshot: snapshot.take().expect("an open epoch"), changes: std::mem::replace(&mut run, Changes::new(kind)) });
             opened = hour + 1;
         }
     }
@@ -605,8 +605,8 @@ impl Source for Memory {
         Ok(self.pages.get(&(run, column, year)).cloned().unwrap_or_default())
     }
 
-    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, through: Hour) -> io::Result<Epoch> {
-        let _ = (chunks, through);
+    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch> {
+        let _ = chunks;
         let decoded = self.decodes.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some((ticks, step)) = &self.ticks {
             ticks.advance(*step);
