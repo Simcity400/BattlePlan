@@ -116,6 +116,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
         details: &[],
         aircraft: None,
         prepared: None,
+        recording: None,
     };
     chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true).acts
 }

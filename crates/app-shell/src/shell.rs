@@ -1161,6 +1161,7 @@ impl Shell {
             announcement: self.announcement.as_deref(),
             map_access: self.map.access().map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             details: &windows,
+            recording: self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role)).map(|reader| &**reader),
             aircraft: Some(aircraft_view),
             prepared: self.progress.as_ref().and_then(|(rec, branch, progress)| {
                 let (shown_rec, shown_branch) = self.app.campaigns().shown()?;
