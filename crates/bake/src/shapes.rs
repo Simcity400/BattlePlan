@@ -364,6 +364,15 @@ pub fn fold(campaign: &Campaign, registration: Registration, instance: &Instance
     }
 }
 
+pub fn chain_faults(campaign: &Campaign, registration: Registration, instance: &Instance, stretches: &[(u32, i32, i32)], hours: RangeInclusive<i32>) -> Vec<Option<String>> {
+    let mut faults = Vec::new();
+    feed(campaign, registration, instance, stretches, hours, |_, fold| {
+        fold.chain().take(&mut Vec::new());
+        faults.push(fold.chain().fault().map(str::to_owned));
+    });
+    faults
+}
+
 fn replay(kind: Kind, bytes: &[(i32, Vec<u8>)]) -> Hours {
     match kind {
         Kind::Series => {
