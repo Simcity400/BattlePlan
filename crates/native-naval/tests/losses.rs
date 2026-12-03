@@ -254,6 +254,7 @@ fn naval_losses_are_a_function_of_the_recording_and_pinned() {
     let instance = LOSSES.instance(LOSSES.defaults());
     check_dataset(&campaign, reg, &instance, &[3, 9]).unwrap();
     check_carried(&campaign, reg, &instance, &[3, 9]).unwrap();
+    bake::shapes::property(&campaign, reg, &instance, 16).unwrap();
     assert_pin(&campaign, reg, &instance, &[3, 9], 1, "12933 bytes 853e2a209d10a18fa9c2f0fc2dceabff73137fbd139ed00168c91e2423b4766c");
 }
 
@@ -456,6 +457,7 @@ fn naval_losses_month_mode_resets_at_calendar_month_and_clears_prior_retention_u
     let cuts = [2, 6];
     check_dataset(&campaign, reg, &month_instance, &cuts).unwrap();
     check_carried(&campaign, reg, &month_instance, &cuts).unwrap();
+    bake::shapes::property(&campaign, reg, &month_instance, 16).unwrap();
     assert_pin(&campaign, reg, &month_instance, &cuts, 1, "16793 bytes f81a6b507754e89077ba2493f1a887597fb265399141d944f474caae6b529c1e");
 }
 
@@ -660,6 +662,7 @@ fn naval_sunk_classes_canonicalises_orders_reconciles_and_projects_mix_in_runnin
     let cuts = [2, 6];
     check_dataset(&campaign, reg, &running_lost, &cuts).unwrap();
     check_carried(&campaign, reg, &running_lost, &cuts).unwrap();
+    bake::shapes::property(&campaign, reg, &running_lost, 16).unwrap();
     assert_pin(&campaign, reg, &running_lost, &cuts, 1, "19625 bytes 7bcb8123873c05005d4f3000f199d94dbd96089c6c1dcb74b8929d6eadee023d");
 }
 
@@ -671,6 +674,7 @@ fn naval_sunk_classes_month_is_carried_and_pinned() {
     let cuts = [2, 6];
     check_dataset(&campaign, reg, &month_lost, &cuts).unwrap();
     check_carried(&campaign, reg, &month_lost, &cuts).unwrap();
+    bake::shapes::property(&campaign, reg, &month_lost, 16).unwrap();
     assert_pin(&campaign, reg, &month_lost, &cuts, 1, "14649 bytes ae2560747f53d3955384d5090b3711b6478b974ac846a706655529694e0dcaa1");
 }
 

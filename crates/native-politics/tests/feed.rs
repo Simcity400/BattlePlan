@@ -589,6 +589,7 @@ fn politics_feed_derives_wars_capitulations_peace_factions_subjects_and_projects
 
     bake::testing::check_dataset(&camp, Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
     bake::carried::check_dataset(&camp, Registration::Stream(&DATASET), &instance, &[2, 4]).unwrap();
+    bake::shapes::property(&camp, Registration::Stream(&DATASET), &instance, 16).unwrap();
 }
 
 #[test]
@@ -855,5 +856,6 @@ fn politics_feed_holds_the_bakes_property_and_its_pin() {
     let instance = FEED_LOG.instance(FEED_LOG.defaults());
     bake::testing::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
     bake::carried::check_dataset(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11]).unwrap();
+    bake::shapes::property(&campaign, Registration::Stream(&DATASET), &instance, 16).unwrap();
     bake::testing::assert_pin(&campaign, Registration::Stream(&DATASET), &instance, &[4, 11], 1, "8142 bytes 2c65b6786bf7204aa6f6493f181ea4d2488e0d4a26bee46650ff81e3ec488bd3");
 }

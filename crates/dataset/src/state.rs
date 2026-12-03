@@ -5,6 +5,7 @@ use std::sync::Arc;
 use widget_core::model::{Cell, Codec, CodecError, Column, Model as _, Reader, Row, RowKey, Table, TableDelta, Writer};
 use widget_core::{Fixed, Reason, Value};
 
+use crate::handover::{self, StateKey};
 use crate::rows::Population;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -319,6 +320,57 @@ fn apply(state: &mut State, bytes: &[u8]) -> Result<(), CodecError> {
     Ok(())
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    pub reset: bool,
+    pub missing: bool,
+    pub population: bool,
+    pub removed: Vec<usize>,
+    pub inserted: Vec<usize>,
+    pub cells: Vec<(usize, usize)>,
+}
+
+pub fn changed(bytes: &[u8], width: usize) -> Result<Changed, CodecError> {
+    let mut r = Reader::new(bytes);
+    let flags = r.u8()?;
+    if flags & RESET != 0 {
+        return Ok(Changed { reset: true, ..Changed::default() });
+    }
+    let mut out = Changed { missing: flags & MISSING != 0, population: flags & POPULATION != 0, ..Changed::default() };
+    if out.missing {
+        r.opt(Reader::str)?;
+    }
+    if out.population {
+        take_population(&mut r)?;
+    }
+    let mut at = 0usize;
+    for _ in 0..r.usize()? {
+        at = at.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
+        out.removed.push(at);
+    }
+    let mut known = Vec::new();
+    let mut at = 0usize;
+    for _ in 0..r.usize()? {
+        at = at.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
+        take_row(&mut r, &mut known, width)?;
+        out.inserted.push(at);
+    }
+    let mut row = 0usize;
+    for _ in 0..r.usize()? {
+        row = row.checked_add(r.usize()?).ok_or(CodecError::BadNumber)?;
+        let column = r.usize()?;
+        let v = r.uv()?;
+        if v & 3 != 3 {
+            cell_from(v, &mut r, &mut known)?;
+        }
+        out.cells.push((row, column));
+    }
+    if !r.is_done() {
+        return Err(CodecError::BadNumber);
+    }
+    Ok(out)
+}
+
 fn settle(state: &mut State, missing: Option<Option<Arc<str>>>, population: Option<Population>) {
     if let Some(missing) = missing {
         state.missing = missing;
@@ -372,6 +424,7 @@ type Image = Option<(RowKey, Vec<Cell>)>;
 pub struct Shown<K> {
     state: State,
     ids: Vec<K>,
+    handles: Handles<K>,
     rows: BTreeMap<K, Image>,
     cells: Vec<(K, u32, Cell)>,
     missing: Option<Option<Arc<str>>>,
@@ -379,6 +432,55 @@ pub struct Shown<K> {
     reset: Option<Vec<Column>>,
     day: Day<K>,
     fault: Option<String>,
+}
+
+struct Handles<K> {
+    of: Vec<u64>,
+    next: u64,
+    told: Option<Told<K>>,
+}
+
+struct Told<K> {
+    set: BTreeSet<K>,
+    gone: Vec<u64>,
+    header: bool,
+    mark: u64,
+    faulted: bool,
+}
+
+impl<K: Ord + Copy> Handles<K> {
+    fn new() -> Self {
+        Self { of: Vec::new(), next: 1, told: None }
+    }
+
+    fn fresh(&mut self, count: usize) -> std::ops::Range<u64> {
+        let first = self.next;
+        self.next += count as u64;
+        if count > 0
+            && let Some(told) = &mut self.told
+        {
+            told.header = true;
+        }
+        first..self.next
+    }
+
+    fn set(&mut self, ids: impl IntoIterator<Item = K>) {
+        if let Some(told) = &mut self.told {
+            told.set.extend(ids);
+        }
+    }
+
+    fn gone(&mut self, handle: u64) {
+        if let Some(told) = self.told.as_mut().filter(|told| handle < told.mark) {
+            told.gone.push(handle);
+        }
+    }
+
+    fn header(&mut self) {
+        if let Some(told) = &mut self.told {
+            told.header = true;
+        }
+    }
 }
 
 pub const MISPLACED: &str = "the fold set a cell it could not place";
@@ -493,8 +595,8 @@ impl<K: Ord + Copy> Day<K> {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record and the output together")]
-fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, w: Option<&mut Writer>) -> bool {
+#[expect(clippy::too_many_arguments, reason = "an hour's take hands over its row changes, its single cells, the refusal, the population, the day's record, the rows' handles and the output together")]
+fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, handles: &mut Handles<K>, changes: BTreeMap<K, Image>, singles: &mut Vec<(K, u32, Cell)>, missing: Option<Option<Arc<str>>>, population: Option<Population>, mut day: Option<&mut Day<K>>, fault: &mut Option<String>, w: Option<&mut Writer>) -> bool {
     let rows = base.table.rows();
     let width = base.table.columns().len();
     let mut removed: Vec<usize> = Vec::new();
@@ -611,12 +713,16 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: B
     if let Some(w) = w {
         delta.encode(w);
     }
+    if missing.is_some() || population.is_some() {
+        handles.header();
+    }
     if let Some(missing) = missing {
         base.missing = missing;
     }
     if let Some(population) = population {
         base.population = population;
     }
+    handles.set(changed.iter().map(|&(at, ..)| ids[at]).chain(inserted.iter().map(|(id, ..)| *id)));
     if removed.is_empty() && inserted.is_empty() {
         for (at, column, cell) in changed {
             base.table.set(at, column, cell);
@@ -631,14 +737,21 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: B
         moves: inserted.iter().zip(&placed).map(|((_, key, _), &at)| (key.clone(), u32::try_from(at).unwrap_or(u32::MAX))).collect(),
     };
     crate::fold::visit(ids.len());
+    for &at in &removed {
+        let handle = handles.of[at];
+        handles.gone(handle);
+    }
+    let fresh = handles.fresh(inserted.len());
     let marks = day.as_deref().map(|day| day.marks.as_slice()).unwrap_or_default();
+    let of = &handles.of;
     let mut gone = removed.iter().peekable();
-    let mut kept = ids.iter().enumerate().filter_map(|(at, &id)| if gone.next_if(|&&r| r == at).is_some() { None } else { Some((id, marks.get(at).copied().unwrap_or(0))) }).peekable();
-    let mut added = inserted.iter().map(|(id, ..)| (*id, 0)).peekable();
+    let mut kept = ids.iter().enumerate().filter_map(|(at, &id)| if gone.next_if(|&&r| r == at).is_some() { None } else { Some((id, marks.get(at).copied().unwrap_or(0), of[at])) }).peekable();
+    let mut added = inserted.iter().zip(fresh).map(|((id, ..), handle)| (*id, 0, handle)).peekable();
     let mut next = Vec::with_capacity(ids.len() - removed.len() + inserted.len());
+    let mut next_handles = Vec::with_capacity(next.capacity());
     let mut next_marks = Vec::with_capacity(if marks.is_empty() { 0 } else { next.capacity() });
     loop {
-        let (id, mark) = match (kept.peek(), added.peek()) {
+        let (id, mark, handle) = match (kept.peek(), added.peek()) {
             (Some(a), Some(b)) if a.0 < b.0 => kept.next(),
             (Some(_), Some(_)) | (None, Some(_)) => added.next(),
             (Some(_), None) => kept.next(),
@@ -646,11 +759,13 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: B
         }
         .unwrap_or_else(|| unreachable!("a peeked row is there to take"));
         next.push(id);
+        next_handles.push(handle);
         if !marks.is_empty() || day.is_some() {
             next_marks.push(mark);
         }
     }
     *ids = next;
+    handles.of = next_handles;
     if let Some(day) = day {
         day.marks = next_marks;
     }
@@ -662,7 +777,7 @@ fn advance<K: Ord + Copy + Debug>(base: &mut State, ids: &mut Vec<K>, changes: B
 
 impl<K: Ord + Copy + Debug> Shown<K> {
     pub fn new(columns: Vec<Column>) -> Self {
-        Self { state: State::new(Table::new(columns)), ids: Vec::new(), rows: BTreeMap::new(), cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new(), fault: None }
+        Self { state: State::new(Table::new(columns)), ids: Vec::new(), handles: Handles::new(), rows: BTreeMap::new(), cells: Vec::new(), missing: None, population: None, reset: None, day: Day::new(), fault: None }
     }
 
     pub fn columns(&self) -> &[Column] {
@@ -911,11 +1026,43 @@ impl<K: Ord + Copy + Debug> Shown<K> {
             self.day.start = Some(start);
         }
         self.day.began(0);
+        let mut of = Vec::with_capacity(ids.len());
+        let mut stays = vec![false; self.ids.len()];
+        let mut moved = Vec::new();
+        let (old, new) = (self.state.table.rows(), table.rows());
+        let same = table.columns() == self.state.table.columns();
+        for (row, id) in ids.iter().enumerate() {
+            let handle = match self.ids.binary_search(id) {
+                Ok(at) => {
+                    stays[at] = true;
+                    if !same || old[at].key != new[row].key || old[at].cells != new[row].cells {
+                        moved.push(*id);
+                    }
+                    self.handles.of[at]
+                }
+                Err(_) => {
+                    moved.push(*id);
+                    self.handles.fresh(1).start
+                }
+            };
+            of.push(handle);
+        }
+        for (at, stays) in stays.into_iter().enumerate() {
+            if !stays {
+                let handle = self.handles.of[at];
+                self.handles.gone(handle);
+            }
+        }
+        self.handles.set(moved);
+        self.handles.of = of;
         self.ids = ids;
         let missing = self.missing.take().unwrap_or_else(|| self.state.missing.clone());
         let population = self.population.take().unwrap_or_else(|| self.state.population.clone());
         let next = State { table, missing, population };
         let changed = next != self.state;
+        if next.table.columns() != self.state.table.columns() || next.missing != self.state.missing || next.population != self.state.population {
+            self.handles.header();
+        }
         self.state = next;
         if let Some(w) = w {
             w.u8(RESET);
@@ -930,7 +1077,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         let missing = self.missing.take().filter(|m| *m != self.state.missing);
         let population = self.population.take().filter(|p| *p != self.state.population);
         let day = (daily && self.day.start.is_none()).then_some(&mut self.day);
-        let changed = advance(&mut self.state, &mut self.ids, changes, &mut singles, missing, population, day, &mut self.fault, w);
+        let changed = advance(&mut self.state, &mut self.ids, &mut self.handles, changes, &mut singles, missing, population, day, &mut self.fault, w);
         self.cells = singles;
         changed
     }
@@ -941,5 +1088,119 @@ impl<K: Ord + Copy + Debug> Shown<K> {
 
     pub fn shown(&self) -> &State {
         &self.state
+    }
+}
+
+type Header = (Vec<Column>, Option<Arc<str>>, Population, u64, Option<String>);
+
+impl<K: Ord + Copy + Debug + StateKey> Shown<K> {
+    fn pending(&self) -> bool {
+        self.fault.is_none() && (!self.rows.is_empty() || !self.cells.is_empty() || self.missing.is_some() || self.population.is_some() || self.reset.is_some())
+    }
+
+    fn header(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.list(self.state.table.columns(), |w, column| column.encode(w));
+            w.opt(&self.state.missing, |w, missing| w.str(missing));
+            put_population(w, &self.state.population);
+            w.u64(self.handles.next);
+            w.opt(&self.fault, |w, fault| w.str(fault));
+        })
+    }
+
+    fn row(&self, at: usize) -> Vec<u8> {
+        let row = &self.state.table.rows()[at];
+        handover::bytes(|w| {
+            self.ids[at].put(w);
+            w.str(row.key.as_str());
+            w.list(&row.cells, |w, cell| cell.encode(w));
+        })
+    }
+
+    pub fn export(&self, part: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if self.pending() {
+            return false;
+        }
+        out(handover::key(part, 0), self.header().as_slice());
+        for (at, &handle) in self.handles.of.iter().enumerate() {
+            out(handover::key(part, u128::from(handle)), self.row(at).as_slice());
+        }
+        true
+    }
+
+    pub fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        if !self.ids.is_empty() || self.pending() || self.handles.next != 1 {
+            return Err("a table's shown rows are handed over only into a freshly opened fold".to_owned());
+        }
+        let mut header: Option<Header> = None;
+        let mut rows: Vec<(K, u64, RowKey, Vec<Cell>)> = Vec::new();
+        for (low, bytes) in handover::of(records, part) {
+            if low == 0 {
+                if header.is_some() {
+                    return Err("the handed-over table holds two headers".to_owned());
+                }
+                header = Some(handover::read("table header", bytes, |r| {
+                    let columns = r.list(Column::decode)?;
+                    let missing = r.opt(Reader::str)?;
+                    let population = take_population(r)?;
+                    let next = r.u64()?;
+                    let fault = r.opt(|r| r.str().map(|fault| fault.to_string()))?;
+                    Ok((columns, missing, population, next, fault))
+                })?);
+                continue;
+            }
+            let handle = u64::try_from(low).map_err(|_| format!("a handed-over row's handle {low} is out of range"))?;
+            let (id, key, cells) = handover::read("table row", bytes, |r| Ok((K::take(r)?, RowKey::new(r.str()?), r.list(Cell::decode)?)))?;
+            rows.push((id, handle, key, cells));
+        }
+        let (columns, missing, population, next, fault) = header.ok_or_else(|| "the handed-over table holds no header".to_owned())?;
+        rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let width = columns.len();
+        let mut table = Table::new(columns);
+        let mut ids: Vec<K> = Vec::with_capacity(rows.len());
+        let mut of = Vec::with_capacity(rows.len());
+        let mut handles = BTreeSet::new();
+        for (id, handle, key, cells) in rows {
+            if ids.last() == Some(&id) {
+                return Err(format!("the handed-over table holds row {id:?} twice"));
+            }
+            if handle >= next || !handles.insert(handle) {
+                return Err(format!("the handed-over row {id:?} has handle {handle}, which is taken or not yet given out"));
+            }
+            if cells.len() != width {
+                return Err(format!("the handed-over row {id:?} holds {} cells for {width} columns", cells.len()));
+            }
+            table.push(key, cells).map_err(|_| format!("the handed-over row {id:?} shows a key another row already shows"))?;
+            ids.push(id);
+            of.push(handle);
+        }
+        self.state = State { table, missing, population };
+        self.ids = ids;
+        self.handles = Handles { of, next, told: None };
+        self.fault = fault;
+        self.day.began(self.ids.len());
+        self.day.missing.clone_from(&self.state.missing);
+        self.day.population.clone_from(&self.state.population);
+        self.day.start = Some(self.state.clone());
+        Ok(())
+    }
+
+    pub fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let (mark, faulted) = (self.handles.next, self.fault.is_some());
+        let Some(told) = self.handles.told.replace(Told { set: BTreeSet::new(), gone: Vec::new(), header: false, mark, faulted }) else {
+            return false;
+        };
+        if told.header || told.faulted != faulted {
+            out(handover::key(part, 0), Some(self.header().as_slice()));
+        }
+        for handle in told.gone {
+            out(handover::key(part, u128::from(handle)), None);
+        }
+        for id in told.set {
+            if let Ok(at) = self.ids.binary_search(&id) {
+                out(handover::key(part, u128::from(self.handles.of[at])), Some(self.row(at).as_slice()));
+            }
+        }
+        true
     }
 }

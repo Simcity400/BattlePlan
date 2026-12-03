@@ -372,6 +372,7 @@ fn casualty_breakdown_is_a_function_of_the_recording_carried_and_pinned() {
     );
     bake::testing::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
     bake::carried::check_dataset(&ordinary, registration, &instance, &CUTS).unwrap();
+    bake::shapes::property(&ordinary, registration, &instance, 16).unwrap();
     bake::testing::check_dataset(&bake::testing::fixed_campaign(), registration, &instance, &[50, 120]).unwrap();
     bake::testing::assert_pin(&ordinary, registration, &instance, &CUTS, 1, "18980 bytes eb42359fee7f41cde2621971598e211e0a67f9e00be99532289c597420991f81");
 }

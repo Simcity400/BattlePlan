@@ -423,6 +423,7 @@ fn division_choices_is_a_function_of_the_recording_and_pinned() {
     let choices_inst = DIVISION_CHOICES_DESC.instance(DIVISION_CHOICES_DESC.defaults());
     bake::testing::check_dataset(&campaign, choices_reg, &choices_inst, &CUTS).unwrap();
     bake::carried::check_dataset(&campaign, choices_reg, &choices_inst, &CUTS).unwrap();
+    bake::shapes::property(&campaign, choices_reg, &choices_inst, 16).unwrap();
     bake::testing::check_dataset(&fixed, choices_reg, &choices_inst, &[50, 120]).unwrap();
     bake::testing::assert_pin(
         &campaign,
@@ -442,6 +443,7 @@ fn service_record_is_a_function_of_the_recording_and_pinned() {
     let log_inst = SERVICE_RECORD.instance(SERVICE_RECORD.defaults());
     bake::testing::check_dataset(&campaign, log_reg, &log_inst, &CUTS).unwrap();
     bake::carried::check_dataset(&campaign, log_reg, &log_inst, &CUTS).unwrap();
+    bake::shapes::property(&campaign, log_reg, &log_inst, 16).unwrap();
     bake::testing::check_dataset(&fixed, log_reg, &log_inst, &[50, 120]).unwrap();
     bake::testing::assert_pin(
         &campaign,
