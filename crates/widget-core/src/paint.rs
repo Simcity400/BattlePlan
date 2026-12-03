@@ -122,7 +122,7 @@ pub fn legend<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entries: 
                 out.b.hatch(k, sw, &hatch(cx, radius));
             } else if let Some(dash) = e.dash {
                 let y = f32::midpoint(sw.y0, sw.y1);
-                out.b.dashed(k, (Point::new(sw.x0, y), Point::new(sw.x1, y)), (l.swatch * 0.25).max(cx.hairline()), e.colour, dash, 0.0);
+                out.b.dashed(k, (Point::new(sw.x0, y), Point::new(sw.x1, y)), cx.stroke(StrokeRole::Series), e.colour, dash, 0.0);
             } else {
                 out.b.rect(k, sw, &swatch(e.colour, radius, cx));
             }

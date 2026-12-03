@@ -1031,8 +1031,8 @@ fn a_reused_colour_is_told_apart_by_its_stroke_on_the_line_and_its_legend_key() 
     b.line("A", who("A", 3)).readings([(H1936, known(1)), (H1936 + 100, known(5))]);
     b.line("B", who("B", 3).stroke(1)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
     let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
-    let dash = crate::dash(1).expect("a reuse has a stroke pattern");
-    assert_eq!(crate::dash(0), None, "the first use of a colour is solid");
+    let dash = crate::dash(1, &kit.styles.time_chart).expect("a reuse has a stroke pattern");
+    assert_eq!(crate::dash(0, &kit.styles.time_chart), None, "the first use of a colour is solid");
     let (_, entries, _) = d.layout.legend.as_ref().unwrap();
     let keyed: std::collections::BTreeMap<&str, Option<(f32, f32)>> = entries.iter().map(|e| (e.label.as_str(), e.dash)).collect();
     assert_eq!(keyed, std::collections::BTreeMap::from([("A", None), ("B", Some(dash))]), "each legend key carries its line's stroke");

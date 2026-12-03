@@ -830,8 +830,8 @@ pub struct Who {
 
 pub const NO_NAME: &str = "The recording holds no name for this series.";
 
-pub fn dash(stroke: u8) -> Option<(f32, f32)> {
-    (stroke > 0).then(|| (2.0 * f32::from(stroke), 2.0))
+pub fn dash(stroke: u8, style: &scene_style::TimeChartStyle) -> Option<(f32, f32)> {
+    (stroke > 0).then(|| (style.reuse_dash * f32::from(stroke), style.reuse_gap))
 }
 
 impl Who {
