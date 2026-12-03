@@ -312,6 +312,20 @@ fn a_zoomed_window_scales_from_its_own_span_and_wheel_and_drag_move_it() {
     assert!(matches!(s.zoom, Some(crate::Zoom::Window(a, _)) if a > zoom.0), "dragging left pans later in time");
     let (s, _) = TimeChart::reduce(&m, &d.layout, &s, &Input::Key { nav: Nav::Escape, mods: Mods::default(), time_ms: 0 }, &kit.cx());
     assert_eq!(s.zoom, None);
+
+    let head = hour(1941, 9, 15);
+    let past_head = ChartState { zoom: Some(crate::Zoom::Window(head - 24 * 30, head + 24 * 30)), ..ChartState::default() };
+    let d = draw(&kit, &m, None, &past_head, 800.0, 300.0);
+    let mid = Point::new(d.layout.plot.centre().x, d.layout.plot.centre().y);
+    let (s, _) = TimeChart::reduce(&m, &d.layout, &past_head, &press, &kit.cx());
+    let (s, _) = TimeChart::reduce(&m, &d.layout, &s, &Input::Move { at: Point::new(mid.x + 400.0, mid.y), over: None }, &kit.cx());
+    let Some(crate::Zoom::Window(before_tick, _)) = s.zoom else { panic!("{:?}", s.zoom) };
+    let ticked = power(head + 24);
+    let d = draw(&kit, &ticked, None, &s, 800.0, 300.0);
+    let s = crate::family::settle(&ticked, &d.layout, &s);
+    assert!(s.drag.as_ref().is_some_and(|drag| drag.moved), "a playback tick keeps a pan pressed in a window that ends after the shown hour: {:?}", s.drag);
+    let (s, _) = TimeChart::reduce(&ticked, &d.layout, &s, &Input::Move { at: Point::new(mid.x + 500.0, mid.y), over: None }, &kit.cx());
+    assert!(matches!(s.zoom, Some(crate::Zoom::Window(a, _)) if a < before_tick), "and the pan carries on from where it was pressed: {:?} after {before_tick}", s.zoom);
 }
 
 #[test]
@@ -1007,6 +1021,25 @@ fn legend_hit_rows_are_the_painted_rows_when_a_unit_note_wraps_them() {
             assert_eq!(hits[i].1.y0, tops[r], "entry {i} is hit in the row it is painted in");
         }
     }
+}
+
+#[test]
+fn a_reused_colour_is_told_apart_by_its_stroke_on_the_line_and_its_legend_key() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::lines(H1936, H1936 + 100, "V", Format::Integer);
+    b.legend(true);
+    b.line("A", who("A", 3)).readings([(H1936, known(1)), (H1936 + 100, known(5))]);
+    b.line("B", who("B", 3).stroke(1)).readings([(H1936, known(2)), (H1936 + 100, known(4))]);
+    let d = draw(&kit, &b.build().unwrap().into_model(), None, &ChartState::default(), 600.0, 240.0);
+    let dash = crate::dash(1, &kit.styles.time_chart).expect("a reuse has a stroke pattern");
+    assert_eq!(crate::dash(0, &kit.styles.time_chart), None, "the first use of a colour is solid");
+    let (_, entries, _) = d.layout.legend.as_ref().unwrap();
+    let keyed: std::collections::BTreeMap<&str, Option<(f32, f32)>> = entries.iter().map(|e| (e.label.as_str(), e.dash)).collect();
+    assert_eq!(keyed, std::collections::BTreeMap::from([("A", None), ("B", Some(dash))]), "each legend key carries its line's stroke");
+    let drawn = presented(&d);
+    let line_strokes: std::collections::BTreeSet<(u32, u32)> = drawn.iter().filter(|(r, s)| r.kind == kind::CAPSULE && in_data(s)).map(|(r, _)| (r.b[1].to_bits(), r.b[2].to_bits())).collect();
+    assert_eq!(line_strokes, std::collections::BTreeSet::from([(0, 0), (dash.0.to_bits(), dash.1.to_bits())]), "one line is drawn solid and the other with its pattern");
+    assert!(drawn.iter().any(|(r, s)| r.kind == kind::CAPSULE && !in_data(s) && r.b[1] == dash.0 && r.b[2] == dash.1), "the legend key draws the same pattern");
 }
 
 #[test]
