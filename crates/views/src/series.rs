@@ -7,7 +7,7 @@ use dataset::level::{Bucket, Held, RECORDED, bucket_start};
 use widget_bars::{BarsBuilder, BarsModel, PartSpec, Who as BarWho};
 use widget_core::model::series::{Exact, Summary, flag};
 use widget_core::model::{Cell, Column, Paint, Row, RowKey, Table, TableDelta, Valid};
-use widget_core::{Art, Bound, Direction, Fixed, Format, Scale, TextValue, Value};
+use widget_core::{Art, Bound, Direction, Fixed, Format, Scale, Text, TextValue, Value};
 use dataset::stream::Dark;
 use widget_time_chart::{Darkness, Form, Role, TimeChartBuilder, TimeChartModel, Who};
 
@@ -179,9 +179,14 @@ fn labelled(state: &Arc<State>, beside: &Beside<'_>, every: bool) -> Arc<State> 
         None => Labels::of(beside),
     };
     let mut table = Table::new(t.columns().to_vec());
+    let mut shared: BTreeMap<Option<i64>, Vec<&Row>> = BTreeMap::new();
     for row in t.rows() {
         let Some(slot) = row.cells[slot_col].int().and_then(|s| u64::try_from(s).ok()) else { continue };
         if !every && labels.vacant(slot) {
+            continue;
+        }
+        if labels.shared(slot) {
+            shared.entry(part_col.and_then(|c| row.cells[c].int())).or_default().push(row);
             continue;
         }
         let (name, paint, art) = labels.who(slot);
@@ -200,6 +205,36 @@ fn labelled(state: &Arc<State>, beside: &Beside<'_>, every: bool) -> Arc<State> 
         if let Some(c) = art_col {
             cells[c] = art.map_or(Cell::Empty, Cell::Art);
         }
+        let _ = table.push(key, cells);
+    }
+    for (part, rows) in shared {
+        let Some(first) = rows.first() else { continue };
+        let mut cells = first.cells.clone();
+        let mut any = false;
+        for (c, cell) in cells.iter_mut().enumerate() {
+            if !rows.iter().all(|r| matches!(r.cells[c], Cell::Value(_))) || Some(c) == part_col || c == slot_col {
+                continue;
+            }
+            let values: Vec<Value> = rows.iter().filter_map(|r| r.cells[c].value().cloned()).collect();
+            any |= real(&values);
+            *cell = Cell::Value(Value::sum(values.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(UNSUMMED))));
+        }
+        if !any {
+            continue;
+        }
+        if let Some(c) = name_col {
+            cells[c] = Cell::Text(unattributed_name());
+        }
+        if let Some(c) = paint_col {
+            cells[c] = Cell::Empty;
+        }
+        if let Some(c) = art_col {
+            cells[c] = Cell::Empty;
+        }
+        let key = match part {
+            Some(part) => RowKey::new(format!("{UNATTRIBUTED_KEY}:{part}")),
+            None => RowKey::new(UNATTRIBUTED_KEY),
+        };
         let _ = table.push(key, cells);
     }
     Arc::new(State::new(table))
@@ -430,6 +465,19 @@ pub struct Lines {
 
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
 const NOBODY: &str = "No single country held this line's slot at these hours, so these values are not given to a country.";
+pub const UNATTRIBUTED_KEY: &str = "unattributed";
+const UNATTRIBUTED_NAME: &str = "Not attributed to a country";
+const UNATTRIBUTED: &str = "More than one country held these slots at these hours, so the recording cannot say which of them produced these values; they are drawn together here and in no country's line.";
+const UNSUMMED: &str = "These values are too large to add together.";
+const REATTRIBUTED: &str = "A slot held by more than one country reads a value at this hour, so the chart is projected again";
+
+pub fn unattributed_name() -> TextValue {
+    Text::new(UNATTRIBUTED_NAME).map_or_else(|_| TextValue::NotRecorded(reason(UNATTRIBUTED)), |text| TextValue::Partial { text, reason: reason(UNATTRIBUTED), bound: Bound::Partial })
+}
+
+pub fn real(values: &[Value]) -> bool {
+    values.iter().any(|v| v.measured().is_some_and(|f| f != Fixed::ZERO))
+}
 
 type Rank = (u64, u8, u64, Arc<str>);
 
@@ -444,6 +492,7 @@ struct Planned {
 struct Plan {
     lines: Vec<Planned>,
     follow: Option<Arc<str>>,
+    unattributed: Vec<(u64, i32, i32)>,
 }
 
 fn each_of(id: &str) -> Option<(&str, u32)> {
@@ -591,7 +640,12 @@ impl Lines {
 
     fn top_keys(&self, values: Option<&BTreeMap<u64, i64>>) -> BTreeSet<u64> {
         let top = usize::try_from(self.top.unwrap_or(0)).unwrap_or(usize::MAX);
-        let mut ranked: Vec<(i64, u64)> = values.into_iter().flatten().filter(|(key, _)| **key != RECORDED && self.admits(**key) && !self.labels.vacant(self.owner(**key))).map(|(&key, &value)| (value, key)).collect();
+        let mut ranked: Vec<(i64, u64)> = values
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| **key != RECORDED && self.admits(**key) && !self.labels.vacant(self.owner(**key)) && !self.labels.shared(self.owner(**key)))
+            .map(|(&key, &value)| (value, key))
+            .collect();
         if !ranked.iter().any(|&(value, _)| value < 0) {
             ranked.retain(|&(value, _)| value != 0);
         }
@@ -697,7 +751,7 @@ impl Lines {
                 Some([one]) if lines.iter().any(|l| l.segs.iter().any(|(key, ..)| key == one)) => Some(Arc::from(line_key(*one))),
                 _ => None,
             };
-            return Plan { lines, follow };
+            return Plan { lines, follow, unattributed: Vec::new() };
         };
         let mut from_key: BTreeMap<u64, BTreeSet<Arc<str>>> = BTreeMap::new();
         for &key in keys {
@@ -706,6 +760,9 @@ impl Lines {
                 segs.entry(id).or_default().push((key, a, z));
             });
         }
+        let (shared, mut segs): (BTreeMap<Arc<str>, Vec<(u64, i32, i32)>>, BTreeMap<Arc<str>, Vec<(u64, i32, i32)>>) = segs.into_iter().partition(|(id, _)| id.parse::<u64>().is_ok());
+        let mut unattributed: Vec<(u64, i32, i32)> = shared.into_values().flatten().collect();
+        unattributed.sort_by_key(|&(key, a, _)| (a, key));
         let followed: Vec<Arc<str>> = self.follow.as_deref().map(|tag| self.country_ids(tenancy, tag)).unwrap_or_default();
         let allowed: Option<BTreeSet<Arc<str>>> = if matches!(self.keys, Keys::Parts { .. } | Keys::Each { .. }) {
             None
@@ -731,7 +788,7 @@ impl Lines {
             [one] if lines.iter().any(|l| &l.id == one) => Some(Arc::clone(one)),
             _ => None,
         };
-        Plan { lines, follow }
+        Plan { lines, follow, unattributed }
     }
 
     fn line_at(&self, key: u64, hour: i32) -> Option<Arc<str>> {
@@ -1015,6 +1072,47 @@ struct Window<'a> {
 }
 
 impl Window<'_> {
+    fn readings_of(&self, key: u64) -> Vec<(i32, Value)> {
+        let (look, scale, read) = (self.look, self.scale, self.read);
+        let mut all: Vec<(i32, Value)> = match self.hourly.filter(|_| !read.closed.is_empty()) {
+            Some(hourly) => hourly.get(&key).map(|h| h.iter().map(|(at, held)| (*at, value_scaled(look, scale, held))).collect()).unwrap_or_default(),
+            None => read.entered.get(&key).map(|held| (edge(read) - 1, value_scaled(look, scale, held))).into_iter().collect(),
+        };
+        all.extend(self.changed.get(&key).map_or(&[][..], Vec::as_slice).iter().cloned());
+        all
+    }
+
+    fn unattributed(&self, b: &mut TimeChartBuilder, who: Who, segs: &[(u64, i32, i32)]) {
+        let absent = value_scaled(self.look, self.scale, &Held::Absent);
+        let pieces: Vec<(i32, i32, Vec<(i32, Value)>)> = segs.iter().map(|&(key, a, z)| (a, z, self.readings_of(key))).collect();
+        let mut hours: BTreeSet<i32> = BTreeSet::new();
+        for (a, z, all) in &pieces {
+            hours.insert((*a).max(self.first));
+            hours.extend(all.iter().map(|(at, _)| *at).filter(|at| at > a && at <= z));
+            hours.insert(z.saturating_add(1));
+        }
+        let readings: Vec<(i32, Value)> = hours
+            .into_iter()
+            .filter(|&h| h <= self.hour)
+            .map(|h| {
+                let held: Vec<Value> = pieces.iter().filter(|(a, z, _)| *a <= h && h <= *z).filter_map(|(_, _, all)| held_at(all, h)).collect();
+                let value = if held.is_empty() { absent.clone() } else { Value::sum(held.iter()).unwrap_or_else(|_| Value::NotRecorded(reason(UNSUMMED))) };
+                (h, value)
+            })
+            .collect();
+        let bucketed = !self.read.closed.is_empty() && self.hourly.is_none() && segs.iter().any(|(key, ..)| self.read.closed.iter().any(|m| m.get(key).is_some_and(|b| b.sum.extent() != (0, 0))));
+        let values: Vec<Value> = readings.iter().map(|(_, v)| v.clone()).collect();
+        if !bucketed && !real(&values) {
+            return;
+        }
+        let overlap = segs.windows(2).any(|w| w[1].1 <= w[0].2);
+        if overlap {
+            b.line(UNATTRIBUTED_KEY, who).readings(settled(readings));
+        } else {
+            self.line(b, UNATTRIBUTED_KEY, who, segs);
+        }
+    }
+
     fn ends(&self, segs: &[(u64, i32, i32)], z: i32) -> bool {
         z < self.hour && !segs.iter().any(|(_, a, _)| *a == z + 1)
     }
@@ -1190,6 +1288,10 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
         let enter = read.entered.get(&key).map(|held| (edge - 1, value_scaled(look, scale, held)));
         b.line(&line.id, who).window(shift, origin, sums, Some(exact), enter).readings(readings);
     }
+    if !plan.unattributed.is_empty() {
+        let paint = lines.colours(&plan.lines.iter().map(|line| line.rank.0).chain(std::iter::once(u64::MAX)).collect::<Vec<u64>>()).pop().unwrap_or(Paint::Series(0));
+        window.unattributed(&mut b, Who::new(unattributed_name(), paint), &plan.unattributed);
+    }
     b.build().map_err(|e| e.to_string())
 }
 
@@ -1274,6 +1376,9 @@ pub fn step_scaled(look: &Look, scale: Scale, lines: &Lines, slice: &Slice, mode
                     continue;
                 }
                 let Some(id) = lines.line_at(*key, *at) else { continue };
+                if tenancy.is_some() && id.parse::<u64>().is_ok() {
+                    return Err(REATTRIBUTED.to_owned());
+                }
                 if !model.has_line(&RowKey::new(&*id)) {
                     if tenancy.is_some() {
                         if ranked_now.as_ref().is_some_and(|ranked| ranked.contains(key)) {

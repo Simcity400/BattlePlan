@@ -300,6 +300,10 @@ impl Labels {
         TextValue::NotRecorded(why)
     }
 
+    pub fn shared(&self, slot: u64) -> bool {
+        self.many.contains_key(&slot)
+    }
+
     pub fn vacant(&self, slot: u64) -> bool {
         matches!(self.kind, Kind::Countries | Kind::Holders) && self.why.is_none() && self.state.is_some() && !self.slots.contains_key(&slot) && !self.many.contains_key(&slot)
     }

@@ -1211,6 +1211,29 @@ fn names(model: &widget_time_chart::TimeChartModel) -> Vec<(String, Option<Strin
 }
 
 #[test]
+fn a_slot_no_single_country_held_is_one_unattributed_line_or_none_and_never_takes_a_top_place() {
+    let mut source = series_hours(0, 30, |_, out| {
+        out.lit();
+        out.set(3, Stored::Value(30));
+        out.set(5, Stored::Value(0));
+        out.set(9, Stored::Value(50));
+    });
+    let played = Played::open(&mut source, 0, 10, 0);
+    let held = holders_state(&[("AAA", 3, 0, None, "Alpha", 4), ("CCC", 9, 0, None, "Gamma", 2), ("DDD", 9, 0, None, "Delta", 3), ("EEE", 5, 0, None, "Epsilon", 1), ("FFF", 5, 0, None, "Phi", 5)]);
+    let unattributed = ("unattributed".to_owned(), Some("Not attributed to a country".to_owned()));
+    for top in [None, Some(1)] {
+        let lines = lines_with(crate::Side::Read(Arc::clone(&held)), vec![("top".to_owned(), OptionValue::Count(top))]);
+        let model = crate::series::chart(&score_look(), &lines, &played.slice(10), 10).unwrap();
+        assert_eq!(
+            names(&model),
+            [("AAA".to_owned(), Some("Alpha".to_owned())), unattributed.clone()],
+            "two countries holding slot 9 draw one unattributed line outside the top {top:?}; slot 5, held by two countries but all zero, draws nothing"
+        );
+        assert!(matches!(model.name(&RowKey::from("unattributed")), Some(TextValue::Partial { reason, .. }) if reason.as_str().contains("More than one country")), "the reason is in the line's name");
+    }
+}
+
+#[test]
 fn a_line_is_named_painted_and_flagged_by_the_labels_and_falls_back_with_the_reason() {
     let mut source = three_countries();
     let played = Played::open(&mut source, 0, 10, 0);
