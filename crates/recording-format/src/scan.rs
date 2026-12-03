@@ -7,7 +7,7 @@ use crate::refused::Refused;
 
 pub fn column_at(file: &RecordingFile, dir: &RunDir, table: usize, column: usize, hour: Hour) -> Result<Option<Vec<OwnedCell>>, Refused> {
     let Some(entry) = file.epoch_entry(dir, table, column, hour)? else { return Ok(None) };
-    let epoch = file.epoch(&entry)?;
+    let epoch = file.epoch(&entry, entry.chunks())?;
     let materialised = epoch.column_at(hour);
     Ok(Some((0..materialised.len() as u32).map(|ordinal| materialised.get(ordinal, &epoch).owned()).collect()))
 }
@@ -64,7 +64,7 @@ pub fn spans_at(file: &RecordingFile, dir: &RunDir, table: usize, hour: Hour) ->
     let keys = file.keys(held)?;
     let mut open = Vec::new();
     for (ordinal, cell) in alive.iter().enumerate() {
-        if *cell != OwnedCell::Number(1) {
+        if !matches!(cell, OwnedCell::Number(_)) {
             continue;
         }
         let key = keys.key(ordinal as u32).ok_or_else(|| Refused::damaged("a key block", "lacks an ordinal a column holds"))?;

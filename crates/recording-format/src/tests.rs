@@ -4,10 +4,12 @@ use std::sync::Arc;
 use fold_shapes::{Amend, Entry, LogForm, Mode, Numeric, Open, SpanForm, Table, TableForm};
 use proptest::prelude::*;
 
-use crate::cell::{Cell, ColumnKind, OwnedCell};
+use crate::cell::{Birth, Cell, ColumnKind, OwnedCell, State};
 use crate::close::{Class, CloseRule, CloseRules};
 use crate::codec::Codec;
-use crate::directory::{EpochEntry, Refresh, RunDir, RunStart, Shape, StartReason, TableSpec};
+use crate::directory::{Candidate, Capture, EpochEntry, Evidence, Refresh, RunDir, RunStart, Shape, StartReason, TableSpec};
+use crate::facts::{Fact, FactTable};
+use crate::summary::{LEVELS, Summary, bucket_hours};
 use crate::file::RecordingFile;
 use crate::forms::{self, Carry, FormDecl, FormKind, Seed, total_number, total_status};
 use crate::header::{FORMAT, HEADER_BYTES, MAGIC};
@@ -20,7 +22,11 @@ use crate::writer::FileWriter;
 const RUN: RunId = RunId(0);
 
 fn start(first: Hour) -> RunStart {
-    RunStart { first, reason: StartReason::Start, join: None }
+    RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new() }
+}
+
+fn candidates() -> Vec<Candidate> {
+    vec![Candidate { parent: RunId(7), hour: 120, evidence: Evidence::Counters }, Candidate { parent: RunId(3), hour: -4, evidence: Evidence::Unconfirmed }]
 }
 
 fn open(bytes: Vec<u8>) -> RecordingFile {
@@ -52,7 +58,7 @@ fn epochs_of(file: &RecordingFile, dir: &RunDir, table: usize, column: usize) ->
     for extent in held.years.iter().flatten() {
         entries.extend(file.year_page(extent).expect("the year page reads").epochs);
     }
-    entries.extend(held.recent.iter().copied());
+    entries.extend(held.recent.iter().cloned());
     entries
 }
 
@@ -184,6 +190,7 @@ const STAGGERED_KEYS: usize = 3;
 struct History {
     first: Hour,
     rows: Vec<Vec<Option<Row>>>,
+    births: Vec<Vec<Option<Birth>>>,
     standings: Vec<Standing>,
     slot: u32,
     staggered: Vec<Vec<OwnedCell>>,
@@ -192,16 +199,27 @@ struct History {
 fn expected(first: Hour, steps: &[Vec<Step>], standings: Vec<Standing>, slot: u32, refreshes: &[Vec<Option<i64>>]) -> History {
     let keys = steps.iter().map(Vec::len).max().unwrap_or(0);
     let mut now: Vec<Option<Row>> = vec![None; keys];
+    let mut born: Vec<Option<Birth>> = vec![None; keys];
     let mut rows = Vec::with_capacity(steps.len());
-    for hour in steps {
+    let mut births = Vec::with_capacity(steps.len());
+    for (index, hour) in steps.iter().enumerate() {
         for (at, step) in hour.iter().enumerate() {
             match step {
                 Step::Same => {}
-                Step::Gone => now[at] = None,
-                Step::Fresh(row) => now[at] = Some(row.clone()),
+                Step::Gone => {
+                    now[at] = None;
+                    born[at] = None;
+                }
+                Step::Fresh(row) => {
+                    if now[at].is_none() {
+                        born[at] = Some(if index == 0 { Birth::BeforeStretch } else { Birth::At(first + index as Hour) });
+                    }
+                    now[at] = Some(row.clone());
+                }
             }
         }
         rows.push(now.clone());
+        births.push(born.clone());
     }
     let mut values = vec![OwnedCell::Unrecorded; STAGGERED_KEYS];
     let mut staggered = Vec::with_capacity(steps.len());
@@ -216,14 +234,19 @@ fn expected(first: Hour, steps: &[Vec<Step>], standings: Vec<Standing>, slot: u3
         }
         staggered.push(values.clone());
     }
-    History { first, rows, standings, slot, staggered }
+    History { first, rows, births, standings, slot, staggered }
 }
 
-fn write_history(history: &History, codec: Codec, rule: CloseRule, every: usize, refreshes: &[Vec<Option<i64>>]) -> (Vec<u8>, Vec<Vec<u8>>) {
+fn write_history(history: &History, codec: Codec, rule: CloseRule, commits: &[bool], refreshes: &[Vec<Option<i64>>]) -> (Vec<u8>, Vec<(Hour, Vec<u8>)>) {
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_codec(codec).with_rules(rules(rule));
-    let run = writer.begin_run(RUN, start(history.first)).expect("the run begins");
-    let state = run.declare(TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]));
-    let staggered = run.declare(TableSpec::state(STAGGERED, Refresh::Daily { slot: history.slot }, false, &[(ColumnKind::Number, Class::Daily)]));
+    writer.fact_table("countries", &fact_table()).expect("the facts are written");
+    writer.fact("map layout", 9, b"opaque").expect("the facts are written");
+    let run = writer.begin_run(RUN, RunStart { candidates: candidates(), ..start(history.first) }).expect("the run begins");
+    let state = run.declare(
+        TableSpec::state(STATE, Refresh::Hourly, true, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Rare)]).owned_by(0).summarise(&[0]),
+    );
+    let staggered =
+        run.declare(TableSpec::state(STAGGERED, Refresh::Daily { slot: history.slot }, false, &[(ColumnKind::Number, Class::Daily)]).captured(Capture::Map));
     let mut prefixes = Vec::new();
     for (at, rows) in history.rows.iter().enumerate() {
         let hour = history.first + at as Hour;
@@ -256,26 +279,31 @@ fn write_history(history: &History, codec: Codec, rule: CloseRule, every: usize,
             }
         }
         writer.end_hour(RUN, hour).expect("the hour ends");
-        if (at + 1) % every == 0 {
+        if commits[at] {
             writer.commit().expect("the revision commits");
-            prefixes.push(writer.sink().clone());
+            prefixes.push((hour, writer.sink().clone()));
         }
     }
     writer.finish_run(RUN).expect("the run finishes");
     (writer.into_sink(), prefixes)
 }
 
-fn check_history(bytes: Vec<u8>, history: &History, finished: bool) -> Result<(), TestCaseError> {
+fn check_history(bytes: Vec<u8>, history: &History, committed: Option<Hour>) -> Result<(), TestCaseError> {
     let file = open(bytes);
     let dir = file.run_dir(RUN).expect("the run directory reads");
     let last = history.first + history.rows.len() as Hour - 1;
-    if finished {
-        prop_assert_eq!(dir.through, last);
-        prop_assert!(dir.finished);
-    }
+    prop_assert_eq!(dir.through, committed.unwrap_or(last), "a run's frontier is its last committed hour");
+    prop_assert_eq!(dir.finished, committed.is_none());
     let table = table_at(&dir, STATE);
     let keys = file.keys(&dir.tables[table]).expect("the keys read");
     let number = column_of(&dir, table, Field::Value(0));
+    prop_assert_eq!(&dir.start.candidates, &candidates());
+    prop_assert_eq!(dir.tables[table].spec.owner, Some(0));
+    prop_assert_eq!(dir.tables[table].spec.summarised(), vec![number as u32]);
+    prop_assert_eq!(dir.tables[table_at(&dir, STAGGERED)].spec.capture, Capture::Map);
+    prop_assert_eq!(file.fact_table("countries").expect("the facts read"), Some(fact_table()));
+    prop_assert_eq!(file.fact("map layout").expect("the facts read"), Some((9, b"opaque".to_vec())));
+    check_summaries(&file, &dir, history, table, number)?;
     let bytes = column_of(&dir, table, Field::Value(1));
     let read = column_of(&dir, table, Field::Read);
     let staggered = table_at(&dir, STAGGERED);
@@ -299,7 +327,9 @@ fn check_history(bytes: Vec<u8>, history: &History, finished: bool) -> Result<()
                     prop_assert_eq!(cell(&reads), OwnedCell::Absent);
                 }
                 Some(row) => {
-                    prop_assert_eq!(cell(&alive), OwnedCell::Number(1), "key {} at hour {}", key, hour);
+                    let birth = history.births[at][key].expect("a live key has a birth");
+                    prop_assert_eq!(cell(&alive), OwnedCell::Number(birth.alive_value(history.first)), "key {} at hour {}", key, hour);
+                    prop_assert_eq!(Birth::of(cell(&alive).as_cell(), history.first), Some(birth));
                     prop_assert_eq!(cell(&numbers), row.number.clone());
                     prop_assert_eq!(cell(&values), row.bytes.clone());
                     prop_assert_eq!(cell(&reads), OwnedCell::Number(i64::from(row.read)));
@@ -317,6 +347,62 @@ fn check_history(bytes: Vec<u8>, history: &History, finished: bool) -> Result<()
     Ok(())
 }
 
+fn fact_table() -> FactTable {
+    FactTable {
+        columns: vec!["tag".to_owned(), "slot".to_owned(), "flag".to_owned()],
+        rows: vec![
+            (key_of(3), vec![Fact::Text("Q01".to_owned()), Fact::Number(3), Fact::Bytes(vec![1, 2])]),
+            (key_of(1), vec![Fact::Text("Q02".to_owned()), Fact::None, Fact::Number(-1)]),
+        ],
+    }
+}
+
+fn naive_summary(history: &History, key: Option<usize>, first: Hour, last: Hour) -> Summary {
+    let mut summary = Summary::default();
+    for hour in first..=last {
+        let at = (hour - history.first) as usize;
+        let row = key.and_then(|key| history.rows[at].get(key).cloned().flatten());
+        let blind = matches!(history.standings[at], Standing::NotRecorded(_) | Standing::Unavailable(_) | Standing::Withheld(_));
+        match row {
+            None => summary.add(State::Absent, 0, 1),
+            Some(_) if blind => summary.add(State::Unrecorded, 0, 1),
+            Some(row) => match row.number {
+                OwnedCell::Number(value) => summary.add(State::Value, value, 1),
+                other => summary.add(other.state(), 0, 1),
+            },
+        }
+    }
+    summary
+}
+
+fn check_summaries(file: &RecordingFile, dir: &RunDir, history: &History, table: usize, number: usize) -> Result<(), TestCaseError> {
+    let keys = file.keys(&dir.tables[table]).expect("the keys read");
+    let index: BTreeMap<Key, usize> = (0..64).map(|key| (key_of(key), key)).collect();
+    let mut covered = vec![history.first; LEVELS as usize];
+    for entry in &dir.tables[table].summaries {
+        let block = file.summary(entry).expect("the summary block reads");
+        prop_assert_eq!(&block.columns, &vec![number as u32]);
+        for bucket in &block.buckets {
+            let level = block.level as usize;
+            prop_assert_eq!(bucket.first, covered[level], "buckets of level {} follow each other", level);
+            prop_assert!(bucket.last <= dir.through);
+            prop_assert!(bucket.last - bucket.first < bucket_hours(block.level));
+            covered[level] = bucket.last + 1;
+            for (ordinal, summary) in bucket.columns[0].iter().enumerate() {
+                let key = keys.key(ordinal as u32).and_then(|key| index.get(&key).copied());
+                prop_assert_eq!(summary.hours(), (bucket.last - bucket.first + 1) as u32, "a bucket counts every hour of every key");
+                prop_assert_eq!(*summary, naive_summary(history, key, bucket.first, bucket.last), "level {} bucket {} ordinal {}", level, bucket.first, ordinal);
+            }
+        }
+    }
+    if dir.finished {
+        for (level, &through) in covered.iter().enumerate() {
+            prop_assert_eq!(through, dir.through + 1, "level {} covers the finished run", level);
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -329,14 +415,14 @@ proptest! {
         refreshes in proptest::collection::vec(proptest::collection::vec(proptest::option::of(-3i64..3), STAGGERED_KEYS), 90),
         codec in codec(),
         rule in rule(),
-        every in 1usize..30,
+        commits in proptest::collection::vec(proptest::bool::weighted(0.3), 90),
     ) {
         let standings = standings[..steps.len()].to_vec();
         let history = expected(first, &steps, standings, slot, &refreshes);
-        let (bytes, prefixes) = write_history(&history, codec, rule, every, &refreshes);
-        check_history(bytes, &history, true)?;
-        for prefix in prefixes.into_iter().rev().take(3) {
-            check_history(prefix, &history, false)?;
+        let (bytes, prefixes) = write_history(&history, codec, rule, &commits, &refreshes);
+        check_history(bytes, &history, None)?;
+        for (hour, prefix) in prefixes {
+            check_history(prefix, &history, Some(hour))?;
         }
     }
 
@@ -344,6 +430,7 @@ proptest! {
     fn every_epoch_closes_by_the_close_rule_and_no_earlier(
         changes in proptest::collection::vec(proptest::collection::vec(any::<bool>(), 6), 1..120),
         rule in rule(),
+        commits in proptest::collection::vec(proptest::bool::weighted(0.3), 120),
     ) {
         const KEYS: u64 = 6;
         let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_rules(rules(rule));
@@ -357,6 +444,9 @@ proptest! {
                 }
             }
             writer.end_hour(RUN, hour as Hour).expect("the hour ends");
+            if commits[hour] {
+                writer.commit().expect("the revision commits");
+            }
         }
         writer.finish_run(RUN).expect("the run finishes");
         let file = open(writer.into_sink());
@@ -370,12 +460,14 @@ proptest! {
             prop_assert_eq!(pair[1].first, pair[0].last + 1, "epochs cover every hour once");
         }
         let threshold = u64::from(rule.r) * KEYS;
+        prop_assert!(entries.iter().all(|entry| entry.closed), "a finished run closes every epoch");
+        prop_assert_eq!(entries.iter().map(|entry| entry.parts.iter().map(|part| part.changes).sum::<u32>()).collect::<Vec<_>>(), entries.iter().map(|entry| entry.changes).collect::<Vec<_>>());
         for entry in &entries[..entries.len() - 1] {
             let span = entry.last - entry.first + 1;
             prop_assert!(span >= rule.floor.max(1), "closed before the floor: {:?}", entry);
             prop_assert!(u64::from(entry.changes) >= threshold || span >= rule.ceiling, "closed before the rule: {:?}", entry);
             if entry.last - 1 > entry.first {
-                let epoch = file.epoch(entry).expect("the epoch decodes");
+                let epoch = file.epoch(entry, entry.chunks()).expect("the epoch decodes");
                 let before = epoch.through(entry.last - 1) as u64;
                 let earlier = span - 1 >= rule.floor.max(1) && (before >= threshold || span - 1 >= rule.ceiling);
                 prop_assert!(!earlier, "could have closed an hour earlier: {:?}", entry);
@@ -396,7 +488,10 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
         }
     };
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
-    let index = writer.begin_run(RUN, start(0)).expect("the run begins").declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+    let index = writer
+        .begin_run(RUN, start(0))
+        .expect("the run begins")
+        .declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]).summarise(&[0]));
     let mut prefixes = Vec::new();
     for hour in 0..HOURS {
         let table = writer.run(RUN).expect("the run is open").state(index).expect("a state table");
@@ -426,10 +521,32 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
         let file = open(bytes);
         let dir = file.run_dir(RUN).expect("the run directory reads");
         if let Some(through) = through {
-            assert!(dir.through <= through && dir.through >= through - crate::ids::HOURS_A_YEAR, "the frontier {} of a commit at {through}", dir.through);
+            assert_eq!(dir.through, through, "a commit's frontier is its last hour");
+            assert!(dir.tables[0].columns[0].recent.last().is_some_and(|entry| !entry.closed && entry.last == through), "the alive column's epoch is open at the commit");
         } else {
             assert_eq!(dir.through, HOURS - 1);
             assert!(dir.tables[0].columns.iter().all(|column| column.recent.is_empty()), "a finished run keeps every epoch in a year page");
+            let keys = file.keys(&dir.tables[0]).expect("the keys read");
+            let mut levels = [0usize; LEVELS as usize];
+            for entry in &dir.tables[0].summaries {
+                let block = file.summary(entry).expect("the summary block reads");
+                for bucket in &block.buckets {
+                    levels[block.level as usize] += 1;
+                    for key in 0..3 {
+                        let ordinal = keys.ordinal(key_of(key)).expect("every key is born at the first hour") as usize;
+                        let mut want = Summary::default();
+                        for hour in bucket.first..=bucket.last {
+                            match value(key, hour) {
+                                OwnedCell::Number(number) => want.add(State::Value, number, 1),
+                                other => want.add(other.state(), 0, 1),
+                            }
+                        }
+                        assert_eq!(bucket.columns[0][ordinal], want, "level {} bucket from {} key {key}", block.level, bucket.first);
+                    }
+                }
+            }
+            let expected: Vec<usize> = (0..LEVELS).map(|level| (HOURS as usize).div_ceil(bucket_hours(level) as usize)).collect();
+            assert_eq!(levels.to_vec(), expected, "every level covers the run");
         }
         let keys = file.keys(&dir.tables[0]).expect("the keys read");
         let mut hours: Vec<Hour> = (0..HOURS).step_by(37).collect();
@@ -441,7 +558,11 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
                 let ordinal = keys.ordinal(key_of(key)).expect("every key is born at the first hour") as usize;
                 let want = value(key, hour);
                 assert_eq!(values[ordinal], want, "key {key} at hour {hour}");
-                let living = if want == OwnedCell::Absent { OwnedCell::Absent } else { OwnedCell::Number(1) };
+                let living = match want {
+                    OwnedCell::Absent => OwnedCell::Absent,
+                    _ if key == 2 && hour >= 12_000 => OwnedCell::Number(Birth::At(12_000).alive_value(0)),
+                    _ => OwnedCell::Number(Birth::BeforeStretch.alive_value(0)),
+                };
                 assert_eq!(alive[ordinal], living, "key {key} alive at hour {hour}");
             }
         }
@@ -455,41 +576,63 @@ fn a_long_run_reads_back_across_years_from_its_finished_file_and_from_commits_pa
 }
 
 #[test]
-fn a_file_cut_anywhere_opens_at_its_last_whole_revision() {
+fn a_file_cut_anywhere_opens_at_its_last_whole_revision_with_the_frontier_it_committed() {
+    let hourly = |key: usize, hour: Hour| i64::from(hour / (key as Hour + 1));
+    let rare = |hour: Hour| i64::from(hour / 37);
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording").with_codec(Codec::Zstd);
-    let index = writer.begin_run(RUN, start(0)).expect("the run begins").declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+    let index = writer
+        .begin_run(RUN, start(0))
+        .expect("the run begins")
+        .declare(TableSpec::state(STATE, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Rare)]));
     let mut revisions = Vec::new();
     for hour in 0..200 {
         let table = writer.run(RUN).expect("the run is open").state(index).expect("a state table");
         for key in 0..2 {
             let ordinal = table.born(key_of(key));
-            table.set(ordinal, 0, Cell::number(i64::from(hour / (key as Hour + 1))));
+            table.set(ordinal, 0, Cell::number(hourly(key, hour)));
+            table.set(ordinal, 1, Cell::number(rare(hour)));
         }
         writer.end_hour(RUN, hour).expect("the hour ends");
-        if (hour + 1) % 10 == 0 {
-            revisions.push(writer.commit().expect("the revision commits"));
+        if (hour + 1) % 10 == 0 || hour % 7 == 3 {
+            revisions.push((writer.commit().expect("the revision commits"), hour));
         }
     }
     let full = writer.into_sink();
     let mut cuts: Vec<usize> = (HEADER_BYTES..full.len()).step_by(97).collect();
-    for revision in &revisions {
+    for (revision, _) in &revisions {
         let length = revision.length as usize;
         cuts.extend([length - 1, length, (length + 1).min(full.len())]);
     }
     for cut in cuts {
-        let expected = revisions.iter().rev().find(|revision| revision.length as usize <= cut).copied();
+        let expected = revisions.iter().rev().find(|(revision, _)| revision.length as usize <= cut).copied();
         match RecordingFile::open(Arc::new(full[..cut].to_vec())) {
-            Ok(file) => assert_eq!(Some(file.revision()), expected, "cut at {cut}"),
+            Ok(file) => {
+                let (revision, frontier) = expected.unwrap_or_else(|| panic!("a file cut at {cut} opens before its first commit"));
+                assert_eq!(file.revision(), revision, "cut at {cut}");
+                let dir = file.run_dir(RUN).expect("the run directory reads");
+                assert_eq!(dir.through, frontier, "cut at {cut}");
+                let keys = file.keys(&dir.tables[0]).expect("the keys read");
+                for hour in [frontier, (frontier - 5).max(0)] {
+                    let values = column_at(&file, &dir, 0, 1, hour).expect("the column reads").expect("the hour is committed");
+                    let marks = column_at(&file, &dir, 0, 2, hour).expect("the column reads").expect("the hour is committed");
+                    for key in 0..2 {
+                        let ordinal = keys.ordinal(key_of(key)).expect("both keys are born at the first hour") as usize;
+                        assert_eq!(values[ordinal], OwnedCell::Number(hourly(key, hour)), "cut at {cut}, key {key}, hour {hour}");
+                        assert_eq!(marks[ordinal], OwnedCell::Number(rare(hour)), "cut at {cut}, key {key}, hour {hour}");
+                    }
+                }
+                assert_eq!(column_at(&file, &dir, 0, 1, frontier + 1).expect("the column reads"), None, "nothing past the frontier");
+            }
             Err(Refused::NoRevision) => assert_eq!(expected, None, "cut at {cut}"),
             Err(other) => panic!("a file cut at {cut} is refused: {other}"),
         }
     }
     let mut damaged = full;
-    let last = revisions[revisions.len() - 1];
+    let (last, _) = revisions[revisions.len() - 1];
     let root = last.length as usize - crate::envelope::FOOTER_BYTES - 2;
     damaged[root] ^= 0x5a;
     let file = open(damaged);
-    assert_eq!(file.revision(), revisions[revisions.len() - 2], "a damaged last root falls back to the revision before it");
+    assert_eq!(file.revision(), revisions[revisions.len() - 2].0, "a damaged last root falls back to the revision before it");
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -615,7 +758,7 @@ proptest! {
             let fields: Vec<Vec<OwnedCell>> = (0..dir.tables[0].spec.fields() as u16).map(read).collect();
             let mut rows = Vec::new();
             for (ordinal, living) in alive.iter().enumerate() {
-                if *living != OwnedCell::Number(1) {
+                if !matches!(living, OwnedCell::Number(_)) {
                     continue;
                 }
                 let key = keys.key(ordinal as u32).expect("an assigned ordinal") as u8;
