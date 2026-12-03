@@ -709,6 +709,11 @@ impl Generating {
     }
 
     fn key(&mut self, hour: i32, rng: &mut Rng) -> u128 {
+        let key = self.composed(hour, rng);
+        self.table.rows_from_wire_fields(&[key], 0, &mut |_, _| Ok(Field::Empty)).ok().and_then(|rows| rows.first().map(|row| row.key())).unwrap_or(key)
+    }
+
+    fn composed(&mut self, hour: i32, rng: &mut Rng) -> u128 {
         let bits = self.table.key_bits();
         let hour = u128::try_from(hour).unwrap_or(0);
         let x = u128::from(rng.pick(&[0u8, 1, 2, 100]));

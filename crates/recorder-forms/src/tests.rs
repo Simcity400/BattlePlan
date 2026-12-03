@@ -538,10 +538,13 @@ impl Lane {
             }
             Folding::Off => {}
         }
-        let changes = self.fold.changed().ok_or_else(|| "the fold cannot say what the hour changed".to_owned())?;
+        let changes = self.fold.changed();
         let after = records_of(&self.fold).ok_or_else(|| "the fold hands over no state".to_owned())?;
-        let before = self.before.take().ok_or_else(|| "the fold handed over no state before the hour".to_owned())?;
-        follows(&before, &changes, &after)?;
+        if !first {
+            let changes = changes.ok_or_else(|| "the fold cannot say what the hour changed".to_owned())?;
+            let before = self.before.take().ok_or_else(|| "the fold handed over no state before the hour".to_owned())?;
+            follows(&before, &changes, &after)?;
+        }
         self.before = Some(after);
         Ok(took)
     }
