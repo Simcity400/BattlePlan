@@ -502,9 +502,6 @@ impl Memory {
         self.epochs.get(&(run, column))?.iter().find(|epoch| epoch.first <= hour && hour <= epoch.last).map(|epoch| epoch.first)
     }
 
-    pub fn epochs_of(&self, run: RunId, column: ColumnId) -> usize {
-        self.epochs.get(&(run, column)).map_or(0, Vec::len)
-    }
 }
 
 pub fn three_runs() -> Vec<RunPlan> {

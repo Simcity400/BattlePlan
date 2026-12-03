@@ -105,6 +105,11 @@ impl Lanes {
         }
     }
 
+    #[cfg(test)]
+    pub fn columns(&self) -> Vec<ColumnId> {
+        self.held.values().flatten().map(|lane| lane.column).collect()
+    }
+
     pub fn held(&self) -> u64 {
         self.held.values().flatten().map(|lane| lane.plane.held() as u64).sum()
     }

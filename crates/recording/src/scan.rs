@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::batch::{Ctx, Placed, Scope, filter, has_values};
-use crate::plane::{ABSENT, Plane, VALUE};
+use crate::plane::{Plane, VALUE};
 use crate::source::{Epoch, RunInfo, TableInfo};
 use crate::{At, Cell, Changed, ColumnId, Field, History, Hour, Key, Line, Point, Refusal, Upcoming, Why};
 
@@ -60,7 +60,9 @@ pub fn changed(ctx: &Ctx<'_>, from: &At, to: &At, columns: &[ColumnId]) -> Resul
         let mut ordinals: Vec<u32> = slice.0.changes.ordinals[slice.1.clone()].to_vec();
         ordinals.sort_unstable();
         ordinals.dedup();
-        cells.push((column, ordinals.iter().filter_map(|&ordinal| keys.key(ordinal as usize)).collect()));
+        let mut changed: Vec<Key> = ordinals.iter().filter_map(|&ordinal| keys.key(ordinal as usize)).collect();
+        changed.sort_unstable();
+        cells.push((column, changed));
     }
     for (&table, info) in tables.iter().zip(&infos) {
         if !has_values(&info.standing_at(high)) {
@@ -164,6 +166,30 @@ pub fn next(ctx: &Ctx<'_>, at: &At, placed: &Placed, columns: &[ColumnId], scope
         let mut left = wanted.len();
         let (mut entry, mut epoch) = ctx.epoch_at(held, info, column, at.hour)?;
         let mut start = epoch.changes.through(at.hour);
+        let mut now: Vec<Cell<'static>> = wanted.iter().map(|&ordinal| epoch.snapshot.cell(ordinal as usize).into_owned()).collect();
+        for change in 0..start {
+            if let Some(&index) = slot.get(epoch.changes.ordinals[change] as usize)
+                && index != u32::MAX
+            {
+                now[index as usize] = epoch.changes.cell(kind, change).into_owned();
+            }
+        }
+        let mut note = |index: usize, hour: Hour, cell: Cell<'static>| {
+            let found = if which == usize::MAX {
+                matches!(cell, Cell::Absent).then_some(Found::Dies { hour })
+            } else {
+                Some(Found::Set { hour, column: which, cell })
+            };
+            if let Some(found) = found {
+                let replace = match &best[index] {
+                    None => true,
+                    Some(held) => found.hour() < held.hour() || (found.hour() == held.hour() && matches!(found, Found::Dies { .. })),
+                };
+                if replace {
+                    best[index] = Some(found);
+                }
+            }
+        };
         'epochs: loop {
             for change in start..epoch.changes.len() {
                 let hour = epoch.changes.hours[change];
@@ -178,21 +204,7 @@ pub fn next(ctx: &Ctx<'_>, at: &At, placed: &Placed, columns: &[ColumnId], scope
                 let index = index as usize;
                 seen[index] = true;
                 left -= 1;
-                let state = epoch.changes.states[change];
-                let found = if which == usize::MAX {
-                    (state == ABSENT).then_some(Found::Dies { hour })
-                } else {
-                    Some(Found::Set { hour, column: which, cell: epoch.changes.cell(kind, change).into_owned() })
-                };
-                if let Some(found) = found {
-                    let replace = match &best[index] {
-                        None => true,
-                        Some(held) => found.hour() < held.hour() || (found.hour() == held.hour() && matches!(found, Found::Dies { .. })),
-                    };
-                    if replace {
-                        best[index] = Some(found);
-                    }
-                }
+                note(index, hour, epoch.changes.cell(kind, change).into_owned());
                 if left == 0 {
                     break 'epochs;
                 }
@@ -203,6 +215,23 @@ pub fn next(ctx: &Ctx<'_>, at: &At, placed: &Placed, columns: &[ColumnId], scope
             entry = ctx.entry(held, info, column, entry.last + 1)?;
             epoch = ctx.epoch(run, column, &entry)?;
             start = 0;
+            if epoch.first > stop {
+                break;
+            }
+            for index in 0..wanted.len() {
+                if seen[index] {
+                    continue;
+                }
+                let cell = epoch.snapshot.cell(wanted[index] as usize).into_owned();
+                if cell != now[index] {
+                    seen[index] = true;
+                    left -= 1;
+                    note(index, epoch.first, cell);
+                }
+            }
+            if left == 0 {
+                break;
+            }
         }
     }
     let end = end_of(placed);
@@ -313,6 +342,9 @@ pub fn history(ctx: &Ctx<'_>, line: &Line, column: ColumnId, key: Key, hours: Ra
                 entry = ctx.entry(held, info, column, entry.last + 1)?;
                 epoch = ctx.epoch(run, column, &entry)?;
                 from = 0;
+                if epoch.first <= end {
+                    push(&mut points, Point::Value { hour: epoch.first, run, cell: epoch.snapshot.cell(ordinal as usize).into_owned() });
+                }
             }
         }
     }

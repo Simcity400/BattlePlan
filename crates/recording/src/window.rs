@@ -42,10 +42,11 @@ pub(crate) fn window(ctx: &Ctx<'_>, line: &Line, column: ColumnId, scope: &Scope
         return Err(Refusal::refused("empty window", "a window was asked of no hours or no buckets"));
     }
     let levels = ctx.inner.source.levels();
-    let span = (end - start + 1 + i64::from(buckets) - 1) / i64::from(buckets);
+    let total = end - start + 1;
+    let span = (total / i64::from(buckets)).max(1);
     let widest = levels.iter().rev().copied().find(|&width| width > 0 && i64::from(width) <= span).ok_or_else(|| Refusal::refused("no summary level", format!("the recording holds no summary as fine as {span} hours")))?;
     let width = i64::from(widest);
-    let mut bounds: Vec<i64> = (0..i64::from(buckets)).map(|bucket| align_down(start + bucket * span, width)).collect();
+    let mut bounds: Vec<i64> = (0..i64::from(buckets)).map(|bucket| align_down(start + bucket * total / i64::from(buckets), width)).collect();
     bounds.push(align_down(end, width) + width);
     let stretches = &resolved.line.stretches;
     let keys: Vec<Key> = match scope {
