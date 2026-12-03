@@ -15,21 +15,20 @@ fn a_history_is_named_by_the_spool_branch_that_began_it_and_runs_on_through_ever
     let continued = [run(0, 1, 0, 23, None), run(1, 2, 24, 47, Some((0, 24)))];
     let histories = Histories::of(&continued, &none);
     assert_eq!(histories.main(), Ok((1, RunId(1))), "a session going on after the last hour of the one before continues its history");
-    assert_eq!(histories.tip_of(1), Some(RunId(1)));
-    assert_eq!(histories.tip_of(2), None);
-    assert_eq!(histories.unheld(2), "The recording holds no history 2");
-    assert_eq!(histories.unheld(3), "the recording holds no such branch");
+    assert_eq!(histories.tip_of(1), Ok(RunId(1)));
+    assert_eq!(histories.tip_of(2), Err("the recording holds no such branch"), "a spool branch that goes on with another history is refused as the older format refuses it");
+    assert_eq!(histories.tip_of(3), Err("the recording holds no such branch"), "a number no session has is refused as the older format refuses it");
 
     let forked = [run(0, 1, 0, 47, None), run(1, 2, 24, 47, Some((0, 24)))];
     let histories = Histories::of(&forked, &none);
     assert_eq!(histories.main(), Ok((2, RunId(1))), "a load back into a session begins a history of its own");
-    assert_eq!(histories.tip_of(1), Some(RunId(0)));
-    assert_eq!(histories.tip_of(2), Some(RunId(1)));
+    assert_eq!(histories.tip_of(1), Ok(RunId(0)));
+    assert_eq!(histories.tip_of(2), Ok(RunId(1)));
 
     let twice = [run(0, 1, 0, 23, None), run(1, 2, 24, 47, Some((0, 24))), run(2, 3, 30, 47, Some((0, 24)))];
     let histories = Histories::of(&twice, &none);
-    assert_eq!(histories.tip_of(1), Some(RunId(1)), "the first spool branch going on from a session continues it");
-    assert_eq!(histories.tip_of(3), Some(RunId(2)), "a later one begins its own history");
+    assert_eq!(histories.tip_of(1), Ok(RunId(1)), "the first spool branch going on from a session continues it");
+    assert_eq!(histories.tip_of(3), Ok(RunId(2)), "a later one begins its own history");
     assert_eq!(histories.main(), Ok((3, RunId(2))));
 }
 

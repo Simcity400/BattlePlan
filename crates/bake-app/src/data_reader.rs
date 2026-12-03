@@ -17,6 +17,7 @@ use super::{Reads, Refused};
 
 pub const NO_NUMBER: &str = "names no history number, so this command cannot name it";
 pub const NOT_GIVEN: &str = "is not given by this recording format yet";
+pub const NO_SUCH_BRANCH: &str = "the recording holds no such branch";
 
 const NOT_READ_YET: [&str; 6] = [
     NO_IDENTITIES,
@@ -132,7 +133,7 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Res
     let choices = chosen(runs, joins);
     let histories = Histories::of(runs, &choices);
     let (number, tip) = match branch {
-        Some(number) => (number, histories.tip_of(number).ok_or_else(|| histories.unheld(number))?),
+        Some(number) => (number, histories.tip_of(number)?),
         None => histories.main()?,
     };
     let line = reader.line(u64::from(tip.0), &choices).map_err(|refused| refused.to_string())?;
@@ -214,13 +215,10 @@ impl<'a> Histories<'a> {
         run.id
     }
 
-    fn tip_of(&self, number: u64) -> Option<RunId> {
-        self.recorded.iter().copied().find(|run| run.spool_branch == Some(number) && self.continues(run).is_none()).map(|run| self.tip(run))
+    fn tip_of(&self, number: u64) -> Result<RunId, &'static str> {
+        self.recorded.iter().copied().find(|run| run.spool_branch == Some(number) && self.continues(run).is_none()).map(|run| self.tip(run)).ok_or(NO_SUCH_BRANCH)
     }
 
-    fn unheld(&self, number: u64) -> String {
-        if self.recorded.iter().any(|run| run.spool_branch == Some(number)) { format!("The recording holds no history {number}") } else { "the recording holds no such branch".to_owned() }
-    }
 
     fn main(&self) -> Result<(u64, RunId), String> {
         let last = self.recorded.last().copied().ok_or("the recording holds no recorded hour")?;
