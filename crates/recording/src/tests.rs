@@ -9,7 +9,7 @@ use replay_frame::frame::{TableView, Tables};
 use crate::clock::{Clock, Wall};
 use crate::source::Source;
 use crate::{
-    Born, Carried, Cell, Changed, Choices, ColumnId, CountryId, Field, Generation, Hour, Key, Keys, Limits, Line, Place, Point, Reader, Refusal, RunId, Scalar, Standing,
+    Born, Carried, Cell, Changed, Choices, ColumnId, CountryId, Field, Generation, Hour, Key, Keys, Limits, Line, Moves, Place, Point, Reader, Refusal, RunId, Scalar, Standing,
     Stretch, TableId, Upcoming, Why,
 };
 
@@ -360,7 +360,61 @@ fn every_read_equals_the_generated_history_at_random_hours_both_directions_and_r
     }
 }
 
-const LISTED: [Key; 6] = [1_000, 1_000 + 7_919 * 3, 1_000 + 7_919 * 7, 1_000 + 7_919 * 11, 1_000 + 7_919 * 23, 42];
+#[test]
+fn moves_over_a_span_list_every_change_of_a_column_in_hour_order_across_epochs() {
+    let (world, memory) = world();
+    let reader = open_reader(Arc::clone(&memory), Limits::ASSIGNED, wall());
+    let line = branch(&reader, 1);
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(31);
+    let fields: Vec<Field> = (0..STATE_KINDS.len() as u16).map(Field::Value).chain([Field::Alive]).collect();
+    let last = line.stretches.last().map_or(0, |stretch| stretch.last);
+    let (mut listed, mut crossed) = (0, 0);
+    for _ in 0..300 {
+        let from = rng.hour(0, last);
+        let to = from + rng.below(40) as Hour;
+        let field = fields[rng.below(fields.len() as u64) as usize];
+        let mut batch = reader.batch(&generation);
+        let slot = batch.moves(&reader_at(&reader, &line, from), &reader_at(&reader, &line, to), column(STATE, field));
+        let got = batch.run(None).take(slot);
+        let (Some((a, _)), Some((b, stretch))) = (stretch_at(&line, from), stretch_at(&line, to)) else {
+            assert!(!matches!(got, Ok(Moves::Set(_))), "from {from} to {to}: a span off the line never lists moves, got {got:?}");
+            continue;
+        };
+        if a != b {
+            assert_eq!(got, Ok(Moves::Whole(Why::Stretch)), "from {from} to {to}");
+            continue;
+        }
+        let truth = world.table(stretch.run, STATE);
+        if truth.standing.iter().any(|(hour, _)| *hour > from && *hour <= to) {
+            assert_eq!(got, Ok(Moves::Whole(Why::Standing)), "from {from} to {to}");
+            continue;
+        }
+        let Ok(Moves::Set(mut got)) = got else { panic!("from {from} to {to} of {field:?}: {got:?} where moves were due") };
+        let mut want: Vec<(Hour, Key, Cell<'static>)> = Vec::new();
+        if values(&truth.standing_at(to)) {
+            for hour in from + 1..=to {
+                for ordinal in 0..truth.keys.len() {
+                    let cell = truth.cell(field, ordinal, hour);
+                    if cell != truth.cell(field, ordinal, hour - 1) {
+                        want.push((hour, truth.keys[ordinal], cell));
+                    }
+                }
+            }
+        }
+        assert!(got.windows(2).all(|pair| pair[0].0 <= pair[1].0), "from {from} to {to}: moves come in hour order");
+        got.sort_by_key(|&(hour, key, _)| (hour, key));
+        want.sort_by_key(|&(hour, key, _)| (hour, key));
+        assert_eq!(got, want, "moves of {field:?} from {from} to {to}");
+        listed += got.len();
+        if memory.epoch_first(stretch.run, column(STATE, field), from) != memory.epoch_first(stretch.run, column(STATE, field), to) {
+            crossed += 1;
+        }
+    }
+    assert!(listed > 200 && crossed > 20, "the spans listed {listed} moves and crossed an epoch {crossed} times");
+}
+
+const LISTED: [Key; 6] =[1_000, 1_000 + 7_919 * 3, 1_000 + 7_919 * 7, 1_000 + 7_919 * 11, 1_000 + 7_919 * 23, 42];
 
 fn reader_at(reader: &Reader, line: &Line, hour: Hour) -> crate::At {
     crate::At { revision: reader.revision(), line: line.id, hour }

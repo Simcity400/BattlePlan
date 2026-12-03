@@ -135,35 +135,42 @@ pub fn moves(ctx: &Ctx<'_>, from: &At, to: &At, column: ColumnId) -> Result<Move
     let keys = ctx.keys(run, column.table)?;
     let (mut entry, mut epoch) = ctx.epoch_at(held, info, column, low)?;
     let mut start = epoch.changes.through(low);
-    let mut ended = Plane::new(kind);
+    let mut now = Plane::new(kind);
+    now.assign(&epoch.snapshot);
+    now.apply(&epoch.changes, 0..start);
     loop {
         for change in start..epoch.changes.len() {
             let hour = epoch.changes.hours[change];
             if hour > high {
                 break;
             }
-            if let Some(key) = keys.key(epoch.changes.ordinals[change] as usize) {
-                set.push((hour, key, epoch.changes.cell(kind, change).into_owned()));
+            let ordinal = epoch.changes.ordinals[change] as usize;
+            let cell = epoch.changes.cell(kind, change);
+            if cell == now.cell(ordinal) {
+                continue;
             }
+            if let Some(key) = keys.key(ordinal) {
+                set.push((hour, key, cell.into_owned()));
+            }
+            now.apply(&epoch.changes, change..change + 1);
         }
         if epoch.last >= high || entry.last >= held.last {
             break;
         }
-        ended.assign(&epoch.snapshot);
-        ended.apply(&epoch.changes, 0..epoch.changes.len());
         entry = ctx.entry(held, info, column, entry.last + 1)?;
         epoch = ctx.epoch(run, column, &entry)?;
         if epoch.first > high {
             break;
         }
-        for ordinal in 0..ended.len().max(epoch.snapshot.len()) {
+        for ordinal in 0..now.len().max(epoch.snapshot.len()) {
             let cell = epoch.snapshot.cell(ordinal);
-            if cell != ended.cell(ordinal)
+            if cell != now.cell(ordinal)
                 && let Some(key) = keys.key(ordinal)
             {
                 set.push((epoch.first, key, cell.into_owned()));
             }
         }
+        now.assign(&epoch.snapshot);
         start = 0;
     }
     Ok(Moves::Set(set))
