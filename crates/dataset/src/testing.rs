@@ -389,10 +389,18 @@ impl Plan {
     }
 
     pub fn write_seen_covering(&self, covering: &Covering, seen: &mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)) -> Campaign {
+        self.write_seen_derived(covering, &[], seen)
+    }
+
+    pub fn write_seen_derived(&self, covering: &Covering, derived: &[(TableId, u32)], seen: &mut dyn FnMut(&replay_columnar::store::Store, u32, i32, bool)) -> Campaign {
         let layout = self.layout();
         let mut generated = Generated::new(covering);
         let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
         let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"generated campaign", 0), |_| {});
+        if !derived.is_empty() {
+            let versions: Vec<(usize, u32)> = derived.iter().map(|&(table, version)| (table.index(), version)).collect();
+            file.file().record_derived_versions(replay_data::rows::TABLE_COUNT, &versions).unwrap();
+        }
         for (run, (&first, plan)) in (0u32..).zip(layout.firsts.iter().zip(&self.runs)) {
             let hours = &layout.worlds[run as usize];
             let units = u32::try_from(plan.hours.len().div_ceil(720).max(1)).unwrap_or(u32::MAX);
