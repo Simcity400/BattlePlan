@@ -750,6 +750,8 @@ class Publishing(package_release_test.Fixture):
         path.write_text(json.dumps({**candidate, "fixture": True}))
         with self.assertRaisesRegex(release.Refused, "unpinned fixture inputs, which never publish"):
             self.publish()
+        release.git.assert_not_called()
+        release.repository.assert_not_called()
         path.write_text(json.dumps({"channel": "nightly", "version": candidate["version"], "commit": candidate["commit"],
                                     "installer": {"name": "battleplan-x64-setup.exe"}}))
         with self.assertRaisesRegex(release.Refused, "old single-installer candidate"):
