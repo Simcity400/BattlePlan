@@ -60,6 +60,39 @@ impl Forms for NoForms {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct KeptForms {
+    saved: Vec<u8>,
+}
+
+fn writes_no_hour() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "a revision that writes no hour runs no derived forms")
+}
+
+impl Forms for KeptForms {
+    fn begin_run(&mut self, _begin: &RunBegin<'_>, _tables: &mut FormTables<'_>) -> io::Result<()> {
+        Err(writes_no_hour())
+    }
+
+    fn hour(&mut self, _hour: &HourIn<'_>, _tables: &mut FormTables<'_>) -> io::Result<()> {
+        Err(writes_no_hour())
+    }
+
+    fn end_run(&mut self, _last: Hour, _tables: &mut FormTables<'_>) -> io::Result<()> {
+        self.saved.clear();
+        Ok(())
+    }
+
+    fn save(&self) -> io::Result<Vec<u8>> {
+        Ok(self.saved.clone())
+    }
+
+    fn load(&mut self, saved: &[u8], _committed: &RecordingFile) -> io::Result<()> {
+        self.saved = saved.to_vec();
+        Ok(())
+    }
+}
+
 pub struct FormTables<'a> {
     forms: FormRegistry<'a>,
     run: &'a mut RunWriter,

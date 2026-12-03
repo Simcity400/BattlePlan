@@ -10,8 +10,8 @@ pub mod writer;
 #[cfg(test)]
 mod tests;
 
-pub use forms::{FormTables, Forms, HourIn, NoForms, RunBegin};
+pub use forms::{FormTables, Forms, HourIn, KeptForms, NoForms, RunBegin};
 pub use marks::HourTimings;
 pub use spec::{Recorded, recorded_tables, table_spec};
 pub use transpose::{NOT_CONTINUED, NotContinued, Transposer, not_continued};
-pub use writer::{Cadence, HourWriter, OpenRun, RESUME, ResumeBytes, Settings, caller_state};
+pub use writer::{Cadence, HourWriter, OpenRun, RESUME, ResumeBytes, Settings, caller_state, forms_state};
