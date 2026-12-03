@@ -172,7 +172,7 @@ impl NameKey {
 pub enum Named {
     Cells(Vec<widget_core::model::Cell>),
     Country,
-    CountryAt { part: String, hour: i32 },
+    CountryAt { part: String, hour: i32, cells: Vec<widget_core::model::Cell> },
 }
 
 #[derive(Default)]
