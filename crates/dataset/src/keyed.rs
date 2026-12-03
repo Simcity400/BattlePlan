@@ -1,7 +1,8 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use widget_core::model::{CodecError, Reader, RowKey, Writer};
+
+use crate::handover::{self, Kept};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NameKey {
@@ -11,6 +12,7 @@ pub enum NameKey {
     Spelling(Arc<str>),
     Recorded(Arc<str>),
     List(Vec<NameKey>),
+    Bytes(Arc<[u8]>),
 }
 
 const CODE: u8 = 0;
@@ -19,6 +21,7 @@ const ID: u8 = 2;
 const SPELLING: u8 = 3;
 const RECORDED: u8 = 4;
 const LIST: u8 = 5;
+const BYTES: u8 = 6;
 
 impl NameKey {
     pub fn put(&self, w: &mut Writer) {
@@ -47,6 +50,10 @@ impl NameKey {
                 w.u8(LIST);
                 w.list(keys, |w, key| key.put(w));
             }
+            NameKey::Bytes(bytes) => {
+                w.u8(BYTES);
+                w.list(bytes, |w, byte| w.u8(*byte));
+            }
         }
     }
 
@@ -58,6 +65,7 @@ impl NameKey {
             SPELLING => NameKey::Spelling(r.str()?),
             RECORDED => NameKey::Recorded(r.str()?),
             LIST => NameKey::List(r.list(NameKey::take)?),
+            BYTES => NameKey::Bytes(r.list(|r| r.u8())?.into()),
             tag => return Err(CodecError::BadTag(tag)),
         })
     }
@@ -102,6 +110,13 @@ impl NameKey {
         }
     }
 
+    pub fn bytes_of(&self) -> Option<&[u8]> {
+        match self {
+            NameKey::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
     pub fn list(&self) -> &[NameKey] {
         match self {
             NameKey::List(keys) => keys,
@@ -119,21 +134,36 @@ pub enum Named {
 
 #[derive(Default)]
 pub struct Keyed {
-    keys: HashMap<RowKey, NameKey>,
+    keys: Kept<u128, (Arc<str>, NameKey)>,
     changed: Vec<RowKey>,
+}
+
+fn row_hash(row: &RowKey) -> u128 {
+    let hash = blake3::hash(row.as_str().as_bytes());
+    u128::from_le_bytes(hash.as_bytes()[..16].try_into().expect("sixteen bytes"))
+}
+
+fn put_keyed((row, key): &(Arc<str>, NameKey), w: &mut Writer) {
+    w.str(row);
+    key.put(w);
+}
+
+fn keyed_of(r: &mut Reader<'_>) -> Result<(Arc<str>, NameKey), CodecError> {
+    Ok((r.str()?, NameKey::take(r)?))
 }
 
 impl Keyed {
     pub fn set(&mut self, row: &RowKey, key: NameKey) {
-        if self.keys.get(row) == Some(&key) {
+        let hash = row_hash(row);
+        if self.keys.get(&hash).is_some_and(|(held, was)| **held == *row.as_str() && *was == key) {
             return;
         }
-        self.keys.insert(row.clone(), key);
+        self.keys.insert(hash, (Arc::clone(&row.0), key));
         self.changed.push(row.clone());
     }
 
     pub fn get(&self, row: &RowKey) -> Option<&NameKey> {
-        self.keys.get(row)
+        self.keys.get(&row_hash(row)).filter(|(held, _)| **held == *row.as_str()).map(|(_, key)| key)
     }
 
     pub fn take_changed(&mut self) -> Vec<RowKey> {
@@ -144,11 +174,28 @@ impl Keyed {
     }
 
     pub fn forget(&mut self, row: &RowKey) {
-        self.keys.remove(row);
+        let hash = row_hash(row);
+        if self.keys.get(&hash).is_some_and(|(held, _)| **held == *row.as_str()) {
+            self.keys.remove(&hash);
+        }
     }
 
-    pub fn clear(&mut self) {
-        self.keys.clear();
-        self.changed.clear();
+    pub fn settle(&mut self) {
+        self.keys.settle();
+    }
+
+    pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.keys.export(handover::KEYS, out, put_keyed)
+    }
+
+    pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        if handover::of(records, handover::KEYS).next().is_none() {
+            return Ok(());
+        }
+        self.keys.import(handover::KEYS, records, keyed_of)
+    }
+
+    pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.keys.changed(handover::KEYS, out, put_keyed)
     }
 }

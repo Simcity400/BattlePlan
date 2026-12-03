@@ -820,6 +820,7 @@ impl Fold for CasualtyBreakdownFold {
         self.lives.settle();
         self.watch.settle();
         self.book.settle();
+        self.keyed.settle();
         self.shown.take(out)
     }
 
@@ -829,6 +830,7 @@ impl Fold for CasualtyBreakdownFold {
         self.lives.settle();
         self.watch.settle();
         self.book.settle();
+        self.keyed.settle();
         self.shown.settle()
 
     }
@@ -847,11 +849,11 @@ impl Fold for CasualtyBreakdownFold {
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
-        self.shown.export(handover::SHOWN, out) && self.lives.export(LIVES_PART, out, put_life) && self.watch.export(WATCH_PART, out) && self.book.export(BOOK_PART, out)
+        self.shown.export(handover::SHOWN, out) && self.lives.export(LIVES_PART, out, put_life) && self.watch.export(WATCH_PART, out) && self.book.export(BOOK_PART, out) && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        let mut parts = vec![handover::SHOWN, FIELDS_PART, LIVES_PART];
+        let mut parts = vec![handover::SHOWN, FIELDS_PART, LIVES_PART, handover::KEYS];
         parts.extend(Watch::parts(WATCH_PART));
         parts.extend(IdentityBook::parts(BOOK_PART));
         handover::claimed(records, &parts)?;
@@ -863,6 +865,7 @@ impl Fold for CasualtyBreakdownFold {
         self.lives.import(LIVES_PART, records, life_of)?;
         self.watch.import(WATCH_PART, records)?;
         self.book.import(BOOK_PART, records)?;
+        self.keyed.import(records)?;
         self.emitted = self.shown.ids().collect();
         Ok(())
     }
@@ -873,7 +876,8 @@ impl Fold for CasualtyBreakdownFold {
         let lives = self.lives.changed(LIVES_PART, out, put_life);
         let watch = self.watch.changed(WATCH_PART, out);
         let book = self.book.changed(BOOK_PART, out);
-        scalars && shown && lives && watch && book
+        let keyed = self.keyed.changed(out);
+        scalars && shown && lives && watch && book && keyed
     }
 
     fn keys(&self) -> Option<&Keyed> {

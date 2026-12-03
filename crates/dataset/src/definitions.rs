@@ -607,7 +607,11 @@ impl Definitions {
     }
 
     pub fn faction_template(&self, template: &str, lexicon: &mut Lexicon, tokens: &In<'_>) -> Result<Option<String>, String> {
-        self.source()?.faction_template(template, &mut |name| lexicon.token_of(tokens, name))
+        self.faction_template_with(template, &mut |name| lexicon.token_of(tokens, name))
+    }
+
+    pub fn faction_template_with(&self, template: &str, token_of: &mut TokenOf<'_>) -> Result<Option<String>, String> {
+        self.source()?.faction_template(template, token_of)
     }
 
     pub fn faction_goal(&self, goal: &str, lexicon: &mut Lexicon, tokens: &In<'_>) -> Result<Option<Goal>, String> {
@@ -878,7 +882,7 @@ impl Lexicon {
         }
     }
 
-    fn token_of(&mut self, tokens: &In<'_>, name: &[u8]) -> Result<Option<u32>, String> {
+    pub fn token_of(&mut self, tokens: &In<'_>, name: &[u8]) -> Result<Option<u32>, String> {
         let spellings = self.spellings.get_or_insert_with(|| {
             if !tokens.complete() {
                 return Err(refusal(tokens));
