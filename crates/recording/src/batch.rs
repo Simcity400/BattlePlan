@@ -80,6 +80,7 @@ pub(crate) enum Ask {
     History { line: Line, column: ColumnId, key: Key, hours: RangeInclusive<Hour> },
     Born { line: Line, table: TableId, hours: RangeInclusive<Hour> },
     Log { at: At, table: TableId, rows: Range<u64> },
+    LineLog { at: At, table: TableId, stretch: usize, rows: Range<u64> },
     Spans { at: At, form: FormId, scope: Scope },
     Carried { at: At, form: FormId },
     Window { line: Line, column: ColumnId, scope: Scope, hours: RangeInclusive<Hour>, buckets: u32 },
@@ -95,6 +96,7 @@ impl Ask {
             | Ask::Rows { at, .. }
             | Ask::Next { at, .. }
             | Ask::Log { at, .. }
+            | Ask::LineLog { at, .. }
             | Ask::Spans { at, .. }
             | Ask::Carried { at, .. }
             | Ask::Appended { at, .. }
@@ -267,6 +269,10 @@ impl<'r> Batch<'r> {
 
     pub fn log(&mut self, at: &At, table: TableId, rows: Range<u64>) -> Slot<LogAt> {
         self.ask(Ask::Log { at: *at, table, rows })
+    }
+
+    pub fn line_log(&mut self, at: &At, table: TableId, stretch: usize, rows: Range<u64>) -> Slot<LogAt> {
+        self.ask(Ask::LineLog { at: *at, table, stretch, rows })
     }
 
     pub fn spans(&mut self, at: &At, form: FormId, keys: Keys<'_>) -> Slot<SpansAt> {
@@ -800,7 +806,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
-        Ask::Changed { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Log { .. } | Ask::Window { .. } | Ask::Appended { .. } => Ok(Planned::Later),
+        Ask::Changed { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Window { .. } | Ask::Appended { .. } => Ok(Planned::Later),
         Ask::Sampled { at, table } => crate::reads::plan(ctx, needs, at, *table).map(Planned::Sampled),
     }
 }
@@ -898,6 +904,7 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::History { line, column, key, hours }, Planned::Later) => crate::scan::history(ctx, line, *column, *key, hours.clone()).map(Answer::History),
         (Ask::Born { line, table, hours }, Planned::Later) => born(ctx, line, *table, hours.clone()).map(Answer::Born),
         (Ask::Log { at, table, rows }, Planned::Later) => log(ctx, at, *table, rows.clone()).map(Answer::Log),
+        (Ask::LineLog { at, table, stretch, rows }, Planned::Later) => crate::carry::line_log(ctx, at, *table, *stretch, rows.clone()).map(Answer::Log),
         (Ask::Window { line, column, scope, hours, buckets }, Planned::Later) => crate::window::window(ctx, line, *column, scope, hours.clone(), *buckets).map(Answer::Window),
         (Ask::Appended { at, table }, Planned::Later) => crate::logs::appended(ctx, at, *table).map(Answer::Log),
         (Ask::Sampled { at, table }, Planned::Sampled(reads)) => {

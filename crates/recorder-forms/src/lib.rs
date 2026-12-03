@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::{Descriptor, Facts, Instance, Kind, Registration, Seed as FoldSeed};
-use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Hour, RecordingFile, Refresh, Seed, Standing, TableId, TableSpec};
+use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Hour, Join, RecordingFile, Refresh, Seed, Standing, TableId, TableSpec};
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use replay_data::rows::TableId as RecordedTable;
 use widget_core::model::{CodecError, Reader as WireReader, Writer as WireWriter};
@@ -239,6 +239,16 @@ impl RecordedForms {
         dataset.withheld = Some(why.to_owned());
     }
 
+    pub(crate) fn inherit(dataset: &mut Recorded, tables: &mut FormTables<'_>, file: &RecordingFile, join: &Join, read: Hour, first: Hour) -> Result<(), String> {
+        let _ = tables;
+        if let Writer::History(history) = &mut dataset.writer
+            && carry::gaps(read, first).is_empty()
+        {
+            history.carry_spans(carry::parent_spans(file, join, &dataset.name, read)?);
+        }
+        Ok(())
+    }
+
     fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool) -> io::Result<()> {
         let Recorded { fold, writer, bytes, name, decl, .. } = &mut *dataset;
         let fault = match (fold, writer) {
@@ -314,12 +324,7 @@ impl Forms for RecordedForms {
                     for hour in carry::gaps(read, begin.start.first) {
                         dataset.fold.gap(hour);
                     }
-                    if let Writer::History(history) = &mut dataset.writer
-                        && carry::gaps(read, begin.start.first).is_empty()
-                    {
-                        history.carry_spans(carry::parent_spans(file, join, &dataset.name, read)?);
-                    }
-                    Ok(())
+                    Self::inherit(dataset, tables, file, join, read, begin.start.first)
                 }),
                 (Some(_), _) => Err(carry::NOT_CARRIED.to_owned()),
             };
