@@ -2,7 +2,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use dashboard_engine::{Clock, Delivery, Found, FrameStats, Page, Placement, Progress, Read, ReadMeters, Request, SourceId, Store, Work};
+use dashboard_engine::{Clock, Delivery, Found, FrameStats, Page, Placement, Pool, Progress, Read, ReadMeters, Request, SourceId, Store, Work};
 use dataset::{Instance, Manifest};
 use scene_marks::{Patch, Rect};
 use scene_render::{Layer, Placement as Slot};
@@ -297,6 +297,21 @@ pub fn step_counted(
     views: &[String],
     prev_work: &mut [Work],
 ) -> CountedFrame {
+    step_counted_on(page, store, cx, None, clock, dt, fades, views, prev_work)
+}
+
+#[expect(clippy::too_many_arguments, reason = "the counted step takes what Page::update takes, plus the counters it fills")]
+pub fn step_counted_on(
+    page: &mut Page,
+    store: &mut Store,
+    cx: &Ctx<'_>,
+    pool: Option<Pool<'_>>,
+    clock: &Clock,
+    dt: f32,
+    fades: scene_marks::Fades,
+    views: &[String],
+    prev_work: &mut [Work],
+) -> CountedFrame {
     let meters_before = store.read_meters();
     let mut counted = CountedStore::new(store);
     let read_start = std::time::Instant::now();
@@ -307,7 +322,10 @@ pub fn step_counted(
     let mut patch_bytes = vec![0usize; page.len()];
     let cpu_start = platform::meter::thread_cpu_ns();
     let update_start = std::time::Instant::now();
-    let stats = page.update(cx, clock, dt, fades, |i, patch| patch_bytes[i] += patch.bytes());
+    let stats = match pool {
+        Some(pool) => page.update_on(cx, pool, clock, dt, fades, |_| true, |i, patch| patch_bytes[i] += patch.bytes()),
+        None => page.update(cx, clock, dt, fades, |i, patch| patch_bytes[i] += patch.bytes()),
+    };
     let update_ns = elapsed_ns(update_start);
     let update_cpu_ns = platform::meter::thread_cpu_ns().saturating_sub(cpu_start);
     let mut placements = Vec::with_capacity(page.len());
