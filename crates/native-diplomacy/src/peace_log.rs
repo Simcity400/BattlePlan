@@ -6,7 +6,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, In, Input, Seed};
 use dataset::log::{Birth, Child, LogOut};
 use dataset::rows::{count, reason};
 use dataset::stream::Dark;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset, handover};
 use replay_data::rows::{NativeValue, SettledPeaceAction, SettledPeaceSubject, SettledPeaceTransfer, TableId};
 use widget_core::model::Cell;
 use widget_core::{Text, TextValue, Value};
@@ -334,7 +334,7 @@ impl Stream for PeaceLog {
                     Birth { id: key as u64, index: Vec::new(), cells, children: Vec::new() }
                 }
             };
-            self.out.born(birth);
+            self.out.born_closed(birth);
         }
     }
 
@@ -349,5 +349,22 @@ impl Stream for PeaceLog {
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::LOG, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::LOG])?;
+        self.out.import(handover::LOG, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::LOG, out)
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out);
     }
 }
