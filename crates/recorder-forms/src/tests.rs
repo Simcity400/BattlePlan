@@ -7,7 +7,7 @@ use dataset::State;
 use dataset::log::{Child, Occurrence};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::Light;
-use dataset::testing::{Campaign, Covering, EARLY, Plan, plans};
+use dataset::testing::{Begin, Campaign, Content, Covering, EARLY, HourPlan, Op, Plan, RunPlan, plans};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
@@ -493,6 +493,31 @@ fn a_stop_and_a_load_continue_to_the_same_bytes_in_the_cases_of_seed_55288848362
     TestRunner::new(config)
         .run(&(plans(), any::<u64>(), 1usize..60), |(plan, seed, stop)| stopped_and_loaded(&plan, seed, stop))
         .unwrap_or_else(|why| panic!("{why}"));
+}
+
+fn recorded_hours(count: usize) -> Vec<HourPlan> {
+    (0..count).map(|_| HourPlan::recorded(Vec::new())).collect()
+}
+
+#[test]
+fn a_tag_coming_to_be_held_by_no_slot_names_the_unplaced_losses_as_today_s_fold_names_them() {
+    let mut second = recorded_hours(20);
+    second[16] = HourPlan::recorded(vec![Op::Unresolved { number: 2, on: true }]);
+    let runs = vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [0, 0], hours: recorded_hours(12) }, RunPlan { after: 2, tags: [1, 2, 1], tokens: [0, 0], hours: second }];
+    let plan = Plan { start: 12, begin: Begin::Held, content: Some(Content { renamed: 0, unknown: Some(234) }), runs };
+    check(&record(&plan, &covering(1_992_684_002_742_551_502), None, None)).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn the_engagement_history_continues_after_a_stop_to_the_same_bytes_in_the_case_of_coverage_seed_226() {
+    let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 1, 2], tokens: [0, 1], hours: recorded_hours(3) }] };
+    stopped_and_loaded(&plan, 226, 1).unwrap_or_else(|why| panic!("{why}"));
+}
+
+#[test]
+fn a_chain_withheld_for_its_fold_s_fault_reads_as_today_s_fold_faulting() {
+    let plan = Plan { start: 14, begin: Begin::Held, content: None, runs: vec![RunPlan { after: 0, tags: [0, 0, 0], tokens: [2, 2], hours: recorded_hours(1) }] };
+    check(&record(&plan, &covering(9_616_064_520_784_613_472), None, None)).unwrap_or_else(|why| panic!("{why}"));
 }
 
 #[test]
