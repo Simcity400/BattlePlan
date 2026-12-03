@@ -604,6 +604,10 @@ impl Commands {
         self.inner().recorded
     }
 
+    pub fn covered_through(&self) -> Option<i32> {
+        self.inner().timelines.iter().filter_map(|timeline| timeline.spans.last().map(|span| span.hour.min(timeline.hours.1))).max()
+    }
+
     pub fn observed(&self, hour: i32) -> bool {
         let inner = self.inner();
         let at = inner.covered.partition_point(|&(_, end)| end < hour);
