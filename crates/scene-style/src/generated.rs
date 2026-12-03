@@ -496,6 +496,7 @@ pub(crate) const GATE: GateDesign = GateDesign {
         Pairing { name: "timeChart.markerMark", ink: Ink::Role(ColourRole::TextSecondary), text: false, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "timeChart.dateChipInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::FillControl, 1.0)])], opacity: 1.0 },
         Pairing { name: "timeChart.hoverChipInk", ink: Ink::Role(ColourRole::MarkRing), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[(ColourRole::TextPrimary, 1.0)])], opacity: 1.0 },
+        Pairing { name: "timeChart.bandLabelInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[])], opacity: 1.0 },
         Pairing { name: "bars.rankInk", ink: Ink::Role(ColourRole::TextTertiary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "bars.primaryInk", ink: Ink::Role(ColourRole::TextPrimary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
         Pairing { name: "bars.secondaryInk", ink: Ink::Role(ColourRole::TextSecondary), text: true, on: &[(Ground::Glass(GlassSurface::Panel), &[]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowHover, 1.0)]), (Ground::Glass(GlassSurface::Panel), &[(ColourRole::RowSelected, 1.0)])], opacity: 1.0 },
@@ -1946,6 +1947,18 @@ pub struct TimeChartStyle {
     pub date_chip_ink: ColourRole,
     pub hover_chip_plate: ColourRole,
     pub hover_chip_ink: ColourRole,
+    pub band_opacity: f32,
+    pub band_alt_opacity: f32,
+    pub band_tint: ColourRole,
+    pub band_rule: ColourRole,
+    pub threshold_rule: ColourRole,
+    pub threshold_stroke: StrokeRole,
+    pub band_label_font: TypeRole,
+    pub band_label_ink: ColourRole,
+    pub band_label_pad_x: f32,
+    pub band_label_pad_y: f32,
+    pub band_label_min_height: f32,
+    pub overlay_stroke: StrokeRole,
 }
 
 impl TimeChartStyle {
@@ -2043,6 +2056,18 @@ impl TimeChartStyle {
             date_chip_ink: ColourRole::TextPrimary,
             hover_chip_plate: ColourRole::TextPrimary,
             hover_chip_ink: ColourRole::MarkRing,
+            band_opacity: 0.07,
+            band_alt_opacity: 0.035,
+            band_tint: ColourRole::TextPrimary,
+            band_rule: ColourRole::Hairline,
+            threshold_rule: ColourRole::Axis,
+            threshold_stroke: StrokeRole::Axis,
+            band_label_font: TypeRole::Micro,
+            band_label_ink: ColourRole::TextSecondary,
+            band_label_pad_x: scale.px(6.0),
+            band_label_pad_y: scale.px(3.0),
+            band_label_min_height: scale.px(16.0),
+            overlay_stroke: StrokeRole::SeriesFocus,
         }
     }
 }

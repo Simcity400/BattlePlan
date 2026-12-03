@@ -237,6 +237,7 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
         Some(t @ (ChartTarget::Legend(_) | ChartTarget::LegendMore)) => legend(t),
         Some(ChartTarget::Label(k)) => l.labels.iter().any(|e| &e.key == k),
         Some(ChartTarget::Marker(k)) => l.markers.iter().any(|x| &x.key == k),
+        Some(ChartTarget::MarkerGap(k)) => l.marker_gaps.iter().any(|x| &x.key == k),
         Some(ChartTarget::Gap(k)) => l.gaps.iter().any(|x| &x.key == k),
         Some(ChartTarget::Plot) => true,
     };

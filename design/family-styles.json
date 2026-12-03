@@ -522,7 +522,19 @@
   "hoverChipInk": {
    "role": "mark-ring",
    "on": ["hoverChipPlate"]
-  }
+  },
+  "bandOpacity": 0.07,
+  "bandAltOpacity": 0.035,
+  "bandTint": "text-primary",
+  "bandRule": "hairline",
+  "thresholdRule": "axis",
+  "thresholdStroke": "stroke-axis",
+  "bandLabelFont": "type-micro",
+  "bandLabelInk": "text-secondary",
+  "bandLabelPadX": 6,
+  "bandLabelPadY": 3,
+  "bandLabelMinHeight": 16,
+  "overlayStroke": "stroke-series-focus"
  },
  "bars": {
   "padX": 12,
