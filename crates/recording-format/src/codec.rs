@@ -11,7 +11,7 @@ pub enum Codec {
     Zstd,
 }
 
-pub const CHOSEN: Codec = Codec::Packed;
+pub const CHOSEN: Codec = Codec::Zstd;
 
 pub const ZSTD_LEVEL: i32 = 3;
 

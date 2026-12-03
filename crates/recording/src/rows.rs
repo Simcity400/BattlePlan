@@ -112,10 +112,6 @@ fn field<'a>(table: replay_frame::rows::TableId, column: usize, planes: &'a [Arc
     let value = match plane.state(ordinal) {
         VALUE => match width(kind) {
             Width::Var => match kind {
-                Kind::OptionalI64 | Kind::OptionalU64 => match <[u8; 8]>::try_from(plane.bytes_at(ordinal)) {
-                    Ok(bits) => Value::Number(u64::from_le_bytes(bits)),
-                    Err(_) => Value::Missing,
-                },
                 Kind::Bytes => Value::Text(0),
                 _ => Value::List(plane.bytes_at(ordinal)),
             },
