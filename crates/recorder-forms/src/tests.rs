@@ -231,7 +231,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
 fn shown(name: &str, state: &State) -> State {
     let decl = crate::decl::decl_of(name.split('?').next().unwrap_or(name)).expect("a declared dataset");
     let descriptor = registration(decl.name).expect("a registered dataset").descriptor();
-    let columns: Vec<Column> = state.table.columns().iter().map(|column| Column { paint: None, ..column.clone() }).collect();
+    let columns: Vec<Column> = state.table.columns().to_vec();
     let dropped: Vec<bool> = columns.iter().map(|column| descriptor.column(&column.key).is_some_and(|spec| !kept(decl, spec))).collect();
     let mut out = Table::new(columns);
     for row in state.table.rows() {
