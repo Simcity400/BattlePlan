@@ -203,6 +203,10 @@ mod tests {
     }
 
     fn campaign() -> Campaign {
+        campaign_with(None)
+    }
+
+    fn campaign_with(second_minimum_first: Option<bool>) -> Campaign {
         let recording = recording(1, |s, h| {
             let holders: Vec<_> = (0..4).map(|slot| holder(&tag(slot), slot, slot, 4000 + slot)).collect();
             snapshot(s, TableId::TagHolders, &holders);
@@ -247,7 +251,19 @@ mod tests {
             if !(65..67).contains(&h) {
                 snapshot(s, TableId::FactionDoctrine, &[FactionDoctrineRow { faction: CINDER, ordinal: 0, token: 103 }]);
                 snapshot(s, TableId::FactionPrograms, &[FactionProgramRow { faction: CINDER, ordinal: 0, reference: PROG_REF }]);
-                snapshot(s, TableId::FactionMinimumUpgrades, &[FactionMinimumUpgradeRow { faction: CINDER, ordinal: 0, group: 104, token: 105 }]);
+                let first = FactionMinimumUpgradeRow { faction: CINDER, ordinal: 0, group: 104, token: 105 };
+                let minimums = match second_minimum_first {
+                    None => vec![first],
+                    Some(second_first) => {
+                        let second = FactionMinimumUpgradeRow { faction: CINDER, ordinal: 1, group: 104, token: 106 };
+                        match (h < 3, second_first) {
+                            (true, true) => vec![second],
+                            (true, false) => vec![first],
+                            (false, _) => vec![first, second],
+                        }
+                    }
+                };
+                snapshot(s, TableId::FactionMinimumUpgrades, &minimums);
                 snapshot(s, TableId::FactionAccountOwners, &[FactionAccountOwnerRow { account: 55, faction: CINDER, slot: 1, id: 4001, member: 1 }]);
                 snapshot(
                     s,
@@ -267,7 +283,17 @@ mod tests {
         names.insert("ZZ_UPG_PLATE_NAME", "Composite Plate");
         names.insert("ZZ_GRP_ARMOR_NAME", "Armor Corps");
         let facts = Facts { names: Arc::new(names), definitions: Arc::new(Definitions::with_source(Arc::new(UpgradeDefs))), ..Facts::default() };
-        Campaign { facts, recording, stretches: vec![(0, 0, 29), (0, 35, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+        let first = if second_minimum_first.is_some() { 5 } else { 0 };
+        Campaign { facts, recording, stretches: vec![(0, first, 29), (0, 35, last)], span: Span::new(0, last).unwrap(), witnessed: BTreeMap::new() }
+    }
+
+    #[test]
+    fn faction_rules_show_a_factions_minimum_for_a_group_from_its_lowest_ordinal_whichever_storage_holds_first() {
+        let rules = |second_first: bool| bake::testing::states(&campaign_with(Some(second_first)), Registration::Chain(&crate::faction_rules::DATASET), &crate::faction_rules::FACTION_RULES.instance(crate::faction_rules::FACTION_RULES.defaults()));
+        let (first_stored, second_stored) = (rules(false), rules(true));
+        for (hour, state) in &first_stored {
+            assert!(Some(state) == second_stored.get(hour), "hour {hour}: the same minimum rows stored in another order show another minimum");
+        }
     }
 
     #[test]

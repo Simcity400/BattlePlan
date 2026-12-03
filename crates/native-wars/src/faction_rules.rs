@@ -538,7 +538,9 @@ impl Fold for FactionRules {
 
         let min_ok = min_in.complete();
         if min_ok {
-            for (row, entry) in min_in.rows() {
+            let mut listed = min_in.rows();
+            listed.sort_unstable_by_key(|&(_, entry)| entry);
+            for (row, entry) in listed {
                 let (faction, _) = ((entry >> 32) as u64, entry as u32);
                 let (Some(group), Some(token)) = (
                     min_in.number(self.fields.min_group, row).and_then(|v| u32::try_from(v).ok()),
@@ -547,6 +549,9 @@ impl Fold for FactionRules {
                     continue;
                 };
                 let tk = TrackKey::Minimum(faction, group);
+                if next_tracked.contains_key(&tk) {
+                    continue;
+                }
                 let tv = TrackVal::Token(token);
                 let since = self.since_for(&tk, &tv, self.prev_minimums, at.fresh, at.hour);
                 next_tracked.insert(tk, (tv, since));

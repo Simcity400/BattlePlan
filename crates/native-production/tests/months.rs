@@ -24,6 +24,8 @@ const MNN: u32 = 101;
 const SKIFF: u64 = 2001;
 const FIGHTER: u64 = 2002;
 const UNDEFINED: u64 = 2003;
+const RAFT: u64 = 2004;
+const BARGE: u64 = 2005;
 const FEB: i32 = 744;
 const MAR: i32 = 1416;
 const DARK_HOUR: i32 = 739;
@@ -45,12 +47,24 @@ fn counted(h: i32) -> i64 {
 }
 
 fn campaign() -> Campaign {
+    campaign_with(None)
+}
+
+fn campaign_with(unread_lines: Option<bool>) -> Campaign {
+    campaign_of(unread_lines, None)
+}
+
+fn campaign_of(unread_lines: Option<bool>, second_total_first: Option<bool>) -> Campaign {
     let recording = recording(2, |s, ordinal| {
         let h = ordinal as i32;
         snapshot(s, TableId::TagHolders, &[holder("KRR", 0, 0, KRR), holder("MNN", 1, 1, MNN)]);
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }]);
         snapshot(s, TableId::CountryLinks, &[CountryLinkRow { id: KRR, canonical_slot: 0 }, CountryLinkRow { id: MNN, canonical_slot: 1 }]);
-        snapshot(s, TableId::VariantDefinitions, &[variant(SKIFF, EquipmentDomain::Naval), variant(FIGHTER, EquipmentDomain::Air)]);
+        let mut definitions = vec![variant(SKIFF, EquipmentDomain::Naval), variant(FIGHTER, EquipmentDomain::Air)];
+        if unread_lines.is_some() {
+            definitions.extend([variant(RAFT, EquipmentDomain::Naval), variant(BARGE, EquipmentDomain::Naval)]);
+        }
+        snapshot(s, TableId::VariantDefinitions, &definitions);
         if h != DARK_HOUR {
             let mut totals = vec![
                 line(KRR, SKIFF, OutputPurpose::New, counted(h)),
@@ -62,12 +76,34 @@ fn campaign() -> Campaign {
             if h >= UNRESOLVED_FROM {
                 totals.push(line(KRR, UNDEFINED, OutputPurpose::Refit, i64::from(h - UNRESOLVED_FROM + 1) * 10));
             }
+            if let Some(barge_first) = unread_lines {
+                let unread = |variant: u64, reason: u8| {
+                    let spent = if h < LOST_RATE - 1 { Recorded::Value(0) } else { Recorded::NotRecorded };
+                    ProductionTotalRow { spent, spent_reason: reason, ..line(KRR, variant, OutputPurpose::Refit, 0) }
+                };
+                let (early, late) = if barge_first { (BARGE, RAFT) } else { (RAFT, BARGE) };
+                for (variant, from) in [(early, DARK_HOUR + 2), (late, DARK_HOUR + 3)] {
+                    if h >= from {
+                        totals.push(unread(variant, if variant == RAFT { ProductionTotalRow::LOST_OUTPUT } else { ProductionTotalRow::MISSED_PUBLICATION }));
+                    }
+                }
+            }
             snapshot(s, TableId::ProductionTotals, &totals);
         }
         snapshot(s, TableId::ProductionCountryTotals, &[ProductionCountryTotalRow { country: KRR, spent: Recorded::Value(1), ..Default::default() }]);
         let since = if (RESTART..FEB + 100).contains(&h) { RESTART } else { 0 };
         snapshot(s, TableId::ProductionCoverage, &[ProductionCoverageRow { country: ProductionCoverageRow::RUN, source: ProductionCoverageRow::LINES, observation_since: Some(since), ..Default::default() }]);
-        let rates = if h == LOST_RATE { Vec::new() } else { vec![DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }] };
+        let mut rates = if h == LOST_RATE { Vec::new() } else { vec![DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, rate: Recorded::Value(240_000), ..Default::default() }] };
+        if let Some(second_first) = second_total_first
+            && h != LOST_RATE
+        {
+            let second = DockyardRepairRateRow { country: KRR, part: DockyardRepairRateRow::TOTAL, design: 9, rate: Recorded::Value(480_000), ..Default::default() };
+            match (h < 700, second_first) {
+                (true, true) => rates = vec![second],
+                (true, false) => {}
+                (false, _) => rates.push(second),
+            }
+        }
         snapshot(s, TableId::DockyardRepairRates, &rates);
     });
     Campaign { recording, stretches: vec![(0, 735, 752), (0, 1405, 1420)], span: Span::new(735, 1420).unwrap(), facts: Facts::default(), witnessed: BTreeMap::new() }
@@ -118,6 +154,28 @@ fn a_months_spending_runs_from_the_months_first_hour_by_purpose_and_names_what_i
     assert_eq!(air.at(FEB + 2, key(REPAIR)), Held::Absent, "repairs are a dockyard part");
     let land = bake::testing::series(&campaign, Registration::Stream(&DATASET), &instance("land"));
     assert_eq!(land.keys(751).keys().copied().collect::<Vec<u64>>(), [key(REFIT)], "land holds only the refit part a design of unknown kind leaves unknown");
+}
+
+#[test]
+fn a_months_spending_names_the_same_reason_for_two_unread_lines_of_one_part_whichever_order_storage_holds_them() {
+    let refit = |barge_first: bool| bake::testing::series(&campaign_with(Some(barge_first)), Registration::Stream(&DATASET), &instance("dockyards"));
+    let (raft_first, barge_first) = (refit(false), refit(true));
+    let key = part_key(0, REFIT);
+    assert!(matches!(raft_first.at(LOST_RATE, key), Held::Missing(_)), "two unread refit lines leave the refit part not recorded: {:?}", raft_first.at(LOST_RATE, key));
+    for hour in DARK_HOUR + 1..=752 {
+        assert_eq!(raft_first.at(hour, key), barge_first.at(hour, key), "hour {hour}: the same lines stored in another order name another reason");
+    }
+}
+
+#[test]
+fn a_months_repairs_take_a_countrys_total_from_its_lowest_keyed_total_row_whichever_storage_holds_first() {
+    let dock = |second_first: bool| bake::testing::series(&campaign_of(None, Some(second_first)), Registration::Stream(&DATASET), &instance("dockyards"));
+    let (total_first, second_first) = (dock(false), dock(true));
+    let key = part_key(0, REPAIR);
+    for hour in 735..=752 {
+        assert_eq!(total_first.at(hour, key), second_first.at(hour, key), "hour {hour}: the same total rows stored in another order repair otherwise");
+    }
+    assert_eq!(total_first.at(740, key), Held::Value(60_000), "the format's own total row, the lowest key, gives the rate");
 }
 
 #[test]

@@ -166,6 +166,18 @@ impl Default for IdentityBook {
     }
 }
 
+pub(crate) fn own_spellings<'a>(holders: &In<'a>, tag_col: usize, rows: &[(u32, u128)]) -> BTreeMap<u32, &'a [u8]> {
+    let mut sorted: Vec<(u32, u128)> = rows.to_vec();
+    sorted.sort_unstable_by_key(|&(_, key)| key);
+    let mut spelled = BTreeMap::new();
+    for (row_slot, key) in sorted {
+        if let Some(text) = holders.text(tag_col, row_slot).filter(|text| !text.is_empty()) {
+            spelled.entry((key >> 96) as u32).or_insert(text);
+        }
+    }
+    spelled
+}
+
 impl IdentityBook {
     pub fn new() -> Self {
         Self {
@@ -332,12 +344,14 @@ impl IdentityBook {
         let close_hour = self.last_complete_hour.unwrap_or_else(|| hour.saturating_sub(1));
         if holders.whole || holders.moved || self.last_complete_hour.is_none() {
             let mut present: HashMap<u128, (Identity, Arc<str>)> = HashMap::new();
-            for (row_slot, key) in holders.rows() {
+            let rows = holders.rows();
+            let spelled = own_spellings(holders, self.tag_col, &rows);
+            for (_, key) in rows {
                 let (number, slot, id) = ((key >> 96) as u32, (key >> 32) as u32, key as u32);
                 if number == UNKNOWN_TAG || slot == NO_SLOT {
                     continue;
                 }
-                let tag = self.resolve_tag(number, holders.text(self.tag_col, row_slot), names);
+                let tag = self.resolve_tag(number, spelled.get(&number).copied(), names);
                 present.insert(key, ((slot, id), tag));
             }
             let gone: Vec<u128> = self.open_rows.iter().filter(|(k, v)| present.get(*k) != Some(*v)).map(|(&k, _)| k).collect();
@@ -357,7 +371,9 @@ impl IdentityBook {
             self.close_row(key, close_hour, &mut dirty);
         }
         let mut added: Vec<(u32, Arc<str>, u32, u128)> = Vec::new();
-        for (row_slot, key) in holders.touched() {
+        let touched = holders.touched();
+        let spelled = own_spellings(holders, self.tag_col, &touched);
+        for (_, key) in touched {
             if self.open_rows.contains_key(&key) {
                 continue;
             }
@@ -365,7 +381,7 @@ impl IdentityBook {
             if number == UNKNOWN_TAG || slot == NO_SLOT {
                 continue;
             }
-            let tag = self.resolve_tag(number, holders.text(self.tag_col, row_slot), names);
+            let tag = self.resolve_tag(number, spelled.get(&number).copied(), names);
             added.push((slot, tag, id, key));
         }
         self.open_in_order(added, hour, &mut dirty);

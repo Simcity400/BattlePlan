@@ -118,6 +118,103 @@ fn every_holder_of_a_tag_is_its_own_row_keyed_by_its_slot() {
     }
 }
 
+fn stores(hours: u32, mut write: impl FnMut(&mut replay_journal::synthetic::Synthetic, u32), seen: &mut dyn FnMut(&replay_columnar::store::Store, i32)) {
+    let writers = recorder_derive_framework::framework::Writers::new(Vec::new());
+    let mut file = replay_journal::fixtures::writer(writers, replay_journal::fixtures::identity(b"holder spellings", 0), |_| {});
+    file.start_run(1, replay_columnar::envelope::epoch::START, 0).unwrap();
+    let mut synthetic = replay_journal::synthetic::Synthetic::new(1, 0).unwrap();
+    for ordinal in 0..replay_columnar::envelope::UNIT_ORDINALS {
+        write(&mut synthetic, ordinal);
+        let recorded = ordinal < hours;
+        synthetic.end_encoded(|manifest, sections| file.hour_seen(manifest, sections, &mut |store, hour| if recorded { seen(store, hour) })).unwrap().unwrap();
+    }
+}
+
+fn taken_up_after(dataset: &'static Dataset, hours: u32, write: fn(&mut replay_journal::synthetic::Synthetic, u32), stop: Option<usize>) -> Vec<State> {
+    use crate::source::{Listings, StoreInputs};
+    let facts = Facts::default();
+    let instance = dataset.descriptor.instance(dataset.descriptor.defaults());
+    let tables: Vec<(TableId, Vec<usize>, bool)> = dataset
+        .inputs
+        .iter()
+        .map(|input| {
+            let mut columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+            columns.sort_unstable();
+            (input.table, columns, input.keyed)
+        })
+        .collect();
+    let map: Vec<usize> = (0..tables.len()).collect();
+    let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
+    let mut folding = (dataset.open)(&instance, &facts);
+    let mut inputs: Option<StoreInputs> = None;
+    let mut before = Vec::new();
+    let mut held: Option<(Listings, Vec<_>)> = None;
+    let mut recorded = 0usize;
+    let mut shown = Vec::new();
+    stores(hours, write, &mut |store, hour| {
+        let first = recorded == 0;
+        let rebuilt = first || inputs.is_none();
+        let mut resumed = false;
+        if rebuilt {
+            let mut fresh = StoreInputs::new(store, &tables);
+            before = vec![None; tables.len()];
+            if let Some((listings, statuses)) = held.take() {
+                fresh.restore(store, &listings).unwrap();
+                before = statuses;
+                resumed = true;
+            }
+            inputs = Some(fresh);
+        }
+        let held_inputs = inputs.as_mut().expect("inputs for the hour");
+        if resumed {
+            held_inputs.resumed_hour(store).unwrap();
+        } else {
+            held_inputs.hour(store, rebuilt).unwrap();
+        }
+        let at = fold::Hour::stored(hour, first, held_inputs.inputs(), store, &map, &before).projecting(&fields);
+        folding.hour(&if resumed { at.resuming() } else { at });
+        held_inputs.statuses(store, &mut before);
+        folding.take(&mut Vec::new());
+        shown.push(folding.shown().clone());
+        recorded += 1;
+        if stop == Some(recorded) {
+            let mut records = Vec::new();
+            let handed = folding.export(&mut |key, bytes| records.push((key, bytes.to_vec())));
+            folding = (dataset.open)(&instance, &facts);
+            if handed {
+                folding.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
+            }
+            held = Some((held_inputs.listings(), before.clone()));
+            inputs = None;
+        }
+    });
+    shown
+}
+
+fn one_number_spelled_twice(synthetic: &mut replay_journal::synthetic::Synthetic, hour: u32) {
+    let mut holders = vec![holder("AAA", 1, 7, 70)];
+    if hour == 0 {
+        holders.push(holder("BBB", 0, 0, 5));
+    }
+    if hour >= 2 {
+        holders.push(holder("ZZZ", 1, 3, 30));
+    }
+    snapshot(synthetic, TableId::TagHolders, &holders);
+    snapshot(synthetic, TableId::CountryFactories, &[factories(70, 9), factories(30, 4), factories(5, 1)]);
+}
+
+#[test]
+fn a_tag_number_two_holder_rows_spell_differently_is_spelled_by_the_lower_key_whatever_hour_folding_was_taken_up() {
+    let unbroken = taken_up_after(&crate::factories::DATASET, 6, one_number_spelled_twice, None);
+    for stop in 1..unbroken.len() {
+        let resumed = taken_up_after(&crate::factories::DATASET, 6, one_number_spelled_twice, Some(stop));
+        for (hour, (kept, continued)) in unbroken.iter().zip(&resumed).enumerate() {
+            assert_eq!(keys(kept), keys(continued), "taken up after {stop} recorded hours, hour {hour}: the spelling depends on where folding was taken up");
+        }
+    }
+    assert_eq!(keys(&unbroken[4]), ["ZZZ#3", "ZZZ#7"], "the holder row with the lower recorded key spells the number");
+}
+
 #[test]
 fn identity_is_never_carried_across_hours_where_it_was_unknown_through_the_fold() {
     let held = recording(6, |synthetic, _| {
