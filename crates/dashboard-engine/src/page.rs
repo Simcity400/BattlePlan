@@ -17,8 +17,9 @@ use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 use crate::cadence::Clock;
-use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Progress, Reading, Request, SourceId, TimeBind, Wanted};
-use crate::hosted::{At, BuiltProgram, Hosted, Sided, Steps, Widget};
+use crate::core::{Content, Damage, Decision, Delivered, Delivery, Engine, Exact, Found, Missing, Pose, Posed, Progress, Reading, Request, SourceId, TimeBind, Wanted};
+use crate::hosted::{At as PerHour, BuiltProgram, Hosted, Sided, Steps, Widget};
+use crate::live::{At, Question, Refusal, Reply};
 use crate::store::Read;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
@@ -84,7 +85,50 @@ impl FrameStats {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Participant {
+    Read { at: At, next: Option<At>, fraction: f32 },
+    Absent { hour: i32, missing: Missing },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outstanding {
+    Answer(i32),
+    Side(i32),
+    NextPose(i32),
+    Picture(i32),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rejected {
+    NotAsked,
+    Kind,
+    Another { asked: At, answered: At },
+    Generation { asked: u64, answered: u64 },
+    Late,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExactState {
+    Settled,
+    Outstanding(Vec<(u64, Outstanding)>),
+    Cancelled,
+}
+
+pub const ONE_SOURCE_TWO_HOURS: &str = "Two widgets of this export frame read one source at different hours";
+
+struct Exactly {
+    generation: u64,
+    playing: bool,
+    participants: Vec<(u64, Participant)>,
+    asked: Vec<Question>,
+    cancelled: bool,
+    conflict: Vec<(u64, String)>,
+}
+
 pub struct Page {
+    exactly: Option<Exactly>,
     engine: Engine,
     widgets: Vec<Box<dyn Hosted>>,
     times: Vec<TimeBind>,
@@ -98,12 +142,12 @@ pub struct Page {
 fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
     match placement.view.program {
         Program::Bars(_) | Program::BarsAt(_) => Widget::boxed(BuiltProgram::of(placement.view, &placement.options), placement, source),
-        Program::Table(program) => Widget::boxed(At::<TableFamily>(program), placement, source),
-        Program::Meter(program) => Widget::boxed(At::<Meters>(program), placement, source),
-        Program::Breakdown(program) => Widget::boxed(At::<Breakdown>(program), placement, source),
-        Program::Card(program) => Widget::boxed(At::<Card>(program), placement, source),
-        Program::Flow(program) => Widget::boxed(At::<Flow>(program), placement, source),
-        Program::HeatMatrix(program) => Widget::boxed(At::<HeatMatrix>(program), placement, source),
+        Program::Table(program) => Widget::boxed(PerHour::<TableFamily>(program), placement, source),
+        Program::Meter(program) => Widget::boxed(PerHour::<Meters>(program), placement, source),
+        Program::Breakdown(program) => Widget::boxed(PerHour::<Breakdown>(program), placement, source),
+        Program::Card(program) => Widget::boxed(PerHour::<Card>(program), placement, source),
+        Program::Flow(program) => Widget::boxed(PerHour::<Flow>(program), placement, source),
+        Program::HeatMatrix(program) => Widget::boxed(PerHour::<HeatMatrix>(program), placement, source),
         Program::TimeChart(program) => Widget::boxed(Steps::<TimeChart>::zoomed(program, chart_zoom), placement, source),
         Program::Timeline(program) => Widget::boxed(Steps::<Timeline>::new(program), placement, source),
         Program::HeatLanes(program) => Widget::boxed(Steps::<HeatLanes>::new(program), placement, source),
@@ -189,6 +233,7 @@ fn side(decision: &Decision) -> Option<Sided> {
         }),
         Body::NotRecorded { reason, .. } => without(reason.as_deref().unwrap_or(UNREASONED)),
         Body::OutsideRecording { .. } => without(OUTSIDE),
+        Body::Unavailable { message } => without(message),
         Body::Failed { failure, .. } => without(failure.reason.as_deref().unwrap_or(&failure.detail)),
         _ => None,
     }
@@ -202,7 +247,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true };
+        let mut page = Self { exactly: None, engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: Vec::new(), reduced: false, sides: Vec::new(), refilter_all: true };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -568,25 +613,162 @@ impl Page {
     }
 
     pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
-        self.update_with(clock, dt, admit, out, |tasks, due| tasks.into_iter().map(|task| task.run(cx, fades, due)).collect())
+        let motion = self.motion(clock);
+        self.update_with(motion, dt, admit, out, |tasks, due| tasks.into_iter().map(|task| task.run(cx, fades, due)).collect())
     }
 
     pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let Ctx { tokens, styles, revision, .. } = *cx;
         let Pool { text, art } = pool;
-        self.update_with(clock, dt, admit, out, |tasks, due| tasks.into_par_iter().map(|task| task.run(&Ctx { tokens, styles, text, art, revision }, fades, due)).collect())
+        let motion = self.motion(clock);
+        self.update_with(motion, dt, admit, out, |tasks, due| tasks.into_par_iter().map(|task| task.run(&Ctx { tokens, styles, text, art, revision }, fades, due)).collect())
     }
 
-    fn update_with(&mut self, clock: &Clock, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)]) -> Vec<Done>) -> FrameStats {
-        let mut stats = FrameStats::default();
-        let cadence = self.engine.cadence();
-        let interval = match cadence {
+    pub fn exact(&mut self, generation: u64, playing: bool, participants: Vec<(u64, Participant)>) {
+        self.exactly = Some(Exactly { generation, playing, participants, asked: Vec::new(), cancelled: false, conflict: Vec::new() });
+    }
+
+    pub fn exact_questions(&mut self) -> Vec<Question> {
+        let Some(frame) = self.exactly.as_mut() else { return Vec::new() };
+        let mut posed: Vec<(SourceId, Posed, Option<(At, Option<At>)>)> = Vec::new();
+        frame.conflict.clear();
+        for widget in &self.widgets {
+            let key = widget.placement().key;
+            let Some((_, participant)) = frame.participants.iter().find(|(at, _)| *at == key) else {
+                frame.conflict.push((key, crate::core::UNPOSED.to_owned()));
+                continue;
+            };
+            let (pose, ats) = match *participant {
+                Participant::Read { at, next, fraction } => (Posed::At(Pose { hour: at.hour, next: next.map(|n| n.hour), fraction }), Some((at, next))),
+                Participant::Absent { hour, missing } => (Posed::Absent { hour, missing }, None),
+            };
+            for source in std::iter::once(widget.source()).chain(widget.sides().iter().copied()) {
+                match posed.iter().find(|(held, _, _)| *held == source) {
+                    Some((_, held, held_ats)) if *held != pose || *held_ats != ats => frame.conflict.push((key, ONE_SOURCE_TWO_HOURS.to_owned())),
+                    Some(_) => {}
+                    None => posed.push((source, pose, ats)),
+                }
+            }
+        }
+        let poses: Vec<(SourceId, Posed)> = posed.iter().map(|(source, pose, _)| (*source, *pose)).collect();
+        let requests = self.engine.exact(&poses, frame.generation);
+        let questions: Vec<Question> = requests
+            .into_iter()
+            .filter_map(|request| {
+                let (_, _, ats) = posed.iter().find(|(source, _, _)| *source == request.source)?;
+                let (at, next) = (*ats)?;
+                let at = if request.hour == at.hour { at } else { next.filter(|next| next.hour == request.hour)? };
+                Some(Question { instance: self.engine.instance(request.source).clone(), request, at })
+            })
+            .collect();
+        frame.asked.extend(questions.iter().cloned());
+        questions
+    }
+
+    pub fn exact_answer(&mut self, question: &Question, reply: Reply) -> Result<(), Rejected> {
+        let Some(frame) = self.exactly.as_mut() else { return Err(Rejected::NotAsked) };
+        let Some(asked) = frame.asked.iter().position(|held| held == question) else { return Err(Rejected::NotAsked) };
+        let found = match reply {
+            Reply::Table(Ok(answer)) if question.request.window.is_none() => Ok((answer.at, answer.generation, Found::Reading { shows: answer.at.hour, quality: timeline::Quality::Exact, content: Content::Table(answer.state) })),
+            Reply::Window(Ok(answer)) if question.request.window.is_some() => Ok((answer.at, answer.generation, Found::Reading { shows: answer.at.hour, quality: timeline::Quality::Exact, content: Content::Window(answer.slice) })),
+            Reply::Table(Ok(_)) | Reply::Window(Ok(_)) => return Err(Rejected::Kind),
+            Reply::Table(Err(refusal)) | Reply::Window(Err(refusal)) => Err(refusal),
+        };
+        let found = match found {
+            Ok((answered, generation, found)) => {
+                if answered != question.at {
+                    return Err(Rejected::Another { asked: question.at, answered });
+                }
+                if generation != frame.generation {
+                    return Err(Rejected::Generation { asked: frame.generation, answered: generation });
+                }
+                found
+            }
+            Err(Refusal::Late) => return Err(Rejected::Late),
+            Err(Refusal::Cancelled) => {
+                frame.cancelled = true;
+                frame.asked.remove(asked);
+                return Ok(());
+            }
+            Err(Refusal::Gap(gap)) => {
+                frame.asked.remove(asked);
+                return if self.engine.absent(&question.request, Missing::Gap { first: gap.first, last: gap.last }) { Ok(()) } else { Err(Rejected::NotAsked) };
+            }
+            Err(Refusal::Outside { first, last }) => {
+                frame.asked.remove(asked);
+                return if self.engine.absent(&question.request, Missing::Outside { first, last }) { Ok(()) } else { Err(Rejected::NotAsked) };
+            }
+            Err(refusal @ (Refusal::Beyond { .. } | Refusal::Refused { .. })) => crate::live::refusal_found(refusal).unwrap_or(Found::Nothing),
+        };
+        frame.asked.remove(asked);
+        if self.deliver(Delivery { request: question.request.clone(), found }) { Ok(()) } else { Err(Rejected::NotAsked) }
+    }
+
+    pub fn exact_update(&mut self, cx: &Ctx<'_>, dt: f32, interval: f32, reset: bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+        let playing = self.exactly.as_ref().is_some_and(|frame| frame.playing);
+        self.update_with(Motion { playing, interval, reset }, dt, |_| true, out, |tasks, due| tasks.into_iter().map(|task| task.run(cx, Fades::NONE, due)).collect())
+    }
+
+    pub fn exact_state(&self) -> ExactState {
+        let Some(frame) = self.exactly.as_ref() else { return ExactState::Outstanding(self.widgets.iter().map(|w| (w.placement().key, Outstanding::Failed(crate::core::UNPOSED.to_owned()))).collect()) };
+        if frame.cancelled {
+            return ExactState::Cancelled;
+        }
+        let mut out: Vec<(u64, Outstanding)> = frame.conflict.iter().map(|(key, why)| (*key, Outstanding::Failed(why.clone()))).collect();
+        for widget in &self.widgets {
+            let key = widget.placement().key;
+            let Some((_, participant)) = frame.participants.iter().find(|(at, _)| *at == key) else { continue };
+            let (hour, next) = match participant {
+                Participant::Read { at, next, .. } => (at.hour, next.map(|n| n.hour)),
+                Participant::Absent { hour, .. } => (*hour, None),
+            };
+            let mut drawn = match self.engine.exactly(widget.source()) {
+                Exact::Waiting(hour) => {
+                    out.push((key, Outstanding::Answer(hour)));
+                    continue;
+                }
+                Exact::Failed(why) => {
+                    out.push((key, Outstanding::Failed(why)));
+                    continue;
+                }
+                Exact::Settled { next } => next,
+            };
+            let mut sided = true;
+            for &side in widget.sides() {
+                match self.engine.exactly(side) {
+                    Exact::Waiting(hour) => out.push((key, Outstanding::Side(hour))),
+                    Exact::Failed(why) => out.push((key, Outstanding::Failed(why))),
+                    Exact::Settled { next } => {
+                        drawn &= next;
+                        continue;
+                    }
+                }
+                sided = false;
+            }
+            if !sided {
+                continue;
+            }
+            if let Some(outstanding) = widget.exact(hour, next.filter(|_| drawn)) {
+                out.push((key, outstanding));
+            }
+        }
+        if out.is_empty() { ExactState::Settled } else { ExactState::Outstanding(out) }
+    }
+
+    fn motion(&self, clock: &Clock) -> Motion {
+        let interval = match self.engine.cadence() {
             Some(c) if clock.playing && clock.speed > 0.0 => (f64::from(c.stride) / clock.speed) as f32,
             _ => f32::INFINITY,
         };
+        Motion { playing: clock.playing, interval, reset: false }
+    }
+
+    fn update_with(&mut self, motion: Motion, dt: f32, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch), build: impl FnOnce(Vec<Task<'_>>, &[(SourceId, Reading)]) -> Vec<Done>) -> FrameStats {
+        let mut stats = FrameStats::default();
+        let Motion { playing, interval, reset } = motion;
         let mut due = std::mem::take(&mut self.due);
         due.sort_by(|(s, a), (t, b)| s.cmp(t).then_with(|| (b.generation, b.rank()).cmp(&(a.generation, a.rank()))));
-        let (side_decisions, changed) = self.decide_sides(clock.playing);
+        let (side_decisions, changed) = self.decide_sides(playing);
         stats.side_decisions = side_decisions;
         let (refilters, refilter_moves) = self.refilter(&changed);
         stats.refilters = refilters;
@@ -596,8 +778,8 @@ impl Page {
         for (index, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
             let sides = widget.sides().iter().enumerate().filter_map(|(at, side)| self.sides.binary_search_by_key(side, |(held, _)| *held).ok().map(|i| (at, self.sides[i].1.clone()))).collect();
-            let decision = self.engine.decide(source, clock.playing);
-            let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing: clock.playing, reduced: self.reduced, reset: false };
+            let decision = self.engine.decide(source, playing);
+            let pose = widget_core::Clock { dt, fraction: decision.fraction, interval, playing, reduced: self.reduced, reset };
             let first = due.partition_point(|(s, _)| *s < source);
             let readings = first..first + due[first..].partition_point(|(s, _)| *s == source);
             let admitted = admit(index);
@@ -638,6 +820,13 @@ impl Page {
         self.engine.presented();
         stats
     }
+}
+
+#[derive(Clone, Copy)]
+struct Motion {
+    playing: bool,
+    interval: f32,
+    reset: bool,
 }
 
 #[derive(Clone, Copy)]

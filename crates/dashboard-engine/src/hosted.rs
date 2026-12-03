@@ -405,6 +405,8 @@ pub trait Hosted: Send {
 
     fn rows(&self) -> Option<u32>;
 
+    fn exact(&self, hour: i32, next: Option<i32>) -> Option<crate::page::Outstanding>;
+
     fn panel(&self) -> &dyn Any;
 
     #[cfg(test)]
@@ -490,6 +492,8 @@ pub(crate) struct Widget<P: Projection> {
     cut: bool,
     lookahead: Option<i32>,
     posed: f32,
+    failed: Option<String>,
+    next_failed: Option<String>,
     presentation: Presentation,
 }
 
@@ -583,6 +587,8 @@ where
             cut: false,
             lookahead: None,
             posed: 0.0,
+            failed: None,
+            next_failed: None,
             presentation,
         })
     }
@@ -758,6 +764,7 @@ where
             return false;
         }
         self.lookahead = ahead;
+        self.next_failed = None;
         self.drawn = Some((state.clone(), hour, next.map(|(n, _)| n.clone())));
         self.pictured = Some(hour);
         self.retimed = true;
@@ -813,6 +820,7 @@ where
             }
         };
         let mut ahead_stamped = true;
+        self.next_failed = None;
         let next_model = next.and_then(|(n, h)| {
             ahead_stamped = false;
             let sides = self.next_sides(h)?;
@@ -823,7 +831,13 @@ where
                     ahead_stamped = true;
                     Some((model, h))
                 }
-                None => project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, n, h, &sides).ok().map(|m| (m, h)),
+                None => match project_into(&self.placement, &self.reads, &mut self.projection, &mut self.work, n, h, &sides) {
+                    Ok(model) => Some((model, h)),
+                    Err(why) => {
+                        self.next_failed = Some(why);
+                        None
+                    }
+                },
             }
         });
         self.ahead_stamped = ahead_stamped;
@@ -936,6 +950,7 @@ where
             return false;
         }
         let mut built = false;
+        self.failed = None;
         let next = decision.next.clone().map(|n| (n, decision.next_hour.unwrap_or(decision.hour)));
         let (body, chip, generation) = if let Some(choose) = self.unbound() {
             self.clear();
@@ -953,6 +968,7 @@ where
                     }
                     Err(reason) => {
                         self.clear();
+                        self.failed = Some(reason.clone());
                         (Body::NotRecorded { reason: Some(reason), span: None }, decision.chip, decision.generation)
                     }
                 },
@@ -967,7 +983,7 @@ where
                         Err(_) => self.keep_drawn(&decision, &mut built),
                     }
                 }
-                (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. }, _) => {
+                (Body::NotRecorded { .. } | Body::OutsideRecording { .. } | Body::Failed { .. } | Body::Unavailable { .. }, _) => {
                     self.clear();
                     (decision.body.clone(), decision.chip, decision.generation)
                 }
@@ -1021,7 +1037,7 @@ where
             self.spare_at = self.retiring.take();
         }
         let settle = if cut { fades.enter.max(fades.exit) } else { 0.0 };
-        let pose = widget_core::Clock { dt: clock.dt + settle, fraction: if self.lookahead.is_some() { clock.fraction } else { 0.0 }, reset: cut, ..clock };
+        let pose = widget_core::Clock { dt: clock.dt + settle, fraction: if self.lookahead.is_some() { clock.fraction } else { 0.0 }, reset: cut || clock.reset, ..clock };
         self.posed = pose.fraction;
         self.panel.pose(cx, &pose);
         restamped
@@ -1107,6 +1123,22 @@ where
 
     fn rows(&self) -> Option<u32> {
         self.projection.rows(self.panel.state())
+    }
+
+    fn exact(&self, hour: i32, next: Option<i32>) -> Option<crate::page::Outstanding> {
+        use crate::page::Outstanding;
+        if self.decision.as_ref().is_none_or(|decision| decision.hour != hour) {
+            return Some(Outstanding::Picture(hour));
+        }
+        match self.panel.body() {
+            Body::Picture => match next.filter(|_| !self.projection.steps()) {
+                Some(next) if self.lookahead != Some(next) => Some(self.next_failed.clone().map_or(Outstanding::NextPose(next), Outstanding::Failed)),
+                _ => None,
+            },
+            Body::Failed { failure, .. } => Some(Outstanding::Failed(failure.reason.clone().unwrap_or_else(|| failure.detail.clone()))),
+            Body::Waiting | Body::Loading { .. } | Body::Held { .. } => Some(Outstanding::Picture(hour)),
+            _ => self.failed.clone().map(Outstanding::Failed),
+        }
     }
 
     #[cfg(test)]
