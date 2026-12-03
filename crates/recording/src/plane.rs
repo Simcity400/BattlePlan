@@ -139,6 +139,16 @@ impl Words {
         }
     }
 
+    pub fn extend(&mut self, values: &[i64]) {
+        match self {
+            Words::One(words) => words.extend(values.iter().map(|&value| value as u8)),
+            Words::Two(words) => words.extend(values.iter().map(|&value| value as u16)),
+            Words::Four(words) => words.extend(values.iter().map(|&value| value as u32)),
+            Words::Eight(words) => words.extend(values.iter().map(|&value| value as u64)),
+            Words::Var(spans) => spans.resize(spans.len() + values.len(), Span::default()),
+        }
+    }
+
     pub fn span(&self, at: usize) -> Span {
         match self {
             Words::Var(spans) => spans[at],
@@ -437,6 +447,13 @@ impl Changes {
         self.ordinals.push(ordinal);
         self.states.push(VALUE);
         self.words.push(word);
+    }
+
+    pub fn push_values(&mut self, hour: Hour, ordinals: &[u32], values: &[i64]) {
+        self.hours.resize(self.hours.len() + ordinals.len(), hour);
+        self.ordinals.extend_from_slice(ordinals);
+        self.states.resize(self.states.len() + ordinals.len(), VALUE);
+        self.words.extend(values);
     }
 
     pub fn push_bytes(&mut self, hour: Hour, ordinal: u32, bytes: &[u8]) {

@@ -106,6 +106,41 @@ fn a_staggered_table_shows_the_refresh_hour_of_its_slot() {
 }
 
 #[test]
+fn a_value_packed_at_any_width_reads_back_one_at_a_time_and_all_together() {
+    let mut random = 0x9e37_79b9_7f4a_7c15u64;
+    for width in 0..=64u32 {
+        let mask = if width == 0 { 0 } else { u64::MAX >> (64 - width) };
+        let values: Vec<u64> = (0..37)
+            .map(|_| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                random & mask
+            })
+            .collect();
+        let mut stream = vec![width as u8];
+        let (mut acc, mut held) = (0u128, 0u32);
+        for &value in &values {
+            acc |= u128::from(value) << held;
+            held += width;
+            while held >= 8 {
+                stream.push(acc as u8);
+                acc >>= 8;
+                held -= 8;
+            }
+        }
+        if held > 0 {
+            stream.push(acc as u8);
+        }
+        let mut all = Vec::new();
+        crate::bits::Bytes::new(&stream).unpack(values.len(), &mut all).expect("a packed run reads");
+        assert_eq!(all, values, "width {width}: unpacked together");
+        let one_by_one: Vec<u64> = (0..values.len()).map(|at| crate::bits::packed(&stream[1..], width, at)).collect();
+        assert_eq!(one_by_one, values, "width {width}: read one at a time");
+    }
+}
+
+#[test]
 fn a_64_bit_optional_is_written_as_a_number_and_its_none_as_missing() {
     assert_eq!(ColumnKind::of(replay_data::rows::Kind::OptionalI64), ColumnKind::Number);
     assert_eq!(ColumnKind::of(replay_data::rows::Kind::OptionalU64), ColumnKind::Number);
