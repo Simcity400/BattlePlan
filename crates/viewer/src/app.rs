@@ -2663,6 +2663,10 @@ impl Viewer {
         self.document.as_ref().map(|document| (Arc::clone(&document.content), document.playback.replay_handle()))
     }
 
+    pub(crate) fn battle_frames(&self) -> Option<viewer_playback::reader_frames::Frames> {
+        self.document.as_ref().and_then(|document| document.playback.frames())
+    }
+
     pub(crate) fn reported_error(&self) -> Option<&str> {
         self.error
             .as_deref()

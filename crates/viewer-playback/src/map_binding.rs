@@ -28,6 +28,10 @@ impl MapBinding {
         })
     }
 
+    pub fn frames(&self) -> Option<crate::reader_frames::Frames> {
+        self.reader.as_ref().map(|(reader, choices)| crate::reader_frames::Frames::new(reader, choices.clone()))
+    }
+
     pub fn replay_handle(&self) -> Arc<Replay> {
         self.source.replay()
     }

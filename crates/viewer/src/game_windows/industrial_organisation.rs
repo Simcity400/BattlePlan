@@ -4546,6 +4546,7 @@ pub fn render(
 ) -> Result<GameWindowRender, GameWindowError> {
     let RenderContext {
         source,
+        frames,
         content,
         layers,
         resolve,
@@ -4571,13 +4572,16 @@ pub fn render(
         GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id))
     })?;
 
-    let frame = service.frame_at(
-        source.replay_ref(),
-        &request,
-        admitted_gen,
-        branch_id,
-        sub_view.required_tables(),
-    )?;
+    let frame = match frames {
+        Some(frames) => service.frame_through(frames, &request, admitted_gen, branch_id, sub_view.required_tables())?,
+        None => service.frame_at(
+            source.replay_ref(),
+            &request,
+            admitted_gen,
+            branch_id,
+            sub_view.required_tables(),
+        )?,
+    };
 
     let org_row = witnessed_single_key::<tables::IndustrialOrganisations, _>(&frame, org_id, |row| {
         row.organisation

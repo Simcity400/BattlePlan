@@ -101,6 +101,7 @@ pub struct RunInfo {
     pub first: Hour,
     pub last: Hour,
     pub live: bool,
+    pub loaded: Option<Hour>,
     pub segments: Vec<Segment>,
     pub parent: Option<Parent>,
     pub candidates: Vec<Parent>,

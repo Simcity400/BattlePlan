@@ -892,6 +892,7 @@ pub fn fold_range(replay: &Replay, country: Country, timeline: &Timeline, branch
 
 pub mod cursor;
 pub mod lanes;
+pub mod reading;
 
 #[cfg(test)]
 mod tests;

@@ -6,7 +6,7 @@ use shader_pipeline::gpu::stats::CountedPasses as _;
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -18,7 +18,8 @@ use viewer_foundation::perspective::{Choice, Country, VISION_TABLES};
 use viewer_gpu::gpu_contract::OUTPUT_FORMAT;
 use viewer_native_gui::native_gui::pointer;
 use viewer_native_gui::sprites::{IconTextures, SpritePass};
-use viewer_playback::engaged_index::cursor::Cursor;
+use viewer_playback::engaged_index::{cursor::Cursor, reading::{Read, Reading}};
+use viewer_playback::reader_frames::Frames;
 use viewer_runtime::reads::Reads;
 
 const EXTENT: [f32; 2] = [1920.0, 1080.0];
@@ -153,6 +154,7 @@ enum Art {
 pub struct View {
     content: Arc<Content>,
     replay: Arc<replay::campaign::Replay>,
+    frames: Option<Arc<Frames>>,
     battle: Battle,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -174,7 +176,7 @@ struct Reader {
     arena: shader_pipeline::gpu::Arena,
     icons: Arc<IconTextures>,
     reads: Reads<Key, (Hours, [f64; 2])>,
-    cursor: Arc<Mutex<Cursor>>,
+    source: Source,
     tables: Vec<TableId>,
     generation: u64,
     epoch: u64,
@@ -200,11 +202,27 @@ struct Reader {
     closes: bool,
 }
 
+#[derive(Clone)]
+enum Source {
+    Replay(Arc<Mutex<Cursor>>),
+    Reading(Arc<Mutex<Reading>>, Arc<Frames>),
+}
+
+impl Source {
+    fn first_hour(&self, replay: &replay::campaign::Replay, branch: BranchId) -> Option<Hour> {
+        match self {
+            Source::Replay(_) => replay.pieces(branch).first().map(|piece| piece.first_hour),
+            Source::Reading(_, frames) => frames.line(branch).ok().and_then(|line| line.stretches.first().map(|stretch| stretch.first)),
+        }
+    }
+}
+
 impl View {
-    pub(crate) fn open(content: Arc<Content>, replay: Arc<replay::campaign::Replay>, battle: Battle, (device, queue): (wgpu::Device, wgpu::Queue), target_format: wgpu::TextureFormat, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub(crate) fn open(content: Arc<Content>, replay: Arc<replay::campaign::Replay>, frames: Option<Frames>, battle: Battle, (device, queue): (wgpu::Device, wgpu::Queue), target_format: wgpu::TextureFormat, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions { dithering: false, ..Default::default() });
+        let frames = frames.map(Arc::new);
         let art = match content.scene_textures.uploaded_icons(&device) {
-            Some(icons) => Self::reader(&content, &replay, battle, &device, &queue, icons),
+            Some(icons) => Self::reader(&content, &replay, frames.as_ref(), battle, &device, &queue, icons),
             None => {
                 let (sender, receiver) = mpsc::sync_channel(1);
                 let (held, device, queue, wake) = (Arc::clone(&content), device.clone(), queue.clone(), Arc::clone(&wake));
@@ -219,11 +237,11 @@ impl View {
                 }
             }
         };
-        Self { content, replay, battle, device, queue, renderer, wake, art, picture: None, painting: None, body: [0; 2], opened: Instant::now() }
+        Self { content, replay, frames, battle, device, queue, renderer, wake, art, picture: None, painting: None, body: [0; 2], opened: Instant::now() }
     }
 
-    fn reader(content: &Arc<Content>, replay: &Arc<replay::campaign::Replay>, battle: Battle, device: &wgpu::Device, queue: &wgpu::Queue, icons: Arc<IconTextures>) -> Art {
-        match Reader::open(content, replay, battle, device, queue, icons) {
+    fn reader(content: &Arc<Content>, replay: &Arc<replay::campaign::Replay>, frames: Option<&Arc<Frames>>, battle: Battle, device: &wgpu::Device, queue: &wgpu::Queue, icons: Arc<IconTextures>) -> Art {
+        match Reader::open(content, replay, frames, battle, device, queue, icons) {
             Ok(reader) => Art::Ready(Box::new(reader)),
             Err(why) => Art::Failed(why),
         }
@@ -248,7 +266,7 @@ impl View {
         self.body = body;
         if let Art::Warming(receiver) = &self.art {
             self.art = match receiver.try_recv() {
-                Ok(Ok(icons)) => Self::reader(&self.content, &self.replay, self.battle, &self.device, &self.queue, icons),
+                Ok(Ok(icons)) => Self::reader(&self.content, &self.replay, self.frames.as_ref(), self.battle, &self.device, &self.queue, icons),
                 Ok(Err(why)) => Art::Failed(why),
                 Err(mpsc::TryRecvError::Empty) => return Output { note: Some(BUSY.into()), ..Output::default() },
                 Err(mpsc::TryRecvError::Disconnected) => Art::Failed(ART_FAILED.into()),
@@ -435,8 +453,54 @@ fn uncovered(live: &[[Hour; 2]], hour: Hour) -> bool {
     !live.is_empty() && !live.iter().any(|[first, last]| (*first..=*last).contains(&hour))
 }
 
+enum HourRead {
+    Frame(Box<replay_frame::frame::DecodedFrame>, Option<Arc<viewer_engagements::engagement_history::History>>),
+    Gap(String),
+    Failed(String),
+    NotReady,
+}
+
+enum HourSource<'a> {
+    Replay(MutexGuard<'a, Cursor>),
+    Reading(MutexGuard<'a, Reading>),
+}
+
+impl<'a> HourSource<'a> {
+    fn lock(source: &'a Source, declared: &[TableId], branch: BranchId) -> Self {
+        match source {
+            Source::Replay(cursor) => {
+                let mut cursor = cursor.lock().unwrap_or_else(PoisonError::into_inner);
+                cursor.declare(declared);
+                Self::Replay(cursor)
+            }
+            Source::Reading(reading, _) => {
+                let mut reading = reading.lock().unwrap_or_else(PoisonError::into_inner);
+                reading.declare(declared);
+                reading.interest(branch);
+                Self::Reading(reading)
+            }
+        }
+    }
+
+    fn read(&mut self, branch: BranchId, hour: Hour, seek: u64, country: &Country, first: Option<Hour>) -> HourRead {
+        match self {
+            Self::Replay(cursor) => match cursor.read(branch, hour, seek, country, first) {
+                Ok((SeekResult::Frame(frame), engaged)) => HourRead::Frame(frame, engaged),
+                Ok((SeekResult::Gap { reason, .. }, _)) => HourRead::Gap(reason),
+                Err(error) => HourRead::Failed(error.to_string()),
+            },
+            Self::Reading(reading) => match reading.read(branch, hour, country, first, None) {
+                Read::Frame(frame, engaged) => HourRead::Frame(frame, engaged),
+                Read::Gap(reason) => HourRead::Gap(reason),
+                Read::Refused(why) => HourRead::Failed(why),
+                Read::NotReady => HourRead::NotReady,
+            },
+        }
+    }
+}
+
 impl Reader {
-    fn open(content: &Arc<Content>, replay: &Arc<replay::campaign::Replay>, battle: Battle, device: &wgpu::Device, queue: &wgpu::Queue, icons: Arc<IconTextures>) -> Result<Self, String> {
+    fn open(content: &Arc<Content>, replay: &Arc<replay::campaign::Replay>, frames: Option<&Arc<Frames>>, battle: Battle, device: &wgpu::Device, queue: &wgpu::Queue, icons: Arc<IconTextures>) -> Result<Self, String> {
         let selection = battle.first;
         let document = Document::from_content(Arc::clone(content), Arc::clone(replay)).map_err(|error| format!("The battle window could not open the recording: {error}"))?;
         let mut pass = SpritePass::new(device, queue, &icons, &content.icons.lazy, OUTPUT_FORMAT).map_err(|error| format!("Could not prepare the battle window's renderer: {error}"))?;
@@ -452,7 +516,13 @@ impl Reader {
         window.open(selection);
         content.combat.window_cache.at(EXTENT.map(|side| side as u32)).map_err(|error| format!("Could not lay out the battle window: {error}"))?;
         let tables = VISION_TABLES.to_vec();
-        let cursor = Arc::new(Mutex::new(Cursor::new(Arc::clone(replay), &tables)));
+        let source = match frames {
+            Some(frames) => {
+                document.playback.sample_rosters_through(frames);
+                Source::Reading(Arc::new(Mutex::new(Reading::new(Arc::clone(frames), &tables, replay.campaign_id.clone()))), Arc::clone(frames))
+            }
+            None => Source::Replay(Arc::new(Mutex::new(Cursor::new(Arc::clone(replay), &tables)))),
+        };
         Ok(Self {
             document,
             battle,
@@ -462,7 +532,7 @@ impl Reader {
             arena: shader_pipeline::gpu::Arena::new(device),
             icons,
             reads: Reads::new("battle window reads"),
-            cursor,
+            source,
             tables,
             generation: 0,
             epoch: 0,
@@ -643,9 +713,7 @@ impl Reader {
                     Err(why) => self.queue.push_back((hour, Some(why))),
                 }
             }
-            if let Some(hour) = reached {
-                self.next = Some(hour + 1);
-            }
+            self.next = Some(reached.map_or(key.hour, |hour| hour + 1));
         } else if key.landing && self.queue.is_empty() && self.shown.is_none_or(|shown| key.epoch > shown.seek) {
             let Some((hour, made)) = hours.into_iter().next() else { return };
             match made {
@@ -690,11 +758,11 @@ impl Reader {
         let key = Key { generation: self.generation, epoch: self.epoch, branch, hour, through, landing: hour == self.start, read };
         self.next = Some(through + 1);
         self.asked = Some(key.clone());
-        let cursor = Arc::clone(&self.cursor);
+        let source = self.source.clone();
         let declared = self.tables.clone();
         let result = matches!(self.selection, Selection::NavalResult(_));
         let live = if result { Vec::new() } else { request.live.clone() };
-        let first = if result { None } else { live.iter().map(|[first, _]| *first).min().or_else(|| self.document.playback.replay().pieces(branch).first().map(|piece| piece.first_hour)) };
+        let first = if result { None } else { live.iter().map(|[first, _]| *first).min().or_else(|| self.source.first_hour(self.document.playback.replay(), branch)) };
         let country = perspective.country.clone();
         let executable = self.document.content.tables;
         let seek = key.epoch;
@@ -704,8 +772,7 @@ impl Reader {
             move || {
                 engine_executable::executable_tables::scope(executable, || {
                     let mut stepping = Instant::now();
-                    let mut cursor = cursor.lock().unwrap_or_else(PoisonError::into_inner);
-                    cursor.declare(&declared);
+                    let mut hours = HourSource::lock(&source, &declared, branch);
                     let mut made = Vec::new();
                     let mut spent = [0.0; 2];
                     for hour in hour..=through {
@@ -713,16 +780,17 @@ impl Reader {
                             made.push((hour, Err(NOT_COVERED.to_owned())));
                             continue;
                         }
-                        let (frame, engaged) = match cursor.read(branch, hour, seek, &country, first) {
-                            Ok((SeekResult::Frame(frame), engaged)) => (frame, engaged),
-                            Ok((SeekResult::Gap { reason, .. }, _)) => {
+                        let (frame, engaged) = match hours.read(branch, hour, seek, &country, first) {
+                            HourRead::Frame(frame, engaged) => (frame, engaged),
+                            HourRead::Gap(reason) => {
                                 made.push((hour, Err(format!("This hour of the battle is not recorded: {reason}"))));
                                 break;
                             }
-                            Err(error) => {
+                            HourRead::Failed(error) => {
                                 made.push((hour, Err(format!("Could not read the battle's hour: {error}"))));
                                 break;
                             }
+                            HourRead::NotReady => break,
                         };
                         spent[0] = stepping.elapsed().as_secs_f64() * 1e3;
                         let reading = Instant::now();

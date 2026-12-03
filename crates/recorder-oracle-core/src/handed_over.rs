@@ -144,7 +144,7 @@ fn every_cell_the_collector_handed_over_reads_back_through_the_reader_as_handed_
         tables: recorded_tables(CaptureMode::Full, &[]),
     };
     let mut writer = HourWriter::create(Vec::new(), settings, Box::new(NoForms)).expect("a new recording");
-    writer.begin_run(RunId(0), 1, RunStart { first: FIRST, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1) }, None).expect("the run begins");
+    writer.begin_run(RunId(0), 1, RunStart { first: FIRST, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(1), loaded: None }, None).expect("the run begins");
     store.begin_run(FIRST);
     let mut random = Random(0x5EED_CAFE);
     let mut strings: Vec<Vec<u8>> = Vec::new();
