@@ -38,11 +38,17 @@ impl CloseRule {
 
     pub const LEAST_LIVE: u64 = crate::epoch::CHUNK as u64;
 
-    pub fn live_for(kind: crate::cell::ColumnKind, live: u64) -> u64 {
-        match kind {
-            crate::cell::ColumnKind::Number => live.max(Self::LEAST_LIVE),
-            crate::cell::ColumnKind::Bytes => live,
+    pub const NUMBER_BYTES: u64 = 8;
+
+    pub fn cost_of(cell: crate::cell::Cell<'_>) -> u64 {
+        match cell {
+            crate::cell::Cell::Value(crate::cell::Value::Bytes(bytes)) => (bytes.len() as u64).max(Self::NUMBER_BYTES),
+            _ => Self::NUMBER_BYTES,
         }
+    }
+
+    pub fn held_for(held: u64) -> u64 {
+        held.max(Self::LEAST_LIVE * Self::NUMBER_BYTES)
     }
 
     pub fn closes(&self, first: Hour, hour: Hour, changes: u64, live: u64) -> bool {
