@@ -10,13 +10,15 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["dataset/test-support"]
+test-support = ["dataset/test-support", "dep:fold-shapes", "dep:proptest"]
 
 [dependencies]
 blake3.workspace = true
 dataset.workspace = true
 engine-executable.workspace = true
+fold-shapes = { workspace = true, optional = true }
 platform.workspace = true
+proptest = { workspace = true, optional = true }
 replay.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
@@ -27,6 +29,7 @@ widget-core.workspace = true
 [dev-dependencies]
 catalogue.workspace = true
 dataset = { workspace = true, features = ["test-support"] }
+fold-shapes.workspace = true
 native-diplomacy.workspace = true
 native-world.workspace = true
 proptest.workspace = true

@@ -112,6 +112,14 @@ impl<K: Ord + Clone, P: Clone + PartialEq, D: Clone + PartialEq> SpanForm<K, P, 
         Some(Open { light, open })
     }
 
+    pub fn open_at(&self, hour: Hour) -> Vec<(&K, &Span<P>)> {
+        self.spans.keys().filter_map(|key| self.holding(key, hour).map(|span| (key, span))).collect()
+    }
+
+    pub fn light(&self, hour: Hour) -> Option<&D> {
+        self.light.at(hour)
+    }
+
     pub fn spans(&self) -> impl Iterator<Item = (&K, &Span<P>)> {
         self.spans.iter().flat_map(|(key, list)| list.iter().map(move |span| (key, span)))
     }

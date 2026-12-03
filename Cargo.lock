@@ -665,6 +665,7 @@ dependencies = [
  "dataset",
  "engine-executable",
  "engine-native-land",
+ "fold-shapes",
  "native-diplomacy",
  "native-world",
  "platform",

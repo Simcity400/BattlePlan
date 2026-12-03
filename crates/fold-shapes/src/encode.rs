@@ -81,3 +81,10 @@ impl<A: Encode, B: Encode, C: Encode> Encode for (A, B, C) {
         self.2.encode(out);
     }
 }
+
+impl Encode for String {
+    fn encode(&self, out: &mut Vec<u8>) {
+        put_len(out, self.len());
+        out.extend_from_slice(self.as_bytes());
+    }
+}
