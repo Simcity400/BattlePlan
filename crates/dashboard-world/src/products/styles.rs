@@ -221,7 +221,35 @@ pub fn run_looks(recording: &Recording, run: u32) -> io::Result<RunLooks> {
             spans.push((number, look, first as i32, last as i32));
         }
     }
-    Ok(RunLooks { spans, unknown, looks, raw_looks, tags })
+    Ok(RunLooks { spans: one_look_a_tag(spans, &looks), unknown, looks, raw_looks, tags })
+}
+
+fn one_look_a_tag(mut spans: Vec<(u32, u32, i32, i32)>, looks: &HashMap<u32, Look>) -> Vec<(u32, u32, i32, i32)> {
+    spans.sort_unstable_by_key(|&(number, _, first, last)| (number, first, last));
+    if spans.windows(2).all(|pair| pair[0].0 != pair[1].0 || pair[0].3 < pair[1].2) {
+        return spans;
+    }
+    let mut out: Vec<(u32, u32, i32, i32)> = Vec::with_capacity(spans.len());
+    for held in spans.chunk_by(|a, b| a.0 == b.0) {
+        let mut edges: Vec<i64> = held.iter().flat_map(|&(_, _, first, last)| [i64::from(first), i64::from(last) + 1]).collect();
+        edges.sort_unstable();
+        edges.dedup();
+        for pair in edges.windows(2) {
+            let Some(&(number, look, ..)) = held
+                .iter()
+                .filter(|&&(_, _, first, last)| i64::from(first) <= pair[0] && pair[0] <= i64::from(last))
+                .min_by_key(|&&(_, look, ..)| looks.get(&look).map_or(u32::MAX, |shown| shown.id))
+            else {
+                continue;
+            };
+            let (first, last) = (pair[0] as i32, (pair[1] - 1) as i32);
+            match out.last_mut() {
+                Some((held_number, held_look, _, held_last)) if *held_number == number && *held_look == look && i64::from(*held_last) + 1 == pair[0] => *held_last = last,
+                _ => out.push((number, look, first, last)),
+            }
+        }
+    }
+    out
 }
 
 fn localisation_result(source: &Source, content: Option<&ContentOptions>, warnings: &mut Vec<String>) -> io::Result<Result<Arc<Localisation>, String>> {
