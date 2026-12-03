@@ -118,6 +118,7 @@ pub fn damage(part: &Part) -> Result<dashboard_engine::Damage, String> {
 pub struct Exits {
     sender: Sender<(Token, Exit)>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    cpu: Arc<std::sync::Mutex<Vec<crate::measure::ProcessCpu>>>,
 }
 
 pub fn start(token: Token, order: &Order, exits: Exits) -> Result<Tied, String> {
@@ -125,6 +126,7 @@ pub fn start(token: Token, order: &Order, exits: Exits) -> Result<Tied, String> 
     let mut command = Command::new(&order.program);
     command.args(&order.args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let (tied, waiting) = platform::child::spawn(&mut command, true).map_err(|error| format!("{NOT_STARTED}: {error}"))?;
+    exits.cpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(crate::measure::ProcessCpu::open(tied.pid()));
     std::thread::Builder::new()
         .name(format!("battleplan bake {}", tied.pid()))
         .spawn(move || {
@@ -150,7 +152,16 @@ pub const BAKE_WAIT: Duration = Duration::from_secs(120);
 impl Children {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (sender, exits) = mpsc::channel();
-        Self { held: BTreeMap::new(), stopped: BTreeSet::new(), ended: BTreeSet::new(), exits, sender: Exits { sender, wake } }
+        Self { held: BTreeMap::new(), stopped: BTreeSet::new(), ended: BTreeSet::new(), exits, sender: Exits { sender, wake, cpu: Arc::default() } }
+    }
+
+    pub fn memory(&self) -> (u64, u64, usize) {
+        let held = self.sender.cpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.iter().filter_map(crate::measure::ProcessCpu::memory).fold((0, 0, 0), |(private, peak, count), sample| (private + sample.memory.private, peak.max(sample.memory.peak_private), count + 1))
+    }
+
+    pub fn cpu_ns(&self) -> Option<u64> {
+        self.sender.cpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(crate::measure::ProcessCpu::cpu_ns).sum()
     }
 
     pub fn exits(&self) -> Exits {

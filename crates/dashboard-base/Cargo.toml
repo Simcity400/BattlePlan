@@ -11,7 +11,7 @@ doctest = false
 
 [features]
 export-types = []
-test-support = ["dep:replay-capture-spool", "dep:recorder-derive", "playhead/test-support", "replay/test-support", "replay-frame/test-support", "dashboard-core/test-support", "dashboard-text/test-support", "dashboard-effects/test-support", "content-reader-abilities/test-support", "content-reader-image/test-support", "content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-country-names/test-support", "content-reader-equipment-graphics/test-support", "content-reader-focus/test-support", "content-reader-gfx/test-support", "content-reader-image/test-support", "content-reader-localisation/test-support", "content-reader-province-area/test-support", "content-reader-regions/test-support", "content-reader-settings/test-support", "content-reader-states/test-support"]
+test-support = ["dep:replay-capture-spool", "dep:recorder-derive", "dep:replay-journal", "playhead/test-support", "replay/test-support", "replay-frame/test-support", "dashboard-core/test-support", "dashboard-text/test-support", "dashboard-effects/test-support", "content-reader-abilities/test-support", "content-reader-image/test-support", "content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-country-names/test-support", "content-reader-equipment-graphics/test-support", "content-reader-focus/test-support", "content-reader-gfx/test-support", "content-reader-image/test-support", "content-reader-localisation/test-support", "content-reader-province-area/test-support", "content-reader-regions/test-support", "content-reader-settings/test-support", "content-reader-states/test-support"]
 
 [dependencies]
 content-reader-defines.workspace = true
@@ -31,6 +31,7 @@ scene-style.workspace = true
 replay-lanes.workspace = true
 replay-recording.workspace = true
 recorder-derive = { workspace = true, optional = true }
+replay-journal = { workspace = true, features = ["test-support"], optional = true }
 replay-columnar.workspace = true
 dashboard-follow = { path = "../dashboard-follow" }
 playhead = { path = "../playhead" }
