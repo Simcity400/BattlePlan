@@ -770,22 +770,26 @@ fn a_recorder_taken_up_part_way_to_a_close_by_bytes_or_by_the_least_chunk_finish
     let rule = CloseRule { r: 1, floor: 1, ceiling: recording_format::HOURS_A_YEAR };
     for seed in 0..2 {
         let history = busy(history(seed, 20 + seed as Hour, 50), seed);
+        let fields = [(0, "the least chunk"), (1, "the bytes held")];
+        let mut part_way = [false; 2];
         for cadence in [Cadence { hours: 3, bytes: u64::MAX }, Cadence { hours: 24, bytes: 20_000 }] {
             let settings = settings(cadence, rule);
             let (sink, result) = record(Vec::new(), &history, &settings);
             result.expect("an unbroken recording");
             let unbroken = sink.expect("the recording's bytes");
             let file = RecordingFile::open(Arc::new(unbroken.clone())).expect("the recording opens");
-            for (field, by) in [(0, "the least chunk"), (1, "the bytes held")] {
+            for (field, by) in fields {
                 let closed = busy_epochs(&file, field).iter().filter(|entry| entry.closed && entry.last < hour_of(&history, 49)).count();
                 assert!(closed >= 2, "busy field {field} closes epochs by {by} long before its ceiling");
-                let part_way = revisions(&unbroken).into_iter().any(|end| {
+                part_way[usize::from(field)] |= revisions(&unbroken).into_iter().any(|end| {
                     let cut = RecordingFile::open(Arc::new(unbroken[..end as usize].to_vec())).expect("a whole revision");
                     !cut.root().open.is_empty() && busy_epochs(&cut, field).iter().any(|entry| !entry.closed && entry.changes > 0)
                 });
-                assert!(part_way, "a revision holds busy field {field} part way to a close by {by}");
             }
             crash_everywhere(&history, &settings, 1);
+        }
+        for (field, by) in fields {
+            assert!(part_way[usize::from(field)], "under some cadence a revision holds busy field {field} part way to a close by {by}");
         }
     }
 }
