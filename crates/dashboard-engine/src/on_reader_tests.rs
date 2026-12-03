@@ -18,6 +18,8 @@ use recording_format::{CloseRules, Evidence, Join, RecordingFile, RunStart, Star
 use recording_writer::{Cadence, HourWriter, Settings};
 use replay_data::scope::CaptureMode;
 use timeline::Span;
+use widget_core::TextValue;
+use widget_core::model::Cell;
 
 use super::OnReader;
 use crate::live::{Answer, Ask, Generation, Live, Recorded, Recording, Refusal};
@@ -159,6 +161,7 @@ enum Today {
     Folded,
     Walked,
     Baked,
+    Named,
     Refused,
 }
 
@@ -166,6 +169,7 @@ fn today(registration: Registration) -> Today {
     match (back::route(registration), registration) {
         (Route::Rows, Registration::Chain(_)) => Today::Folded,
         (Route::Rows, Registration::Stream(stream)) if stream.kind == Kind::Series => Today::Walked,
+        (Route::Form(_), _) if registration.chain() && recorder_forms::named::naming_of(registration.name()).is_some() => Today::Named,
         (Route::Form(decl), _) if registration.chain() && back::names_resolve(decl, registration).is_ok() => Today::Baked,
         _ => Today::Refused,
     }
@@ -184,11 +188,35 @@ fn walked(old: &Campaign, registration: Registration, instance: &Instance, hour:
     dataset::live::walk(&old.recording, &old.stretches, &old.facts, stream, instance, hour, hour).ok().map(|walked| views::series::state(instance.descriptor, &walked.state))
 }
 
-fn baked(old: &Campaign, registration: Registration, instance: &Instance) -> BTreeMap<i32, State> {
+fn union(prior: &bake::shapes::Rows, local: &bake::shapes::Rows) -> bake::shapes::Rows {
+    let mut rows: BTreeMap<String, Vec<bake::shapes::V>> = prior.rows.iter().cloned().collect();
+    rows.extend(local.rows.iter().cloned());
+    bake::shapes::Rows { attrs: local.attrs.clone(), rows: rows.into_iter().collect() }
+}
+
+fn baked(old: &Campaign, registration: Registration, instance: &Instance, carried_join: bool) -> BTreeMap<i32, State> {
+    let decl = match back::route(registration) {
+        Route::Form(decl) => Some(decl),
+        Route::Rows | Route::Unwritten(_) => None,
+    };
+    let seeded = carried_join && decl.is_some_and(|decl| recorder_forms::carried(decl, registration));
+    let unites = decl.is_some_and(|decl| decl.carry == recording_format::Carry::Union);
     let mut out = BTreeMap::new();
-    for &(run, first, last) in &old.stretches {
-        if let Hours::Chain(states) = bake::shapes::fold(old, registration, instance, &[(run, first, last)], first..=last) {
-            out.extend((first..=last).zip(states));
+    let mut prior: Option<bake::shapes::Rows> = None;
+    for (at, &(_, first, last)) in old.stretches.iter().enumerate() {
+        let (from, earlier) = if seeded { (old.stretches[0].1, &old.stretches[..=at]) } else { (first, &old.stretches[at..=at]) };
+        let Hours::Chain(states) = bake::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
+        let own = &states[usize::try_from(first - from).expect("a stretch starts at or after the line")..];
+        match prior.as_ref().filter(|_| unites) {
+            Some(earlier_rows) => out.extend((first..=last).zip(own).map(|(hour, state)| (hour, bake::shapes::state_of(&union(earlier_rows, &bake::shapes::table_of(state)))))),
+            None => out.extend((first..=last).zip(own.iter().cloned())),
+        }
+        if let Some(state) = own.last().filter(|_| unites) {
+            let local = bake::shapes::table_of(state);
+            prior = Some(match &prior {
+                Some(earlier_rows) => union(earlier_rows, &local),
+                None => local,
+            });
         }
     }
     out
@@ -210,6 +238,43 @@ fn differs(old: &Result<Answer, Refusal>, new: &Result<Answer, Refusal>, standin
         (Err(old), Err(new)) if same_refusal(old, new) => None,
         (old, new) => Some(format!("today {:?}, through the reader {:?}", old.as_ref().err(), new.as_ref().err())),
     }
+}
+
+fn named_cell(cell: &Cell) -> bool {
+    let named = |reason: &widget_core::Reason| reason.as_str().starts_with(recorder_forms::named::UNRESOLVED);
+    match cell {
+        Cell::Empty => true,
+        Cell::Text(TextValue::NotRecorded(reason)) => named(reason),
+        Cell::Value(widget_core::Value::NotRecorded(reason)) => named(reason),
+        _ => false,
+    }
+}
+
+fn named_differs(registration: Registration, old: &State, new: &State) -> Option<String> {
+    let Route::Form(decl) = back::route(registration) else { return Some("not a form".to_owned()) };
+    let naming = recorder_forms::named::naming_of(registration.name())?;
+    if (old.table.columns(), &old.missing, &old.population) != (new.table.columns(), &new.missing, &new.population) {
+        return Some("the columns, refusal or population differ".to_owned());
+    }
+    if old.table.rows().len() != new.table.rows().len() {
+        return Some(format!("{} rows today, {} through the reader", old.table.rows().len(), new.table.rows().len()));
+    }
+    let refused = back::names_refused(decl, registration);
+    for (old_row, new_row) in old.table.rows().iter().zip(new.table.rows()) {
+        if old_row.key != new_row.key {
+            return Some(format!("row {} today, {} through the reader", old_row.key.as_str(), new_row.key.as_str()));
+        }
+        let row_refused = naming.country.is_some_and(|country| matches!((country.row)(new_row.key.as_str()), recorder_forms::named::Row::Refused));
+        for ((column, was), now) in old.table.columns().iter().zip(&old_row.cells).zip(&new_row.cells) {
+            let named = refused.iter().any(|key| *key == &*column.key) || (row_refused && naming.country_cell(&column.key));
+            let missing_today = naming.country_cell(&column.key) && matches!(was, Cell::Text(TextValue::NotRecorded(_)));
+            let same = if named { named_cell(now) } else { was == now || (missing_today && named_cell(now)) };
+            if !same {
+                return Some(format!("row {} column {}: today {was:?}, through the reader {now:?}", new_row.key.as_str(), column.key));
+            }
+        }
+    }
+    None
 }
 
 fn hours_both_ways(span: Span) -> Vec<i32> {
@@ -288,12 +353,13 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut returned: Vec<(u64, i32)> = Vec::new();
     for case in 0..6u64 {
         let plan = strategy.new_tree(&mut runner).expect("a generated plan").current();
-        let dual = dual(&plan, case, case % 2 == 0);
+        let carried = case % 2 == 0;
+        let dual = dual(&plan, case, carried);
         let old = &dual.old.0;
         joined += usize::from(old.stretches.len() > 1);
         let old_live = dual.old_live();
         let (on, new_live) = dual.on_reader(None);
-        let baked: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(registration, instance, how)| (*how == Today::Baked).then(|| baked(old, *registration, instance))).collect();
+        let baked: Vec<Option<BTreeMap<i32, State>>> = listed.iter().map(|(registration, instance, how)| matches!(how, Today::Baked | Today::Named).then(|| baked(old, *registration, instance, carried))).collect();
         let mut note = |name: String, hour: i32, what: String| {
             let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
             held.0 += 1;
@@ -335,6 +401,11 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
                         (Some(_), Ok(_)) => Some("the form read back differs from today's fold".to_owned()),
                         (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
                     },
+                    Today::Named => match (baked[at].as_ref().and_then(|states| states.get(&hour)), new) {
+                        (None, Err(Refusal::Gap(_))) => None,
+                        (Some(state), Ok(answer)) => named_differs(*registration, state, &answer.state),
+                        (want, got) => Some(format!("today held a state: {}, through the reader {:?}", want.is_some(), got.as_ref().err())),
+                    },
                     Today::Refused => match new {
                         Err(Refusal::Refused { .. } | Refusal::Gap(_) | Refusal::Outside { .. } | Refusal::Beyond { .. }) => None,
                         Ok(_) => Some("a dataset this package does not put on the reader answered with a reading".to_owned()),
@@ -348,7 +419,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
         }
     }
     assert!(joined > 0, "no generated case held a load, so no join was compared");
-    assert!(compared.get(&Today::Folded).copied().unwrap_or(0) > 0 && compared.get(&Today::Baked).copied().unwrap_or(0) > 0, "every shape was compared: {compared:?}");
+    assert!([Today::Folded, Today::Baked, Today::Named].iter().all(|how| compared.get(how).copied().unwrap_or(0) > 0), "every shape was compared: {compared:?}");
     let dataset_of = |name: &str| name.split('?').next().unwrap_or_default().to_owned();
     let open_of = |name: &str| OPEN.iter().find(|open| open.dataset == dataset_of(name));
     let line = |(name, (count, first)): (&String, &(usize, String))| format!("{name}: {count} hours differ; first {first}");
@@ -392,7 +463,7 @@ fn a_late_answer_never_reaches_a_widget_as_a_reading() {
     let mut runner = TestRunner::deterministic();
     let plan = plans().prop_map(recorded_whole).new_tree(&mut runner).expect("a generated plan").current();
     let dual = dual(&plan, 5, false);
-    let listed: Vec<(Registration, Instance, Today)> = listed().into_iter().filter(|(_, _, how)| matches!(how, Today::Folded | Today::Baked)).collect();
+    let listed: Vec<(Registration, Instance, Today)> = listed().into_iter().filter(|(_, _, how)| matches!(how, Today::Folded | Today::Baked | Today::Named)).collect();
     let (_, calm) = dual.on_reader(None);
     let clock = Arc::new(Stepping { origin: recording::Wall.now(), step: Duration::from_millis(1), calls: AtomicU32::new(0) });
     let deadline = clock.origin;

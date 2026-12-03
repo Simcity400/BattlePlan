@@ -5,6 +5,7 @@ pub mod chain;
 pub mod decl;
 mod drive;
 pub mod logs;
+pub mod named;
 mod save;
 pub mod streams;
 
