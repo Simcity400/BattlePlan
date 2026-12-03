@@ -223,7 +223,7 @@ fn built(source: &Source, query: &Query<'_>, context: &LoadContext, localisation
         let eval = evaluator.get_or_insert_with(|| crate::stamps::span("identities: scripted catalogue", || ScopedText::for_source(source, context.content.as_ref())));
         eval.expand_raw(run, hour, Scope::Country(slot), key, text)
     };
-    crate::stamps::span("identities: looks and names", || identities::build(&stretches, &mut |run| cached_looks(source, run), localisation, Some(&mut expand), cancelled))
+    crate::stamps::span("identities: looks and names", || identities::build(&stretches, &mut |run| cached_looks(source, run), localisation, &mut expand, cancelled))
 }
 
 fn facts(source: &Source, query: &Query<'_>, branch_id: &str, context: &LoadContext, cancelled: &AtomicBool) -> io::Result<CountryFactsReply> {
