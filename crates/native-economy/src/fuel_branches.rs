@@ -71,4 +71,16 @@ impl Stream for FuelBranches {
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.0.seed(out);
     }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.0.export(out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        self.0.import(records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.0.changed(out)
+    }
 }
