@@ -897,6 +897,20 @@ fn line_colours_are_distinct_for_the_lines_present_and_a_function_of_their_keys(
     let slots = slots_of(&model);
     let distinct: std::collections::HashSet<Paint> = slots.iter().map(|(_, p)| *p).collect();
     assert_eq!(distinct.len(), 10, "ten arbitrary keys get ten different slots: {slots:?}");
+    let many: Vec<u64> = (0..25).map(|i| 1_000 + 7 * i).collect();
+    let mut source = series_hours(0, 63, |hour, out| {
+        out.lit();
+        for (i, &key) in many.iter().enumerate() {
+            if i < 12 || hour >= 40 {
+                out.set(key, Stored::Value(1));
+            }
+        }
+    });
+    let (stepped, projected) = stepped_and_projected(&mut source, 0, 35, 45, 4);
+    let looks = |m: &widget_time_chart::TimeChartModel| m.looks.rows().iter().map(|r| (r.key.as_str().to_owned(), (m.paint(&r.key), m.stroke(&r.key)))).collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(looks(&stepped), looks(&projected), "a step gives the colours and strokes a projection gives");
+    let drawn: std::collections::HashSet<(Paint, u8)> = looks(&projected).into_values().collect();
+    assert_eq!(drawn.len(), 25, "twenty-five lines past the palette's twenty colours are each told apart by colour and stroke: {:?}", looks(&projected));
     let added = |extra: &[(u64, i32)]| {
         let mut source = series_hours(0, 63, |hour, out| {
             out.lit();

@@ -67,6 +67,7 @@ pub mod col {
     pub const PAINT: &str = "paint";
     pub const ART: &str = "art";
     pub const ROLE: &str = "role";
+    pub const STROKE: &str = "stroke";
     pub const HOUR: &str = "hour";
     pub const TITLE: &str = "title";
     pub const DETAIL: &str = "detail";
@@ -84,12 +85,13 @@ pub struct Cols {
     pub paint: usize,
     pub art: usize,
     pub role: usize,
+    pub stroke: usize,
 }
 
-pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1 };
+pub const LOOK_COLS: Cols = Cols { name: 0, paint: 1, art: 1 + 1, role: 1 + 1 + 1, stroke: 1 + 1 + 1 + 1 };
 
 fn look_columns() -> Vec<Column> {
-    [col::NAME, col::PAINT, col::ART, col::ROLE].into_iter().map(|k| Column::new(k, k)).collect()
+    LOOK_KEYS.iter().copied().map(|k| Column::new(k, k)).collect()
 }
 
 fn marker_columns() -> Vec<Column> {
@@ -425,6 +427,10 @@ impl TimeChartModel {
     pub fn art(&self, line: &RowKey) -> Option<&Art> {
         let i = self.looks.position(line)?;
         self.looks.cell(i, LOOK_COLS.art).art()
+    }
+
+    pub fn stroke(&self, line: &RowKey) -> u8 {
+        self.looks.position(line).and_then(|i| self.looks.cell(i, LOOK_COLS.stroke).int()).and_then(|s| u8::try_from(s).ok()).unwrap_or(0)
     }
 
     pub fn role(&self, line: &RowKey) -> Role {
@@ -819,13 +825,18 @@ pub struct Who {
     pub paint: Paint,
     pub art: Option<Art>,
     pub role: Role,
+    pub stroke: u8,
 }
 
 pub const NO_NAME: &str = "The recording holds no name for this series.";
 
+pub fn dash(stroke: u8) -> Option<(f32, f32)> {
+    (stroke > 0).then(|| (2.0 * f32::from(stroke), 2.0))
+}
+
 impl Who {
     pub fn new(name: TextValue, paint: Paint) -> Self {
-        Self { name, paint, art: None, role: Role::Primary }
+        Self { name, paint, art: None, role: Role::Primary, stroke: 0 }
     }
 
     pub fn named(name: &str, paint: Paint) -> Self {
@@ -839,9 +850,13 @@ impl Who {
     pub fn role(self, role: Role) -> Self {
         Self { role, ..self }
     }
+
+    pub fn stroke(self, stroke: u8) -> Self {
+        Self { stroke, ..self }
+    }
 }
 
-const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE];
+const LOOK_KEYS: &[&str] = &[col::NAME, col::PAINT, col::ART, col::ROLE, col::STROKE];
 const MARKER_KEYS: &[&str] = &[col::HOUR, col::TITLE, col::DETAIL, col::ART, col::PAINT];
 const GAP_KEYS: &[&str] = &[col::FIRST, col::LAST, col::KIND, col::REASON];
 
@@ -1204,7 +1219,7 @@ impl TimeChartBuilder {
     }
 
     pub fn line(&mut self, key: &str, who: Who) -> LineMut<'_> {
-        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role))];
+        let cells = vec![Cell::Text(who.name), Cell::Paint(who.paint), who.art.map_or(Cell::Empty, Cell::Art), Cell::Int(role_index(who.role)), Cell::Int(i64::from(who.stroke))];
         let line = match self.looks.push(RowKey::from(key), cells) {
             Ok(_) => {
                 self.lines.push((RowKey::from(key), Vec::new()));
