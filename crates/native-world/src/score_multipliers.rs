@@ -44,7 +44,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Multipliers::new(), facts, DATASET.inputs),
+    open: |_, _| Box::new(Multipliers::new()),
 };
 
 pub fn all_zero(state: &State) -> bool {
