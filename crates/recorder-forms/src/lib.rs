@@ -24,7 +24,7 @@ use widget_core::model::{CodecError, Reader as WireReader, Writer as WireWriter}
 
 use crate::carry::CarryWriter;
 use crate::chain::ChainWriter;
-use crate::decl::{DECLS, Decl, Shape};
+use crate::decl::{Decl, Shape};
 use crate::drive::{Driver, Folding};
 use crate::logs::LogWriter;
 use crate::streams::{HistoryWriter, SeriesWriter};
@@ -37,6 +37,7 @@ pub const COUNTS: &str = "#counts";
 pub fn registration(name: &str) -> Option<Registration> {
     [
         native_air::DATASETS,
+        native_diplomacy::DATASETS,
         native_economy::DATASETS,
         native_intelligence::DATASETS,
         native_land::DATASETS,
@@ -128,7 +129,7 @@ fn state_spec(table: TableId, fields: &[(ColumnKind, Class)]) -> TableSpec {
 impl RecordedForms {
     pub fn new(facts: Facts) -> RecordedForms {
         let mut datasets = Vec::new();
-        for decl in DECLS {
+        for decl in decl::written() {
             let Some(registration) = registration(decl.name) else { continue };
             for instance in instances(registration.descriptor()) {
                 datasets.push(Recorded {

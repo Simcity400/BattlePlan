@@ -228,7 +228,7 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
 }
 
 fn shown(name: &str, state: &State) -> State {
-    let decl = crate::decl::decl_of(name.split('?').next().unwrap_or(name)).expect("a declared dataset");
+    let decl = crate::decl::written_of(name.split('?').next().unwrap_or(name)).expect("a declared dataset");
     let descriptor = registration(decl.name).expect("a registered dataset").descriptor();
     let columns: Vec<Column> = state.table.columns().to_vec();
     let dropped: Vec<bool> = columns.iter().map(|column| descriptor.column(&column.key).is_some_and(|spec| !kept(decl, spec))).collect();
@@ -285,7 +285,7 @@ fn log_cells(descriptor: &dataset::Descriptor, fields: &[Option<u16>], held: &[O
 }
 
 fn log_at_hour(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, hour: Hour) -> LogState {
-    let decl = crate::decl::decl_of(name).expect("a declared dataset");
+    let decl = crate::decl::written_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
     let table = table_of(file, dir, name).expect("the log is declared");
@@ -355,7 +355,7 @@ fn counts_on_line(file: &RecordingFile, reader: &recording::Reader, at: &recordi
 }
 
 fn blank_log(name: &str, state: &LogState) -> LogState {
-    let decl = crate::decl::decl_of(name).expect("a declared dataset");
+    let decl = crate::decl::written_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
     let blank = |cells: &[Cell]| cells.iter().zip(&fields).map(|(cell, field)| if field.is_some() { cell.clone() } else { Cell::Empty }).collect::<Vec<Cell>>();
@@ -668,7 +668,7 @@ fn child_owner(run: RunId, key: Key) -> u32 {
 }
 
 fn log_on_line(reader: &recording::Reader, at: &recording::At, line: &recording::Line, name: &str) -> LogState {
-    let decl = crate::decl::decl_of(name).expect("a declared dataset");
+    let decl = crate::decl::written_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
     let form = reader.form(name).expect("the log is declared");
@@ -804,7 +804,7 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
 
 fn blank_cells(value: i64) -> Vec<Cell> {
     let descriptor = registration(SERVICE_RECORD).expect("a registered dataset").descriptor();
-    let decl = crate::decl::decl_of(SERVICE_RECORD).expect("a declared dataset");
+    let decl = crate::decl::written_of(SERVICE_RECORD).expect("a declared dataset");
     logs::fields(descriptor, decl).iter().map(|field| if field.is_some() { Cell::Int(value) } else { Cell::Empty }).collect()
 }
 
@@ -1055,7 +1055,7 @@ struct Proof {
 fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
     let facts = Facts::default();
     let mut proofs = Vec::new();
-    for decl in crate::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()) {
+    for decl in crate::decl::written().filter(|decl| decl.not_live.is_none()) {
         let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered", decl.name));
         for instance in crate::instances(registration.descriptor()) {
             proofs.push(Proof { name: decl.name, registration, instance, unbroken: Lane::new(registration, &facts), resumed: Lane::new(registration, &facts), kept: None, reached: false, real: false, failure: None });
@@ -1146,21 +1146,29 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
             }
         }
     }
-    let mut lines = Vec::new();
+    let stream = |name: &str| crate::decl::STREAMS.iter().any(|decl| decl.name == name);
+    let mut reports = Vec::new();
     let mut failed = 0usize;
-    for (name, held) in &proven {
-        let line = match &held.failure {
-            Some(why) => format!("FAIL {name}: {why}"),
-            None if held.reached < held.ran => format!("FAIL {name}: never reached its stop in {} of {} cases", held.ran - held.reached, held.ran),
-            None if held.real == 0 => format!("FAIL {name}: handed over nothing but header records at every stop of {} cases", held.ran),
-            None => format!("PASS {name}: real state handed over in {} of {} cases", held.real, held.ran),
-        };
-        failed += usize::from(line.starts_with("FAIL"));
-        lines.push(line);
+    for (streams, title, of) in [(false, "PROOF", "47 folds"), (true, "STREAM PROOF", "19 streams")] {
+        let mut lines = Vec::new();
+        let mut fails = 0usize;
+        let mut held_by = 0usize;
+        for (name, held) in proven.iter().filter(|(name, _)| stream(name) == streams) {
+            held_by += 1;
+            let line = match &held.failure {
+                Some(why) => format!("FAIL {name}: {why}"),
+                None if held.reached < held.ran => format!("FAIL {name}: never reached its stop in {} of {} cases", held.ran - held.reached, held.ran),
+                None if held.real == 0 => format!("FAIL {name}: handed over nothing but header records at every stop of {} cases", held.ran),
+                None => format!("PASS {name}: real state handed over in {} of {} cases", held.real, held.ran),
+            };
+            fails += usize::from(line.starts_with("FAIL"));
+            lines.push(line);
+        }
+        lines.extend(silent.iter().filter(|name| stream(name) == streams && !proven.contains_key(*name)).map(|name| format!("NOT HANDED OVER {name}: its fold keeps no state it can hand over")));
+        failed += fails;
+        reports.push(format!("{title}: {} of {of} hand over real state ({held_by} hand over state at all, {fails} fail)\n{}", held_by - fails, lines.join("\n")));
     }
-    lines.extend(silent.iter().filter(|name| !proven.contains_key(*name)).map(|name| format!("NOT HANDED OVER {name}: its fold keeps no state it can hand over")));
-    let real = proven.len() - failed;
-    let report = format!("PROOF: {real} of 47 folds hand over real state ({} hand over state at all, {failed} fail)\n{}", proven.len(), lines.join("\n"));
+    let report = reports.join("\n");
     println!("{report}");
     assert!(failed == 0, "{report}");
 }
@@ -1169,7 +1177,7 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
 fn every_live_fold_hands_over_its_state() {
     let facts = Facts::default();
     let mut silent = BTreeSet::new();
-    for decl in crate::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()) {
+    for decl in crate::decl::written().filter(|decl| decl.not_live.is_none()) {
         let registration = registration(decl.name).expect("a registered dataset");
         for instance in crate::instances(registration.descriptor()) {
             if Folding::open(registration, &instance, &facts).records().is_none() {

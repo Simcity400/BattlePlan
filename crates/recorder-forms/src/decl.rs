@@ -79,8 +79,20 @@ pub const DECLS: &[Decl] = &[
     decl("world.threat-events", Shape::Log, Carry::Concatenate, &[]),
 ];
 
+pub const STREAMS: &[Decl] = &[
+    decl("diplomacy.autonomy", Shape::Total, Carry::Local, &[]),
+];
+
 pub fn decl_of(name: &str) -> Option<&'static Decl> {
     DECLS.iter().find(|decl| decl.name == name)
+}
+
+pub fn written() -> impl Iterator<Item = &'static Decl> {
+    DECLS.iter().chain(STREAMS)
+}
+
+pub fn written_of(name: &str) -> Option<&'static Decl> {
+    written().find(|decl| decl.name == name)
 }
 
 pub fn kept(decl: &Decl, column: &dataset::ColumnSpec) -> bool {
