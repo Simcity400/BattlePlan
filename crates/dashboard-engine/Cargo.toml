@@ -13,6 +13,8 @@ doctest = false
 dataset.workspace = true
 platform.workspace = true
 rayon.workspace = true
+recorder-forms.workspace = true
+recording.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-lanes.workspace = true
@@ -34,10 +36,13 @@ widget-timeline.workspace = true
 [dev-dependencies]
 bake = { workspace = true, features = ["test-support"] }
 catalogue.workspace = true
+dataset = { workspace = true, features = ["test-support"] }
 native-diplomacy.workspace = true
 native-world.workspace = true
 proptest.workspace = true
 recorder-derive-framework.workspace = true
+recording-format.workspace = true
+recording-writer.workspace = true
 replay-journal = { workspace = true, features = ["test-support"] }
 scene-style.workspace = true
 

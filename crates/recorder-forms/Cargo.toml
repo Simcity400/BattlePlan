@@ -23,6 +23,7 @@ native-production.workspace = true
 native-research.workspace = true
 native-wars.workspace = true
 native-world.workspace = true
+recording.workspace = true
 recording-format.workspace = true
 recording-writer.workspace = true
 replay-columnar.workspace = true
@@ -34,7 +35,6 @@ bake = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 fold-shapes.workspace = true
 proptest.workspace = true
-recording.workspace = true
 
 [lints]
 workspace = true
