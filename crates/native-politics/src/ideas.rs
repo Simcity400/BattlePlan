@@ -770,6 +770,24 @@ impl Stream for IdeaRuns {
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
     }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::HISTORY, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::HISTORY])?;
+        self.out.import(handover::HISTORY, records)?;
+        for (key, presence) in self.out.open() {
+            let slot = u32::try_from(presence.lane).map_err(|_| format!("a handed-over idea run {key:#x} names no holder slot"))?;
+            self.placed.entry(slot).or_default().insert(key, presence.id);
+        }
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::HISTORY, out)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
