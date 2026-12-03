@@ -215,7 +215,7 @@ fn a_lower_bound_fills_its_recorded_part_and_draws_a_plain_figure() {
 }
 
 #[test]
-fn a_missing_reading_leaves_the_track_empty_and_prints_a_dash() {
+fn a_missing_reading_lays_its_track_on_the_missing_ground_and_prints_a_dash() {
     let kit = Kit::new();
     let m = one(unread(), known(100));
     let d = draw(&kit, &m, 480.0, 120.0);
@@ -224,7 +224,12 @@ fn a_missing_reading_leaves_the_track_empty_and_prints_a_dash() {
     let p = placed(&d.layout, "r");
     assert!(!p.row.spoken.printed.chars().any(|c| c.is_ascii_digit()), "{}", p.row.spoken.printed);
     assert!(p.row.spoken.printed.contains('\u{2014}') && p.row.spoken.spoken.contains("Data missing") && !p.row.spoken.spoken.contains("Autonomy is not recorded"), "{}", p.row.spoken.spoken);
-    assert!(p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Track { .. })), "the empty track is drawn plain");
+    let cx = kit.cx();
+    assert!(p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.missing.hatch_ground))), "a missing value's track lies on the neutral missing ground, never an empty track that reads as zero");
+    assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Fill { .. })), "and draws no fill");
+    let pending = one(Value::Pending(reason("Loading hour 12")), known(100));
+    let d = draw(&kit, &pending, 480.0, 120.0);
+    assert!(placed(&d.layout, "r").row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Track { ink, .. } if *ink == cx.ink(cx.styles.meter.track))), "a value still loading keeps the plain track");
     let not_applicable = one(Value::NotApplicable(reason("No subdoctrine chosen")), known(100));
     let d = draw(&kit, &not_applicable, 480.0, 120.0);
     assert_eq!(shown_as(&not_applicable, &d.layout, "r", "value"), Some(Shown::Withheld));

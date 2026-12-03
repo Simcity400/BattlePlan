@@ -246,7 +246,8 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             pen.text(sx, 0.0, text, ink);
         }
         if value_look != Look::NotApplicable && width > 0.0 {
-            pen.marks.push(Mark::Track { rect: track, radius, ink: cx.ink(st.track) });
+            let ground = if value_look == Look::NotRecorded { cx.styles.missing.hatch_ground } else { st.track };
+            pen.marks.push(Mark::Track { rect: track, radius, ink: cx.ink(ground) });
             pen.shows(Field::Fill, Shown::Missing);
         }
     } else {
