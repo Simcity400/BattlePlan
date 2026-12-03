@@ -28,7 +28,7 @@ pub trait Forms: Send {
 
     fn save(&self) -> io::Result<Vec<u8>>;
 
-    fn load(&mut self, saved: &[u8]) -> io::Result<()>;
+    fn load(&mut self, saved: &[u8], committed: &RecordingFile) -> io::Result<()>;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,7 +51,7 @@ impl Forms for NoForms {
         Ok(Vec::new())
     }
 
-    fn load(&mut self, saved: &[u8]) -> io::Result<()> {
+    fn load(&mut self, saved: &[u8], _committed: &RecordingFile) -> io::Result<()> {
         if saved.is_empty() {
             Ok(())
         } else {
