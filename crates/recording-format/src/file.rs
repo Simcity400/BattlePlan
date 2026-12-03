@@ -149,7 +149,7 @@ impl RecordingFile {
         Ok(build.finish())
     }
 
-    fn parts_into(&self, entry: &EpochEntry, raws: &mut Vec<Vec<u8>>) -> Result<(), Refused> {
+    pub(crate) fn parts_into(&self, entry: &EpochEntry, raws: &mut Vec<Vec<u8>>) -> Result<(), Refused> {
         raws.resize_with(entry.parts.len(), Vec::new);
         let mut after = entry.first;
         for (at, (part, raw)) in entry.parts.iter().zip(raws.iter_mut()).enumerate() {

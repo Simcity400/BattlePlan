@@ -1,3 +1,4 @@
+pub mod compact;
 pub mod forms;
 pub mod marks;
 pub mod rebuild;
