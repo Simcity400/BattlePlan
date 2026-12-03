@@ -204,6 +204,18 @@ fn poke_panel(panel: &mut widget_core::Panel<TimeChart>, cx: &Ctx<'_>, p: &widge
     };
 }
 
+fn drag_held((a, z): (i32, i32), first: i32, last: i32) -> Result<(), String> {
+    if (first..=last).contains(&a) && a < z { Ok(()) } else { Err(format!("a drag holds a window {a}..{z} that starts outside {first}..={last} or is not a forward span")) }
+}
+
+#[test]
+fn a_drag_window_that_starts_outside_the_recorded_hours_or_is_empty_or_reversed_breaks_the_property() {
+    assert!(drag_held((10, 40), 0, 30).is_ok(), "a window starting on a recorded hour may end after the shown hour, as a zoom may");
+    for window in [(-5, 20), (31, 40), (12, 12), (20, 12)] {
+        assert!(drag_held(window, 0, 30).is_err(), "{window:?} breaks the property");
+    }
+}
+
 pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>) -> Result<(), String> {
     let (Some(m), Some(l)) = (panel.model(), panel.layout()) else { return Ok(()) };
     let s = panel.state();
@@ -214,8 +226,8 @@ pub(super) fn names_only_what_is_displayed(panel: &widget_core::Panel<TimeChart>
             return Err(format!("the {what} hour {h} is outside {first}..={last}"));
         }
     }
-    if let Some(d) = s.drag.as_ref().filter(|d| !inside(d.window.0) || !inside(d.window.1)) {
-        return Err(format!("a drag holds a window {:?} outside {first}..={last}", d.window));
+    if let Some(d) = s.drag.as_ref() {
+        drag_held(d.window, first, last)?;
     }
     if let Some(p) = s.drag.as_ref().and_then(|d| d.pin.as_ref()).filter(|p| !inside(p.hour)) {
         return Err(format!("a press holds the hour {} outside {first}..={last}", p.hour));
