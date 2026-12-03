@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, handover, CellKind, ColumnSpec, Descriptor, Instance, Shape};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, Shape, handover};
 use game_model::autonomy::{is_active_subject, progress_milli};
 use replay_data::rows::TableId;
 
