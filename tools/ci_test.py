@@ -865,6 +865,8 @@ class Pipeline(unittest.TestCase):
                     decision = ci.decide(job, ctx, "check")
                     self.assertEqual(decision.crates if decision.state == "run" else None, expected)
         self.assertEqual(sorted(job.name for job in jobs if "clippy" in job.command), ["rust-linux-clippy"])
+        xvfb = next(part for job in jobs if "xvfb-run" in job.command for part in job.command if part.startswith("--server-args="))
+        self.assertIn("-noreset", xvfb.split(), "the virtual display outlives its last window, so a window opening as another closes is not refused mid-reset")
 
     def test_the_cache_workflow_warms_every_rust_legs_cache_and_restores_what_ci_restores(self):
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))

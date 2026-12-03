@@ -352,7 +352,7 @@ tier = "check"
 kind = "crates"
 toolchain = "rust"
 platform = "linux"
-command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96", "cargo", "nextest", "run", "--cargo-profile", "ci", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
+command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "cargo", "nextest", "run", "--cargo-profile", "ci", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
 shards = 2
 warm = ["cargo", "test", "--profile", "ci", "--no-run", "--no-fail-fast", "{packages}"]
