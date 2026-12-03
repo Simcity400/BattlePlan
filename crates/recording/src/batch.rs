@@ -306,7 +306,7 @@ impl<'r> Ctx<'r> {
         loop {
             let page = self.page(run.id, column, year)?;
             let at = page.epochs.partition_point(|entry| entry.first <= hour);
-            if let Some(entry) = at.checked_sub(1).map(|at| page.epochs[at]) {
+            if let Some(entry) = at.checked_sub(1).map(|at| page.epochs[at].clone()) {
                 return if entry.last >= hour { Ok(entry) } else { Err(none()) };
             }
             if year == 0 {
@@ -342,6 +342,14 @@ impl<'r> Ctx<'r> {
         self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub fn summary(&self, run: RunId, table: TableId, entry: &crate::source::SummaryEntry) -> Result<Arc<crate::source::SummaryBlock>, Refusal> {
+        if let Some(block) = self.inner.cached_summary(run, table, entry) {
+            return Ok(block);
+        }
+        self.admit()?;
+        self.inner.summary(run, table, entry).map_err(|error| unreadable(&error).into())
+    }
+
     pub fn keys(&self, run: RunId, table: TableId) -> Result<Arc<KeyMap>, Refusal> {
         if let Some(keys) = self.inner.cached_keys(run, table) {
             return Ok(keys);
@@ -361,9 +369,9 @@ impl<'r> Ctx<'r> {
         {
             let mut seen = std::collections::HashSet::new();
             for need in needs {
-                let Ok(entry) = need.entry else { continue };
+                let Ok(entry) = &need.entry else { continue };
                 if seen.insert((need.run, need.column, need.chunks, entry.first)) {
-                    wanted.push((need.run, need.column, need.chunks, entry));
+                    wanted.push((need.run, need.column, need.chunks, entry.clone()));
                 }
             }
         }
@@ -379,9 +387,9 @@ impl<'r> Ctx<'r> {
         {
             let mut lanes = self.inner.lanes();
             for (at, need) in needs.iter().enumerate() {
-                let Ok(entry) = need.entry else { continue };
-                match self.epoch_chunks(need.run, need.column, &entry, need.chunks) {
-                    Ok(epoch) => jobs.push((at, lanes.take(need.run, need.column, need.chunks, need.kind, entry.first, need.hour), epoch, entry, need.hour)),
+                let Ok(entry) = &need.entry else { continue };
+                match self.epoch_chunks(need.run, need.column, entry, need.chunks) {
+                    Ok(epoch) => jobs.push((at, lanes.take(need.run, need.column, need.chunks, need.kind, entry.first, need.hour), epoch, entry.clone(), need.hour)),
                     Err(refusal) => planes[at] = Err(refusal),
                 }
             }
