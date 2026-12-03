@@ -5,6 +5,7 @@ pub mod codec;
 pub mod directory;
 pub mod envelope;
 pub mod epoch;
+pub mod file;
 pub mod forms;
 pub mod header;
 pub mod ids;
@@ -13,9 +14,14 @@ pub mod lexicon;
 pub mod log;
 pub mod read_at;
 pub mod refused;
+pub mod scan;
 pub mod spatial;
 pub mod standing;
 pub mod tables;
+pub mod writer;
+
+#[cfg(test)]
+mod tests;
 
 pub use cell::{Cell, ColumnKind, OwnedCell, State, Value};
 pub use close::{Class, CloseRule, CloseRules};
@@ -26,6 +32,7 @@ pub use directory::{
 };
 pub use envelope::{Extent, SectionKind};
 pub use epoch::{Column, Epoch};
+pub use file::RecordingFile;
 pub use forms::{Carry, FormDecl, FormKind, Seed};
 pub use ids::{ColumnId, Field, FormId, HOURS_A_YEAR, Hour, Key, Ordinal, ReasonId, RunId, StringId, TableId};
 pub use keys::KeyMap;
@@ -34,3 +41,4 @@ pub use log::{Amendments, LogRows};
 pub use read_at::{FileSink, ReadAt, Sink};
 pub use refused::Refused;
 pub use standing::{Standing, Standings};
+pub use writer::{FileWriter, LogTable, RunWriter, StateTable};

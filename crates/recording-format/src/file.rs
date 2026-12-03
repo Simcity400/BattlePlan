@@ -1,0 +1,158 @@
+use std::sync::Arc;
+
+use crate::cell::ColumnKind;
+use crate::directory::{AmendEntry, DirectoryPage, EpochEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list};
+use crate::envelope::{Extent, SectionKind, last_footer, open_section};
+use crate::epoch::Epoch;
+use crate::header::{HEADER_BYTES, check};
+use crate::ids::{Hour, RunId, year_of};
+use crate::keys::KeyMap;
+use crate::lexicon::Lexicon;
+use crate::log::{Amendments, LogRows};
+use crate::read_at::ReadAt;
+use crate::refused::Refused;
+
+pub struct RecordingFile {
+    read: Arc<dyn ReadAt + Send + Sync>,
+    revision: Revision,
+    root: Root,
+    runs: Vec<RunRef>,
+}
+
+impl RecordingFile {
+    pub fn open(read: Arc<dyn ReadAt + Send + Sync>) -> Result<RecordingFile, Refused> {
+        let length = read.len()?;
+        let mut header = vec![0; (length as usize).min(HEADER_BYTES)];
+        read.read_at(0, &mut header)?;
+        check(&header)?;
+        let (footer, root) = last_footer(&*read)?;
+        let root = Root::decode(&root)?;
+        let mut file = RecordingFile { read, revision: Revision { number: root.revision, length: footer.end, root: footer.digest }, root, runs: Vec::new() };
+        let mut runs = match file.root.finished {
+            Some(extent) => decode_run_list(&file.section(&extent)?)?,
+            None => Vec::new(),
+        };
+        runs.extend(file.root.open.iter().copied());
+        runs.sort_by_key(|run| run.run);
+        file.runs = runs;
+        Ok(file)
+    }
+
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    pub fn root(&self) -> &Root {
+        &self.root
+    }
+
+    pub fn runs(&self) -> &[RunRef] {
+        &self.runs
+    }
+
+    pub fn reader(&self) -> &Arc<dyn ReadAt + Send + Sync> {
+        &self.read
+    }
+
+    pub fn section(&self, extent: &Extent) -> Result<Vec<u8>, Refused> {
+        extent.read_from(&*self.read, self.revision.length)
+    }
+
+    pub fn facts(&self) -> Result<Option<Vec<u8>>, Refused> {
+        let Some(extent) = self.root.facts else { return Ok(None) };
+        let raw = self.section(&extent)?;
+        Ok(Some(open_section(SectionKind::Facts, &raw)?.raw(raw.len() - 1)?.to_vec()))
+    }
+
+    pub fn named(&self, name: &str) -> Result<Option<Vec<u8>>, Refused> {
+        let Some((_, extent)) = self.root.named.iter().find(|(held, _)| held == name) else { return Ok(None) };
+        let raw = self.section(extent)?;
+        Ok(Some(open_section(SectionKind::Named, &raw)?.raw(raw.len() - 1)?.to_vec()))
+    }
+
+    pub fn run_dir(&self, run: RunId) -> Result<RunDir, Refused> {
+        let held = self.runs.iter().find(|held| held.run == run).ok_or_else(|| Refused::damaged("the root", format!("does not name run {}", run.0)))?;
+        let directory = held.directory.ok_or_else(|| Refused::damaged("the root", format!("names run {} without its directory", run.0)))?;
+        let mut dir = RunDir::decode(&self.section(&directory)?)?;
+        let mut pages = Vec::new();
+        let mut next = held.page;
+        while let Some(extent) = next {
+            let page = DirectoryPage::decode(&self.section(&extent)?)?;
+            next = page.previous;
+            pages.push(page);
+        }
+        for page in pages.iter().rev() {
+            dir.apply(page)?;
+        }
+        if dir.run != run {
+            return Err(Refused::damaged("a run directory", format!("names run {} where run {} was asked", dir.run.0, run.0)));
+        }
+        Ok(dir)
+    }
+
+    pub fn year_page(&self, extent: &Extent) -> Result<YearPage, Refused> {
+        YearPage::decode(&self.section(extent)?)
+    }
+
+    pub fn epoch_entry(&self, dir: &RunDir, table: usize, column: usize, hour: Hour) -> Result<Option<EpochEntry>, Refused> {
+        if hour < dir.start.first || hour > dir.through {
+            return Ok(None);
+        }
+        let held = dir.tables.get(table).and_then(|table| table.columns.get(column)).ok_or_else(|| Refused::damaged("a run directory", "has no such column"))?;
+        let after = held.recent.partition_point(|entry| entry.first <= hour);
+        if let Some(entry) = after.checked_sub(1).map(|at| held.recent[at])
+            && hour <= entry.last
+        {
+            return Ok(Some(entry));
+        }
+        let year = year_of(dir.start.first, hour);
+        for year in [Some(year), year.checked_sub(1)].into_iter().flatten() {
+            if let Some(Some(extent)) = held.years.get(year as usize)
+                && let Some(entry) = self.year_page(extent)?.holding(hour)
+            {
+                return Ok(Some(*entry));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn epoch(&self, entry: &EpochEntry) -> Result<Epoch, Refused> {
+        let epoch = Epoch::decode(&self.section(&entry.extent)?)?;
+        if epoch.first != entry.first || epoch.last != entry.last || epoch.keys() != entry.keys as usize || epoch.changes.len() != entry.changes as usize {
+            return Err(Refused::damaged("an epoch", format!("differs from its directory entry at hour {}", entry.first)));
+        }
+        Ok(epoch)
+    }
+
+    pub fn keys(&self, table: &TableDir) -> Result<KeyMap, Refused> {
+        let mut keys = KeyMap::new();
+        for block in &table.key_blocks {
+            keys.add_block(&self.section(&block.extent)?)?;
+        }
+        Ok(keys)
+    }
+
+    pub fn lexicon(&self, dir: &RunDir) -> Result<Lexicon, Refused> {
+        let mut lexicon = Lexicon::default();
+        for extent in &dir.lexicon {
+            lexicon.add_block(&self.section(extent)?)?;
+        }
+        Ok(lexicon)
+    }
+
+    pub fn log_rows(&self, entry: &LogBlockEntry) -> Result<LogRows, Refused> {
+        let rows = LogRows::decode(&self.section(&entry.extent)?)?;
+        if rows.first_row != entry.first_row || rows.rows() != entry.rows as usize {
+            return Err(Refused::damaged("a log block", format!("differs from its directory entry at row {}", entry.first_row)));
+        }
+        Ok(rows)
+    }
+
+    pub fn amendments(&self, entry: &AmendEntry, kinds: &[ColumnKind]) -> Result<Amendments, Refused> {
+        let amendments = Amendments::decode(&self.section(&entry.extent)?, kinds)?;
+        if amendments.len() != entry.count as usize {
+            return Err(Refused::damaged("a log's amendments", format!("differ from their directory entry at hour {}", entry.first)));
+        }
+        Ok(amendments)
+    }
+}

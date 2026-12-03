@@ -10,6 +10,12 @@ pub const CHUNK: usize = 1024;
 
 const VALUE: u8 = State::Value as u8;
 const ABSENT: u8 = State::Absent as u8;
+const PLANE: u8 = 1;
+const ALL_ABSENT: u8 = 2;
+
+fn carries(state: u8) -> bool {
+    state <= State::Missing as u8
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -250,16 +256,32 @@ impl Epoch {
             let mut part = Bytes::new(bytes.raw(length)?);
             let flags = part.u8()?;
             let start = self.snapshot.numbers.len();
-            if flags & 1 != 0 {
-                if !planes {
-                    states.resize(start, VALUE);
-                    planes = true;
-                }
-                part.plane(held, &mut states)?;
-            } else if planes {
-                states.resize(start + held, VALUE);
+            if flags & (PLANE | ALL_ABSENT) != 0 && !planes {
+                states.resize(start, VALUE);
+                planes = true;
             }
-            part.unpack_signed(held, &mut self.snapshot.numbers)?;
+            if flags & ALL_ABSENT != 0 {
+                states.resize(start + held, ABSENT);
+                self.snapshot.numbers.resize(start + held, 0);
+                part.finish("a snapshot chunk")?;
+                continue;
+            }
+            if flags & PLANE != 0 {
+                part.plane(held, &mut states)?;
+                let numbered = states[start..start + held].iter().filter(|&&state| carries(state)).count();
+                let mut dense = Vec::with_capacity(numbered);
+                part.unpack_signed(numbered, &mut dense)?;
+                let mut dense = dense.into_iter();
+                for at in start..start + held {
+                    let number = if carries(states[at]) { dense.next().unwrap_or(0) } else { 0 };
+                    self.snapshot.numbers.push(number);
+                }
+            } else {
+                if planes {
+                    states.resize(start + held, VALUE);
+                }
+                part.unpack_signed(held, &mut self.snapshot.numbers)?;
+            }
             if self.kind == ColumnKind::Bytes {
                 for at in start..start + held {
                     let state = if planes { states[at] } else { VALUE };
@@ -324,8 +346,10 @@ impl Epoch {
             bytes.plane(count, &mut states)?;
             self.changes.states = Some(states);
         }
-        let mut encoded = Vec::with_capacity(count);
-        bytes.unpack_signed(count, &mut encoded)?;
+        let numbered = (0..count).filter(|&at| carries(self.changes.state(at))).count();
+        let mut encoded = Vec::with_capacity(numbered);
+        bytes.unpack_signed(numbered, &mut encoded)?;
+        let mut encoded = encoded.into_iter();
         let mut prior_numbers = self.snapshot.numbers.clone();
         let mut prior_states: Vec<u8> = match &self.snapshot.states {
             None => vec![VALUE; self.snapshot.len()],
@@ -339,12 +363,13 @@ impl Epoch {
                 prior_states.resize(key + 1, ABSENT);
             }
             let state = self.changes.state(at);
+            let raw = if carries(state) { encoded.next().unwrap_or(0) } else { 0 };
             let number = if state != VALUE {
-                encoded[at]
+                raw
             } else {
                 match self.kind {
-                    ColumnKind::Number if prior_states[key] == VALUE => prior_numbers[key].wrapping_add(encoded[at]),
-                    ColumnKind::Number => encoded[at],
+                    ColumnKind::Number if prior_states[key] == VALUE => prior_numbers[key].wrapping_add(raw),
+                    ColumnKind::Number => raw,
                     ColumnKind::Bytes => {
                         let keep_front = bytes.count()?;
                         let keep_back = bytes.count()?;
@@ -436,7 +461,7 @@ impl ChangeRun {
                 0
             }
             (Cell::Missing(reason), _) => crate::cell::reason_slot(reason),
-            (Cell::Unrecorded | Cell::Absent, _) => 0,
+            (Cell::Unrecorded | Cell::Absent, _) => return,
         };
         self.numbers.push(number);
     }
@@ -501,15 +526,24 @@ pub fn encode_snapshot(kind: ColumnKind, numbers: &[i64], states: &[u8], values:
         let range = chunk * CHUNK..(chunk * CHUNK + CHUNK).min(keys);
         let mut part = Out::new();
         let plain = states[range.clone()].iter().all(|&state| state == VALUE);
-        part.u8(u8::from(!plain));
+        if states[range.clone()].iter().all(|&state| state == ABSENT) {
+            part.u8(ALL_ABSENT);
+            out.varint(part.len() as u64);
+            parts.push(part);
+            continue;
+        }
+        part.u8(if plain { 0 } else { PLANE });
         if !plain {
             part.plane(&states[range.clone()]);
         }
+        let numbered = range.clone().filter(|&at| plain || carries(states[at]));
         match kind {
-            ColumnKind::Number => part.pack_signed(&numbers[range.clone()]),
+            ColumnKind::Number => {
+                let dense: Vec<i64> = numbered.map(|at| numbers[at]).collect();
+                part.pack_signed(&dense);
+            }
             ColumnKind::Bytes => {
-                let lengths: Vec<i64> = range
-                    .clone()
+                let lengths: Vec<i64> = numbered
                     .map(|at| if states[at] == VALUE { values[at].len() as i64 } else { numbers[at] })
                     .collect();
                 part.pack_signed(&lengths);

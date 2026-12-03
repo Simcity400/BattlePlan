@@ -38,7 +38,7 @@ impl CloseRule {
 
     pub fn closes(&self, first: Hour, hour: Hour, changes: u64, live: u64) -> bool {
         let span = hour - first + 1;
-        span >= self.floor.max(1) && (span >= self.ceiling || changes >= u64::from(self.r) * live.max(1))
+        span >= self.floor.max(1) && (span >= self.ceiling.min(HOURS_A_YEAR) || changes >= u64::from(self.r) * live.max(1))
     }
 }
 
