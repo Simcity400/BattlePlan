@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dataset::definitions::{Decision, DefinitionSource, Definitions, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, TokenOf};
-use dataset::fold::Facts;
+use dataset::fold::{Dataset, Facts, Fold, Hour};
 use dataset::stream::Decoder;
 use dataset::stream_out::HistoryOut;
 use dataset::testing::{Campaign, holder, recording, snapshot};
-use dataset::{Names, Registration, State};
+use dataset::{Instance, Names, Registration, State};
 use game_model::leader_career::{
     COMMAND_ARMY, COMMAND_ARMY_GROUP, COMMAND_NAVY, GAIN_FIRST_OBSERVED, GAIN_GAINED, GAIN_HELD_BEFORE, KIND_ARMY, KIND_NAVY,
     LAND_SKILL_ICONS, LEADERS_NOT_RECORDED_BEFORE, NAVY_SKILL_ICONS, TRAIT_LIST_FACTOR, TRAIT_LIST_TRAINING,
@@ -158,9 +158,14 @@ fn make_leader(id: u32, owner: u32, kind: u8, category: i32, character: u32, ski
 }
 
 fn career_campaign(hours: u32) -> Campaign {
+    career_campaign_with(hours, false)
+}
+
+fn career_campaign_with(hours: u32, moving: bool) -> Campaign {
     let recording = recording(hours.div_ceil(720), |s, h| {
         let hi = i32::try_from(h).unwrap();
-        let holders: Vec<_> = (0..3).map(|slot| holder(&tag(slot), slot, slot, COUNTRY + slot)).collect();
+        let unheld = moving && (18..22).contains(&h);
+        let holders: Vec<_> = (0..3).filter(|&slot| !(unheld && slot == 0)).map(|slot| holder(&tag(slot), slot, slot, COUNTRY + slot)).collect();
         snapshot(s, TableId::TagHolders, &holders);
         let tnames: Vec<TagNameRow> = (0..3).map(|number| TagNameRow { number, tag: tag(number).into_bytes() }).collect();
         snapshot(s, TableId::TagNames, &tnames);
@@ -228,11 +233,14 @@ fn career_campaign(hours: u32) -> Campaign {
         }
         snapshot(s, TableId::LeaderTraitDates, &dates);
 
-        let lex = [
+        let mut lex = vec![
             LexicalTokenRow { token: 101, literal: b"ztrait_alpha".to_vec() },
-            LexicalTokenRow { token: 102, literal: b"ztrait_beta".to_vec() },
+            LexicalTokenRow { token: 102, literal: if moving && h >= 16 { b"ztrait_delta".to_vec() } else { b"ztrait_beta".to_vec() } },
             LexicalTokenRow { token: 103, literal: b"ztrait_gamma".to_vec() },
         ];
+        if moving && h >= 40 {
+            lex.push(LexicalTokenRow { token: 104, literal: b"ztrait_unread".to_vec() });
+        }
         snapshot(s, TableId::LexicalTokens, &lex);
 
         let training = [
@@ -571,4 +579,104 @@ fn general_career_dossier_and_timeline_views_host_follow_pick_step_and_handle_mi
     window.gains(Some(24), 35, |slice| gains.extend_from_slice(slice));
     (tl_prog.step)(&opts, &Slice { window: Arc::clone(&window), through: 35 }, &beside35, &mut stepped, &gains, 35).unwrap();
     assert_eq!(*stepped, *t35, "stepping matches full projection");
+}
+
+thread_local! {
+    static HAND_OVER: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+struct HandedOver {
+    instance: Instance,
+    facts: Facts,
+    inner: Box<dyn Fold>,
+    at: Option<i32>,
+    ledger: BTreeMap<u128, Vec<u8>>,
+}
+
+impl Fold for HandedOver {
+    fn hour(&mut self, at: &Hour<'_>) {
+        if self.at.is_none_or(|hour| hour == at.hour) {
+            let mut records = Vec::new();
+            assert!(self.inner.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "land.leader-career hands over its state");
+            self.inner = (leader_career::DATASET.open)(&self.instance, &self.facts);
+            self.inner.import(&records).unwrap_or_else(|why| panic!("hour {}: {why}", at.hour));
+        }
+        self.inner.hour(at);
+        let mut exported = BTreeMap::new();
+        self.inner.export(&mut |key, bytes| {
+            exported.insert(key, bytes.to_vec());
+        });
+        let mut changed = Vec::new();
+        if self.inner.changed(&mut |key, bytes| changed.push((key, bytes.map(<[u8]>::to_vec)))) {
+            for (key, bytes) in changed {
+                match bytes {
+                    Some(bytes) => self.ledger.insert(key, bytes),
+                    None => self.ledger.remove(&key),
+                };
+            }
+            assert!(self.ledger == exported, "hour {}: the records the fold says changed do not carry its state forward", at.hour);
+        }
+        self.ledger = exported;
+    }
+
+    fn gap(&mut self, why: &str) {
+        self.inner.gap(why);
+    }
+
+    fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.inner.take(out)
+    }
+
+    fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+        self.inner.take_day(out)
+    }
+
+    fn fault(&self) -> Option<&str> {
+        self.inner.fault()
+    }
+
+    fn shown(&self) -> &State {
+        self.inner.shown()
+    }
+}
+
+fn handed_over(at: Option<i32>) -> Registration {
+    HAND_OVER.with(|hour| hour.set(at));
+    let dataset: &'static Dataset = Box::leak(Box::new(Dataset {
+        descriptor: leader_career::DATASET.descriptor,
+        inputs: leader_career::DATASET.inputs,
+        stored: leader_career::DATASET.stored,
+        seed: leader_career::DATASET.seed,
+        series: leader_career::DATASET.series,
+        open: |instance, facts| {
+            Box::new(HandedOver { instance: instance.clone(), facts: facts.clone(), inner: (leader_career::DATASET.open)(instance, facts), at: HAND_OVER.with(std::cell::Cell::get), ledger: BTreeMap::new() })
+        },
+    }));
+    Registration::Chain(dataset)
+}
+
+fn career_by_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<State> {
+    match bake::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
+        bake::shapes::Hours::Chain(states) => states,
+        _ => panic!("land.leader-career folds a table chain"),
+    }
+}
+
+#[test]
+fn leader_career_folds_what_each_hour_changed_to_the_table_a_whole_rebuild_gives_and_continues_after_a_hand_over() {
+    let instance = LEADER_CAREER.instance(LEADER_CAREER.defaults());
+    for moving in [false, true] {
+        let campaign = career_campaign_with(70, moving);
+        let unbroken = career_by_hour(&campaign, Registration::Chain(&leader_career::DATASET), &instance);
+        let whole = career_by_hour(&campaign, handed_over(None), &instance);
+        for ((hour, kept), rebuilt) in campaign.hours().zip(&unbroken).zip(&whole) {
+            assert!(kept == rebuilt, "moving {moving} at hour {hour}: the fold differs from one rebuilt whole from its handed-over state");
+        }
+        for at in campaign.hours() {
+            let resumed = career_by_hour(&campaign, handed_over(Some(at)), &instance);
+            for ((hour, kept), continued) in campaign.hours().zip(&unbroken).zip(&resumed) {
+                assert!(kept == continued, "moving {moving}: handed over at hour {at}, the fold differs at hour {hour}");
+            }
+        }
+    }
 }
