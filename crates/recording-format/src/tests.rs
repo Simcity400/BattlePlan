@@ -64,13 +64,15 @@ fn epochs_of(file: &RecordingFile, dir: &RunDir, table: usize, column: usize) ->
 
 #[test]
 fn an_old_recording_is_refused_by_name() {
-    let mut older = MAGIC.to_vec();
-    older.extend_from_slice(&12u32.to_le_bytes());
-    older.extend_from_slice(&[0; 64]);
-    let refused = RecordingFile::open(Arc::new(older)).err().expect("an older format is refused");
-    assert_eq!(refused, Refused::OlderFormat { format: Some(12) });
-    assert_eq!(refused.to_string(), OLDER_FORMAT);
-    assert_eq!(refused.name(), "older recording format");
+    for format in [12, FORMAT - 1] {
+        let mut older = MAGIC.to_vec();
+        older.extend_from_slice(&format.to_le_bytes());
+        older.extend_from_slice(&[0; 64]);
+        let refused = RecordingFile::open(Arc::new(older)).err().expect("an older format is refused");
+        assert_eq!(refused, Refused::OlderFormat { format: Some(format) });
+        assert_eq!(refused.to_string(), OLDER_FORMAT);
+        assert_eq!(refused.name(), "older recording format");
+    }
 
     let mut layout = b"H4RP".to_vec();
     layout.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
