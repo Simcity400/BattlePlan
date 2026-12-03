@@ -5159,6 +5159,7 @@ dependencies = [
 name = "dashboard-engine"
 version = "0.1.0"
 dependencies = [
+ "bake",
  "catalogue",
  "content-reader-equipment-graphics",
  "content-reader-key-names",
@@ -5176,6 +5177,8 @@ dependencies = [
  "platform",
  "proptest",
  "recorder-derive-framework",
+ "replay",
+ "replay-capture-spool",
  "replay-data",
  "replay-derive",
  "replay-identity",
