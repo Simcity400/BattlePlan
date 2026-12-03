@@ -1,12 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dataset::fold::{self, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape};
 use game_model::raids::{launched, succeeded};
 use replay_data::rows::TableId;
+use widget_core::model::{CodecError, Reader, Writer};
 
 pub const ABSENT: &str = "The country has no raid counted in this branch of the recording";
 pub const SINCE_BREAK: &str = "Raids in hours the recording did not read are not counted, so this is the least the country raided";
@@ -54,15 +56,44 @@ struct Episode {
 pub struct Raids {
     succeeded: bool,
     out: SeriesOut,
-    episodes: HashMap<u128, Episode>,
-    counts: BTreeMap<u32, i64>,
+    episodes: Kept<u128, Episode>,
+    counts: Kept<u32, i64>,
     broken: Option<Arc<str>>,
+    told: Scalars,
     fields: [usize; 4],
+}
+
+const SCALARS: u8 = handover::OWN;
+const EPISODES: u8 = handover::OWN + 1;
+const COUNTS: u8 = handover::OWN + 2;
+
+fn put_episode(e: &Episode, w: &mut Writer) {
+    w.u64(u64::from(e.raider));
+    w.i64(i64::from(e.phase));
+    w.bool(e.counted);
+}
+
+fn episode_of(r: &mut Reader<'_>) -> Result<Episode, CodecError> {
+    let raider = u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
+    let phase = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+    Ok(Episode { raider, phase, counted: r.bool()? })
+}
+
+fn put_count(n: &i64, w: &mut Writer) {
+    w.i64(*n);
+}
+
+fn count_of(r: &mut Reader<'_>) -> Result<i64, CodecError> {
+    r.i64()
 }
 
 impl Raids {
     pub fn new(succeeded: bool) -> Self {
-        Self { succeeded, out: SeriesOut::new(ABSENT), episodes: HashMap::new(), counts: BTreeMap::new(), broken: None, fields: RAID_FIELDS.map(|f| fold::column(TableId::Raids, f)) }
+        Self { succeeded, out: SeriesOut::new(ABSENT), episodes: Kept::new(), counts: Kept::new(), broken: None, told: Scalars::default(), fields: RAID_FIELDS.map(|f| fold::column(TableId::Raids, f)) }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.opt(&self.broken, |w, why| w.str(why)))
     }
 
     fn broke(&mut self, why: &str) {
@@ -84,14 +115,21 @@ impl Raids {
         let (raider, phase, outcome) = (raider as u32, phase as i32, outcome as i32);
         let counts = if self.succeeded { succeeded(phase, outcome) } else { launched(phase, rows.number(travelled, slot)) };
         let fresh = Episode { raider, phase, counted: false };
-        let episode = self.episodes.entry(key).or_insert(fresh);
-        if episode.raider != raider || phase < episode.phase {
-            *episode = fresh;
-        }
+        let held = self.episodes.get(&key).copied();
+        let mut episode = match held {
+            Some(episode) if episode.raider == raider && phase >= episode.phase => episode,
+            _ => fresh,
+        };
         episode.phase = phase;
-        if counts && !episode.counted {
+        let count = counts && !episode.counted;
+        if count {
             episode.counted = true;
-            *self.counts.entry(raider).or_default() += 1;
+        }
+        if held != Some(episode) {
+            self.episodes.insert(key, episode);
+        }
+        if count {
+            *self.counts.get_or_insert_with(raider, || 0) += 1;
             changed.insert(raider);
         }
     }
@@ -124,7 +162,7 @@ impl Stream for Raids {
             }
         }
         let relist = self.out.lit();
-        let shown: Vec<(u32, i64)> = if relist { self.counts.iter().map(|(&k, &v)| (k, v)).collect() } else { changed.iter().map(|k| (*k, self.counts[k])).collect() };
+        let shown: Vec<(u32, i64)> = if relist { self.counts.iter().map(|(&k, &v)| (k, v)).collect() } else { changed.iter().map(|k| (*k, self.counts.get(k).copied().unwrap_or_default())).collect() };
         for (raider, count) in shown {
             let reading = self.reading(count);
             self.out.set(u64::from(raider), reading);
@@ -138,10 +176,38 @@ impl Stream for Raids {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.episodes.settle();
+        self.counts.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::SERIES, out) && self.episodes.export(EPISODES, out, put_episode) && self.counts.export(COUNTS, out, put_count)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SERIES, EPISODES, COUNTS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the raids' loose fields are not one record".to_owned());
+        };
+        self.broken = handover::read("raids' fields", bytes, |r| r.opt(|r| r.str()))?;
+        self.told.import();
+        self.out.import(handover::SERIES, records)?;
+        self.episodes.import(EPISODES, records, episode_of)?;
+        self.counts.import(COUNTS, records, count_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let series = self.out.changed(handover::SERIES, out);
+        let episodes = self.episodes.changed(EPISODES, out, put_episode);
+        let counts = self.counts.changed(COUNTS, out, put_count);
+        scalars && series && episodes && counts
     }
 }
