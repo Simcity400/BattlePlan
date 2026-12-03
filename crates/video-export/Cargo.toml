@@ -8,7 +8,11 @@ license.workspace = true
 
 [dependencies]
 playback-clock.workspace = true
+recording.workspace = true
 serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+recording-format.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", default-features = false, features = [

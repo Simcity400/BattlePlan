@@ -8,6 +8,7 @@ pub mod schedule;
 pub mod transport;
 
 pub use color::ColorSignal;
+pub use schedule::frame_plan::{FrameKey, FrameKeyKind, Work};
 pub use transport::EncoderControl;
 
 use serde::{Deserialize, Serialize};
