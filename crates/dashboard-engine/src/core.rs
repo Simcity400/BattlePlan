@@ -13,6 +13,7 @@ pub type SourceId = usize;
 pub const AHEAD: usize = 16;
 pub const PINNED_OUTSIDE: &str = "The pinned moment is not in this campaign";
 const RANGE_ORDER: &str = "A date range ends after it starts.";
+pub const UNPOSED: &str = "This widget was given no hour for the export frame";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TimeBind {
@@ -21,6 +22,41 @@ pub enum TimeBind {
     Campaign,
     Pin(i32),
     Range { from: i32, to: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub hour: i32,
+    pub next: Option<i32>,
+    pub fraction: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    Gap { first: i32, last: i32 },
+    Outside { first: i32, last: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Posed {
+    At(Pose),
+    Absent { hour: i32, missing: Missing },
+}
+
+impl Posed {
+    pub fn hour(&self) -> i32 {
+        match self {
+            Posed::At(pose) => pose.hour,
+            Posed::Absent { hour, .. } => *hour,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exact {
+    Waiting(i32),
+    Failed(String),
+    Settled { next: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -297,11 +333,12 @@ pub(crate) struct Source {
     late: u64,
     quiet: bool,
     read: Option<(i32, i32, u64)>,
+    posed: Option<Posed>,
 }
 
 impl Source {
     fn new(id: SourceId, instance: Instance, scope: Option<Scope>, bind: TimeBind, late: u64) -> Self {
-        Source { id, instance, scope, bind, progress: Progress::default(), waiting: None, revision: 0, asked: Vec::new(), stale: Vec::new(), taken: 0, took_late: None, answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None }
+        Source { id, instance, scope, bind, progress: Progress::default(), waiting: None, revision: 0, asked: Vec::new(), stale: Vec::new(), taken: 0, took_late: None, answers: Vec::new(), picture: None, verdict: None, ahead: Vec::new(), late, quiet: false, read: None, posed: None }
     }
 
     fn fixed_target(&self, extent: Option<timeline::Span>) -> Option<i32> {
@@ -451,6 +488,10 @@ fn late(source: &mut Source, request: &Request, found: Found, generation: u64) -
 }
 
 fn settled(source: &mut Source, broken: &[Broken], extent: Option<timeline::Span>, cadence: Option<Cadence>, generation: u64) -> Vec<Reading> {
+    if let Some(posed) = source.posed {
+        let generation = if source.bind == TimeBind::Follow { generation } else { 0 };
+        return source.settle(posed.hour(), posed.hour(), generation, false);
+    }
     if source.bind != TimeBind::Follow {
         let Some(at) = source.fixed_target(extent) else { return Vec::new() };
         let failed = blocking(broken, source, extent, at).next().is_some();
@@ -728,6 +769,94 @@ impl Engine {
         out
     }
 
+    pub fn exact(&mut self, posed: &[(SourceId, Posed)], generation: u64) -> Vec<Request> {
+        let moved = generation != self.generation;
+        self.generation = generation;
+        self.cadence = None;
+        let mut out = Vec::new();
+        for source in &mut self.sources {
+            source.stale.clear();
+            if moved {
+                source.asked.clear();
+                source.answers.clear();
+                source.ahead.clear();
+                source.picture = None;
+                source.verdict = None;
+            }
+            source.posed = posed.iter().find(|(id, _)| *id == source.id).map(|(_, posed)| *posed);
+            let hours: Vec<i32> = match source.posed {
+                Some(Posed::At(pose)) => std::iter::once(pose.hour).chain(pose.next).collect(),
+                Some(Posed::Absent { .. }) | None => Vec::new(),
+            };
+            source.answers.retain(|a| hours.contains(&a.hour));
+            source.asked.retain(|a| hours.contains(&a.hour));
+            source.ahead.retain(|r| hours.contains(&r.hour));
+            let Some(Posed::At(pose)) = source.posed else {
+                source.picture = None;
+                source.verdict = None;
+                continue;
+            };
+            let at = if source.bind == TimeBind::Follow { generation } else { 0 };
+            source.verdict.take_if(|f| f.hour != pose.hour || f.generation != at);
+            source.picture.take_if(|r| r.hour != pose.hour || r.generation != at);
+            source.settle(pose.hour, pose.hour, at, false);
+            for hour in hours {
+                if source.needs(hour, true) {
+                    self.serials += 1;
+                    source.asked.push(Asked { hour, serial: self.serials, issued: source.revision, shown: self.shown });
+                    out.push(Request { source: source.id, hour, generation: at, serial: self.serials, window: source.scope.clone() });
+                }
+            }
+        }
+        self.publish();
+        out
+    }
+
+    pub fn absent(&mut self, request: &Request, missing: Missing) -> bool {
+        let Some(index) = self.index(request.source) else { return false };
+        let source = &mut self.sources[index];
+        let Some(at) = source.asked.iter().position(|a| a.serial == request.serial && a.hour == request.hour) else { return false };
+        let asked = source.asked.swap_remove(at);
+        self.wanted.drop_serial(asked.serial);
+        source.answers.retain(|a| a.hour != request.hour);
+        source.answers.push(Answered { hour: request.hour, answer: Answer::Outside, issued: asked.issued });
+        if source.posed.is_some_and(|posed| posed.hour() == request.hour) {
+            source.posed = Some(Posed::Absent { hour: request.hour, missing });
+            source.picture = None;
+        }
+        true
+    }
+
+    pub fn exactly(&self, source: SourceId) -> Exact {
+        let source = self.get(source);
+        let generation = if source.bind == TimeBind::Follow { self.generation } else { 0 };
+        let pose = match source.posed {
+            Some(Posed::At(pose)) => pose,
+            Some(Posed::Absent { .. }) => return Exact::Settled { next: false },
+            None => return Exact::Failed(UNPOSED.to_owned()),
+        };
+        let read = |hour: i32| match source.answer(hour).map(|a| &a.answer) {
+            None | Some(Answer::Retried | Answer::Nothing) => Err(Exact::Waiting(hour)),
+            Some(Answer::Failed(why)) => Err(Exact::Failed(why.clone())),
+            Some(Answer::Damaged(damage)) => Err(Exact::Failed(damage.named())),
+            Some(Answer::Outside) => Ok(false),
+            Some(Answer::Reading(r)) if !r.is_exact() || r.generation != generation => Err(Exact::Waiting(hour)),
+            Some(Answer::Reading(r)) => Ok(r.picture()),
+        };
+        let shown = match read(pose.hour) {
+            Ok(shown) => shown,
+            Err(state) => return state,
+        };
+        if shown && !source.picture.as_ref().is_some_and(|r| r.hour == pose.hour && r.generation == generation) {
+            return Exact::Waiting(pose.hour);
+        }
+        match pose.next.filter(|_| shown).map(read) {
+            None => Exact::Settled { next: false },
+            Some(Ok(next)) => Exact::Settled { next },
+            Some(Err(state)) => state,
+        }
+    }
+
     pub fn retry(&mut self, source: SourceId) -> bool {
         let at = self.index(source).unwrap_or_else(|| panic!("source {source} is not live"));
         let instance = self.sources[at].instance.clone();
@@ -853,6 +982,9 @@ impl Engine {
 
     pub fn decide(&self, source: SourceId, playing: bool) -> Decision {
         let source = self.get(source);
+        if let Some(posed) = source.posed {
+            return self.decide_posed(source, posed, playing);
+        }
         if source.bind != TimeBind::Follow {
             return self.decide_fixed(source);
         }
@@ -928,6 +1060,46 @@ impl Engine {
             return waiting;
         }
         Decision { body: Body::Loading { label: widget_core::body::LoadingLabel::Loading, label_shown: false }, progress: None, waiting: None, ..waiting }
+    }
+
+    fn decide_posed(&self, source: &Source, posed: Posed, playing: bool) -> Decision {
+        let generation = if source.bind == TimeBind::Follow { self.generation } else { 0 };
+        let chip = if source.bind == TimeBind::Follow { TimeChip::Live { playing } } else { source.fixed_chip(self.extent) };
+        let hour = posed.hour();
+        let base = Decision { body: Body::Waiting, chip, now: None, next: None, hour, next_hour: None, at: hour, fraction: 0.0, progress: None, waiting: None, generation: None, behind: false };
+        let settled = |body: Body| Decision { body, generation: Some(generation), ..base.clone() };
+        let dash = || settled(Body::Unavailable { message: widget_core::missing::DASH.to_owned() });
+        let pose = match posed {
+            Posed::Absent { missing: Missing::Gap { first, last }, .. } => return settled(Body::NotRecorded { reason: None, span: Some(widget_core::body::Span { first, last }) }),
+            Posed::Absent { missing: Missing::Outside { .. }, .. } => return dash(),
+            Posed::At(pose) => pose,
+        };
+        let failed = |failure: widget_core::body::Failure| settled(Body::Failed { failure, retry: widget_core::body::Retry::Local });
+        match source.answer(hour).map(|a| &a.answer) {
+            Some(Answer::Failed(why)) => return failed(widget_core::body::Failure { reason: Some(why.clone()), detail: why.clone() }),
+            Some(Answer::Damaged(damage)) => return failed(self.failure(damage)),
+            Some(Answer::Outside) => return dash(),
+            _ => {}
+        }
+        match source.verdict_for(hour, generation) {
+            Some(Verdict::Outside) => return dash(),
+            Some(Verdict::NotRecorded(r)) => return settled(Body::NotRecorded { reason: r.content.missing(), span: None }),
+            None => {}
+        }
+        let Some(r) = source.picture.as_ref().filter(|r| r.generation == generation && r.is_exact() && r.hour == hour) else { return base };
+        let next = pose.next.and_then(|n| source.answer(n)).and_then(|a| match &a.answer {
+            Answer::Reading(n) if n.is_exact() && n.picture() && n.generation == generation => Some(n),
+            _ => None,
+        });
+        Decision {
+            body: Body::Picture,
+            now: Some(r.content.clone()),
+            next: next.map(|n| n.content.clone()),
+            next_hour: next.map(|n| n.hour),
+            fraction: if next.is_some() { pose.fraction } else { 0.0 },
+            generation: Some(generation),
+            ..base
+        }
     }
 
     fn decide_fixed(&self, source: &Source) -> Decision {
