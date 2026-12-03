@@ -218,7 +218,10 @@ pub fn run<'a>(m: &'a TimelineModel, row: &'a Row) -> Option<RunFacts<'a>> {
         shape: c(R::Shape).and_then(|x| pick(SHAPES, x)).unwrap_or(Shape::Bar),
         start,
         end,
-        since: c(R::Since).and_then(|x| pick(SINCES, x)).unwrap_or(Since::Seen),
+        since: match c(R::Since).and_then(|x| pick(SINCES, x)).unwrap_or(Since::Seen) {
+            Since::HeldBefore if start > m.spec.0.first => Since::By,
+            since => since,
+        },
         until: c(R::Until).and_then(|x| pick(UNTILS, x)).unwrap_or(Until::Seen),
         gaps: gaps_over(&m.spec.0, m.hour, start, reach).collect(),
     })
