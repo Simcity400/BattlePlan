@@ -6,7 +6,7 @@ use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holding, Hour, In
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
-use dataset::{Cadence, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
+use dataset::{Cadence, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State, handover};
 use game_model::diplomacy::{PACT_TOKENS, canonical_pact_kind, normalize_pact, relation_title_key};
 use replay_data::rows::TableId;
 use widget_core::TextValue;
@@ -300,6 +300,21 @@ impl Stream for Pacts {
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::HISTORY, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::HISTORY])?;
+        self.out.import(handover::HISTORY, records)?;
+        self.placed = self.out.open().map(|(key, _)| key).collect();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::HISTORY, out)
     }
 }
 

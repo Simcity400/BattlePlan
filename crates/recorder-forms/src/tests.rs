@@ -21,7 +21,7 @@ use crate::chain::{ATTR_COLUMNS, ATTR_KEY, ATTR_MISSING, ATTR_POPULATION, NAME, 
 use crate::decl::kept;
 use crate::drive::{Driver, Folding};
 use dataset::{Facts, Instance, Registration};
-use crate::{CHILDREN, RecordedForms, TABLE, Writer, cells, logs, registration, streams};
+use crate::{CHILDREN, COUNTS, RecordedForms, TABLE, Writer, cells, logs, registration, streams};
 
 struct Stretch {
     run: RunId,
@@ -228,9 +228,9 @@ fn chain_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, t
 }
 
 fn shown(name: &str, state: &State) -> State {
-    let decl = crate::decl::decl_of(name.split('?').next().unwrap_or(name)).expect("a declared dataset");
+    let decl = crate::decl::written_of(name.split('?').next().unwrap_or(name)).expect("a declared dataset");
     let descriptor = registration(decl.name).expect("a registered dataset").descriptor();
-    let columns: Vec<Column> = state.table.columns().iter().map(|column| Column { paint: None, ..column.clone() }).collect();
+    let columns: Vec<Column> = state.table.columns().to_vec();
     let dropped: Vec<bool> = columns.iter().map(|column| descriptor.column(&column.key).is_some_and(|spec| !kept(decl, spec))).collect();
     let mut out = Table::new(columns);
     for row in state.table.rows() {
@@ -248,14 +248,13 @@ fn series_at(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, table: usize
         if !matches!(living, OwnedCell::Number(_)) {
             continue;
         }
-        let status = bytes_of(&values[total_status(0) as usize][ordinal]);
-        let mut r = widget_core::model::Reader::new(&status[1..]);
-        let number = number_of(&values[total_number(0) as usize][ordinal]);
-        let reading = match status[0] {
-            streams::VALUE => Reading::Value(number.expect("a value")),
-            streams::AT_LEAST => Reading::AtLeast(number.expect("a value"), r.str().expect("a reason")),
-            _ => Reading::Missing(r.str().expect("a reason")),
+        let number = match &values[usize::from(streams::NUMBER)][ordinal] {
+            OwnedCell::Number(value) => streams::Held::Number(*value),
+            OwnedCell::Missing(id) => streams::Held::Missing(*id),
+            _ => streams::Held::Other,
         };
+        let mark = number_of(&values[usize::from(streams::MARK)][ordinal]);
+        let reading = streams::reading_of(number, mark, &|id| lexicon.get(id).map(Arc::from)).expect("a line reads");
         lines.insert(keys.key(ordinal as u32).expect("an assigned ordinal") as u64, reading);
     }
     (light(lexicon, dir.tables[table].standings.at(hour)), lines)
@@ -286,7 +285,7 @@ fn log_cells(descriptor: &dataset::Descriptor, fields: &[Option<u16>], held: &[O
 }
 
 fn log_at_hour(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str, hour: Hour) -> LogState {
-    let decl = crate::decl::decl_of(name).expect("a declared dataset");
+    let decl = crate::decl::written_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
     let table = table_of(file, dir, name).expect("the log is declared");
@@ -312,8 +311,51 @@ fn log_at_hour(file: &RecordingFile, dir: &RunDir, lexicon: &Lexicon, name: &str
     LogState { light: dark_of(light(lexicon, dir.tables[table].standings.at(hour))), occurrences }
 }
 
+type Counted = BTreeMap<(u8, u64), i64>;
+
+fn counts_at(file: &RecordingFile, dir: &RunDir, name: &str, hour: Hour) -> Counted {
+    let table = table_of(file, dir, &format!("{name}{COUNTS}")).expect("an indexed log keeps its counts");
+    let (alive, values) = fields(file, dir, table, hour);
+    let keys = file.keys(&dir.tables[table]).expect("keys read");
+    let mut counted = Counted::new();
+    for (ordinal, living) in alive.iter().enumerate() {
+        if !matches!(living, OwnedCell::Number(_)) {
+            continue;
+        }
+        let key: Key = keys.key(ordinal as u32).expect("an assigned ordinal");
+        counted.insert(((key >> 64) as u8, key as u64), number_of(&values[usize::from(logs::COUNT)][ordinal]).expect("a count"));
+    }
+    counted
+}
+
+fn counted(occurrences: &[Occurrence]) -> Counted {
+    let mut counted = Counted::new();
+    for occurrence in occurrences {
+        let mut pairs = occurrence.index.clone();
+        pairs.sort_unstable();
+        pairs.dedup();
+        for pair in pairs {
+            *counted.entry(pair).or_default() += 1;
+        }
+    }
+    counted
+}
+
+fn counts_on_line(file: &RecordingFile, reader: &recording::Reader, at: &recording::At, name: &str) -> Counted {
+    let held = carried(reader, at, reader.form(name).expect("the log is declared"));
+    let recording::Carried::Log { rows } = &held.body else { panic!("{name} is a log") };
+    let mut counted = Counted::new();
+    for (stretch, _) in rows {
+        let dir = file.run_dir(stretch.run).expect("the run directory reads");
+        for (pair, count) in counts_at(file, &dir, name, stretch.last.min(at.hour)) {
+            *counted.entry(pair).or_default() += count;
+        }
+    }
+    counted
+}
+
 fn blank_log(name: &str, state: &LogState) -> LogState {
-    let decl = crate::decl::decl_of(name).expect("a declared dataset");
+    let decl = crate::decl::written_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
     let blank = |cells: &[Cell]| cells.iter().zip(&fields).map(|(cell, field)| if field.is_some() { cell.clone() } else { Cell::Empty }).collect::<Vec<Cell>>();
@@ -445,7 +487,7 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
                     }
                     Hours::Series(lines) => {
                         let table = table_of(&file, &dir, name).expect("the series is declared");
-                        let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), name) } else { series_at(&file, &dir, &lexicon, table, hour) };
+                        let (light, got) = if branch { series_on_line(&reader, &reader_at(&reader, &line, hour), stretch.run, name) } else { series_at(&file, &dir, &lexicon, table, hour) };
                         let (want_light, want) = &lines[at];
                         prop_assert_eq!(&got, want, "{} at hour {}", name, hour);
                         prop_assert_eq!(dark_of(light), dark_of(want_light.0.clone()), "{} light at hour {}", name, hour);
@@ -454,9 +496,17 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
                         let table = table_of(&file, &dir, name).expect("the history is declared");
                         prop_assert_eq!(history_at(&file, &dir, &lexicon, table, hour), states[at].clone(), "{} at hour {}, stretches (run, campaign run, first, last) {:?}", name, hour, recorded.stretches.iter().map(|held| (held.run.0, held.campaign, held.first, held.last)).collect::<Vec<_>>());
                     }
+                    Hours::Log(hours, _) if dataset.decl.shape == crate::decl::Shape::Counts => {
+                        prop_assert!(table_of(&file, &dir, name).is_none(), "{} writes its counts and no log form", name);
+                        prop_assert_eq!(counts_at(&file, &dir, name, hour), counted(&hours[at].2.occurrences), "{}{} at hour {}", name, COUNTS, hour);
+                    }
                     Hours::Log(hours, _) => {
                         let got = if branch { log_on_line(&reader, &reader_at(&reader, &line, hour), &line, name) } else { log_at_hour(&file, &dir, &lexicon, name, hour) };
                         prop_assert_eq!(got, blank_log(name, &hours[at].2), "{} at hour {}", name, hour);
+                        if logs::indexed(dataset.registration.descriptor()) {
+                            let got = if branch { counts_on_line(&file, &reader, &reader_at(&reader, &line, hour), name) } else { counts_at(&file, &dir, name, hour) };
+                            prop_assert_eq!(got, counted(&hours[at].2.occurrences), "{}{} at hour {}", name, COUNTS, hour);
+                        }
                     }
                 }
             }
@@ -570,21 +620,14 @@ fn read_number(cell: &recording::Cell<'static>) -> Option<i64> {
     }
 }
 
-fn series_on_line(reader: &recording::Reader, at: &recording::At, name: &str) -> (Light, BTreeMap<u64, Reading>) {
+fn series_on_line(reader: &recording::Reader, at: &recording::At, run: RunId, name: &str) -> (Light, BTreeMap<u64, Reading>) {
     let form = reader.form(name).expect("the series is declared");
     let got = carried(reader, at, form);
     let recording::Carried::Table { columns, keys, cells } = &got.body else { panic!("{name} is a table of lines") };
     let mut lines = BTreeMap::new();
-    for (at, &key) in keys.iter().enumerate() {
-        let row = &cells[at * columns..(at + 1) * columns];
-        let status = read_bytes(&row[total_status(0) as usize]);
-        let mut r = widget_core::model::Reader::new(&status[1..]);
-        let number = read_number(&row[total_number(0) as usize]);
-        let reading = match status[0] {
-            streams::VALUE => Reading::Value(number.expect("a value")),
-            streams::AT_LEAST => Reading::AtLeast(number.expect("a value"), r.str().expect("a reason")),
-            _ => Reading::Missing(r.str().expect("a reason")),
-        };
+    for (index, &key) in keys.iter().enumerate() {
+        let (number, mark) = streams::held(&cells[index * columns..(index + 1) * columns]);
+        let reading = streams::reading_of(number, mark, &|id| reader.text(run, id).map(Arc::from)).expect("a line reads");
         lines.insert(key as u64, reading);
     }
     (dark_of_standing(&got.standing).map_or(Light::Lit, Light::Dark), lines)
@@ -629,7 +672,7 @@ fn child_owner(run: RunId, key: Key) -> u32 {
 }
 
 fn log_on_line(reader: &recording::Reader, at: &recording::At, line: &recording::Line, name: &str) -> LogState {
-    let decl = crate::decl::decl_of(name).expect("a declared dataset");
+    let decl = crate::decl::written_of(name).expect("a declared dataset");
     let descriptor = registration(name).expect("a registered dataset").descriptor();
     let fields = logs::fields(descriptor, decl);
     let form = reader.form(name).expect("the log is declared");
@@ -741,7 +784,17 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
     lab.run(2, 101, join(true), &[vec![Entry::Seed, Entry::Sight]]).expect("a second child of the same parent records its hour");
     let own = Birth { id: 8, index: Vec::new(), cells: lab.cells(6), children: Vec::new() };
     lab.run(3, 101, join(false), &[vec![Entry::Seed, Entry::Sight, Entry::Born(own)]]).expect("a child of an uncarried join records its hour");
-    let reader = recording::Reader::open_with(Arc::new(lab.writer.into_sink()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording");
+    let bytes = Arc::new(lab.writer.into_sink());
+    let reader = recording::Reader::open_with(Arc::new(bytes.to_vec()), recording::Limits::ASSIGNED, recording::Threads::Inline).expect("the reader opens the recording");
+    let file = RecordingFile::open(bytes).expect("the recording opens");
+    let counts_of = |run: u32, hour: Hour| {
+        let line = reader.line(u64::from(run), &recording::Choices::default()).expect("the session's line");
+        (counts_at(&file, &file.run_dir(RunId(run)).expect("the run directory reads"), SERVICE_RECORD, hour), counts_on_line(&file, &reader, &reader_at(&reader, &line, hour), SERVICE_RECORD))
+    };
+    assert_eq!(counts_of(0, 100), (Counted::from([((indexed, 3), 1)]), Counted::from([((indexed, 3), 1)])), "the parent counts its own birth");
+    assert_eq!(counts_of(1, 102), (Counted::from([((indexed, 5), 1), ((indexed, 6), 1)]), Counted::from([((indexed, 3), 1), ((indexed, 5), 1), ((indexed, 6), 1)])), "the amending child counts the values it added, and its line adds the parent's");
+    assert_eq!(counts_of(2, 101), (Counted::new(), Counted::from([((indexed, 3), 1)])), "the other child counts nothing of its own");
+    assert_eq!(counts_of(3, 101), (Counted::new(), Counted::new()), "an uncarried join counts nothing of the parent's");
     let parent = Occurrence { born: 100, id: 7, index: vec![(indexed, 3)], cells: blank_cells(1), children: Vec::new(), amended: None };
     let amended = Occurrence { index: vec![(indexed, 3), (indexed, 5)], cells: blank_cells(2), children: vec![Child { hour: 101, cells: blank_cells(4) }], amended: Some(101), ..parent };
     assert_eq!(log_of(&reader, 0, 100).occurrences, vec![parent.clone()], "the parent's own line");
@@ -755,7 +808,7 @@ fn a_seeded_log_amends_an_occurrence_born_before_the_load_on_its_own_line_only_a
 
 fn blank_cells(value: i64) -> Vec<Cell> {
     let descriptor = registration(SERVICE_RECORD).expect("a registered dataset").descriptor();
-    let decl = crate::decl::decl_of(SERVICE_RECORD).expect("a declared dataset");
+    let decl = crate::decl::written_of(SERVICE_RECORD).expect("a declared dataset");
     logs::fields(descriptor, decl).iter().map(|field| if field.is_some() { Cell::Int(value) } else { Cell::Empty }).collect()
 }
 
@@ -861,6 +914,14 @@ fn the_47_are_declared_once_each_and_every_live_one_is_registered() {
     assert_eq!(fold_shapes_names().len(), 47);
     for (name, _, _) in bake::shapes::SHAPES {
         assert!(names.contains(name), "{name} has a proven form but no declaration");
+    }
+    let streams: BTreeSet<&str> = crate::decl::STREAMS.iter().map(|decl| decl.name).collect();
+    assert_eq!((crate::decl::STREAMS.len(), streams.len()), (19, 19), "the 19 streams are declared once each");
+    for decl in crate::decl::STREAMS {
+        let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered by any native crate", decl.name));
+        assert!(!names.contains(&decl.name), "{} is declared among the 47 and the streams", decl.name);
+        assert_eq!(registration.seed(), dataset::Seed::HourBefore, "{} is a stream the app reads at an hour", decl.name);
+        assert!(matches!(crate::back::route(registration), crate::back::Route::Rows), "{} is still answered from rows until the reader reads its form", decl.name);
     }
 }
 
@@ -1000,16 +1061,20 @@ struct Proof {
     kept: Option<bool>,
     reached: bool,
     real: bool,
+    continuing: bool,
+    born_after: bool,
     failure: Option<String>,
 }
+
+const LIGHT_ONLY: [&str; 2] = ["diplomacy.peace-log", "land.division-log"];
 
 fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
     let facts = Facts::default();
     let mut proofs = Vec::new();
-    for decl in crate::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()) {
+    for decl in crate::decl::written().filter(|decl| decl.not_live.is_none()) {
         let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered", decl.name));
         for instance in crate::instances(registration.descriptor()) {
-            proofs.push(Proof { name: decl.name, registration, instance, unbroken: Lane::new(registration, &facts), resumed: Lane::new(registration, &facts), kept: None, reached: false, real: false, failure: None });
+            proofs.push(Proof { name: decl.name, registration, instance, unbroken: Lane::new(registration, &facts), resumed: Lane::new(registration, &facts), kept: None, reached: false, real: false, continuing: false, born_after: false, failure: None });
         }
     }
     let mut open: Option<(Hour, u32)> = None;
@@ -1028,6 +1093,7 @@ fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
             }
             let mut step = || -> Result<(), String> {
                 if first {
+                    proof.continuing = false;
                     proof.unbroken.begin(proof.registration, &proof.instance, &facts);
                     proof.resumed.begin(proof.registration, &proof.instance, &facts);
                     let kept = *proof.kept.get_or_insert(proof.unbroken.before.is_some());
@@ -1040,9 +1106,11 @@ fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
                 if got != want {
                     return Err(format!("{} differs from the unbroken fold's", differs(&want, &got)));
                 }
+                proof.born_after |= proof.continuing && !got.closed.is_empty();
                 if hours == stop {
                     proof.real = proof.resumed.resume(proof.registration, &proof.instance, &facts)?;
                     proof.reached = true;
+                    proof.continuing = true;
                 }
                 Ok(())
             };
@@ -1059,6 +1127,7 @@ struct Proven {
     ran: usize,
     reached: usize,
     real: usize,
+    born_after: usize,
     failure: Option<String>,
 }
 
@@ -1093,25 +1162,36 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
                 None => {
                     held.reached += usize::from(proof.reached);
                     held.real += usize::from(proof.real);
+                    held.born_after += usize::from(proof.born_after);
                 }
             }
         }
     }
-    let mut lines = Vec::new();
+    let stream = |name: &str| crate::decl::STREAMS.iter().any(|decl| decl.name == name);
+    let mut reports = Vec::new();
     let mut failed = 0usize;
-    for (name, held) in &proven {
-        let line = match &held.failure {
-            Some(why) => format!("FAIL {name}: {why}"),
-            None if held.reached < held.ran => format!("FAIL {name}: never reached its stop in {} of {} cases", held.ran - held.reached, held.ran),
-            None if held.real == 0 => format!("FAIL {name}: handed over nothing but header records at every stop of {} cases", held.ran),
-            None => format!("PASS {name}: real state handed over in {} of {} cases", held.real, held.ran),
-        };
-        failed += usize::from(line.starts_with("FAIL"));
-        lines.push(line);
+    for (streams, title, of) in [(false, "PROOF", "47 folds"), (true, "STREAM PROOF", "19 streams")] {
+        let mut lines = Vec::new();
+        let mut fails = 0usize;
+        let mut held_by = 0usize;
+        for (name, held) in proven.iter().filter(|(name, _)| stream(name) == streams) {
+            held_by += 1;
+            let line = match &held.failure {
+                Some(why) => format!("FAIL {name}: {why}"),
+                None if held.reached < held.ran => format!("FAIL {name}: never reached its stop in {} of {} cases", held.ran - held.reached, held.ran),
+                None if LIGHT_ONLY.contains(name) && held.born_after == 0 => format!("FAIL {name}: its state is its light alone, and in none of {} cases was an occurrence born after the take-up", held.ran),
+                None if LIGHT_ONLY.contains(name) => format!("PASS {name}: its state is its light alone; occurrences born after the take-up in {} of {} cases", held.born_after, held.ran),
+                None if held.real == 0 => format!("FAIL {name}: handed over nothing but header records at every stop of {} cases", held.ran),
+                None => format!("PASS {name}: real state handed over in {} of {} cases", held.real, held.ran),
+            };
+            fails += usize::from(line.starts_with("FAIL"));
+            lines.push(line);
+        }
+        lines.extend(silent.iter().filter(|name| stream(name) == streams && !proven.contains_key(*name)).map(|name| format!("NOT HANDED OVER {name}: its fold keeps no state it can hand over")));
+        failed += fails;
+        reports.push(format!("{title}: {} of {of} hand over real state ({held_by} hand over state at all, {fails} fail)\n{}", held_by - fails, lines.join("\n")));
     }
-    lines.extend(silent.iter().filter(|name| !proven.contains_key(*name)).map(|name| format!("NOT HANDED OVER {name}: its fold keeps no state it can hand over")));
-    let real = proven.len() - failed;
-    let report = format!("PROOF: {real} of 47 folds hand over real state ({} hand over state at all, {failed} fail)\n{}", proven.len(), lines.join("\n"));
+    let report = reports.join("\n");
     println!("{report}");
     assert!(failed == 0, "{report}");
 }
@@ -1120,7 +1200,7 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
 fn every_live_fold_hands_over_its_state() {
     let facts = Facts::default();
     let mut silent = BTreeSet::new();
-    for decl in crate::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()) {
+    for decl in crate::decl::written().filter(|decl| decl.not_live.is_none()) {
         let registration = registration(decl.name).expect("a registered dataset");
         for instance in crate::instances(registration.descriptor()) {
             if Folding::open(registration, &instance, &facts).records().is_none() {

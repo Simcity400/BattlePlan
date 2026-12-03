@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Holding, Hour, In, Input};
+use dataset::handover;
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use replay_data::rows::TableId;
-use views::series::part_key;
+use views::series::{part_key, split};
 
 pub type Read = fn(&In<'_>, u32, &[usize]) -> Reading;
 
@@ -118,5 +119,24 @@ impl SubSeries {
 
     pub fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    pub fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::SERIES, out)
+    }
+
+    pub fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SERIES])?;
+        self.out.import(handover::SERIES, records)?;
+        for key in self.out.keys() {
+            let (slot, sub) = split(key);
+            let slot = u32::try_from(slot).map_err(|_| format!("a handed-over line {key:#x} names no holder slot"))?;
+            self.shown.entry(slot).or_default().insert(sub);
+        }
+        Ok(())
+    }
+
+    pub fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::SERIES, out)
     }
 }

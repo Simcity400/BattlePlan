@@ -24,18 +24,20 @@ use widget_core::model::{CodecError, Reader as WireReader, Writer as WireWriter}
 
 use crate::carry::CarryWriter;
 use crate::chain::ChainWriter;
-use crate::decl::{DECLS, Decl, Shape};
+use crate::decl::{Decl, Shape};
 use crate::drive::{Driver, Folding};
-use crate::logs::LogWriter;
+use crate::logs::{CountsWriter, LogWriter};
 use crate::streams::{HistoryWriter, SeriesWriter};
 
 pub const SERIES: &str = "#series";
 pub const TABLE: &str = "#table";
 pub const CHILDREN: &str = "#children";
+pub const COUNTS: &str = "#counts";
 
 pub fn registration(name: &str) -> Option<Registration> {
     [
         native_air::DATASETS,
+        native_diplomacy::DATASETS,
         native_economy::DATASETS,
         native_intelligence::DATASETS,
         native_land::DATASETS,
@@ -86,6 +88,7 @@ pub(crate) enum Writer {
     Series(SeriesWriter),
     History(HistoryWriter),
     Log(LogWriter),
+    Counts(CountsWriter),
     Withheld,
 }
 
@@ -127,7 +130,7 @@ fn state_spec(table: TableId, fields: &[(ColumnKind, Class)]) -> TableSpec {
 impl RecordedForms {
     pub fn new(facts: Facts) -> RecordedForms {
         let mut datasets = Vec::new();
-        for decl in DECLS {
+        for decl in decl::written() {
             let Some(registration) = registration(decl.name) else { continue };
             for instance in instances(registration.descriptor()) {
                 datasets.push(Recorded {
@@ -164,6 +167,9 @@ impl RecordedForms {
         if decl.not_live.is_some() {
             return Writer::Withheld;
         }
+        if decl.shape == Shape::Counts {
+            return index(0).map_or(Writer::Withheld, |table| Writer::Counts(CountsWriter::new(table, decl)));
+        }
         match (kind_of(decl, registration), index(0)) {
             (_, None) => Writer::Withheld,
             (kind @ (FormKind::Totals | FormKind::Points), Some(cells)) if registration.chain() => {
@@ -172,7 +178,7 @@ impl RecordedForms {
             }
             (FormKind::Totals | FormKind::Points, Some(table)) => Writer::Series(SeriesWriter::new(table)),
             (FormKind::Spans, Some(table)) => Writer::History(HistoryWriter::new(table)),
-            (FormKind::Log, Some(table)) => Writer::Log(LogWriter::new(table, index(1).unwrap_or(table), descriptor, decl)),
+            (FormKind::Log, Some(table)) => Writer::Log(LogWriter::new(table, index(1).unwrap_or(table), descriptor, decl).counted(index(2).filter(|_| logs::indexed(descriptor)))),
         }
     }
 
@@ -182,6 +188,13 @@ impl RecordedForms {
         let seed = seed_of(registration);
         let kind = kind_of(decl, registration);
         let descriptor = registration.descriptor();
+        if decl.shape == Shape::Counts {
+            let counts_form = decl_form(tables, format!("{name}{COUNTS}"), FormKind::Totals, Carry::Local, Seed::Run);
+            dataset.tables = vec![(tables.declare(state_spec(TableId::Form(counts_form), &[(ColumnKind::Number, Class::Rare)])), false)];
+            dataset.writer = Self::writer(dataset);
+            dataset.carry = None;
+            return;
+        }
         let form = decl_form(tables, name.clone(), kind, carry, seed);
         dataset.tables = if decl.not_live.is_some() {
             vec![(tables.declare(state_spec(TableId::Form(form), &[(ColumnKind::Bytes, Class::Rare)])), false)]
@@ -198,18 +211,23 @@ impl RecordedForms {
                     let mut held = vec![(cells, false), (attrs, false)];
                     if registration.streams().is_some() {
                         let series_form = decl_form(tables, format!("{name}{SERIES}"), FormKind::Totals, carry, seed);
-                        held.push((tables.declare(recording_format::forms::totals_spec(TableId::Form(series_form), &[Class::Hourly])), false));
+                        held.push((tables.declare(streams::series_spec(TableId::Form(series_form))), false));
                     }
                     held
                 }
-                FormKind::Totals | FormKind::Points => vec![(tables.declare(recording_format::forms::totals_spec(TableId::Form(form), &[Class::Hourly])), false)],
+                FormKind::Totals | FormKind::Points => vec![(tables.declare(streams::series_spec(TableId::Form(form))), false)],
                 FormKind::Spans => vec![(tables.declare(recording_format::forms::spans_spec(TableId::Form(form), &[(ColumnKind::Number, Class::Rare); 3])), false)],
                 FormKind::Log => {
                     let fields = logs::fields(descriptor, decl);
                     let index = tables.declare(TableSpec::log(TableId::Form(form), &logs::kinds(&fields)));
                     let children_form = decl_form(tables, format!("{name}{CHILDREN}"), FormKind::Log, carry, seed);
                     let children = tables.declare(TableSpec::log(TableId::Form(children_form), &logs::child_kinds(&fields)));
-                    vec![(index, true), (children, true)]
+                    let mut held = vec![(index, true), (children, true)];
+                    if logs::indexed(descriptor) {
+                        let counts_form = decl_form(tables, format!("{name}{COUNTS}"), FormKind::Totals, Carry::Local, Seed::Run);
+                        held.push((tables.declare(state_spec(TableId::Form(counts_form), &[(ColumnKind::Number, Class::Rare)])), false));
+                    }
+                    held
                 }
             }
         };
@@ -255,7 +273,7 @@ impl RecordedForms {
             }
             Writer::Series(_) => dataset.name.clone(),
             Writer::Chain { series: Some(_), .. } => format!("{}{SERIES}", dataset.name),
-            Writer::Chain { series: None, .. } | Writer::Withheld => return Ok(()),
+            Writer::Chain { series: None, .. } | Writer::Counts(_) | Writer::Withheld => return Ok(()),
         };
         let (lines, dark) = carry::parent_lines(file, join.parent, &series_name, read)?;
         let gone = decl_form(tables, format!("{series_name}{}", recording::GONE), FormKind::Points, carry, seed);
@@ -264,7 +282,7 @@ impl RecordedForms {
         let inherited = streams::Inherited { lines, dark, read, gap: (!gaps.is_empty()).then_some(gaps.start), gone: table };
         match &mut dataset.writer {
             Writer::Series(series) | Writer::Chain { series: Some(series), .. } => series.inherit(inherited),
-            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Withheld => {}
+            Writer::Chain { series: None, .. } | Writer::History(_) | Writer::Log(_) | Writer::Counts(_) | Writer::Withheld => {}
         }
         Ok(())
     }
@@ -308,6 +326,10 @@ impl RecordedForms {
                     Writer::Log(log) => {
                         log.hour(tables, hour, bytes)?;
                         stream.closed(&mut |born: i32, id: u64| log.close(born, id));
+                    }
+                    Writer::Counts(counts) => {
+                        counts.hour(tables, hour, bytes)?;
+                        stream.closed(&mut |born: i32, id: u64| counts.close(born, id));
                     }
                     Writer::Chain { .. } | Writer::Withheld => {}
                 }
@@ -419,6 +441,7 @@ impl Forms for RecordedForms {
                 Writer::Series(series) => series.save(&mut w),
                 Writer::History(history) => history.save(&mut w),
                 Writer::Log(log) => log.save(&mut w),
+                Writer::Counts(counts) => counts.save(&mut w),
                 Writer::Withheld => {}
             }
             let records = dataset.fold.records();
@@ -471,6 +494,7 @@ impl Forms for RecordedForms {
                     log.load(&mut r).map_err(save::codec)?;
                     log.reopen(committed).map_err(|why| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name)))?;
                 }
+                Writer::Counts(counts) => counts.load(&mut r).map_err(save::codec)?,
                 Writer::Withheld => {}
             }
             if r.u8().map_err(save::codec)? == 0 {

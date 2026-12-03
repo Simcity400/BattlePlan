@@ -572,6 +572,9 @@ fn words(name: &str) -> Vec<&str> {
 fn number(words: &[&str], hour: i32, rng: &mut Rng) -> i128 {
     let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
     let hour = i128::from(hour);
+    if words.last().is_some_and(|word| COUNTRY_WORDS.contains(word)) {
+        return 100 + i128::from(rng.below(5));
+    }
     if has(&LATER_WORDS) {
         return hour + i128::from(rng.below(8)) - 2;
     }
@@ -610,6 +613,15 @@ fn value(kind: Kind, words: &[&str], hour: i32, nullable: bool, rng: &mut Rng) -
         Kind::OptionalI32 | Kind::OptionalU32 | Kind::OptionalI64 | Kind::OptionalU64 if rng.chance(15) => Val::Absent,
         _ => Val::Int(number(words, hour, rng)),
     }
+}
+
+fn ruled(table: TableId, words: &[&str], rng: &mut Rng) -> Option<Val> {
+    Some(match (table, words) {
+        (TableId::ResearchAssignments, ["outcome"]) => Val::Int(if rng.chance(80) { 0 } else { 1 + i128::from(rng.below(3)) }),
+        (TableId::ResearchAssignments, ["ended", "by", "hour"]) if rng.chance(80) => Val::Absent,
+        (TableId::Projects, ["state.current", "offset"]) => Val::Int(i128::from(rng.pick(&[0x18u16, 0x168, 0xe8, 0x1e8]))),
+        _ => return None,
+    })
 }
 
 fn probe(kind: Kind) -> Val {
@@ -693,6 +705,9 @@ pub const LINKED: [TableId; 17] = [
 pub const LATE: [TableId; 4] = [TableId::NavalResults, TableId::NavalResultCountries, TableId::NavalResultObservations, TableId::LandBattleEnds];
 pub const BLIND_EARLY: [TableId; 1] = [TableId::Operations];
 pub const EARLY: u32 = 3;
+const WHOLE_ROWS: [TableId; 1] = [TableId::ProducedValues];
+const COUNTRY_ROWS: [TableId; 2] = [TableId::CountryCivilWars, TableId::Projects];
+const SLICED: [TableId; 2] = [TableId::Projects, TableId::ProjectHistory];
 const LINK_WORDS: [&str; 4] = ["combat", "result", "battle", "operation"];
 
 fn link(rng: &mut Rng) -> u128 {
@@ -787,6 +802,9 @@ impl Generating {
         if self.links & bit != 0 {
             return Val::Int(i128::try_from(link(rng)).unwrap_or(1));
         }
+        if let Some(ruled) = ruled(self.table, &self.names[field], rng) {
+            return ruled;
+        }
         value(kind, &self.names[field], hour, self.nullable & bit != 0, rng)
     }
 
@@ -812,6 +830,23 @@ impl Generating {
         }
         let hour = u128::try_from(hour).unwrap_or(0);
         let x = u128::from(rng.pick(&[0u8, 1, 2, 100]));
+        if WHOLE_ROWS.contains(&self.table) {
+            let part = if rng.chance(60) { u128::from(u32::MAX) } else { 1 + slot };
+            return compose(bits, x, 100 + slot, part);
+        }
+        if COUNTRY_ROWS.contains(&self.table) {
+            return compose(bits, x, 100 + slot, u128::from(rng.below(3)));
+        }
+        if self.table == TableId::SliceReads {
+            let table = rng.pick(&SLICED).index() as u128;
+            return compose(bits, x, table, 100 + slot);
+        }
+        if self.table == TableId::ResearchAssignments {
+            return fit_key(bits, (slot << 80) | ((100 + slot) << 48) | (u128::from(rng.below(3)) << 16));
+        }
+        if self.table == TableId::DivisionEvents {
+            return fit_key(bits, (u128::from(rng.below(3)) << 96) | (hour << 64) | self.counter);
+        }
         if self.log {
             let y = if rng.chance(70) { hour } else { slot };
             return compose(bits, x, y, self.counter);

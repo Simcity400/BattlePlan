@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
-use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, Shape};
+use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, Shape, handover};
 use game_model::autonomy::{is_active_subject, progress_milli};
 use replay_data::rows::TableId;
 
@@ -156,23 +156,7 @@ impl Stream for AutonomySeries {
         let holders_changed = self.holding.version() != self.seen;
         self.seen = self.holding.version();
 
-        let relations = at.input(2);
-        if !relations.complete() {
-            self.relations.clear();
-            self.relations_known = false;
-            self.out.dark(Dark::Blind(Arc::from(format!("Subjects are not known at this hour: {}", relations.refusal(TableId::Subjects)))));
-            return;
-        }
-        let columns = self.relation_columns;
-        let read_relation = |rows: &In<'_>, slot: u32| {
-            let start = i32::try_from(rows.number(columns[0], slot)?).ok()?;
-            let end = i32::try_from(rows.number(columns[1], slot)?).ok()?;
-            let cancel = u8::try_from(rows.number(columns[2], slot)?).ok()?;
-            Some(Relation { start, end, cancel })
-        };
-        let mut changed = mirror(&mut self.relations, &relations, !self.relations_known, read_relation);
-        self.relations_known = true;
-
+        let mut changed = false;
         let scores = at.input(3);
         if scores.complete() {
             let columns = self.score_columns;
@@ -187,6 +171,23 @@ impl Stream for AutonomySeries {
                 changed = true;
             }
         }
+
+        let relations = at.input(2);
+        if !relations.complete() {
+            self.relations.clear();
+            self.relations_known = false;
+            self.out.dark(Dark::Blind(Arc::from(format!("Subjects are not known at this hour: {}", relations.refusal(TableId::Subjects)))));
+            return;
+        }
+        let columns = self.relation_columns;
+        let read_relation = |rows: &In<'_>, slot: u32| {
+            let start = i32::try_from(rows.number(columns[0], slot)?).ok()?;
+            let end = i32::try_from(rows.number(columns[1], slot)?).ok()?;
+            let cancel = u8::try_from(rows.number(columns[2], slot)?).ok()?;
+            Some(Relation { start, end, cancel })
+        };
+        changed |= mirror(&mut self.relations, &relations, !self.relations_known, read_relation);
+        self.relations_known = true;
 
         if let Some(why) = self.holding.refused() {
             self.out.dark(Dark::Blind(Arc::from(why)));
@@ -216,5 +217,18 @@ impl Stream for AutonomySeries {
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::SERIES, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SERIES])?;
+        self.out.import(handover::SERIES, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        self.out.changed(handover::SERIES, out)
     }
 }

@@ -10546,6 +10546,7 @@ dependencies = [
  "engine-native-land",
  "fold-shapes",
  "native-air",
+ "native-diplomacy",
  "native-economy",
  "native-intelligence",
  "native-land",

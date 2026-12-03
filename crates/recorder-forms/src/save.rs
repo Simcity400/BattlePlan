@@ -11,7 +11,7 @@ use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 
 use crate::chain::Row;
 
-pub const VERSION: u8 = 6;
+pub const VERSION: u8 = 8;
 
 pub fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
