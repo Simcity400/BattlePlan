@@ -207,7 +207,7 @@ fn a_table_not_recorded_or_unavailable_stands_in_with_its_last_rows_and_never_as
     let mut last: BTreeMap<TableId, (Hour, crate::playhead_host::mirror::Mirror)> = BTreeMap::new();
     let mut stood = 0;
     for hour in 0..HOURS as Hour {
-        let mirrors = source.read(hour, &generation, None).expect("every hour of the one session is read");
+        let mirrors = Arc::clone(source.read(hour, &generation, None).expect("every hour of the one session is read"));
         for &table in &tables {
             let mirror = mirrors.get(table).expect("a declared table");
             match mirror.status() {

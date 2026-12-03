@@ -151,13 +151,13 @@ fn order_rows(lane: &Lane, keys: Option<&BTreeSet<u64>>, order: &mut Vec<(u128, 
 }
 
 pub(super) enum ScriptValues {
-    Playhead(ExactColumns),
+    Playhead(Box<ExactColumns>),
     Reader(Mutex<HourTables>),
 }
 
 impl ScriptValues {
     pub(super) fn new(entry: &Arc<Entry>, written: TableWritten) -> Self {
-        Self::Playhead(ExactColumns::new(entry, TABLE, written))
+        Self::Playhead(Box::new(ExactColumns::new(entry, TABLE, written)))
     }
 
     pub(super) fn reading(mut tables: HourTables) -> Self {

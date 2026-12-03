@@ -183,9 +183,9 @@ impl Mirror {
                         (cells, Scalar::Bytes(bytes)) if text => {
                             let id = names.id(bytes);
                             cells.put(at, u64::from(id));
-                            if !texts.contains_key(&id) {
+                            if let std::collections::hash_map::Entry::Vacant(slot) = texts.entry(id) {
                                 *texts_bytes += bytes.len() + 40;
-                                texts.insert(id, Box::from(&**bytes));
+                                slot.insert(Box::from(&**bytes));
                             }
                         }
                         (_, Scalar::Bytes(_)) => mark(unrecorded, at, true),
