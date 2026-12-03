@@ -36,6 +36,7 @@ pub enum Which {
 pub struct Span {
     pub branch: BranchId,
     pub run: RunId,
+    pub epoch: u8,
     pub first_hour: Hour,
     pub last_hour: Hour,
 }
@@ -192,7 +193,7 @@ impl Recorded {
             let alone = Choices { parents: BTreeMap::from([(run.id, None)]) };
             let line = reader.line(BranchId::from(run.id.0), &alone).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
             lines.insert(run.id.0, line);
-            index.push(Span { branch: entry.branch, run: run.id, first_hour: run.first, last_hour: run.last });
+            index.push(Span { branch: entry.branch, run: run.id, epoch: entry.epoch, first_hour: run.first, last_hour: run.last });
         }
         Ok(Self {
             reader,
@@ -333,6 +334,7 @@ impl Recorded {
     pub fn frame(&self, span: &Span, hour: Hour, tables: &[TableId]) -> io::Result<DecodedFrame> {
         let line = self.lines.get(&span.run.0).ok_or_else(|| invalid_static("the span names a run the reader does not hold"))?;
         let at = At { revision: self.reader.revision(), line: line.id, hour };
+        let mut kept = Vec::new();
         let mut states = Vec::new();
         let mut logs = Vec::new();
         let mut absent = Vec::new();
@@ -342,6 +344,7 @@ impl Recorded {
             } else if LOGS.contains(&table) {
                 logs.push(table);
             } else {
+                kept.push(table);
                 states.push(recording::TableId::from(table));
             }
         }
@@ -358,6 +361,13 @@ impl Recorded {
             None => DecodedFrame { branch: span.branch, hour, tables: std::array::from_fn(|_| not_selected()), metrics: Metrics::default() },
         };
         frame.branch = span.branch;
+        for table in kept {
+            let view = &frame.tables[table.index()];
+            if matches!(&**view, TableView::Complete(_)) && view.sampled_at().is_none() {
+                let view = std::mem::replace(&mut frame.tables[table.index()], not_selected());
+                frame.tables[table.index()] = view.with_sampled_at(Some(hour));
+            }
+        }
         for table in absent {
             frame.tables[table.index()] = SharedView::from(TableView::NotRecorded { mode: self.capture_mode });
         }

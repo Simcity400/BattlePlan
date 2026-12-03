@@ -279,17 +279,45 @@ pub fn record(path: &Path, writers: Writers, campaign_id: &[u8], segments: &[Vec
     }
 }
 
+pub struct Written {
+    recorded: super::recorded::Recorded,
+    bytes: Vec<u8>,
+}
+
+impl Written {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn into_recorded(self) -> super::recorded::Recorded {
+        self.recorded
+    }
+}
+
+impl std::ops::Deref for Written {
+    type Target = super::recorded::Recorded;
+
+    fn deref(&self) -> &Self::Target {
+        &self.recorded
+    }
+}
+
+pub fn written(writers: Writers, campaign_id: Vec<u8>, segments: &[Vec<Record>]) -> io::Result<Written> {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("battleplan-recorded-{}-{made}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("recording.battleplan");
+    let bytes = record(&path, writers, &campaign_id, segments).and_then(|()| std::fs::read(&path));
+    let _ = std::fs::remove_dir_all(&folder);
+    let bytes = bytes?;
+    Ok(Written { recorded: super::recorded::Recorded::from_bytes(bytes.clone(), campaign_id)?, bytes })
+}
+
 impl super::recorded::Recorded {
     pub fn from_records(writers: Writers, campaign_id: Vec<u8>, segments: &[Vec<Record>]) -> io::Result<Self> {
-        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let folder = std::env::temp_dir().join(format!("battleplan-recorded-{}-{made}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder)?;
-        let path = folder.join("recording.battleplan");
-        let written = record(&path, writers, &campaign_id, segments).and_then(|()| std::fs::read(&path));
-        let _ = std::fs::remove_dir_all(&folder);
-        Self::from_bytes(written?, campaign_id)
+        written(writers, campaign_id, segments).map(Written::into_recorded)
     }
 }
 
