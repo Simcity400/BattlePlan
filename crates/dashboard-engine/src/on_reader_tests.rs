@@ -388,6 +388,27 @@ fn page_scope() -> Scope {
     Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: None }) }
 }
 
+fn filtered_scope(filter: &dataset::log::Filter) -> Scope {
+    Scope { trailing: None, px: 64, zoom: None, log: Some(LogAsk { offset: 0, limit: PAGE, filter: Some(filter.clone()) }) }
+}
+
+fn filters_of(state: &LogState) -> Vec<dataset::log::Filter> {
+    let mut counted: BTreeMap<(u8, u64), usize> = BTreeMap::new();
+    for occurrence in &state.occurrences {
+        for &pair in &occurrence.index {
+            *counted.entry(pair).or_default() += 1;
+        }
+    }
+    let mut ranked: Vec<((u8, u64), usize)> = counted.into_iter().collect();
+    ranked.sort_by_key(|&(pair, count)| (std::cmp::Reverse(count), pair));
+    let Some(&((column, value), _)) = ranked.first() else { return Vec::new() };
+    let mut filters = vec![dataset::log::Filter::one(column, value)];
+    if let Some(&((_, other), _)) = ranked.iter().find(|((held, other), _)| *held == column && *other != value) {
+        filters.push(dataset::log::Filter::new(column, [value, other]));
+    }
+    filters
+}
+
 fn logged(registration: Registration) -> bool {
     registration.streams().filter(|_| !registration.chain()) == Some(Kind::Log)
 }
@@ -552,7 +573,7 @@ fn same_history(answer: &WindowAnswer, want: &HistoryState) -> Option<String> {
     (open != want.open || shown.dark != want.dark).then(|| format!("open {open:?} dark {:?} where today holds open {:?} dark {:?}", shown.dark, want.open, want.dark))
 }
 
-fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>, held: &mut BTreeMap<String, Held>) -> Vec<(String, i32, String)> {
+fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, listed: &[(Registration, Instance, Today)], compared: &mut BTreeMap<WindowToday, usize>, paged: &mut BTreeMap<String, usize>, held: &mut BTreeMap<String, Held>, sifted: &mut [usize; 2]) -> Vec<(String, i32, String)> {
     let old = &dual.old.0;
     let mut out = Vec::new();
     let Some(&first_stretch) = old.stretches.first() else { return out };
@@ -605,10 +626,15 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
                     Route::Rows | Route::Unwritten(_) => true,
                 };
                 let rows = paged.entry(instance.to_string()).or_default();
+                let formed = matches!(back::route(registration), Route::Form(_));
+                let mut filters: Vec<dataset::log::Filter> = Vec::new();
                 for (at, &(run, first, last)) in old.stretches.iter().enumerate() {
                     let earlier = if whole_line { &old.stretches[..=at] } else { &old.stretches[at..=at] };
                     let from = earlier[0].1;
                     let Hours::Log(states, _) = bake::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
+                    if at == 0 && formed {
+                        filters = states.last().map(|(_, _, state)| filters_of(state)).unwrap_or_default();
+                    }
                     for (hour, (_, _, state)) in (from..=last).zip(&states).filter(|(hour, _)| *hour >= first) {
                         *rows += state.occurrences.len().min(PAGE as usize);
                         let found = match ask_window(new_live, instance, &page_scope(), hour) {
@@ -617,6 +643,17 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
                         };
                         if let Some(what) = found {
                             out.push((name.clone(), hour, format!("session {run}: {what}")));
+                        }
+                        for filter in &filters {
+                            let want = LogState { light: state.light.clone(), occurrences: state.occurrences.iter().filter(|occurrence| filter.matches_pairs(&occurrence.index)).cloned().collect() };
+                            sifted[usize::from(filter.values().len() > 1)] += want.occurrences.len().min(PAGE as usize);
+                            let found = match ask_window(new_live, instance, &filtered_scope(filter), hour) {
+                                Ok(answer) => same_page(registration, &answer, &want),
+                                Err(refusal) => Some(format!("refused {refusal:?}")),
+                            };
+                            if let Some(what) = found {
+                                out.push((format!("{name} filtered by {filter:?}"), hour, format!("session {run}: {what}")));
+                            }
                         }
                     }
                 }
@@ -656,6 +693,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     let mut windows_compared: BTreeMap<WindowToday, usize> = BTreeMap::new();
     let mut paged: BTreeMap<String, usize> = BTreeMap::new();
     let mut held: BTreeMap<String, Held> = BTreeMap::new();
+    let mut sifted = [0usize; 2];
     let mut joined = 0usize;
     let mut returned: Vec<(u64, i32)> = Vec::new();
     for case in 0..6u64 {
@@ -671,7 +709,7 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
             let held = diffs.entry(name).or_insert_with(|| (0, format!("case {case} hour {hour}: {what}")));
             held.0 += 1;
         };
-        for (name, hour, what) in windows_differ(&dual, carried, &old_live, &new_live, &listed, &mut windows_compared, &mut paged, &mut held) {
+        for (name, hour, what) in windows_differ(&dual, carried, &old_live, &new_live, &listed, &mut windows_compared, &mut paged, &mut held, &mut sifted) {
             note(name, hour, what);
         }
         for hour in hours_both_ways(old.span) {
@@ -748,6 +786,8 @@ fn every_listed_dataset_reads_through_the_reader_as_it_reads_today_at_every_hour
     assert!(valued.iter().all(|(_, held)| held.values > 0 && held.dark > 0), "every chart compared with the bake compared buckets holding a value and buckets dark with a reason");
     assert!(unvalued.iter().all(|(_, held)| held.values == 0), "a chart the generated campaign was held never to fill now holds values, so remove it from NEVER_CHARTED");
     assert!(held.values().any(|held| held.missing > 0), "a bucket whose reading is missing with its reason is kept and compared, never dropped as one holding no reading");
+    println!("FILTERED: occurrences compared on pages filtered by one value {}, by two values {}", sifted[0], sifted[1]);
+    assert!(sifted.iter().all(|&compared| compared > 0), "filtered pages compared occurrences, by one value from its counts and by two values by paging: {sifted:?}");
     let (unborn, born): (Vec<(&String, &usize)>, Vec<(&String, &usize)>) = paged.iter().partition(|(name, _)| NEVER_GENERATED.contains(&name.as_str()));
     assert!(born.iter().all(|(_, rows)| **rows > 0), "every paged log compared an occurrence: {paged:?}");
     assert!(unborn.iter().all(|(_, rows)| **rows == 0), "a log the generated campaign was held never to write now writes occurrences, so remove it from NEVER_GENERATED: {unborn:?}");
