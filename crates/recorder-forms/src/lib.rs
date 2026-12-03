@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::{Descriptor, Facts, Instance, Kind, Registration, Seed as FoldSeed};
-use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Hour, Refresh, Seed, Standing, TableId, TableSpec};
+use recording_format::{Carry, Class, ColumnKind, FormDecl, FormKind, Hour, RecordingFile, Refresh, Seed, Standing, TableId, TableSpec};
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use replay_data::rows::TableId as RecordedTable;
 use widget_core::model::{CodecError, Reader as WireReader, Writer as WireWriter};
@@ -388,7 +388,7 @@ impl Forms for RecordedForms {
         Ok(w.bytes)
     }
 
-    fn load(&mut self, saved: &[u8]) -> io::Result<()> {
+    fn load(&mut self, saved: &[u8], _committed: &RecordingFile) -> io::Result<()> {
         if saved.is_empty() {
             return Ok(());
         }

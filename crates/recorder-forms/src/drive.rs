@@ -144,14 +144,6 @@ impl Driver {
         self.holders.gap();
     }
 
-    pub(crate) fn gap(&mut self, hour: i32, folds: &mut [&mut Folding]) {
-        self.inputs = None;
-        self.holders.gap();
-        for fold in folds {
-            fold.gap(hour);
-        }
-    }
-
     pub(crate) fn hour(&mut self, hour: i32, first: bool, store: &Store, folds: &mut [&mut Folding]) -> io::Result<()> {
         let rebuilt = first || self.inputs.is_none();
         if rebuilt {
