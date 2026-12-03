@@ -275,6 +275,13 @@ fn unpack_into(bytes: &[u8], count: usize, width: u32, mut put: impl FnMut(u64))
         }
         return;
     }
+    match width {
+        8 => return bytes.iter().take(count).for_each(|&byte| put(u64::from(byte))),
+        16 => return bytes.chunks_exact(2).take(count).for_each(|pair| put(u64::from(u16::from_le_bytes([pair[0], pair[1]])))),
+        32 => return bytes.chunks_exact(4).take(count).for_each(|four| put(u64::from(u32::from_le_bytes([four[0], four[1], four[2], four[3]])))),
+        64 => return bytes.chunks_exact(8).take(count).for_each(|eight| put(u64::from_le_bytes([eight[0], eight[1], eight[2], eight[3], eight[4], eight[5], eight[6], eight[7]]))),
+        _ => {}
+    }
     let mask = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
     let mut acc: u128 = 0;
     let mut held = 0u32;
