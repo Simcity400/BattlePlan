@@ -99,7 +99,6 @@ pub enum TriggerState {
 pub struct StatusLine {
     pub text: String,
     pub alert: bool,
-    pub detail: Option<String>,
 }
 
 pub fn trigger_state(chosen: Option<&str>, status: Option<&AircraftStatus>) -> TriggerState {
@@ -116,25 +115,25 @@ pub fn trigger_state(chosen: Option<&str>, status: Option<&AircraftStatus>) -> T
 
 pub fn status_line(chosen_name: Option<&str>, chosen_title: Option<&str>, status: Option<&AircraftStatus>) -> Option<StatusLine> {
     let Some(name) = chosen_name else {
-        return Some(StatusLine { text: FREE_CAMERA.to_owned(), alert: false, detail: None });
+        return Some(StatusLine { text: FREE_CAMERA.to_owned(), alert: false });
     };
     let title = chosen_title.map(str::to_owned).unwrap_or_else(|| model_label(name));
     match status.filter(|status| status.aircraft.as_deref() == Some(name)) {
         None | Some(AircraftStatus { state: AircraftState::Loading, .. }) => Some(StatusLine {
             text: format!("{title} {}", crate::missing::BUSY),
             alert: false,
-            detail: None,
         }),
         Some(AircraftStatus { state: AircraftState::Ready, .. }) => Some(StatusLine {
             text: format!("Flying {title}"),
             alert: false,
-            detail: None,
         }),
-        Some(AircraftStatus { state: AircraftState::Refused(reason), .. }) => Some(StatusLine {
-            text: format!("{title} can’t be flown. Flying as a free camera."),
-            alert: true,
-            detail: Some(reason.clone()),
-        }),
+        Some(AircraftStatus { state: AircraftState::Refused(reason), .. }) => {
+            crate::missing::met(&title, reason, None);
+            Some(StatusLine {
+                text: format!("{title} can’t be flown. Flying as a free camera."),
+                alert: true,
+            })
+        }
     }
 }
 
@@ -552,11 +551,7 @@ pub fn trigger(ui: &mut Ui, kit: &Kit, camera: &Camera, view: &View<'_>, acts: &
         ui.ctx().memory_mut(|memory| memory.request_focus(trigger_id()));
         ui.ctx().data_mut(|data| data.insert_temp(was_open_id(), false));
     }
-    let tooltip = match line {
-        Some(StatusLine { text, detail: Some(detail), .. }) => format!("{text}\n{detail}"),
-        Some(StatusLine { text, detail: None, .. }) => text,
-        None => CHOOSE_AIRCRAFT.to_owned(),
-    };
+    let tooltip = line.map_or_else(|| CHOOSE_AIRCRAFT.to_owned(), |line| line.text);
     if response.on_hover_text(tooltip).clicked() {
         acts.push(Act::Aircraft(Action::Toggle));
     }
@@ -1145,8 +1140,14 @@ mod tests {
             state: AircraftState::Refused("missing mesh file".into()),
         };
         assert_eq!(trigger_state(Some("zz_kestrel_entity"), Some(&refused_status)), TriggerState::Refused);
-        let refused = status_line(Some("zz_kestrel_entity"), Some("Sky Kestrel"), Some(&refused_status)).unwrap();
-        assert!(refused.alert && refused.text.contains("can’t be flown") && refused.detail.as_deref() == Some("missing mesh file"));
+        let recording = std::sync::Arc::new(unheld::Unheld::default());
+        let refused = {
+            let _entered = recording.enter();
+            status_line(Some("zz_kestrel_entity"), Some("Sky Kestrel"), Some(&refused_status)).unwrap()
+        };
+        assert!(refused.alert && refused.text.contains("can’t be flown") && !refused.text.contains("missing mesh file"), "the button says it cannot be flown and never why: {refused:?}");
+        let met: Vec<(String, Vec<String>)> = recording.groups().into_iter().map(|g| (g.reason, g.data.into_iter().map(|(data, _)| data).collect())).collect();
+        assert_eq!(met, [("missing mesh file".to_owned(), vec!["Sky Kestrel".to_owned()])], "the reason goes to the recording details collector under the aircraft");
 
         let wrong_aircraft = AircraftStatus { aircraft: Some("other_entity".into()), state: AircraftState::Ready };
         assert_eq!(trigger_state(Some("zz_kestrel_entity"), Some(&wrong_aircraft)), TriggerState::Loading, "status for a different aircraft is treated as loading");

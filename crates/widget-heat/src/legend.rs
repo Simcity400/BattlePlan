@@ -6,7 +6,7 @@ use scene_style::RampKind;
 use widget_core::ctx::{Ctx, baseline};
 use widget_core::format::format_compact;
 use widget_core::missing::{DATA_MISSING, RECORDING_GAP};
-use widget_core::paint::hatch;
+use widget_core::paint::{hatch, swatch};
 use widget_core::{Fact, Format, Look, Out, Shown, Value};
 
 use crate::scale::Ramp;
@@ -218,7 +218,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], cx: &Ct
             Mark::Swatch { rect, look, .. } => match look {
                 Sample::Fill(c) => out.b.rect(k, *rect, &RectStyle::fill(*c).radius(radius)),
                 Sample::Hatch => out.b.hatch(k, *rect, &hatch(cx, radius)),
-                Sample::Missing => out.b.rect(k, *rect, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius)),
+                Sample::Missing => out.b.rect(k, *rect, &swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
                 Sample::Outline(c) => out.b.rect(k, *rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), *c)),
                 Sample::Blank => {}
             },

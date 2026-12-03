@@ -330,7 +330,7 @@ fn what_is_only_painted_is_also_said() {
     let head = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Factories")).expect("the header");
     assert!(head.name.contains("per day"), "the header's unit is said: {}", head.name);
     let parts = nodes.iter().find(|n| n.role == Role::ColumnHeader && n.name.starts_with("Balance")).expect("the parts header");
-    assert!(parts.value.as_ref().is_some_and(|v| v.spoken.contains("Shortages unread")), "a header part's missing reason is said: {:?}", parts.value);
+    assert!(parts.value.as_ref().is_some_and(|v| v.spoken.starts_with("Short, Data missing; Over") && !v.spoken.contains("Shortages unread")), "a header part that was not recorded is said as missing data, never by its reason: {:?}", parts.value);
     assert!(nodes.iter().any(|n| n.name == "Counted at noon"), "the end note is said");
     let cx = kit.cx();
     let zero = marks_of(placed(&d, "x"), 4).into_iter().find_map(|k| if let Mark::Text { ink, text, .. } = k { glyphs(text).contains('0').then_some(*ink) } else { None }).expect("a drawn zero");
@@ -637,4 +637,13 @@ fn empty_table_draws_sentence_and_hides_column_headers() {
     let nodes = d.scene.semantics();
     assert!(nodes.iter().any(|n| n.role == Role::Status && n.name == "No land battles yet at this date."), "empty table states why: {nodes:?}");
     assert!(!nodes.iter().any(|n| n.role == Role::ColumnHeader), "empty table does not draw empty column headers: {nodes:?}");
+
+    let mut t = TableBuilder::new(1);
+    t.text("d", "Date").id();
+    t.unavailable("Kandor has no navy at this date.");
+    let m = t.build().unwrap().into_model();
+    assert!(matches!(m.body(), Some(widget_core::Body::NotApplicable { .. })));
+    let d = draw(&kit, &m, None, &TableState::default(), body(900.0, 300.0));
+    let said: Vec<String> = d.scene.semantics().into_iter().filter(|n| n.role == Role::Status).map(|n| n.name).collect();
+    assert_eq!(said, [widget_core::body::NOTHING_SHOWN], "a table that does not apply says the family's empty sentence, never data missing");
 }

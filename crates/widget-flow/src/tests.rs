@@ -137,10 +137,6 @@ fn placed<'a>(l: &'a FlowLayout, t: &FlowTarget) -> &'a crate::Placed {
     l.placed(t).unwrap_or_else(|| panic!("{t:?} is placed"))
 }
 
-fn areas(p: &crate::Placed) -> usize {
-    p.marks.iter().filter(|m| matches!(m, Mark::Band { .. })).count()
-}
-
 fn inside(p: &crate::Placed) -> Vec<Point> {
     p.marks
         .iter()
@@ -636,7 +632,7 @@ fn ribbon_ends_glide_between_readings_and_a_vanishing_ribbon_narrows_to_nothing(
     let bound = centred(partial(20), known(14), known(74));
     let bound_next = centred(partial(30), known(14), known(74));
     let d = draw_with(&kit, &bound, Some(&bound_next), &FlowState::default(), Rect::new(0.0, 0.0, 846.0, 360.0));
-    assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Band { edges, .. } if edges.from != edges.to)), "a partial ribbon keeps its extent until the reading switches");
+    assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().any(|m| matches!(m, Mark::Band { edges, .. } if edges.from != edges.to)), "a partial ribbon is a plain ribbon, so it glides as an exact one does");
     let unread_next = centred(unread(), known(14), known(74));
     let d = draw_with(&kit, &now, Some(&unread_next), &FlowState::default(), Rect::new(0.0, 0.0, 846.0, 360.0));
     assert!(placed(&d.layout, &ribbon("HOL", "USA")).marks.iter().all(|m| !matches!(m, Mark::Band { edges, .. } if edges.from != edges.to)), "a ribbon whose next reading is unread changes at the reading");
@@ -947,7 +943,10 @@ proptest! {
             if let Some(p) = d.layout.placed(&t) {
                 let value = crate::plan::read(&d.layout.plan, &m, &cols, &crate::plan::node_reads(&m, &cols, &ix)).links[l].clone();
                 if value.measured().is_none() {
-                    prop_assert_eq!(areas(p), 0, "{} drew a band for {:?}", p.subject, value);
+                    let (coloured, neutral) = band_widths(p);
+                    prop_assert!(coloured.is_empty(), "{} drew a coloured band for {:?}", p.subject, value);
+                    let thickness = kit.styles.flow.missing_ribbon_height;
+                    prop_assert!(neutral.iter().all(|e| (e.a1 - e.a0 - thickness).abs() < 1e-3 && (e.b1 - e.b0 - thickness).abs() < 1e-3), "{} sized its neutral band by a value: {:?}", p.subject, neutral);
                     prop_assert_eq!(shown_as(&d.layout, &p.subject, "amount"), Some(Shown::Missing));
                 }
             }

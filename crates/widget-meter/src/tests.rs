@@ -252,14 +252,23 @@ fn a_track_without_its_extent_withholds_the_fill_and_keeps_the_reading() {
     let f = compose(&missing.rows, &Cols::of(&missing.rows), &missing.spec.0, 0);
     assert_eq!(f.fill, Value::NotRecorded(reason(NO_TRACK)));
     assert_eq!(f.printed().drawn, "40");
+    let kit = Kit::new();
+    let cx = kit.cx();
+    let track_ink = |m: &MeterModel| {
+        let d = draw(&kit, m, 480.0, 120.0);
+        let p = placed(&d.layout, "r");
+        assert!(!p.row.marks.iter().any(|mk| matches!(mk, crate::row::Mark::Fill { .. })), "a withheld fill draws no fill");
+        p.row.marks.iter().find_map(|mk| if let crate::row::Mark::Track { ink, .. } = mk { Some(*ink) } else { None }).expect("track")
+    };
+    assert_eq!(track_ink(&missing), cx.ink(cx.styles.missing.hatch_ground), "a fill withheld for an unknown extent lies on the neutral missing ground, never an empty track that reads as zero");
     let flat = one(known(40), Value::Zero);
     let f = compose(&flat.rows, &Cols::of(&flat.rows), &flat.spec.0, 0);
     assert_eq!(f.fill, Value::NotApplicable(reason(FLAT_TRACK)));
     assert!(!f.speech().contains(FLAT_TRACK), "the reason is never spoken: {}", f.speech());
-    let kit = Kit::new();
     let d = draw(&kit, &flat, 480.0, 120.0);
     assert_eq!(shown_as(&flat, &d.layout, "r", "fill"), Some(Shown::Withheld));
     assert_eq!(shown_as(&flat, &d.layout, "r", "value"), Some(Shown::Exact));
+    assert_eq!(track_ink(&flat), cx.ink(cx.styles.meter.track), "a flat track is known, so it stays the plain track");
 }
 
 #[test]

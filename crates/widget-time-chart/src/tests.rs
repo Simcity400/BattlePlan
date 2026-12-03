@@ -742,6 +742,14 @@ fn a_share_with_a_partial_contributor_is_withheld_not_normalised() {
     let m = b.build().unwrap().into_model();
     let d = draw(&kit, &m, None, &ChartState::default(), 700.0, 300.0);
     assert_eq!(columns(&m, &d.layout), vec![widget_core::Shown::Missing], "an unknown part of a stack is drawn as missing");
+    for share in [false, true] {
+        let mut b = if share { TimeChartBuilder::share(H1936, H1936 + 500, "Factories", Format::Integer) } else { TimeChartBuilder::stacked(H1936, H1936 + 500, "Factories", Format::Integer) };
+        b.line("A", who("A", 0)).reading(H1936, Value::partial(Fixed::integer(1), reason("unread days"), Bound::AtLeast));
+        b.line("B", who("B", 1)).reading(H1936, Value::NotRecorded(reason("Country unread")));
+        let m = b.build().unwrap().into_model();
+        let d = draw(&kit, &m, None, &ChartState::default(), 200.0, 400.0);
+        assert_eq!(columns(&m, &d.layout), vec![widget_core::Shown::Missing], "share {share}: a partial part beside an unknown one is never drawn as a plain stack");
+    }
 }
 
 #[test]
@@ -1992,7 +2000,11 @@ fn posed_crossings(l: &ChartLayout, list: &Drawn2, truth: &TimeChartModel, fract
         while h <= end {
             for &i in &who {
                 let b = lines[i].history.bucket(0, h as u64);
-                let fine = if !areas { b.has_value() } else { !b.is_missing() && !b.is_partial() };
+                let fine = match l.form {
+                    crate::Form::Lines => b.has_value(),
+                    crate::Form::Stacked => !b.is_missing(),
+                    crate::Form::Share => !b.is_missing() && !b.is_partial(),
+                };
                 if h >= 0.0 && !fine {
                     bad.push(format!("at fraction {fraction} a {} from {a} to {z} crosses hour {h} of line {i}", if r.kind == kind::CAPSULE { "segment" } else { "band" }));
                 }
@@ -2670,6 +2682,10 @@ fn keyboard_inspection_announces_held_ranges_and_distinguishes_dark_kinds() {
     let undated = |hour: i32, from: i32| spoken(hour).replace(&widget_core::date::format_date_time(from), "");
     assert_ne!(undated(H1936 + 12, H1936 + 10), undated(H1936 + 22, H1936 + 20), "a gap and a blindness with one text are spoken apart");
     assert_ne!(row(H1936 + 12), row(H1936 + 22), "and the hour rows tell them apart");
+    let gap = format!("{} \u{b7} {}", widget_core::missing::RECORDING_GAP, widget_core::date::format_hour_span(H1936 + 10, H1936 + 19));
+    assert!(spoken(H1936 + 12).ends_with(&gap) && !spoken(H1936 + 12).contains(WHY), "a gap is said as Recording gap with its hours: {}", spoken(H1936 + 12));
+    assert_eq!(row(H1936 + 12), TipValue::Text(gap), "and its hour row says the same");
+    assert!(spoken(H1936 + 22).ends_with(widget_core::missing::DATA_MISSING) && !spoken(H1936 + 22).contains(WHY), "a blindness is missing data: {}", spoken(H1936 + 22));
 }
 
 #[test]

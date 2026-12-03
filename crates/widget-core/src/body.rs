@@ -1,11 +1,12 @@
 use std::fmt;
 
-use crate::date::format_hour_span;
+use crate::date::{format_date_time, format_hour_span};
 use crate::missing::{DATA_MISSING, RECORDING_GAP};
 
 pub const WAITING_BADGE_DELAY_MS: u64 = 400;
 pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
 
+pub const OUTSIDE_MESSAGE: &str = "This time is outside the recording.";
 pub const NOTHING_SHOWN: &str = "Nothing to show at this date.";
 pub const NOTHING_RANKED: &str = "No country is above zero at this date.";
 pub const ABSENT_MESSAGE: &str = "This country does not exist at this date.";
@@ -719,9 +720,23 @@ impl Body {
     pub fn text(&self, subject: &Subject) -> StateText {
         match self {
             Body::Loading { .. } | Body::Waiting | Body::Picture | Body::Held { .. } => StateText::default(),
-            Body::OutsideRecording { .. } => data_missing(subject, None, None),
+            Body::OutsideRecording { covers } => StateText {
+                title: Some(OUTSIDE_MESSAGE.to_owned()),
+                detail: covers.map(|span| {
+                    format!(
+                        "The recording covers {} to {}.",
+                        format_date_time(span.first),
+                        format_date_time(span.last)
+                    )
+                }),
+                actions: time_actions(subject),
+                alert: false,
+            },
             Body::NotRecorded { reason, span } => not_recorded_text(reason, span, subject),
-            Body::NotApplicable { reason } => data_missing(subject, Some(reason.as_str()), None),
+            Body::NotApplicable { .. } => StateText {
+                title: Some(NOTHING_SHOWN.to_owned()),
+                ..StateText::default()
+            },
             Body::Refused { refusal } => data_missing(subject, Some(refusal.reason.as_str()), refusal.cause.as_ref()),
             Body::Failed { failure, retry } => failed_text(failure, *retry, subject),
             Body::Empty { reason } => match reason {

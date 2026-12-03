@@ -234,7 +234,8 @@ fn losses_lines_view_switches_between_own_and_enemy_losses_and_steps() {
         Some(widget_time_chart::Answer::At { value: value @ Value::Partial { bound: Bound::AtLeast, .. }, .. }) => {
             assert_eq!(value.measured(), Some(Fixed::new(800_000, 5).unwrap()));
             let spoken = widget_core::fact::printed(&value, &taken_model.spec.0.format).spoken;
-            assert!(spoken.starts_with("at least 8") && spoken.ends_with(UNATTRIBUTED), "an hour with unattributed losses is spoken as at least, with the reason: {spoken}");
+            assert_eq!(spoken, "8", "an hour with unattributed losses is said as its plain number, never at least or its reason");
+            assert!(value.reason().is_some_and(|r| r.as_str().ends_with(UNATTRIBUTED)), "the reading keeps its reason by type: {value:?}");
         }
         other => panic!("an hour with unattributed losses is drawn as at least, never as a break: {other:?}"),
     }

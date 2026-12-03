@@ -224,7 +224,7 @@ fn live(l: &LanesLayout, p: &PlacedLane, cx: &Ctx<'_>, out: &mut Out<LaneTarget>
                     out.b.rect(k("swatch"), *r, &RectStyle::fill(c).radius(radius));
                 }
                 TileLook::Hatch => out.b.hatch(k("swatch"), *r, &hatch(cx, radius)),
-                TileLook::Missing => out.b.rect(k("swatch"), *r, &RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius)),
+                TileLook::Missing => out.b.rect(k("swatch"), *r, &widget_core::paint::swatch(cx.ink(cx.styles.missing.hatch_ground), radius, cx)),
                 TileLook::Track | TileLook::Nothing => out.b.rect(k("swatch"), *r, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(cx.hairline(), cx.ink(st.track_ground))),
             }
         }
