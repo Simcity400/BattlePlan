@@ -105,6 +105,7 @@ fn refusal(refused: Refusal) -> io::Error {
         Refusal::Outside { first, last } => io::Error::other(format!("the hour lies outside hours {first} to {last}")),
         Refusal::Beyond { through } => io::Error::other(format!("the hour lies past hour {through}, the last written")),
         Refusal::Cancelled | Refusal::Late => io::Error::other("a recording read was withheld before it finished"),
+        Refusal::Superseded => io::Error::new(io::ErrorKind::Interrupted, "the recorder rewrote the revision this read was asked of; it is asked again of the newest"),
     }
 }
 
