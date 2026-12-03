@@ -1,8 +1,8 @@
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, Holders, Hour, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::rows::{Population, count, reason};
 use dataset::{COMPOSITION, Cadence, CellKind, ColumnSpec, Descriptor, Identities, Shape, Shown, State};
@@ -12,10 +12,10 @@ use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Program, Read, Side, View};
 use widget_breakdown::{BreakdownBuilder, BreakdownModel, Form, Tint, Who};
 use widget_core::date::format_day;
-use widget_core::model::{Cell, Column, Paint, RowKey, Table, Valid};
+use widget_core::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Table, Valid, Writer};
 use widget_core::{Art, Bound, Fixed, Format, Text, TextValue, Value};
 
-use crate::casualty_totals::{IdentityBook, LAST_HOUR, identity as total_identity};
+use crate::casualty_totals::{IdentityBook, LAST_HOUR, hour_of, identity as total_identity, number_of, one_record, put_why, why_of};
 use crate::war_history::{KIND, LABEL, WAR_LABELS, WAR_ROW, Watch};
 use crate::war_view::{self, WarId};
 use crate::contributions::WAR;
@@ -133,6 +133,138 @@ struct LifeState {
     unwitnessed_now: bool,
 }
 
+impl LifeState {
+    fn witnessed(&self) -> bool {
+        self.living && !self.unwitnessed_now
+    }
+
+    fn kept(self) -> Self {
+        if self.witnessed() { LifeState { last_hour: 0, ..self } } else { self }
+    }
+
+    fn at(self, lives_hour: Option<i32>) -> Self {
+        match lives_hour {
+            Some(hour) if self.witnessed() => LifeState { last_hour: hour, ..self },
+            _ => self,
+        }
+    }
+}
+
+impl StateKey for WarBucket {
+    fn put(self, w: &mut Writer) {
+        match self {
+            WarBucket::War(war) => {
+                w.u8(0);
+                war.put(w);
+            }
+            WarBucket::Several => w.u8(1),
+            WarBucket::None => w.u8(2),
+            WarBucket::Unread => w.u8(3),
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => WarBucket::War(WarId::take(r)?),
+            1 => WarBucket::Several,
+            2 => WarBucket::None,
+            3 => WarBucket::Unread,
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
+impl StateKey for EnemyId {
+    fn put(self, w: &mut Writer) {
+        match self {
+            EnemyId::Witnessed(slot, ordinal) => {
+                w.u8(0);
+                (slot, ordinal).put(w);
+            }
+            EnemyId::Unnamed(slot) => {
+                w.u8(1);
+                slot.put(w);
+            }
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => EnemyId::Witnessed(number_of(r)?, number_of(r)?),
+            1 => EnemyId::Unnamed(number_of(r)?),
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
+impl StateKey for RowId {
+    fn put(self, w: &mut Writer) {
+        match self {
+            RowId::Status => w.u8(0),
+            RowId::Whole(slot, ordinal) => {
+                w.u8(1);
+                (slot, ordinal).put(w);
+            }
+            RowId::War(slot, ordinal, bucket) => {
+                w.u8(2);
+                (slot, ordinal).put(w);
+                bucket.put(w);
+            }
+            RowId::Enemy(slot, ordinal, bucket, enemy) => {
+                w.u8(3);
+                (slot, ordinal).put(w);
+                bucket.put(w);
+                enemy.put(w);
+            }
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => RowId::Status,
+            1 => RowId::Whole(number_of(r)?, number_of(r)?),
+            2 => RowId::War(number_of(r)?, number_of(r)?, WarBucket::take(r)?),
+            3 => RowId::Enemy(number_of(r)?, number_of(r)?, WarBucket::take(r)?, EnemyId::take(r)?),
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
+fn put_life(state: &LifeState, w: &mut Writer) {
+    w.bool(state.living);
+    w.opt(&state.taken_a, |w, &taken| w.i64(taken));
+    w.opt(&state.taken_b, |w, &taken| w.i64(taken));
+    w.i64(i64::from(state.last_hour));
+    match state.attribution {
+        Attribution::One(war) => {
+            w.u8(0);
+            war.put(w);
+        }
+        Attribution::Ambiguous => w.u8(1),
+        Attribution::None => w.u8(2),
+    }
+    w.bool(state.unwitnessed_now);
+}
+
+fn life_of(r: &mut Reader<'_>) -> Result<LifeState, CodecError> {
+    let living = r.bool()?;
+    let taken_a = r.opt(|r| r.i64())?;
+    let taken_b = r.opt(|r| r.i64())?;
+    let last_hour = hour_of(r)?;
+    let attribution = match r.u8()? {
+        0 => Attribution::One(WarId::take(r)?),
+        1 => Attribution::Ambiguous,
+        2 => Attribution::None,
+        tag => return Err(CodecError::BadTag(tag)),
+    };
+    Ok(LifeState { living, taken_a, taken_b, last_hour, attribution, unwitnessed_now: r.bool()? })
+}
+
+const FIELDS_PART: u8 = handover::OWN;
+const LIVES_PART: u8 = handover::OWN + 1;
+const WATCH_PART: u8 = handover::OWN + 2;
+const BOOK_PART: u8 = handover::OWN + 4;
+
 pub fn table_columns() -> Vec<Column> {
     COLUMNS
         .iter()
@@ -190,13 +322,15 @@ pub struct CasualtyBreakdownFold {
     watch: Watch,
     life_cols: [usize; 2],
     partial_col: usize,
-    lives: HashMap<u128, LifeState>,
+    lives: Kept<u128, LifeState>,
+    lives_hour: Option<i32>,
     partial_ids: BTreeSet<Identity>,
     totals_refusal: Option<String>,
     truncated: Option<String>,
     emitted: BTreeSet<RowId>,
     refused: Option<String>,
     seen: u64,
+    told: Scalars,
 }
 
 impl CasualtyBreakdownFold {
@@ -208,14 +342,23 @@ impl CasualtyBreakdownFold {
             watch: Watch::default(),
             life_cols: [fold::column(TableId::CasualtyLifetimes, "taken_a"), fold::column(TableId::CasualtyLifetimes, "taken_b")],
             partial_col: fold::column(TableId::CasualtyTotals, "partial"),
-            lives: HashMap::new(),
+            lives: Kept::new(),
+            lives_hour: None,
             partial_ids: BTreeSet::new(),
             totals_refusal: None,
             truncated: None,
             emitted: BTreeSet::new(),
             refused: None,
             seen: u64::MAX,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            put_why(&self.refused, w);
+            w.opt(&self.lives_hour, |w, &hour| w.i64(i64::from(hour)));
+        })
     }
 
     fn reset_stretch(&mut self) {
@@ -298,6 +441,8 @@ impl CasualtyBreakdownFold {
     fn update_lives(&mut self, at: &Hour<'_>, attributions: &HashMap<u128, Attribution<WarId>>, is_truncated: bool, reload: bool) -> bool {
         let input = at.input(LIFETIMES_INPUT);
         let mut changed = reload;
+        let before = self.lives_hour;
+        let living: Vec<(u128, LifeState)> = self.lives.iter().filter(|(_, state)| state.living).map(|(&key, &state)| (key, state.at(before))).collect();
         if is_truncated || reload || !input.quiet() {
             let mut present: HashMap<u128, (Option<i64>, Option<i64>)> = HashMap::new();
             for (slot, key) in input.rows() {
@@ -306,49 +451,45 @@ impl CasualtyBreakdownFold {
                 }
                 present.insert(key, (input.number(self.life_cols[0], slot), input.number(self.life_cols[1], slot)));
             }
-            for (&key, state) in &mut self.lives {
-                if !state.living {
-                    continue;
-                }
-                if let Some(&(taken_a, taken_b)) = present.get(&key) {
+            for (key, state) in living {
+                let next = if let Some(&(taken_a, taken_b)) = present.get(&key) {
                     let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
                     let next = LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false };
-                    if *state != next {
-                        *state = next;
-                        changed = true;
+                    if state == next {
+                        continue;
                     }
+                    next
                 } else if is_truncated {
-                    if !state.unwitnessed_now {
-                        state.unwitnessed_now = true;
-                        changed = true;
+                    if state.unwitnessed_now {
+                        continue;
                     }
+                    LifeState { unwitnessed_now: true, ..state }
                 } else {
-                    state.living = false;
-                    state.unwitnessed_now = false;
-                    changed = true;
+                    LifeState { living: false, unwitnessed_now: false, ..state }
+                };
+                changed = true;
+                let kept = next.kept();
+                if self.lives.get(&key) != Some(&kept) {
+                    self.lives.insert(key, kept);
                 }
             }
             for (key, (taken_a, taken_b)) in present {
-                if let Entry::Vacant(slot) = self.lives.entry(key) {
+                if !self.lives.contains_key(&key) {
                     let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
-                    slot.insert(LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false });
+                    self.lives.insert(key, LifeState { living: true, taken_a, taken_b, last_hour: at.hour, attribution: attr, unwitnessed_now: false }.kept());
                     changed = true;
                 }
             }
         } else {
-            for (&key, state) in &mut self.lives {
-                if !state.living {
-                    continue;
-                }
+            for (key, state) in living {
                 let attr = attributions.get(&key).copied().unwrap_or(Attribution::None);
                 if state.attribution != attr || state.unwitnessed_now {
-                    state.attribution = attr;
-                    state.unwitnessed_now = false;
+                    self.lives.insert(key, LifeState { attribution: attr, unwitnessed_now: false, last_hour: at.hour, ..state }.kept());
                     changed = true;
                 }
-                state.last_hour = at.hour;
             }
         }
+        self.lives_hour = Some(at.hour);
         changed
     }
 
@@ -371,7 +512,7 @@ impl CasualtyBreakdownFold {
         }
 
         let mut by_owner: HashMap<Identity, Vec<(u128, Identity, bool, LifeState)>> = HashMap::new();
-        for (&key, &state) in &self.lives {
+        for (&key, &state) in self.lives.iter() {
             let life = Lifetime::of(key);
             if self.book.get(life.a).is_some() {
                 by_owner.entry(life.a).or_default().push((key, life.b, true, state));
@@ -625,12 +766,18 @@ impl Fold for CasualtyBreakdownFold {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.lives.settle();
+        self.watch.settle();
+        self.book.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.lives.settle();
+        self.watch.settle();
+        self.book.settle();
         self.shown.settle()
 
     }
@@ -645,6 +792,37 @@ impl Fold for CasualtyBreakdownFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.lives.export(LIVES_PART, out, put_life) && self.watch.export(WATCH_PART, out) && self.book.export(BOOK_PART, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let mut parts = vec![handover::SHOWN, FIELDS_PART, LIVES_PART];
+        parts.extend(Watch::parts(WATCH_PART));
+        parts.extend(IdentityBook::parts(BOOK_PART));
+        handover::claimed(records, &parts)?;
+        let (refused, lives_hour) = one_record(records, FIELDS_PART, "casualty breakdown's fields", |r| Ok((why_of(r)?, r.opt(hour_of)?)))?;
+        self.refused = refused;
+        self.lives_hour = lives_hour;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.lives.import(LIVES_PART, records, life_of)?;
+        self.watch.import(WATCH_PART, records)?;
+        self.book.import(BOOK_PART, records)?;
+        self.emitted = self.shown.ids().collect();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let lives = self.lives.changed(LIVES_PART, out, put_life);
+        let watch = self.watch.changed(WATCH_PART, out);
+        let book = self.book.changed(BOOK_PART, out);
+        scalars && shown && lives && watch && book
     }
 }
 

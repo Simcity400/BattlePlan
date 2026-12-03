@@ -1,8 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use dataset::fold::{self, HOLDER_TABLES, Holders, Hour, In, Input};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use game_model::war_overview::{self, Blob, Pair, Relation, Score, World, pair};
 use replay_data::rows::TableId;
+use widget_core::model::{CodecError, Reader as WireReader, Writer};
+
+use crate::casualty_totals::{number_of, one_record};
 
 pub const LINKS: usize = 2;
 const RELATIONS: usize = 3;
@@ -236,10 +240,11 @@ impl war_overview::SeenGroup for Current {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Open {
     pub index: usize,
+    pub id: WarId,
     pub relations: Vec<RelationKey>,
 }
 
-impl war_overview::OpenWar for Open {
+impl war_overview::OpenWar for &Open {
     type Key = RelationKey;
     fn id(&self) -> usize {
         self.index
@@ -249,10 +254,31 @@ impl war_overview::OpenWar for Open {
     }
 }
 
+fn put_open(war: &Open, w: &mut Writer) {
+    w.usize(war.index);
+    war.id.put(w);
+    w.list(&war.relations, |w, &relation| relation.put(w));
+}
+
+fn open_of(r: &mut WireReader<'_>) -> Result<Open, CodecError> {
+    Ok(Open { index: r.usize()?, id: WarId::take(r)?, relations: r.list(|r| <RelationKey as StateKey>::take(r))? })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WarId {
     pub first_hour: i32,
     pub number: u32,
+}
+
+impl StateKey for WarId {
+    fn put(self, w: &mut Writer) {
+        self.first_hour.put(w);
+        self.number.put(w);
+    }
+
+    fn take(r: &mut WireReader<'_>) -> Result<Self, CodecError> {
+        Ok(WarId { first_hour: <i32 as StateKey>::take(r)?, number: <u32 as StateKey>::take(r)? })
+    }
 }
 
 impl WarId {
@@ -284,15 +310,61 @@ pub struct Seen {
 
 #[derive(Default)]
 pub struct Follow {
-    ids: Vec<WarId>,
-    open: Vec<Open>,
+    wars: usize,
+    open: Kept<u64, Open>,
     view: Option<(u32, u32)>,
+    told: Scalars,
 }
 
 impl Follow {
     pub fn reset(&mut self) {
         self.open.clear();
         self.view = None;
+    }
+
+    pub fn restart(&mut self) {
+        self.wars = 0;
+        self.reset();
+    }
+
+    pub fn parts(first: u8) -> [u8; 2] {
+        [first, first + 1]
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.usize(self.wars);
+            w.opt(&self.view, |w, &(slot, id)| {
+                w.u64(u64::from(slot));
+                w.u64(u64::from(id));
+            });
+        })
+    }
+
+    pub fn settle(&mut self) {
+        self.open.settle();
+    }
+
+    pub fn export(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let [fields, open] = Self::parts(first);
+        out(handover::key(fields, 0), self.scalars().as_slice());
+        self.open.export(open, out, put_open)
+    }
+
+    pub fn import(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let [fields, open] = Self::parts(first);
+        let (wars, view) = one_record(records, fields, "war follow's fields", |r| Ok((r.usize()?, r.opt(|r| Ok((number_of(r)?, number_of(r)?)))?)))?;
+        self.wars = wars;
+        self.view = view;
+        self.told.import();
+        self.open.import(open, records, open_of)
+    }
+
+    pub fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let [fields, open] = Self::parts(first);
+        let scalars = self.told.changed(handover::key(fields, 0), self.scalars(), out);
+        let open = self.open.changed(open, out, put_open);
+        scalars && open
     }
 
     pub fn see(&mut self, read: Read, hour: i32) -> Seen {
@@ -311,7 +383,10 @@ impl Follow {
                 Current { blob, pairs, relations, representative }
             })
             .collect();
-        let assigned = war_overview::assignment(self.ids.len(), &self.open, &groups);
+        let assigned = {
+            let open: Vec<&Open> = self.open.iter().map(|(_, war)| war).collect();
+            war_overview::assignment(self.wars, &open, &groups)
+        };
         let mut order: Vec<usize> = Vec::new();
         let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
         for (group, &index) in assigned.iter().enumerate() {
@@ -324,10 +399,14 @@ impl Follow {
         let mut wars = Vec::with_capacity(order.len());
         let mut open = Vec::with_capacity(order.len());
         for index in order {
-            if index >= self.ids.len() {
-                self.ids.push(WarId { first_hour: hour, number: born });
-                born += 1;
-            }
+            let id = match self.open.get(&(index as u64)) {
+                Some(war) if index < self.wars => war.id,
+                _ => {
+                    self.wars += 1;
+                    born += 1;
+                    WarId { first_hour: hour, number: born - 1 }
+                }
+            };
             let held = &members[&index];
             let sides: Vec<(&[u32], &[u32])> = held.iter().map(|&g| (groups[g].blob.first.as_slice(), groups[g].blob.second.as_slice())).collect();
             let (viewpoint, opposing) = war_overview::merge_sides(&sides);
@@ -343,10 +422,17 @@ impl Follow {
             let mut seen = HashSet::new();
             let relations: Vec<RelationKey> = held.iter().flat_map(|&g| groups[g].relations.iter().copied()).filter(|key| seen.insert(*key)).collect();
             let participants = viewpoint.iter().chain(&opposing).collect::<HashSet<_>>().len();
-            open.push(Open { index, relations });
-            wars.push(War { index, id: self.ids[index], viewpoint, opposing, shown, viewpoint_attacks, participants, groups: held.clone() });
+            open.push(Open { index, id, relations });
+            wars.push(War { index, id, viewpoint, opposing, shown, viewpoint_attacks, participants, groups: held.clone() });
         }
-        self.open = open;
+        let still: HashSet<u64> = open.iter().map(|war| war.index as u64).collect();
+        self.open.retain(|index, _| still.contains(index));
+        for war in open {
+            let index = war.index as u64;
+            if self.open.get(&index) != Some(&war) {
+                self.open.insert(index, war);
+            }
+        }
         Seen { read, groups, wars }
     }
 }
