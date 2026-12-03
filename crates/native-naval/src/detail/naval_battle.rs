@@ -5,6 +5,7 @@ use dataset::chart_read::Source;
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Hour, In, Input, Seed};
 use dataset::handover::{self, Kept};
+use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, Child, Filter, IndexAdd, LogOut, Occurrence};
 use dataset::log_read::{self, Ask, Page};
 use dataset::rows::reason;
@@ -246,6 +247,22 @@ fn known_cell(s: &str) -> Cell {
         Ok(t) => Cell::Text(TextValue::Known(t)),
         Err(_) => Cell::Empty,
     }
+}
+
+const NO_LOCATION: u8 = 0;
+
+fn location_key(province: Option<u32>, port_strike: bool) -> NameKey {
+    NameKey::List(vec![province.map_or(NameKey::Code(NO_LOCATION), |province| NameKey::Id(u64::from(province))), NameKey::Code(u8::from(port_strike))])
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
+    let [province, NameKey::Code(port_strike)] = key?.list() else { return None };
+    let province = match province {
+        NameKey::Code(NO_LOCATION) => None,
+        NameKey::Id(province) => Some(u32::try_from(*province).ok()?),
+        _ => return None,
+    };
+    Some(Named::Cells(vec![place_cell(province, *port_strike != 0, &facts.names, &facts.definitions)]))
 }
 
 fn place_cell(province: Option<u32>, port_strike: bool, names: &Names, definitions: &Definitions) -> Cell {
@@ -704,6 +721,7 @@ struct NavalBattleDetailsFold {
     unread: BTreeSet<u64>,
     by_combat: HashMap<u64, BTreeSet<u64>>,
     told: handover::Scalars,
+    keyed: Keyed,
 }
 
 impl NavalBattleDetailsFold {
@@ -724,6 +742,7 @@ impl NavalBattleDetailsFold {
             unread: BTreeSet::new(),
             by_combat: HashMap::new(),
             told: handover::Scalars::default(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -881,6 +900,7 @@ impl NavalBattleDetailsFold {
     fn publish(&mut self, id: u64) {
         let Some(state) = self.battles.get_mut(&id) else { return };
         let cells = state.cells(&self.names, &self.definitions);
+        self.keyed.set(&RowKey::new(id.to_string()), location_key(state.province, state.port_strike));
         let children = std::mem::take(&mut state.pending_children);
         let new_combats: Vec<u64> = state.desired_combats.difference(&state.indexed_combats).copied().collect();
         let new_results: Vec<u64> = state.desired_results.difference(&state.indexed_results).copied().collect();
@@ -915,7 +935,12 @@ impl NavalBattleDetailsFold {
 }
 
 impl Stream for NavalBattleDetailsFold {
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
+        self.keyed.clear();
         self.out.begin(at.hour);
         if at.fresh {
             self.reset();

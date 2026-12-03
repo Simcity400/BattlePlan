@@ -182,8 +182,8 @@ pub const NAMINGS: &[Naming] = &[
     naming("intelligence.raid-log", None, RAID, &[]),
     resolved(naming("land.battles-log", None, LAND_LOG_PLACE, &[]), Some("place"), &["place"], native_land::battles_log::named),
     resolved(naming("land.battle-details", None, LAND_PLACE, &[]), Some("place"), &["place", "terrain"], native_land::detail::land_battle::named),
-    naming("naval.battles-log", None, SEA_PLACE, &[]),
-    naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]),
+    resolved(naming("naval.battles-log", None, SEA_PLACE, &[]), Some("battle"), &["battle"], native_naval::battles_log::named),
+    resolved(naming("naval.battle-details", None, SEA_DETAIL_PLACE, &[]), Some("place"), &["place"], native_naval::detail::naval_battle::named),
     naming("naval.sinkings-log", None, SINKING, &[]),
     naming("politics.decisions", None, DECISION, &[]),
     naming("politics.event-choices", None, EVENT, &[]),
@@ -286,12 +286,6 @@ impl Columns {
         let row_refused = refused_cell(CellKind::Text, naming.country.map_or("", |country| country.refused));
         let resolved = naming.resolver.map_or_else(Vec::new, |resolver| resolver.columns.iter().map(|&key| at(key)).collect());
         Columns { name, paint, art, part, hour, refused, row_refused, resolved }
-    }
-
-    pub fn unnamed_child(&self, cells: &mut [Cell]) {
-        for at in self.resolved.iter().flatten() {
-            cells[*at] = Cell::Empty;
-        }
     }
 
     #[expect(clippy::too_many_arguments, reason = "a row is filled from its key, its kept name key, its cells, the hour asked, the recording's facts and the countries held at that hour together")]
