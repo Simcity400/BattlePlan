@@ -130,7 +130,16 @@ jobs:
           url=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['dxc']['source_url'])")
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/dxc.zip" "$url"
           version=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['nsis']['version'])")
+          digest=$(python -c "import json; print(json.load(open('packaging/windows/shipped.json'))['tools']['nsis'].get('archive_sha256', ''))")
+          if [[ -z "$digest" ]]; then
+            echo "::error::packaging/windows/shipped.json pins no tools.nsis.archive_sha256 for nsis-$version.zip, whose stub and plugins go into the setup."
+            exit 1
+          fi
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/inputs/nsis.zip" "https://downloads.sourceforge.net/project/nsis/NSIS%203/$version/nsis-$version.zip"
+          if ! echo "$digest  $RUNNER_TEMP/inputs/nsis.zip" | sha256sum --check --quiet; then
+            echo "::error::nsis-$version.zip is not the archive tools.nsis.archive_sha256 pins."
+            exit 1
+          fi
           7z x -y "-o$RUNNER_TEMP/inputs" "$RUNNER_TEMP/inputs/nsis.zip" > /dev/null
           echo "NSIS=$RUNNER_TEMP/inputs/nsis-$version/makensis.exe" >> "$GITHUB_ENV"
 
@@ -250,7 +259,7 @@ jobs:
       - name: Smoke both packages
         run: |
           python tools/release_smoke_deb.py "$RUNNER_TEMP"/deb/*.deb --dpkg --run
-          python tools/release_smoke_appimage.py "$RUNNER_TEMP"/appimage/*.AppImage
+          python tools/release_smoke_appimage.py "$RUNNER_TEMP"/appimage/*.AppImage --run
 
       - name: Check for leaks
         env:
