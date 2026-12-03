@@ -7,6 +7,7 @@ use content_reader_localisation::localisation::{self, Localisation, Piece, piece
 use replay::campaign::{Replay, SeekResult};
 use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
+use viewer_playback::reader_frames::{Framed, Frames};
 use eframe::wgpu;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -880,6 +881,16 @@ pub fn missing_window_refusal(window_name: &str) -> String {
 
 pub fn unsupported_window_kind_refusal(kind: &str) -> String {
     format!("Game window '{kind}' is not supported yet.")
+}
+
+pub fn read_through(frames: &Frames, branch: u64, hour: i32, tables: &[TableId]) -> Result<Box<DecodedFrame>, GameWindowError> {
+    frames.declare(branch, tables);
+    match frames.at(branch, hour, tables, None) {
+        Framed::Frame(frame) => Ok(frame),
+        Framed::Gap(reason) => Err(GameWindowError::refused(format!("Hour {hour} is not recorded on this branch: {reason}"))),
+        Framed::Refused(why) => Err(GameWindowError::failed(format!("Could not seek recording to hour {hour}: {why}"))),
+        Framed::NotReady => Err(GameWindowError::Cancelled),
+    }
 }
 
 pub fn batch_bounds(batch: &Batch) -> Option<[i32; 4]> {
@@ -2448,19 +2459,46 @@ impl Service {
                 )));
             }
         };
+        self.keep_frame(key, &frame, &request.source_id, admitted_gen);
+        Ok(frame)
+    }
+
+    pub fn frame_through(
+        &self,
+        frames: &Frames,
+        request: &GameWindowRequest,
+        admitted_gen: (u64, u64),
+        branch: u64,
+        tables: &[TableId],
+    ) -> Result<Arc<DecodedFrame>, GameWindowError> {
+        let key = DecodedFrameKey {
+            source_id: request.source_id.clone(),
+            revision: request.revision.clone(),
+            branch,
+            hour: request.hour,
+            tables: tables.to_vec(),
+        };
+        if let Some(frame) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).frames.get(&key) {
+            return Ok(frame);
+        }
+        let frame: Arc<DecodedFrame> = Arc::from(read_through(frames, branch, request.hour, tables)?);
+        self.keep_frame(key, &frame, &request.source_id, admitted_gen);
+        Ok(frame)
+    }
+
+    fn keep_frame(&self, key: DecodedFrameKey, frame: &Arc<DecodedFrame>, source_id: &str, admitted_gen: (u64, u64)) {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let current = (
             cache
                 .source_generations
-                .get(&request.source_id)
+                .get(source_id)
                 .copied()
                 .unwrap_or(0),
             cache.global_generation,
         );
         if current == admitted_gen {
-            cache.frames.insert(key, Arc::clone(&frame));
+            cache.frames.insert(key, Arc::clone(frame));
         }
-        Ok(frame)
     }
 
     fn generations(&self, source_id: &str) -> (u64, u64) {

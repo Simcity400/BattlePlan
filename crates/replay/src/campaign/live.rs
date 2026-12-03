@@ -1,6 +1,6 @@
 use replay_recording::records::{CaptureStop, Cursor, Records, RecoveryNote};
 use replay_data::{BranchId, Hour, codec::Decoder, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, scope::CaptureMode};
-use replay_frame::branches::{BranchStart, Gap};
+use replay_frame::branches::{BranchReason, BranchStart, Gap};
 use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
 use replay_recording::{capture::{Capture, Stop}, schema::schema, control::ControlRecord};
 use replay_capture_spool::spool;
@@ -1420,7 +1420,7 @@ impl LiveWriter {
             None => None,
         };
         let file = self.file.as_mut().ok_or_else(|| invalid("A run under way writes its file"))?;
-        file.begin_run(entry.run, run.branch, RunStart { first: run.first_hour, reason, join, candidates: Vec::new(), branch: Some(run.branch) }, committed.as_ref())?;
+        file.begin_run(entry.run, run.branch, RunStart { first: run.first_hour, reason, join, candidates: Vec::new(), branch: Some(run.branch), loaded: start.loaded_hour.filter(|_| start.reason == BranchReason::LoadSignal) }, committed.as_ref())?;
         self.runs += 1;
         self.last_branch = Some(run.branch);
         self.pending_runs.push(entry.clone());

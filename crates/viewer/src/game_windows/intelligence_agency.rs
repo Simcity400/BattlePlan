@@ -47,7 +47,7 @@ const UNBOUND_TARGET_FLAG: &str = "No flag atlas binding is available for this t
 const NOT_RECORDED_VALUE: &str = super::DASH;
 const FULL_PREPARATION: i32 = 100_000;
 
-const REQUIRED_TABLES: &[TableId] = &[
+pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::IntelligenceAgencies,
     TableId::AgencyUpgradeLevels,
     TableId::Operations,
@@ -200,6 +200,7 @@ pub fn render(
 ) -> Result<GameWindowRender, GameWindowError> {
     let RenderContext {
         source,
+        frames,
         content: _,
         layers,
         resolve,
@@ -215,7 +216,10 @@ pub fn render(
         .branch_id
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
-    let frame = service.frame_at(source.replay_ref(), &request, admitted_gen, branch_id, REQUIRED_TABLES)?;
+    let frame = match frames {
+        Some(frames) => service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
+        None => service.frame_at(source.replay_ref(), &request, admitted_gen, branch_id, REQUIRED_TABLES)?,
+    };
     let load = LoadContext { content: source.admit_resolved(Work::Ahead) };
     let content = agency_content::content(source, &load);
     match &content {

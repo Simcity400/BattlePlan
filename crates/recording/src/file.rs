@@ -134,6 +134,7 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
         first: dir.start.first,
         last: dir.through,
         live: !dir.finished,
+        loaded: dir.start.loaded,
         segments: vec![Segment { first: dir.start.first, last: dir.through, gap_after: None }],
         parent,
         candidates,

@@ -18,6 +18,7 @@ pub mod perf_log;
 pub mod playback;
 pub mod presentation;
 pub mod proofs;
+pub mod reader_frames;
 pub mod render;
 pub mod side;
 pub mod visual_fallback;
