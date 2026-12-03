@@ -67,6 +67,7 @@ pub struct CountryChooser<'a> {
     pub list: &'a [crate::header::Country],
     pub flags: &'a BTreeMap<std::sync::Arc<str>, egui::TextureId>,
     pub rows: Option<&'a RowChoices>,
+    pub shown: Option<&'a str>,
 }
 
 pub type Listed = Result<std::sync::Arc<[views::choices::Listed]>, String>;
@@ -75,6 +76,8 @@ pub type Listed = Result<std::sync::Arc<[views::choices::Listed]>, String>;
 pub struct RowChoices {
     pub placement: PlacementId,
     pub options: BTreeMap<String, Listed>,
+    pub groups: Option<crate::groups::Held>,
+    pub hour: i32,
 }
 
 impl CountryChooser<'_> {

@@ -22,6 +22,7 @@ pub struct Content {
     pub effective_options: BTreeMap<PlacementId, BTreeMap<String, app_state::layout::OptionValue>>,
     pub presentations: BTreeMap<PlacementId, dashboard_engine::Presentation>,
     pub unavailable: BTreeMap<PlacementId, String>,
+    pub waiting: std::collections::BTreeSet<PlacementId>,
     pub recording: RecordingId,
     pub role: app_state::session::Role,
     pub branch: u64,
@@ -90,10 +91,14 @@ fn subject(title: &str) -> Subject {
 }
 
 fn alone(title: &str, presentation: &dashboard_engine::Presentation, why: String, rect: Rect) -> Panel<Bars> {
+    held(title, presentation, Body::Unavailable { message: why }, rect)
+}
+
+fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, rect: Rect) -> Panel<Bars> {
     let frame = FrameContent { title: title.to_owned(), icon: presentation.icon.clone(), summary: None, country: None, views: None, time: None, editing: presentation.editing };
     let mut panel = Panel::new(frame, subject(title), (rect.width(), rect.height()));
     panel.set_zoom(f32::from(presentation.zoom) / 100.0);
-    panel.set_body(Body::Unavailable { message: why });
+    panel.set_body(body);
     panel
 }
 
@@ -212,6 +217,11 @@ impl Dashboard {
                 (Some((view, _)), Some(why)) => {
                     let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
                     let panel = alone(&title, &presentation, why.clone(), rect);
+                    (title, Drawn::Alone(Box::new(panel)))
+                }
+                (Some((view, _)), None) if content.waiting.contains(&placement.id) => {
+                    let title = placement.title.clone().unwrap_or_else(|| view.title.to_owned());
+                    let panel = held(&title, &presentation, Body::Loading { label: widget_core::body::LoadingLabel::Reading, label_shown: false }, rect);
                     (title, Drawn::Alone(Box::new(panel)))
                 }
                 (Some((view, Ok(options))), None) => {

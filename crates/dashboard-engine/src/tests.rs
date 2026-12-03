@@ -1484,6 +1484,20 @@ fn a_pinned_widget_does_not_retime_or_rebuild_while_playing_and_outside_pin_is_n
 }
 
 #[test]
+fn a_date_range_binds_an_instant_view_to_its_last_hour_clamped_to_the_recording_as_the_old_app_did() {
+    let mut engine = Engine::new();
+    engine.set_extent(timeline::Span::new(0, 5_000).unwrap());
+    for (from, to, asked) in [(100, 400, Some(400)), (-50, 300, Some(300)), (4_000, 6_000, Some(5_000)), (5_001, 6_000, None), (-90, -10, None)] {
+        let source = engine.source_bound(army(), None, crate::TimeBind::Range { from, to });
+        let frame = engine.frame(&clock(200.0, 24.0, true, 1));
+        let hours: Vec<i32> = frame.requests.iter().filter(|request| request.source == source).map(|request| request.hour).collect();
+        assert_eq!(hours, asked.into_iter().collect::<Vec<_>>(), "range {from}..{to}: the view's cutoff is the range's last hour inside the recording");
+        assert!(frame.requests.iter().filter(|request| request.source == source).all(|request| request.window.is_none()), "an instant view asks one hour, never a window");
+        engine.release(source);
+    }
+}
+
+#[test]
 fn every_catalogued_view_draws_a_one_line_header_of_one_height_with_one_title_box() {
     let kit = Kit::new();
     let cx = kit.cx();

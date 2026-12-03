@@ -49,6 +49,7 @@ pub struct Native {
     main: Option<u64>,
     withheld: Option<String>,
     lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
+    memberships: Mutex<HashMap<u64, crate::groups::Held>>,
     map: OnceLock<Result<Arc<viewer::embed::on_reader::OnReader>, String>>,
 }
 
@@ -179,7 +180,7 @@ impl Native {
         let recording = Recording { id: campaign, revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name, player_slot, branches, notices: notices(&recorded) };
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, choices, main, withheld, lives: Mutex::default(), map: OnceLock::new() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, choices, main, withheld, lives: Mutex::default(), memberships: Mutex::default(), map: OnceLock::new() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -209,6 +210,18 @@ impl Native {
 
     pub fn facts(&self, branch: u64) -> Result<dataset::Facts, String> {
         self.held(branch).map(|(_, facts)| facts)
+    }
+
+    pub fn memberships(&self, branch: u64) -> crate::groups::Held {
+        if let Some(held) = self.memberships.lock().unwrap_or_else(PoisonError::into_inner).get(&branch) {
+            return held.clone();
+        }
+        let facts = self.facts(branch)?;
+        let reader = self.reader().clone();
+        let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
+        let made: crate::groups::Held = Ok(Arc::new(recording_facts::memberships::memberships(&reader, &line, &facts.tenures, &facts.definitions)));
+        self.memberships.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, made.clone());
+        made
     }
 
     fn held(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
