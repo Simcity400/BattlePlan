@@ -140,8 +140,7 @@ fn an_unavailable_marker_preserves_the_known_upgrade_level_as_text() {
     assert_eq!(level.len(), 1);
     assert!(level[0].value.as_deref().is_some_and(|value| value.starts_with("2 / 3")));
     let art = plan.text.iter().find(|entry| entry.label == "Archive level marker").unwrap();
-    assert!(art.value.as_deref().is_some_and(|reason| reason.starts_with("Not shown:") && reason.contains("no frames")));
-    assert!(art.missing.is_none());
+    assert!(art.value.is_none() && art.missing.as_deref().is_some_and(|reason| reason.contains("no frames")));
 }
 
 #[test]
@@ -264,11 +263,10 @@ fn an_unavailable_target_flag_keeps_the_running_operation_and_its_named_placehol
     assert_eq!(label.title, "SUN");
     assert!(label.body.is_none() && label.missing.is_empty(), "a placeholder names its item; why its art is missing goes to the notes");
     assert!(plan.warnings.iter().any(|warning| warning.contains("flag atlas binding") && warning.contains("SUN")));
-    for (label, value) in [("Target", "SUN"), ("Target flag for SUN", UNBOUND_TARGET_FLAG)] {
-        let line = plan.text.iter().find(|entry| entry.label == label).unwrap();
-        assert_eq!(line.value.as_deref(), Some(value));
-        assert!(line.missing.is_none());
-    }
+    let target = plan.text.iter().find(|entry| entry.label == "Target").unwrap();
+    assert_eq!((target.value.as_deref(), target.missing.as_deref()), (Some("SUN"), None));
+    let flag = plan.text.iter().find(|entry| entry.label == "Target flag for SUN").unwrap();
+    assert!(flag.value.is_none() && flag.missing.as_deref().is_some_and(|why| why.contains(UNBOUND_TARGET_FLAG)));
     let details = plan.sub_windows[0].tooltip_overrides.values().next().unwrap();
     assert_eq!(details.body.as_deref(), Some("Target: SUN"));
     assert_eq!(details.missing, [NETWORK_NOT_RECORDED.to_owned()]);
