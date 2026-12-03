@@ -1,0 +1,359 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use app_shell::details::leaders::{
+    self, Hit, Leaders, PIN_HISTORY_CHANGED, PIN_NO_CAMPAIGN, PIN_NO_REFERENCE, PIN_NO_WIDGET, PIN_NOT_FROM_WIDGET, PIN_OUTSIDE_HISTORY,
+    PIN_UNRECORDED_TIME, configure_pinned, opens_following, plan_pin,
+};
+use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Read, Shown};
+use app_state::layout::{Change, OptionValue, PageId, PlacementId, TimeMode, ViewRef, fresh_placement};
+use app_state::pages::{Pages, PagesEffect, PagesEvent};
+use app_state::session::{Branch, Recording, RecordingId};
+use app_state::Machine;
+use game_model::leader_career::{COMMAND_ARMY, COMMAND_NAVY, KIND_ARMY, KIND_NAVY};
+use native_land::detail::leaders::{
+    AssignmentEntry, AssignmentsRead, CombatRecordRead, CommanderChoice, CommanderDossier, ExperienceRead, HeldTraitEntry, ServiceStartRead,
+    SkillComponent, TraitDateRead, TrainingRead, TrainingTraitEntry, TraitsRead,
+};
+use playback_clock::Extent;
+use scene_marks::Rect;
+use scene_render::{Renderer, RendererOptions};
+use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
+use scene_text::TextSystem;
+use widget_core::art::NoArt;
+use widget_core::value::Reason;
+use widget_core::{Fixed, Text, TextValue, Value};
+
+fn known_text(s: &str) -> TextValue {
+    TextValue::Known(Text::new(s).unwrap())
+}
+
+fn known_int(n: i64) -> Value {
+    Value::known(Fixed::integer(i128::from(n)))
+}
+
+fn shown() -> Shown {
+    Shown { recording: RecordingId("campaign-1".into()), revision: "rev-1".into(), branch: 1 }
+}
+
+fn recording_with_gap() -> Recording {
+    Recording {
+        id: RecordingId("campaign-1".into()),
+        revision: "rev-1".into(),
+        path: PathBuf::from("/recordings/campaign-1.battleplan"),
+        name: "Synthetic Campaign".into(),
+        player_slot: None,
+        branches: vec![Branch {
+            id: 1,
+            extent: Extent { first: 0, last: 100 },
+            gaps: vec![Extent { first: 40, last: 49 }],
+            fork: None,
+            joins: Vec::new(),
+            main: true,
+        }],
+        notices: Vec::new(),
+    }
+}
+
+fn army_pages() -> (Pages, PlacementId) {
+    let mut pages = Pages::new(app_shell::catalogue::build(), None);
+    pages.step(PagesEvent::Show(PageId("army".into())));
+    let generals_id = pages
+        .placements()
+        .iter()
+        .find(|p| p.view.kind == "generals" && p.view.view == "default")
+        .expect("Army page places generals/default")
+        .id;
+    (pages, generals_id)
+}
+
+fn sample_dossier(reference: &str, name: &str, navy: bool, hour: i32) -> Arc<CommanderDossier> {
+    let labels = if navy {
+        ["Attack", "Defense", "Maneuvering", "Coordination"]
+    } else {
+        ["Attack", "Defense", "Planning", "Logistics"]
+    };
+    let choices = vec![
+        CommanderChoice { reference: "101".into(), name: known_text("Varo Quill"), country: Some("K00".into()), kind: KIND_ARMY, serving: true },
+        CommanderChoice { reference: "202".into(), name: known_text("Ossa Brine"), country: Some("K00".into()), kind: KIND_NAVY, serving: true },
+    ];
+    let assignment = AssignmentEntry {
+        formation: if navy { 800 } else { 500 },
+        kind: if navy { COMMAND_NAVY } else { COMMAND_ARMY },
+        kind_label: if navy { "Fleet" } else { "Army" },
+        name: known_text(if navy { "Northern Zed Fleet" } else { "First Zed Army" }),
+        start: 0,
+        end: None,
+        held_before: true,
+        unseen: false,
+    };
+    Arc::new(CommanderDossier {
+        reference: reference.to_owned(),
+        hour,
+        serving: true,
+        status: None,
+        name: known_text(name),
+        portrait: None,
+        portrait_missing: Some(Reason::new("Portrait not recorded").unwrap()),
+        rank: known_text(if navy { "Captain of Tests" } else { "Marshal of Tests" }),
+        country: known_text("K00"),
+        flag: None,
+        kind: Some(if navy { KIND_NAVY } else { KIND_ARMY }),
+        skill: known_int(if navy { 7 } else { 5 }),
+        max_skill: known_int(if navy { 7 } else { 9 }),
+        components: std::array::from_fn(|i| SkillComponent { label: labels[i], value: known_int(4 - i as i64) }),
+        service_start: ServiceStartRead::Before(0),
+        combat: CombatRecordRead { fought: known_int(10), won: known_int(7), lost: known_int(2), unresolved: Some(1), win_share: Some(7.0 / 9.0) },
+        experience: ExperienceRead {
+            raw: known_int(30_000_000),
+            required_raw: if navy { Value::NotApplicable(Reason::new("At the highest skill level").unwrap()) } else { known_int(60_000_000) },
+            whole: Some(300),
+            required_whole: if navy { None } else { Some(600) },
+            exact_text: Some("300.0".into()),
+            required_exact_text: if navy { None } else { Some("600.0".into()) },
+            progress: Some(if navy { 1.0 } else { 0.5 }),
+            at_max: navy,
+        },
+        assignments: AssignmentsRead { current_missing: None, current: vec![assignment], past: Vec::new() },
+        traits: TraitsRead::Available(vec![HeldTraitEntry {
+            name: known_text("Korr Alpha Knack"),
+            art: None,
+            date: TraitDateRead::HeldBefore(0),
+        }]),
+        training: TrainingRead::Available(vec![TrainingTraitEntry {
+            key: format!("{reference}/x/0"),
+            name: known_text("Beta Grasp"),
+            experience: ExperienceRead {
+                raw: known_int(15_000_000),
+                required_raw: known_int(50_000_000),
+                whole: Some(150),
+                required_whole: Some(500),
+                exact_text: Some("150.0".into()),
+                required_exact_text: Some("500.0".into()),
+                progress: Some(0.3),
+                at_max: false,
+            },
+        }]),
+        choices,
+    })
+}
+
+struct Bench {
+    renderer: Renderer,
+    tokens: Tokens,
+    styles: FamilyStyles,
+    text: Arc<TextSystem>,
+    details: Details,
+    leaders: Leaders,
+    ppp: f32,
+    _gpu: app_shell::shell::Gpu,
+}
+
+impl Bench {
+    fn new(viewport: Area, ppp: f32) -> Self {
+        let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
+        let text = Arc::new(TextSystem::bundled_only());
+        let renderer = Renderer::new(gpu.device(), gpu.format, RendererOptions::default(), Arc::clone(&text)).expect("renderer");
+        let scale = Scale::new(ppp).expect("scale");
+        let tokens = Tokens::resolve(Theme::built_in(Mode::Dark), scale);
+        let styles = FamilyStyles::at(scale);
+        let mut details = Details::default();
+        details.step(DetailsEvent::Shown(Some(shown())));
+        details.step(DetailsEvent::Viewport(viewport));
+        Bench { renderer, tokens, styles, text, details, leaders: Leaders::default(), ppp, _gpu: gpu }
+    }
+
+    fn open(&mut self, subject: &str, hour: i32, placement: PlacementId, follow: bool) -> DetailId {
+        let spec = app_shell::details::spec(leaders::DETAIL).expect("commander dossier spec is registered");
+        let opening = Opening {
+            endpoint: leaders::DETAIL.into(),
+            subject: subject.into(),
+            title: leaders::TITLE.into(),
+            from: Origin::Widget { placement, key: 1 },
+            source: Some(Area::new(120.0, 140.0, 180.0, 32.0)),
+            size: spec.size,
+            fit: spec.fit,
+            shown: shown(),
+            hour,
+            stamp: 1,
+            parent: None,
+            pauses: spec.pauses,
+            playing: false,
+        };
+        self.details.step(DetailsEvent::Open(opening));
+        let id = self.details.top().expect("opened").id;
+        self.leaders.set_initial_follow(id, follow);
+        id
+    }
+
+    fn sync(&mut self, recording: Option<&Recording>, pages: &Pages) {
+        let view = self.details.viewport().expect("viewport");
+        let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
+        let active = recording.map(|r| (r, &r.branches[0]));
+        let window_shown = self.details.shown();
+        self.leaders
+            .sync(
+                &self.details,
+                px,
+                &mut self.renderer,
+                &self.tokens,
+                &self.styles,
+                &*self.text,
+                &NoArt,
+                self.ppp,
+                1,
+                |window, held| plan_pin(&held.subject, held.following, held.hour, window.from, window_shown, active, pages),
+            )
+            .expect("commander dossier draws");
+    }
+}
+
+#[test]
+fn commander_switch_replaces_subject_invalidates_stale_read_and_updates_skill_labels() {
+    let rec = recording_with_gap();
+    let (pages, generals_id) = army_pages();
+    let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
+    let id = bench.open("101", 25, generals_id, false);
+    assert_eq!(bench.leaders.find_for_widget(&bench.details, generals_id), Some(id));
+
+    let wanted_a = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    assert_eq!(wanted_a.len(), 1);
+    assert_eq!((wanted_a[0].subject.as_str(), wanted_a[0].hour), ("101", 25));
+    let ticket_a = wanted_a[0].ticket;
+
+    assert!(bench.leaders.switch_commander(id, "202".into(), Some(25), None));
+    let wanted_b = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    assert_eq!(wanted_b.len(), 1);
+    assert_eq!(wanted_b[0].subject.as_str(), "202");
+    let ticket_b = wanted_b[0].ticket;
+
+    assert!(!bench.leaders.loaded(id, ticket_a, Read::Ready(sample_dossier("101", "Varo Quill", false, 25))), "a late reply for the previous commander is rejected after a commander switch");
+    assert!(bench.leaders.dossier(id).is_none());
+
+    assert!(bench.leaders.loaded(id, ticket_b, Read::Ready(sample_dossier("202", "Ossa Brine", true, 25))));
+    bench.sync(Some(&rec), &pages);
+    let windows = bench.leaders.access(&bench.details, 1.0);
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].title, "Ossa Brine");
+    let node_names: Vec<&str> = windows[0].nodes.iter().map(|n| n.name.as_str()).collect();
+    assert!(node_names.contains(&"Maneuvering") && node_names.contains(&"Coordination"), "switching to an admiral shows naval skill labels: {node_names:?}");
+    assert!(node_names.contains(&leaders::PREV_NAME) && node_names.contains(&leaders::NEXT_NAME), "switcher buttons are published");
+
+    assert!(bench.leaders.step_commander(id, 1), "stepping commander cycles back to the army general");
+    let wanted_back = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    assert_eq!(wanted_back.len(), 1);
+    assert_eq!(wanted_back[0].subject.as_str(), "101");
+    assert!(bench.leaders.loaded(id, wanted_back[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 25))));
+    bench.sync(Some(&rec), &pages);
+    let windows = bench.leaders.access(&bench.details, 1.0);
+    assert_eq!(windows[0].title, "Varo Quill");
+    let node_names: Vec<&str> = windows[0].nodes.iter().map(|n| n.name.as_str()).collect();
+    assert!(node_names.contains(&"Planning") && node_names.contains(&"Logistics"), "switching back to a general restores army skill labels: {node_names:?}");
+}
+
+#[test]
+fn pin_as_widget_succeeds_with_valid_history_for_following_and_pinned_states() {
+    let rec = recording_with_gap();
+    let branch = &rec.branches[0];
+    let (mut pages, generals_id) = army_pages();
+    let from = Origin::Widget { placement: generals_id, key: 1 };
+    let bound = shown();
+
+    let follow_plan = plan_pin("101", true, 25, from, Some(&bound), Some((&rec, branch)), &pages).expect("valid following history pins");
+    assert_eq!(follow_plan.view, ViewRef { kind: "general-career".into(), view: "timeline".into() });
+    assert_eq!(follow_plan.leader, "101");
+    assert_eq!(follow_plan.time, TimeMode::Follow);
+
+    let next_id = fresh_placement(pages.placements());
+    let effects = pages.step(PagesEvent::AddBelow { source: follow_plan.source, view: follow_plan.view.clone() }).effects();
+    assert!(matches!(effects[..], [PagesEffect::Save(_)]));
+    let added = pages.placement(next_id).expect("new placement added below generals").clone();
+    let configured = configure_pinned(&added, &follow_plan);
+    let changed = pages.step(PagesEvent::Change(next_id, Change::Settings(configured))).effects();
+    assert!(matches!(changed[..], [PagesEffect::Save(_)]));
+    let saved = pages.placement(next_id).unwrap();
+    assert_eq!(saved.options.get("leader"), Some(&OptionValue::Row(Some("101".into()))));
+    assert_eq!(saved.time, TimeMode::Follow);
+
+    let pinned_plan = plan_pin("202", false, 60, from, Some(&bound), Some((&rec, branch)), &pages).expect("valid pinned hour pins full history up to hour");
+    assert_eq!(pinned_plan.time, TimeMode::Range { from: 0, to: 60 });
+    let pinned_id = fresh_placement(pages.placements());
+    pages.step(PagesEvent::AddBelow { source: pinned_plan.source, view: pinned_plan.view.clone() });
+    let added_pinned = pages.placement(pinned_id).unwrap().clone();
+    let configured_pinned = configure_pinned(&added_pinned, &pinned_plan);
+    assert!(pages.step(PagesEvent::Change(pinned_id, Change::Settings(configured_pinned))).applied());
+    let saved_pinned = pages.placement(pinned_id).unwrap();
+    assert_eq!(saved_pinned.options.get("leader"), Some(&OptionValue::Row(Some("202".into()))));
+    assert_eq!(saved_pinned.time, TimeMode::Range { from: 0, to: 60 });
+}
+
+#[test]
+fn pin_as_widget_refuses_by_name_without_a_valid_history() {
+    let rec = recording_with_gap();
+    let branch = &rec.branches[0];
+    let (pages, generals_id) = army_pages();
+    let from = Origin::Widget { placement: generals_id, key: 1 };
+    let bound = shown();
+
+    assert_eq!(plan_pin("101", false, 25, from, Some(&bound), None, &pages).unwrap_err(), PIN_NO_CAMPAIGN);
+
+    let other_branch = Shown { branch: 9, ..bound.clone() };
+    assert_eq!(plan_pin("101", false, 25, from, Some(&other_branch), Some((&rec, branch)), &pages).unwrap_err(), PIN_HISTORY_CHANGED);
+
+    assert_eq!(plan_pin("101", false, 45, from, Some(&bound), Some((&rec, branch)), &pages).unwrap_err(), PIN_UNRECORDED_TIME, "an hour inside a recording gap cannot be pinned");
+    assert_eq!(plan_pin("101", true, 45, from, Some(&bound), Some((&rec, branch)), &pages).unwrap_err(), PIN_UNRECORDED_TIME, "following at a gap hour also refuses pin by name");
+
+    assert_eq!(plan_pin("101", false, 150, from, Some(&bound), Some((&rec, branch)), &pages).unwrap_err(), PIN_OUTSIDE_HISTORY);
+    assert_eq!(plan_pin("101", false, -1, from, Some(&bound), Some((&rec, branch)), &pages).unwrap_err(), PIN_OUTSIDE_HISTORY);
+
+    assert_eq!(plan_pin("101", false, 25, Origin::Widget { placement: PlacementId(999), key: 1 }, Some(&bound), Some((&rec, branch)), &pages).unwrap_err(), PIN_NO_WIDGET);
+    assert_eq!(plan_pin("101", false, 25, Origin::Chrome, Some(&bound), Some((&rec, branch)), &pages).unwrap_err(), PIN_NOT_FROM_WIDGET);
+    assert_eq!(plan_pin("not-a-number", false, 25, from, Some(&bound), Some((&rec, branch)), &pages).unwrap_err(), PIN_NO_REFERENCE);
+
+    let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
+    let id = bench.open("101", 45, generals_id, false);
+    let wanted = bench.leaders.follow(&bench.details, Some(45), &mut bench.renderer);
+    bench.leaders.loaded(id, wanted[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 45)));
+    bench.sync(Some(&rec), &pages);
+    let windows = bench.leaders.access(&bench.details, 1.0);
+    let pin_node = windows[0].nodes.iter().find(|n| n.key == leaders::key(Hit::Pin)).expect("pin button node");
+    assert!(!pin_node.actionable, "pin button is disabled on a gap hour");
+    assert_eq!(pin_node.name, format!("Can’t pin: {PIN_UNRECORDED_TIME}"));
+}
+
+#[test]
+fn follow_toggle_tracks_playback_holds_hour_when_paused_and_retains_no_colour_target() {
+    let rec = recording_with_gap();
+    let (pages, generals_id) = army_pages();
+    assert!(opens_following(Some(TimeMode::Follow), 25, false, 30));
+    assert!(!opens_following(Some(TimeMode::Pin(25)), 25, true, 30));
+
+    let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
+    let before = bench.renderer.memory();
+    let id = bench.open("101", 25, generals_id, true);
+    let w1 = bench.leaders.follow(&bench.details, Some(25), &mut bench.renderer);
+    assert_eq!(w1[0].hour, 25);
+    bench.leaders.loaded(id, w1[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 25)));
+
+    let w2 = bench.leaders.follow(&bench.details, Some(30), &mut bench.renderer);
+    assert_eq!(w2.len(), 1);
+    assert_eq!(w2[0].hour, 30, "a following dossier advances with the campaign playhead");
+    bench.leaders.loaded(id, w2[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 30)));
+
+    assert!(bench.leaders.toggle_follow(id, Some(30)));
+    assert!(!bench.leaders.get(id).unwrap().following);
+    let w3 = bench.leaders.follow(&bench.details, Some(60), &mut bench.renderer);
+    assert!(w3.is_empty(), "a paused dossier holds its hour as the campaign moves on");
+    assert_eq!(bench.leaders.get(id).unwrap().hour, 30);
+
+    bench.sync(Some(&rec), &pages);
+    let census = bench.leaders.census();
+    assert_eq!((census.windows, census.targets), (1, 0), "dossier draws in the shared page renderer with zero retained targets");
+    let after = bench.renderer.memory();
+    assert_eq!(after.gpu.glyph_atlas, before.gpu.glyph_atlas);
+    assert_eq!(after.gpu.art_atlas, before.gpu.art_atlas);
+
+    let rect = bench.details.window(id).unwrap().rect;
+    assert_eq!(bench.leaders.at(&bench.details, [rect.x + 12.0, rect.y + 12.0]).map(|(_, _, h)| h), Some(Hit::Title));
+    assert_eq!(bench.leaders.at(&bench.details, [rect.right() - 12.0, rect.y + 12.0]).map(|(_, _, h)| h), Some(Hit::Close));
+}

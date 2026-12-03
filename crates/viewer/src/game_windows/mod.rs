@@ -4,11 +4,9 @@ use content_reader_image::dds;
 use content_reader_image::native::Decode;
 use content_reader_layers::ResolvedLayers;
 use content_reader_localisation::localisation::{self, Localisation, Piece, pieces};
-use dashboard_base::Source;
-use replay::campaign::SeekResult;
+use replay::campaign::{Replay, SeekResult};
 use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
-use dashboard_core::config::Config;
 use eframe::wgpu;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -34,7 +32,7 @@ use viewer_native_gui::{
         lifecycle::{Instance, Tick},
     },
     native_resources::GuiResources,
-    sprites::{Batch, IconTextures, SpritePass, SpriteSheet},
+    sprites::{Batch, IconTextures, Quad, SpritePass, SpriteSheet},
 };
 
 #[cfg(test)]
@@ -42,8 +40,13 @@ mod tests;
 
 mod compose;
 pub mod equipment_designer;
+pub mod facts;
 pub mod industrial_organisation;
 pub mod intelligence_agency;
+mod panel;
+
+pub use facts::{Art, Asked, Facts, View, Window};
+pub use panel::{Panel, PanelBytes};
 
 pub const SETTLE_TICK: Tick = Tick {
     time: 10.0,
@@ -54,13 +57,15 @@ pub const STEADY_TICK: Tick = Tick {
     dt: 0.0,
 };
 pub const DEFAULT_VIEWPORT: [u32; 2] = [2752, 1152];
-const MAX_CACHED_WINDOWS: usize = 8;
-const MAX_DYNAMIC_WINDOW_IMAGES: usize = 64;
-const MAX_CACHED_RENDERS: usize = 16;
+pub const WINDOW_BYTES: u64 = 128 * 1024 * 1024;
+pub const DYNAMIC_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+pub const RENDER_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DECODED_FRAMES: usize = 4;
 const MAX_SURFACE_DIM: u32 = 4096;
 const NO_COUNTRIES: &str =
     "a flag's country is unknown: the hour's countries (CountryAppearance) are not recorded";
+const BITMAP_FORMAT: &str =
+    "A game window bitmap is drawn only in the viewer's output format; this renderer draws into the app's frame.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameWindowError {
@@ -245,15 +250,17 @@ impl WindowCacheKey {
 }
 
 pub struct WindowCache<V> {
-    capacity: usize,
-    entries: HashMap<WindowCacheKey, V>,
+    budget: u64,
+    held: u64,
+    entries: HashMap<WindowCacheKey, (V, u64)>,
     order: VecDeque<WindowCacheKey>,
 }
 
 impl<V> WindowCache<V> {
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(budget: u64) -> Self {
         Self {
-            capacity: capacity.max(1),
+            budget,
+            held: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
         }
@@ -264,26 +271,42 @@ impl<V> WindowCache<V> {
             return None;
         }
         self.touch(key);
-        self.entries.get_mut(key)
+        self.entries.get_mut(key).map(|(value, _)| value)
     }
 
-    pub fn insert(&mut self, key: WindowCacheKey, value: V) -> Vec<V> {
+    pub fn insert(&mut self, key: WindowCacheKey, value: V, bytes: u64) -> Vec<V> {
         let mut evicted = Vec::new();
-        if let Some(previous) = self.entries.insert(key.clone(), value) {
+        self.held += bytes;
+        if let Some((previous, weight)) = self.entries.insert(key.clone(), (value, bytes)) {
+            self.held -= weight;
             evicted.push(previous);
             self.touch(&key);
-            return evicted;
+        } else {
+            self.order.push_back(key.clone());
         }
-        while self.entries.len() > self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                if let Some(removed) = self.entries.remove(&oldest) {
-                    evicted.push(removed);
-                }
-            } else {
-                break;
+        evicted.extend(self.shed(&key));
+        evicted
+    }
+
+    pub fn reweigh(&mut self, key: &WindowCacheKey, bytes: u64) -> Vec<V> {
+        let Some((_, weight)) = self.entries.get_mut(key) else {
+            return Vec::new();
+        };
+        self.held = self.held - *weight + bytes;
+        *weight = bytes;
+        self.shed(key)
+    }
+
+    fn shed(&mut self, keep: &WindowCacheKey) -> Vec<V> {
+        let mut evicted = Vec::new();
+        while self.held > self.budget {
+            let Some(at) = self.order.iter().position(|held| held != keep) else { break };
+            let Some(oldest) = self.order.remove(at) else { break };
+            if let Some((removed, weight)) = self.entries.remove(&oldest) {
+                self.held -= weight;
+                evicted.push(removed);
             }
         }
-        self.order.push_back(key);
         evicted
     }
 
@@ -291,7 +314,9 @@ impl<V> WindowCache<V> {
         if let Some(position) = self.order.iter().position(|existing| existing == key) {
             self.order.remove(position);
         }
-        self.entries.remove(key)
+        let (value, weight) = self.entries.remove(key)?;
+        self.held -= weight;
+        Some(value)
     }
 
     pub fn evict_source(&mut self, source_id: &str) -> Vec<V> {
@@ -302,14 +327,28 @@ impl<V> WindowCache<V> {
             .cloned()
             .collect();
         self.order.retain(|key| key.source_id != source_id);
-        keys.into_iter()
-            .filter_map(|key| self.entries.remove(&key))
-            .collect()
+        let mut out = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some((value, weight)) = self.entries.remove(&key) {
+                self.held -= weight;
+                out.push(value);
+            }
+        }
+        out
     }
 
     pub fn clear(&mut self) -> Vec<V> {
         self.order.clear();
-        self.entries.drain().map(|(_, value)| value).collect()
+        self.held = 0;
+        self.entries.drain().map(|(_, (value, _))| value).collect()
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.held
+    }
+
+    pub fn budget(&self) -> u64 {
+        self.budget
     }
 
     pub fn drop_unused_interfaces<I>(
@@ -350,6 +389,7 @@ pub struct GpuContext {
     device: wgpu::Device,
     queue: wgpu::Queue,
     arena: shader_pipeline::gpu::Arena,
+    format: wgpu::TextureFormat,
 }
 
 impl GpuContext {
@@ -366,21 +406,25 @@ impl GpuContext {
                 ))
             },
         )?;
-        let arena = shader_pipeline::gpu::Arena::new(&device);
-        Ok(Self {
-            device,
-            queue,
-            arena,
-        })
+        Ok(Self::in_frame(device, queue, OUTPUT_FORMAT))
     }
 
     pub fn from_device(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self::in_frame(device, queue, OUTPUT_FORMAT)
+    }
+
+    pub fn in_frame(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let arena = shader_pipeline::gpu::Arena::new(&device);
         Self {
             device,
             queue,
             arena,
+            format,
         }
+    }
+
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -593,7 +637,7 @@ pub struct CachedWindow {
     map_size: [u32; 2],
     decode: Decode,
     base_assets: Assets,
-    base_image_count: usize,
+    base_bytes: u64,
     dirty_textures: bool,
 }
 
@@ -645,7 +689,6 @@ impl CachedWindow {
         gui.load(art_layers, &base_assets, &mut images).map_err(|error| {
             GameWindowError::failed(format!("Could not load assets for '{window_name}': {error}"))
         })?;
-        let base_image_count = images.len();
         if !extra_assets.sprites.is_empty()
             || !extra_assets.fonts.is_empty()
             || !extra_assets.textures.is_empty()
@@ -664,7 +707,7 @@ impl CachedWindow {
         })?;
         let lazy = LazyTextures::new();
         let mut pass =
-            SpritePass::new(&gpu.device, &gpu.queue, &textures, &lazy, OUTPUT_FORMAT).map_err(
+            SpritePass::new(&gpu.device, &gpu.queue, &textures, &lazy, gpu.format).map_err(
                 |error| {
                     GameWindowError::failed(format!(
                         "Could not prepare renderer for '{window_name}': {error}"
@@ -673,6 +716,7 @@ impl CachedWindow {
             )?;
         pass.set_layer(true);
         pass.warm(&gpu.device, gui.effects());
+        let base_bytes = textures.resident_bytes();
         Ok(Self {
             guis,
             gui,
@@ -689,9 +733,13 @@ impl CachedWindow {
             map_size,
             decode,
             base_assets,
-            base_image_count,
+            base_bytes,
             dirty_textures: false,
         })
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.textures.resident_bytes() + self.pass.held_bytes()
     }
 
     pub fn ensure_assets(
@@ -712,7 +760,12 @@ impl CachedWindow {
         if !self.dirty_textures {
             return Ok(());
         }
-        if self.images.len() > self.base_image_count.saturating_add(MAX_DYNAMIC_WINDOW_IMAGES) {
+        let textures =
+            IconTextures::from_sources(&gpu.device, &gpu.queue, &self.images).map_err(|error| {
+                GameWindowError::failed(format!("Could not upload extra window textures: {error}"))
+            })?;
+        if textures.resident_bytes() > self.base_bytes.saturating_add(DYNAMIC_IMAGE_BYTES) {
+            drop(textures);
             let mut fresh = GuiResources::new(
                 Arc::clone(&self.registry),
                 &self.font_language,
@@ -731,7 +784,6 @@ impl CachedWindow {
                         self.window_name
                     ))
                 })?;
-            let new_base_count = rebuilt.len();
             fresh
                 .load(art_layers, extra, &mut rebuilt)
                 .map_err(|error| {
@@ -750,7 +802,7 @@ impl CachedWindow {
                 &gpu.queue,
                 &textures,
                 &self.lazy,
-                OUTPUT_FORMAT,
+                gpu.format,
             )
             .map_err(|error| {
                 GameWindowError::failed(format!(
@@ -761,22 +813,18 @@ impl CachedWindow {
             pass.warm(&gpu.device, fresh.effects());
             self.gui = fresh;
             self.images = rebuilt;
-            self.base_image_count = new_base_count;
+            self.base_bytes = textures.resident_bytes();
             self.textures = textures;
             self.pass = pass;
             self.dirty_textures = false;
             return Ok(());
         }
-        let textures =
-            IconTextures::from_sources(&gpu.device, &gpu.queue, &self.images).map_err(|error| {
-                GameWindowError::failed(format!("Could not upload extra window textures: {error}"))
-            })?;
         let mut pass = SpritePass::new(
             &gpu.device,
             &gpu.queue,
             &textures,
             &self.lazy,
-            OUTPUT_FORMAT,
+            gpu.format,
         )
         .map_err(|error| {
             GameWindowError::failed(format!(
@@ -1421,49 +1469,27 @@ pub fn render_composed_layout_offscreen(
     render_layout_offscreen(gpu, pass, &merged, sheets, scale)
 }
 
-pub fn render_layout_offscreen(
-    gpu: &GpuContext,
-    pass: &mut SpritePass,
-    layout: &Layout,
-    sheets: &dyn Sheets,
-    scale: f32,
-) -> Result<OffscreenOutput, GameWindowError> {
+pub fn compose_batch(layout: &Layout, sheets: &dyn Sheets) -> Result<(Batch, [i32; 4]), GameWindowError> {
     if layout.parts.is_empty() {
         return Err(empty_art_refusal(layout));
     }
     let mut probe = Batch::default();
     native_gui::draw(layout, [0, 0], sheets, &mut probe)
         .map_err(|refusal| GameWindowError::failed(format!("Could not draw game window: {refusal}")))?;
-    let Some([min_x, min_y, width, height]) = batch_bounds(&probe) else {
+    let Some(extent @ [min_x, min_y, _, _]) = batch_bounds(&probe) else {
         return Err(empty_art_refusal(layout));
     };
-    let batch = if min_x == 0 && min_y == 0 {
-        probe
-    } else {
-        let mut shifted = Batch::default();
-        native_gui::draw(layout, [-min_x, -min_y], sheets, &mut shifted).map_err(|refusal| {
-            GameWindowError::failed(format!("Could not draw game window: {refusal}"))
-        })?;
-        shifted
-    };
-    render_batch_offscreen(
-        gpu,
-        pass,
-        &batch,
-        [width as u32, height as u32],
-        [min_x, min_y],
-        scale,
-    )
+    if min_x == 0 && min_y == 0 {
+        return Ok((probe, extent));
+    }
+    let mut shifted = Batch::default();
+    native_gui::draw(layout, [-min_x, -min_y], sheets, &mut shifted).map_err(|refusal| {
+        GameWindowError::failed(format!("Could not draw game window: {refusal}"))
+    })?;
+    Ok((shifted, extent))
 }
 
-pub(crate) fn render_batch_offscreen(
-    gpu: &GpuContext,
-    pass: &mut SpritePass,
-    batch: &Batch,
-    logical_size: [u32; 2],
-    origin: [i32; 2],
-    scale: f32,
-) -> Result<OffscreenOutput, GameWindowError> {
+pub fn surface_pixels(logical_size: [u32; 2], scale: f32) -> Result<[u32; 2], GameWindowError> {
     let scale = normalize_scale(scale);
     let pixel_w = (logical_size[0] as f32 * scale).round() as u64;
     let pixel_h = (logical_size[1] as f32 * scale).round() as u64;
@@ -1478,7 +1504,36 @@ pub(crate) fn render_batch_offscreen(
             logical_size[0], logical_size[1], scale, MAX_SURFACE_DIM, MAX_SURFACE_DIM
         )));
     }
-    let pixel_size = [pixel_w as u32, pixel_h as u32];
+    Ok([pixel_w as u32, pixel_h as u32])
+}
+
+pub fn render_layout_offscreen(
+    gpu: &GpuContext,
+    pass: &mut SpritePass,
+    layout: &Layout,
+    sheets: &dyn Sheets,
+    scale: f32,
+) -> Result<OffscreenOutput, GameWindowError> {
+    let (batch, [min_x, min_y, width, height]) = compose_batch(layout, sheets)?;
+    render_batch_offscreen(
+        gpu,
+        pass,
+        &batch,
+        [width as u32, height as u32],
+        [min_x, min_y],
+        scale,
+    )
+}
+
+pub(crate) fn render_batch_pixels(
+    gpu: &GpuContext,
+    pass: &mut SpritePass,
+    batch: &Batch,
+    logical_size: [u32; 2],
+    scale: f32,
+) -> Result<(Vec<u8>, [u32; 2]), GameWindowError> {
+    let scale = normalize_scale(scale);
+    let pixel_size = surface_pixels(logical_size, scale)?;
     pass.set_layer(true);
     pass.upload(
         &gpu.device,
@@ -1488,17 +1543,7 @@ pub(crate) fn render_batch_offscreen(
         pixel_size,
         scale,
     );
-    if !pass.native_refusals.is_empty() {
-        let reasons: Vec<String> = pass
-            .native_refusals
-            .iter()
-            .map(|(reason, count)| format!("{reason} ({count}×)"))
-            .collect();
-        return Err(GameWindowError::failed(format!(
-            "Game window GPU render refused draws: {}",
-            reasons.join("; ")
-        )));
-    }
+    refused_draws(pass)?;
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("game window offscreen"),
         size: wgpu::Extent3d {
@@ -1509,7 +1554,7 @@ pub(crate) fn render_batch_offscreen(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: OUTPUT_FORMAT,
+        format: pass.format(),
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
@@ -1524,9 +1569,40 @@ pub(crate) fn render_batch_offscreen(
     let mut submissions = pass.bake_buffers();
     submissions.push(encoder.finish());
     gpu.queue.submit(submissions);
-    let mut rgba = read_texture(&gpu.device, &gpu.queue, &target, 4).map_err(|error| {
+    let rgba = read_texture(&gpu.device, &gpu.queue, &target, 4).map_err(|error| {
         GameWindowError::failed(format!("Could not read back rendered game window: {error}"))
     })?;
+    Ok((rgba, pixel_size))
+}
+
+pub(crate) fn refused_draws(pass: &SpritePass) -> Result<(), GameWindowError> {
+    if pass.native_refusals.is_empty() {
+        return Ok(());
+    }
+    let reasons: Vec<String> = pass
+        .native_refusals
+        .iter()
+        .map(|(reason, count)| format!("{reason} ({count}×)"))
+        .collect();
+    Err(GameWindowError::failed(format!(
+        "Game window GPU render refused draws: {}",
+        reasons.join("; ")
+    )))
+}
+
+pub(crate) fn render_batch_offscreen(
+    gpu: &GpuContext,
+    pass: &mut SpritePass,
+    batch: &Batch,
+    logical_size: [u32; 2],
+    origin: [i32; 2],
+    scale: f32,
+) -> Result<OffscreenOutput, GameWindowError> {
+    let scale = normalize_scale(scale);
+    if pass.format() != OUTPUT_FORMAT {
+        return Err(GameWindowError::refused(BITMAP_FORMAT));
+    }
+    let (mut rgba, pixel_size) = render_batch_pixels(gpu, pass, batch, logical_size, scale)?;
     unpremultiply_rgba(&mut rgba);
     let (rgba, logical_size, pixel_size, origin) =
         trim_transparent_edges(rgba, pixel_size, origin, scale)?;
@@ -1895,15 +1971,21 @@ fn frame_fingerprint(
 }
 
 struct RenderFrameCache {
-    capacity: usize,
+    budget: u64,
+    held: u64,
     entries: HashMap<RenderFrameKey, GameWindowRender>,
     order: VecDeque<RenderFrameKey>,
 }
 
+fn render_bytes(render: &GameWindowRender) -> u64 {
+    render.png_base64.len().max(1) as u64
+}
+
 impl RenderFrameCache {
-    fn new(capacity: usize) -> Self {
+    fn new(budget: u64) -> Self {
         Self {
-            capacity: capacity.max(1),
+            budget,
+            held: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
         }
@@ -1923,28 +2005,49 @@ impl RenderFrameCache {
     }
 
     fn insert(&mut self, key: RenderFrameKey, value: GameWindowRender) {
-        self.entries.insert(key.clone(), value);
+        self.held += render_bytes(&value);
+        if let Some(previous) = self.entries.insert(key.clone(), value) {
+            self.held -= render_bytes(&previous);
+        }
         self.touch(&key);
-        while self.entries.len() > self.capacity {
+        while self.held > self.budget && self.order.len() > 1 {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            self.entries.remove(&oldest);
+            self.forget(&oldest);
         }
+    }
+
+    fn forget(&mut self, key: &RenderFrameKey) {
+        if let Some(removed) = self.entries.remove(key) {
+            self.held -= render_bytes(&removed);
+        }
+    }
+
+    fn remove(&mut self, key: &RenderFrameKey) {
+        self.order.retain(|entry| entry != key);
+        self.forget(key);
     }
 
     fn len(&self) -> usize {
         self.entries.len()
     }
 
+    fn bytes(&self) -> u64 {
+        self.held
+    }
+
     fn evict_source(&mut self, source_id: &str) {
-        self.order.retain(|key| key.window.source_id != source_id);
-        self.entries.retain(|key, _| key.window.source_id != source_id);
+        let gone: Vec<RenderFrameKey> = self.order.iter().filter(|key| key.window.source_id == source_id).cloned().collect();
+        for key in gone {
+            self.remove(&key);
+        }
     }
 
     fn clear(&mut self) {
         self.order.clear();
         self.entries.clear();
+        self.held = 0;
     }
 }
 
@@ -1998,6 +2101,7 @@ impl<T> DecodedFrames<T> {
 struct CacheState {
     interfaces: HashMap<InterfaceCacheKey, Arc<SharedInterface>>,
     windows: WindowCache<Arc<Mutex<CachedWindow>>>,
+    art: HashMap<WindowCacheKey, usize>,
     renders: RenderFrameCache,
     frames: DecodedFrames<DecodedFrame>,
     source_generations: HashMap<String, u64>,
@@ -2010,8 +2114,9 @@ impl Default for CacheState {
     fn default() -> Self {
         Self {
             interfaces: HashMap::new(),
-            windows: WindowCache::new(MAX_CACHED_WINDOWS),
-            renders: RenderFrameCache::new(MAX_CACHED_RENDERS),
+            windows: WindowCache::new(WINDOW_BYTES),
+            art: HashMap::new(),
+            renders: RenderFrameCache::new(RENDER_BYTES),
             frames: DecodedFrames::new(MAX_DECODED_FRAMES),
             source_generations: HashMap::new(),
             global_generation: 0,
@@ -2056,6 +2161,81 @@ pub struct RenderParams<'a> {
     pub extra_warnings: Vec<String>,
     pub admitted_gen: Option<(u64, u64)>,
     pub scroll: &'a BTreeMap<String, f32>,
+}
+
+pub struct Composition {
+    pub batch: Batch,
+    pub logical_size: [u32; 2],
+    pub extent_origin: [i32; 2],
+    pub textures: IconTextures,
+    pub lazy: Arc<LazyTextures>,
+    pub effects: Vec<Arc<shader_pipeline::library::Effect>>,
+    pub title: Option<String>,
+    pub read_hour: Option<i32>,
+    pub art_from_current_install: bool,
+    pub art_label: Option<String>,
+    pub regions: Vec<GameWindowRegion>,
+    pub warnings: Vec<String>,
+    pub text: Vec<GameWindowText>,
+    pub placeholders: Vec<GameWindowPlaceholder>,
+}
+
+impl Composition {
+    pub fn cpu_bytes(&self) -> u64 {
+        let quads = self.batch.quads.len() * std::mem::size_of::<Quad>();
+        let regions = self.regions.len() * std::mem::size_of::<GameWindowRegion>();
+        let text: usize = self
+            .text
+            .iter()
+            .map(|entry| {
+                entry.path.len()
+                    + entry.label.len()
+                    + entry.value.as_ref().map_or(0, String::len)
+                    + entry.missing.as_ref().map_or(0, String::len)
+            })
+            .sum();
+        (quads + regions + text) as u64
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServiceCensus {
+    pub windows: usize,
+    pub window_bytes: u64,
+    pub render_bytes: u64,
+    pub art: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wanted {
+    Bitmap,
+    Panel,
+}
+
+enum Composed {
+    Hit(GameWindowRender, RenderFrameKey),
+    Drawn(GameWindowRender, Option<RenderFrameKey>),
+    Panel(Composition),
+}
+
+pub const ART_FROM_CURRENT_INSTALL: &str = "Artwork from current installation";
+const NO_DEVICE: &str = "The game window has no graphics device.";
+const NOT_A_BITMAP: &str = "The game window was composed for the app's frame, not as a bitmap.";
+const NOT_A_PANEL: &str = "The game window was drawn as a bitmap, not composed for the app's frame.";
+
+pub fn over_budget(window_name: &str, bytes: u64, budget: u64) -> String {
+    format!(
+        "Game window '{window_name}' needs {bytes} bytes of art, more than the {budget} bytes game windows may hold."
+    )
+}
+
+fn shift_region(region: &mut GameWindowRegion, by: [f32; 2]) {
+    region.rect[0] -= by[0];
+    region.rect[1] -= by[1];
+    if let Some(clip) = &mut region.clip {
+        clip[0] -= by[0];
+        clip[1] -= by[1];
+    }
 }
 
 struct WindowLoadRequest<'a> {
@@ -2122,6 +2302,7 @@ impl Service {
                 .filter_map(|key| cache.interfaces.remove(&key))
                 .collect();
             let windows = cache.windows.evict_source(source_id);
+            cache.art.retain(|key, _| key.source_id != source_id);
             cache.renders.evict_source(source_id);
             cache.frames.evict_source(source_id);
             (interfaces, windows)
@@ -2137,6 +2318,7 @@ impl Service {
             let interfaces: Vec<Arc<SharedInterface>> =
                 cache.interfaces.drain().map(|(_, value)| value).collect();
             let windows = cache.windows.clear();
+            cache.art.clear();
             cache.renders.clear();
             cache.frames.clear();
             (interfaces, windows)
@@ -2224,8 +2406,7 @@ impl Service {
                 return Ok(render);
             }
             if from_cache && let Some(key) = key {
-                cache.renders.order.retain(|entry| entry != key);
-                cache.renders.entries.remove(key);
+                cache.renders.remove(key);
             }
         }
         Err(GameWindowError::Cancelled)
@@ -2233,7 +2414,7 @@ impl Service {
 
     pub fn frame_at(
         &self,
-        source: &Source,
+        replay: &Replay,
         request: &GameWindowRequest,
         admitted_gen: (u64, u64),
         branch: u64,
@@ -2249,8 +2430,7 @@ impl Service {
         if let Some(frame) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).frames.get(&key) {
             return Ok(frame);
         }
-        let frame: Arc<DecodedFrame> = match source
-            .replay_ref()
+        let frame: Arc<DecodedFrame> = match replay
             .seek_selected(branch, request.hour, Some(tables))
             .map_err(|error| {
                 GameWindowError::failed(format!(
@@ -2297,6 +2477,20 @@ impl Service {
         self.generations(source_id) == expected
     }
 
+    fn with_gpu<T>(
+        &self,
+        work: impl FnOnce(&GpuContext) -> Result<T, GameWindowError>,
+    ) -> Result<T, GameWindowError> {
+        let mut guard = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(GpuContext::initialize()?);
+        }
+        match guard.as_ref() {
+            Some(gpu) => work(gpu),
+            None => Err(GameWindowError::failed(NO_DEVICE)),
+        }
+    }
+
     fn load_and_cache_window(
         &self,
         req: &WindowLoadRequest<'_>,
@@ -2305,12 +2499,7 @@ impl Service {
         let decode = Decode {
             force_pow2_textures: req.key.force_pow2_textures,
         };
-        let loaded = {
-            let mut gpu_guard = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
-            if gpu_guard.is_none() {
-                *gpu_guard = Some(GpuContext::initialize()?);
-            }
-            let gpu = gpu_guard.as_ref().expect("gpu initialized");
+        let loaded = self.with_gpu(|gpu| {
             CachedWindow::load(
                 gpu,
                 req.layers,
@@ -2318,10 +2507,16 @@ impl Service {
                 req.window_name,
                 req.extra_assets,
                 decode,
-            )?
-        };
+            )
+        })?;
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
+        }
+        let bytes = loaded.bytes();
+        let art = loaded.textures.identity();
+        let budget = self.window_budget();
+        if bytes > budget {
+            return Err(GameWindowError::refused(over_budget(req.window_name, bytes, budget)));
         }
         let wrapped = Arc::new(Mutex::new(loaded));
         let evicted = {
@@ -2335,8 +2530,10 @@ impl Service {
                 cache.global_generation,
             );
             if current_gen == req.expected_gen {
-                let windows = cache.windows.insert(req.key.clone(), Arc::clone(&wrapped));
+                let windows = cache.windows.insert(req.key.clone(), Arc::clone(&wrapped), bytes);
+                cache.art.insert(req.key.clone(), art);
                 let state = &mut *cache;
+                state.art.retain(|key, _| state.windows.entries.contains_key(key));
                 let interfaces = state
                     .windows
                     .drop_unused_interfaces(&mut state.interfaces, &req.key.interface_key());
@@ -2347,6 +2544,31 @@ impl Service {
         };
         drop(evicted);
         Ok(wrapped)
+    }
+
+    fn window_budget(&self) -> u64 {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).windows.budget()
+    }
+
+    fn reweigh_window(&self, key: &WindowCacheKey, held: &Arc<Mutex<CachedWindow>>, (bytes, art): (u64, usize)) {
+        let evicted = {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let same = cache
+                .windows
+                .entries
+                .get(key)
+                .is_some_and(|(existing, _)| Arc::ptr_eq(existing, held));
+            if same {
+                let evicted = cache.windows.reweigh(key, bytes);
+                cache.art.insert(key.clone(), art);
+                let state = &mut *cache;
+                state.art.retain(|key, _| state.windows.entries.contains_key(key));
+                evicted
+            } else {
+                Vec::new()
+            }
+        };
+        drop(evicted);
     }
 
     fn discard_poisoned_window(
@@ -2360,7 +2582,7 @@ impl Service {
                 .windows
                 .entries
                 .get(key)
-                .is_some_and(|existing| Arc::ptr_eq(existing, poisoned));
+                .is_some_and(|(existing, _)| Arc::ptr_eq(existing, poisoned));
             if same { cache.windows.remove(key) } else { None }
         };
         drop(removed);
@@ -2392,6 +2614,89 @@ impl Service {
             &S,
         ) -> Result<(), GameWindowError>,
     ) -> Result<GameWindowRender, GameWindowError> {
+        let source_id = key.source_id.clone();
+        let (composed, expected_gen) =
+            self.compose_inner(key, layers, params, cancel, Wanted::Bitmap, prepare_assets, configure_main, compose)?;
+        match composed {
+            Composed::Hit(render, frame_key) => {
+                self.finish_render(&source_id, Some(&frame_key), expected_gen, layers, render, true)
+            }
+            Composed::Drawn(render, frame_key) => {
+                self.finish_render(&source_id, frame_key.as_ref(), expected_gen, layers, render, false)
+            }
+            Composed::Panel(_) => Err(GameWindowError::failed(NOT_A_BITMAP)),
+        }
+    }
+
+    pub fn compose_from_layers<S>(
+        &self,
+        key: WindowCacheKey,
+        layers: &ResolvedLayers,
+        params: RenderParams<'_>,
+        cancel: &AtomicBool,
+        prepare_assets: impl FnOnce(&SharedInterface) -> Result<Prepared<S>, GameWindowError>,
+        configure_main: impl FnOnce(
+            &Element,
+            &native::Guis,
+            &dyn Resources,
+            &Localisation,
+            &mut Instance,
+            &mut BTreeMap<String, GameWindowTooltip>,
+            &S,
+        ),
+        compose: impl FnOnce(
+            &mut ComposedPlan,
+            &Layout,
+            &Element,
+            &native::Guis,
+            &dyn Resources,
+            &Localisation,
+            &S,
+        ) -> Result<(), GameWindowError>,
+    ) -> Result<Composition, GameWindowError> {
+        let source_id = key.source_id.clone();
+        let (composed, expected_gen) =
+            self.compose_inner(key, layers, params, cancel, Wanted::Panel, prepare_assets, configure_main, compose)?;
+        if !self.is_fresh(&source_id, expected_gen) || !layers.generation_is_current() {
+            return Err(GameWindowError::Cancelled);
+        }
+        match composed {
+            Composed::Panel(composition) => Ok(composition),
+            Composed::Hit(..) | Composed::Drawn(..) => Err(GameWindowError::failed(NOT_A_PANEL)),
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one composition pipeline shared by the bitmap and the in-frame paths: its inputs, the three window hooks and which output is wanted"
+    )]
+    fn compose_inner<S>(
+        &self,
+        key: WindowCacheKey,
+        layers: &ResolvedLayers,
+        params: RenderParams<'_>,
+        cancel: &AtomicBool,
+        wanted: Wanted,
+        prepare_assets: impl FnOnce(&SharedInterface) -> Result<Prepared<S>, GameWindowError>,
+        configure_main: impl FnOnce(
+            &Element,
+            &native::Guis,
+            &dyn Resources,
+            &Localisation,
+            &mut Instance,
+            &mut BTreeMap<String, GameWindowTooltip>,
+            &S,
+        ),
+        compose: impl FnOnce(
+            &mut ComposedPlan,
+            &Layout,
+            &Element,
+            &native::Guis,
+            &dyn Resources,
+            &Localisation,
+            &S,
+        ) -> Result<(), GameWindowError>,
+    ) -> Result<(Composed, (u64, u64)), GameWindowError> {
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
         }
@@ -2469,7 +2774,7 @@ impl Service {
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
         }
-        let frame_key = fingerprint.map(|window| RenderFrameKey {
+        let frame_key = fingerprint.filter(|_| wanted == Wanted::Bitmap).map(|window| RenderFrameKey {
             window: key.clone(),
             scale_bits: normalize_scale(scale).to_bits(),
             fingerprint: frame_fingerprint(
@@ -2483,7 +2788,7 @@ impl Service {
         if let Some(frame_key) = &frame_key
             && let Some(hit) = self.cached_render(frame_key, expected_gen)
         {
-            return self.finish_render(&key.source_id, Some(frame_key), expected_gen, layers, hit, true);
+            return Ok((Composed::Hit(hit, frame_key.clone()), expected_gen));
         }
 
         let load_req = WindowLoadRequest {
@@ -2505,351 +2810,251 @@ impl Service {
             (DEFAULT_VIEWPORT[1] as f32 * scale).round() as i32,
         ];
 
-        let (output, regions, warnings, title, effective_read_hour, effective_art_label, text, placeholders) = {
-            let reloaded_entry: Option<Arc<Mutex<CachedWindow>>>;
-            let mut cached = match window_entry.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => {
-                    drop(poisoned);
-                    self.discard_poisoned_window(&key, &window_entry);
-                    reloaded_entry = Some(self.load_and_cache_window(&load_req, cancel)?);
-                    reloaded_entry
-                        .as_ref()
-                        .expect("reloaded window entry")
-                        .lock()
-                        .map_err(|_| {
-                            GameWindowError::failed(
-                                "Game window renderer state became poisoned after reload.",
-                            )
-                        })?
-                }
-            };
-            if !extra_assets.sprites.is_empty()
-                || !extra_assets.fonts.is_empty()
-                || !extra_assets.textures.is_empty()
-            {
-                let mut gpu_guard = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
-                if gpu_guard.is_none() {
-                    *gpu_guard = Some(GpuContext::initialize()?);
-                }
-                let gpu = gpu_guard.as_ref().expect("gpu initialized");
-                cached.ensure_assets(gpu, layers, &extra_assets)?;
+        let reloaded_entry: Arc<Mutex<CachedWindow>>;
+        let mut cached = match window_entry.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                drop(poisoned);
+                self.discard_poisoned_window(&key, &window_entry);
+                reloaded_entry = self.load_and_cache_window(&load_req, cancel)?;
+                reloaded_entry.lock().map_err(|_| {
+                    GameWindowError::failed(
+                        "Game window renderer state became poisoned after reload.",
+                    )
+                })?
             }
-            if cancel.load(Ordering::SeqCst) {
-                return Err(GameWindowError::Cancelled);
-            }
-            let guis = Arc::clone(&cached.guis);
-            let root = guis
-                .template(window_name.as_bytes())
-                .ok_or_else(|| GameWindowError::refused(missing_window_refusal(window_name)))?;
-            let assets = cached.gui_assets(physical_viewport);
-            let mut instance = Instance::construct(
-                root,
-                DEFAULT_VIEWPORT.map(|value| value as i32),
-                &assets,
-            )
-            .map_err(GameWindowError::failed)?;
-            instance.set_size_cornered_buttons(true);
-            instance
-                .gui_show(root, root)
-                .map_err(GameWindowError::failed)?;
-            let mut main_tooltips = tooltip_overrides.clone();
-            configure_main(
-                root,
-                cached.guis.as_ref(),
-                &assets,
-                cached.localisation.as_ref(),
-                &mut instance,
-                &mut main_tooltips,
-                &state,
-            );
-            instance
-                .tick(root, &assets, SETTLE_TICK)
-                .map_err(GameWindowError::failed)?;
-            instance
-                .tick(root, &assets, STEADY_TICK)
-                .map_err(GameWindowError::failed)?;
-            let mut layout = instance
-                .layout_with_regions(root, &assets, None, true)
-                .map_err(|refusals| GameWindowError::failed(format_refusals(&refusals)))?
-                .ok_or_else(|| {
-                    GameWindowError::refused(format!(
-                        "Game window '{window_name}' did not produce a layout."
-                    ))
-                })?;
-            let mut plan = ComposedPlan::scrolled(scroll.clone());
-            compose(
-                &mut plan,
-                &layout,
-                root,
-                cached.guis.as_ref(),
-                &assets,
-                cached.localisation.as_ref(),
-                &state,
-            )?;
-            let mut scrollbars = std::mem::take(&mut plan.scrollbars);
-            plan.sub_windows.append(&mut scrollbars);
-            let mut placeholders = plan.place_placeholders(&mut layout);
-            if cancel.load(Ordering::SeqCst) {
-                return Err(GameWindowError::Cancelled);
-            }
-            let output = {
-                let mut gpu_guard = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
-                if gpu_guard.is_none() {
-                    *gpu_guard = Some(GpuContext::initialize()?);
-                }
-                let gpu = gpu_guard.as_ref().expect("gpu initialized");
-                let CachedWindow {
-                    guis,
-                    gui,
-                    localisation,
-                    pass,
-                    ..
-                } = &mut *cached;
-                let draw_assets = WindowGuiAssets {
-                    gui,
-                    guis,
-                    localisation,
-                    physical_viewport: Some(physical_viewport),
-                };
-                if plan.sub_windows.is_empty() {
-                    render_layout_offscreen(gpu, pass, &layout, &draw_assets, scale)?
-                } else {
-                    render_composed_layout_offscreen(
-                        gpu,
-                        pass,
-                        &layout,
-                        &plan.sub_windows,
-                        &draw_assets,
-                        scale,
-                    )?
-                }
-            };
-            let assets = cached.gui_assets(physical_viewport);
-            let main_regions = regions_from_layout(
-                &[root],
-                &layout.regions,
-                output.origin,
-                &assets,
-                cached.localisation.as_ref(),
-                &RegionActions { close_paths, tooltips: &main_tooltips, views: &plan.view_links },
-            );
-            let sub_region_groups: Vec<(usize, Vec<GameWindowRegion>)> = plan
-                .sub_windows
-                .iter()
-                .map(|sub| {
-                    let sub_roots: Vec<&Element> = cached
-                        .guis
-                        .template(sub.root_window.as_bytes())
-                        .into_iter()
-                        .collect();
-                    let sub_close: Vec<&str> =
-                        sub.close_paths.iter().map(String::as_str).collect();
-                    let mut sub_regions = regions_from_layout(
-                        &sub_roots,
-                        &sub.regions,
-                        output.origin,
-                        &assets,
-                        cached.localisation.as_ref(),
-                        &RegionActions { close_paths: &sub_close, tooltips: &sub.tooltip_overrides, views: &BTreeMap::new() },
-                    );
-                    if !sub.path_prefix.is_empty() {
-                        for region in &mut sub_regions {
-                            region.path = format!("{}{}", sub.path_prefix, region.path);
-                        }
-                    }
-                    (sub.before_part, sub_regions)
-                })
-                .collect();
-            let part_paths: Vec<&str> = layout.parts.iter().map(|part| part.path.as_str()).collect();
-            let mut regions = paint_ordered_regions(&part_paths, main_regions, sub_region_groups);
-            for mut region in plan.extra_regions {
-                region.rect[0] -= output.origin[0];
-                region.rect[1] -= output.origin[1];
-                if let Some(clip) = &mut region.clip {
-                    clip[0] -= output.origin[0];
-                    clip[1] -= output.origin[1];
-                }
-                regions.push(region);
-            }
-            for placeholder in &mut placeholders {
-                placeholder.rect[0] -= output.origin[0];
-                placeholder.rect[1] -= output.origin[1];
-            }
-            let mut warnings = extra_warnings;
-            warnings.extend(cached.warnings.iter().cloned());
-            warnings.extend(plan.warnings);
-            for diagnostic in &layout.diagnostics {
-                warnings.push(format!(
-                    "{window_name} ({}): {}",
-                    diagnostic.path, diagnostic.detail
-                ));
-            }
-            for sub in &plan.sub_windows {
-                for diagnostic in &sub.diagnostics {
-                    warnings.push(format!(
-                        "{} ({}): {}",
-                        sub.root_window, diagnostic.path, diagnostic.detail
-                    ));
-                }
-            }
-            (
-                output,
-                regions,
-                warnings,
-                plan.title,
-                plan.read_hour.or(read_hour),
-                plan.art_label,
-                plan.text,
-                placeholders,
-            )
         };
-
+        if !extra_assets.sprites.is_empty()
+            || !extra_assets.fonts.is_empty()
+            || !extra_assets.textures.is_empty()
+        {
+            let before = (cached.bytes(), cached.textures.identity());
+            self.with_gpu(|gpu| cached.ensure_assets(gpu, layers, &extra_assets))?;
+            let after = (cached.bytes(), cached.textures.identity());
+            if after != before {
+                self.reweigh_window(&key, &window_entry, after);
+            }
+        }
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
         }
-        if !self.is_fresh(&key.source_id, expected_gen) {
+        let guis = Arc::clone(&cached.guis);
+        let root = guis
+            .template(window_name.as_bytes())
+            .ok_or_else(|| GameWindowError::refused(missing_window_refusal(window_name)))?;
+        let assets = cached.gui_assets(physical_viewport);
+        let mut instance = Instance::construct(
+            root,
+            DEFAULT_VIEWPORT.map(|value| value as i32),
+            &assets,
+        )
+        .map_err(GameWindowError::failed)?;
+        instance.set_size_cornered_buttons(true);
+        instance
+            .gui_show(root, root)
+            .map_err(GameWindowError::failed)?;
+        let mut main_tooltips = tooltip_overrides.clone();
+        configure_main(
+            root,
+            cached.guis.as_ref(),
+            &assets,
+            cached.localisation.as_ref(),
+            &mut instance,
+            &mut main_tooltips,
+            &state,
+        );
+        instance
+            .tick(root, &assets, SETTLE_TICK)
+            .map_err(GameWindowError::failed)?;
+        instance
+            .tick(root, &assets, STEADY_TICK)
+            .map_err(GameWindowError::failed)?;
+        let mut layout = instance
+            .layout_with_regions(root, &assets, None, true)
+            .map_err(|refusals| GameWindowError::failed(format_refusals(&refusals)))?
+            .ok_or_else(|| {
+                GameWindowError::refused(format!(
+                    "Game window '{window_name}' did not produce a layout."
+                ))
+            })?;
+        let mut plan = ComposedPlan::scrolled(scroll.clone());
+        compose(
+            &mut plan,
+            &layout,
+            root,
+            cached.guis.as_ref(),
+            &assets,
+            cached.localisation.as_ref(),
+            &state,
+        )?;
+        let mut scrollbars = std::mem::take(&mut plan.scrollbars);
+        plan.sub_windows.append(&mut scrollbars);
+        let mut placeholders = plan.place_placeholders(&mut layout);
+        if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
         }
-
-        let render = GameWindowRender {
-            title,
-            png_base64: encode_base64(&output.png),
-            logical_size: output.logical_size,
-            pixel_size: output.pixel_size,
-            scale,
-            read_hour: effective_read_hour,
+        let (batch, [min_x, min_y, width, height]) = {
+            let draw_assets = cached.gui_assets(physical_viewport);
+            if plan.sub_windows.is_empty() {
+                compose_batch(&layout, &draw_assets)?
+            } else {
+                compose_batch(&merge_composed_layout(&layout, &plan.sub_windows), &draw_assets)?
+            }
+        };
+        let logical_size = [width as u32, height as u32];
+        let extent_origin = [min_x as f32, min_y as f32];
+        let assets = cached.gui_assets(physical_viewport);
+        let main_regions = regions_from_layout(
+            &[root],
+            &layout.regions,
+            extent_origin,
+            &assets,
+            cached.localisation.as_ref(),
+            &RegionActions { close_paths, tooltips: &main_tooltips, views: &plan.view_links },
+        );
+        let sub_region_groups: Vec<(usize, Vec<GameWindowRegion>)> = plan
+            .sub_windows
+            .iter()
+            .map(|sub| {
+                let sub_roots: Vec<&Element> = cached
+                    .guis
+                    .template(sub.root_window.as_bytes())
+                    .into_iter()
+                    .collect();
+                let sub_close: Vec<&str> =
+                    sub.close_paths.iter().map(String::as_str).collect();
+                let mut sub_regions = regions_from_layout(
+                    &sub_roots,
+                    &sub.regions,
+                    extent_origin,
+                    &assets,
+                    cached.localisation.as_ref(),
+                    &RegionActions { close_paths: &sub_close, tooltips: &sub.tooltip_overrides, views: &BTreeMap::new() },
+                );
+                if !sub.path_prefix.is_empty() {
+                    for region in &mut sub_regions {
+                        region.path = format!("{}{}", sub.path_prefix, region.path);
+                    }
+                }
+                (sub.before_part, sub_regions)
+            })
+            .collect();
+        let part_paths: Vec<&str> = layout.parts.iter().map(|part| part.path.as_str()).collect();
+        let mut regions = paint_ordered_regions(&part_paths, main_regions, sub_region_groups);
+        for mut region in std::mem::take(&mut plan.extra_regions) {
+            shift_region(&mut region, extent_origin);
+            regions.push(region);
+        }
+        for placeholder in &mut placeholders {
+            placeholder.rect[0] -= extent_origin[0];
+            placeholder.rect[1] -= extent_origin[1];
+        }
+        let mut warnings = extra_warnings;
+        warnings.extend(cached.warnings.iter().cloned());
+        warnings.extend(std::mem::take(&mut plan.warnings));
+        for diagnostic in &layout.diagnostics {
+            warnings.push(format!(
+                "{window_name} ({}): {}",
+                diagnostic.path, diagnostic.detail
+            ));
+        }
+        for sub in &plan.sub_windows {
+            for diagnostic in &sub.diagnostics {
+                warnings.push(format!(
+                    "{} ({}): {}",
+                    sub.root_window, diagnostic.path, diagnostic.detail
+                ));
+            }
+        }
+        let art_label = plan.art_label.take().or_else(|| {
+            art_from_current_install.then(|| ART_FROM_CURRENT_INSTALL.to_owned())
+        });
+        let composition = Composition {
+            batch,
+            logical_size,
+            extent_origin: [min_x, min_y],
+            textures: cached.textures.clone(),
+            lazy: Arc::clone(&cached.lazy),
+            effects: cached.gui.effects().into_iter().collect(),
+            title: plan.title.take(),
+            read_hour: plan.read_hour.or(read_hour),
             art_from_current_install,
-            art_label: effective_art_label.or_else(|| {
-                art_from_current_install.then(|| "Artwork from current installation".to_owned())
-            }),
+            art_label,
             regions,
             warnings,
-            text,
+            text: std::mem::take(&mut plan.text),
             placeholders,
         };
-        self.finish_render(&key.source_id, frame_key.as_ref(), expected_gen, layers, render, false)
-    }
-
-    pub fn render_from_source_at_generation(
-        &self,
-        source: &Source,
-        config: &Config,
-        visual_mods: &[content_reader_layers::content::visual::Choice],
-        request: GameWindowRequest,
-        admitted_gen: (u64, u64),
-        cancel: &AtomicBool,
-    ) -> Result<GameWindowRender, GameWindowError> {
         if cancel.load(Ordering::SeqCst) {
             return Err(GameWindowError::Cancelled);
         }
-        if !self.is_fresh(&request.source_id, admitted_gen) {
-            return Err(GameWindowError::Cancelled);
-        }
-        let resolve = config.resolve_options().map_err(|error| {
-            GameWindowError::refused(format!(
-                "Could not open game or user content folders: {error}"
-            ))
-        })?;
-        let content = source.content(&resolve).map_err(|error| {
-            GameWindowError::refused(format!("Could not resolve recorded content: {error}"))
-        })?;
-        let mut layers = content.layers.clone();
-        let mut visual_revision = String::new();
-        let mut visual_warnings = Vec::new();
-        let decode = match content_reader_settings::settings::read_keys(&resolve.user_dir) {
-            Ok(keys) => keys.texture_decode(),
-            Err(error) => {
-                visual_warnings.push(format!(
-                    "settings.txt is unavailable ({error}); using default texture decode settings."
-                ));
-                Decode::default()
+        let composed = match wanted {
+            Wanted::Panel => Composed::Panel(composition),
+            Wanted::Bitmap => {
+                let output = self.with_gpu(|gpu| {
+                    render_batch_offscreen(gpu, &mut cached.pass, &composition.batch, logical_size, [min_x, min_y], scale)
+                })?;
+                let trimmed = [output.origin[0] - extent_origin[0], output.origin[1] - extent_origin[1]];
+                let Composition { mut regions, mut placeholders, title, read_hour, art_label, warnings, text, .. } = composition;
+                for region in &mut regions {
+                    shift_region(region, trimmed);
+                }
+                for placeholder in &mut placeholders {
+                    placeholder.rect[0] -= trimmed[0];
+                    placeholder.rect[1] -= trimmed[1];
+                }
+                if !self.is_fresh(&key.source_id, expected_gen) {
+                    return Err(GameWindowError::Cancelled);
+                }
+                Composed::Drawn(
+                    GameWindowRender {
+                        title,
+                        png_base64: encode_base64(&output.png),
+                        logical_size: output.logical_size,
+                        pixel_size: output.pixel_size,
+                        scale,
+                        read_hour,
+                        art_from_current_install,
+                        art_label,
+                        regions,
+                        warnings,
+                        text,
+                        placeholders,
+                    },
+                    frame_key,
+                )
             }
         };
-        if !visual_mods.is_empty() {
-            let recorded: Vec<_> = source
-                .replay_ref()
-                .identity
-                .mods
-                .iter()
-                .map(|entry| content_reader_layers::content::visual::RecordedMod {
-                    id: entry.id.clone(),
-                    name: entry.display_name.clone(),
-                })
-                .collect();
-            let plan = content_reader_layers::content::visual::apply(
-                &mut layers,
-                &resolve,
-                visual_mods,
-                &recorded,
-                cancel,
-            )
-            .map_err(|error| {
-                if cancel.load(Ordering::SeqCst) {
-                    GameWindowError::Cancelled
-                } else {
-                    GameWindowError::failed(format!("Could not apply visual mods: {error}"))
-                }
-            })?;
-            visual_revision = plan.revision;
-            visual_warnings.extend(plan.warnings);
+        Ok((composed, expected_gen))
+    }
+
+    pub fn in_frame(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        Self {
+            cache: Mutex::new(CacheState::default()),
+            gpu: Mutex::new(Some(GpuContext::in_frame(device, queue, format))),
         }
-        if !self.is_fresh(&request.source_id, admitted_gen) {
-            return Err(GameWindowError::Cancelled);
+    }
+
+    pub fn budgeted(self, window_bytes: u64) -> Self {
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.windows = WindowCache::new(window_bytes);
         }
-        let language = dashboard_base::content::recorded_language(source.replay_ref());
-        match request.kind.as_str() {
-            "equipmentDesigner" => equipment_designer::render(
-                self,
-                equipment_designer::RenderContext {
-                    source,
-                    content: &content,
-                    layers: &layers,
-                    resolve: &resolve,
-                    visual_revision: &visual_revision,
-                    language: &language,
-                    decode,
-                    admitted_gen,
-                    extra_warnings: visual_warnings,
-                },
-                request,
-                cancel,
-            ),
-            "industrialOrganisation" => industrial_organisation::render(
-                self,
-                equipment_designer::RenderContext {
-                    source,
-                    content: &content,
-                    layers: &layers,
-                    resolve: &resolve,
-                    visual_revision: &visual_revision,
-                    language: &language,
-                    decode,
-                    admitted_gen,
-                    extra_warnings: visual_warnings,
-                },
-                request,
-                cancel,
-            ),
-            "intelligenceAgency" => intelligence_agency::render(
-                self,
-                equipment_designer::RenderContext {
-                    source,
-                    content: &content,
-                    layers: &layers,
-                    resolve: &resolve,
-                    visual_revision: &visual_revision,
-                    language: &language,
-                    decode,
-                    admitted_gen,
-                    extra_warnings: visual_warnings,
-                },
-                request,
-                cancel,
-            ),
-            other => Err(GameWindowError::refused(unsupported_window_kind_refusal(
-                other,
-            ))),
+        self
+    }
+
+    pub fn census(&self) -> ServiceCensus {
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        ServiceCensus {
+            windows: cache.windows.len(),
+            window_bytes: cache.windows.bytes(),
+            render_bytes: cache.renders.bytes(),
+            art: cache
+                .windows
+                .entries
+                .keys()
+                .filter_map(|key| cache.art.get(key).copied())
+                .collect(),
         }
     }
 }
