@@ -73,3 +73,32 @@ fn a_late_hour_leaves_the_weather_layer_not_ready_and_never_shows_its_last_pictu
     assert_eq!(composer.state(0), LayerAt::Shown(HOURS as Hour - 1));
     assert_eq!(shown(&composer), today(&campaign, HOURS as Hour - 1));
 }
+
+#[test]
+fn the_weather_layer_moved_hour_by_hour_by_the_reader_s_changes_equals_a_rebuild_at_each_hour() {
+    let campaign = campaign(85, &[TableId::WeatherRegions], HOURS);
+    let tables = HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None);
+    let mut composer = Composer::new(tables, 0, vec![Box::new(Weather::new())], View::default());
+    let generation = Generation::new(0);
+    let mut rng = Rng::new(86);
+    let (mut hour, mut stepped): (Hour, u32) = (0, 0);
+    for _ in 0..300 {
+        let before = composer.hour();
+        hour = match rng.below(10) {
+            0..=6 => (hour + 1).min(HOURS as Hour - 1),
+            7 => hour,
+            8 => (hour + 2 + rng.below(20) as Hour).min(HOURS as Hour - 1),
+            _ => rng.below(u64::from(HOURS)) as Hour,
+        };
+        composer.compose(hour, &generation, None).expect("an hour on the line is composed");
+        if before.is_some_and(|before| before + 1 == hour) && composer.tables().visited().held > 0 {
+            stepped += 1;
+        }
+        assert_eq!(composer.state(0), LayerAt::Shown(hour));
+        let mut rebuilt = Composer::new(HourTables::new(campaign.reader.clone(), campaign.line.clone(), Arc::clone(&campaign.kinds), None), 0, vec![Box::new(Weather::new())], View::default());
+        rebuilt.compose(hour, &generation, None).expect("the hour is composed whole");
+        assert_eq!(shown(&composer), shown(&rebuilt), "the weather of hour {hour}, moved from {before:?}");
+        assert_eq!(shown(&composer), today(&campaign, hour), "the weather of hour {hour}");
+    }
+    assert!(stepped > 100, "the layer was moved by the reader's changes {stepped} times");
+}

@@ -1152,14 +1152,12 @@ impl Store {
     }
 
     pub(super) fn read_anew(&self) {
-        let mut kept = writing(&self.shared);
-        for kept in kept.iter_mut().flatten() {
-            kept.gap = false;
-            for held in &mut kept.views {
-                let held = mine(&mut held.made);
-                held.stamp += 1;
-                held.touched = Err(Whole::Reset);
-            }
+        anew(&mut writing(&self.shared), |_| true);
+    }
+
+    pub(super) fn read_anew_of(&self, tables: &BTreeSet<usize>) {
+        if !tables.is_empty() {
+            anew(&mut writing(&self.shared), |table| tables.contains(&table));
         }
     }
 
@@ -1445,6 +1443,18 @@ impl super::mirror::Notes for Noting<'_> {
     }
 }
 
+fn anew(kept: &mut [Option<Kept>], of: impl Fn(usize) -> bool) {
+    for (table, kept) in kept.iter_mut().enumerate() {
+        let Some(kept) = kept.as_mut().filter(|_| of(table)) else { continue };
+        kept.gap = false;
+        for held in &mut kept.views {
+            let held = mine(&mut held.made);
+            held.stamp += 1;
+            held.touched = Err(Whole::Reset);
+        }
+    }
+}
+
 fn noted_gap(kept: &mut [Option<Kept>]) {
     for kept in kept.iter_mut().flatten() {
         if kept.gap {
@@ -1597,6 +1607,7 @@ impl Drop for PlayheadStepped {
 pub struct ReaderStepped {
     tables: super::at_hour::HourTables,
     wanted: Vec<TableId>,
+    kept: Vec<Option<Kept>>,
     order: Vec<(u128, u32)>,
     epoch: u64,
     hour: Option<Hour>,
@@ -1612,8 +1623,14 @@ impl ReaderStepped {
             })
             .collect();
         tables.declare(&reads);
+        let mut kept: Vec<Option<Kept>> = (0..TABLE_COUNT).map(|_| None).collect();
+        for &table in reads.keys() {
+            let mut set = Kept::new(tables.kinds()[table].clone());
+            set.at(u64::MAX);
+            kept[table] = Some(set);
+        }
         let wanted = reads.keys().map(|&table| TableId::ALL[table]).collect();
-        Self { tables, wanted, order: Vec::new(), epoch: 0, hour: None }
+        Self { tables, wanted, kept, order: Vec::new(), epoch: 0, hour: None }
     }
 
     fn take_through(&mut self, hour: Hour, epoch: u64) -> Option<Hour> {
@@ -1621,7 +1638,19 @@ impl ReaderStepped {
             return None;
         }
         self.epoch = epoch;
-        self.hour = self.tables.read(hour, &recording::Generation::new(0), None).ok().map(|_| hour);
+        let moved = self.tables.advance(hour, &recording::Generation::new(0), None, &mut SteppedNotes { kept: &mut self.kept });
+        self.hour = match moved {
+            Ok(super::at_hour::Moved::Whole) => {
+                anew(&mut self.kept, |_| true);
+                Some(hour)
+            }
+            Ok(super::at_hour::Moved::Step { reset, .. }) => {
+                anew(&mut self.kept, |table| reset.contains(&table));
+                Some(hour)
+            }
+            Ok(super::at_hour::Moved::Same) => Some(hour),
+            Err(_) => None,
+        };
         self.hour
     }
 
@@ -1631,14 +1660,13 @@ impl ReaderStepped {
             return None;
         }
         let mut frame = DecodedFrame { branch, hour, tables: std::array::from_fn(|index| not_declared(TableId::ALL[index])), metrics: Metrics::default() };
-        let Self { tables, wanted, order, .. } = self;
+        let mut made = Made::default();
+        let Self { tables, wanted, kept, order, .. } = self;
         let mirrors = tables.mirrors();
         for &table in wanted.iter() {
             let mirror = mirrors.get(table)?;
-            let kinds = tables.kinds().get(table.index()).map_or(&[][..], Vec::as_slice);
-            let (view, _) = view::make(table, mirror, (kinds, u64::MAX), mirror.in_gap(), order);
-            let sampled = if matches!(view, TableView::Complete(_)) && !mirror.in_gap() { mirror.sampled() } else { None };
-            frame.tables[table.index()] = SharedView::from(view).with_sampled_at(sampled);
+            let set = kept[table.index()].as_ref()?;
+            frame.tables[table.index()] = set.view(table.index(), u64::MAX, Some(mirror), order, &mut made);
         }
         Some(frame)
     }
