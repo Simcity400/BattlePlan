@@ -277,8 +277,9 @@ fn a_widget_whose_family_is_not_built_shows_the_named_body() {
     pages_file(&run, &document);
     let end = run.play(script([opened(&recording)]), &[]);
     let unbuilt = end["dashboard"]["widgets"].as_array().unwrap().iter().find(|widget| widget["placement"] == 999).cloned().expect("the unbuilt placement is drawn");
-    assert_eq!(unbuilt["body"], "not-applicable");
+    assert_eq!(unbuilt["body"], "unavailable", "a family not built is a state the user acts on, never an empty or missing one");
     assert_eq!(unbuilt["reason"], app_shell::dashboard::NOT_BUILT);
+    assert!(unbuilt["semantics"].as_array().unwrap().iter().any(|node| node["name"] == app_shell::dashboard::NOT_BUILT), "and it says so in plain words: {unbuilt:#}");
 }
 
 #[test]
@@ -1602,8 +1603,9 @@ fn assigned_widget_reads_its_own_campaign() {
     let steps = script([opened(&recording), vec![frames(2), json!("settle"), frames(2), app(json!({ "Frames": { "Open": [id, "Settings"] } })), frames(3)]]);
     let end = run.play(steps, &[]);
     let shown = widget(&end, id);
-    assert_eq!(shown["body"], "not-applicable", "a widget assigned to another campaign never shows the shown campaign's figures: {shown:#}");
+    assert_eq!(shown["body"], "unavailable", "a widget assigned to another campaign never shows the shown campaign's figures: {shown:#}");
     assert_eq!(shown["reason"], app_shell::dashboard::ASSIGNED, "and says why: {shown:#}");
+    assert!(shown["semantics"].as_array().unwrap().iter().any(|node| node["name"] == app_shell::dashboard::ASSIGNED), "in plain words on the tile: {shown:#}");
     assert_eq!(shown["requests"], Value::Null, "it asks nothing of the shown campaign");
     assert!(find(&end, app_shell::arrange::READS).is_none(), "the control that saves a choice the app cannot honour is not offered");
 }

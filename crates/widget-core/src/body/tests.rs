@@ -249,13 +249,20 @@ fn each_state_carries_the_words_the_interface_shows_today() {
         assert_eq!((said.detail, said.actions), (None, Vec::new()), "{refused:?}");
     }
     let recording = std::sync::Arc::new(unheld::Unheld::default());
-    let none = {
+    let (none, unavailable) = {
         let _entered = recording.enter();
-        Body::NotApplicable {
+        let none = Body::NotApplicable {
             reason: "Estrel has no navy at this time.".into(),
         }
-        .text(&pinned)
+        .text(&pinned);
+        let unavailable = Body::Unavailable {
+            message: "This widget’s family isn’t built in the native app yet.".into(),
+        }
+        .text(&pinned);
+        (none, unavailable)
     };
+    assert_eq!(unavailable.title.as_deref(), Some("This widget’s family isn’t built in the native app yet."), "a state the user acts on keeps its plain sentence");
+    assert_eq!((unavailable.detail, unavailable.actions), (None, Vec::new()));
     assert_eq!(none.title.as_deref(), Some(NOTHING_SHOWN), "not applicable is an empty state, never missing data");
     assert_eq!((none.detail, none.actions), (None, Vec::new()));
     assert!(recording.groups().is_empty(), "an empty state reports nothing to the collector");

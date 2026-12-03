@@ -119,6 +119,9 @@ pub enum Body {
     NotApplicable {
         reason: String,
     },
+    Unavailable {
+        message: String,
+    },
     Refused {
         refusal: Refusal,
     },
@@ -365,6 +368,7 @@ kinds!(BodyKind {
     OutsideRecording => "outside-recording",
     NotRecorded => "not-recorded",
     NotApplicable => "not-applicable",
+    Unavailable => "unavailable",
     Refused => "refused",
     FailedRetry => "failed-retry",
     Empty => "empty",
@@ -386,6 +390,7 @@ impl Body {
             Body::OutsideRecording { .. } => BodyKind::OutsideRecording,
             Body::NotRecorded { .. } => BodyKind::NotRecorded,
             Body::NotApplicable { .. } => BodyKind::NotApplicable,
+            Body::Unavailable { .. } => BodyKind::Unavailable,
             Body::Refused { .. } => BodyKind::Refused,
             Body::Failed { .. } => BodyKind::FailedRetry,
             Body::Empty { .. } => BodyKind::Empty,
@@ -735,6 +740,10 @@ impl Body {
             Body::NotRecorded { reason, span } => not_recorded_text(reason, span, subject),
             Body::NotApplicable { .. } => StateText {
                 title: Some(NOTHING_SHOWN.to_owned()),
+                ..StateText::default()
+            },
+            Body::Unavailable { message } => StateText {
+                title: Some(message.clone()),
                 ..StateText::default()
             },
             Body::Refused { refusal } => data_missing(subject, Some(refusal.reason.as_str()), refusal.cause.as_ref()),

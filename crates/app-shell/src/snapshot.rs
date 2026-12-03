@@ -28,6 +28,7 @@ pub fn snapshot(shell: &Shell) -> Value {
                 "lookahead": shell.dashboard.lookahead(at),
                 "reason": body.and_then(|body| match body {
                     widget_core::Body::NotApplicable { reason } => Some(reason.clone()),
+                    widget_core::Body::Unavailable { message } => Some(message.clone()),
                     widget_core::Body::NotRecorded { reason, .. } => reason.clone(),
                     _ => None,
                 }),
