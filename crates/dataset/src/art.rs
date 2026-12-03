@@ -11,9 +11,8 @@ pub const SPRITE_PREFIX: &str = "sprite/1/";
 pub const PORTRAIT_PREFIX: &str = "portrait/1/";
 pub const RESOURCE_PREFIX: &str = "resource/1/";
 pub const TEXT_ICON_PREFIX: &str = "text-icon/1/";
+pub const TEMPLATE_PREFIX: &str = "template/1/";
 
-pub const EQUIPMENT_POOL_REASON: &str = "Equipment icon uses a graphics pool chosen from country, ideology, culture, faction and continent at the hour";
-pub const EQUIPMENT_FALLBACK_REASON: &str = "Equipment icon uses fallback rules over country, culture, technology and equipment family at the hour";
 pub const EQUIPMENT_TYPE_ABSENT_REASON: &str = "No equipment type icon sprite is defined in the recording's content";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,6 +31,7 @@ pub enum Handle<'a> {
     Portrait { kind: u32, identity: &'a str },
     Resource { token: &'a str, ordinal: u32 },
     TextIcon(&'a str),
+    Template { custom: u16, unit: Option<&'a str> },
 }
 
 pub fn flag<I, S>(candidates: I, short: impl Into<Arc<str>>) -> Art
@@ -71,24 +71,16 @@ pub fn equipment_type(
     }
 }
 
-pub fn recorded_equipment_icon(icon_active: u8, icon_kind: u32, icon: &[u8]) -> EquipmentIcon<'_> {
-    if icon_kind == 1 && icon == b"." {
-        return EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON);
-    }
-    if icon_active == 0 {
-        return EquipmentIcon::Unresolved(EQUIPMENT_FALLBACK_REASON);
-    }
-    let Ok(text) = std::str::from_utf8(icon) else {
-        return EquipmentIcon::Unresolved("Recorded equipment icon is not UTF-8");
-    };
-    if text.is_empty() || text.contains('\0') {
-        return EquipmentIcon::Unresolved("Recorded equipment icon is empty");
-    }
-    match icon_kind {
-        0 => EquipmentIcon::Sprite(text),
-        1 => EquipmentIcon::Path(text),
-        _ => EquipmentIcon::Unresolved("Recorded equipment icon has an unsupported kind"),
-    }
+pub fn custom_icon_index(custom: i64) -> Option<u16> {
+    u16::try_from(custom as i16).ok()
+}
+
+pub fn template_sprite(custom: u16) -> String {
+    format!("GFX_div_templ_{custom}_large")
+}
+
+pub fn template(custom: u16, unit: Option<&str>, short: impl Into<Arc<str>>) -> Art {
+    Art::new(format!("{TEMPLATE_PREFIX}{custom}/{}", unit.unwrap_or_default()), short)
 }
 
 pub fn unit(unit: &str, short: impl Into<Arc<str>>) -> Art {
@@ -160,6 +152,12 @@ pub fn parse(handle: &str) -> Result<Handle<'_>, String> {
     if let Some(rest) = handle.strip_prefix(TEXT_ICON_PREFIX) {
         return Ok(Handle::TextIcon(non_empty(handle, "text icon", rest)?));
     }
+    if let Some(rest) = handle.strip_prefix(TEMPLATE_PREFIX) {
+        let (custom, unit) = rest.split_once('/').ok_or_else(|| format!("{handle:?} names no valid template art handle"))?;
+        let custom = custom.parse::<u16>().map_err(|_| format!("{handle:?} names no valid template icon index"))?;
+        let unit = if unit.is_empty() { None } else { Some(non_empty(handle, "template", unit)?) };
+        return Ok(Handle::Template { custom, unit });
+    }
     Err(format!("{handle:?} names no known art handle"))
 }
 
@@ -181,8 +179,13 @@ mod tests {
         let eq_path = equipment(EquipmentIcon::Path("gfx/interface/zz_carbine.dds"), "carbine");
         assert_eq!(parse(&eq_path.handle), Ok(Handle::Equipment(EquipmentIcon::Path("gfx/interface/zz_carbine.dds"))));
 
-        let eq_unresolved = equipment(EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON), "carbine");
-        assert_eq!(parse(&eq_unresolved.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON))));
+        let eq_unresolved = equipment(EquipmentIcon::Unresolved(EQUIPMENT_TYPE_ABSENT_REASON), "carbine");
+        assert_eq!(parse(&eq_unresolved.handle), Ok(Handle::Equipment(EquipmentIcon::Unresolved(EQUIPMENT_TYPE_ABSENT_REASON))));
+
+        let built_template = template(121, Some("zq_headquarters"), "HQ");
+        assert_eq!(&*built_template.short, "HQ");
+        assert_eq!(parse(&built_template.handle), Ok(Handle::Template { custom: 121, unit: Some("zq_headquarters") }));
+        assert_eq!(parse(&template(3, None, "custom").handle), Ok(Handle::Template { custom: 3, unit: None }));
 
         let built_unit = unit("zz_troopers", "TR");
         assert_eq!(&*built_unit.short, "TR");
@@ -239,21 +242,23 @@ mod tests {
             "resource/1/abc/zz_ore",
             "text-icon/1/",
             "text-icon/1/bad\0icon",
+            "template/1/",
+            "template/1/7",
+            "template/1/-1/zq_unit",
+            "template/1/70000/zq_unit",
+            "template/1/7/bad\0unit",
         ] {
             assert!(parse(bad).is_err(), "{bad:?} must be refused");
         }
     }
 
     #[test]
-    fn recorded_equipment_icon_distinguishes_explicit_icons_from_hour_dependent_rules() {
-        assert_eq!(recorded_equipment_icon(1, 0, b"GFX_zz_carbine"), EquipmentIcon::Sprite("GFX_zz_carbine"));
-        assert_eq!(recorded_equipment_icon(1, 1, b"gfx/interface/zz_carbine.dds"), EquipmentIcon::Path("gfx/interface/zz_carbine.dds"));
-        assert_eq!(recorded_equipment_icon(1, 1, b"."), EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON));
-        assert_eq!(recorded_equipment_icon(0, 1, b"."), EquipmentIcon::Unresolved(EQUIPMENT_POOL_REASON));
-        assert_eq!(recorded_equipment_icon(0, 0, b"GFX_zz_carbine"), EquipmentIcon::Unresolved(EQUIPMENT_FALLBACK_REASON));
-        assert!(matches!(recorded_equipment_icon(1, 0, b""), EquipmentIcon::Unresolved(why) if why.contains("empty")));
-        assert!(matches!(recorded_equipment_icon(1, 0, b"\xff"), EquipmentIcon::Unresolved(why) if why.contains("UTF-8")));
-        assert!(matches!(recorded_equipment_icon(1, 2, b"GFX_zz_carbine"), EquipmentIcon::Unresolved(why) if why.contains("unsupported")));
+    fn a_custom_template_icon_index_is_read_as_the_game_narrows_it() {
+        assert_eq!(custom_icon_index(121), Some(121));
+        assert_eq!(custom_icon_index(-1), None);
+        assert_eq!(custom_icon_index(0x1_0007), Some(7));
+        assert_eq!(custom_icon_index(0x8000), None);
+        assert_eq!(template_sprite(121), "GFX_div_templ_121_large");
     }
 
     #[test]

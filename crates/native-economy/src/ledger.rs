@@ -22,7 +22,7 @@ pub static LEDGER: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new("date", CellKind::Value, "The game hour the request was posted or the contract accepted; the hour of its first recorded event when neither was seen. On a child row, the hour the event happened").label("Date"),
         ColumnSpec::new("equipment", CellKind::Text, "The first design the contract's terms list, else the first design delivered, from the recording's own design definitions and localisation; on a child row the event's design or what the event was").label("Equipment"),
-        ColumnSpec::new("equipment-art", CellKind::Art, "The design's recorded icon; a named placeholder when the game chooses it from rules the recording does not hold").label("Equipment icon"),
+        ColumnSpec::new("equipment-art", CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment icon"),
         ColumnSpec::new("seller", CellKind::Value, "The seller's holder slot when the contract began; not recorded with the reason when the recording names no country").label("Seller"),
         ColumnSpec::new("buyer", CellKind::Value, "The buyer's holder slot, from the first event naming one; not applicable while a request has no buyer").label("Buyer"),
         ColumnSpec::new("delivered", CellKind::Value, "Units delivered by the hour: each design's latest certified cumulative total plus the deliveries witnessed after it; a lower bound with the reason while a delivery was refused or events were not recorded; on a child row the delivery's own amount").label("Delivered").decimals(5),
@@ -54,13 +54,21 @@ const EVENT_FIELDS: [&str; 12] = ["occurrence", "hour", "agreement", "country", 
 const TERMS_FIELDS: [&str; 1] = ["equipment"];
 const OWN: usize = BASE.len();
 
-const INPUTS: [Input; 8] = [
+const INPUTS: [Input; 16] = [
     BASE[0],
     BASE[1],
     BASE[2],
     BASE[3],
     BASE[4],
     BASE[5],
+    BASE[6],
+    BASE[7],
+    BASE[8],
+    BASE[9],
+    BASE[10],
+    BASE[11],
+    BASE[12],
+    BASE[13],
     Input { table: TableId::MarketEvents, columns: &EVENT_FIELDS, keyed: false },
     Input { table: TableId::MarketContractTerms, columns: &TERMS_FIELDS, keyed: true },
 ];
@@ -276,7 +284,7 @@ impl Ledger {
         Self {
             out: LogOut::new(&LEDGER),
             fields: Fields { event: EVENT_FIELDS.map(|name| fold::column(TableId::MarketEvents, name)), equipment: fold::column(TableId::MarketContractTerms, TERMS_FIELDS[0]) },
-            designs: Designs::new(Arc::clone(&facts.names), fold::HOLDER_TABLES.len()),
+            designs: Designs::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), fold::HOLDER_TABLES.len()),
             seen: u64::MAX,
             contracts: HashMap::new(),
             open: HashMap::new(),

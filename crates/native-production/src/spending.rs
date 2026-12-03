@@ -65,6 +65,14 @@ pub static DATASET: Dataset = Dataset {
         designs::INPUTS[1],
         designs::INPUTS[2],
         designs::INPUTS[3],
+        designs::INPUTS[4],
+        designs::INPUTS[5],
+        designs::INPUTS[6],
+        designs::INPUTS[7],
+        designs::INPUTS[8],
+        designs::INPUTS[9],
+        designs::INPUTS[10],
+        designs::INPUTS[11],
         DEFINITIONS_INPUT,
         Input { table: TableId::ProductionTotals, columns: &TOTAL_FIELDS, keyed: false },
         Input { table: TableId::ProductionCountryTotals, columns: &COUNTRY_FIELDS, keyed: true },
@@ -333,7 +341,7 @@ pub struct Spending {
 
 impl Spending {
     fn new(scope: Scope, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
-        Spending { scope, designs: Designs::new(Arc::clone(&names), FIRST), names, definitions, kinds: Kinds::new(), fields: Fields::new(), shown: Shown::new(tree::columns(&COLUMNS)), refused: true }
+        Spending { scope, designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST), names, definitions, kinds: Kinds::new(), fields: Fields::new(), shown: Shown::new(tree::columns(&COLUMNS)), refused: true }
     }
 
     fn rocket_name(&self) -> TextValue {

@@ -58,13 +58,21 @@ const STOCK_FIELDS: [&str; 1] = ["amount"];
 const LINE_FIELDS: [&str; 5] = ["country", "kind", "variant", "cost_raw", "speed_raw"];
 const LOGISTICS_FIELDS: [&str; 4] = ["token", "balance_raw", "stock_raw", "available_raw"];
 
-const INPUTS: [Input; 10] = [
+const INPUTS: [Input; 18] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
     designs::INPUTS[1],
     designs::INPUTS[2],
     designs::INPUTS[3],
+    designs::INPUTS[4],
+    designs::INPUTS[5],
+    designs::INPUTS[6],
+    designs::INPUTS[7],
+    designs::INPUTS[8],
+    designs::INPUTS[9],
+    designs::INPUTS[10],
+    designs::INPUTS[11],
     Input { table: TableId::VariantDefinitions, columns: &ARCHETYPE_FIELDS, keyed: true },
     Input { table: TableId::StockByVariant, columns: &STOCK_FIELDS, keyed: false },
     Input { table: TableId::ProductionLines, columns: &LINE_FIELDS, keyed: false },
@@ -77,7 +85,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: true,
-    open: |_, facts| fold::lent(Stockpile::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Stockpile::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),
 };
 
 const KIND_MILITARY: i64 = 0;
@@ -179,9 +187,9 @@ pub struct Stockpile {
 }
 
 impl Stockpile {
-    fn new(names: Arc<Names>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<dataset::definitions::Definitions>) -> Self {
         Self {
-            designs: Designs::new(Arc::clone(&names), FIRST),
+            designs: Designs::new(Arc::clone(&names), definitions, FIRST),
             names,
             fields: Fields::new(),
             shown: Shown::new(table_columns()),

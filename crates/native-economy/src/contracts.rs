@@ -22,7 +22,7 @@ pub static CONTRACTS: Descriptor = Descriptor {
         ColumnSpec::new("buyer", CellKind::Text, "The buying country at the hour; its recorded id with the reason when it has no country").label("Buyer"),
         ColumnSpec::new("buyer-art", CellKind::Art, "The buyer's recorded flag chain at the hour").label("Buyer flag"),
         ColumnSpec::new("equipment", CellKind::Text, "The design sold, from the recording's own design definitions and localisation; the first design, marked, when the terms list several").label("Equipment"),
-        ColumnSpec::new("equipment-art", CellKind::Art, "The design's recorded icon; a named placeholder when the game chooses it at the hour from rules the recording does not hold").label("Equipment icon"),
+        ColumnSpec::new("equipment-art", CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment icon"),
         ColumnSpec::new("price", CellKind::Value, "The agreed price for the design in civilian industry (recorded in hundred-thousandths); not recorded when the terms hold none for it").label("Price").unit("CIC").decimals(5),
         ColumnSpec::new("convoys", CellKind::Value, "Convoys assigned to the contract's purchase").label("Convoys used"),
         ColumnSpec::new("convoys-needed", CellKind::Value, "Convoys the contract's purchase needs").label("Convoys needed"),
@@ -38,13 +38,21 @@ pub static CONTRACTS: Descriptor = Descriptor {
 const TERMS_FIELDS: [&str; 3] = ["buyer", "equipment", "prices"];
 const PURCHASE_FIELDS: [&str; 6] = ["seller", "buyer", "convoys_assigned", "convoys_total", "collected_raw", "completed_deliveries"];
 
-const INPUTS: [Input; 8] = [
+const INPUTS: [Input; 16] = [
     BASE[0],
     BASE[1],
     BASE[2],
     BASE[3],
     BASE[4],
     BASE[5],
+    BASE[6],
+    BASE[7],
+    BASE[8],
+    BASE[9],
+    BASE[10],
+    BASE[11],
+    BASE[12],
+    BASE[13],
     Input { table: TableId::MarketContractTerms, columns: &TERMS_FIELDS, keyed: true },
     Input { table: TableId::PurchaseContracts, columns: &PURCHASE_FIELDS, keyed: true },
 ];
@@ -55,7 +63,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Chain,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| fold::lent(Market::new(Contracts::new(), facts.names.clone()), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Market::new(Contracts::new(), facts.names.clone(), facts.definitions.clone()), facts, DATASET.inputs),
 };
 
 pub const CONTRACT: u8 = 1;
