@@ -1,7 +1,9 @@
 pub mod forms;
+pub mod marks;
 pub mod rebuild;
 pub mod records;
 pub mod spec;
+pub mod texts;
 pub mod transpose;
 pub mod writer;
 
@@ -9,6 +11,7 @@ pub mod writer;
 mod tests;
 
 pub use forms::{FormTables, Forms, HourIn, NoForms, RunBegin};
+pub use marks::HourTimings;
 pub use spec::{Recorded, recorded_tables, table_spec};
 pub use transpose::{NOT_CONTINUED, NotContinued, Transposer, not_continued};
 pub use writer::{Cadence, HourWriter, OpenRun, RESUME, ResumeBytes, Settings, caller_state};

@@ -8,7 +8,7 @@ use recorder_derive_framework::framework::{Definitions, Facts, Writers};
 use branch_links::{Clocks, Counters, Evidence as Links, Extent, counters, found_link};
 use recording_format::{CloseRules, Codec, Evidence, FileSink, Join, ReadAt, RecordingFile, RunId, RunStart, StartReason};
 use replay_data::rows::{ClockRow, TableId};
-use recording_writer::{Cadence, HourWriter, NoForms, Settings as HourSettings, records};
+use recording_writer::{Cadence, HourTimings, HourWriter, NoForms, Settings as HourSettings, records};
 pub use recording_writer::{NOT_CONTINUED, not_continued};
 use replay_columnar::{
     envelope,
@@ -162,7 +162,7 @@ pub enum Progress {
     Finished,
 }
 
-const RESUME_FORMAT: u32 = 2;
+const RESUME_FORMAT: u32 = 3;
 
 #[derive(Default)]
 struct Branch {
@@ -326,6 +326,7 @@ struct ResumeState {
     at: Position,
     saved: Saved,
     identity: Vec<u8>,
+    campaign: Vec<u8>,
     records: Vec<u8>,
     run: Option<RunEntry>,
     adapter: Vec<u8>,
@@ -351,6 +352,7 @@ impl ResumeState {
             }
         }
         put_blob(&mut out, &self.identity)?;
+        put_blob(&mut out, &self.campaign)?;
         put_blob(&mut out, &self.records)?;
         match &self.run {
             None => out.u8(0)?,
@@ -382,6 +384,7 @@ impl ResumeState {
             _ => Saved::Earlier(Revision { number: reader.varint()?, length: reader.varint()?, root: reader.raw(16)?.try_into().expect("sixteen bytes") }),
         };
         let identity = blob(&mut reader)?;
+        let campaign = blob(&mut reader)?;
         let records = blob(&mut reader)?;
         let run = match reader.u8()? {
             0 => None,
@@ -390,16 +393,27 @@ impl ResumeState {
         let adapter = blob(&mut reader)?;
         let writers = blob(&mut reader)?;
         reader.finish()?;
-        Ok(ResumeState { source, capture, at, saved, identity, records, run, adapter, writers })
+        Ok(ResumeState { source, capture, at, saved, identity, campaign, records, run, adapter, writers })
     }
 
-    fn outside() -> ResumeState {
+    fn campaign_named(&self) -> io::Result<Option<Vec<u8>>> {
+        if !self.campaign.is_empty() {
+            return Ok(Some(self.campaign.clone()));
+        }
+        if self.identity.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(envelope::Identity::read_capture(&self.identity)?.campaign))
+    }
+
+    fn outside(campaign: &[u8]) -> ResumeState {
         ResumeState {
             source: Vec::new(),
             capture: 0,
             at: Position::default(),
             saved: Saved::No,
             identity: Vec::new(),
+            campaign: campaign.to_vec(),
             records: Vec::new(),
             run: None,
             adapter: Vec::new(),
@@ -426,11 +440,11 @@ fn hour_settings(mode: CaptureMode) -> io::Result<HourSettings> {
     Ok(HourSettings { codec: CODEC, rules: CloseRules::START, cadence: Cadence::RECORDING, tables: recording_writer::recorded_tables(mode, &summarised()?) })
 }
 
-pub fn create(path: &Path, records: &Records, mode: CaptureMode) -> io::Result<Revision> {
+pub fn create(path: &Path, records: &Records, mode: CaptureMode, campaign: &[u8]) -> io::Result<Revision> {
     let file = super::writer::open_for_writing(held().create_new(true), path)?;
     let mut writer = HourWriter::create(FileSink::new(file)?, hour_settings(mode)?, Box::new(NoForms))?;
     records::append(writer.file(), &records_chunk(records, &[])?)?;
-    let revision = writer.commit(None, &ResumeState::outside().encode()?)?;
+    let revision = writer.commit(None, &ResumeState::outside(campaign).encode()?)?;
     writer.into_sink().into_inner().sync_all()?;
     Ok(revision_of(revision))
 }
@@ -543,10 +557,7 @@ pub struct Newest {
 pub fn newest(path: &Path) -> io::Result<Newest> {
     let recording = open_reading(path)?;
     let campaign = match recording_writer::caller_state(&recording)? {
-        Some(caller) => {
-            let identity = ResumeState::decode(&caller)?.identity;
-            if identity.is_empty() { None } else { Some(envelope::Identity::read_capture(&identity)?.campaign) }
-        }
+        Some(caller) => ResumeState::decode(&caller)?.campaign_named()?,
         None => None,
     };
     Ok(Newest { revision: revision_of(recording.revision()), saved: saved_revision(&recording)?, campaign })
@@ -554,11 +565,11 @@ pub fn newest(path: &Path) -> io::Result<Newest> {
 
 pub fn save_recording(path: &Path, campaign: &[u8]) -> io::Result<bool> {
     let recording = open_reading(path)?;
-    if let Some(caller) = recording_writer::caller_state(&recording)? {
-        let identity = ResumeState::decode(&caller)?.identity;
-        if !identity.is_empty() && !envelope::Identity::read_capture(&identity)?.campaign.eq_ignore_ascii_case(campaign) {
-            return Err(invalid("existing replay belongs to a different campaign"));
-        }
+    if let Some(caller) = recording_writer::caller_state(&recording)?
+        && let Some(held) = ResumeState::decode(&caller)?.campaign_named()?
+        && !held.eq_ignore_ascii_case(campaign)
+    {
+        return Err(invalid("existing replay belongs to a different campaign"));
     }
     if saved_revision(&recording)? == Some(revision_of(recording.revision())) {
         return Ok(false);
@@ -840,7 +851,7 @@ impl LiveWriter {
         };
         let taken = revision_of(recording.revision());
         let (mut writer, caller) = HourWriter::resume(FileSink::new(file)?, &recording, settings, Box::new(NoForms))?;
-        let ResumeState { source, capture, at, saved, identity, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
+        let ResumeState { source, capture, at, saved, identity, campaign: _, records: records_state, run, adapter, writers } = ResumeState::decode(&caller)?;
         let mut refused = None;
         let saved = match saved {
             Saved::No => None,
@@ -945,6 +956,7 @@ impl LiveWriter {
             at,
             saved: if saves { Saved::This } else { self.saved.map_or(Saved::No, Saved::Earlier) },
             identity: self.begun_raw.clone(),
+            campaign: self.begun.as_ref().map(|(identity, _)| identity.campaign.clone()).unwrap_or_default(),
             records: if self.begun.is_some() { self.records_state()? } else { Vec::new() },
             run,
             adapter,
@@ -1318,12 +1330,17 @@ impl LiveWriter {
         if !self.defined && !self.known.facts {
             self.take_facts(host)?;
         }
-        self.apply(manifest, sections, run.branch, hour)?;
+        let timings = self.apply(manifest, sections, run.branch, hour)?;
         if run.hours == 0 {
             self.begin_file_run(run)?;
         }
         let ending = Instant::now();
-        self.file.as_mut().ok_or_else(|| invalid("A run under way writes its file"))?.hour(&self.store, hour)?;
+        let file = self.file.as_mut().ok_or_else(|| invalid("A run under way writes its file"))?;
+        file.timed(timings);
+        file.hour(&self.store, hour)?;
+        if run.hours == 0 {
+            self.adapter.shed(&mut self.store);
+        }
         self.spent.ending += ending.elapsed();
         if let Some(witness) = witness {
             let session = self.session()?.id;
@@ -1338,7 +1355,7 @@ impl LiveWriter {
         Ok(Taken::Moved)
     }
 
-    fn apply(&mut self, manifest: &[u8], mut sections: Sections<'_>, branch: BranchId, hour: Hour) -> io::Result<()> {
+    fn apply(&mut self, manifest: &[u8], mut sections: Sections<'_>, branch: BranchId, hour: Hour) -> io::Result<HourTimings> {
         let manifest = Manifest::read(manifest, &self.columns)?;
         if manifest.branch != branch || manifest.hour != hour {
             return Err(invalid("A run's hours are continuous from its first, on its branch"));
@@ -1371,10 +1388,7 @@ impl LiveWriter {
         self.store.end_hour(&mut Discard)?;
         self.adapter.moved(&mut self.store);
         self.run.as_mut().expect("a run under way").hours += 1;
-        if first {
-            self.adapter.shed(&mut self.store);
-        }
-        Ok(())
+        Ok(HourTimings { flags: manifest.flags, callback_ns: manifest.total_ns, pool_bytes: manifest.pool_bytes, dropped_frames: manifest.dropped_frames })
     }
 
     fn start_run(&mut self) -> io::Result<()> {
@@ -1406,7 +1420,7 @@ impl LiveWriter {
             None => None,
         };
         let file = self.file.as_mut().ok_or_else(|| invalid("A run under way writes its file"))?;
-        file.begin_run(entry.run, run.branch, RunStart { first: run.first_hour, reason, join, candidates: Vec::new() }, committed.as_ref())?;
+        file.begin_run(entry.run, run.branch, RunStart { first: run.first_hour, reason, join, candidates: Vec::new(), branch: Some(run.branch) }, committed.as_ref())?;
         self.runs += 1;
         self.last_branch = Some(run.branch);
         self.pending_runs.push(entry.clone());

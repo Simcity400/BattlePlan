@@ -6,6 +6,7 @@ use replay_data::BranchId;
 
 use crate::forms::{FormTables, Forms, HourIn, RunBegin};
 use crate::spec::Recorded;
+use crate::marks::{HourTimings, Marks};
 use crate::rebuild::rebuild_store;
 use crate::transpose::{NotContinued, Transposer};
 
@@ -42,6 +43,7 @@ pub struct OpenRun {
 struct Open {
     at: OpenRun,
     transposer: Option<Transposer>,
+    marks: Option<Marks>,
     tables: Vec<u8>,
 }
 
@@ -176,7 +178,7 @@ impl<S: Sink> HourWriter<S> {
                 }
                 let (first, through) = (held.first, held.through);
                 committed_hour = through;
-                Some(Open { at: OpenRun { run, branch, first, next: through + 1 }, transposer: None, tables: resume.tables })
+                Some(Open { at: OpenRun { run, branch, first, next: through + 1 }, transposer: None, marks: None, tables: resume.tables })
             }
         };
         let committed_length = writer.sink().len();
@@ -212,6 +214,7 @@ impl<S: Sink> HourWriter<S> {
         }
         let apart = rebuild_store(file, open.at.run, store, &self.settings.tables, &open.tables, pins)?;
         open.transposer = Some(Transposer::resumed(&mut registry, run_writer, &self.settings.tables, store, apart)?);
+        open.marks = Some(Marks::declare(&mut registry, run_writer, &self.settings.tables));
         open.tables = Vec::new();
         Ok(())
     }
@@ -225,9 +228,10 @@ impl<S: Sink> HourWriter<S> {
         self.file.begin_run(run, start)?;
         let (mut registry, run_writer) = self.file.run_with_forms(run).ok_or_else(|| invalid("the run just begun is not open"))?;
         let transposer = Transposer::declare(&mut registry, run_writer, &self.settings.tables)?;
+        let marks = Marks::declare(&mut registry, run_writer, &self.settings.tables);
         let begin = RunBegin { run, branch, start: &held, committed };
         self.forms.begin_run(&begin, &mut FormTables::new(registry, run_writer))?;
-        self.open = Some(Open { at: OpenRun { run, branch, first, next: first }, transposer: Some(transposer), tables: Vec::new() });
+        self.open = Some(Open { at: OpenRun { run, branch, first, next: first }, transposer: Some(transposer), marks: Some(marks), tables: Vec::new() });
         self.committed_hour = first - 1;
         Ok(())
     }
@@ -240,11 +244,18 @@ impl<S: Sink> HourWriter<S> {
         let at = open.at;
         let (registry, run_writer) = self.file.run_with_forms(at.run).ok_or_else(|| invalid("the run under way is not open"))?;
         open.transposer.as_mut().ok_or_else(|| invalid("a run taken up writes no hour before the recorder's tables are rebuilt"))?.hour(store, run_writer, hour)?;
+        open.marks.as_mut().ok_or_else(|| invalid("a run taken up writes no hour before the recorder's tables are rebuilt"))?.hour(store, run_writer, hour)?;
         let input = HourIn { run: at.run, branch: at.branch, hour, first: hour == at.first, store };
         self.forms.hour(&input, &mut FormTables::new(registry, run_writer))?;
         self.file.end_hour(at.run, hour)?;
         open.at.next = hour + 1;
         Ok(())
+    }
+
+    pub fn timed(&mut self, timings: HourTimings) {
+        if let Some(marks) = self.open.as_mut().and_then(|open| open.marks.as_mut()) {
+            marks.timed(timings);
+        }
     }
 
     pub fn due(&self) -> bool {
