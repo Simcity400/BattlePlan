@@ -615,6 +615,14 @@ fn value(kind: Kind, words: &[&str], hour: i32, nullable: bool, rng: &mut Rng) -
     }
 }
 
+fn ruled(table: TableId, words: &[&str], rng: &mut Rng) -> Option<Val> {
+    Some(match (table, words) {
+        (TableId::ResearchAssignments, ["outcome"]) => Val::Int(if rng.chance(80) { 0 } else { 1 + i128::from(rng.below(3)) }),
+        (TableId::ResearchAssignments, ["ended", "by", "hour"]) if rng.chance(80) => Val::Absent,
+        _ => return None,
+    })
+}
+
 fn probe(kind: Kind) -> Val {
     match kind {
         Kind::Bool => Val::Flag(true),
@@ -792,6 +800,9 @@ impl Generating {
         if self.links & bit != 0 {
             return Val::Int(i128::try_from(link(rng)).unwrap_or(1));
         }
+        if let Some(ruled) = ruled(self.table, &self.names[field], rng) {
+            return ruled;
+        }
         value(kind, &self.names[field], hour, self.nullable & bit != 0, rng)
     }
 
@@ -823,6 +834,9 @@ impl Generating {
         }
         if COUNTRY_ROWS.contains(&self.table) {
             return compose(bits, x, 100 + slot, u128::from(rng.below(3)));
+        }
+        if self.table == TableId::ResearchAssignments {
+            return fit_key(bits, (slot << 80) | ((100 + slot) << 48) | (u128::from(rng.below(3)) << 16));
         }
         if self.log {
             let y = if rng.chance(70) { hour } else { slot };
