@@ -321,6 +321,12 @@ struct Held {
     id: u32,
 }
 
+impl Held {
+    fn of(key: u128) -> Self {
+        Held { number: (key >> 96) as u32, slot: (key >> 32) as u32, id: key as u32 }
+    }
+}
+
 fn bump<K: Ord>(map: &mut BTreeMap<K, u32>, key: K, up: bool) -> bool {
     if up {
         *map.entry(key).or_default() += 1;
@@ -434,17 +440,16 @@ impl Holding {
         let tag = column(TableId::TagHolders, "tag");
         let name = column(TableId::TagNames, "tag");
         let mut changed = BTreeSet::new();
-        self.refused = (!holders.complete()).then(|| format!("Who holds each tag is not known at this hour: {}", holders.refusal(TableId::TagHolders)));
+        self.refused = (!holders.complete()).then(|| Self::refusal(&holders.refusal(TableId::TagHolders)));
         if holders.quiet() {
             return changed;
         }
-        let decode = |key: u128| Held { number: (key >> 96) as u32, slot: (key >> 32) as u32, id: key as u32 };
         if holders.whole {
             changed.extend(self.slot_tags.keys().copied());
             let mut fresh = Holding { version: self.version + 1, refused: self.refused.take(), ..Holding::default() };
             let mut numbers = BTreeSet::new();
             for (slot, key) in holders.rows() {
-                let held = decode(key);
+                let held = Held::of(key);
                 fresh.own(key, holders.text(tag, slot));
                 numbers.insert(held.number);
                 fresh.rows.insert(key, held);
@@ -464,7 +469,7 @@ impl Holding {
                 }
             }
             for (slot, key) in holders.touched() {
-                let held = decode(key);
+                let held = Held::of(key);
                 if self.own(key, holders.text(tag, slot)) || !self.rows.contains_key(&key) {
                     numbers.insert(held.number);
                 }
@@ -481,6 +486,26 @@ impl Holding {
             }
         }
         changed
+    }
+
+    pub fn refusal(why: &str) -> String {
+        format!("Who holds each tag is not known at this hour: {why}")
+    }
+
+    pub fn keyed(&mut self, key: u128, alive: bool, changed: &mut BTreeSet<u32>) {
+        if !alive {
+            if let Some(held) = self.rows.remove(&key) {
+                self.spelled.remove(&key);
+                self.count(held, false, changed);
+            }
+            return;
+        }
+        if self.rows.contains_key(&key) {
+            return;
+        }
+        let held = Held::of(key);
+        self.rows.insert(key, held);
+        self.count(held, true, changed);
     }
 
     pub fn holder(&self, slot: u32) -> Option<Holder<'_>> {

@@ -20,14 +20,74 @@ pub struct Reasons {
     pub texts: &'static [&'static str],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    Value(i64),
+    Refused(&'static str),
+    Reason(&'static str),
+    Unrecorded,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    pub value: &'static str,
+    pub reasons: Option<Reasons>,
+    pub missing: &'static str,
+    pub map: Option<fn(i64) -> Result<i64, &'static str>>,
+}
+
+impl Part {
+    pub const fn new(value: &'static str, missing: &'static str) -> Self {
+        Self { value, reasons: None, missing, map: None }
+    }
+
+    pub const fn reasons(self, reasons: Reasons) -> Self {
+        Self { reasons: Some(reasons), ..self }
+    }
+
+    pub const fn map(self, map: fn(i64) -> Result<i64, &'static str>) -> Self {
+        Self { map: Some(map), ..self }
+    }
+
+    pub fn said(&self, value: Option<i64>, code: impl FnOnce() -> Option<i64>) -> Said {
+        if let Some(value) = value {
+            return match self.map.map_or(Ok(value), |map| map(value)) {
+                Ok(value) => Said::Value(value),
+                Err(why) => Said::Refused(why),
+            };
+        }
+        let said = self.reasons.and_then(|reasons| {
+            let code = code().and_then(|c| usize::try_from(c).ok())?;
+            reasons.texts.get(code).copied().filter(|why| !why.is_empty())
+        });
+        said.map_or(Said::Unrecorded, Said::Reason)
+    }
+
+    pub fn told(&self, said: Said) -> Reading {
+        match said {
+            Said::Value(value) => Reading::Value(value),
+            Said::Refused(why) => Reading::Missing(Arc::from(why)),
+            Said::Reason(why) => Reading::Missing(Arc::from(format!("{}: {why}", self.missing))),
+            Said::Unrecorded => Reading::Missing(Arc::from(self.unrecorded())),
+        }
+    }
+
+    pub fn reading(&self, value: Option<i64>, code: impl FnOnce() -> Option<i64>) -> Reading {
+        self.told(self.said(value, code))
+    }
+
+    pub fn unrecorded(&self) -> String {
+        format!("{} at this hour", self.missing)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CountrySeries {
     pub descriptor: &'static Descriptor,
     pub inputs: &'static [Input],
     pub key: Key,
-    pub value: &'static str,
-    pub reasons: Option<Reasons>,
-    pub missing: &'static str,
+    pub parts: &'static [Part],
+    pub holders_first: bool,
     pub absent: &'static str,
     pub skip: &'static [u64],
 }
@@ -41,18 +101,29 @@ impl CountrySeries {
         Box::new(Declared::new(self))
     }
 
-    fn table(&self) -> (usize, TableId) {
+    pub fn table(&self) -> TableId {
         let at = self.inputs.len().checked_sub(1).unwrap_or_else(|| panic!("{} declares no table", self.descriptor.name));
-        (at, self.inputs[at].table)
+        self.inputs[at].table
     }
 
     pub fn source(&self) -> (TableId, usize) {
-        let (_, table) = self.table();
-        (table, fold::column(table, self.value))
+        let table = self.table();
+        (table, fold::column(table, self.parts[0].value))
     }
 
-    pub fn unrecorded(&self) -> String {
-        format!("{} at this hour", self.missing)
+    pub fn line(&self, row: u128, part: usize) -> u64 {
+        match (self.parts.len(), self.key) {
+            (1, Key::Slot) => row as u64,
+            (1, Key::Object) => u64::from(row as u32),
+            _ => (u64::from(row as u32) << 32) | part as u64,
+        }
+    }
+
+    pub fn slot_of(&self, line: u64) -> u64 {
+        match self.parts.len() {
+            1 => line,
+            _ => line >> 32,
+        }
     }
 }
 
@@ -61,15 +132,14 @@ pub struct Declared {
     out: SeriesOut,
     at: usize,
     table: TableId,
-    value: usize,
-    reason: Option<usize>,
+    columns: Vec<(usize, Option<usize>)>,
     holding: Holding,
-    readings: HashMap<u32, Reading>,
+    readings: HashMap<(u32, usize), Reading>,
 }
 
 impl Declared {
     pub fn new(series: CountrySeries) -> Self {
-        let (at, table) = series.table();
+        let table = series.table();
         if series.key == Key::Object {
             let lends = series.inputs.len() == 3 && series.inputs[0] == HOLDER_TABLES[0] && series.inputs[1] == HOLDER_TABLES[1];
             assert!(lends, "{} keys an object id by its holder slot, so its inputs are fold::HOLDER_TABLES and then its table", series.descriptor.name);
@@ -77,27 +147,17 @@ impl Declared {
         Self {
             series,
             out: SeriesOut::new(series.absent),
-            at,
+            at: series.inputs.len() - 1,
             table,
-            value: fold::column(table, series.value),
-            reason: series.reasons.map(|r| fold::column(table, r.column)),
+            columns: series.parts.iter().map(|part| (fold::column(table, part.value), part.reasons.map(|r| fold::column(table, r.column)))).collect(),
             holding: Holding::default(),
             readings: HashMap::new(),
         }
     }
 
-    fn reading(&self, rows: &In<'_>, slot: u32) -> Reading {
-        if let Some(value) = rows.number(self.value, slot) {
-            return Reading::Value(value);
-        }
-        let said = self.reason.zip(self.series.reasons).and_then(|(column, reasons)| {
-            let code = rows.number(column, slot).and_then(|c| usize::try_from(c).ok())?;
-            reasons.texts.get(code).filter(|why| !why.is_empty())
-        });
-        Reading::Missing(Arc::from(match said {
-            Some(why) => format!("{}: {why}", self.series.missing),
-            None => self.series.unrecorded(),
-        }))
+    fn reading(&self, rows: &In<'_>, slot: u32, part: usize) -> Reading {
+        let (value, reason) = self.columns[part];
+        self.series.parts[part].reading(rows.number(value, slot), || reason.and_then(|column| rows.number(column, slot)))
     }
 
     fn set(&mut self, key: u64, reading: Reading) {
@@ -106,56 +166,76 @@ impl Declared {
         }
     }
 
+    fn set_row(&mut self, rows: &In<'_>, slot: u32, key: u128) {
+        for part in 0..self.series.parts.len() {
+            let reading = self.reading(rows, slot, part);
+            self.set(self.series.line(key, part), reading);
+        }
+    }
+
     fn by_slot(&mut self, rows: &In<'_>) {
+        let series = self.series;
         if self.out.lit() || rows.whole {
             let listed = rows.rows();
-            let present: BTreeSet<u64> = listed.iter().map(|&(_, key)| key as u64).collect();
+            let present: BTreeSet<u64> = listed.iter().flat_map(|&(_, key)| (0..series.parts.len()).map(move |part| series.line(key, part))).collect();
             let gone: Vec<u64> = self.out.keys().filter(|key| !present.contains(key)).collect();
             for key in gone {
                 self.out.gone(key);
             }
             for (slot, key) in listed {
-                let reading = self.reading(rows, slot);
-                self.set(key as u64, reading);
+                self.set_row(rows, slot, key);
             }
             return;
         }
         for &(_, key) in rows.deleted() {
-            self.out.gone(key as u64);
+            for part in 0..series.parts.len() {
+                self.out.gone(series.line(key, part));
+            }
         }
         for (slot, key) in rows.touched() {
-            let reading = self.reading(rows, slot);
-            self.set(key as u64, reading);
+            self.set_row(rows, slot, key);
         }
     }
 
-    fn held(&self, slot: u32) -> Option<&Reading> {
+    fn held(&self, slot: u32, part: usize) -> Option<&Reading> {
         if !self.holding.held(slot) {
             return None;
         }
-        self.holding.ids_of_slot(slot).find_map(|id| self.readings.get(&id))
+        self.holding.ids_of_slot(slot).find_map(|id| self.readings.get(&(id, part)))
+    }
+
+    fn read_row(&mut self, rows: &In<'_>, slot: u32, key: u128) {
+        for part in 0..self.series.parts.len() {
+            let reading = self.reading(rows, slot, part);
+            self.readings.insert((key as u32, part), reading);
+        }
     }
 
     fn by_object(&mut self, rows: &In<'_>, rekeyed: BTreeSet<u32>) {
+        let parts = self.series.parts.len();
         let mut ids: BTreeSet<u32> = BTreeSet::new();
         let listing = self.out.lit() || rows.whole;
         if listing {
-            self.readings = rows.rows().into_iter().map(|(slot, key)| (key as u32, self.reading(rows, slot))).collect();
+            self.readings.clear();
+            for (slot, key) in rows.rows() {
+                self.read_row(rows, slot, key);
+            }
         } else {
             for &(_, key) in rows.deleted() {
-                self.readings.remove(&(key as u32));
+                for part in 0..parts {
+                    self.readings.remove(&(key as u32, part));
+                }
                 ids.insert(key as u32);
             }
             for (slot, key) in rows.touched() {
-                let reading = self.reading(rows, slot);
-                self.readings.insert(key as u32, reading);
+                self.read_row(rows, slot, key);
                 ids.insert(key as u32);
             }
         }
         let slots: BTreeSet<u32> = if listing {
-            fold::visit(self.readings.len());
-            let all: BTreeSet<u32> = self.readings.keys().flat_map(|&id| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
-            let gone: Vec<u64> = self.out.keys().filter(|key| u32::try_from(*key).is_ok_and(|slot| !all.contains(&slot))).collect();
+            fold::visit(self.readings.len() / parts.max(1));
+            let all: BTreeSet<u32> = self.readings.keys().filter(|&&(_, part)| part == 0).flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
+            let gone: Vec<u64> = self.out.keys().filter(|key| u32::try_from(self.series.slot_of(*key)).is_ok_and(|slot| !all.contains(&slot))).collect();
             for key in gone {
                 self.out.gone(key);
             }
@@ -164,9 +244,12 @@ impl Declared {
             ids.iter().flat_map(|&id| self.holding.slots_of_id(id)).chain(rekeyed).collect()
         };
         for slot in slots {
-            match self.held(slot).cloned() {
-                Some(reading) => self.set(u64::from(slot), reading),
-                None => self.out.gone(u64::from(slot)),
+            for part in 0..parts {
+                let line = self.series.line(u128::from(slot), part);
+                match self.held(slot, part).cloned() {
+                    Some(reading) => self.set(line, reading),
+                    None => self.out.gone(line),
+                }
             }
         }
     }
@@ -180,6 +263,10 @@ impl Stream for Declared {
             Key::Slot => BTreeSet::new(),
         };
         let rows = at.input(self.at);
+        if let Some(why) = self.holding.refused().filter(|_| self.series.holders_first) {
+            self.out.dark(Dark::Blind(Arc::from(why)));
+            return;
+        }
         if !rows.complete() {
             self.out.dark(Dark::Blind(Arc::from(rows.refusal(self.table))));
             return;

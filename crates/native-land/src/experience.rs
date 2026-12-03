@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use dataset::country_series::{CountrySeries, Key, Part};
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
@@ -16,9 +17,6 @@ const Q15_DENOMINATOR: i128 = 32_768;
 const FIXED5_SCALE: i128 = 100_000;
 
 pub const ABSENT: &str = "CountryExperience holds no row for this country at this hour";
-const ARMY_NOT_RECORDED: &str = "Army experience was not recorded at this hour";
-const NAVY_NOT_RECORDED: &str = "Navy experience was not recorded at this hour";
-const AIR_NOT_RECORDED: &str = "Air experience was not recorded at this hour";
 const EXPERIENCE_OVERFLOW: &str = "Recorded experience exceeds the representable range";
 
 pub const ARMY_COL: ColumnSpec = ColumnSpec::new(
@@ -58,13 +56,27 @@ pub static EXPERIENCE: Descriptor = Descriptor {
     missing: "A branch experience figure the recording does not hold or that overflows is not recorded with its reason; a country without a row is absent from the hour, never zero; the hour is dark while CountryExperience is not complete or who holds each tag is not known",
 };
 
-pub static DATASET: StreamDataset = StreamDataset {
+pub const SERIES: CountrySeries = CountrySeries {
     descriptor: &EXPERIENCE,
     inputs: &[
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
         Input { table: TableId::CountryExperience, columns: &["army_raw", "navy_raw", "air_raw"], keyed: false },
     ],
+    key: Key::Object,
+    parts: &[
+        Part::new("army_raw", "Army experience was not recorded").map(points),
+        Part::new("navy_raw", "Navy experience was not recorded").map(points),
+        Part::new("air_raw", "Air experience was not recorded").map(points),
+    ],
+    holders_first: false,
+    absent: ABSENT,
+    skip: &[],
+};
+
+pub static DATASET: StreamDataset = StreamDataset {
+    descriptor: &EXPERIENCE,
+    inputs: SERIES.inputs,
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(Experience::new()),
@@ -75,22 +87,13 @@ pub fn q15_to_points(raw: i64) -> Option<i64> {
     i64::try_from(scaled).ok()
 }
 
-fn read_branch(rows: &In<'_>, column: usize, row: u32, missing: &str) -> Reading {
-    match rows.number(column, row) {
-        Some(raw) => match q15_to_points(raw) {
-            Some(value) => Reading::Value(value),
-            None => Reading::Missing(Arc::from(EXPERIENCE_OVERFLOW)),
-        },
-        None => Reading::Missing(Arc::from(missing)),
-    }
+fn points(raw: i64) -> Result<i64, &'static str> {
+    q15_to_points(raw).ok_or(EXPERIENCE_OVERFLOW)
 }
 
 fn read_triple(rows: &In<'_>, army_col: usize, navy_col: usize, air_col: usize, row: u32) -> [Reading; 3] {
-    [
-        read_branch(rows, army_col, row, ARMY_NOT_RECORDED),
-        read_branch(rows, navy_col, row, NAVY_NOT_RECORDED),
-        read_branch(rows, air_col, row, AIR_NOT_RECORDED),
-    ]
+    let [army, navy, air] = SERIES.parts else { unreachable!("experience charts three parts") };
+    [army.reading(rows.number(army_col, row), || None), navy.reading(rows.number(navy_col, row), || None), air.reading(rows.number(air_col, row), || None)]
 }
 
 pub struct Experience {
