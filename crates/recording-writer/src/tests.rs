@@ -5,7 +5,7 @@ use std::sync::Arc;
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::scan::{column_at, log_at};
 use recording_format::{
-    Birth, CloseRule, CloseRules, Codec, Field, Hour, OwnedCell, RecordingFile, Refresh, RunId, RunStart, Shape, Sink, StartReason, Standing, TableId,
+    Birth, CloseRule, CloseRules, Codec, ColumnKind, Field, Hour, OwnedCell, RecordingFile, Refresh, RunId, RunStart, Shape, Sink, StartReason, Standing, TableId,
 };
 use replay_columnar::manifest::Status;
 use replay_columnar::state::{Cell as Put, Kind as Held};
@@ -747,7 +747,8 @@ fn a_recording_taken_up_by_a_build_that_records_its_tables_differently_is_refuse
     assert!(!file.root().open.is_empty(), "the revision part way holds a run under way");
     let mut other = settings.clone();
     let changed = other.tables[0].spec.column(Field::Value(0)).expect("a declared field");
-    other.tables[0].spec.columns[changed].optional ^= true;
+    let column = &mut other.tables[0].spec.columns[changed];
+    column.kind = if column.kind == ColumnKind::Number { ColumnKind::Bytes } else { ColumnKind::Number };
     let (mut writer, _) = HourWriter::resume(Stopping::holding(unbroken.bytes[..cut].to_vec()), &file, other, Box::new(NoForms)).expect("the file writer is taken up");
     let refused = writer.rebuild(&file, &mut fresh_store(), &mut |_| Ok(())).expect_err("a run recorded with other columns is not continued");
     assert!(crate::not_continued(&refused), "refused by name: {refused}");

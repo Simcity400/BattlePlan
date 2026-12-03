@@ -16,7 +16,7 @@ use crate::plane::{Plane, VALUE};
 use crate::reader::{Inner, unreadable};
 use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
 use crate::{
-    AliveAt, At, Births, Buckets, CarriedAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Lifetimes, Line, LineId, LogAt,
+    AliveAt, At, Births, CarriedAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Lifetimes, Line, LineId, LogAt,
     Moves, OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SampledAt, SpansAt, Standing, Standings, Stretch, TableId, Upcoming,
 };
 
@@ -84,7 +84,6 @@ pub(crate) enum Ask {
     LineLog { at: At, table: TableId, stretch: usize, rows: Range<u64> },
     Spans { at: At, form: FormId, scope: Scope },
     Carried { at: At, form: FormId },
-    Window { line: Line, column: ColumnId, scope: Scope, hours: RangeInclusive<Hour>, buckets: u32 },
     Appended { at: At, table: TableId },
     Sampled { at: At, table: TableId },
     Standings { line: Line, table: TableId, hours: RangeInclusive<Hour> },
@@ -104,7 +103,7 @@ impl Ask {
             | Ask::Appended { at, .. }
             | Ask::Sampled { at, .. } => [Some(at.line), None],
             Ask::Changed { from, to, .. } | Ask::Moves { from, to, .. } => [Some(from.line), Some(to.line)],
-            Ask::History { line, .. } | Ask::Born { line, .. } | Ask::Lifetimes { line, .. } | Ask::Window { line, .. } | Ask::Standings { line, .. } => [Some(line.id), None],
+            Ask::History { line, .. } | Ask::Born { line, .. } | Ask::Lifetimes { line, .. } | Ask::Standings { line, .. } => [Some(line.id), None],
         }
     }
 }
@@ -287,10 +286,6 @@ impl<'r> Batch<'r> {
 
     pub fn carried(&mut self, at: &At, form: FormId) -> Slot<CarriedAt> {
         self.ask(Ask::Carried { at: *at, form })
-    }
-
-    pub fn window(&mut self, line: &Line, column: ColumnId, keys: Keys<'_>, hours: RangeInclusive<Hour>, buckets: u32) -> Slot<Buckets> {
-        self.ask(Ask::Window { line: line.clone(), column, scope: keys.into(), hours, buckets })
     }
 
     pub fn appended(&mut self, at: &At, table: TableId) -> Slot<LogAt> {
@@ -808,7 +803,7 @@ fn plan(ctx: &Ctx<'_>, needs: &mut Needs, ask: &Ask) -> Result<Planned, Refusal>
             let placed = ctx.place(at)?;
             crate::carry::plan(ctx, needs, placed, *form).map(Planned::Carried)
         }
-        Ask::Changed { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Window { .. } | Ask::Appended { .. } | Ask::Standings { .. } => Ok(Planned::Later),
+        Ask::Changed { .. } | Ask::Moves { .. } | Ask::History { .. } | Ask::Born { .. } | Ask::Lifetimes { .. } | Ask::Log { .. } | Ask::LineLog { .. } | Ask::Appended { .. } | Ask::Standings { .. } => Ok(Planned::Later),
         Ask::Sampled { at, table } => crate::reads::plan(ctx, needs, at, *table).map(Planned::Sampled),
     }
 }
@@ -908,7 +903,6 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::Lifetimes { line, table, hours }, Planned::Later) => crate::lives::lifetimes(ctx, line, *table, hours.clone()).map(Answer::Lifetimes),
         (Ask::Log { at, table, rows }, Planned::Later) => log(ctx, at, *table, rows.clone()).map(Answer::Log),
         (Ask::LineLog { at, table, stretch, rows }, Planned::Later) => crate::carry::line_log(ctx, at, *table, *stretch, rows.clone()).map(Answer::Log),
-        (Ask::Window { line, column, scope, hours, buckets }, Planned::Later) => crate::window::window(ctx, line, *column, scope, hours.clone(), *buckets).map(Answer::Window),
         (Ask::Appended { at, table }, Planned::Later) => crate::logs::appended(ctx, at, *table).map(Answer::Log),
         (Ask::Standings { line, table, hours }, Planned::Later) => crate::scan::standings(ctx, line, *table, hours.clone()).map(Answer::Standings),
         (Ask::Sampled { at, table }, Planned::Sampled(reads)) => {

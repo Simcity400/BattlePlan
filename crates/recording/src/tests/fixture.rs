@@ -16,9 +16,8 @@ use crate::source::{
     Amendment, Changes, Chunks, Epoch, EpochEntry, EpochPart, Lexicon, LogRows, Marks, Parent, Refresh, RunInfo, Segment, Source, TableInfo, YEAR, YearPage,
     state_fields,
 };
-use recording_format::State;
 use crate::{
-    Carry, Cell, ColumnId, NONE_REASON, Evidence, Facts, Field, FormId, Generation, Hour, Key, Kind, LogRow, Revision, RunId, Scalar, Standing, StringId, Summary, TableId,
+    Carry, Cell, ColumnId, NONE_REASON, Evidence, Facts, Field, FormId, Generation, Hour, Key, Kind, LogRow, Revision, RunId, Scalar, Standing, StringId, TableId,
 };
 
 pub struct Rng(u64);
@@ -413,31 +412,6 @@ fn info(table: TableId, title: &str, truth: &TableTruth, owner: Option<u16>, car
         years,
         refused: None,
     }
-}
-
-pub fn number_of(scalar: &Scalar<'_>) -> i64 {
-    match scalar {
-        Scalar::Int(value) => *value,
-        Scalar::Uint(value) => *value as i64,
-        Scalar::Bool(value) => i64::from(*value),
-        Scalar::Bytes(_) => 0,
-    }
-}
-
-pub fn observe(truth: &TableTruth, field: Field, ordinal: usize, hours: RangeInclusive<Hour>) -> Summary {
-    let mut summary = Summary::default();
-    for hour in hours {
-        let cell = truth.cell(field, ordinal, hour);
-        let blind = !matches!(truth.standing_at(hour), Standing::Complete | Standing::Truncated { .. });
-        match cell {
-            Cell::Absent => summary.add(State::Absent, 0, 1),
-            _ if blind => summary.add(State::Unrecorded, 0, 1),
-            Cell::Value(scalar) => summary.add(State::Value, number_of(&scalar), 1),
-            Cell::Missing(_) => summary.add(State::Missing, 0, 1),
-            Cell::Unrecorded => summary.add(State::Unrecorded, 0, 1),
-        }
-    }
-    summary
 }
 
 pub struct Setup {

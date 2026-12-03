@@ -53,13 +53,7 @@ pub fn table_spec(table: recording_format::TableId, kinds: &[Held], shape: Shape
         Refresh::Hourly | Refresh::Sliced => Class::Hourly,
     };
     let fields: Vec<(ColumnKind, Class)> = kinds.iter().map(|&kind| (column_kind(kind), class)).collect();
-    let optional: Vec<u16> = kinds
-        .iter()
-        .enumerate()
-        .filter(|&(_, &kind)| matches!(kind, Held::OptionalI32 | Held::OptionalU32 | Held::OptionalI64 | Held::OptionalU64) && column_kind(kind) == ColumnKind::Number)
-        .map(|(at, _)| at as u16)
-        .collect();
-    TableSpec::state(table, refresh, true, &fields).captured(capture(mode)).optional(&optional)
+    TableSpec::state(table, refresh, true, &fields).captured(capture(mode))
 }
 
 fn held(kind: Kind) -> Held {

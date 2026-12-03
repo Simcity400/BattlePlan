@@ -20,7 +20,6 @@ pub mod refused;
 pub mod scan;
 pub mod spatial;
 pub mod standing;
-pub mod summary;
 pub mod tables;
 pub mod writer;
 
@@ -46,5 +45,4 @@ pub use log::{Amendments, LogRows};
 pub use read_at::{FileSink, ReadAt, Sink};
 pub use refused::Refused;
 pub use standing::{Standing, Standings};
-pub use summary::{Summary, Values};
 pub use writer::{FileWriter, FormRegistry, LogTable, RunWriter, StateTable};
