@@ -250,6 +250,10 @@ fn check_dataset_rejects_a_fold_whose_seeded_state_differs_from_continuous() {
         fn take(&mut self, out: &mut Vec<u8>) -> bool {
             self.shown.take(out)
         }
+
+        fn settle(&mut self) -> bool {
+            self.shown.settle()
+        }
         fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
             self.shown.take_day(out)
         }

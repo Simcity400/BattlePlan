@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use app_state::document::{Document, Stored};
 use app_state::library::Entry;
 use app_state::session::{Branch, Evidence, Join, JoinChoice, Notice, Recording, RecordingId};
-use dashboard_engine::{Delivery, Progress, Read, Request, Store, Wanted};
+use dashboard_engine::{Delivery, Live, Progress, Read, Request, Store, Wanted};
 use dataset::Instance;
 use playback_clock::Extent;
 
@@ -52,6 +52,36 @@ pub struct Reader {
     segments: HashMap<u64, Segments>,
     countries: Mutex<Option<(u64, Result<Arc<crate::header::Countries>, String>)>>,
     variants: Mutex<HashMap<u64, String>>,
+    lives: Mutex<HashMap<u64, Arc<Live>>>,
+}
+
+struct Opened(bake::Opened);
+
+impl dashboard_engine::Recorded for Opened {
+    fn recording(&self) -> &dashboard_engine::live::Recording {
+        self.0.replay_ref().recording()
+    }
+
+    fn branch(&self) -> u64 {
+        self.0.branch
+    }
+
+
+    fn stretches(&self) -> &[(u32, i32, i32)] {
+        &self.0.recording.segments
+    }
+
+    fn span(&self) -> timeline::Span {
+        self.0.span
+    }
+
+    fn facts(&self) -> &dataset::Facts {
+        &self.0.facts
+    }
+
+    fn scoped(&self, work: &mut dyn FnMut()) {
+        self.0.in_scope(work);
+    }
 }
 
 impl Reader {
@@ -96,6 +126,21 @@ impl Reader {
         let countries = crate::revision::follow(&path, &self.revision()).and_then(|()| bake_app::sourced_with(&path, &inputs).map_err(|error| format!("Couldn’t reopen the recording: {error}"))).and_then(crate::header::Countries::read).map(Arc::new);
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, countries.clone()));
         countries
+    }
+
+    pub fn live(&self, branch: u64, content_cache: &Path) -> Result<Arc<Live>, String> {
+        off_frame();
+        let mut lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(live) = lives.get(&branch) {
+            return Ok(Arc::clone(live));
+        }
+        let inputs = bake_app::Inputs { branch: Some(branch), joins: self.choices.clone(), content_cache: content_cache.to_owned() };
+        let path = self.path();
+        crate::revision::follow(&path, &self.revision())?;
+        let opened = bake_app::live(&path, &inputs).map_err(|error| format!("Couldn’t open the recording to read it: {error}"))?;
+        let live = Arc::new(Live::new(Arc::new(Opened(opened)), catalogue::dataset));
+        lives.insert(branch, Arc::clone(&live));
+        Ok(live)
     }
 
     pub fn discard(&self, branch: u64, instance: &Instance, chunk: timeline::Span) -> Result<Rebuilt, String> {
@@ -330,7 +375,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     let cache = timeline::Cache::new(cache, u64::MAX).map_err(|error| format!("Couldn’t prepare the data folder: {error}"))?;
     let player_slot = metadata.player_country_id.as_deref().and_then(|id| id.parse::<u32>().ok());
     let recording = Recording { id: id.clone(), revision: blake3::hash(&identity).to_hex().to_string(), path: path.to_owned(), name: metadata.name.clone(), player_slot, branches, notices };
-    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, replay: Some(replay), segments, countries: Mutex::default(), variants: Mutex::default() }))
+    Ok((recording, Reader { id, path: std::sync::RwLock::new(path.to_owned()), identity, cache, stores: Mutex::default(), shown_as: Mutex::default(), choices, replay: Some(replay), segments, countries: Mutex::default(), variants: Mutex::default(), lives: Mutex::default() }))
     })();
     if revision_of(path).as_ref() != Some(&before) {
         return Err(CHANGED_WHILE_OPENING.to_owned());
@@ -427,10 +472,33 @@ pub fn deliver(store: &Mutex<Store>, asks: &[(Instance, Request)], wanted: &Want
     asks.iter().filter(|(_, request)| wanted.wants(request)).map(|(instance, request)| store.read(instance, request)).collect()
 }
 
-pub fn progress(store: &Mutex<Store>, instances: &[Instance]) -> Vec<Progress> {
+pub fn live(instance: &Instance) -> bool {
+    catalogue::dataset(instance.name()).is_some_and(dataset::live::whole)
+}
+
+pub fn deliver_live(live: &Live, asks: &[(Instance, Request)], wanted: &Wanted) -> Vec<Delivery> {
     off_frame();
-    let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
-    instances.iter().map(|instance| store.progress(instance)).collect()
+    live.deliver(asks, wanted)
+}
+
+pub fn whole(extent: Extent) -> Progress {
+    let span = timeline::Span::new(extent.first, extent.last.max(extent.first));
+    let hours = span.map_or(0, |span| u64::try_from(dataset::hours(span)).unwrap_or(0));
+    let days = span.map_or(0, |span| u64::from(span.day_count()));
+    Progress { hours_baked: hours, hours, days_baked: days, days, revision: 0 }
+}
+
+pub fn progress(store: Option<&Mutex<Store>>, instances: &[Instance], extent: Extent) -> Vec<Progress> {
+    off_frame();
+    let mut store = store.map(|store| store.lock().unwrap_or_else(PoisonError::into_inner));
+    instances
+        .iter()
+        .map(|instance| match store.as_mut() {
+            _ if live(instance) => whole(extent),
+            Some(store) => store.progress(instance),
+            None => Progress::default(),
+        })
+        .collect()
 }
 
 pub struct Documents {
@@ -548,7 +616,7 @@ mod manifest_tests {
             std::fs::write(path, b"unit").unwrap();
         }
         dataset::write_manifest(&cache, &dataset::Manifest { recording: shown.clone(), span }).unwrap();
-        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), replay: None, segments: HashMap::from([(4, segments.clone())]), countries: Mutex::default(), variants: Mutex::default() };
+        let reader = Reader { id: RecordingId("campaign".into()), path: std::sync::RwLock::new(folder.join("campaign.battleplan")), identity: identity.clone(), cache: cache.clone(), stores: Mutex::default(), shown_as: Mutex::default(), choices: std::collections::BTreeMap::new(), replay: None, segments: HashMap::from([(4, segments.clone())]), countries: Mutex::default(), variants: Mutex::default(), lives: Mutex::default() };
         let store = reader.store(4).unwrap().expect("the shown variant is baked");
         assert_eq!(*store.lock().unwrap().recording(), shown);
         let later = dataset::Manifest { recording: newer.clone(), span };
@@ -577,6 +645,7 @@ mod manifest_tests {
             segments: HashMap::from([(branch, segments.clone())]),
             countries: Mutex::default(),
             variants: Mutex::default(),
+            lives: Mutex::default(),
         }
     }
 
