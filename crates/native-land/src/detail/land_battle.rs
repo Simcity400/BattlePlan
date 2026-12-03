@@ -649,8 +649,8 @@ fn put_run(w: &mut Writer, run: &RunSnapshot) {
 }
 
 fn run_of(r: &mut Reader<'_>) -> Result<RunSnapshot, CodecError> {
-    let mut side = || -> Result<(Option<u32>, Result<i64, String>, Vec<u32>, bool), CodecError> { Ok((r.opt(u32_of)?, men_of(r)?, r.list(u32_of)?, r.bool()?)) };
-    let (a, b) = (side()?, side()?);
+    let a = (r.opt(u32_of)?, men_of(r)?, r.list(u32_of)?, r.bool()?);
+    let b = (r.opt(u32_of)?, men_of(r)?, r.list(u32_of)?, r.bool()?);
     Ok(RunSnapshot { divisions: [a.0, b.0], men: [a.1, b.1], countries: [a.2, b.2], countries_unknown: [a.3, b.3] })
 }
 
@@ -663,8 +663,8 @@ fn put_loss(w: &mut Writer, loss: &LossSnapshot) {
 }
 
 fn loss_of(r: &mut Reader<'_>) -> Result<LossSnapshot, CodecError> {
-    let mut side = || -> Result<(Result<i64, String>, Result<i64, String>, Result<Vec<EquipmentEntry>, String>), CodecError> { Ok((men_of(r)?, men_of(r)?, equipment_of(r)?)) };
-    let (a, b) = (side()?, side()?);
+    let a = (men_of(r)?, men_of(r)?, equipment_of(r)?);
+    let b = (men_of(r)?, men_of(r)?, equipment_of(r)?);
     Ok(LossSnapshot { manpower: [a.0, b.0], ic_fixed5: [a.1, b.1], equipment: [a.2, b.2] })
 }
 
