@@ -34,7 +34,7 @@ pub struct CloseRule {
 }
 
 impl CloseRule {
-    pub const START: CloseRule = CloseRule { r: 4, floor: 1, ceiling: HOURS_A_YEAR };
+    pub const START: CloseRule = CloseRule { r: 8, floor: 24, ceiling: HOURS_A_YEAR };
 
     pub fn closes(&self, first: Hour, hour: Hour, changes: u64, live: u64) -> bool {
         let span = hour - first + 1;
