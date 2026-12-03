@@ -513,17 +513,6 @@ pub fn lay_details(
             &heading,
             ink(ColourRole::TextPrimary),
         );
-        if let Some(eq_read) = &eq {
-            let tag = if eq_read.terminal { "Final" } else { "Recorded so far" };
-            let stamp = format!("{tag} · read {}", widget_core::date::format_date_time(eq_read.hour));
-            let stamp_shaped = text.shape(&stamp, &label_style, None);
-            b.text(
-                Key::of("land eq stamp"),
-                Point::new((inner_x + inner_w - stamp_shaped.width).max(inner_x + heading.width + pad), widget_core::ctx::baseline(eq_head_rect.y0, c.battle_detail_row_height, &stamp_shaped)),
-                &stamp_shaped,
-                ink(ColourRole::TextSecondary),
-            );
-        }
     }
     y += c.battle_detail_row_height + gap;
 
