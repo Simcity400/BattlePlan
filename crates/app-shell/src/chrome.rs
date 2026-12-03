@@ -60,6 +60,9 @@ pub const PARTIAL_RECORDING: &str = "Partial recording";
 pub const MAP_AND_BATTLES_ONLY: &str = "Map and battles only";
 pub const MODS: &str = "Mods";
 pub const ART: &str = "Art";
+pub const RECORDED_WITH: &str = "Recorded with";
+pub const OLDER_RECORDING: &str = "Older recording";
+pub const SHOWN_NAMES: usize = 5;
 pub const OPEN_FOLDER_SETTINGS: &str = "Open folder settings";
 pub const SETUP_NOTE: &str = "Choose your game folders to see flags and art";
 
@@ -174,6 +177,7 @@ pub struct Shown<'a> {
     pub details: &'a [crate::access::Window],
     pub aircraft: Option<crate::details::aircraft::View<'a>>,
     pub prepared: Option<f32>,
+    pub recording: Option<&'a crate::io::Reader>,
 }
 
 #[derive(Clone, Debug)]
@@ -1086,7 +1090,7 @@ fn sidebar(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, search: &mut String,
     ui.add_space(c.sidebar_pad);
     nav_group(ui, kit, CAMPAIGNS, None, None);
     let entered = search_row(ui, kit, search);
-    campaigns(ui, kit, app, shown.header, acts);
+    campaigns(ui, kit, app, shown.header, shown.recording, acts);
     ui.add_space(c.sidebar_pad);
     library(ui, kit, app, search, entered, acts);
 }
@@ -1191,7 +1195,7 @@ fn search_row(ui: &mut egui::Ui, kit: &Kit, search: &mut String) -> bool {
     field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
 }
 
-fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShown>, acts: &mut Vec<Act>) {
+fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShown>, reader: Option<&crate::io::Reader>, acts: &mut Vec<Act>) {
     let shown = app.campaigns().shown_role();
     let several = app.campaigns().roles().count() > 1;
     for (role, slot) in app.campaigns().roles() {
@@ -1218,10 +1222,10 @@ fn campaigns(ui: &mut egui::Ui, kit: &Kit, app: &App, header: Option<&HeaderShow
             acts.push(Act::app(AppEvent::Show(role)));
         }
         if let Campaign::Open { recording, .. } = slot.state()
-            && !recording.notices.is_empty()
+            && current
         {
             egui::Frame::new().inner_margin(Kit::margin(kit.c.nav_row_pad_x, kit.space(SpaceRole::Xs))).show(ui, |ui| {
-                recording_details(ui, kit, &recording.notices);
+                recording_details(ui, kit, &recording.notices, reader);
             });
         }
         if let Campaign::Failed { why, .. } = slot.state() {
@@ -1883,16 +1887,79 @@ pub fn detail_groups(notices: &[Notice]) -> Vec<(&'static str, Vec<String>)> {
     groups
 }
 
-fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice]) {
+pub fn unheld_title(group: &unheld::Group) -> String {
+    let values = group.data.len();
+    let only = group.data.first().filter(|_| values == 1).map(|(data, _)| data.as_str());
+    let title = match &group.cause {
+        Some(unheld::Cause::Mod { name }) => match only {
+            Some(data) => format!("{name} changes how {data} is stored"),
+            None => format!("{name} changes how {values} values are stored"),
+        },
+        Some(unheld::Cause::Dlc { name }) => format!("Requires {name}"),
+        Some(unheld::Cause::GameBuild { version }) => format!("{GAME_VERSION_UNVERIFIED} · {version}"),
+        Some(unheld::Cause::Damage) => RECORDING_DAMAGE.to_owned(),
+        Some(unheld::Cause::CaptureMode) => MAP_AND_BATTLES_ONLY.to_owned(),
+        Some(unheld::Cause::OlderFormat | unheld::Cause::FormatChanged) => OLDER_RECORDING.to_owned(),
+        None => group.reason.clone(),
+    };
+    format!("{title} · {values} values")
+}
+
+pub fn shown_names(names: &[String]) -> Vec<String> {
+    let mut shown: Vec<String> = names.iter().take(SHOWN_NAMES).cloned().collect();
+    if names.len() > SHOWN_NAMES {
+        shown.push(format!("+{}", names.len() - SHOWN_NAMES));
+    }
+    shown
+}
+
+pub fn recorded_with_lines(with: &crate::io::RecordedWith) -> Vec<String> {
+    let mut lines = vec![format!("Game {}", with.game_version), format!("Format {}", with.format)];
+    if !with.mods.is_empty() {
+        lines.push(format!("{MODS} · {}", shown_names(&with.mods).join(", ")));
+    }
+    if !with.dlc.is_empty() {
+        lines.push(format!("DLC · {}", shown_names(&with.dlc).join(", ")));
+    }
+    lines
+}
+
+fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice], reader: Option<&crate::io::Reader>) {
     let groups = detail_groups(notices);
-    let count: usize = groups.iter().map(|(_, lines)| lines.len()).sum();
+    let unheld = reader.map(|reader| reader.unheld.groups()).unwrap_or_default();
+    let count = groups.iter().map(|(_, lines)| lines.len()).sum::<usize>() + unheld.len();
     let label = format!("{RECORDING_DETAILS} · {count}");
+    let heading = |ui: &mut egui::Ui, text: String| {
+        ui.label(kit.text(text, TypeRole::BodyStrong, kit.c.row_ink));
+    };
+    let line = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(kit.text(text, TypeRole::Body, kit.c.quiet_ink)).wrap());
+    };
     let response = ui.menu_button(kit.text(label.as_str(), kit.c.button_font, kit.c.button_ink), |ui| {
         ui.set_max_width(kit.c.notice_max_width);
         for (title, lines) in &groups {
-            ui.label(kit.text(format!("{title} · {}", lines.len()), TypeRole::BodyStrong, kit.c.row_ink));
-            for line in lines {
-                ui.add(egui::Label::new(kit.text(line.as_str(), TypeRole::Body, kit.c.quiet_ink)).wrap());
+            heading(ui, format!("{title} · {}", lines.len()));
+            for text in lines {
+                line(ui, text);
+            }
+        }
+        if !unheld.is_empty() {
+            heading(ui, format!("{} · {}", crate::missing::DATA_MISSING, unheld.len()));
+            for group in &unheld {
+                line(ui, &unheld_title(group));
+                let names: Vec<String> = group.data.iter().map(|(data, hour)| match hour {
+                    Some(hour) => format!("{data} · {}", widget_core::date::format_date_time(*hour)),
+                    None => data.clone(),
+                }).collect();
+                for name in shown_names(&names) {
+                    line(ui, &format!("  {name}"));
+                }
+            }
+        }
+        if let Some(with) = reader.and_then(crate::io::Reader::recorded_with) {
+            heading(ui, RECORDED_WITH.to_owned());
+            for text in recorded_with_lines(&with) {
+                line(ui, &text);
             }
         }
     });
@@ -2154,6 +2221,20 @@ pub fn role_name(role: Role) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn met_reasons_read_as_their_cause_with_a_count_and_long_lists_collapse() {
+        let group = |cause, data: &[&str]| unheld::Group { cause, reason: "the stored layout is unread".into(), data: data.iter().map(|data| ((*data).to_owned(), None)).collect() };
+        let overhaul = || Some(unheld::Cause::Mod { name: "Overhaul".into() });
+        assert_eq!(unheld_title(&group(overhaul(), &["Fuel"])), "Overhaul changes how Fuel is stored · 1 values");
+        assert_eq!(unheld_title(&group(overhaul(), &["Fuel", "Oil"])), "Overhaul changes how 2 values are stored · 2 values");
+        assert_eq!(unheld_title(&group(Some(unheld::Cause::Dlc { name: "Naval pack".into() }), &["Ships"])), "Requires Naval pack · 1 values");
+        assert_eq!(unheld_title(&group(None, &["Men", "Casualties"])), "the stored layout is unread · 2 values");
+        let names: Vec<String> = (0..8).map(|at| format!("Data {at}")).collect();
+        assert_eq!(shown_names(&names), ["Data 0", "Data 1", "Data 2", "Data 3", "Data 4", "+3"]);
+        let with = crate::io::RecordedWith { game_version: "v1".into(), format: 42, mods: vec!["Overhaul".into()], dlc: Vec::new() };
+        assert_eq!(recorded_with_lines(&with), ["Game v1", "Format 42", "Mods · Overhaul"]);
+    }
 
     #[test]
     fn recording_details_list_each_reason_once_grouped_by_fact() {
