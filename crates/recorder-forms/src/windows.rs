@@ -10,7 +10,7 @@ use dataset::log::{Child, Occurrence, Run};
 use dataset::log_read::{Ask, Cost, Page, Row};
 use dataset::stream::{Dark, Decoder, Record};
 use dataset::stream_out::Light;
-use dataset::{Facts, Instance, Registration};
+use dataset::{Facts, Identities, Instance, Registration};
 use recording::{Answers, At, Batch, Cell, ColumnId, Field, FormId, Generation, Keys, Line, LogAt, Moves, Reader, Refusal, RunId, Scalar, Standing, Standings, Stood, Stretch, TableId};
 use replay_columnar::store::Store;
 
@@ -18,6 +18,7 @@ use crate::back::{HourAsk, HourRead, NOT_ASSEMBLED, ask_hour, fill, names_resolv
 use crate::decl::Decl;
 use crate::drive::{Driver, Folding};
 use crate::logs::{AMENDED, CHILD_FIRST_CELL, CHILD_HOUR, CHILD_PARENT, FIRST_CELL, ID, INDEX, fields, index_of};
+use crate::named::{Columns, Naming, naming_of};
 use crate::streams::{ID as SPAN_ID, LANE};
 use crate::{CHILDREN, cells, form_name};
 
@@ -178,29 +179,48 @@ pub struct LogForm {
     pub index: FormId,
     pub children: FormId,
     fields: Vec<Option<u16>>,
+    named: Option<(&'static Naming, Columns, Vec<bool>)>,
+    identities: Arc<Identities>,
 }
 
-pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration, instance: &Instance) -> Result<LogForm, Refusal> {
+pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration, instance: &Instance, identities: &Arc<Identities>) -> Result<LogForm, Refusal> {
     names_resolve(decl, registration)?;
     let name = form_name(instance);
     let index = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
     let children = reader.form(&format!("{name}{CHILDREN}")).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}{CHILDREN}")))?;
-    Ok(LogForm { name: decl.name, index, children, fields: fields(registration.descriptor(), decl) })
+    let descriptor = registration.descriptor();
+    let fields = fields(descriptor, decl);
+    let named = naming_of(registration.name()).map(|naming| {
+        let columns: Vec<&str> = descriptor.columns.iter().map(|column| column.key).collect();
+        let covered = descriptor.columns.iter().zip(&fields).map(|(column, field)| field.is_none() && naming.covers(column.key)).collect();
+        (naming, Columns::of(naming, descriptor, &columns, |key| descriptor.column(key).is_some_and(|column| !crate::decl::kept(decl, column))), covered)
+    });
+    Ok(LogForm { name: decl.name, index, children, fields, named, identities: Arc::clone(identities) })
 }
 
 impl LogForm {
-    fn cells(&self, cells: &[Cell<'static>], first: u16) -> Result<Vec<widget_core::model::Cell>, Refusal> {
-        self.fields
+    fn cells(&self, cells: &[Cell<'static>], first: u16, key: &str, asked: i32) -> Result<Vec<widget_core::model::Cell>, Refusal> {
+        let covered = |at: usize| self.named.as_ref().is_some_and(|(_, _, covered)| covered[at]);
+        let mut out = self
+            .fields
             .iter()
-            .map(|field| {
-                let field = field.ok_or_else(|| damaged(self.name, "a column the form does not keep"))?;
-                let held = cells.get(usize::from(first + field)).and_then(bytes).ok_or_else(|| damaged(self.name, "a cell with no bytes"))?;
-                cells::cell(held).map_err(|why| damaged(self.name, format!("{why:?}")))
+            .enumerate()
+            .map(|(at, field)| match field {
+                Some(field) => {
+                    let held = cells.get(usize::from(first + field)).and_then(bytes).ok_or_else(|| damaged(self.name, "a cell with no bytes"))?;
+                    cells::cell(held).map_err(|why| damaged(self.name, format!("{why:?}")))
+                }
+                None if covered(at) => Ok(widget_core::model::Cell::Empty),
+                None => Err(damaged(self.name, "a column the form does not keep")),
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some((naming, columns, _)) = &self.named {
+            columns.fill(naming, key, &mut out, asked, &self.identities, None);
+        }
+        Ok(out)
     }
 
-    fn occurrence(&self, row: &recording::LogRow, cells: &[Cell<'static>]) -> Result<Occurrence, Refusal> {
+    fn occurrence(&self, row: &recording::LogRow, cells: &[Cell<'static>], asked: i32) -> Result<Occurrence, Refusal> {
         let cell = |at: u16| cells.get(usize::from(at)).ok_or_else(|| damaged(self.name, "a row shorter than its form"));
         let id = number(cell(ID)?).ok_or_else(|| damaged(self.name, "an occurrence with no id"))? as u64;
         let index = index_of(bytes(cell(INDEX)?).ok_or_else(|| damaged(self.name, "an occurrence with no index"))?).map_err(|why| damaged(self.name, format!("{why:?}")))?;
@@ -208,7 +228,7 @@ impl LogForm {
             Cell::Missing(_) => None,
             held => Some(i32::try_from(number(held).ok_or_else(|| damaged(self.name, "an amendment hour that is no number"))?).map_err(|_| damaged(self.name, "an amendment hour out of range"))?),
         };
-        Ok(Occurrence { born: row.born, id, index, cells: self.cells(cells, FIRST_CELL)?, children: Vec::new(), amended })
+        Ok(Occurrence { born: row.born, id, index, cells: self.cells(cells, FIRST_CELL, &id.to_string(), asked)?, children: Vec::new(), amended })
     }
 }
 
@@ -272,7 +292,7 @@ pub fn page(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             }
             for (at, row) in held.rows.iter().enumerate() {
                 let (_, cells) = held.row(at).ok_or_else(|| damaged(form.name, "a row with no cells"))?;
-                found.push((piece.position + at as u64, held.run, row.row, form.occurrence(row, cells)?));
+                found.push((piece.position + at as u64, held.run, row.row, form.occurrence(row, cells, hour)?));
             }
         }
         children(reader, line, generation, form, hour, &mut found)?;
@@ -309,7 +329,8 @@ fn children(reader: &Reader, line: &Line, generation: &Generation, form: &LogFor
             let parent = cells.get(usize::from(CHILD_PARENT)).and_then(number).ok_or_else(|| damaged(form.name, "a child row with no parent"))?;
             let Some(&owner) = at.get(&(held.run, parent as u64)) else { continue };
             let child_hour = cells.get(usize::from(CHILD_HOUR)).and_then(number).and_then(|hour| i32::try_from(hour).ok()).ok_or_else(|| damaged(form.name, "a child row with no hour"))?;
-            let child = Child { hour: child_hour, cells: form.cells(cells, CHILD_FIRST_CELL)? };
+            let key = found[owner].3.id.to_string();
+            let child = Child { hour: child_hour, cells: form.cells(cells, CHILD_FIRST_CELL, &key, hour)? };
             found[owner].3.children.push(child);
         }
     }
