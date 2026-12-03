@@ -12,7 +12,7 @@ use dataset::testing::{Campaign, Plan, plans};
 use proptest::prelude::*;
 use recording_format::forms::{total_number, total_status};
 use recording_format::scan::{column_at, log_at, spans_at};
-use recording_format::{Field, FileWriter, FormId, Hour, Key, Lexicon, OwnedCell, RecordingFile, RunDir, RunId, RunStart, Standing, StartReason, StringId, TableId};
+use recording_format::{Evidence, Field, FileWriter, FormId, Hour, Join, Key, Lexicon, OwnedCell, RecordingFile, RunDir, RunId, RunStart, Standing, StartReason, StringId, TableId};
 use recording_writer::{FormTables, Forms, HourIn, RunBegin};
 use widget_core::model::{Cell, Column, RowKey, Table};
 
@@ -31,6 +31,7 @@ struct Recorded {
     campaign: Campaign,
     bytes: Vec<u8>,
     stretches: Vec<Stretch>,
+    carried: Option<bool>,
 }
 
 fn start(first: Hour) -> RunStart {
@@ -47,7 +48,7 @@ fn finish(writer: &mut FileWriter<Vec<u8>>, forms: &mut RecordedForms, run: RunI
     writer.finish_run(run).map(drop)
 }
 
-fn record(plan: &Plan, stop: Option<usize>) -> Recorded {
+fn record(plan: &Plan, stop: Option<usize>, carried: Option<bool>) -> Recorded {
     let mut forms = RecordedForms::new(Arc::new(Definitions::default()));
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
     let mut stretches: Vec<Stretch> = Vec::new();
@@ -71,9 +72,12 @@ fn record(plan: &Plan, stop: Option<usize>) -> Recorded {
             let first = !continues;
             if first {
                 let id = RunId(stretches.len() as u32);
-                let begun = start(hour);
+                let mut begun = start(hour);
+                let parent = stretches.last().map(|stretch| stretch.run);
+                begun.join = parent.zip(carried).map(|(parent, carried)| Join { parent, hour, evidence: Evidence::Only, carried });
+                let committed = begun.join.is_some().then(|| RecordingFile::open(Arc::new(writer.sink().clone()))).transpose().map_err(|why| io::Error::other(why.to_string()))?;
                 writer.begin_run(id, begun.clone())?;
-                forms.begin_run(&RunBegin { run: id, branch: 1, start: &begun, committed: None }, &mut tables(&mut writer, id))?;
+                forms.begin_run(&RunBegin { run: id, branch: 1, start: &begun, committed: committed.as_ref() }, &mut tables(&mut writer, id))?;
                 stretches.push(Stretch { run: id, campaign: run, first: hour, last: hour });
             }
             let stretch = stretches.last_mut().expect("a stretch is open");
@@ -101,7 +105,7 @@ fn record(plan: &Plan, stop: Option<usize>) -> Recorded {
     if let Some((id, last, _)) = open.take() {
         finish(&mut writer, &mut forms, id, last).expect("the last run finishes");
     }
-    Recorded { campaign, bytes: writer.into_sink(), stretches }
+    Recorded { campaign, bytes: writer.into_sink(), stretches, carried }
 }
 
 fn table_of(file: &RecordingFile, dir: &RunDir, name: &str) -> Option<usize> {
@@ -304,9 +308,12 @@ fn check(recorded: &Recorded) -> Result<usize, TestCaseError> {
         for stretch in &recorded.stretches {
             let dir = file.run_dir(stretch.run).expect("the run directory reads");
             let lexicon = file.lexicon(&dir).expect("the lexicon reads");
-            let own = bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &[(stretch.campaign, stretch.first, stretch.last)], stretch.first..=stretch.last);
+            let branch = recorded.carried == Some(true) && crate::carried(dataset.decl, dataset.registration);
+            let from = if branch { recorded.stretches[0].first } else { stretch.first };
+            let earlier: Vec<(u32, i32, i32)> = recorded.stretches.iter().filter(|held| held.first <= stretch.first && (branch || held.run == stretch.run)).map(|held| (held.campaign, held.first, held.last)).collect();
+            let own = bake::shapes::fold(&recorded.campaign, dataset.registration, &dataset.instance, &earlier, from..=stretch.last);
             for hour in stretch.first..=stretch.last {
-                let at = (hour - stretch.first) as usize;
+                let at = (hour - from) as usize;
                 match &own {
                     Hours::Chain(states) => {
                         let totals = crate::kind_of(dataset.decl, dataset.registration) == recording_format::FormKind::Totals;
@@ -340,14 +347,20 @@ proptest! {
 
     #[test]
     fn every_form_read_back_equals_todays_fold_of_its_run_at_every_hour(plan in plans()) {
-        let recorded = record(&plan, None);
+        let recorded = record(&plan, None, None);
+        check(&recorded)?;
+    }
+
+    #[test]
+    fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_their_own_value(plan in plans(), carried in any::<bool>()) {
+        let recorded = record(&plan, None, Some(carried));
         check(&recorded)?;
     }
 
     #[test]
     fn a_stop_and_a_load_at_any_hour_continue_to_the_same_bytes(plan in plans(), stop in 1usize..60) {
-        let unbroken = record(&plan, None);
-        let resumed = record(&plan, Some(stop));
+        let unbroken = record(&plan, None, None);
+        let resumed = record(&plan, Some(stop), None);
         prop_assert!(unbroken.bytes == resumed.bytes, "the forms written after a stop at hour {} differ from an unbroken run", stop);
     }
 }
