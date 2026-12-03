@@ -269,6 +269,28 @@ fn hover_reads_exact_recorded_values_and_names_a_missing_reading_by_its_reason()
 }
 
 #[test]
+fn a_share_hover_gives_each_part_its_share_and_count_and_reads_the_total_even_when_it_is_zero() {
+    let kit = Kit::new();
+    let mut b = TimeChartBuilder::share(H1936, H1936 + 20, "Supply health", Format::Integer);
+    b.step();
+    b.line("none", who("No supply", 0)).readings([(H1936, known(1)), (H1936 + 10, known(0))]);
+    b.line("strained", who("Strained", 1)).readings([(H1936, known(3)), (H1936 + 10, known(0))]);
+    b.line("in", who("In supply", 2)).readings([(H1936, known(6)), (H1936 + 10, known(0))]);
+    let m = b.build().unwrap().into_model();
+    let d = draw(&kit, &m, None, &ChartState { hover: Some(H1936 + 5), ..ChartState::default() }, 600.0, 240.0);
+    let values = |tip: &widget_core::tooltip::Tooltip| tip.rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect::<Vec<_>>();
+    let tip = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 5)).unwrap();
+    let figure = |s: &str| TipValue::Figure(s.into());
+    assert_eq!(
+        values(&tip),
+        [("No supply".into(), figure("10% \u{b7} 1")), ("Strained".into(), figure("30% \u{b7} 3")), ("In supply".into(), figure("60% \u{b7} 6")), (crate::family::TOTAL.into(), figure("10"))],
+        "each part reads its share and its count together, then the total"
+    );
+    let zero = crate::tooltip(&m, &d.layout, &ChartTarget::Hour(H1936 + 15)).unwrap();
+    assert_eq!(values(&zero), [("No supply".into(), figure("0")), ("Strained".into(), figure("0")), ("In supply".into(), figure("0")), (crate::family::TOTAL.into(), figure("0"))], "a zero total is read as zero, with no share");
+}
+
+#[test]
 fn keyboard_steps_along_recorded_changes_and_announces_each_reading() {
     let kit = Kit::new();
     let m = gappy();
