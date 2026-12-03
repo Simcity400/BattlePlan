@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::check::{token, Explore};
-use crate::library::{Entry, Library, LibraryEffect, LibraryEvent, Listing, Then};
+use crate::library::{Edits, EditsEffect, EditsEvent, Entry, Finished, Flags, Job, Library, LibraryEffect, LibraryEvent, Listing, Task, Then};
 use crate::machine::{Ignored, Machine, Outcome};
 use crate::session::RecordingId;
 
@@ -77,4 +77,71 @@ fn a_file_that_cannot_be_read_is_listed_apart_by_name_and_never_hides_the_readab
     library.step(LibraryEvent::Listed { token, entries: vec![broken] });
     library.step(LibraryEvent::SetFolder(folder(1)));
     assert!(library.unread().is_empty(), "another folder names nothing of the last one");
+}
+
+fn a_job(pick: u32) -> Job {
+    match pick % 3 {
+        0 => Job::Rename { recording: RecordingId("r0".into()), path: PathBuf::from("r0.battleplan"), name: format!("Name {}", pick % 4) },
+        1 => Job::Flag { recording: RecordingId("r1".into()), tag: Some("GER".into()) },
+        _ => Job::Flag { recording: RecordingId("r1".into()), tag: None },
+    }
+}
+
+fn flags(pick: u32) -> Flags {
+    (0..pick % 3).map(|at| (RecordingId(format!("r{at}")), "ENG".to_owned())).collect()
+}
+
+#[test]
+fn library_edits_keep_one_job_at_a_time_and_never_stick() {
+    Explore::<Edits> {
+        seed: 0x3d17_e0a1,
+        cases: 384,
+        start: Edits::default,
+        decode: |edits, choice, pick| match choice % 7 {
+            0 | 1 => EditsEvent::Do(a_job(pick)),
+            2 => EditsEvent::Done { token: token(&edits.awaiting(), pick), result: Ok(Finished { warning: None, flags: (pick % 2 == 0).then(|| flags(pick)) }) },
+            3 if pick % 2 == 0 => EditsEvent::Done { token: token(&edits.awaiting(), pick), result: Ok(Finished { warning: Some("Windows didn’t confirm it was saved.".into()), flags: None }) },
+            3 => EditsEvent::Done { token: token(&edits.awaiting(), pick), result: Err("Access is denied.".into()) },
+            4 => EditsEvent::Retry,
+            5 => EditsEvent::Dismiss,
+            _ => EditsEvent::Loaded(flags(pick)),
+        },
+        users: |_| vec![EditsEvent::Dismiss],
+        holds: |edits| assert_eq!(edits.awaiting().is_empty(), !edits.busy()),
+    }
+    .run();
+}
+
+#[test]
+fn a_failed_rename_is_shown_and_retried_with_the_same_name() {
+    let mut edits = Edits::default();
+    let rename = Job::Rename { recording: RecordingId("r0".into()), path: PathBuf::from("r0.battleplan"), name: "Plan Z".into() };
+    let [EditsEffect::Run { token, job }] = &edits.step(EditsEvent::Do(rename.clone())).effects()[..] else { panic!("a rename runs") };
+    assert_eq!(*job, rename);
+    assert_eq!(edits.step(EditsEvent::Do(a_job(1))), Outcome::Ignored(Ignored::NotNow), "one change at a time");
+    let why = "BattlePlan Recorder is recording into this file. Rename it once the session is saved.";
+    assert!(edits.step(EditsEvent::Done { token: *token, result: Err(why.into()) }).applied());
+    assert_eq!(edits.task(), &Task::Failed { job: rename.clone(), why: why.into() }, "the failure is kept with the change that failed");
+    assert_eq!(rename.failed(), "Couldn’t rename the recording.");
+    let [EditsEffect::Run { token: again, job: retried }] = &edits.step(EditsEvent::Retry).effects()[..] else { panic!("Try again runs the change again") };
+    assert_eq!(*retried, rename, "Try again repeats the same rename");
+    assert_ne!(again, token);
+    assert_eq!(edits.step(EditsEvent::Done { token: *token, result: Ok(Finished { warning: None, flags: None }) }), Outcome::Ignored(Ignored::Stale), "the first attempt's answer is stale");
+    assert!(edits.step(EditsEvent::Done { token: *again, result: Ok(Finished { warning: None, flags: None }) }).applied());
+    assert_eq!(edits.task(), &Task::Idle);
+}
+
+#[test]
+fn a_flag_written_here_outlives_an_older_read_of_the_settings() {
+    let mut edits = Edits::default();
+    let recording = RecordingId("r1".into());
+    assert!(edits.step(EditsEvent::Loaded(Flags::from([(recording.clone(), "ENG".to_owned())]))).applied());
+    assert_eq!(edits.flag(&recording), Some("ENG"), "the flags read at start are shown");
+    let [EditsEffect::Run { token, .. }] = &edits.step(EditsEvent::Do(Job::Flag { recording: recording.clone(), tag: Some("GER".into()) })).effects()[..] else { panic!() };
+    let written = Flags::from([(recording.clone(), "GER".to_owned())]);
+    edits.step(EditsEvent::Done { token: *token, result: Ok(Finished { warning: Some("Windows didn’t confirm it was saved.".into()), flags: Some(written) }) });
+    assert_eq!(edits.flag(&recording), Some("GER"));
+    assert!(matches!(edits.task(), Task::Warned { .. }), "a change made but not confirmed saved says so");
+    assert_eq!(edits.step(EditsEvent::Loaded(Flags::new())), Outcome::Ignored(Ignored::Unchanged), "a read that began before the write cannot undo it");
+    assert_eq!(edits.flag(&recording), Some("GER"));
 }

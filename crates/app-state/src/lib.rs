@@ -27,7 +27,7 @@ mod tests;
 
 pub use machine::{Ignored, Kind, Machine, Outcome, Refusal, Token, Transition};
 
-pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 18] {
+pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str]); 19] {
     fn of<M: Machine>(name: &'static str) -> (&'static str, &'static [Transition], &'static [&'static str]) {
         (name, M::TABLE, M::RESTING)
     }
@@ -36,6 +36,7 @@ pub fn tables() -> [(&'static str, &'static [Transition], &'static [&'static str
         of::<bake::Child>("bake child"),
         of::<country::Header>("header country"),
         of::<library::Library>("library"),
+        of::<library::Edits>("library edits"),
         of::<document::Persisted<settings::Settings>>("persisted document"),
         of::<playback::Playback>("playback"),
         of::<pages::Pages>("pages"),
