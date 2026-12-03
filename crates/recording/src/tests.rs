@@ -1343,8 +1343,13 @@ fn a_table_s_reads_and_sampled_hours_follow_its_rule_and_its_marks_at_every_hour
                 let (read_now, last_read, want) = expected_sampling(refresh, marked.then_some(read.as_slice()), *first, stretch.first, hour);
                 let got = sampled.expect("a table's reads at a recorded hour");
                 assert_eq!((got.marked, got.read, got.last, got.sampled), (marked, read_now, last_read, want), "{refresh:?} marked {marked} hour {hour}");
+                let whole = marked && read[(hour - first) as usize] == Mark::Whole;
+                assert_eq!(got.whole, whole, "{refresh:?} marked {marked} hour {hour}: read whole");
                 for owner in [0, 7, 23, 24, 1_031] {
-                    assert_eq!(got.sampled.for_owner(owner), want.for_owner(owner), "{refresh:?} marked {marked} hour {hour} owner {owner}");
+                    assert_eq!(got.for_owner(owner), want.for_owner(owner), "{refresh:?} marked {marked} hour {hour} owner {owner}");
+                    let on_slot = owner % 24 == hour.rem_euclid(24) as u32;
+                    let read_owner = if refresh == Refresh::Sliced { whole || (read_now && on_slot) } else { read_now };
+                    assert_eq!(got.read_owner(owner), read_owner, "{refresh:?} marked {marked} hour {hour} owner {owner}: read at the hour");
                 }
                 assert_eq!(answers.take(values).expect("a column at a recorded hour").sampled, Some(want), "{refresh:?} marked {marked} hour {hour}: a column's sampled hour");
                 let rows = answers.take(rows).expect("rows at a recorded hour");
@@ -1363,38 +1368,65 @@ fn read_marks_the_recorder_wrote_say_whether_a_table_was_read_at_every_hour() {
 
 fn read_marks_the_recorder_wrote_say_whether_a_table_was_read_at_every_hour_in_a_mode() {
     use recording_format::marks::{READS, hidden_log, reads_key, reads_spec};
-    use recording_format::{Class, ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
-    let sliced = TableId::Recorded(u16::MAX - 3);
+    use recording_format::{Cell as Written, Class, ColumnKind, FileWriter, RunStart, StartReason, TableSpec};
+    let routes = replay_data::rows::TableId::TradeRoutes;
+    let sliced = TableId::from(routes);
+    let owners: u32 = 30;
     let (first, last) = (100, 700);
     let mut rng = Rng::new(91);
     let tables: Vec<(TableId, Refresh, Vec<Mark>)> =
         [(STATE, Refresh::Daily { slot: 5 }), (sliced, Refresh::Sliced)].into_iter().map(|(table, refresh)| (table, refresh, read_flags(&mut rng, refresh, first, last))).collect();
+    let width = |table: TableId| table.recorded().map_or(1, |held| held.schema().len());
     let run = RunId(0);
     let mut writer = FileWriter::create(Vec::new()).expect("a file in memory");
     let form = writer.form(hidden_log(READS));
-    let (declared, marks) = {
+    let (declared, marks, slice_reads) = {
         let started = writer.begin_run(run, RunStart { first, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: None }).expect("a run begins");
-        let declared: Vec<u32> = tables.iter().map(|&(table, refresh, _)| started.declare(TableSpec::state(table, refresh, false, &[(ColumnKind::Number, Class::Hourly)]))).collect();
-        (declared, started.declare(reads_spec(form)))
+        let declared: Vec<u32> =
+            tables.iter().map(|&(table, refresh, _)| started.declare(TableSpec::state(table, refresh, false, &vec![(ColumnKind::Number, Class::Hourly); width(table)]))).collect();
+        let slice_reads = started.declare(TableSpec::state(TableId::from(replay_data::rows::TableId::SliceReads), Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+        (declared, started.declare(reads_spec(form)), slice_reads)
     };
+    let mut owner_reads: Vec<Vec<Hour>> = vec![Vec::new(); owners as usize];
     for hour in first..=last {
         let held = writer.run(run).expect("the run is open");
-        for (&index, (table, refresh, read)) in declared.iter().zip(&tables) {
-            if hour == first {
-                let state = held.state(index).expect("the declared table");
-                let ordinal = state.born(7);
-                state.set(ordinal, 0, recording_format::Cell::number(1));
-            }
+        if hour == first {
+            let state = held.state(declared[0]).expect("the daily table");
+            let ordinal = state.born(7);
+            state.set(ordinal, 0, Written::number(1));
+        }
+        for (table, refresh, read) in &tables {
             let mark = read[(hour - first) as usize];
             if off_rule(*refresh, hour, mark) {
-                let value = match mark {
-                    Mark::Unread => 0,
-                    Mark::Read => 1,
-                    Mark::Whole => 2,
+                let (now, whole) = match mark {
+                    Mark::Unread => (0, 0),
+                    Mark::Read => (1, 0),
+                    Mark::Whole => (1, 1),
                 };
                 let key = reads_key(*table).expect("a recorded table's key");
-                held.log(marks).expect("the read marks").born(key, &[recording_format::Cell::number(value)]);
+                held.log(marks).expect("the read marks").born(key, &[Written::number(now), Written::number(whole)]);
             }
+        }
+        let read_now: Vec<u32> = match tables[1].2[(hour - first) as usize] {
+            Mark::Whole => (0..owners).collect(),
+            Mark::Unread => Vec::new(),
+            Mark::Read => {
+                let mut read: Vec<u32> = (0..owners).filter(|&owner| owner % 24 == hour.rem_euclid(24) as u32).collect();
+                if rng.chance(500) {
+                    read.push(rng.below(u64::from(owners)) as u32);
+                }
+                read
+            }
+        };
+        let state = held.state(slice_reads).expect("the slice reads");
+        for owner in read_now {
+            if owner_reads[owner as usize].last() == Some(&hour) {
+                continue;
+            }
+            owner_reads[owner as usize].push(hour);
+            let key = (routes.index() as u128) << 32 | u128::from(owner);
+            let ordinal = state.ordinal(key).filter(|&ordinal| state.is_alive(ordinal)).unwrap_or_else(|| state.born(key));
+            state.set(ordinal, 0, Written::number(i64::from(hour)));
         }
         writer.end_hour(run, hour).expect("an hour ends");
         if hour % 97 == 0 {
@@ -1410,10 +1442,21 @@ fn read_marks_the_recorder_wrote_say_whether_a_table_was_read_at_every_hour_in_a
             let mut batch = reader.batch(&generation);
             let slot = batch.sampled(&reader_at(&reader, &line, hour), *table);
             let got = batch.run(None).take(slot).expect("whether the table was read");
+            let mark = read[(hour - first) as usize];
             let (read_now, last_read, sampled) = expected_sampling(*refresh, Some(read.as_slice()), first, first, hour);
-            assert_eq!((got.marked, got.read, got.last, got.sampled), (true, read_now, last_read, sampled), "{refresh:?} hour {hour}");
-            for owner in [0, 5, 23, 1_031] {
-                assert_eq!(got.sampled.for_owner(owner), sampled.for_owner(owner), "{refresh:?} hour {hour} owner {owner}: read whole or in its slice");
+            assert_eq!((got.marked, got.read, got.whole, got.last, got.sampled), (true, read_now, mark == Mark::Whole, last_read, sampled), "{refresh:?} hour {hour}");
+            for owner in (0..owners).chain([1_031]) {
+                let (own, read_owner) = match refresh {
+                    Refresh::Sliced => {
+                        let own = owner_reads.get(owner as usize).and_then(|hours| hours.iter().rev().find(|&&at| at <= hour).copied());
+                        let on_slot = owner % 24 == hour.rem_euclid(24) as u32;
+                        let read = mark == Mark::Whole || (mark != Mark::Unread && own.map_or(on_slot, |at| at == hour));
+                        (own.or_else(|| sampled.for_owner(owner)), read)
+                    }
+                    _ => (sampled.for_owner(owner), read_now),
+                };
+                assert_eq!(got.for_owner(owner), own, "{refresh:?} hour {hour} owner {owner}: its last read");
+                assert_eq!(got.read_owner(owner), read_owner, "{refresh:?} hour {hour} owner {owner}: read at the hour, whole, in its slice or off it");
             }
         }
     }
