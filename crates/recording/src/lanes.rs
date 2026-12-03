@@ -15,17 +15,22 @@ pub struct Buffer {
     cursor: usize,
     decoder: Option<Box<dyn Cursor>>,
     decoding: bool,
+    finished: bool,
     hour: Hour,
     used: u64,
 }
 
+fn refusal(error: std::io::Error) -> Refusal {
+    unreadable(&error).into()
+}
+
 impl Buffer {
     fn fresh(kind: Kind) -> Self {
-        Self { plane: Arc::new(Plane::new(kind)), epoch: None, cursor: 0, decoder: None, decoding: false, hour: Hour::MIN, used: 0 }
+        Self { plane: Arc::new(Plane::new(kind)), epoch: None, cursor: 0, decoder: None, decoding: false, finished: false, hour: Hour::MIN, used: 0 }
     }
 
-    fn held(&self) -> usize {
-        self.plane.held() + self.decoder.as_ref().map_or(0, |decoder| decoder.held())
+    fn decoder_bytes(&self) -> u64 {
+        self.decoder.as_ref().map_or(0, |decoder| decoder.held() as u64)
     }
 
     fn free(&self) -> bool {
@@ -45,8 +50,10 @@ impl Buffer {
     fn move_to(&mut self, first: Hour, epoch: Option<&Epoch>, hour: Hour, open: impl FnOnce(&mut Plane) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
         let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
         let forward = self.epoch == Some(first) && self.hour <= hour;
-        let moved = if let (true, Some(decoder)) = (forward && self.decoding, self.decoder.as_mut()) {
-            decoder.advance(plane, hour).map_err(|error| unreadable(&error).into())
+        let moved = if forward && self.decoding && self.finished {
+            Ok(())
+        } else if let (true, Some(decoder)) = (forward && self.decoding, self.decoder.as_mut()) {
+            decoder.advance(plane, hour).map_err(refusal)
         } else if let Some(epoch) = epoch {
             let target = epoch.changes.through(hour);
             if forward && !self.decoding && self.cursor <= target {
@@ -61,20 +68,26 @@ impl Buffer {
                 self.decoder = None;
             }
             self.decoding = false;
+            self.finished = false;
             self.cursor = target;
             Ok(())
         } else {
+            self.finished = false;
             let opened = match self.decoder.take() {
-                Some(mut held) if held.first() == first => held.restart(plane).map(|()| held).map_err(|error| unreadable(&error).into()),
+                Some(mut held) if held.first() == first => held.restart(plane).map(|()| held).map_err(refusal),
                 _ => open(plane),
             };
             opened.and_then(|held| {
                 self.decoding = true;
-                self.decoder.insert(held).advance(plane, hour).map_err(|error| unreadable(&error).into())
+                self.decoder.insert(held).advance(plane, hour).map_err(refusal)
             })
         };
         match moved {
             Ok(()) => {
+                if self.decoding && self.decoder.as_ref().is_some_and(|decoder| decoder.done()) {
+                    self.decoder = None;
+                    self.finished = true;
+                }
                 self.epoch = Some(first);
                 self.hour = hour;
                 Ok(())
@@ -83,6 +96,7 @@ impl Buffer {
                 self.epoch = None;
                 self.decoder = None;
                 self.decoding = false;
+                self.finished = false;
                 Err(refusal)
             }
         }
@@ -95,6 +109,7 @@ pub struct Lane {
     buffers: Vec<Buffer>,
     moves: u64,
     bytes: u64,
+    decoders: u64,
     pub direction: i8,
     last: Option<Hour>,
 }
@@ -132,11 +147,18 @@ impl Lane {
         moved.map(|()| Arc::clone(&buffer.plane))
     }
 
-    fn settle(&mut self) -> u64 {
+    fn settle(&mut self) {
         let moves = self.moves;
         self.buffers.retain(|buffer| buffer.used + 1 >= moves);
-        self.bytes = self.buffers.iter().map(|buffer| buffer.held() as u64).sum();
-        self.bytes
+        self.bytes = self.buffers.iter().map(|buffer| buffer.plane.held() as u64).sum();
+        self.decoders = self.buffers.iter().map(Buffer::decoder_bytes).sum();
+    }
+
+    fn drop_decoders(&mut self) {
+        for buffer in &mut self.buffers {
+            buffer.decoder = None;
+        }
+        self.decoders = 0;
     }
 }
 
@@ -146,6 +168,7 @@ pub struct Lanes {
     held: HashMap<LaneKey, (Lane, u64)>,
     interest: HashSet<ColumnId>,
     bytes: u64,
+    decoders: u64,
 }
 
 impl Lanes {
@@ -163,6 +186,7 @@ impl Lanes {
         let mut lane = match self.held.get_mut(&key) {
             Some((lane, _)) => {
                 self.bytes = self.bytes.saturating_sub(lane.bytes);
+                self.decoders = self.decoders.saturating_sub(lane.decoders);
                 std::mem::take(lane)
             }
             None => Lane::default(),
@@ -173,22 +197,25 @@ impl Lanes {
 
     pub fn put_back(&mut self, key: LaneKey, mut lane: Lane) {
         let tick = self.tick;
-        let bytes = lane.settle();
+        lane.settle();
         match self.held.get_mut(&key) {
             Some((slot, used)) => {
                 if slot.is_empty() {
                     *slot = lane;
                 } else {
                     self.bytes = self.bytes.saturating_sub(slot.bytes);
+                    self.decoders = self.decoders.saturating_sub(slot.decoders);
                     slot.buffers.append(&mut lane.buffers);
                     slot.settle();
                 }
                 *used = tick;
                 self.bytes += slot.bytes;
+                self.decoders += slot.decoders;
             }
             None => {
+                self.bytes += lane.bytes;
+                self.decoders += lane.decoders;
                 self.held.insert(key, (lane, tick));
-                self.bytes += bytes;
             }
         }
     }
@@ -197,29 +224,47 @@ impl Lanes {
         self.bytes
     }
 
+    pub fn decoders(&self) -> u64 {
+        self.decoders
+    }
+
     #[cfg(test)]
     pub fn columns(&self) -> Vec<ColumnId> {
         self.held.iter().filter(|(_, (lane, _))| !lane.is_empty()).map(|(key, _)| key.1).collect()
     }
 
-    pub fn trim(&mut self, cap: u64) {
-        if self.bytes <= cap {
-            return;
-        }
-        let tick = self.tick;
-        let mut order: Vec<(bool, u64, LaneKey)> = self
-            .held
-            .iter()
-            .filter(|(_, (lane, used))| *used != tick && !lane.is_empty())
-            .map(|(&key, (_, used))| (self.interest.contains(&key.1), *used, key))
-            .collect();
+    fn order(&self, wanted: impl Fn(&Lane) -> bool) -> Vec<(bool, u64, LaneKey)> {
+        let mut order: Vec<(bool, u64, LaneKey)> =
+            self.held.iter().filter(|(_, (lane, _))| wanted(lane)).map(|(&key, (_, used))| (self.interest.contains(&key.1), *used, key)).collect();
         order.sort_unstable_by_key(|&(interest, used, _)| (interest, used));
-        for (.., key) in order {
-            if self.bytes <= cap {
-                break;
+        order
+    }
+
+    pub fn trim(&mut self, cap: u64, decoders: u64) {
+        if self.bytes > cap {
+            let tick = self.tick;
+            for (.., key) in self.order(|lane| !lane.is_empty()) {
+                if self.bytes <= cap {
+                    break;
+                }
+                if self.held.get(&key).is_some_and(|(_, used)| *used == tick) {
+                    continue;
+                }
+                if let Some((lane, _)) = self.held.remove(&key) {
+                    self.bytes = self.bytes.saturating_sub(lane.bytes);
+                    self.decoders = self.decoders.saturating_sub(lane.decoders);
+                }
             }
-            if let Some((lane, _)) = self.held.remove(&key) {
-                self.bytes = self.bytes.saturating_sub(lane.bytes);
+        }
+        if self.decoders > decoders {
+            for (.., key) in self.order(|lane| lane.decoders > 0) {
+                if self.decoders <= decoders {
+                    break;
+                }
+                if let Some((lane, _)) = self.held.get_mut(&key) {
+                    self.decoders = self.decoders.saturating_sub(lane.decoders);
+                    lane.drop_decoders();
+                }
             }
         }
     }

@@ -566,7 +566,7 @@ impl<'r> Ctx<'r> {
         if s.order.is_empty() {
             let mut lanes = self.inner.lanes();
             lanes.begin();
-            lanes.trim(self.inner.limits.materialised);
+            lanes.trim(self.inner.limits.materialised, self.decoder_room());
             return;
         }
         {
@@ -628,7 +628,11 @@ impl<'r> Ctx<'r> {
         for (key, lane, _) in s.lanes.drain(..) {
             lanes.put_back(key, lane);
         }
-        lanes.trim(self.inner.limits.materialised);
+        lanes.trim(self.inner.limits.materialised, self.decoder_room());
+    }
+
+    fn decoder_room(&self) -> u64 {
+        self.inner.limits.epoch_cache.saturating_sub(self.inner.cache.held())
     }
 
     fn prefetch(&self, moved: &[Moved]) {

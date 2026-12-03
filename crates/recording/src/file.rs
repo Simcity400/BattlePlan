@@ -504,6 +504,10 @@ impl Cursor for FileCursor {
         advanced
     }
 
+    fn done(&self) -> bool {
+        self.cursor.done()
+    }
+
     fn held(&self) -> usize {
         self.cursor.held() + std::mem::size_of::<Self>()
     }
