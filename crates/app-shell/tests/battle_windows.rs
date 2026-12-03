@@ -238,6 +238,7 @@ fn land_battle_details_tab_sides_and_local_clock_scrub_work_without_moving_the_c
     assert!(atk.value.as_deref().is_some_and(|v| !v.contains(LOSSES_SO_FAR) && !v.contains('≥')), "mid-battle losses are a plain number");
     assert!(nodes.iter().any(|n| n.name == land_battle::TERRAIN_LABEL && n.value.as_deref() == Some("Forest")));
     assert!(nodes.iter().any(|n| n.name == land_battle::RESULT_LABEL && n.value.as_deref() == Some("Under way at this hour")));
+    assert!(!nodes.iter().any(|n| n.role == egui::accesskit::Role::Label && n.name.contains(&widget_core::date::format_date_time(105))), "the window states its hour once, on its own transport");
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(113.0);
     bench.sync();
@@ -420,6 +421,7 @@ fn naval_battle_keeps_hulls_and_convoys_separate_reports_unknown_result_and_scro
     assert!(def_val.contains(&format!("Convoys: {DASH}")) && !def_val.contains(CONVOYS_NOT_RECORDED), "missing convoys are a dash: {def_val}");
     assert!(nodes.iter().any(|n| n.name == "First Battle Fleet"));
     assert!(!nodes.iter().any(|n| n.name.starts_with("BNS Ship")), "no ship is listed before the hour it was known to be lost");
+    assert!(!nodes.iter().any(|n| n.name == "As recorded on" || n.name.starts_with("Recorded battle figures")), "no fact says when the figures were read");
 
     bench.battles.get_mut(id).unwrap().clock.as_mut().unwrap().seek(120.0);
     bench.sync();

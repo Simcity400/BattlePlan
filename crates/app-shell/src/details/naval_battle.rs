@@ -25,7 +25,6 @@ pub const DEFENDING_FLEETS: &str = "Defending fleets";
 pub const NAMED_SHIPS_LOST: &str = "Named ships lost";
 pub const SINKING_HEADING: &str = "Sinking";
 pub const RESULT_LABEL: &str = "Result";
-pub const AS_RECORDED_ON: &str = "As recorded on";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DetailState {
@@ -645,14 +644,9 @@ pub fn lay_details(
             (shown.to_owned(), true)
         }
     };
-    let as_of_text = widget_core::date::format_date_time(if settled { as_of } else { local_hour.min(as_of) });
-    let facts = [
-        (AS_RECORDED_ON, as_of_text, false),
-        (RESULT_LABEL, result_text, result_missing),
-    ];
+    let facts = [(RESULT_LABEL, result_text, result_missing)];
     for (idx, (label, val, missing)) in facts.into_iter().enumerate() {
-        let fx = if idx == 0 { inner_x } else { inner_x + half_w + gap };
-        let card = Rect::new(fx, y, fx + half_w, y + fact_h);
+        let card = Rect::new(inner_x, y, inner_x + inner_w, y + fact_h);
         if card.y1 > body.y0 && card.y0 < body.y1 {
             b.rect(
                 Key::of(("naval fact", idx as u8)),
@@ -764,16 +758,6 @@ pub fn lay_details(
             &heading,
             ink(ColourRole::TextPrimary),
         );
-        if let Some(read_h) = ship_read {
-            let stamp = format!("read {}", widget_core::date::format_date_time(read_h));
-            let s = text.shape(&stamp, &label_style, None);
-            b.text(
-                Key::of("naval ships stamp"),
-                Point::new((inner_x + inner_w - s.width).max(inner_x + heading.width + pad), widget_core::ctx::baseline(y, row_h, &s)),
-                &s,
-                ink(ColourRole::TextSecondary),
-            );
-        }
     }
     y += row_h + gap;
 

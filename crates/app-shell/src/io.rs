@@ -385,6 +385,7 @@ pub fn open_watched(path: &Path, cache: &Path, joins: &app_state::session::Joins
     let dashboard_base::opened::Indexed { source, metadata, stretches } = dashboard_base::opened::index(path, &choices).map_err(|error| format!("Couldn’t open the recording: {error}"))?;
     let segments: HashMap<u64, Segments> = stretches.into_iter().collect();
     let replay = (source.replay(), source.key().revision.clone());
+    crate::missing::log_changed("recorded with DLC", &[], &replay.0.identity.dlc.iter().map(|dlc| dlc.id.clone()).collect::<Vec<_>>());
     let mut branches = Vec::with_capacity(metadata.branches.len());
     for branch in &metadata.branches {
         let id = branch.id.parse::<u64>().map_err(|_| format!("The recording names a history “{}” this BattlePlan cannot read.", branch.id))?;

@@ -1359,26 +1359,16 @@ fn lay(look: &Look<'_>, size: (f32, f32), ppp: f32, tokens: &Tokens, text: &dyn 
         hits.push((body, Hit::Body));
         nodes.push(crate::access::Node { key: key(Hit::Body), parent: None, role: egui::accesskit::Role::Group, actionable: false, name: BATTLE_WINDOW.to_owned(), value: note, bounds: body });
     }
-    if held.tab == Tab::Details || unlinked_sinking {
-        let line = if unlinked_sinking {
-            "Recorded sinking facts".to_owned()
-        } else {
-            format!("Recorded battle figures · {}", hour_text(local_hour, &held.gaps))
-        };
+    if unlinked_sinking {
+        let line = "Recorded sinking facts".to_owned();
         let shaped = text.shape(&line, &label_style, Some((w - (pad + pad)).max(0.0)));
         b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextTertiary));
         nodes.push(crate::access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
         hits.push((notes_line, Hit::Notes));
-    } else if let (Some(hover), true) = (&held.hover, look.picture) {
+    } else if let (Some(hover), true, false) = (&held.hover, look.picture, held.tab == Tab::Details) {
         let tip = [hover.label.as_deref(), hover.detail.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" — ");
         let shaped = text.shape(&tip, &label_style, Some((w - (pad + pad)).max(0.0)));
         b.text(Key::of("battle hover"), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextPrimary));
-    } else {
-        let line = hour_text(local_hour, &held.gaps);
-        let shaped = text.shape(&line, &label_style, Some((w - (pad + pad)).max(0.0)));
-        b.text(key(Hit::Notes), Point::new(pad, widget_core::ctx::baseline(notes_line.y0, notes_line.height(), &shaped)), &shaped, ink(ColourRole::TextTertiary));
-        nodes.push(crate::access::Node { key: key(Hit::Notes), parent: None, role: egui::accesskit::Role::Label, actionable: false, name: line, value: None, bounds: notes_line });
-        hits.push((notes_line, Hit::Notes));
     }
 
     b.rect(Key::of("battle transport"), transport, &RectStyle::fill(ink(ColourRole::FillControl)).radius(pad));

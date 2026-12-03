@@ -1896,9 +1896,9 @@ pub fn unheld_title(group: &unheld::Group) -> String {
         Some(unheld::Cause::Damage) => RECORDING_DAMAGE.to_owned(),
         Some(unheld::Cause::CaptureMode) => MAP_AND_BATTLES_ONLY.to_owned(),
         Some(unheld::Cause::OlderFormat | unheld::Cause::FormatChanged) => OLDER_RECORDING.to_owned(),
-        None => group.reason.clone(),
+        None => group.reason.trim_end_matches('.').to_owned(),
     };
-    format!("{title} · {values} values")
+    format!("{title} · {values} {}", if values == 1 { "value" } else { "values" })
 }
 
 pub fn shown_names(names: &[String], limit: usize) -> Vec<String> {
@@ -1915,16 +1915,20 @@ pub fn recorded_with_lines(with: &crate::io::RecordedWith, limit: usize) -> Vec<
         lines.push(format!("{MODS} · {}", shown_names(&with.mods, limit).join(", ")));
     }
     if !with.dlc.is_empty() {
-        lines.push(format!("DLC · {}", shown_names(&with.dlc, limit).join(", ")));
+        lines.push(format!("{} DLC", with.dlc.len()));
     }
     lines
+}
+
+pub fn details_label(count: usize) -> String {
+    if count == 0 { RECORDING_DETAILS.to_owned() } else { format!("{RECORDING_DETAILS} · {count}") }
 }
 
 fn recording_details(ui: &mut egui::Ui, kit: &Kit, notices: &[Notice], reader: Option<&crate::io::Reader>) {
     let groups = detail_groups(notices);
     let limit = kit.c.recording_details_names_count as usize;
     let count = groups.iter().map(|(_, lines)| lines.len()).sum::<usize>() + reader.map_or(0, |reader| reader.unheld.len());
-    let label = format!("{RECORDING_DETAILS} · {count}");
+    let label = details_label(count);
     let heading = |ui: &mut egui::Ui, text: String| {
         ui.label(kit.text(text, TypeRole::BodyStrong, kit.c.row_ink));
     };
@@ -2223,14 +2227,18 @@ mod tests {
     fn met_reasons_read_as_their_cause_with_a_count_and_long_lists_collapse() {
         let group = |cause, data: &[&str]| unheld::Group { cause, reason: "the stored layout is unread".into(), data: data.iter().map(|data| ((*data).to_owned(), None)).collect() };
         let overhaul = || Some(unheld::Cause::Mod { name: "Overhaul".into() });
-        assert_eq!(unheld_title(&group(overhaul(), &["Fuel"])), "Overhaul changes how Fuel is stored · 1 values");
+        assert_eq!(unheld_title(&group(overhaul(), &["Fuel"])), "Overhaul changes how Fuel is stored · 1 value");
         assert_eq!(unheld_title(&group(overhaul(), &["Fuel", "Oil"])), "Overhaul changes how 2 values are stored · 2 values");
-        assert_eq!(unheld_title(&group(Some(unheld::Cause::Dlc { name: "Naval pack".into() }), &["Ships"])), "Requires Naval pack · 1 values");
+        assert_eq!(unheld_title(&group(Some(unheld::Cause::Dlc { name: "Naval pack".into() }), &["Ships"])), "Requires Naval pack · 1 value");
         assert_eq!(unheld_title(&group(None, &["Men", "Casualties"])), "the stored layout is unread · 2 values");
         let names: Vec<String> = (0..8).map(|at| format!("Data {at}")).collect();
         assert_eq!(shown_names(&names, 5), ["Data 0", "Data 1", "Data 2", "Data 3", "Data 4", "+3"]);
         let with = crate::io::RecordedWith { game_version: "v1".into(), format: 42, mods: vec!["Overhaul".into()], dlc: Vec::new() };
         assert_eq!(recorded_with_lines(&with, 5), ["Game v1", "Format 42", "Mods · Overhaul"]);
+        let with = crate::io::RecordedWith { dlc: (0..24).map(|at| format!("dlc{at:03}_pack")).collect(), ..with };
+        assert_eq!(recorded_with_lines(&with, 5), ["Game v1", "Format 42", "Mods · Overhaul", "24 DLC"], "DLC folder identifiers are for the log; the panel counts them");
+        let sentence = unheld::Group { cause: None, reason: "This recording holds no localised name.".into(), data: vec![("Name".into(), None), ("Commander".into(), None)] };
+        assert_eq!(unheld_title(&sentence), "This recording holds no localised name · 2 values");
     }
 
     #[test]
@@ -2250,6 +2258,8 @@ mod tests {
                 (MAP_AND_BATTLES_ONLY, vec!["every dashboard".to_owned()]),
             ]
         );
+        assert_eq!(details_label(0), RECORDING_DETAILS, "nothing to report adds no count");
+        assert_eq!(details_label(3), format!("{RECORDING_DETAILS} · 3"));
     }
 
     #[test]
