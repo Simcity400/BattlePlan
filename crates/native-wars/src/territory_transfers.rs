@@ -2,14 +2,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::{Population, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::peace::{
-    ConferenceSpan, Identity, Joins, Outcome, PeaceGovernment, PeaceWarning, SettledAction, SettledSubject, SettledTransfer, Settlement, Tally,
+    ConferenceSpan, Identity, Joins, Outcome, PeaceGovernment, PeaceWarning, SettledAction, SettledSubject, SettledTransfer, Settlement, Tally, TallyRead, TallyStep,
 };
 use replay_data::rows::{SettledPeaceAction, SettledPeaceSubject, SettledPeaceTransfer, TableId};
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+
+use crate::casualty_totals::{hour_of, number_of, one_record, put_why, why_of};
 
 pub const PARTIAL: &str = "Settlements or ownership were not recorded for part of the campaign before this date: only the transfers observed are counted";
 pub const VP_NOT_RECORDED: &str = "Victory points of a transferred state are not recorded by this date";
@@ -144,21 +147,364 @@ fn table_columns() -> Vec<Column> {
     ]
 }
 
+fn put_hour(hour: i32, w: &mut Writer) {
+    w.i64(i64::from(hour));
+}
+
+fn put_number(number: u32, w: &mut Writer) {
+    w.u64(u64::from(number));
+}
+
+fn put_opt_hour(hour: &Option<i32>, w: &mut Writer) {
+    w.opt(hour, |w, &hour| put_hour(hour, w));
+}
+
+fn opt_hour_of(r: &mut Reader<'_>) -> Result<Option<i32>, CodecError> {
+    r.opt(hour_of)
+}
+
+fn put_tag(tag: &Arc<str>, w: &mut Writer) {
+    w.str(tag);
+}
+
+fn tag_of(r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
+    r.str()
+}
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
+}
+
+fn put_open_row(row: &(u32, u32, Arc<str>, i32), w: &mut Writer) {
+    put_number(row.0, w);
+    put_number(row.1, w);
+    w.str(&row.2);
+    put_hour(row.3, w);
+}
+
+fn open_row_of(r: &mut Reader<'_>) -> Result<(u32, u32, Arc<str>, i32), CodecError> {
+    Ok((number_of(r)?, number_of(r)?, r.str()?, hour_of(r)?))
+}
+
+fn put_open_tags(tags: &BTreeMap<Arc<str>, i32>, w: &mut Writer) {
+    w.usize(tags.len());
+    for (tag, &first) in tags {
+        w.str(tag);
+        put_hour(first, w);
+    }
+}
+
+fn open_tags_of(r: &mut Reader<'_>) -> Result<BTreeMap<Arc<str>, i32>, CodecError> {
+    let mut tags = BTreeMap::new();
+    for _ in 0..r.usize()? {
+        let tag = r.str()?;
+        tags.insert(tag, hour_of(r)?);
+    }
+    Ok(tags)
+}
+
+fn put_open_holders(holders: &BTreeMap<(Arc<str>, u32), i32>, w: &mut Writer) {
+    w.usize(holders.len());
+    for ((tag, id), &first) in holders {
+        w.str(tag);
+        put_number(*id, w);
+        put_hour(first, w);
+    }
+}
+
+fn open_holders_of(r: &mut Reader<'_>) -> Result<BTreeMap<(Arc<str>, u32), i32>, CodecError> {
+    let mut holders = BTreeMap::new();
+    for _ in 0..r.usize()? {
+        let held = (r.str()?, number_of(r)?);
+        holders.insert(held, hour_of(r)?);
+    }
+    Ok(holders)
+}
+
+fn put_tag_runs(runs: &Vec<(Arc<str>, i32, i32)>, w: &mut Writer) {
+    w.list(runs, |w, (tag, first, last)| {
+        w.str(tag);
+        put_hour(*first, w);
+        put_hour(*last, w);
+    });
+}
+
+fn tag_runs_of(r: &mut Reader<'_>) -> Result<Vec<(Arc<str>, i32, i32)>, CodecError> {
+    r.list(|r| Ok((r.str()?, hour_of(r)?, hour_of(r)?)))
+}
+
+fn put_holder_runs(runs: &Vec<(u32, Arc<str>, i32, i32)>, w: &mut Writer) {
+    w.list(runs, |w, (id, tag, first, last)| {
+        put_number(*id, w);
+        w.str(tag);
+        put_hour(*first, w);
+        put_hour(*last, w);
+    });
+}
+
+fn holder_runs_of(r: &mut Reader<'_>) -> Result<Vec<(u32, Arc<str>, i32, i32)>, CodecError> {
+    r.list(|r| Ok((number_of(r)?, r.str()?, hour_of(r)?, hour_of(r)?)))
+}
+
+fn put_open_link(link: &(u32, i32), w: &mut Writer) {
+    put_number(link.0, w);
+    put_hour(link.1, w);
+}
+
+fn open_link_of(r: &mut Reader<'_>) -> Result<(u32, i32), CodecError> {
+    Ok((number_of(r)?, hour_of(r)?))
+}
+
+fn put_link_runs(runs: &Vec<(u32, i32, i32)>, w: &mut Writer) {
+    w.list(runs, |w, &(slot, first, last)| {
+        put_number(slot, w);
+        put_hour(first, w);
+        put_hour(last, w);
+    });
+}
+
+fn link_runs_of(r: &mut Reader<'_>) -> Result<Vec<(u32, i32, i32)>, CodecError> {
+    r.list(|r| Ok((number_of(r)?, hour_of(r)?, hour_of(r)?)))
+}
+
+fn put_span(span: &ConferenceSpan, w: &mut Writer) {
+    w.u64(span.conference);
+    put_hour(span.hour, w);
+    put_hour(span.first_observed_hour, w);
+    put_hour(span.last_observed_hour, w);
+    put_opt_hour(&span.first_finalized_hour, w);
+    put_opt_hour(&span.first_absent_hour, w);
+    w.u8(span.comparison);
+    put_opt_hour(&span.compared_hour, w);
+}
+
+fn span_of(r: &mut Reader<'_>) -> Result<ConferenceSpan, CodecError> {
+    Ok(ConferenceSpan {
+        conference: r.u64()?,
+        hour: hour_of(r)?,
+        first_observed_hour: hour_of(r)?,
+        last_observed_hour: hour_of(r)?,
+        first_finalized_hour: opt_hour_of(r)?,
+        first_absent_hour: opt_hour_of(r)?,
+        comparison: r.u8()?,
+        compared_hour: opt_hour_of(r)?,
+    })
+}
+
+fn put_outcome(outcome: &Outcome, w: &mut Writer) {
+    put_hour(outcome.after, w);
+    put_number(outcome.ordinal, w);
+    w.u8(outcome.observation);
+    w.opt(&outcome.conference, |w, &conference| w.u64(conference));
+    put_hour(outcome.before, w);
+    w.u8(outcome.change);
+    put_number(outcome.group, w);
+    put_number(outcome.state, w);
+    put_number(outcome.from.0, w);
+    put_number(outcome.from.1, w);
+    put_number(outcome.to.0, w);
+    put_number(outcome.to.1, w);
+    w.opt(&outcome.victory_points, |w, &points| w.i64(points));
+}
+
+fn outcome_of(r: &mut Reader<'_>) -> Result<Outcome, CodecError> {
+    Ok(Outcome {
+        after: hour_of(r)?,
+        ordinal: number_of(r)?,
+        observation: r.u8()?,
+        conference: r.opt(|r| r.u64())?,
+        before: hour_of(r)?,
+        change: r.u8()?,
+        group: number_of(r)?,
+        state: number_of(r)?,
+        from: (number_of(r)?, number_of(r)?),
+        to: (number_of(r)?, number_of(r)?),
+        victory_points: r.opt(|r| r.i64())?,
+    })
+}
+
+fn put_numbers(numbers: &[u32], w: &mut Writer) {
+    w.list(numbers, |w, &number| put_number(number, w));
+}
+
+fn numbers_of(r: &mut Reader<'_>) -> Result<Vec<u32>, CodecError> {
+    r.list(number_of)
+}
+
+fn put_settlement(settled: &Settlement, w: &mut Writer) {
+    put_hour(settled.publication_hour, w);
+    w.u64(settled.sequence);
+    w.opt(&settled.conference, |w, &conference| w.u64(conference));
+    put_opt_hour(&settled.hour, w);
+    put_numbers(&settled.winners, w);
+    put_numbers(&settled.losers, w);
+    w.list(&settled.actions, |w, action| {
+        put_number(action.country, w);
+        put_number(action.turn, w);
+        put_number(action.ordinal, w);
+        put_number(action.taker, w);
+        put_number(action.giver, w);
+        w.u8(action.form);
+        put_opt_hour(&action.state, w);
+        w.opt(&action.country_operand, |w, &country| put_number(country, w));
+        w.opt(&action.ship, |w, &ship| w.u64(ship));
+    });
+    w.list(&settled.transfers, |w, transfer| {
+        put_hour(transfer.state, w);
+        put_number(transfer.taker, w);
+        w.bool(transfer.automatic);
+    });
+    w.list(&settled.subjects, |w, subject| {
+        put_number(subject.overlord, w);
+        put_number(subject.subject, w);
+    });
+    w.opt(&settled.failure, |w, failure| w.list(failure, |w, &byte| w.u8(byte)));
+    w.u64(settled.omitted);
+}
+
+fn settlement_of(r: &mut Reader<'_>) -> Result<Settlement, CodecError> {
+    Ok(Settlement {
+        publication_hour: hour_of(r)?,
+        sequence: r.u64()?,
+        conference: r.opt(|r| r.u64())?,
+        hour: opt_hour_of(r)?,
+        winners: numbers_of(r)?,
+        losers: numbers_of(r)?,
+        actions: r.list(|r| {
+            Ok(SettledAction {
+                country: number_of(r)?,
+                turn: number_of(r)?,
+                ordinal: number_of(r)?,
+                taker: number_of(r)?,
+                giver: number_of(r)?,
+                form: r.u8()?,
+                state: opt_hour_of(r)?,
+                country_operand: r.opt(number_of)?,
+                ship: r.opt(|r| r.u64())?,
+            })
+        })?,
+        transfers: r.list(|r| Ok(SettledTransfer { state: hour_of(r)?, taker: number_of(r)?, automatic: r.bool()? }))?,
+        subjects: r.list(|r| Ok(SettledSubject { overlord: number_of(r)?, subject: number_of(r)? }))?,
+        failure: r.opt(|r| r.list(|r| r.u8()))?,
+        omitted: r.u64()?,
+    })
+}
+
+fn put_warning(warning: &PeaceWarning, w: &mut Writer) {
+    put_opt_hour(&warning.hour, w);
+    w.str(&warning.text);
+}
+
+fn warning_of(r: &mut Reader<'_>) -> Result<PeaceWarning, CodecError> {
+    Ok(PeaceWarning { hour: opt_hour_of(r)?, text: r.str()?.to_string() })
+}
+
+fn put_tally(tally: &Tally, w: &mut Writer) {
+    put_number(tally.identity.0, w);
+    put_number(tally.identity.1, w);
+    w.list(&tally.names, |w, (tag, hour)| {
+        w.str(tag);
+        put_hour(*hour, w);
+    });
+    w.list(&tally.steps, |w, step| {
+        put_hour(step.hour, w);
+        put_number(step.gained, w);
+        put_number(step.lost, w);
+        w.usize(step.named);
+    });
+    w.list(&tally.reads, |w, read| {
+        put_hour(read.hour, w);
+        w.i128(read.points);
+    });
+}
+
+fn tally_of(r: &mut Reader<'_>) -> Result<Tally, CodecError> {
+    Ok(Tally {
+        identity: (number_of(r)?, number_of(r)?),
+        names: r.list(|r| Ok((r.str()?.to_string(), hour_of(r)?)))?,
+        steps: r.list(|r| Ok(TallyStep { hour: hour_of(r)?, gained: number_of(r)?, lost: number_of(r)?, named: r.usize()? }))?,
+        reads: r.list(|r| Ok(TallyRead { hour: hour_of(r)?, points: r.i128()? }))?,
+    })
+}
+
+struct Appended<T> {
+    items: Vec<T>,
+    told: Option<usize>,
+}
+
+impl<T> Appended<T> {
+    fn new() -> Self {
+        Self { items: Vec::new(), told: None }
+    }
+
+    fn push(&mut self, item: T) {
+        self.items.push(item);
+    }
+
+    fn export(&self, part: u8, out: &mut dyn FnMut(u128, &[u8]), put: impl Fn(&T, &mut Writer)) {
+        for (at, item) in self.items.iter().enumerate() {
+            out(handover::key(part, at as u128 + 1), handover::bytes(|w| put(item, w)).as_slice());
+        }
+    }
+
+    fn import(&mut self, part: u8, records: &[(u128, Vec<u8>)], what: &str, take: impl Fn(&mut Reader<'_>) -> Result<T, CodecError>) -> Result<(), String> {
+        let mut held: BTreeMap<u128, T> = BTreeMap::new();
+        for (low, bytes) in handover::of(records, part) {
+            held.insert(low, handover::read(what, bytes, &take)?);
+        }
+        if held.keys().enumerate().any(|(at, &low)| low != at as u128 + 1) {
+            return Err(format!("the handed-over {what} are not numbered from one without a gap"));
+        }
+        self.items = held.into_values().collect();
+        self.told = None;
+        Ok(())
+    }
+
+    fn changed(&mut self, part: u8, out: &mut dyn FnMut(u128, Option<&[u8]>), put: impl Fn(&T, &mut Writer)) -> bool {
+        let Some(told) = self.told.replace(self.items.len()) else {
+            return false;
+        };
+        for (at, item) in self.items.iter().enumerate().skip(told) {
+            out(handover::key(part, at as u128 + 1), Some(handover::bytes(|w| put(item, w)).as_slice()));
+        }
+        true
+    }
+}
+
+fn replace_all<V: Clone + PartialEq>(kept: &mut Kept<u32, V>, next: Vec<V>) {
+    let len = next.len();
+    let gone: Vec<u32> = kept.keys().filter(|&&at| at as usize >= len).copied().collect();
+    for at in gone {
+        kept.remove(&at);
+    }
+    for (at, value) in next.into_iter().enumerate() {
+        let at = at as u32;
+        if kept.get(&at) != Some(&value) {
+            kept.insert(at, value);
+        }
+    }
+}
+
+const JOINS: u8 = handover::OWN + 1;
+
 #[derive(Default)]
 struct HistoricalJoins {
     tag_col: usize,
     name_col: usize,
     canonical_col: usize,
-    tags: HashMap<u32, Arc<str>>,
-    open_rows: HashMap<u128, (u32, u32, Arc<str>, i32)>,
-    open_identity: HashMap<Identity, BTreeMap<Arc<str>, i32>>,
-    open_slot: HashMap<u32, BTreeMap<(Arc<str>, u32), i32>>,
-    closed_identity: HashMap<Identity, Vec<(Arc<str>, i32, i32)>>,
-    closed_slot: HashMap<u32, Vec<(u32, Arc<str>, i32, i32)>>,
+    tags: Kept<u32, Arc<str>>,
+    open_rows: Kept<u128, (u32, u32, Arc<str>, i32)>,
+    open_identity: Kept<Identity, BTreeMap<Arc<str>, i32>>,
+    open_slot: Kept<u32, BTreeMap<(Arc<str>, u32), i32>>,
+    closed_identity: Kept<Identity, Vec<(Arc<str>, i32, i32)>>,
+    closed_slot: Kept<u32, Vec<(u32, Arc<str>, i32, i32)>>,
     last_holder_hour: Option<i32>,
-    open_links: HashMap<u32, (u32, i32)>,
-    closed_links: HashMap<u32, Vec<(u32, i32, i32)>>,
+    open_links: Kept<u32, (u32, i32)>,
+    closed_links: Kept<u32, Vec<(u32, i32, i32)>>,
     last_link_hour: Option<i32>,
+    told: Scalars,
 }
 
 impl HistoricalJoins {
@@ -186,26 +532,36 @@ impl HistoricalJoins {
 
     fn open_holder(&mut self, key: u128, slot: u32, id: u32, tag: Arc<str>, hour: i32) {
         self.open_rows.insert(key, (slot, id, Arc::clone(&tag), hour));
-        self.open_identity.entry((slot, id)).or_default().entry(Arc::clone(&tag)).or_insert(hour);
-        self.open_slot.entry(slot).or_default().entry((tag, id)).or_insert(hour);
+        if !self.open_identity.get(&(slot, id)).is_some_and(|tags| tags.contains_key(&tag)) {
+            self.open_identity.get_or_insert_with((slot, id), BTreeMap::new).insert(Arc::clone(&tag), hour);
+        }
+        let held = (tag, id);
+        if !self.open_slot.get(&slot).is_some_and(|holders| holders.contains_key(&held)) {
+            self.open_slot.get_or_insert_with(slot, BTreeMap::new).insert(held, hour);
+        }
     }
 
     fn close_holder_entry(&mut self, slot: u32, id: u32, tag: Arc<str>, first: i32, last: i32) {
-        if let Some(map) = self.open_identity.get_mut(&(slot, id)) {
+        if self.open_identity.get(&(slot, id)).is_some_and(|tags| tags.contains_key(&tag))
+            && let Some(map) = self.open_identity.get_mut(&(slot, id))
+        {
             map.remove(&tag);
             if map.is_empty() {
                 self.open_identity.remove(&(slot, id));
             }
         }
-        if let Some(map) = self.open_slot.get_mut(&slot) {
-            map.remove(&(Arc::clone(&tag), id));
+        let held = (Arc::clone(&tag), id);
+        if self.open_slot.get(&slot).is_some_and(|holders| holders.contains_key(&held))
+            && let Some(map) = self.open_slot.get_mut(&slot)
+        {
+            map.remove(&held);
             if map.is_empty() {
                 self.open_slot.remove(&slot);
             }
         }
         if first <= last {
-            self.closed_identity.entry((slot, id)).or_default().push((Arc::clone(&tag), first, last));
-            self.closed_slot.entry(slot).or_default().push((id, tag, first, last));
+            self.closed_identity.get_or_insert_with((slot, id), Vec::new).push((Arc::clone(&tag), first, last));
+            self.closed_slot.get_or_insert_with(slot, Vec::new).push((id, tag, first, last));
         }
     }
 
@@ -218,13 +574,14 @@ impl HistoricalJoins {
 
     fn close_all_holders(&mut self) {
         let Some(last) = self.last_holder_hour.take() else { return };
-        let drained: Vec<(u32, u32, Arc<str>, i32)> = self.open_rows.drain().map(|(_, v)| v).collect();
+        let drained: Vec<(u32, u32, Arc<str>, i32)> = self.open_rows.iter().map(|(_, v)| v.clone()).collect();
+        self.open_rows.clear();
         self.open_identity.clear();
         self.open_slot.clear();
         for (slot, id, tag, first) in drained {
             if first <= last {
-                self.closed_identity.entry((slot, id)).or_default().push((Arc::clone(&tag), first, last));
-                self.closed_slot.entry(slot).or_default().push((id, tag, first, last));
+                self.closed_identity.get_or_insert_with((slot, id), Vec::new).push((Arc::clone(&tag), first, last));
+                self.closed_slot.get_or_insert_with(slot, Vec::new).push((id, tag, first, last));
             }
         }
     }
@@ -290,15 +647,17 @@ impl HistoricalJoins {
         if let Some((slot, first)) = self.open_links.remove(&raw)
             && first <= last
         {
-            self.closed_links.entry(raw).or_default().push((slot, first, last));
+            self.closed_links.get_or_insert_with(raw, Vec::new).push((slot, first, last));
         }
     }
 
     fn close_all_links(&mut self) {
         let Some(last) = self.last_link_hour.take() else { return };
-        for (raw, (slot, first)) in self.open_links.drain() {
+        let drained: Vec<(u32, (u32, i32))> = self.open_links.iter().map(|(&raw, &link)| (raw, link)).collect();
+        self.open_links.clear();
+        for (raw, (slot, first)) in drained {
             if first <= last {
-                self.closed_links.entry(raw).or_default().push((slot, first, last));
+                self.closed_links.get_or_insert_with(raw, Vec::new).push((slot, first, last));
             }
         }
     }
@@ -328,7 +687,9 @@ impl HistoricalJoins {
                 self.close_link(raw);
             }
             for (raw, slot) in present {
-                self.open_links.entry(raw).or_insert((slot, hour));
+                if !self.open_links.contains_key(&raw) {
+                    self.open_links.insert(raw, (slot, hour));
+                }
             }
             self.last_link_hour = if links.complete() || !self.open_links.is_empty() { Some(hour) } else { None };
             return;
@@ -344,7 +705,9 @@ impl HistoricalJoins {
                     if self.open_links.get(&raw).is_some_and(|&(held, _)| held != slot) {
                         self.close_link(raw);
                     }
-                    self.open_links.entry(raw).or_insert((slot, hour));
+                    if !self.open_links.contains_key(&raw) {
+                        self.open_links.insert(raw, (slot, hour));
+                    }
                 }
                 None => self.close_link(raw),
             }
@@ -355,6 +718,69 @@ impl HistoricalJoins {
     fn gap(&mut self) {
         self.close_all_holders();
         self.close_all_links();
+    }
+
+    fn parts() -> [u8; 9] {
+        std::array::from_fn(|at| JOINS + at as u8)
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            put_opt_hour(&self.last_holder_hour, w);
+            put_opt_hour(&self.last_link_hour, w);
+        })
+    }
+
+    fn settle(&mut self) {
+        self.tags.settle();
+        self.open_rows.settle();
+        self.open_identity.settle();
+        self.open_slot.settle();
+        self.closed_identity.settle();
+        self.closed_slot.settle();
+        self.open_links.settle();
+        self.closed_links.settle();
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let [fields, tags, open_rows, open_identity, open_slot, closed_identity, closed_slot, open_links, closed_links] = Self::parts();
+        out(handover::key(fields, 0), self.scalars().as_slice());
+        self.tags.export(tags, out, put_tag)
+            && self.open_rows.export(open_rows, out, put_open_row)
+            && self.open_identity.export(open_identity, out, put_open_tags)
+            && self.open_slot.export(open_slot, out, put_open_holders)
+            && self.closed_identity.export(closed_identity, out, put_tag_runs)
+            && self.closed_slot.export(closed_slot, out, put_holder_runs)
+            && self.open_links.export(open_links, out, put_open_link)
+            && self.closed_links.export(closed_links, out, put_link_runs)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let [fields, tags, open_rows, open_identity, open_slot, closed_identity, closed_slot, open_links, closed_links] = Self::parts();
+        (self.last_holder_hour, self.last_link_hour) = one_record(records, fields, "territory joins' fields", |r| Ok((opt_hour_of(r)?, opt_hour_of(r)?)))?;
+        self.told.import();
+        self.tags.import(tags, records, tag_of)?;
+        self.open_rows.import(open_rows, records, open_row_of)?;
+        self.open_identity.import(open_identity, records, open_tags_of)?;
+        self.open_slot.import(open_slot, records, open_holders_of)?;
+        self.closed_identity.import(closed_identity, records, tag_runs_of)?;
+        self.closed_slot.import(closed_slot, records, holder_runs_of)?;
+        self.open_links.import(open_links, records, open_link_of)?;
+        self.closed_links.import(closed_links, records, link_runs_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let [fields, tags, open_rows, open_identity, open_slot, closed_identity, closed_slot, open_links, closed_links] = Self::parts();
+        let scalars = self.told.changed(handover::key(fields, 0), self.scalars(), out);
+        let tags = self.tags.changed(tags, out, put_tag);
+        let open_rows = self.open_rows.changed(open_rows, out, put_open_row);
+        let open_identity = self.open_identity.changed(open_identity, out, put_open_tags);
+        let open_slot = self.open_slot.changed(open_slot, out, put_open_holders);
+        let closed_identity = self.closed_identity.changed(closed_identity, out, put_tag_runs);
+        let closed_slot = self.closed_slot.changed(closed_slot, out, put_holder_runs);
+        let open_links = self.open_links.changed(open_links, out, put_open_link);
+        let closed_links = self.closed_links.changed(closed_links, out, put_link_runs);
+        scalars && tags && open_rows && open_identity && open_slot && closed_identity && closed_slot && open_links && closed_links
     }
 
     fn slot_at(&self, raw: u32, hour: i32) -> Option<u32> {
@@ -557,19 +983,31 @@ pub struct TerritoryTransfers {
     span_cols: [usize; 9],
     outcome_cols: [usize; 11],
     settlement_cols: [usize; 9],
-    seen_spans: HashSet<u128>,
-    seen_outcomes: HashSet<u128>,
-    seen_settlements: HashSet<u64>,
-    spans: Vec<ConferenceSpan>,
-    outcomes: Vec<Outcome>,
-    settled: Vec<Settlement>,
-    read_warnings: Vec<PeaceWarning>,
-    fold_warnings: Vec<PeaceWarning>,
-    tallies: Vec<Tally>,
+    seen_spans: Kept<u128, ()>,
+    seen_outcomes: Kept<u128, ()>,
+    seen_settlements: Kept<u64, ()>,
+    spans: Appended<ConferenceSpan>,
+    outcomes: Appended<Outcome>,
+    settled: Appended<Settlement>,
+    read_warnings: Appended<PeaceWarning>,
+    fold_warnings: Kept<u32, PeaceWarning>,
+    tallies: Kept<u32, Tally>,
     partial: bool,
     refused: Option<String>,
     next_change: Option<i32>,
+    told: Scalars,
 }
+
+const FIELDS_PART: u8 = handover::OWN;
+const SEEN_SPANS_PART: u8 = handover::OWN + 10;
+const SEEN_OUTCOMES_PART: u8 = handover::OWN + 11;
+const SEEN_SETTLEMENTS_PART: u8 = handover::OWN + 12;
+const SPANS_PART: u8 = handover::OWN + 13;
+const OUTCOMES_PART: u8 = handover::OWN + 14;
+const SETTLED_PART: u8 = handover::OWN + 15;
+const READ_WARNINGS_PART: u8 = handover::OWN + 16;
+const FOLD_WARNINGS_PART: u8 = handover::OWN + 17;
+const TALLIES_PART: u8 = handover::OWN + 18;
 
 impl TerritoryTransfers {
     pub fn new(facts: &Facts) -> Self {
@@ -580,19 +1018,37 @@ impl TerritoryTransfers {
             span_cols: SPAN_COLUMNS.map(|name| fold::column(TableId::PeaceConferenceSpans, name)),
             outcome_cols: OUTCOME_COLUMNS.map(|name| fold::column(TableId::PeaceOutcomes, name)),
             settlement_cols: SETTLEMENT_COLUMNS.map(|name| fold::column(TableId::PeaceSettlements, name)),
-            seen_spans: HashSet::new(),
-            seen_outcomes: HashSet::new(),
-            seen_settlements: HashSet::new(),
-            spans: Vec::new(),
-            outcomes: Vec::new(),
-            settled: Vec::new(),
-            read_warnings: Vec::new(),
-            fold_warnings: Vec::new(),
-            tallies: Vec::new(),
+            seen_spans: Kept::new(),
+            seen_outcomes: Kept::new(),
+            seen_settlements: Kept::new(),
+            spans: Appended::new(),
+            outcomes: Appended::new(),
+            settled: Appended::new(),
+            read_warnings: Appended::new(),
+            fold_warnings: Kept::new(),
+            tallies: Kept::new(),
             partial: false,
             refused: None,
             next_change: None,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.bool(self.partial);
+            put_why(&self.refused, w);
+            put_opt_hour(&self.next_change, w);
+        })
+    }
+
+    fn settle_kept(&mut self) {
+        self.joins.settle();
+        self.seen_spans.settle();
+        self.seen_outcomes.settle();
+        self.seen_settlements.settle();
+        self.fold_warnings.settle();
+        self.tallies.settle();
     }
 
     fn refuse(&mut self, why: String) {
@@ -606,8 +1062,8 @@ impl TerritoryTransfers {
     }
 
     fn recompute(&mut self) {
-        let listed = game_model::peace::listings(self.spans.iter().cloned());
-        let (deals, warnings) = game_model::peace::fold(&listed, &self.outcomes, &self.settled, &self.joins);
+        let listed = game_model::peace::listings(self.spans.items.iter().cloned());
+        let (deals, warnings) = game_model::peace::fold(&listed, &self.outcomes.items, &self.settled.items, &self.joins);
         let moves = game_model::peace::moves(&deals);
         let mut tallies = game_model::peace::tallies(&moves);
         tallies.sort_by(|a, b| {
@@ -617,8 +1073,8 @@ impl TerritoryTransfers {
             let b_tag = b.names.first().map_or("", |(t, _)| t.as_str());
             a.identity.0.cmp(&b.identity.0).then(a_first.cmp(&b_first)).then_with(|| a_tag.cmp(b_tag)).then(a.identity.1.cmp(&b.identity.1))
         });
-        self.tallies = tallies;
-        self.fold_warnings = warnings;
+        replace_all(&mut self.tallies, tallies);
+        replace_all(&mut self.fold_warnings, warnings);
     }
 
     fn sync(&mut self, hour: i32) {
@@ -632,7 +1088,7 @@ impl TerritoryTransfers {
             }
         };
 
-        for tally in &self.tallies {
+        for (_, tally) in self.tallies.iter() {
             for step in &tally.steps {
                 bump(&mut next, step.hour);
             }
@@ -681,7 +1137,7 @@ impl TerritoryTransfers {
         }
 
         let mut active_warnings: Vec<String> = Vec::new();
-        for warning in self.read_warnings.iter().chain(&self.fold_warnings) {
+        for warning in self.read_warnings.items.iter().chain(self.fold_warnings.iter().map(|(_, warning)| warning)) {
             if let Some(at) = warning.hour
                 && at > hour
             {
@@ -725,7 +1181,7 @@ impl Fold for TerritoryTransfers {
 
         let mut peace_changed = false;
         for (slot, key) in listed(&span_rows) {
-            if self.seen_spans.insert(key) {
+            if !self.seen_spans.contains_key(&key) && self.seen_spans.insert(key, ()).is_none() {
                 match read_span(&span_rows, &self.span_cols, slot, key) {
                     Some(span) => {
                         self.spans.push(span);
@@ -739,7 +1195,7 @@ impl Fold for TerritoryTransfers {
             }
         }
         for (slot, key) in listed(&outcome_rows) {
-            if self.seen_outcomes.insert(key) {
+            if !self.seen_outcomes.contains_key(&key) && self.seen_outcomes.insert(key, ()).is_none() {
                 match read_outcome(&outcome_rows, &self.outcome_cols, slot, key) {
                     Some(outcome) => {
                         self.outcomes.push(outcome);
@@ -754,7 +1210,7 @@ impl Fold for TerritoryTransfers {
         }
         for (slot, key) in listed(&settlement_rows) {
             let sequence = key as u64;
-            if self.seen_settlements.insert(sequence) {
+            if !self.seen_settlements.contains_key(&sequence) && self.seen_settlements.insert(sequence, ()).is_none() {
                 match read_settlement(&settlement_rows, &self.settlement_cols, slot, key, at.hour) {
                     Some(settlement) => {
                         self.settled.push(settlement);
@@ -787,12 +1243,14 @@ impl Fold for TerritoryTransfers {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.settle_kept();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.settle_kept();
         self.shown.settle()
 
     }
@@ -807,5 +1265,67 @@ impl Fold for TerritoryTransfers {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
+        self.spans.export(SPANS_PART, out, put_span);
+        self.outcomes.export(OUTCOMES_PART, out, put_outcome);
+        self.settled.export(SETTLED_PART, out, put_settlement);
+        self.read_warnings.export(READ_WARNINGS_PART, out, put_warning);
+        self.shown.export(handover::SHOWN, out)
+            && self.joins.export(out)
+            && self.seen_spans.export(SEEN_SPANS_PART, out, put_unit)
+            && self.seen_outcomes.export(SEEN_OUTCOMES_PART, out, put_unit)
+            && self.seen_settlements.export(SEEN_SETTLEMENTS_PART, out, put_unit)
+            && self.fold_warnings.export(FOLD_WARNINGS_PART, out, put_warning)
+            && self.tallies.export(TALLIES_PART, out, put_tally)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let mut parts = vec![
+            handover::SHOWN,
+            FIELDS_PART,
+            SEEN_SPANS_PART,
+            SEEN_OUTCOMES_PART,
+            SEEN_SETTLEMENTS_PART,
+            SPANS_PART,
+            OUTCOMES_PART,
+            SETTLED_PART,
+            READ_WARNINGS_PART,
+            FOLD_WARNINGS_PART,
+            TALLIES_PART,
+        ];
+        parts.extend(HistoricalJoins::parts());
+        handover::claimed(records, &parts)?;
+        (self.partial, self.refused, self.next_change) = one_record(records, FIELDS_PART, "territory transfers' fields", |r| Ok((r.bool()?, why_of(r)?, opt_hour_of(r)?)))?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.joins.import(records)?;
+        self.seen_spans.import(SEEN_SPANS_PART, records, unit_of)?;
+        self.seen_outcomes.import(SEEN_OUTCOMES_PART, records, unit_of)?;
+        self.seen_settlements.import(SEEN_SETTLEMENTS_PART, records, unit_of)?;
+        self.spans.import(SPANS_PART, records, "peace conference spans", span_of)?;
+        self.outcomes.import(OUTCOMES_PART, records, "peace outcomes", outcome_of)?;
+        self.settled.import(SETTLED_PART, records, "peace settlements", settlement_of)?;
+        self.read_warnings.import(READ_WARNINGS_PART, records, "peace read warnings", warning_of)?;
+        self.fold_warnings.import(FOLD_WARNINGS_PART, records, warning_of)?;
+        self.tallies.import(TALLIES_PART, records, tally_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let joins = self.joins.changed(out);
+        let seen_spans = self.seen_spans.changed(SEEN_SPANS_PART, out, put_unit);
+        let seen_outcomes = self.seen_outcomes.changed(SEEN_OUTCOMES_PART, out, put_unit);
+        let seen_settlements = self.seen_settlements.changed(SEEN_SETTLEMENTS_PART, out, put_unit);
+        let spans = self.spans.changed(SPANS_PART, out, put_span);
+        let outcomes = self.outcomes.changed(OUTCOMES_PART, out, put_outcome);
+        let settled = self.settled.changed(SETTLED_PART, out, put_settlement);
+        let read_warnings = self.read_warnings.changed(READ_WARNINGS_PART, out, put_warning);
+        let fold_warnings = self.fold_warnings.changed(FOLD_WARNINGS_PART, out, put_warning);
+        let tallies = self.tallies.changed(TALLIES_PART, out, put_tally);
+        scalars && shown && joins && seen_spans && seen_outcomes && seen_settlements && spans && outcomes && settled && read_warnings && fold_warnings && tallies
     }
 }

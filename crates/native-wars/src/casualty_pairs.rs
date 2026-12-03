@@ -1,15 +1,16 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::rows::{Population, count, reason};
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Identities, NAME, PAINT, Shape, Shown, State, TAG};
 use game_model::casualties::{Counter, Identity, Lifetime, fold_pairs};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Format, Value};
 
-use crate::casualty_totals::{self, IdentityBook, LAST_HOUR, Totals, casualties};
+use crate::casualty_totals::{self, IdentityBook, LAST_HOUR, Totals, casualties, one_record, put_why, why_of};
 
 pub const FROM: ColumnSpec = ColumnSpec::new(views::pairs::FROM, CellKind::Value, "The deterministic entity id of the country identity that dealt the casualties (ordinal << 32 | slot)").label("Dealt by");
 pub const TO: ColumnSpec = ColumnSpec::new(views::pairs::TO, CellKind::Value, "The deterministic entity id of the country identity that took them on a pair row; empty on a country identity's own row").label("Taken by");
@@ -58,6 +59,50 @@ enum RowId {
     Pair(u32, u32, u32, u32),
 }
 
+impl StateKey for RowId {
+    fn put(self, w: &mut Writer) {
+        match self {
+            RowId::Owner(slot, ordinal) => {
+                w.u8(0);
+                (slot, ordinal).put(w);
+            }
+            RowId::Pair(from_slot, from_ordinal, to_slot, to_ordinal) => {
+                w.u8(1);
+                (from_slot, from_ordinal, to_slot, to_ordinal).put(w);
+            }
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => {
+                let (slot, ordinal) = <(u32, u32)>::take(r)?;
+                RowId::Owner(slot, ordinal)
+            }
+            1 => {
+                let (from_slot, from_ordinal, to_slot, to_ordinal) = <(u32, u32, u32, u32)>::take(r)?;
+                RowId::Pair(from_slot, from_ordinal, to_slot, to_ordinal)
+            }
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
+const FIELDS_PART: u8 = handover::OWN;
+const LIVES_PART: u8 = handover::OWN + 1;
+const BOOK_PART: u8 = handover::OWN + 2;
+
+fn put_life(taken: &Option<(i64, i64)>, w: &mut Writer) {
+    w.opt(taken, |w, &(a, b)| {
+        w.i64(a);
+        w.i64(b);
+    });
+}
+
+fn life_of(r: &mut Reader<'_>) -> Result<Option<(i64, i64)>, CodecError> {
+    r.opt(|r| Ok((r.i64()?, r.i64()?)))
+}
+
 fn end_tag(slot: u32, ordinal: u32) -> String {
     if ordinal == 0 { slot.to_string() } else { format!("{slot}.{ordinal}") }
 }
@@ -81,11 +126,12 @@ pub struct CasualtyPairs {
     identities: Arc<Identities>,
     book: IdentityBook,
     columns: [usize; 2],
-    lives: HashMap<u128, Option<(i64, i64)>>,
+    lives: Kept<u128, Option<(i64, i64)>>,
     totals: Totals,
     ids: BTreeSet<RowId>,
     refused: Option<String>,
     seen: u64,
+    told: Scalars,
 }
 
 impl CasualtyPairs {
@@ -95,12 +141,17 @@ impl CasualtyPairs {
             identities: Arc::clone(&facts.identities),
             book: IdentityBook::new(),
             columns: [fold::column(TableId::CasualtyLifetimes, "taken_a"), fold::column(TableId::CasualtyLifetimes, "taken_b")],
-            lives: HashMap::new(),
+            lives: Kept::new(),
             totals: Totals::default(),
             ids: BTreeSet::new(),
             refused: None,
             seen: u64::MAX,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| put_why(&self.refused, w))
     }
 
     fn reset_stretch(&mut self) {
@@ -133,7 +184,10 @@ impl CasualtyPairs {
         let mut changed = reload;
         for (slot, key) in listed {
             let counters = self.counters(input, slot);
-            changed |= self.lives.insert(key, counters) != Some(counters);
+            if self.lives.get(&key) != Some(&counters) {
+                self.lives.insert(key, counters);
+                changed = true;
+            }
         }
         changed | !input.deleted().is_empty()
     }
@@ -244,12 +298,16 @@ impl Fold for CasualtyPairs {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.lives.settle();
+        self.book.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.lives.settle();
+        self.book.settle();
         self.shown.settle()
 
     }
@@ -264,5 +322,31 @@ impl Fold for CasualtyPairs {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.lives.export(LIVES_PART, out, put_life) && self.book.export(BOOK_PART, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let mut parts = vec![handover::SHOWN, FIELDS_PART, LIVES_PART];
+        parts.extend(IdentityBook::parts(BOOK_PART));
+        handover::claimed(records, &parts)?;
+        self.refused = one_record(records, FIELDS_PART, "casualty pairs' fields", why_of)?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.lives.import(LIVES_PART, records, life_of)?;
+        self.book.import(BOOK_PART, records)?;
+        self.ids = self.shown.ids().collect();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let lives = self.lives.changed(LIVES_PART, out, put_life);
+        let book = self.book.changed(BOOK_PART, out);
+        scalars && shown && lives && book
     }
 }
