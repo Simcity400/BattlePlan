@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dataset::definitions::{Building, Decision, DefinitionSource, Definitions, Focus, Goal, Idea, LeaderTrait, Operation, State as StateDef, TokenOf};
+use dataset::fold::{self, Hour};
 use dataset::log::Filter;
 use dataset::log_read::{Ask, Page};
-use dataset::testing::{Campaign, holder, recording, snapshot};
+use dataset::source::{Listings, StoreInputs};
+use dataset::testing::{Campaign, Coverage, Covering, HourPlan, Plan, RunPlan, holder, recording, snapshot};
 use dataset::{Facts, Identities, Identity, Names, Registration, State};
 use native_production::construction_log::{self as log, DATASET, LOG};
 use native_production::construction_log_view::{CONSTRUCTION_LOG, construction_table};
@@ -246,4 +248,99 @@ fn production_construction_log_holds_the_bakes_property_and_its_pin() {
     bake::carried::check_dataset(&campaign, registration, &instance(), &[5, 12]).unwrap();
     bake::shapes::property(&campaign, registration, &instance(), 16).unwrap();
     bake::testing::assert_pin(&campaign, registration, &instance(), &[5, 12], 1, "1523 bytes 5ea0d725b31bc844f4d482c93fe2b20a8d4afa924789dfd505f624545b3f2f77");
+}
+
+type Took = (i32, Vec<u8>, Vec<(i32, u64)>);
+
+fn hours_handed_over_after(plan: &Plan, covering: &Covering, stop: Option<usize>) -> Vec<Took> {
+    let facts = Facts::default();
+    let instance = instance();
+    let tables: Vec<(TableId, Vec<usize>, bool)> = DATASET
+        .inputs
+        .iter()
+        .map(|input| {
+            let mut columns: Vec<usize> = input.columns.iter().map(|name| fold::column(input.table, name)).collect();
+            columns.sort_unstable();
+            (input.table, columns, input.keyed)
+        })
+        .collect();
+    let map: Vec<usize> = (0..tables.len()).collect();
+    let fields: Vec<Vec<usize>> = tables.iter().map(|(_, columns, _)| columns.clone()).collect();
+    let mut stream = (DATASET.open)(&instance, &facts);
+    let mut inputs: Option<StoreInputs> = None;
+    let mut before = Vec::new();
+    let mut held: Option<(Listings, Vec<_>)> = None;
+    let mut open: Option<(u32, i32)> = None;
+    let mut recorded = 0usize;
+    let mut took = Vec::new();
+    plan.write_seen_covering(covering, &mut |store, run, hour, seen| {
+        if !seen {
+            open = None;
+            return;
+        }
+        let first = open != Some((run, hour - 1));
+        open = Some((run, hour));
+        if first {
+            stream = (DATASET.open)(&instance, &facts);
+            inputs = None;
+            held = None;
+        }
+        let rebuilt = first || inputs.is_none();
+        let mut resumed = false;
+        if rebuilt {
+            let mut fresh = StoreInputs::new(store, &tables);
+            before = vec![None; tables.len()];
+            if let Some((listings, statuses)) = held.take() {
+                fresh.restore(store, &listings).unwrap();
+                before = statuses;
+                resumed = true;
+            }
+            inputs = Some(fresh);
+        }
+        let held_inputs = inputs.as_mut().expect("inputs for the hour");
+        if resumed {
+            held_inputs.resumed_hour(store).unwrap();
+        } else {
+            held_inputs.hour(store, rebuilt).unwrap();
+        }
+        let at = Hour::stored(hour, first, held_inputs.inputs(), store, &map, &before).projecting(&fields);
+        stream.hour(&if resumed { at.resuming() } else { at });
+        held_inputs.statuses(store, &mut before);
+        let mut bytes = Vec::new();
+        stream.take(&mut bytes);
+        if first {
+            bytes.clear();
+            stream.seed(&mut bytes);
+        }
+        let mut closed = Vec::new();
+        stream.closed(&mut |born, id| closed.push((born, id)));
+        took.push((hour, bytes, closed));
+        recorded += 1;
+        if stop == Some(recorded) {
+            let mut records = Vec::new();
+            assert!(stream.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "the construction log hands over its state");
+            stream = (DATASET.open)(&instance, &facts);
+            stream.import(&records).unwrap_or_else(|why| panic!("hour {hour}: {why}"));
+            held = Some((held_inputs.listings(), before.clone()));
+            inputs = None;
+        }
+    });
+    took
+}
+
+#[test]
+fn the_construction_log_taken_up_at_any_hour_keeps_untouched_projects_as_the_unbroken_log_does_after_the_lexicon_was_not_read() {
+    let read = || HourPlan::recorded(Vec::new());
+    let unread = |coverage| HourPlan::recorded(Vec::new()).covered(TableId::LexicalTokens, coverage);
+    let plan = Plan::new(vec![RunPlan::new(vec![unread(Coverage::Unavailable), unread(Coverage::Truncated), read(), read(), read(), unread(Coverage::NotRecorded), read(), read(), read(), read()])]);
+    for seed in 0..6 {
+        let covering = Covering::of([TableId::ConstructionProjects], seed);
+        let unbroken = hours_handed_over_after(&plan, &covering, None);
+        for stop in 1..unbroken.len() {
+            let resumed = hours_handed_over_after(&plan, &covering, Some(stop));
+            for (kept, continued) in unbroken.iter().zip(&resumed) {
+                assert!(kept == continued, "seed {seed}, taken up after {stop} recorded hours: the log differs at hour {}", kept.0);
+            }
+        }
+    }
 }
