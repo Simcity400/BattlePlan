@@ -8,7 +8,7 @@ use dataset::stream::Dark;
 use dataset::stream_out::HistoryOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Shown, State, Stream, StreamDataset};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Art, Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const LAW: &str = "Law";
@@ -607,6 +607,11 @@ impl Book {
     fn countries(&self) -> BTreeSet<u32> {
         self.ideas.keys().chain(self.advisors.keys()).map(|key| (key >> 32) as u32).collect()
     }
+
+    fn has(&self, country: u32) -> bool {
+        let range = (u128::from(country) << 32)..(u128::from(country) + 1) << 32;
+        self.ideas.range(range.clone()).next().is_some() || self.advisors.range(range).next().is_some()
+    }
 }
 
 fn affected(holding: &Holding, book: &Book, changed: &Changed, all: bool) -> BTreeSet<u32> {
@@ -736,9 +741,56 @@ fn tag_key(tag: &str) -> ([u8; 16], u32) {
     (fixed, crate::parties::part_of(bytes))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Holdings {
     since: i32,
     before: bool,
+}
+
+const HEADER: u128 = 0;
+const SINCE_RECORD: u128 = 1 << 120;
+
+fn since_key(id: u32, idea: u32) -> u128 {
+    SINCE_RECORD | u128::from(id) << 32 | u128::from(idea)
+}
+
+#[derive(Default)]
+struct Records {
+    reset: bool,
+    dirty: BTreeSet<u128>,
+}
+
+#[derive(Default)]
+struct Reads {
+    characters: Vec<u32>,
+    tokens: Vec<u32>,
+}
+
+fn relink(index: &mut HashMap<u32, BTreeSet<u32>>, slot: u32, old: &[u32], new: &[u32]) {
+    for key in old {
+        if let Some(slots) = index.get_mut(key) {
+            slots.remove(&slot);
+            if slots.is_empty() {
+                index.remove(key);
+            }
+        }
+    }
+    for &key in new {
+        index.entry(key).or_default().insert(slot);
+    }
+}
+
+fn read_character_token(aux: &Aux<'_>, character: u32) -> Option<u32> {
+    let (chars, fields) = aux.characters;
+    if !chars.complete() {
+        return None;
+    }
+    let row = chars.find(u128::from(character))?;
+    chars.number(fields[1], row).and_then(|v| u32::try_from(v).ok()).filter(|&v| v != 0)
+}
+
+fn unreadable(why: CodecError) -> String {
+    format!("The held ideas state does not read: {why}")
 }
 
 pub struct IdeaTable {
@@ -756,11 +808,17 @@ pub struct IdeaTable {
     tokens: HashMap<u32, String>,
     shared: BTreeSet<u32>,
     overrides: BTreeSet<NameRowKey>,
-    since: HashMap<(u32, String), Holdings>,
+    since: BTreeMap<u32, BTreeMap<String, Holdings>>,
     opening: bool,
     refused: Option<String>,
     seen: u64,
     rows: BTreeMap<u32, BTreeSet<u32>>,
+    reads: HashMap<u32, Reads>,
+    by_character: HashMap<u32, BTreeSet<u32>>,
+    by_token: HashMap<u32, BTreeSet<u32>>,
+    members: HashMap<u32, Vec<u32>>,
+    unplaced: BTreeSet<u32>,
+    records: Records,
 }
 
 fn columns(descriptor: &Descriptor) -> Vec<Column> {
@@ -824,11 +882,17 @@ impl IdeaTable {
             tokens: HashMap::new(),
             shared: BTreeSet::new(),
             overrides: BTreeSet::new(),
-            since: HashMap::new(),
+            since: BTreeMap::new(),
             opening: true,
             refused: None,
             seen: u64::MAX,
             rows: BTreeMap::new(),
+            reads: HashMap::new(),
+            by_character: HashMap::new(),
+            by_token: HashMap::new(),
+            members: HashMap::new(),
+            unplaced: BTreeSet::new(),
+            records: Records { reset: true, dirty: BTreeSet::new() },
         }
     }
 
@@ -847,6 +911,12 @@ impl IdeaTable {
         self.refused = None;
         self.seen = u64::MAX;
         self.rows.clear();
+        self.reads.clear();
+        self.by_character.clear();
+        self.by_token.clear();
+        self.members.clear();
+        self.unplaced.clear();
+        self.records = Records { reset: true, dirty: BTreeSet::new() };
         self.mode = mode;
     }
 
@@ -914,12 +984,14 @@ impl IdeaTable {
         self.shown_held.refuse(Some(Arc::from(why.as_str())));
         self.opening = true;
         self.refused = Some(why);
+        self.records.dirty.insert(HEADER);
     }
 
     fn held_rows(&mut self, holders: &fold::Holders, slots: BTreeSet<u32>, hour: i32, appearance: &In<'_>, aux: &Aux<'_>) {
         let holding = holders.holding();
         for slot in slots {
             let mut next: BTreeSet<u32> = BTreeSet::new();
+            let mut reads = Reads::default();
             if let Some(country) = holders.country(slot).filter(|_| holding.held(slot)).cloned() {
                 let tag = country.key.as_str().split('#').next().unwrap_or("");
                 let ids: Vec<u32> = holding.ids_of_slot(slot).collect();
@@ -932,19 +1004,26 @@ impl IdeaTable {
                         .map(|(t, s)| (t.to_owned(), s.map(|seat| (seat.character, seat.slot.to_owned()))))
                         .collect();
                     for (token, seat) in held {
+                        if let Some((Some(character), _)) = &seat {
+                            reads.characters.push(*character);
+                            reads.tokens.extend(read_character_token(aux, *character));
+                        }
                         let idea = idea_of(&token);
                         let seat_ref = seat.as_ref().map(|(character, slot)| Seat { character: *character, slot: slot.as_str() });
                         let look = look_with(&self.names, &self.definitions, &token, seat_ref, Some(&ctx), Some(aux));
                         let opening = self.opening;
-                        let held_since = self.since.entry((id, token.clone())).or_insert(Holdings { since: hour, before: opening });
-                        let (since, before) = (held_since.since, held_since.before);
+                        let records = &mut self.records;
+                        let held_since = *self.since.entry(id).or_default().entry(token).or_insert_with(|| {
+                            records.dirty.insert(since_key(id, idea));
+                            Holdings { since: hour, before: opening }
+                        });
                         let cells = vec![
                             Cell::Text(self.name_of(idea, &look)),
                             Cell::Text(look.kind),
                             Cell::Text(look.category),
                             Cell::Text(look.slot),
-                            Cell::Value(Value::known(Fixed::from(i64::from(since)))),
-                            Cell::Value(Value::known(Fixed::from(i64::from(before)))),
+                            Cell::Value(Value::known(Fixed::from(i64::from(held_since.since)))),
+                            Cell::Value(Value::known(Fixed::from(i64::from(held_since.before)))),
                             look.art.map_or(Cell::Empty, Cell::Art),
                             Cell::Text(look.category_key),
                             Cell::Text(look.slot_key),
@@ -963,12 +1042,139 @@ impl IdeaTable {
             } else {
                 self.rows.insert(slot, next);
             }
+            self.read(slot, reads);
         }
     }
 
-    fn drop_ended(&mut self) {
-        let book = &self.book;
-        self.since.retain(|(id, token), _| book.held(*id).contains_key(token.as_str()));
+    fn read(&mut self, slot: u32, mut reads: Reads) {
+        reads.characters.sort_unstable();
+        reads.characters.dedup();
+        reads.tokens.sort_unstable();
+        reads.tokens.dedup();
+        let old = self.reads.remove(&slot).unwrap_or_default();
+        relink(&mut self.by_character, slot, &old.characters, &reads.characters);
+        relink(&mut self.by_token, slot, &old.tokens, &reads.tokens);
+        if !reads.characters.is_empty() || !reads.tokens.is_empty() {
+            self.reads.insert(slot, reads);
+        }
+    }
+
+    fn drop_ended(&mut self, ids: Vec<u32>) {
+        for id in ids {
+            let Some(tokens) = self.since.get_mut(&id) else { continue };
+            let held = self.book.held(id);
+            let records = &mut self.records;
+            tokens.retain(|token, _| {
+                let kept = held.contains_key(token.as_str());
+                if !kept {
+                    records.dirty.insert(since_key(id, idea_of(token)));
+                }
+                kept
+            });
+            if tokens.is_empty() {
+                self.since.remove(&id);
+            }
+        }
+    }
+
+    fn placed(&mut self, holding: &Holding, id: u32) {
+        if self.book.has(id) && holding.slots_of_id(id).all(|slot| !holding.held(slot)) {
+            self.unplaced.insert(id);
+        } else {
+            self.unplaced.remove(&id);
+        }
+    }
+
+    fn held_hour(&mut self, at: &Hour<'_>, changed: &Changed, whole: bool, reread: BTreeSet<u32>) {
+        let holders = at.holders();
+        let holding = holders.holding();
+        let (appearance, characters, tokens) = (at.input(APPEARANCE_IN), at.input(CHARACTERS_IN), at.input(LEXICAL_IN));
+        let aux = Aux { characters: (&characters, self.character_fields), tokens: (&tokens, self.lexical_field) };
+        let mut slots: BTreeSet<u32> = holders.changed().clone();
+        if whole {
+            self.drop_ended(self.since.keys().copied().collect());
+            let countries = self.book.countries();
+            slots.extend(countries.iter().flat_map(|&id| holding.slots_of_id(id).collect::<Vec<_>>()));
+            slots.extend(holding.slots());
+            slots.extend(self.rows.keys().copied());
+            self.reads.clear();
+            self.by_character.clear();
+            self.by_token.clear();
+            self.members = holding.slots().map(|slot| (slot, holding.ids_of_slot(slot).collect())).collect();
+            self.unplaced.clear();
+            for id in countries {
+                self.placed(holding, id);
+            }
+        } else {
+            self.drop_ended(changed.countries.iter().copied().collect());
+            slots.extend(changed.countries.iter().flat_map(|&id| holding.slots_of_id(id).collect::<Vec<_>>()));
+            slots.extend(reread);
+            let mut ids: BTreeSet<u32> = changed.countries.clone();
+            for &slot in holders.changed() {
+                let now: Vec<u32> = holding.ids_of_slot(slot).collect();
+                ids.extend(self.members.remove(&slot).unwrap_or_default());
+                ids.extend(now.iter().copied());
+                if !now.is_empty() {
+                    self.members.insert(slot, now);
+                }
+            }
+            for id in ids {
+                self.placed(holding, id);
+            }
+        }
+        self.held_rows(holders, slots, at.hour, &appearance, &aux);
+        let unplaced = u32::try_from(self.unplaced.len()).unwrap_or(u32::MAX);
+        let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason("Some countries' ideas could not be placed on a holder slot at this hour")));
+        self.shown_held.populate(Population { refused, unplaced, breakdown: None });
+        if self.opening {
+            self.opening = false;
+            self.records.dirty.insert(HEADER);
+        }
+    }
+
+    fn header(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.bool(self.opening);
+        w.opt(&self.refused, |w, why| w.str(why));
+        w.bytes
+    }
+
+    fn since_bytes(&self, id: u32, idea: u32) -> Option<Vec<u8>> {
+        let held: Vec<(&String, &Holdings)> = self.since.get(&id)?.iter().filter(|(token, _)| idea_of(token) == idea).collect();
+        if held.is_empty() {
+            return None;
+        }
+        let mut w = Writer::default();
+        w.list(&held, |w, (token, holdings)| {
+            w.str(token);
+            w.i64(i64::from(holdings.since));
+            w.bool(holdings.before);
+        });
+        Some(w.bytes)
+    }
+
+    fn load(&mut self, key: u128, bytes: &[u8]) -> Result<(), CodecError> {
+        let mut r = Reader::new(bytes);
+        match key & (0xff << 120) {
+            HEADER => {
+                let opening = r.bool()?;
+                if let Some(why) = r.opt(|r| r.str())? {
+                    self.refuse(why.to_string());
+                }
+                self.opening = opening;
+            }
+            SINCE_RECORD => {
+                let id = (key >> 32) as u32;
+                let held = r.list(|r| {
+                    let token = r.str()?.to_string();
+                    let since = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+                    Ok((token, Holdings { since, before: r.bool()? }))
+                })?;
+                self.since.entry(id).or_default().extend(held);
+            }
+            _ => return Err(CodecError::BadTag((key >> 120) as u8)),
+        }
+        if r.is_done() { Ok(()) } else { Err(CodecError::BadNumber) }
     }
 }
 
@@ -1005,25 +1211,41 @@ impl Fold for IdeaTable {
                 changed.countries.insert(key as u32);
             }
         }
-        if characters.whole || !characters.touched().is_empty() || !characters.deleted().is_empty() || aux_now[1] != self.aux_ready[1] {
-            changed.all = true;
-        }
-        if tokens.whole || !tokens.touched().is_empty() || !tokens.deleted().is_empty() || aux_now[2] != self.aux_ready[2] {
-            changed.all = true;
+        let character_keys: Vec<u32> = characters.touched().into_iter().map(|(_, key)| key as u32).chain(characters.deleted().iter().map(|&(_, key)| key as u32)).collect();
+        let token_keys: Vec<u32> = tokens.touched().into_iter().map(|(_, key)| key as u32).chain(tokens.deleted().iter().map(|&(_, key)| key as u32)).collect();
+        let characters_moved = characters.whole || aux_now[1] != self.aux_ready[1];
+        let tokens_moved = tokens.whole || aux_now[2] != self.aux_ready[2];
+        let mut reread: BTreeSet<u32> = BTreeSet::new();
+        match self.mode {
+            Mode::Names => {
+                if characters_moved || !character_keys.is_empty() || tokens_moved || !token_keys.is_empty() {
+                    changed.all = true;
+                }
+            }
+            Mode::Held => {
+                changed.all |= characters_moved || tokens_moved;
+                for character in &character_keys {
+                    reread.extend(self.by_character.get(character).into_iter().flatten().copied());
+                }
+                for token in &token_keys {
+                    reread.extend(self.by_token.get(token).into_iter().flatten().copied());
+                }
+            }
         }
         self.aux_ready = aux_now;
         let was_refused = self.refused.take().is_some();
         if was_refused && self.mode == Mode::Held {
             self.shown_held.refuse(None);
+            self.records.dirty.insert(HEADER);
         }
         let holders_changed = holding.version() != self.seen || holders.renamed() || holders.whole();
         self.seen = holding.version();
-        if !changed.any() && !holders_changed && !was_refused {
+        if !changed.any() && !holders_changed && !was_refused && reread.is_empty() {
             return;
         }
-        let aux = Aux { characters: (&characters, self.character_fields), tokens: (&tokens, self.lexical_field) };
         match self.mode {
             Mode::Names => {
+                let aux = Aux { characters: (&characters, self.character_fields), tokens: (&tokens, self.lexical_field) };
                 let countries: Vec<u32> = if changed.all || holders_changed { self.book.countries().into_iter().collect() } else { changed.countries.iter().copied().collect() };
                 for id in countries {
                     let slot = holding.slots_of_id(id).find(|&s| holding.held(s));
@@ -1045,18 +1267,8 @@ impl Fold for IdeaTable {
                 }
             }
             Mode::Held => {
-                self.drop_ended();
-                let mut slots = affected(holding, &self.book, &changed, holders_changed || was_refused);
-                if holders_changed || was_refused || changed.all {
-                    slots.extend(self.rows.keys().copied());
-                }
-                slots.extend(holders.changed().iter().copied());
-                self.held_rows(holders, slots, at.hour, &appearance, &aux);
-                let unplaced = self.book.countries().into_iter().filter(|&id| holding.slots_of_id(id).all(|slot| !holding.held(slot))).count();
-                let unplaced = u32::try_from(unplaced).unwrap_or(u32::MAX);
-                let refused = holding.unresolved().map(|why| reason(&why)).or_else(|| (unplaced > 0).then(|| reason("Some countries' ideas could not be placed on a holder slot at this hour")));
-                self.shown_held.populate(Population { refused, unplaced, breakdown: None });
-                self.opening = false;
+                let whole = changed.all || was_refused || holders.renamed() || holders.whole();
+                self.held_hour(at, &changed, whole, reread);
             }
         }
     }
@@ -1094,6 +1306,45 @@ impl Fold for IdeaTable {
             Mode::Names => self.shown_names.shown(),
             Mode::Held => self.shown_held.shown(),
         }
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if self.mode == Mode::Names {
+            return false;
+        }
+        out(HEADER, &self.header());
+        for (&id, tokens) in &self.since {
+            let ideas: BTreeSet<u32> = tokens.keys().map(|token| idea_of(token)).collect();
+            for idea in ideas {
+                if let Some(bytes) = self.since_bytes(id, idea) {
+                    out(since_key(id, idea), &bytes);
+                }
+            }
+        }
+        true
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        if self.mode == Mode::Names {
+            return Err("politics.idea-names keeps no state it can hand over".to_owned());
+        }
+        for (key, bytes) in records {
+            self.load(*key, bytes).map_err(unreadable)?;
+        }
+        self.records = Records::default();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        if self.mode == Mode::Names || std::mem::take(&mut self.records.reset) {
+            self.records.dirty.clear();
+            return false;
+        }
+        for key in std::mem::take(&mut self.records.dirty) {
+            let bytes = if key == HEADER { Some(self.header()) } else { self.since_bytes((key >> 32) as u32, key as u32) };
+            out(key, bytes.as_deref());
+        }
+        true
     }
 }
 

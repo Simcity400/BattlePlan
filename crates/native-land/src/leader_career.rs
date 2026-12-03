@@ -6,11 +6,11 @@ use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::leader_career::{
-    GAIN_FIRST_OBSERVED, GAIN_GAINED, GAIN_HELD_BEFORE, KIND_ARMY, KIND_NAVY, PriorLeaders, ServiceStart, TraitExperienceKind, fold_trait_date,
-    maximum_skill, required_experience_raw, step_service_start, trait_experience_kind,
+    GAIN_FIRST_OBSERVED, GAIN_GAINED, GAIN_HELD_BEFORE, KIND_ARMY, KIND_NAVY, PriorLeaders, ServiceStart, TraitExperienceKind, classify_service_start,
+    fold_trait_date, maximum_skill, required_experience_raw, step_service_start, trait_experience_kind,
 };
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, TextValue, Value};
 
 use crate::leaders::{person, portrait_cell, rank};
@@ -190,6 +190,88 @@ fn trait_name(names: &Names, definitions: &Definitions, token: &str, tag: Option
     names.text(token)
 }
 
+const HEADER: u128 = 0;
+const LEADER_RECORD: u128 = 1 << 120;
+
+const PRIORS: [PriorLeaders; 7] = [
+    PriorLeaders::BranchStart,
+    PriorLeaders::Gap,
+    PriorLeaders::Withheld,
+    PriorLeaders::Complete,
+    PriorLeaders::Truncated,
+    PriorLeaders::Unavailable,
+    PriorLeaders::NotRecorded,
+];
+
+fn prior_index(prior: PriorLeaders) -> u8 {
+    PRIORS.iter().position(|&p| p == prior).and_then(|at| u8::try_from(at).ok()).unwrap_or(0)
+}
+
+fn prior_at(index: u8) -> Result<PriorLeaders, CodecError> {
+    PRIORS.get(usize::from(index)).copied().ok_or(CodecError::BadTag(index))
+}
+
+fn put_start(w: &mut Writer, start: ServiceStart) {
+    match start {
+        ServiceStart::Since { hour } => {
+            w.u8(0);
+            w.i64(i64::from(hour));
+        }
+        ServiceStart::Before { hour } => {
+            w.u8(1);
+            w.i64(i64::from(hour));
+        }
+        ServiceStart::Unknown { reason } => {
+            w.u8(2);
+            let index = PRIORS.iter().position(|&p| classify_service_start(0, p) == ServiceStart::Unknown { reason });
+            w.u8(index.and_then(|at| u8::try_from(at).ok()).unwrap_or(u8::MAX));
+        }
+    }
+}
+
+fn get_hour(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn get_start(r: &mut Reader<'_>) -> Result<ServiceStart, CodecError> {
+    match r.u8()? {
+        0 => Ok(ServiceStart::Since { hour: get_hour(r)? }),
+        1 => Ok(ServiceStart::Before { hour: get_hour(r)? }),
+        2 => {
+            let index = r.u8()?;
+            match classify_service_start(0, prior_at(index)?) {
+                unknown @ ServiceStart::Unknown { .. } => Ok(unknown),
+                _ => Err(CodecError::BadTag(index)),
+            }
+        }
+        tag => Err(CodecError::BadTag(tag)),
+    }
+}
+
+fn unreadable(why: CodecError) -> String {
+    format!("The commander career state does not read: {why}")
+}
+
+fn relink(index: &mut HashMap<u32, BTreeSet<u64>>, handle: u64, old: &[u32], new: &[u32]) {
+    for key in old {
+        if let Some(handles) = index.get_mut(key) {
+            handles.remove(&handle);
+            if handles.is_empty() {
+                index.remove(key);
+            }
+        }
+    }
+    for &key in new {
+        index.entry(key).or_default().insert(handle);
+    }
+}
+
+#[derive(Default)]
+struct Records {
+    reset: bool,
+    dirty: BTreeSet<u128>,
+}
+
 pub struct LeaderCareerFold {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -197,11 +279,15 @@ pub struct LeaderCareerFold {
     shown: Shown<(u64, u8, u32)>,
     leaders: HashMap<u64, CareerLeader>,
     by_character: HashMap<u32, BTreeSet<u64>>,
+    by_owner: HashMap<u32, BTreeSet<u64>>,
     traits: BTreeMap<(u64, u32), Vec<u8>>,
     training: BTreeMap<(u64, u32), TrainingEntry>,
     trait_dates: BTreeMap<(u64, Vec<u8>), (i32, u8)>,
     listed_traits: HashMap<u64, Vec<u32>>,
     listed_training: HashMap<u64, Vec<u32>>,
+    reads: HashMap<u64, Vec<u32>>,
+    by_token: HashMap<u32, BTreeSet<u64>>,
+    members: HashMap<u32, Vec<u32>>,
     prior: PriorLeaders,
     service_starts: HashMap<u64, ServiceStart>,
     fields: [usize; 12],
@@ -212,7 +298,9 @@ pub struct LeaderCareerFold {
     trait_exp_fields: [usize; 2],
     battles: [usize; 3],
     refused: bool,
-    seen: u64,
+    why: Option<String>,
+    whole: bool,
+    records: Records,
 }
 
 impl LeaderCareerFold {
@@ -231,11 +319,15 @@ impl LeaderCareerFold {
             shown: Shown::new(columns),
             leaders: HashMap::new(),
             by_character: HashMap::new(),
+            by_owner: HashMap::new(),
             traits: BTreeMap::new(),
             training: BTreeMap::new(),
             trait_dates: BTreeMap::new(),
             listed_traits: HashMap::new(),
             listed_training: HashMap::new(),
+            reads: HashMap::new(),
+            by_token: HashMap::new(),
+            members: HashMap::new(),
             prior: PriorLeaders::BranchStart,
             service_starts: HashMap::new(),
             fields: LEADER_FIELDS.map(|f| fold::column(TableId::UnitLeaders, f)),
@@ -246,7 +338,9 @@ impl LeaderCareerFold {
             trait_exp_fields: TRAIT_EXP_FIELDS.map(|f| fold::column(TableId::UnitLeaderTraitExperience, f)),
             battles: BATTLE_FIELDS.map(|f| fold::column(TableId::LeaderBattleTotals, f)),
             refused: false,
-            seen: u64::MAX,
+            why: None,
+            whole: false,
+            records: Records { reset: true, dirty: BTreeSet::new() },
         }
     }
 
@@ -267,26 +361,37 @@ impl LeaderCareerFold {
         match self.leaders.insert(handle, leader) {
             Some(old) if old == leader => false,
             Some(old) => {
-                if old.character != leader.character {
-                    self.unindex(handle, old.character);
-                    self.by_character.entry(leader.character).or_default().insert(handle);
-                }
+                self.unindex(handle, &old);
+                self.index(handle, &leader);
                 true
             }
             None => {
-                self.by_character.entry(leader.character).or_default().insert(handle);
+                self.index(handle, &leader);
                 true
             }
         }
     }
 
-    fn unindex(&mut self, handle: u64, character: u32) {
-        if let Some(set) = self.by_character.get_mut(&character) {
-            set.remove(&handle);
-            if set.is_empty() {
-                self.by_character.remove(&character);
+    fn index(&mut self, handle: u64, leader: &CareerLeader) {
+        self.by_character.entry(leader.character).or_default().insert(handle);
+        self.by_owner.entry(leader.owner).or_default().insert(handle);
+    }
+
+    fn unindex(&mut self, handle: u64, leader: &CareerLeader) {
+        for (index, key) in [(&mut self.by_character, leader.character), (&mut self.by_owner, leader.owner)] {
+            if let Some(set) = index.get_mut(&key) {
+                set.remove(&handle);
+                if set.is_empty() {
+                    index.remove(&key);
+                }
             }
         }
+    }
+
+    fn forget_leaders(&mut self) {
+        self.leaders.clear();
+        self.by_character.clear();
+        self.by_owner.clear();
     }
 
     fn drop_rows(&mut self, handle: u64) {
@@ -296,6 +401,67 @@ impl LeaderCareerFold {
         }
         for ordinal in self.listed_training.remove(&handle).unwrap_or_default() {
             self.shown.remove((handle, 2, ordinal));
+        }
+        self.read(handle, Vec::new());
+    }
+
+    fn read(&mut self, handle: u64, mut tokens: Vec<u32>) {
+        tokens.sort_unstable();
+        tokens.dedup();
+        let old = self.reads.remove(&handle).unwrap_or_default();
+        relink(&mut self.by_token, handle, &old, &tokens);
+        if !tokens.is_empty() {
+            self.reads.insert(handle, tokens);
+        }
+    }
+
+    fn set_start(&mut self, handle: u64, start: Option<ServiceStart>) {
+        let was = match start {
+            Some(start) => self.service_starts.insert(handle, start),
+            None => self.service_starts.remove(&handle),
+        };
+        if was != start {
+            self.records.dirty.insert(LEADER_RECORD | u128::from(handle));
+        }
+    }
+
+    fn step_starts(&mut self, hour: i32, dirty: &mut BTreeSet<u64>, deleted: &[u64], touched: &[u64], whole: bool) {
+        let prior = self.prior;
+        if whole || prior != PriorLeaders::Complete {
+            let mut gone: Vec<u64> = self.service_starts.keys().copied().filter(|handle| !self.leaders.contains_key(handle)).collect();
+            gone.sort_unstable();
+            for handle in gone {
+                self.set_start(handle, None);
+            }
+            let mut handles: Vec<u64> = self.leaders.keys().copied().collect();
+            handles.sort_unstable();
+            for handle in handles {
+                let prev = self.service_starts.get(&handle).copied();
+                let start = step_service_start(hour, prior, prev);
+                if prev != Some(start) {
+                    dirty.insert(handle);
+                }
+                self.set_start(handle, Some(start));
+            }
+            return;
+        }
+        for &handle in deleted {
+            if !self.leaders.contains_key(&handle) {
+                self.set_start(handle, None);
+            }
+        }
+        for &handle in touched {
+            if self.leaders.contains_key(&handle) && !self.service_starts.contains_key(&handle) {
+                dirty.insert(handle);
+                self.set_start(handle, Some(step_service_start(hour, prior, None)));
+            }
+        }
+    }
+
+    fn set_prior(&mut self, prior: PriorLeaders) {
+        if self.prior != prior {
+            self.prior = prior;
+            self.records.dirty.insert(HEADER);
         }
     }
 
@@ -319,6 +485,7 @@ impl LeaderCareerFold {
             }
             if self.trait_dates.insert(date_key, next) != Some(next) {
                 dirty.insert(leader);
+                self.records.dirty.insert(LEADER_RECORD | u128::from(leader));
             }
         }
     }
@@ -477,10 +644,11 @@ impl LeaderCareerFold {
             }
         }
         let tokens_in = at.input(9);
+        let mut read_tokens = Vec::new();
         for (ord, entry) in held_training {
-            let spelled = u32::try_from(entry.token_id)
-                .ok()
-                .map(|id| self.lexicon.spelling(&tokens_in, id));
+            let token = u32::try_from(entry.token_id).ok();
+            read_tokens.extend(token);
+            let spelled = token.map(|id| self.lexicon.spelling(&tokens_in, id));
             let (tname, req) = match spelled {
                 Some(Ok(Some(spelling))) => {
                     let tname = trait_name(&self.names, &self.definitions, spelling, plain_tag.as_deref());
@@ -511,15 +679,89 @@ impl LeaderCareerFold {
         if !train_ords.is_empty() {
             self.listed_training.insert(handle, train_ords);
         }
+        self.read(handle, read_tokens);
     }
 
     fn refuse(&mut self, why: &str) {
         self.shown.clear();
         self.listed_traits.clear();
         self.listed_training.clear();
+        self.reads.clear();
+        self.by_token.clear();
         self.shown.populate(Population::default());
         self.shown.refuse(Some(Arc::from(why)));
         self.refused = true;
+        if self.why.as_deref() != Some(why) {
+            self.why = Some(why.to_owned());
+            self.records.dirty.insert(HEADER);
+        }
+    }
+
+    fn owners_moved(&mut self, held: &Holders, dirty: &mut BTreeSet<u64>) {
+        let holding = held.holding();
+        let mut owners: BTreeSet<u32> = BTreeSet::new();
+        for &slot in held.changed() {
+            let now: Vec<u32> = holding.ids_of_slot(slot).collect();
+            owners.extend(self.members.remove(&slot).unwrap_or_default());
+            owners.extend(now.iter().copied());
+            if !now.is_empty() {
+                self.members.insert(slot, now);
+            }
+        }
+        for owner in owners {
+            dirty.extend(self.by_owner.get(&owner).into_iter().flatten().copied());
+        }
+    }
+
+    fn header(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.u8(prior_index(self.prior));
+        w.opt(&self.why, |w, why| w.str(why));
+        w.bytes
+    }
+
+    fn leader_bytes(&self, handle: u64) -> Option<Vec<u8>> {
+        let start = self.service_starts.get(&handle).copied();
+        let dates: Vec<(&Vec<u8>, (i32, u8))> = self.trait_dates.range((handle, Vec::new())..).take_while(|((leader, _), _)| *leader == handle).map(|((_, spelling), &date)| (spelling, date)).collect();
+        if start.is_none() && dates.is_empty() {
+            return None;
+        }
+        let mut w = Writer::default();
+        w.opt(&start, |w, start| put_start(w, *start));
+        w.list(&dates, |w, (spelling, (hour, class))| {
+            w.list(spelling.as_slice(), |w, byte| w.u8(*byte));
+            w.i64(i64::from(*hour));
+            w.u8(*class);
+        });
+        Some(w.bytes)
+    }
+
+    fn load(&mut self, key: u128, bytes: &[u8]) -> Result<(), CodecError> {
+        let mut r = Reader::new(bytes);
+        match key & (0xff << 120) {
+            HEADER => {
+                self.prior = prior_at(r.u8()?)?;
+                if let Some(why) = r.opt(|r| r.str())? {
+                    self.refuse(&why);
+                }
+            }
+            LEADER_RECORD => {
+                let handle = key as u64;
+                if let Some(start) = r.opt(get_start)? {
+                    self.service_starts.insert(handle, start);
+                }
+                let dates = r.list(|r| {
+                    let spelling = r.list(|r| r.u8())?;
+                    let hour = get_hour(r)?;
+                    Ok((spelling, (hour, r.u8()?)))
+                })?;
+                for (spelling, date) in dates {
+                    self.trait_dates.insert((handle, spelling), date);
+                }
+            }
+            _ => return Err(CodecError::BadTag((key >> 120) as u8)),
+        }
+        if r.is_done() { Ok(()) } else { Err(CodecError::BadNumber) }
     }
 }
 
@@ -539,12 +781,15 @@ impl Fold for LeaderCareerFold {
             at.input(9),
         );
         self.lexicon.hour(&tokens);
+        let reread = std::mem::take(&mut self.whole);
 
         let mut dirty: BTreeSet<u64> = BTreeSet::new();
         if leaders.complete() {
-            if leaders.whole || leaders.moved {
-                self.leaders.clear();
-                self.by_character.clear();
+            let whole = leaders.whole || leaders.moved || reread;
+            let mut deleted = Vec::new();
+            let mut touched = Vec::new();
+            if whole {
+                self.forget_leaders();
                 for (slot, key) in leaders.rows() {
                     let leader = self.read_leader(&leaders, slot);
                     self.insert_leader(key as u64, leader);
@@ -552,37 +797,31 @@ impl Fold for LeaderCareerFold {
             } else {
                 for &(_, key) in leaders.deleted() {
                     if let Some(old) = self.leaders.remove(&(key as u64)) {
-                        self.unindex(key as u64, old.character);
+                        self.unindex(key as u64, &old);
                         dirty.insert(key as u64);
                     }
+                    deleted.push(key as u64);
                 }
                 for (slot, key) in leaders.touched() {
                     let leader = self.read_leader(&leaders, slot);
                     if self.insert_leader(key as u64, leader) {
                         dirty.insert(key as u64);
                     }
+                    touched.push(key as u64);
                 }
             }
-            let prior = self.prior;
-            let mut next_starts = HashMap::with_capacity(self.leaders.len());
-            for &handle in self.leaders.keys() {
-                let prev = self.service_starts.get(&handle).copied();
-                let start = step_service_start(at.hour, prior, prev);
-                if prev != Some(start) {
-                    dirty.insert(handle);
-                }
-                next_starts.insert(handle, start);
-            }
-            self.service_starts = next_starts;
-            self.prior = PriorLeaders::Complete;
+            self.step_starts(at.hour, &mut dirty, &deleted, &touched, whole);
+            self.set_prior(PriorLeaders::Complete);
         } else {
-            self.prior = prior_from_refusal(&leaders.refusal(TableId::UnitLeaders));
-            self.service_starts.clear();
-            self.leaders.clear();
-            self.by_character.clear();
+            self.set_prior(prior_from_refusal(&leaders.refusal(TableId::UnitLeaders)));
+            if !self.service_starts.is_empty() {
+                self.service_starts.clear();
+                self.records.reset = true;
+            }
+            self.forget_leaders();
         }
 
-        if traits.whole || traits.moved {
+        if traits.whole || traits.moved || reread {
             self.traits = if traits.complete() {
                 traits
                     .rows()
@@ -605,7 +844,7 @@ impl Fold for LeaderCareerFold {
 
         self.absorb_trait_dates(&trait_dates, &mut dirty);
 
-        if training.whole || training.moved {
+        if training.whole || training.moved || reread {
             self.training.clear();
             if training.complete() {
                 for (slot, key) in training.rows() {
@@ -665,6 +904,7 @@ impl Fold for LeaderCareerFold {
         }
 
         let all = self.refused
+            || reread
             || leaders.whole
             || characters.whole
             || characters.moved
@@ -678,20 +918,27 @@ impl Fold for LeaderCareerFold {
             || training.moved
             || battles.whole
             || battles.moved
-            || !tokens.quiet()
+            || tokens.whole
             || tokens.moved
             || held.renamed()
-            || holding.version() != self.seen;
-        self.seen = holding.version();
+            || held.whole();
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
+            self.why = None;
+            self.records.dirty.insert(HEADER);
         }
         if all {
             dirty.extend(self.leaders.keys().copied());
             dirty.extend(self.listed_traits.keys().copied());
             dirty.extend(self.listed_training.keys().copied());
             dirty.extend(self.shown.ids().map(|(handle, ..)| handle));
+            self.members = holding.slots().map(|slot| (slot, holding.ids_of_slot(slot).collect())).collect();
+        } else {
+            for (_, key) in tokens.touched().into_iter().chain(tokens.deleted().iter().copied()) {
+                dirty.extend(self.by_token.get(&(key as u32)).into_iter().flatten().copied());
+            }
+            self.owners_moved(held, &mut dirty);
         }
         for handle in dirty {
             self.write_leader(handle, held, at);
@@ -700,14 +947,13 @@ impl Fold for LeaderCareerFold {
     }
 
     fn gap(&mut self, why: &str) {
-        self.prior = PriorLeaders::Gap;
+        self.set_prior(PriorLeaders::Gap);
         self.service_starts.clear();
-        self.leaders.clear();
-        self.by_character.clear();
+        self.forget_leaders();
         self.traits.clear();
         self.training.clear();
         self.lexicon.forget();
-        self.seen = u64::MAX;
+        self.records.reset = true;
         self.refuse(why);
     }
 
@@ -715,11 +961,8 @@ impl Fold for LeaderCareerFold {
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -732,5 +975,37 @@ impl Fold for LeaderCareerFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(HEADER, &self.header());
+        let handles: BTreeSet<u64> = self.service_starts.keys().copied().chain(self.trait_dates.keys().map(|&(handle, _)| handle)).collect();
+        for handle in handles {
+            if let Some(bytes) = self.leader_bytes(handle) {
+                out(LEADER_RECORD | u128::from(handle), &bytes);
+            }
+        }
+        true
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        for (key, bytes) in records {
+            self.load(*key, bytes).map_err(unreadable)?;
+        }
+        self.whole = true;
+        self.records = Records::default();
+        Ok(())
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        if std::mem::take(&mut self.records.reset) {
+            self.records.dirty.clear();
+            return false;
+        }
+        for key in std::mem::take(&mut self.records.dirty) {
+            let bytes = if key == HEADER { Some(self.header()) } else { self.leader_bytes(key as u64) };
+            out(key, bytes.as_deref());
+        }
+        true
     }
 }
