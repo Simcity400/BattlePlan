@@ -242,6 +242,10 @@ fn campaign() -> Campaign {
 }
 
 fn campaign_with(renaming: bool) -> Campaign {
+    campaign_of(renaming, None)
+}
+
+fn campaign_of(renaming: bool, tie: Option<bool>) -> Campaign {
     let rec = recording(1, |s, ord| {
         snapshot(s, TableId::TagNames, &[TagNameRow { number: 0, tag: b"KRR".to_vec() }, TagNameRow { number: 1, tag: b"MNN".to_vec() }, TagNameRow { number: 2, tag: b"QRR".to_vec() }]);
         let slot0 = if ord >= 12 { holder("QRR", 2, 0, QRR) } else { holder("KRR", 0, 0, KRR) };
@@ -270,7 +274,13 @@ fn campaign_with(renaming: bool) -> Campaign {
         if ord != 6 {
             snapshot(s, TableId::ActiveIdeas, &ideas_at(ord));
         }
-        let advisors = if (2..12).contains(&ord) { vec![HiredAdvisorRow { country: KRR, ordinal: 0, character: 7, idea: b"synth_adv_kestrel".to_vec(), slot: b"synth_seat_civic".to_vec() }] } else { Vec::new() };
+        let mut advisors = if (2..12).contains(&ord) { vec![HiredAdvisorRow { country: KRR, ordinal: 0, character: 7, idea: b"synth_adv_kestrel".to_vec(), slot: b"synth_seat_civic".to_vec() }] } else { Vec::new() };
+        if let Some(reversed) = tie {
+            advisors.push(HiredAdvisorRow { country: MNN, ordinal: 0, character: 8, idea: b"synth_adv_kestrel".to_vec(), slot: b"synth_slot_design".to_vec() });
+            if reversed {
+                advisors.reverse();
+            }
+        }
         snapshot(s, TableId::HiredAdvisors, &advisors);
     });
     let stretches = vec![(0, 0, 7), (0, 10, 13)];
@@ -666,6 +676,7 @@ fn politics_idea_categories_holds_the_bakes_property_and_its_pin() {
 
 thread_local! {
     static HAND_OVER: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    static HANDED: std::cell::Cell<&'static Dataset> = const { std::cell::Cell::new(&ACTIVE_DATASET) };
 }
 
 struct HandedOver {
@@ -681,8 +692,9 @@ impl Fold for HandedOver {
     fn hour(&mut self, at: &Hour<'_>) {
         if self.at.is_none_or(|hour| hour == at.hour) {
             let mut records = Vec::new();
-            assert!(self.inner.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "politics.active-ideas hands over its state");
-            self.inner = (ACTIVE_DATASET.open)(&self.instance, &self.facts);
+            let dataset = HANDED.with(std::cell::Cell::get);
+            assert!(self.inner.export(&mut |key, bytes| records.push((key, bytes.to_vec()))), "{} hands over its state", dataset.descriptor.name);
+            self.inner = (dataset.open)(&self.instance, &self.facts);
             self.inner.import(&records).unwrap_or_else(|why| panic!("hour {}: {why}", at.hour));
         }
         self.hour = at.hour;
@@ -727,14 +739,19 @@ impl Fold for HandedOver {
 }
 
 fn handed_over(at: Option<i32>) -> Registration {
+    handed_over_of(&ACTIVE_DATASET, at)
+}
+
+fn handed_over_of(of: &'static Dataset, at: Option<i32>) -> Registration {
     HAND_OVER.with(|hour| hour.set(at));
+    HANDED.with(|handed| handed.set(of));
     let dataset: &'static Dataset = Box::leak(Box::new(Dataset {
-        descriptor: ACTIVE_DATASET.descriptor,
-        inputs: ACTIVE_DATASET.inputs,
-        stored: ACTIVE_DATASET.stored,
-        seed: ACTIVE_DATASET.seed,
-        series: ACTIVE_DATASET.series,
-        open: |instance, facts| Box::new(HandedOver { instance: instance.clone(), facts: facts.clone(), inner: (ACTIVE_DATASET.open)(instance, facts), at: HAND_OVER.with(std::cell::Cell::get), ledger: BTreeMap::new(), hour: 0 }),
+        descriptor: of.descriptor,
+        inputs: of.inputs,
+        stored: of.stored,
+        seed: of.seed,
+        series: of.series,
+        open: |instance, facts| Box::new(HandedOver { instance: instance.clone(), facts: facts.clone(), inner: (HANDED.with(std::cell::Cell::get).open)(instance, facts), at: HAND_OVER.with(std::cell::Cell::get), ledger: BTreeMap::new(), hour: 0 }),
     }));
     Registration::Chain(dataset)
 }
@@ -742,7 +759,7 @@ fn handed_over(at: Option<i32>) -> Registration {
 fn active_by_hour(campaign: &Campaign, registration: Registration, instance: &Instance) -> Vec<State> {
     match bake::shapes::fold(campaign, registration, instance, &campaign.stretches, campaign.hours()) {
         bake::shapes::Hours::Chain(states) => states,
-        _ => panic!("politics.active-ideas folds a table chain"),
+        _ => panic!("the dataset folds a table chain"),
     }
 }
 
@@ -760,6 +777,28 @@ fn politics_active_ideas_folds_what_each_hour_changed_to_the_table_a_whole_rebui
             let resumed = active_by_hour(&campaign, handed_over(Some(at)), &instance);
             for ((hour, kept), continued) in campaign.hours().zip(&unbroken).zip(&resumed) {
                 assert!(kept == continued, "renaming {renaming}: handed over at hour {at}, the fold differs at hour {hour}");
+            }
+        }
+    }
+}
+
+#[test]
+fn politics_idea_names_gives_an_advisor_idea_the_seat_of_its_first_recorded_advisor_whichever_countries_an_hour_visits() {
+    let instance = NAMES.instance(NAMES.defaults());
+    let canonical = format!("#{}", idea_of("synth_adv_kestrel"));
+    for reversed in [false, true] {
+        let campaign = campaign_of(false, Some(reversed));
+        let unbroken = active_by_hour(&campaign, Registration::Chain(&NAMES_DATASET), &instance);
+        assert_eq!(words(cell(&unbroken[0], &canonical, ideas::NAMES_SLOT_KEY_AT)).as_deref(), Some("synth_slot_design"), "reversed {reversed}: the only advisor's seat names the idea");
+        assert_eq!(words(cell(&unbroken[4], &canonical, ideas::NAMES_SLOT_KEY_AT)).as_deref(), Some("synth_seat_civic"), "reversed {reversed}: of two advisors, the one first by recorded key seats the idea");
+        let whole = active_by_hour(&campaign, handed_over_of(&NAMES_DATASET, None), &instance);
+        for ((hour, kept), rebuilt) in campaign.hours().zip(&unbroken).zip(&whole) {
+            assert!(kept == rebuilt, "reversed {reversed} at hour {hour}: the names differ from those rebuilt whole from their handed-over state");
+        }
+        for at in campaign.hours() {
+            let resumed = active_by_hour(&campaign, handed_over_of(&NAMES_DATASET, Some(at)), &instance);
+            for ((hour, kept), continued) in campaign.hours().zip(&unbroken).zip(&resumed) {
+                assert!(kept == continued, "reversed {reversed}: handed over at hour {at}, the names differ at hour {hour}");
             }
         }
     }
