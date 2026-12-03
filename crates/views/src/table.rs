@@ -28,6 +28,12 @@ pub struct TableLook {
     pub empty: &'static str,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Link {
+    pub detail: &'static str,
+    pub subject: fn(&str) -> Option<String>,
+}
+
 const NO_NAME: &str = "The recording holds no name for this country.";
 
 enum Column {
@@ -86,6 +92,14 @@ fn who(t: &Table, row: usize, name: Option<usize>, paint: Option<usize>, art: Op
 }
 
 pub fn table(look: &TableLook, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+    built(look, None, options, state, population, hour)
+}
+
+pub fn linked(look: &TableLook, link: &Link, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
+    built(look, Some(link), options, state, population, hour)
+}
+
+fn built(look: &TableLook, link: Option<&Link>, options: &Options, state: &State, population: &Population, hour: i32) -> Result<Valid<TableModel>, String> {
     let t = &state.table;
     let column = |key: &str| t.column(key).ok_or_else(|| look.missing.to_owned());
     let absent = reason(look.absent);
@@ -176,6 +190,9 @@ pub fn table(look: &TableLook, options: &Options, state: &State, population: &Po
                 Column::Date(at, id) => r.date(*id, t.cell(i, *at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()))),
                 Column::Who(at, art, id) => r.who(*id, who(t, i, Some(*at), None, *art)),
             };
+        }
+        if let Some((link, subject)) = link.and_then(|link| Some((link, (link.subject)(key)?))) {
+            r = r.detail(link.detail, &subject);
         }
         if look.countries {
             r.country(key.split_once('#').map_or(key, |(tag, _)| tag));
