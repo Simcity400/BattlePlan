@@ -2982,4 +2982,14 @@ fn country_who_column_uses_tags_for_whole_column_when_a_country_overflows_and_ke
     assert_eq!(row_node.name, long);
     let tip = crate::family::tooltip(&m, &d.layout, &TableTarget::Row(RowKey::from("DRC"))).unwrap();
     assert_eq!(tip.title, long);
+
+    let mut t = TableBuilder::new(1);
+    let who = t.who("country", "Country").pinned().id();
+    let score = t.figure("score", "Score", Format::Integer).keep().id();
+    t.sort(score, widget_core::Direction::Descending).top(1);
+    t.row("ITA").who(who, Who::named("Italy").art(Art::new("flag:ITA", "ITA"))).value(score, known(20)).country("ITA");
+    t.row("DRC").who(who, Who::named(long).art(Art::new("flag:DRC", "DRC"))).value(score, known(10)).country("DRC");
+    let topped = t.build().unwrap().into_model();
+    let d = draw(&kit, &topped, None, &TableState::default(), body(240.0, 200.0));
+    assert!(!d.layout.fit.cols.iter().find(|c| c.column == who.index()).unwrap().use_tags, "a long name outside the top N is not drawn, so it does not switch the drawn names to tags");
 }
