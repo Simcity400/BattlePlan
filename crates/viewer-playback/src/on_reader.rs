@@ -31,7 +31,7 @@ impl OnReader {
     pub fn new(recorded: Arc<Recorded>, choices: recording::Choices, main: BranchId) -> Result<Self, String> {
         let reader = recorded.reader();
         let mut lines = Vec::new();
-        for branch in &reader.branches().branches {
+        for branch in &reader.branches().tips(&choices) {
             let line = reader.line(branch.id, &choices).map_err(|refused| format!("the recording's history {} cannot be read: {refused}", branch.id))?;
             if !line.stretches.is_empty() {
                 lines.push((branch.id, line));
