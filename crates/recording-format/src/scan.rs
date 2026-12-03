@@ -9,7 +9,7 @@ pub fn column_at(file: &RecordingFile, dir: &RunDir, table: usize, column: usize
     let Some(entry) = file.epoch_entry(dir, table, column, hour)? else { return Ok(None) };
     let epoch = file.epoch(&entry)?;
     let materialised = epoch.column_at(hour);
-    Ok(Some((0..materialised.len() as u32).map(|ordinal| materialised.get(ordinal, &epoch).to_owned()).collect()))
+    Ok(Some((0..materialised.len() as u32).map(|ordinal| materialised.get(ordinal, &epoch).owned()).collect()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub fn log_at(file: &RecordingFile, dir: &RunDir, table: usize, hour: Hour) -> R
     for entry in held.log_blocks.iter().filter(|entry| entry.first <= hour) {
         let block = file.log_rows(entry)?;
         for at in 0..block.born_through(hour) {
-            let cells = (0..block.fields.len()).map(|field| block.cell(at, field).to_owned()).collect();
+            let cells = (0..block.fields.len()).map(|field| block.cell(at, field).owned()).collect();
             rows.push(LoggedRow { row: block.first_row + at as u64, born: block.born[at], key: block.keys[at], cells });
         }
     }
@@ -36,7 +36,7 @@ pub fn log_at(file: &RecordingFile, dir: &RunDir, table: usize, hour: Hour) -> R
         for at in 0..amendments.through(hour) {
             let Some(row) = rows.get_mut(amendments.rows[at] as usize) else { continue };
             if let Some(cell) = row.cells.get_mut(amendments.fields[at] as usize) {
-                *cell = amendments.cell(at).to_owned();
+                *cell = amendments.cell(at).owned();
             }
         }
     }

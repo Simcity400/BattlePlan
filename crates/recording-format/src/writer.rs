@@ -90,7 +90,7 @@ impl ColumnWriter {
             Cell::Missing(_) | Cell::Unrecorded | Cell::Absent => true,
         };
         assert!(fits, "a {:?} value written to a {:?} column", cell, self.kind);
-        self.pending.push((ordinal, cell.to_owned()));
+        self.pending.push((ordinal, cell.owned()));
     }
 
     fn grow(&mut self, keys: usize) {
@@ -158,15 +158,14 @@ impl ColumnWriter {
     }
 
     fn settle(&mut self, hour: Hour, live: u64) -> Option<Closed> {
-        match &self.open {
-            None => {
-                let snapshot = encode_snapshot(self.kind, &self.numbers, &self.states, &self.bytes);
-                self.open = Some(OpenEpoch { first: hour, keys: self.numbers.len(), snapshot, run: ChangeRun::new(hour) });
-                None
-            }
-            Some(open) if open.first < hour && self.rule.closes(open.first, hour, open.run.len() as u64, live) => self.close(hour),
-            Some(_) => None,
+        if self.open.is_none() {
+            let snapshot = encode_snapshot(self.kind, &self.numbers, &self.states, &self.bytes);
+            self.open = Some(OpenEpoch { first: hour, keys: self.numbers.len(), snapshot, run: ChangeRun::new(hour) });
+            return None;
         }
+        let open = self.open.as_ref()?;
+        let closes = open.first < hour && self.rule.closes(open.first, hour, open.run.len() as u64, live);
+        if closes { self.close(hour) } else { None }
     }
 
     fn close(&mut self, last: Hour) -> Option<Closed> {
@@ -446,7 +445,7 @@ impl LogTable {
     pub fn born(&mut self, key: Key, cells: &[Cell<'_>]) -> u64 {
         let row = self.rows;
         self.rows += 1;
-        let cells = (0..self.kinds.len()).map(|field| cells.get(field).map_or(OwnedCell::Unrecorded, Cell::to_owned)).collect();
+        let cells = (0..self.kinds.len()).map(|field| cells.get(field).map_or(OwnedCell::Unrecorded, Cell::owned)).collect();
         self.births.push((key, cells));
         row
     }
@@ -454,7 +453,7 @@ impl LogTable {
     pub fn amend(&mut self, row: u64, field: u16, cell: Cell<'_>) {
         assert!(row < self.rows, "an amendment of row {row}, which was never born");
         assert!((field as usize) < self.kinds.len(), "an amendment of field {field}, which is not declared");
-        self.amends.push((row, field, cell.to_owned()));
+        self.amends.push((row, field, cell.owned()));
     }
 
     pub fn standing(&mut self, standing: Standing) {
