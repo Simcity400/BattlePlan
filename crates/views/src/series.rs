@@ -1231,7 +1231,7 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
     let read = read_of(slice)?;
     let asked = Asked { look, scale, axis, lines, slice, read, hour: hour.min(slice.through) };
     match slice.window.kept().filter(|_| read.shift != 0) {
-        Some(kept) => slice.window.opened(read, asked.hour, |opened| charted(&asked, opened, Closed::of(read, scale, Some(kept)))),
+        Some(kept) => slice.window.opened(read, asked.hour, |opened| charted(&asked, opened, Closed::of(read, scale, Some(&**kept)))),
         None => {
             let opened = slice.window.gains(None, asked.hour, |gains| Opened::of(read, gains));
             charted(&asked, &opened, Closed::of(read, scale, None))
