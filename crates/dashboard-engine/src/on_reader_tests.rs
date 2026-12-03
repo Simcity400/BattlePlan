@@ -600,16 +600,24 @@ fn windows_differ(dual: &Dual, carried: bool, old_live: &Live, new_live: &Live, 
                 }
             }
             WindowToday::Paged => {
-                let Hours::Log(states, _) = bake::shapes::fold(old, registration, instance, &[first_stretch], first..=last) else { continue };
+                let whole_line = match back::route(registration) {
+                    Route::Form(decl) => decl.carry == recording_format::Carry::Concatenate || (carried && recorder_forms::carried(decl, registration)),
+                    Route::Rows | Route::Unwritten(_) => true,
+                };
                 let rows = paged.entry(instance.to_string()).or_default();
-                for (hour, (_, _, state)) in (first..=last).zip(&states) {
-                    *rows += state.occurrences.len().min(PAGE as usize);
-                    let found = match ask_window(new_live, instance, &page_scope(), hour) {
-                        Ok(answer) => same_page(registration, &answer, state),
-                        Err(refusal) => Some(format!("refused {refusal:?}")),
-                    };
-                    if let Some(what) = found {
-                        out.push((name.clone(), hour, format!("session {run}: {what}")));
+                for (at, &(run, first, last)) in old.stretches.iter().enumerate() {
+                    let earlier = if whole_line { &old.stretches[..=at] } else { &old.stretches[at..=at] };
+                    let from = earlier[0].1;
+                    let Hours::Log(states, _) = bake::shapes::fold(old, registration, instance, earlier, from..=last) else { continue };
+                    for (hour, (_, _, state)) in (from..=last).zip(&states).filter(|(hour, _)| *hour >= first) {
+                        *rows += state.occurrences.len().min(PAGE as usize);
+                        let found = match ask_window(new_live, instance, &page_scope(), hour) {
+                            Ok(answer) => same_page(registration, &answer, state),
+                            Err(refusal) => Some(format!("refused {refusal:?}")),
+                        };
+                        if let Some(what) = found {
+                            out.push((name.clone(), hour, format!("session {run}: {what}")));
+                        }
                     }
                 }
             }
