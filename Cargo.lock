@@ -5175,6 +5175,7 @@ dependencies = [
  "native-world",
  "platform",
  "proptest",
+ "rayon",
  "recorder-derive-framework",
  "replay-data",
  "replay-derive",

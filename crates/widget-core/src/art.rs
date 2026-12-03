@@ -29,7 +29,7 @@ impl Art {
     }
 }
 
-pub trait ArtAtlas: Sync {
+pub trait ArtAtlas {
     fn sprite(&self, handle: &str) -> Option<ArtId>;
 
     fn revision(&self) -> u64 {
