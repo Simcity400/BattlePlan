@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU32, Ordering as Counted};
 use std::time::{Duration, Instant};
 
 use bake::shapes::Hours;
-use dataset::definitions::Definitions;
 use dataset::stream::Kind;
 use dataset::testing::{Campaign, Covering, Plan, plans};
 use dataset::{Facts, Instance, Registration, State};
@@ -91,7 +90,7 @@ fn recorded_whole(plan: Plan) -> Plan {
 
 fn dual(plan: &Plan, seed: u64, carried: bool) -> Dual {
     let covering = Covering::of(catalogue::datasets().flat_map(|registration| registration.inputs().iter().map(|input| input.table)), seed);
-    let mut writer = HourWriter::create(Vec::new(), settings(), Box::new(RecordedForms::new(Arc::new(Definitions::default())))).expect("a recording in memory");
+    let mut writer = HourWriter::create(Vec::new(), settings(), Box::new(RecordedForms::new(dataset::Facts::default()))).expect("a recording in memory");
     let mut open: Option<(i32, u32)> = None;
     let mut runs = 0u32;
     let mut failed: Option<io::Error> = None;

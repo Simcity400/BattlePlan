@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use bake::shapes::{HistoryState, Hours, LogState, OpenRun};
 use dataset::State;
-use dataset::definitions::Definitions;
 use dataset::log::{Child, Occurrence};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::Light;
@@ -53,7 +52,7 @@ fn finish(writer: &mut FileWriter<Vec<u8>>, forms: &mut RecordedForms, run: RunI
 }
 
 fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried: Option<bool>) -> Recorded {
-    let mut forms = RecordedForms::new(Arc::new(Definitions::default()));
+    let mut forms = RecordedForms::new(Facts::default());
     let mut writer = FileWriter::create(Vec::new()).expect("a new recording");
     let mut stretches: Vec<Stretch> = Vec::new();
     let mut open: Option<(RunId, Hour, u32)> = None;
@@ -98,7 +97,7 @@ fn record(plan: &Plan, covering: &Covering, stop: Option<(usize, bool)>, carried
                 writer.commit()?;
                 if load {
                     let committed = RecordingFile::open(Arc::new(writer.sink().clone())).map_err(|why| io::Error::other(why.to_string()))?;
-                    let mut resumed = RecordedForms::new(Arc::new(Definitions::default()));
+                    let mut resumed = RecordedForms::new(Facts::default());
                     resumed.load(&saved, &committed)?;
                     let again = resumed.save()?;
                     if again != saved {
@@ -379,7 +378,7 @@ fn ta_index(dir: &RunDir, table: &recording_format::TableDir) -> usize {
 }
 
 fn covering(seed: u64) -> Covering {
-    let forms = RecordedForms::new(Arc::new(Definitions::default()));
+    let forms = RecordedForms::new(Facts::default());
     Covering::of(forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none()).flat_map(|dataset| dataset.registration.inputs().iter().map(|input| input.table)), seed)
 }
 
@@ -406,7 +405,7 @@ fn check(recorded: &Recorded) -> Result<BTreeSet<&'static str>, TestCaseError> {
         Err(recording_format::Refused::NoRevision) if recorded.stretches.is_empty() => return Ok(seeded),
         Err(why) => panic!("the recording opens: {why}"),
     };
-    let forms = RecordedForms::new(Arc::new(Definitions::default()));
+    let forms = RecordedForms::new(Facts::default());
     for dataset in &forms.datasets {
         if dataset.decl.not_live.is_some() {
             continue;
@@ -503,7 +502,7 @@ fn a_carried_join_seeds_the_twelve_with_the_branch_and_an_uncarried_one_leaves_t
             seeded.extend(real);
         }
     }
-    let forms = RecordedForms::new(Arc::new(Definitions::default()));
+    let forms = RecordedForms::new(Facts::default());
     let twelve: BTreeSet<&'static str> = forms.datasets.iter().filter(|dataset| crate::carried(dataset.decl, dataset.registration)).map(|dataset| dataset.decl.name).collect();
     let never: Vec<&&str> = twelve.difference(&seeded).collect();
     assert!(never.is_empty(), "in no generated case did these carried folds hold anything at the first hour of a seeded run, so their seeding was compared on empty state only: {never:?}");
@@ -558,7 +557,7 @@ fn reader_at(reader: &recording::Reader, line: &recording::Line, hour: Hour) -> 
 
 #[test]
 fn a_union_form_read_across_a_load_equals_todays_fold_of_the_whole_line_at_every_hour() {
-    let forms = RecordedForms::new(Arc::new(Definitions::default()));
+    let forms = RecordedForms::new(Facts::default());
     let union: Vec<&crate::Recorded> = forms.datasets.iter().filter(|dataset| dataset.decl.not_live.is_none() && dataset.decl.carry == Carry::Union).collect();
     assert_eq!(union.iter().map(|dataset| dataset.decl.name).collect::<BTreeSet<_>>(), BTreeSet::from(["land.leader-command-names", "wars.war-labels"]));
     let mut from_earlier = 0usize;
@@ -604,7 +603,7 @@ fn a_union_form_read_across_a_load_equals_todays_fold_of_the_whole_line_at_every
 
 #[test]
 fn a_chain_form_whose_fold_refused_an_hour_reads_not_recorded_there_with_its_reason() {
-    let forms = RecordedForms::new(Arc::new(Definitions::default()));
+    let forms = RecordedForms::new(Facts::default());
     let mut refused = 0usize;
     for (case, plan) in cases(plans()) {
         let recorded = record(&plan, &covering(case), None, None);
@@ -797,7 +796,7 @@ struct Proof {
 }
 
 fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
-    let facts = crate::facts(Arc::new(Definitions::default()));
+    let facts = Facts::default();
     let mut proofs = Vec::new();
     for decl in crate::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()) {
         let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered", decl.name));
@@ -911,7 +910,7 @@ fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_h
 
 #[test]
 fn every_live_fold_hands_over_its_state() {
-    let facts = crate::facts(Arc::new(Definitions::default()));
+    let facts = Facts::default();
     let mut silent = BTreeSet::new();
     for decl in crate::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()) {
         let registration = registration(decl.name).expect("a registered dataset");
