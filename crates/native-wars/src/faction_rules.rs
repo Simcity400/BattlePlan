@@ -279,7 +279,7 @@ fn not_recorded(why: &str) -> (TextValue, NameKey) {
     (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(STATUS), NameKey::Recorded(Arc::from(why))]))
 }
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>) -> Option<Named> {
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let (names, definitions) = (&*facts.names, &*facts.definitions);
     let text = match key?.list() {
         [NameKey::Code(STATUS | PROGRAMME), NameKey::Recorded(why)] => TextValue::NotRecorded(reason(why)),

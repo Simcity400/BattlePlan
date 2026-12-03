@@ -227,9 +227,17 @@ pub struct LeaderChoices {
 }
 
 const NO_CHARACTER_KEY: u8 = 0;
-const NO_PORTRAIT: u8 = 1;
+pub(crate) const NO_PORTRAIT: u8 = 1;
 const UNKEPT: u8 = 2;
 const UNREAD: u8 = 3;
+
+pub(crate) fn token_key(token: Option<&[u8]>) -> NameKey {
+    token.map_or(NameKey::Code(NO_CHARACTER_KEY), |token| NameKey::Bytes(token.into()))
+}
+
+pub(crate) fn unread_name(why: &str) -> (TextValue, NameKey) {
+    (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(why))]))
+}
 
 pub fn commander_name(names: &Names, key: &NameKey) -> Option<TextValue> {
     match key {
@@ -251,7 +259,7 @@ pub fn commander_art(key: &NameKey) -> Option<Cell> {
     }
 }
 
-pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>) -> Option<Named> {
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let [name, art] = key?.list() else { return None };
     Some(Named::Cells(vec![Cell::Text(commander_name(&facts.names, name)?), commander_art(art)?]))
 }
@@ -365,13 +373,11 @@ impl LeaderChoices {
         let kept_part = |at: usize| kept.as_ref().map_or(NameKey::Code(UNKEPT), |parts| parts[at].clone());
         let (name, name_key) = if characters.complete() {
             let token = characters.find(u128::from(leader.character)).map(|slot| characters.text(self.character, slot).unwrap_or_default());
-            let key = token.map_or(NameKey::Code(NO_CHARACTER_KEY), |token| NameKey::Bytes(token.into()));
-            (person(&self.names, token), key)
+            (person(&self.names, token), token_key(token))
         } else if let Some(prev) = self.remembered.get(&handle) {
             (prev.name.clone(), kept_part(0))
         } else {
-            let why = format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters));
-            (TextValue::NotRecorded(reason(&why)), NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(why.as_str()))]))
+            unread_name(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters)))
         };
         let (art, art_key) = match portrait_key(&at.input(4), self.portraits, leader.character, leader.kind) {
             Some(key) => (portrait_of(&key, "LD"), key),

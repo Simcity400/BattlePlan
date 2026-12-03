@@ -4,6 +4,8 @@ use std::sync::Arc;
 use dataset::definitions::{self, Definitions, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover;
+use dataset::keyed::{Keyed, NameKey, Named, Spelled};
+use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::leader_career::{
@@ -14,7 +16,8 @@ use replay_data::rows::TableId;
 use widget_core::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Fixed, Format, TextValue, Value};
 
-use crate::leaders::{person, portrait_cell, rank};
+use crate::leader_choices::{NO_PORTRAIT, commander_art, commander_name, token_key, unread_name};
+use crate::leaders::{person, portrait_key, rank};
 
 pub const ROW_LEADER: &str = "leader";
 pub const ROW_TRAIT: &str = "trait";
@@ -296,6 +299,68 @@ pub struct LeaderCareerFold {
     why: Option<String>,
     whole: bool,
     records: BTreeSet<u128>,
+    keyed: Keyed,
+}
+
+const LEADER_ROW: u8 = 0;
+const TRAIT_ROW: u8 = 1;
+const TRAINING_ROW: u8 = 2;
+const NO_FLAG: u8 = 0;
+const NO_TAG: u8 = 0;
+const NO_TOKEN: u8 = 1;
+const UNSPELLED_TRAINING: &str = "The trait's lexer token is not recorded";
+
+fn tag_key(tag: Option<&str>) -> NameKey {
+    tag.map_or(NameKey::Code(NO_TAG), |tag| NameKey::Recorded(Arc::from(tag)))
+}
+
+fn held_trait_cells(names: &Names, definitions: &Definitions, token: &[u8], tag: Option<&str>) -> (Cell, Cell) {
+    match std::str::from_utf8(token) {
+        Ok(spelling) if !spelling.is_empty() => (Cell::Text(trait_name(names, definitions, spelling, tag)), Cell::Art(dataset::art::sprite(&format!("GFX_trait_{spelling}"), spelling))),
+        _ => (Cell::Text(TextValue::NotRecorded(reason(BAD_TOKEN))), Cell::Empty),
+    }
+}
+
+fn training_name(names: &Names, definitions: &Definitions, spelled: Option<Spelled<'_>>, tag: Option<&str>) -> TextValue {
+    match spelled {
+        Some(Spelled::Spelling(spelling)) => trait_name(names, definitions, spelling, tag),
+        Some(Spelled::Unspelled(_)) | None => TextValue::NotRecorded(reason(UNSPELLED_TRAINING)),
+        Some(Spelled::Unread(why)) => TextValue::NotRecorded(reason(why)),
+    }
+}
+
+fn flag_cell(identities: &dataset::Identities, key: &NameKey, hour: i32) -> Option<Cell> {
+    match key {
+        NameKey::Code(NO_FLAG) => Some(Cell::Empty),
+        NameKey::Recorded(tag) => {
+            let [_, _, art] = identities.at(tag, hour).cells();
+            Some(art)
+        }
+        _ => None,
+    }
+}
+
+pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, asked: i32) -> Option<Named> {
+    let (names, definitions) = (&*facts.names, &*facts.definitions);
+    let cells = match key?.list() {
+        [NameKey::Code(LEADER_ROW), name, art, NameKey::Id(kind), NameKey::Id(category), flag] => {
+            let category = u32::try_from(*category).ok()? as i32;
+            vec![Cell::Text(commander_name(names, name)?), commander_art(art)?, Cell::Text(rank(names, u8::try_from(*kind).ok()?, category)), flag_cell(&facts.identities, flag, asked)?]
+        }
+        [NameKey::Code(TRAIT_ROW), NameKey::Bytes(token), tag] => {
+            let (name, art) = held_trait_cells(names, definitions, token, tag.text());
+            vec![name, art, Cell::Empty, Cell::Empty]
+        }
+        [NameKey::Code(TRAINING_ROW), token, tag] => {
+            let spelled = match token {
+                NameKey::Code(NO_TOKEN) => None,
+                other => Some(other.spelled()?),
+            };
+            vec![Cell::Text(training_name(names, definitions, spelled, tag.text())), Cell::Empty, Cell::Empty, Cell::Empty]
+        }
+        _ => return None,
+    };
+    Some(Named::Cells(cells))
 }
 
 impl LeaderCareerFold {
@@ -336,6 +401,7 @@ impl LeaderCareerFold {
             why: None,
             whole: false,
             records: BTreeSet::new(),
+            keyed: Keyed::default(),
         }
     }
 
@@ -391,11 +457,14 @@ impl LeaderCareerFold {
 
     fn drop_rows(&mut self, handle: u64) {
         self.shown.remove((handle, 0, 0));
+        self.keyed.forget(&RowKey::new(handle.to_string()));
         for ordinal in self.listed_traits.remove(&handle).unwrap_or_default() {
             self.shown.remove((handle, 1, ordinal));
+            self.keyed.forget(&RowKey::new(format!("{handle}/t/{ordinal}")));
         }
         for ordinal in self.listed_training.remove(&handle).unwrap_or_default() {
             self.shown.remove((handle, 2, ordinal));
+            self.keyed.forget(&RowKey::new(format!("{handle}/x/{ordinal}")));
         }
         self.read(handle, Vec::new());
     }
@@ -511,24 +580,30 @@ impl LeaderCareerFold {
         }
         let holding = held.holding();
         let placed = holding.slots_of_id(leader.owner).filter(|&slot| holding.held(slot)).find_map(|slot| held.country(slot));
-        let (flag, tag_cell, plain_tag) = match placed {
+        let (flag, tag_cell, plain_tag, flag_key) = match placed {
             Some(country) => {
                 let tag_cell = country.cells[3].clone();
                 let plain = tag_cell
                     .text()
                     .and_then(TextValue::text)
                     .map(|t| t.as_str().split_once('#').map_or(t.as_str(), |(a, _)| a).to_owned());
-                (country.cells[2].clone(), tag_cell, plain)
+                let flag_key = match country.key.as_str().split_once('#') {
+                    Some((tag, _)) if !tag.is_empty() => NameKey::Recorded(Arc::from(tag)),
+                    _ => NameKey::Code(NO_FLAG),
+                };
+                (country.cells[2].clone(), tag_cell, plain, flag_key)
             }
-            None => (Cell::Empty, Cell::Text(TextValue::NotRecorded(reason(NO_OWNER))), None),
+            None => (Cell::Empty, Cell::Text(TextValue::NotRecorded(reason(NO_OWNER))), None, NameKey::Code(NO_FLAG)),
         };
         let characters = at.input(3);
-        let name = if characters.complete() {
-            person(&self.names, characters.find(u128::from(leader.character)).map(|slot| characters.text(self.character, slot).unwrap_or_default()))
+        let (name, name_key) = if characters.complete() {
+            let token = characters.find(u128::from(leader.character)).map(|slot| characters.text(self.character, slot).unwrap_or_default());
+            (person(&self.names, token), token_key(token))
         } else {
-            TextValue::NotRecorded(reason(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters))))
+            unread_name(&format!("The commander's name is not known at this hour: {}", characters.refusal(TableId::Characters)))
         };
-        let portrait = portrait_cell(&at.input(4), self.portraits, leader.character, leader.kind, "LD");
+        let art_key = portrait_key(&at.input(4), self.portraits, leader.character, leader.kind).unwrap_or(NameKey::Code(NO_PORTRAIT));
+        let portrait = commander_art(&art_key).unwrap_or(Cell::Empty);
         let (skill_val, max_skill_val, next_req_val) = match leader.skill {
             None => {
                 let why = reason(SKILL_MISSING);
@@ -581,6 +656,14 @@ impl LeaderCareerFold {
             ))))
         };
         let key = handle.to_string();
+        let leader_key = NameKey::List(vec![
+            NameKey::Code(LEADER_ROW),
+            name_key,
+            art_key,
+            NameKey::Id(u64::from(leader.kind)),
+            NameKey::Id(u64::from(leader.category as u32)),
+            flag_key,
+        ]);
         let cells = vec![
             Cell::Empty,
             known_text(ROW_LEADER),
@@ -606,7 +689,9 @@ impl LeaderCareerFold {
             traits_status,
             training_status,
         ];
-        self.shown.set((handle, 0, 0), RowKey::new(key.clone()), cells);
+        let row = RowKey::new(key.clone());
+        self.keyed.set(&row, leader_key);
+        self.shown.set((handle, 0, 0), row, cells);
 
         let held_traits: Vec<(u32, Vec<u8>)> = if traits.complete() {
             self.traits.range((handle, 0)..=(handle, u32::MAX)).map(|(&(_, ord), tok)| (ord, tok.clone())).collect()
@@ -617,16 +702,12 @@ impl LeaderCareerFold {
         for old_ord in self.listed_traits.remove(&handle).unwrap_or_default() {
             if !trait_ords.contains(&old_ord) {
                 self.shown.remove((handle, 1, old_ord));
+                self.keyed.forget(&RowKey::new(format!("{key}/t/{old_ord}")));
             }
         }
         for (ord, tok) in held_traits {
-            let (tname, tart) = match std::str::from_utf8(&tok) {
-                Ok(spelling) if !spelling.is_empty() => (
-                    Cell::Text(trait_name(&self.names, &self.definitions, spelling, plain_tag.as_deref())),
-                    Cell::Art(dataset::art::sprite(&format!("GFX_trait_{spelling}"), spelling)),
-                ),
-                _ => (Cell::Text(TextValue::NotRecorded(reason(BAD_TOKEN))), Cell::Empty),
-            };
+            let (tname, tart) = held_trait_cells(&self.names, &self.definitions, &tok, plain_tag.as_deref());
+            let trait_key = NameKey::List(vec![NameKey::Code(TRAIT_ROW), NameKey::Bytes(tok.as_slice().into()), tag_key(plain_tag.as_deref())]);
             let (dkind, dhour) = match self.trait_dates.get(&(handle, tok)).copied() {
                 Some((h, class)) => (known_text(date_class_text(class)), Cell::Value(integer(i64::from(h)))),
                 None => (Cell::Empty, Cell::Value(Value::NotRecorded(reason(TRAIT_DATE_MISSING)))),
@@ -638,7 +719,9 @@ impl LeaderCareerFold {
             row[3] = tart;
             row[19] = dkind;
             row[20] = dhour;
-            self.shown.set((handle, 1, ord), RowKey::new(format!("{key}/t/{ord}")), row);
+            let trait_row = RowKey::new(format!("{key}/t/{ord}"));
+            self.keyed.set(&trait_row, trait_key);
+            self.shown.set((handle, 1, ord), trait_row, row);
         }
         if !trait_ords.is_empty() {
             self.listed_traits.insert(handle, trait_ords);
@@ -653,6 +736,7 @@ impl LeaderCareerFold {
         for old_ord in self.listed_training.remove(&handle).unwrap_or_default() {
             if !train_ords.contains(&old_ord) {
                 self.shown.remove((handle, 2, old_ord));
+                self.keyed.forget(&RowKey::new(format!("{key}/x/{old_ord}")));
             }
         }
         let tokens_in = at.input(9);
@@ -660,33 +744,28 @@ impl LeaderCareerFold {
         for (ord, entry) in held_training {
             let token = u32::try_from(entry.token_id).ok();
             read_tokens.extend(token);
-            let spelled = token.map(|id| self.lexicon.spelling(&tokens_in, id));
-            let (tname, req) = match spelled {
-                Some(Ok(Some(spelling))) => {
-                    let tname = trait_name(&self.names, &self.definitions, spelling, plain_tag.as_deref());
-                    let req = match self.definitions.leader_trait_required(spelling) {
-                        Ok(Some(pts)) => integer(required_experience_raw(pts)),
-                        Ok(None) => Value::NotRecorded(reason(TRAIT_REQ_ABSENT)),
-                        Err(why) => Value::NotRecorded(reason(&why)),
-                    };
-                    (tname, req)
-                }
-                Some(Ok(None)) | None => (
-                    TextValue::NotRecorded(reason("The trait's lexer token is not recorded")),
-                    Value::NotRecorded(reason("The trait's lexer token is not recorded")),
-                ),
-                Some(Err(why)) => {
-                    let r = reason(&why);
-                    (TextValue::NotRecorded(r.clone()), Value::NotRecorded(r))
-                }
+            let found = token.map(|id| self.lexicon.spelling(&tokens_in, id));
+            let spelled = token.zip(found.as_ref()).map(|(id, found)| Spelled::of(found, id));
+            let tname = training_name(&self.names, &self.definitions, spelled, plain_tag.as_deref());
+            let req = match spelled {
+                Some(Spelled::Spelling(spelling)) => match self.definitions.leader_trait_required(spelling) {
+                    Ok(Some(pts)) => integer(required_experience_raw(pts)),
+                    Ok(None) => Value::NotRecorded(reason(TRAIT_REQ_ABSENT)),
+                    Err(why) => Value::NotRecorded(reason(&why)),
+                },
+                Some(Spelled::Unspelled(_)) | None => Value::NotRecorded(reason(UNSPELLED_TRAINING)),
+                Some(Spelled::Unread(why)) => Value::NotRecorded(reason(why)),
             };
+            let training_key = NameKey::List(vec![NameKey::Code(TRAINING_ROW), spelled.map_or(NameKey::Code(NO_TOKEN), |spelled| spelled.key()), tag_key(plain_tag.as_deref())]);
             let mut row = vec![Cell::Empty; COLUMNS.len()];
             row[0] = known_text(&key);
             row[1] = known_text(ROW_TRAINING);
             row[2] = Cell::Text(tname);
             row[14] = Cell::Value(integer(entry.experience));
             row[15] = Cell::Value(req);
-            self.shown.set((handle, 2, ord), RowKey::new(format!("{key}/x/{ord}")), row);
+            let training_row = RowKey::new(format!("{key}/x/{ord}"));
+            self.keyed.set(&training_row, training_key);
+            self.shown.set((handle, 2, ord), training_row, row);
         }
         if !train_ords.is_empty() {
             self.listed_training.insert(handle, train_ords);
@@ -966,10 +1045,12 @@ impl Fold for LeaderCareerFold {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.keyed.settle();
         self.shown.take(out)
     }
 
     fn settle(&mut self) -> bool {
+        self.keyed.settle();
         self.shown.settle()
     }
 
@@ -996,11 +1077,11 @@ impl Fold for LeaderCareerFold {
                 out(LEADER_RECORD | u128::from(handle), &bytes);
             }
         }
-        true
+        self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1])?;
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::KEYS])?;
         self.shown.import(handover::SHOWN, records)?;
         let ids: Vec<(u64, u8, u32)> = self.shown.ids().collect();
         for (handle, kind, ordinal) in ids {
@@ -1010,9 +1091,10 @@ impl Fold for LeaderCareerFold {
                 _ => {}
             }
         }
-        for (key, bytes) in records.iter().filter(|(key, _)| handover::part(*key) != handover::SHOWN) {
+        for (key, bytes) in records.iter().filter(|(key, _)| ![handover::SHOWN, handover::KEYS].contains(&handover::part(*key))) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
+        self.keyed.import(records)?;
         self.whole = true;
         self.records.clear();
         Ok(())
@@ -1020,6 +1102,7 @@ impl Fold for LeaderCareerFold {
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         let records = std::mem::take(&mut self.records);
+        let keyed = self.keyed.changed(out);
         if !self.shown.changed(handover::SHOWN, out) {
             return false;
         }
@@ -1027,6 +1110,14 @@ impl Fold for LeaderCareerFold {
             let bytes = if key == HEADER { Some(self.header()) } else { self.leader_bytes(key as u64) };
             out(key, bytes.as_deref());
         }
-        true
+        keyed
+    }
+
+    fn keys(&self) -> Option<&Keyed> {
+        Some(&self.keyed)
+    }
+
+    fn keys_mut(&mut self) -> Option<&mut Keyed> {
+        Some(&mut self.keyed)
     }
 }

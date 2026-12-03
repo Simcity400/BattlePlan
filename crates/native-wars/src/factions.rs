@@ -436,7 +436,7 @@ fn replayed<'k>(lookups: &'k [NameKey]) -> impl FnMut(&[u8]) -> Result<Option<u3
     }
 }
 
-pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>) -> Option<Named> {
+pub fn named(facts: &Facts, row: &str, key: Option<&NameKey>, _: i32) -> Option<Named> {
     let faction: u64 = row.strip_prefix("faction#")?.split('/').next()?.parse().ok()?;
     let key = key?.list();
     let stored = key.first()?.bytes_of()?;

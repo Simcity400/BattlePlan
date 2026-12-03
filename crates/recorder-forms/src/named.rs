@@ -40,7 +40,7 @@ pub struct Country {
     pub slots: bool,
 }
 
-pub type Resolve = fn(&Facts, &str, Option<&NameKey>) -> Option<Named>;
+pub type Resolve = fn(&Facts, &str, Option<&NameKey>, i32) -> Option<Named>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Resolver {
@@ -137,7 +137,12 @@ pub const NAMINGS: &[Naming] = &[
     resolved(naming("wars.faction-names", None, FACTION_NAME, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::factions::named),
     resolved(naming("wars.faction-rules", None, FACTION_RULE, &[]), Some(dataset::NAME.key), &[dataset::NAME.key], native_wars::faction_rules::named),
     resolved(naming("land.leader-choices", None, LEADER, &[]), Some(dataset::NAME.key), &[dataset::NAME.key, dataset::ART.key], native_land::leader_choices::named),
-    naming("land.leader-career", None, LEADER, &[]),
+    resolved(
+        naming("land.leader-career", None, LEADER, &[]),
+        Some(dataset::NAME.key),
+        &[dataset::NAME.key, dataset::ART.key, "rank", "flag"],
+        native_land::leader_career::named,
+    ),
     naming("land.division-choices", None, DIVISION, &["template"]),
     naming("land.leader-command-names", None, COMMAND, &[]),
     naming("politics.focus", None, FOCUS, &[]),
@@ -269,7 +274,7 @@ impl Columns {
             cells[*at] = cell.clone();
         }
         let row = naming.country.map(|country| (country.row)(key));
-        let answer = naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved))).and_then(|resolver| (resolver.resolve)(facts, key, name_key));
+        let answer = naming.resolver.filter(|_| matches!(row, None | Some(Row::Resolved))).and_then(|resolver| (resolver.resolve)(facts, key, name_key, asked));
         let by_country = match answer {
             Some(Named::Cells(found)) => {
                 for (at, cell) in self.resolved.iter().zip(found) {
