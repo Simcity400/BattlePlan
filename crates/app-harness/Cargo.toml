@@ -83,6 +83,7 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-naga = { workspace = true }
 unify-once_cell = { workspace = true }
@@ -111,6 +112,7 @@ replay-capture-spool = { workspace = true, features = ["journal", "test-support"
 replay-derive = { workspace = true, features = ["test-support"] }
 replay-identity = { workspace = true, features = ["test-support"] }
 test-unify = { workspace = true }
+unify-either = { workspace = true }
 unify-log = { workspace = true }
 unify-naga = { workspace = true }
 unify-skrifa = { workspace = true }
