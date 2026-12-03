@@ -297,17 +297,21 @@ fn fill(store: &mut Store, index: usize, declared: &[usize], read: &Took<'_>, sl
         store.table(index)?.delete(slot)?;
         slots.remove(&key);
     }
+    let mut born: Vec<u32> = Vec::new();
     for (key, _) in alive.keys.iter() {
         if let std::collections::hash_map::Entry::Vacant(vacant) = slots.entry(key) {
-            vacant.insert(store.table(index)?.insert(key)?);
+            let slot = store.table(index)?.insert(key)?;
+            vacant.insert(slot);
+            born.push(slot);
         }
     }
+    born.sort_unstable();
     for (&column, answer) in declared.iter().zip(columns) {
         let kind = store.kinds(index)[column];
         for (key, cell) in answer.values.iter() {
             let Some(&slot) = slots.get(&key) else { continue };
             let Some(value) = stored(store, kind, &cell)? else { continue };
-            if !whole && store.table_state(index).is_some_and(|state| state.value(column, slot) == value) {
+            if !whole && born.binary_search(&slot).is_err() && store.table_state(index).is_some_and(|state| state.value(column, slot) == value) {
                 continue;
             }
             store.table(index)?.put_value(slot, column, value)?;
