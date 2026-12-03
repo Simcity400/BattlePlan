@@ -19,7 +19,7 @@ tools/leak-gate.allow exempts path globs from one kind each; term and key kinds 
 It prints only `<file>: <kind> xN` and a total, never what matched, and exits 1 on any match.
 
 usage: leak-gate.py PATH...   (folders whole; installers, Debian packages and archives opened with
-7-Zip; an AppImage's SquashFS split from its runtime at the ELF's end and opened with unsquashfs where
+7-Zip, tar archives in Python, whose links are scanned as the archive's bytes; an AppImage's SquashFS split from its runtime at the ELF's end and opened with unsquashfs where
 it is installed, else 7-Zip)
 """
 import argparse
@@ -31,9 +31,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 ALLOW = ROOT / "tools" / "leak-gate.allow"
@@ -241,9 +242,36 @@ def open_deb(path, label, inside):
             file.read(size % 2)
 
 
+def open_tar(path, label, inside, matcher, found):
+    """A tar archive accounted for member by member: each member's header (name, link target,
+    owners, extended records) scanned under its name, and its regular files written into `inside`
+    to be scanned under theirs, with their own exemptions. Links are neither made nor followed."""
+    try:
+        with tarfile.open(path) as tar:
+            for member in tar:
+                parts = [part for part in PurePosixPath(member.name).parts if part != "."]
+                named = f"{label}/{'/'.join(parts)}"
+                header = "\n".join([member.name, member.linkname, member.uname, member.gname,
+                                    *(f"{key}={value}" for key, value in member.pax_headers.items())])
+                found.extend((named, kind, count) for kind, count in matcher.scan_bytes(named, header.encode("utf-8", "surrogateescape")))
+                if not member.isfile():
+                    continue
+                if not parts or member.name.startswith("/") or ".." in parts:
+                    sys.exit(f"{label} has a member named {member.name!r}, so it was not checked.")
+                target = inside.joinpath(*parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(member) as source, open(target, "wb") as out:
+                    shutil.copyfileobj(source, out, 1 << 20)
+    except (tarfile.TarError, OSError) as error:
+        sys.exit(f"{label} could not be opened (tar: {error}), so it was not checked.")
+
+
 def walk(path, label, matcher, tool, scratch, depth, found):
-    found.extend((label, kind, count) for kind, count in matcher.scan_bytes(label, path.read_bytes()))
-    if path.suffix.lower() in (".appimage", ".deb"):
+    suffix = path.suffix.lower()
+    kind = archive_type(tool, path, label) if suffix in ARCHIVES else None
+    if kind != "tar":
+        found.extend((label, kind, count) for kind, count in matcher.scan_bytes(label, path.read_bytes()))
+    if suffix in (".appimage", ".deb"):
         inside = Path(tempfile.mkdtemp(dir=scratch))
         if path.suffix.lower() == ".deb":
             open_deb(path, label, inside)
@@ -252,9 +280,8 @@ def walk(path, label, matcher, tool, scratch, depth, found):
         for entry in files([inside]):
             walk(entry, f"{label}/{entry.relative_to(inside).as_posix()}", matcher, tool, scratch, depth + 1, found)
         return
-    if path.suffix.lower() not in ARCHIVES:
+    if kind is None:
         return
-    kind = archive_type(tool, path, label)
     if kind in BINARY and not path.name.lower().endswith("-setup.exe"):
         return
     if kind not in OPENED:
@@ -262,9 +289,12 @@ def walk(path, label, matcher, tool, scratch, depth, found):
     if depth >= 4:
         sys.exit(f"{label} nests archives too deep to open.")
     inside = Path(tempfile.mkdtemp(dir=scratch))
-    opened = subprocess.run([tool, "x", "-y", f"-o{inside}", str(path)], capture_output=True)
-    if opened.returncode != 0:
-        sys.exit(f"{label} could not be opened ({kind}, 7-Zip exit {opened.returncode}), so it was not checked.")
+    if kind == "tar":
+        open_tar(path, label, inside, matcher, found)
+    else:
+        opened = subprocess.run([tool, "x", "-y", f"-o{inside}", str(path)], capture_output=True)
+        if opened.returncode != 0:
+            sys.exit(f"{label} could not be opened ({kind}, 7-Zip exit {opened.returncode}), so it was not checked.")
     for entry in files([inside]):
         walk(entry, f"{label}/{entry.relative_to(inside).as_posix()}", matcher, tool, scratch, depth + 1, found)
 
