@@ -8,6 +8,17 @@ use crate::refused::Refused;
 
 pub const CHUNK: usize = 1024;
 
+pub type ChunkRange = Range<u32>;
+
+pub fn chunks_of(keys: usize) -> ChunkRange {
+    0..keys.div_ceil(CHUNK) as u32
+}
+
+struct Prior {
+    numbers: Vec<i64>,
+    states: Vec<u8>,
+}
+
 const VALUE: u8 = State::Value as u8;
 const ABSENT: u8 = State::Absent as u8;
 const PLANE: u8 = 1;
@@ -70,6 +81,7 @@ pub struct Epoch {
     pub kind: ColumnKind,
     pub first: Hour,
     pub last: Hour,
+    pub chunks: ChunkRange,
     pub snapshot: Snapshot,
     pub changes: Changes,
     pub days: Vec<u32>,
@@ -213,33 +225,80 @@ impl Epoch {
     }
 
     pub fn decode(raw: &[u8]) -> Result<Epoch, Refused> {
-        let mut bytes = open_section(SectionKind::Epoch, raw)?;
+        Epoch::decode_parts(&[raw], 0..u32::MAX)
+    }
+
+    pub fn decode_parts(parts: &[&[u8]], chunks: ChunkRange) -> Result<Epoch, Refused> {
+        let (head, rest) = parts.split_first().ok_or_else(|| Refused::damaged("an epoch", "names no parts"))?;
+        let mut bytes = open_section(SectionKind::Epoch, head)?;
         let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
         let first = bytes.hour()?;
         let span = bytes.varint_u32()?;
-        let last = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| Refused::damaged("an epoch", "ends out of range"))?;
+        let through = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| Refused::damaged("an epoch", "ends out of range"))?;
         let keys = bytes.count()?;
         let count = bytes.count()?;
         let snapshot_bytes = bytes.count()?;
         if keys > snapshot_bytes.saturating_mul(CHUNK).saturating_add(CHUNK) || count > bytes.remaining().saturating_mul(8) {
             return Err(Refused::damaged("an epoch", "counts more keys or changes than its bytes can hold"));
         }
+        let asked = chunks;
         let mut epoch = Epoch {
             kind,
             first,
-            last,
+            last: through,
+            chunks: chunks_of(keys),
             snapshot: Snapshot::default(),
             changes: Changes::default(),
             days: Vec::new(),
             heap: Vec::new(),
             spans: Vec::new(),
         };
+        debug_assert!(asked.start <= asked.end, "a chunk range runs forward");
         let mut snapshot = Bytes::new(bytes.raw(snapshot_bytes)?);
         epoch.decode_snapshot(&mut snapshot, keys)?;
         snapshot.finish("an epoch's snapshot")?;
-        epoch.decode_changes(&mut bytes, count)?;
+        let mut prior = Prior {
+            numbers: epoch.snapshot.numbers.clone(),
+            states: match &epoch.snapshot.states {
+                None => vec![VALUE; epoch.snapshot.len()],
+                Some(states) => states.clone(),
+            },
+        };
+        epoch.decode_changes(&mut bytes, count, first, through, &mut prior)?;
         bytes.finish("an epoch")?;
+        for part in rest {
+            let mut bytes = open_section(SectionKind::EpochPart, part)?;
+            let part_kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
+            let after = bytes.hour()?;
+            let span = bytes.varint_u32()?;
+            let through = Hour::try_from(i64::from(after) + i64::from(span)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
+            let count = bytes.count()?;
+            if part_kind != kind || after != epoch.last || count > bytes.remaining().saturating_mul(8) {
+                return Err(Refused::damaged("an epoch's part", format!("does not continue the epoch of hour {first} from hour {}", epoch.last)));
+            }
+            epoch.decode_changes(&mut bytes, count, after, through, &mut prior)?;
+            bytes.finish("an epoch's part")?;
+            epoch.last = through;
+        }
+        epoch.index_days();
         Ok(epoch)
+    }
+
+    pub fn extend_to(&mut self, last: Hour) {
+        if last > self.last {
+            self.last = last;
+            self.index_days();
+        }
+    }
+
+    fn index_days(&mut self) {
+        let days = ((self.last - self.first).max(0) as usize).div_ceil(HOURS_A_DAY as usize);
+        self.days.clear();
+        self.days.reserve(days);
+        for day in 0..days {
+            let end = self.first + HOURS_A_DAY * (day as Hour + 1);
+            self.days.push(self.changes.hours.partition_point(|&at| at <= end) as u32);
+        }
     }
 
     fn decode_snapshot(&mut self, bytes: &mut Bytes<'_>, keys: usize) -> Result<(), Refused> {
@@ -308,61 +367,57 @@ impl Epoch {
         (self.spans.len() - 1) as i64
     }
 
-    fn decode_changes(&mut self, bytes: &mut Bytes<'_>, count: usize) -> Result<(), Refused> {
+    fn decode_changes(&mut self, bytes: &mut Bytes<'_>, count: usize, after: Hour, through: Hour, prior: &mut Prior) -> Result<(), Refused> {
         let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
         let days = bytes.count()?;
         let mut total = 0u64;
-        self.days.reserve(days.min(bytes.remaining()));
         for _ in 0..days {
             total += bytes.varint()?;
             if total > count as u64 {
                 return Err(bad("counts beyond its changes"));
             }
-            self.days.push(total as u32);
         }
+        let base = self.changes.len();
         let groups = bytes.count()?;
         self.changes.hours.reserve(count);
-        let mut hour = i64::from(self.first);
+        let mut hour = i64::from(after);
         for _ in 0..groups {
             hour += bytes.zigzag()?;
             let held = bytes.count()?;
             let at = Hour::try_from(hour).map_err(|_| bad("names an hour out of range"))?;
-            if at <= self.first || at > self.last {
-                return Err(bad("holds a change outside its epoch"));
+            if at <= after || at > through {
+                return Err(bad("holds a change outside its part"));
             }
-            if self.changes.hours.len() + held > count {
+            if self.changes.hours.len() - base + held > count {
                 return Err(bad("holds more changes than its entry"));
             }
             self.changes.hours.extend(std::iter::repeat_n(at, held));
         }
-        if self.changes.hours.len() != count {
+        if self.changes.hours.len() - base != count {
             return Err(bad("holds another number of changes than its entry"));
         }
         let mut deltas = Vec::with_capacity(count);
         bytes.unpack(count, &mut deltas)?;
         self.changes.keys.reserve(count);
         let mut key = 0u64;
-        for at in 0..count {
-            let fresh = at == 0 || self.changes.hours[at] != self.changes.hours[at - 1];
-            key = if fresh { deltas[at] } else { key + deltas[at] };
+        for at in base..base + count {
+            let fresh = at == base || self.changes.hours[at] != self.changes.hours[at - 1];
+            key = if fresh { deltas[at - base] } else { key + deltas[at - base] };
             self.changes.keys.push(u32::try_from(key).map_err(|_| bad("names a key out of range"))?);
         }
         if bytes.u8()? != 0 {
-            let mut states = Vec::with_capacity(count);
-            bytes.plane(count, &mut states)?;
-            self.changes.states = Some(states);
+            let states = self.changes.states.get_or_insert_with(|| vec![VALUE; base]);
+            bytes.plane(count, states)?;
+        } else if let Some(states) = &mut self.changes.states {
+            states.resize(base + count, VALUE);
         }
-        let numbered = (0..count).filter(|&at| carries(self.changes.state(at))).count();
+        let numbered = (base..base + count).filter(|&at| carries(self.changes.state(at))).count();
         let mut encoded = Vec::with_capacity(numbered);
         bytes.unpack_signed(numbered, &mut encoded)?;
         let mut encoded = encoded.into_iter();
-        let mut prior_numbers = self.snapshot.numbers.clone();
-        let mut prior_states: Vec<u8> = match &self.snapshot.states {
-            None => vec![VALUE; self.snapshot.len()],
-            Some(states) => states.clone(),
-        };
+        let Prior { numbers: prior_numbers, states: prior_states } = prior;
         self.changes.numbers.reserve(count);
-        for at in 0..count {
+        for at in base..base + count {
             let key = self.changes.keys[at] as usize;
             if key >= prior_numbers.len() {
                 prior_numbers.resize(key + 1, 0);
@@ -580,4 +635,15 @@ pub fn encode_epoch(kind: ColumnKind, first: Hour, last: Hour, keys: usize, snap
     out.raw(snapshot);
     run.encode(last, &mut out);
     section(SectionKind::Epoch, &out.bytes)
+}
+
+pub fn encode_part(kind: ColumnKind, after: Hour, through: Hour, run: &ChangeRun) -> Vec<u8> {
+    debug_assert!(run.first() == after, "a part's change run starts after the part before it");
+    let mut out = Out::new();
+    out.u8(kind.tag());
+    out.zigzag(i64::from(after));
+    out.varint((through - after) as u64);
+    out.varint(run.len() as u64);
+    run.encode(through, &mut out);
+    section(SectionKind::EpochPart, &out.bytes)
 }
