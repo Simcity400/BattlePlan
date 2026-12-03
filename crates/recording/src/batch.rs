@@ -450,17 +450,18 @@ impl<'r> Ctx<'r> {
     }
 
     pub fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> Result<Arc<Epoch>, Refusal> {
-        self.epoch_chunks(run, column, entry, Chunks::ALL)
+        self.epoch_chunks(run, column, entry, Chunks::ALL, entry.last)
     }
 
-    pub fn epoch_chunks(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> Result<Arc<Epoch>, Refusal> {
+    pub fn epoch_chunks(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, through: Hour) -> Result<Arc<Epoch>, Refusal> {
         let key = (run, column, entry.first, chunks);
-        if let Some(held) = self.held().get(&key) {
+        let holds = |held: &Result<Arc<Epoch>, Refusal>| held.as_ref().map_or(true, |epoch| epoch.through >= through);
+        if let Some(held) = self.held().get(&key).filter(|held| holds(held)) {
             return held.clone();
         }
-        let result = match self.inner.cached_epoch(run, column, entry.first, chunks) {
+        let result = match self.inner.cached_epoch(run, column, entry.first, chunks).filter(|epoch| epoch.through >= through) {
             Some(epoch) => Ok(epoch),
-            None => self.admit().and_then(|()| self.inner.decode(run, column, entry, chunks).map_err(|error| unreadable(&error).into())),
+            None => self.admit().and_then(|()| self.inner.decode(run, column, entry, chunks, through).map_err(|error| unreadable(&error).into())),
         };
         self.held().insert(key, result.clone());
         result
@@ -508,6 +509,7 @@ impl<'r> Ctx<'r> {
         need.entry = located(view, run, table, need.column, need.hour);
         if let Some(Ok(entry)) = &need.entry
             && let Some(Held::Epoch(epoch)) = view.get(&Item::Epoch { run: need.run, column: need.column, first: entry.first, chunks: need.chunks })
+            && epoch.through >= need.hour
         {
             need.epoch = Some(Ok(epoch));
         }
@@ -532,7 +534,7 @@ impl<'r> Ctx<'r> {
         }
         order.sort_unstable_by_key(|&at| needs[at].entry.as_ref().and_then(|entry| entry.as_ref().ok()).map_or(0, |entry| crate::source::stored(entry)));
         let decode = |need: &Need| match &need.entry {
-            Some(Ok(entry)) => self.epoch_chunks(need.run, need.column, entry, need.chunks),
+            Some(Ok(entry)) => self.epoch_chunks(need.run, need.column, entry, need.chunks, need.hour),
             _ => Err(Refusal::Late),
         };
         if order.len() <= INLINE_LANES {

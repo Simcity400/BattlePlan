@@ -372,7 +372,7 @@ impl Prior {
         Ok(())
     }
 
-    fn decode_changes<S: EpochSink + ?Sized>(&mut self, bytes: &mut Bytes<'_>, count: usize, after: Hour, through: Hour, sink: &mut S) -> Result<(), Refused> {
+    fn decode_changes<S: EpochSink + ?Sized>(&mut self, bytes: &mut Bytes<'_>, count: usize, after: Hour, through: Hour, upto: Hour, sink: &mut S) -> Result<bool, Refused> {
         let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
         let days = bytes.count()?;
         let mut total = 0u64;
@@ -417,6 +417,9 @@ impl Prior {
             let mut numbers_read = 0usize;
             let mut at = 0usize;
             for &(hour, held) in &runs {
+                if hour > upto {
+                    return Ok(false);
+                }
                 keys.clear();
                 unpack_range(key_bytes, key_width, at..at + held, &mut keys, |delta| delta);
                 let mut key = 0u64;
@@ -464,11 +467,14 @@ impl Prior {
                 sink.numbers(hour, &ordinals, &states, &values)?;
                 at += held;
             }
-            return Ok(());
+            return Ok(true);
         }
         let mut numbers_read = 0usize;
         let mut at = 0usize;
         for &(hour, held) in &runs {
+            if hour > upto {
+                return Ok(false);
+            }
             let mut key = 0u64;
             for at in at..at + held {
                 key = key.saturating_add(packed(key_bytes, key_width, at));
@@ -509,11 +515,15 @@ impl Prior {
             }
             at += held;
         }
-        Ok(())
+        Ok(true)
     }
 }
 
 pub fn decode_parts_into<S: EpochSink + ?Sized>(parts: &[&[u8]], chunks: ChunkRange, sink: &mut S) -> Result<(), Refused> {
+    decode_parts_through(parts, chunks, Hour::MAX, sink)
+}
+
+pub fn decode_parts_through<S: EpochSink + ?Sized>(parts: &[&[u8]], chunks: ChunkRange, upto: Hour, sink: &mut S) -> Result<(), Refused> {
     let (head, rest) = parts.split_first().ok_or_else(|| Refused::damaged("an epoch", "names no parts"))?;
     let mut bytes = open_section(SectionKind::Epoch, head)?;
     let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
@@ -540,7 +550,9 @@ pub fn decode_parts_into<S: EpochSink + ?Sized>(parts: &[&[u8]], chunks: ChunkRa
             }
         }
     }
-    prior.decode_changes(&mut bytes, count, first, through, sink)?;
+    if !prior.decode_changes(&mut bytes, count, first, through, upto, sink)? {
+        return sink.end(through);
+    }
     bytes.finish("an epoch")?;
     let mut last = through;
     for part in rest {
@@ -554,9 +566,11 @@ pub fn decode_parts_into<S: EpochSink + ?Sized>(parts: &[&[u8]], chunks: ChunkRa
             return Err(Refused::damaged("an epoch's part", format!("does not continue the epoch of hour {first} from hour {last}")));
         }
         sink.part(after, through, count)?;
-        prior.decode_changes(&mut bytes, count, after, through, sink)?;
-        bytes.finish("an epoch's part")?;
         last = through;
+        if !prior.decode_changes(&mut bytes, count, after, through, upto, sink)? {
+            break;
+        }
+        bytes.finish("an epoch's part")?;
     }
     sink.end(last)
 }

@@ -207,8 +207,8 @@ impl Inner {
         }
     }
 
-    pub fn decode(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Arc<Epoch>> {
-        let epoch = Arc::new(self.source.epoch(run, column, entry, chunks)?);
+    pub fn decode(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, through: Hour) -> io::Result<Arc<Epoch>> {
+        let epoch = Arc::new(self.source.epoch(run, column, entry, chunks, through)?);
         let bytes = epoch.held() as u64;
         self.cache().insert(Item::Epoch { run, column, first: entry.first, chunks }, Held::Epoch(Arc::clone(&epoch)), bytes);
         Ok(epoch)
@@ -219,7 +219,7 @@ impl Inner {
     }
 
     pub fn decode_if_room(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<bool> {
-        let epoch = self.source.epoch(run, column, entry, chunks)?;
+        let epoch = self.source.epoch(run, column, entry, chunks, entry.last)?;
         let bytes = epoch.held() as u64;
         let cache = self.cache();
         if !cache.room(bytes) {
