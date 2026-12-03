@@ -25,6 +25,7 @@ struct Held {
     map: Box<embed::Map>,
     camera: Camera,
     shown: Option<embed::Shown>,
+    loading: bool,
     followed: bool,
     fog: Option<bool>,
     base: dashboard_core::protocol::MapOptions,
@@ -147,7 +148,7 @@ impl MapView {
         map.context().enable_accesskit();
         self.opened += 1;
         let base = kept.options.as_ref().map(host_options).unwrap_or_default();
-        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, followed: false, fog: None, base, moving: kept.place, placed: kept.place, missed: None, access: None });
+        self.page = Some(Held { token, generation, recording: recording.clone(), map: Box::new(map), camera, shown: None, loading: false, followed: false, fog: None, base, moving: kept.place, placed: kept.place, missed: None, access: None });
         Ok(())
     }
 
@@ -184,6 +185,10 @@ impl MapView {
         self.page.as_ref().map(|held| Showing { recording: held.recording.clone(), shown: held.shown.map(|shown| (shown.branch, shown.hour, shown.stale)) })
     }
 
+    pub fn loading(&self) -> bool {
+        self.page.as_ref().is_some_and(|held| held.loading && held.shown.is_some())
+    }
+
     pub fn input(&mut self, event: egui::Event) {
         if let Some(held) = &mut self.page {
             held.map.input(event);
@@ -203,6 +208,7 @@ impl MapView {
         if output.shown.is_some() {
             held.shown = output.shown;
         }
+        held.loading = output.loading;
         if let Some(tree) = output.platform.accesskit_update.take() {
             held.access = Some((tree, view.pixels_per_point));
         }

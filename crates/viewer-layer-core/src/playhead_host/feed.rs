@@ -201,6 +201,7 @@ pub struct ReaderFeed {
     engaged_at: Option<Hour>,
     blocking: bool,
     late: u64,
+    late_run: u32,
 }
 
 pub enum Fed {
@@ -211,7 +212,7 @@ pub enum Fed {
 
 impl ReaderFeed {
     pub fn new(clock: Arc<ReaderClock>, tables: HourTables, branch: BranchId, engaged: Option<EngagedForm>) -> Self {
-        Self { clock, tables, branch, generation: Generation::new(0), engaged, engaged_at: None, blocking: false, late: 0 }
+        Self { clock, tables, branch, generation: Generation::new(0), engaged, engaged_at: None, blocking: false, late: 0, late_run: 0 }
     }
 
     pub fn clock(&self) -> &Arc<ReaderClock> {
@@ -230,6 +231,10 @@ impl ReaderFeed {
         self.late
     }
 
+    pub fn late_run(&self) -> u32 {
+        self.late_run
+    }
+
     pub fn set_blocking(&mut self, blocking: bool) -> bool {
         std::mem::replace(&mut self.blocking, blocking)
     }
@@ -242,6 +247,17 @@ impl ReaderFeed {
     }
 
     pub fn read(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>) -> Result<Fed, String> {
+        let fed = self.fed(head, applied, mirrors, notes, moving)?;
+        if matches!(fed, Fed::Late) {
+            self.late += 1;
+            self.late_run = self.late_run.saturating_add(1);
+        } else {
+            self.late_run = 0;
+        }
+        Ok(fed)
+    }
+
+    fn fed(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>) -> Result<Fed, String> {
         let deadline = (!self.blocking).then(|| Instant::now() + viewer_runtime::simulation_rate::interval());
         let (decided, held) = self.clock.state(Instant::now());
         let (shown, epoch) = applied;
@@ -260,7 +276,6 @@ impl ReaderFeed {
             match engaged.fill(self.tables.reader(), self.tables.line(), self.branch, head, &self.generation, deadline) {
                 Ok(()) => self.engaged_at = Some(head),
                 Err(Unread::NotReady) => {
-                    self.late += 1;
                     return Ok(Fed::Late);
                 }
                 Err(unread) => return Err(unreadable(head, &unread)),
@@ -272,7 +287,6 @@ impl ReaderFeed {
         let moved = match moved {
             Ok(moved) => moved,
             Err(Unread::NotReady) => {
-                self.late += 1;
                 return Ok(Fed::Late);
             }
             Err(unread) => return Err(unreadable(head, &unread)),
