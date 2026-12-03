@@ -92,7 +92,7 @@ pub(super) struct Folded {
 }
 
 pub(super) fn run(document: &Document, pages: &Arc<dyn Pages>, timeline: &Timeline, viewers: &str, last: Hour) -> io::Result<(Value, Option<Folded>)> {
-    let replay = document.playback.replay();
+    let replay = document.playback.older_format()?;
     let first = timeline.first();
     let branch = document.playback.branch();
     let mut results = Vec::new();

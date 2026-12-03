@@ -76,7 +76,7 @@ pub fn snapshot(shell: &Shell) -> Value {
     let mut out = json!({
         "app": serde_json::to_value(app.snapshot()).unwrap_or(Value::Null),
         "documents": { "settings": serde_json::to_value(app.settings().value()).unwrap_or(Value::Null), "layouts": serde_json::to_value(app.layouts().value()).unwrap_or(Value::Null), "notes": serde_json::to_value(app.notes().value()).unwrap_or(Value::Null) },
-        "map": { "showing": showing, "given": given, "refused": shell.map.refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed },
+        "map": { "showing": showing, "given": given, "refused": shell.map.refused, "layersRefused": shell.map.layers_refused, "opened": shell.map.opened, "destroyed": shell.map.destroyed },
         "dashboard": { "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "progress": shell.progress.as_ref().map(|(recording, branch, p)| json!({ "recording": recording.0, "branch": branch, "hoursBaked": p.hours_baked, "hours": p.hours, "daysBaked": p.days_baked, "days": p.days })),
         "bakes": bakes,

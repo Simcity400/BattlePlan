@@ -656,7 +656,7 @@ pub(crate) fn measure(
     let side = viewer_playback::map_open::for_document_at(&document, Some(at), policy).map_err(io::Error::other)?;
     viewer.side_opened(viewer_playback::side::SideThread::new(side, Arc::new(|| {})).map_err(io::Error::other)?);
     if let Some(side) = &viewer.playhead_map {
-        document.playback.read_rosters_of(side.entry());
+        document.playback.read_rosters_of(side.older_playhead()?);
     }
     viewer.playhead_opened = true;
     let mut extras = extra_maps::Extras::open(&document, viewer.playhead_map.as_ref(), schedule.paced.unwrap_or(1440.0), policy)?;
@@ -755,7 +755,7 @@ pub(crate) fn measure(
         let rate = crate::playhead_host::settings().rate;
         match schedule.paced {
             Some(speed) => side.anchor(start, !schedule.paused, speed, false),
-            None => hold_at_step(side.entry(), start, f64::from(schedule.step.max(1)) * rate),
+            None => hold_at_step(side.older_playhead()?, start, f64::from(schedule.step.max(1)) * rate),
         }
     }
     let mut sought = 0u32;
@@ -973,10 +973,10 @@ pub(crate) fn measure(
                     .map(|(name, shown, wrote)| json!({"name": name, "shown": shown, "us": wrote.ns / 1000, "bytes": wrote.bytes, "writes": wrote.writes}))
                     .collect();
                 layered.political = side.names().iter().position(|&name| name == "political");
-                let mut record = layered.frame(side.last_frame(), head, cycle_hz, (index, start_us + wall_us), side.entry().playhead().newest(), phases);
+                let mut record = layered.frame(side.last_frame(), head, cycle_hz, (index, start_us + wall_us), side.playhead_entry().and_then(|entry| entry.playhead().newest()), phases);
                 record["side_missed"] = json!(side.products().missed);
                 record["installs"] = json!(installs);
-                let (kept, _, counters) = side.entry().playhead().held();
+                let (kept, _, counters) = side.playhead_entry().map(|entry| entry.playhead().held()).unwrap_or_default();
                 record["ring_steps"] = json!(kept.ring_steps);
                 record["room_held_ms"] = json!(counters.room_held_ns as f64 / 1e6);
                 record["join_held_ms"] = json!(counters.join_held_ns as f64 / 1e6);
@@ -1312,7 +1312,7 @@ pub(crate) fn measure(
         }
     }
     if let Some(side) = &viewer.playhead_map {
-        let (now, peak, counters) = side.entry().playhead().held();
+        let (now, peak, counters) = side.older_playhead()?.playhead().held();
         let (host, readers) = side.with_side(|side| (side.held(), side.readers()));
         report["stepper"] = json!({
             "steps": counters.steps, "stalls": counters.stalls, "stalled_steps": counters.stalled_steps, "piece_waits": counters.piece_waits,

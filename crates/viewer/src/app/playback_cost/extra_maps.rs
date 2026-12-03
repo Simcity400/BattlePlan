@@ -90,7 +90,7 @@ impl Extras {
         if hide.is_some_and(|(which, _, _)| which == Hidden::Extra) && wanted == 0 {
             return Err(io::Error::other("BATTLEPLAN_HIDE=extra needs an extra map: set BATTLEPLAN_EXTRA_MAPS"));
         }
-        let mut extras = Self { orders_policy, wanted, churn, hide, entry: main.map(|side| Arc::clone(side.entry())), ..Self::default() };
+        let mut extras = Self { orders_policy, wanted, churn, hide, entry: main.map(|side| side.older_playhead().map(Arc::clone)).transpose()?, ..Self::default() };
         extras.start(document, 0, false);
         if let Ok(path) = std::env::var("BATTLEPLAN_EXTRA_RECORDING").or_else(|_| std::env::var("HOI4_EXTRA_RECORDING"))
             && !path.trim().is_empty()
@@ -290,7 +290,7 @@ impl Extras {
         json!({
             "playhead": now.total, "playhead_lanes": now.lanes, "ring_steps": now.ring_steps, "ring_bytes": now.ring_bytes,
             "map": main.map(side), "extras": self.sides.iter().map(|drawn| side(&drawn.side)).collect::<Vec<_>>(),
-            "other_playhead": self.other.as_ref().map(|other| other.entry().playhead().held().0.total),
+            "other_playhead": self.other.as_ref().and_then(|other| other.playhead_entry()).map(|entry| entry.playhead().held().0.total),
             "other": self.other.as_ref().map(side),
         })
     }

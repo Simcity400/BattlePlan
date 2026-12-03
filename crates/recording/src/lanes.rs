@@ -183,7 +183,6 @@ impl Lanes {
         self.interest.withdraw(asker);
     }
 
-    #[cfg(test)]
     pub fn interest(&self) -> Vec<ColumnId> {
         self.interest.union()
     }

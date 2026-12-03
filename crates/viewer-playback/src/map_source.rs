@@ -119,7 +119,7 @@ struct RosterReading {
 pub struct ReaderRosters(Arc<RosterReading>);
 
 impl ReaderRosters {
-    fn new(reader: recording::Reader, choices: recording::Choices) -> Self {
+    pub(crate) fn new(reader: recording::Reader, choices: recording::Choices) -> Self {
         Self(Arc::new(RosterReading { reader, choices, lines: Mutex::default(), generation: recording::Generation::new(0) }))
     }
 
