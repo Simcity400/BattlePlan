@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
 use replay_data::rows::{PowerCause, PowerCurrency, PowerDailyCostKind, PowerItemRow, PowerObjectKind, PowerSpendCoverageRow, TableId};
-use widget_core::model::{Cell, Column, Paint};
+use widget_core::model::{Cell, Codec, CodecError, Column, Paint, Reader, Writer};
 use widget_core::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 pub const CURRENCY: ParamSpec = ParamSpec {
@@ -313,7 +314,7 @@ struct CategorySpend {
     items: BTreeMap<(u64, u64), ItemSpend>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct HolderSpend {
     seen_covered: bool,
     pending_reason: Option<String>,
@@ -322,10 +323,24 @@ struct HolderSpend {
     categories: BTreeMap<String, CategorySpend>,
     gained: GainAcc,
     lost_at_cap: GainAcc,
-    ordinal_meta: HashMap<u32, ResolvedItem>,
 }
 
 impl HolderSpend {
+    fn coverage(&self) -> HolderSpend {
+        HolderSpend {
+            seen_covered: self.seen_covered,
+            pending_reason: self.pending_reason.clone(),
+            hole_reason: self.hole_reason.clone(),
+            gained: self.gained.clone(),
+            lost_at_cap: self.lost_at_cap.clone(),
+            ..HolderSpend::default()
+        }
+    }
+
+    fn covers(&self, probe: &HolderSpend) -> bool {
+        self.seen_covered == probe.seen_covered && self.pending_reason == probe.pending_reason && self.hole_reason == probe.hole_reason && self.gained == probe.gained && self.lost_at_cap == probe.lost_at_cap
+    }
+
     fn record_spend_gap(&mut self, why: &str) -> bool {
         if self.seen_covered {
             if self.hole_reason.is_none() {
@@ -389,6 +404,145 @@ impl HolderSpend {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct RowId(u32, u8, u64, u64, u64);
+
+impl StateKey for RowId {
+    fn put(self, w: &mut Writer) {
+        (self.0, self.1, self.2, self.3, self.4).put(w);
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let (slot, level, category, a, b) = <(u32, u8, u64, u64, u64)>::take(r)?;
+        Ok(RowId(slot, level, category, a, b))
+    }
+}
+
+const SCALARS: u8 = handover::OWN;
+const HOLDERS: u8 = handover::OWN + 1;
+const ORDINALS: u8 = handover::OWN + 2;
+
+fn put_text(text: &str, w: &mut Writer) {
+    w.str(text);
+}
+
+fn text_of(r: &mut Reader<'_>) -> Result<String, CodecError> {
+    Ok(r.str()?.to_string())
+}
+
+fn hour_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_acc(acc: &SpendAcc, w: &mut Writer) {
+    w.i128(acc.known_sum);
+    w.bool(acc.has_known);
+    w.bool(acc.has_unknown);
+    w.bool(acc.has_uncovered);
+}
+
+fn acc_of(r: &mut Reader<'_>) -> Result<SpendAcc, CodecError> {
+    Ok(SpendAcc { known_sum: r.i128()?, has_known: r.bool()?, has_unknown: r.bool()?, has_uncovered: r.bool()? })
+}
+
+fn put_gain(gain: &GainAcc, w: &mut Writer) {
+    w.bool(gain.seen);
+    w.i128(gain.sum);
+    w.opt(&gain.reason, |w, why| put_text(why, w));
+}
+
+fn gain_of(r: &mut Reader<'_>) -> Result<GainAcc, CodecError> {
+    Ok(GainAcc { seen: r.bool()?, sum: r.i128()?, reason: r.opt(text_of)? })
+}
+
+fn put_items(items: &BTreeMap<(u64, u64), ItemSpend>, w: &mut Writer) {
+    w.usize(items.len());
+    for (&(a, b), item) in items {
+        w.u64(a);
+        w.u64(b);
+        item.name.encode(w);
+        put_acc(&item.acc, w);
+        w.i64(i64::from(item.last));
+        w.opt(&item.note, |w, note| put_text(note, w));
+    }
+}
+
+fn items_of(r: &mut Reader<'_>) -> Result<BTreeMap<(u64, u64), ItemSpend>, CodecError> {
+    let items = r.list(|r| Ok(((r.u64()?, r.u64()?), ItemSpend { name: TextValue::decode(r)?, acc: acc_of(r)?, last: hour_of(r)?, note: r.opt(text_of)? })))?;
+    Ok(items.into_iter().collect())
+}
+
+fn put_holder(hs: &HolderSpend, w: &mut Writer) {
+    w.bool(hs.seen_covered);
+    w.opt(&hs.pending_reason, |w, why| put_text(why, w));
+    w.opt(&hs.hole_reason, |w, why| put_text(why, w));
+    put_acc(&hs.total, w);
+    w.usize(hs.categories.len());
+    for (cat_id, cat) in &hs.categories {
+        w.str(cat_id);
+        cat.name.encode(w);
+        w.opt(&cat.paint, |w, paint| paint.encode(w));
+        put_acc(&cat.acc, w);
+        w.i64(i64::from(cat.last));
+        w.opt(&cat.note, |w, note| put_text(note, w));
+        w.usize(cat.kinds.len());
+        for (kind_id, kind) in &cat.kinds {
+            w.str(kind_id);
+            kind.name.encode(w);
+            put_acc(&kind.acc, w);
+            w.i64(i64::from(kind.last));
+            put_items(&kind.items, w);
+        }
+        put_items(&cat.items, w);
+    }
+    put_gain(&hs.gained, w);
+    put_gain(&hs.lost_at_cap, w);
+}
+
+fn holder_of(r: &mut Reader<'_>) -> Result<HolderSpend, CodecError> {
+    let seen_covered = r.bool()?;
+    let pending_reason = r.opt(text_of)?;
+    let hole_reason = r.opt(text_of)?;
+    let total = acc_of(r)?;
+    let categories = r.list(|r| {
+        let cat_id = text_of(r)?;
+        let name = TextValue::decode(r)?;
+        let paint = r.opt(Paint::decode)?;
+        let acc = acc_of(r)?;
+        let last = hour_of(r)?;
+        let note = r.opt(text_of)?;
+        let kinds = r.list(|r| Ok((text_of(r)?, KindSpend { name: TextValue::decode(r)?, acc: acc_of(r)?, last: hour_of(r)?, items: items_of(r)? })))?;
+        let items = items_of(r)?;
+        Ok((cat_id, CategorySpend { name, paint, acc, last, note, kinds: kinds.into_iter().collect(), items }))
+    })?;
+    Ok(HolderSpend { seen_covered, pending_reason, hole_reason, total, categories: categories.into_iter().collect(), gained: gain_of(r)?, lost_at_cap: gain_of(r)? })
+}
+
+fn put_resolved(item: &ResolvedItem, w: &mut Writer) {
+    w.str(&item.category_id);
+    item.category_name.encode(w);
+    w.opt(&item.category_paint, |w, paint| paint.encode(w));
+    w.opt(&item.kind, |w, (kind_id, kind_name)| {
+        w.str(kind_id);
+        kind_name.encode(w);
+    });
+    w.opt(&item.item_key, |w, &(a, b)| {
+        w.u64(a);
+        w.u64(b);
+    });
+    item.item_name.encode(w);
+    w.opt(&item.note, |w, note| put_text(note, w));
+}
+
+fn resolved_of(r: &mut Reader<'_>) -> Result<ResolvedItem, CodecError> {
+    Ok(ResolvedItem {
+        category_id: text_of(r)?,
+        category_name: TextValue::decode(r)?,
+        category_paint: r.opt(Paint::decode)?,
+        kind: r.opt(|r| Ok((text_of(r)?, TextValue::decode(r)?)))?,
+        item_key: r.opt(|r| Ok((r.u64()?, r.u64()?)))?,
+        item_name: TextValue::decode(r)?,
+        note: r.opt(text_of)?,
+    })
+}
 
 impl RowId {
     fn whole(slot: u32) -> Self {
@@ -575,12 +729,14 @@ pub struct PowerSpending {
     definitions: Arc<Definitions>,
     fields: Fields,
     shown: Shown<RowId>,
-    holders: HashMap<u32, HolderSpend>,
+    holders: Kept<u32, HolderSpend>,
+    ordinal_meta: Kept<(u32, u32), ResolvedItem>,
     ruling_parties: HashMap<u32, BTreeMap<u32, String>>,
     emitted: HashMap<u32, Vec<RowId>>,
     dirty: BTreeSet<u32>,
     refused: bool,
     population: Option<Population>,
+    told: Scalars,
 }
 
 impl PowerSpending {
@@ -591,17 +747,38 @@ impl PowerSpending {
             definitions,
             fields: Fields::new(),
             shown: Shown::new(state_columns()),
-            holders: HashMap::new(),
+            holders: Kept::new(),
+            ordinal_meta: Kept::new(),
             ruling_parties: HashMap::new(),
             emitted: HashMap::new(),
             dirty: BTreeSet::new(),
             refused: false,
             population: None,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.refused))
+    }
+
+    fn touch_coverage(&mut self, slot: u32, change: impl FnOnce(&mut HolderSpend) -> bool) -> bool {
+        let mut probe = self.holders.get(&slot).map_or_else(HolderSpend::default, HolderSpend::coverage);
+        let changed = change(&mut probe);
+        if !self.holders.get(&slot).is_some_and(|held| held.covers(&probe)) {
+            let held = self.holders.get_or_insert_with(slot, HolderSpend::default);
+            held.seen_covered = probe.seen_covered;
+            held.pending_reason = probe.pending_reason;
+            held.hole_reason = probe.hole_reason;
+            held.gained = probe.gained;
+            held.lost_at_cap = probe.lost_at_cap;
+        }
+        changed
     }
 
     fn reset_stretch(&mut self) {
         self.holders.clear();
+        self.ordinal_meta.clear();
         self.ruling_parties.clear();
         self.emitted.clear();
         self.dirty.clear();
@@ -1304,11 +1481,15 @@ impl Fold for PowerSpending {
 
         if !coverage.complete() {
             let why = format!("Power spending coverage is not known at this hour: {}", coverage.refusal(TableId::PowerSpendCoverage));
-            for hs in self.holders.values_mut() {
-                hs.record_spend_gap(&why);
-                if let Some(ref gap) = gain_table_gap {
-                    hs.record_gain_gap(gap);
-                }
+            let slots: Vec<u32> = self.holders.keys().copied().collect();
+            for slot in slots {
+                self.touch_coverage(slot, |hs| {
+                    hs.record_spend_gap(&why);
+                    if let Some(ref gap) = gain_table_gap {
+                        hs.record_gain_gap(gap);
+                    }
+                    true
+                });
             }
             self.refuse(&why);
             return;
@@ -1356,24 +1537,32 @@ impl Fold for PowerSpending {
                 covered = false;
                 why = Some(gap.clone());
             }
-            let hs = self.holders.entry(slot).or_default();
             if covered {
                 covered_now.insert(slot);
-                if !hs.seen_covered {
-                    hs.seen_covered = true;
-                    hs.pending_reason = None;
-                    self.dirty.insert(slot);
-                }
-            } else if hs.record_spend_gap(why.as_deref().unwrap_or(COVERAGE_INCOMPLETE)) {
-                self.dirty.insert(slot);
             }
-            if let Some(ref gap) = gain_table_gap {
-                if hs.record_gain_gap(gap) {
-                    self.dirty.insert(slot);
+            let dirty = self.touch_coverage(slot, |hs| {
+                let mut dirty = false;
+                if covered {
+                    if !hs.seen_covered {
+                        hs.seen_covered = true;
+                        hs.pending_reason = None;
+                        dirty = true;
+                    }
+                } else if hs.record_spend_gap(why.as_deref().unwrap_or(COVERAGE_INCOMPLETE)) {
+                    dirty = true;
                 }
-            } else if covered && !hs.gained.seen {
-                hs.gained.seen = true;
-                hs.lost_at_cap.seen = true;
+                if let Some(ref gap) = gain_table_gap {
+                    if hs.record_gain_gap(gap) {
+                        dirty = true;
+                    }
+                } else if covered && !hs.gained.seen {
+                    hs.gained.seen = true;
+                    hs.lost_at_cap.seen = true;
+                    dirty = true;
+                }
+                dirty
+            });
+            if dirty {
                 self.dirty.insert(slot);
             }
         }
@@ -1392,7 +1581,7 @@ impl Fold for PowerSpending {
                 }
                 seen_this_hour.insert(holder);
                 if !covered_now.contains(&holder) {
-                    if self.holders.entry(holder).or_default().record_spend_gap(COVERAGE_NOT_RECORDED) {
+                    if self.touch_coverage(holder, |hs| hs.record_spend_gap(COVERAGE_NOT_RECORDED)) {
                         self.dirty.insert(holder);
                     }
                     continue;
@@ -1403,16 +1592,16 @@ impl Fold for PowerSpending {
                 let charge = payments.number(self.fields.pay[1], row_slot);
                 let unknown = payments.number(self.fields.pay[3], row_slot).unwrap_or(0) > 0;
                 let uncovered = payments.number(self.fields.pay[4], row_slot).unwrap_or(0) > 0;
-                let resolved = if let Some(cached) = self.holders.get(&holder).and_then(|hs| hs.ordinal_meta.get(&ordinal)).cloned() {
+                let resolved = if let Some(cached) = self.ordinal_meta.get(&(holder, ordinal)).cloned() {
                     cached
                 } else {
                     let (fresh, cacheable) = self.resolve_item(at, holder, ordinal);
                     if cacheable {
-                        self.holders.entry(holder).or_default().ordinal_meta.insert(ordinal, fresh.clone());
+                        self.ordinal_meta.insert((holder, ordinal), fresh.clone());
                     }
                     fresh
                 };
-                self.holders.entry(holder).or_default().apply_spend(&resolved, charge, unknown, uncovered, at.hour);
+                self.holders.get_or_insert_with(holder, HolderSpend::default).apply_spend(&resolved, charge, unknown, uncovered, at.hour);
                 self.dirty.insert(holder);
             }
         }
@@ -1436,7 +1625,7 @@ impl Fold for PowerSpending {
                 }
                 seen_this_hour.insert(holder);
                 if !covered_now.contains(&holder) {
-                    if self.holders.entry(holder).or_default().record_spend_gap(COVERAGE_NOT_RECORDED) {
+                    if self.touch_coverage(holder, |hs| hs.record_spend_gap(COVERAGE_NOT_RECORDED)) {
                         self.dirty.insert(holder);
                     }
                     continue;
@@ -1447,16 +1636,16 @@ impl Fold for PowerSpending {
                 let charge = days.number(self.fields.day[4], row_slot);
                 let unknown = days.number(self.fields.day[5], row_slot).unwrap_or(0) > 0;
                 let uncovered = days.number(self.fields.day[6], row_slot).unwrap_or(0) > 0;
-                let resolved = if let Some(cached) = self.holders.get(&holder).and_then(|hs| hs.ordinal_meta.get(&ordinal)).cloned() {
+                let resolved = if let Some(cached) = self.ordinal_meta.get(&(holder, ordinal)).cloned() {
                     cached
                 } else {
                     let (fresh, cacheable) = self.resolve_item(at, holder, ordinal);
                     if cacheable {
-                        self.holders.entry(holder).or_default().ordinal_meta.insert(ordinal, fresh.clone());
+                        self.ordinal_meta.insert((holder, ordinal), fresh.clone());
                     }
                     fresh
                 };
-                self.holders.entry(holder).or_default().apply_spend(&resolved, charge, unknown, uncovered, at.hour);
+                self.holders.get_or_insert_with(holder, HolderSpend::default).apply_spend(&resolved, charge, unknown, uncovered, at.hour);
                 self.dirty.insert(holder);
             }
         }
@@ -1479,9 +1668,11 @@ impl Fold for PowerSpending {
                 }
                 seen_this_hour.insert(holder);
                 let exact = unknown_days <= 0 && unmatched <= 0;
-                let hs = self.holders.entry(holder).or_default();
-                hs.gained.add(gained_raw, exact, GAIN_NOT_RECORDED);
-                hs.lost_at_cap.add(capped_raw, exact, LOSS_NOT_RECORDED);
+                self.touch_coverage(holder, |hs| {
+                    hs.gained.add(gained_raw, exact, GAIN_NOT_RECORDED);
+                    hs.lost_at_cap.add(capped_raw, exact, LOSS_NOT_RECORDED);
+                    true
+                });
                 self.dirty.insert(holder);
             }
         }
@@ -1529,14 +1720,15 @@ impl Fold for PowerSpending {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.holders.settle();
+        self.ordinal_meta.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
+        self.holders.settle();
+        self.ordinal_meta.settle();
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -1549,5 +1741,34 @@ impl Fold for PowerSpending {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.holders.export(HOLDERS, out, put_holder) && self.ordinal_meta.export(ORDINALS, out, put_resolved)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, HOLDERS, ORDINALS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the power spending's loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("power spending's fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        for id in self.shown.ids() {
+            self.emitted.entry(id.0).or_default().push(id);
+        }
+        self.holders.import(HOLDERS, records, holder_of)?;
+        self.ordinal_meta.import(ORDINALS, records, resolved_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let holders = self.holders.changed(HOLDERS, out, put_holder);
+        let ordinals = self.ordinal_meta.changed(ORDINALS, out, put_resolved);
+        scalars && shown && holders && ordinals
     }
 }

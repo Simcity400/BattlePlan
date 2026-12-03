@@ -3,9 +3,10 @@ use std::io;
 
 use replay_columnar::manifest::Status;
 use replay_columnar::state::Kind;
-use replay_columnar::store::{Store, TableState, TableView};
+use replay_columnar::store::{Store, TableState, TableView, Value};
 use replay_data::rows::TableId;
 use replay_recording::cells::TableReader;
+use widget_core::model::{CodecError, Reader, Writer};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Source<'a> {
@@ -32,6 +33,13 @@ impl<'a> Source<'a> {
         match self {
             Source::Reader(reader) => reader.changes().anew,
             Source::Store(input, _) => input.anew,
+        }
+    }
+
+    pub(crate) fn resumed(self) -> bool {
+        match self {
+            Source::Reader(_) => false,
+            Source::Store(input, _) => input.resumed,
         }
     }
 
@@ -134,6 +142,7 @@ pub struct StoreInput {
     columns: Vec<usize>,
     keyed: bool,
     anew: bool,
+    resumed: bool,
     inserted: Vec<u32>,
     deleted: Vec<(u32, u128)>,
     written: Vec<Vec<u32>>,
@@ -152,16 +161,18 @@ impl StoreInput {
 
     fn clear(&mut self) {
         self.anew = false;
+        self.resumed = false;
         self.inserted.clear();
         self.deleted.clear();
         self.written.iter_mut().for_each(Vec::clear);
         self.witnessed.clear();
     }
 
-    fn state_hour(&mut self, store: &Store, whole: bool) {
+    fn state_hour(&mut self, store: &Store, whole: bool, resumed: bool) {
         let Some(hour) = store.log().tables.get(self.index) else { return };
         let Some(state) = store.table_state(self.index) else { return };
-        self.anew = whole || hour.whole;
+        self.anew = whole || resumed || hour.whole;
+        self.resumed = resumed && !whole && !hour.whole;
         self.inserted.extend(hour.inserted.iter().copied().filter(|&slot| state.live().get(slot)));
         self.inserted.sort_unstable();
         self.inserted.dedup();
@@ -247,6 +258,7 @@ impl StoreInputs {
                     columns,
                     keyed: *keyed,
                     anew: false,
+                    resumed: false,
                     inserted: Vec::new(),
                     deleted: Vec::new(),
                     witnessed: Vec::new(),
@@ -267,7 +279,7 @@ impl StoreInputs {
             if input.log.is_some() {
                 input.log_hour(store, whole)?;
             } else {
-                input.state_hour(store, whole);
+                input.state_hour(store, whole, false);
             }
         }
         Ok(())
@@ -278,4 +290,185 @@ impl StoreInputs {
             *held = Some(Source::Store(input, store).status());
         }
     }
+
+    pub fn resumed_hour(&mut self, store: &Store) -> io::Result<()> {
+        for input in &mut self.inputs {
+            input.clear();
+            if input.log.is_some() {
+                input.log_hour(store, false)?;
+            } else {
+                input.state_hour(store, false, true);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn listings(&self) -> Listings {
+        let logs = self
+            .inputs
+            .iter()
+            .filter_map(|input| {
+                let log = input.log.as_deref()?;
+                let width = log.cells.columns().len();
+                let rows = log.cells.rows().map(|slot| (slot, log.cells.key(slot).unwrap_or_default(), (0..width).map(|column| HeldCell::of(log.cells.value(column, slot))).collect())).collect();
+                Some(HeldLog { table: input.index as u64, slots: log.slots.iter().map(|(&ordinal, &slot)| (ordinal, slot)).collect(), rows })
+            })
+            .collect();
+        Listings { logs }
+    }
+
+    pub fn restore(&mut self, store: &Store, listings: &Listings) -> io::Result<()> {
+        for held in &listings.logs {
+            let input = self
+                .inputs
+                .iter_mut()
+                .find(|input| input.index as u64 == held.table && input.log.is_some())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("The saved log listing names table {}, which this build does not read as a log", held.table)))?;
+            let mut cells = TableState::new(store.kinds(input.index));
+            if input.keyed {
+                cells.try_index_keys()?;
+            }
+            for (slot, key, row) in &held.rows {
+                let values: Vec<Value<'_>> = row.iter().map(HeldCell::value).collect();
+                cells.restore_row(*slot, *key, &values)?;
+            }
+            if let Some(log) = input.log.as_deref_mut() {
+                log.cells = cells;
+                log.slots = held.slots.iter().copied().collect();
+                log.view.clear();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HeldCell {
+    Unrecorded,
+    Missing,
+    Number(u64),
+    Text(u32),
+    List(Vec<u8>),
+}
+
+impl HeldCell {
+    fn of(value: Value<'_>) -> Self {
+        match value {
+            Value::Unrecorded => HeldCell::Unrecorded,
+            Value::Missing => HeldCell::Missing,
+            Value::Number(bits) => HeldCell::Number(bits),
+            Value::Text(id) => HeldCell::Text(id),
+            Value::List(bytes) => HeldCell::List(bytes.to_vec()),
+        }
+    }
+
+    fn value(&self) -> Value<'_> {
+        match self {
+            HeldCell::Unrecorded => Value::Unrecorded,
+            HeldCell::Missing => Value::Missing,
+            HeldCell::Number(bits) => Value::Number(*bits),
+            HeldCell::Text(id) => Value::Text(*id),
+            HeldCell::List(bytes) => Value::List(bytes),
+        }
+    }
+
+    fn put(&self, w: &mut Writer) {
+        match self {
+            HeldCell::Unrecorded => w.u8(0),
+            HeldCell::Missing => w.u8(1),
+            HeldCell::Number(bits) => {
+                w.u8(2);
+                w.u64(*bits);
+            }
+            HeldCell::Text(id) => {
+                w.u8(3);
+                w.u64(u64::from(*id));
+            }
+            HeldCell::List(bytes) => {
+                w.u8(4);
+                w.list(bytes, |w, &byte| w.u8(byte));
+            }
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => HeldCell::Unrecorded,
+            1 => HeldCell::Missing,
+            2 => HeldCell::Number(r.u64()?),
+            3 => HeldCell::Text(u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?),
+            4 => HeldCell::List(r.list(|r| r.u8())?),
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HeldLog {
+    table: u64,
+    slots: Vec<(u64, u32)>,
+    rows: Vec<(u32, u128, Vec<HeldCell>)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listings {
+    logs: Vec<HeldLog>,
+}
+
+fn u32_of(r: &mut Reader<'_>) -> Result<u32, CodecError> {
+    u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)
+}
+
+impl Listings {
+    pub fn put(&self, w: &mut Writer) {
+        w.list(&self.logs, |w, log| {
+            w.u64(log.table);
+            w.list(&log.slots, |w, &(ordinal, slot)| {
+                w.u64(ordinal);
+                w.u64(u64::from(slot));
+            });
+            w.list(&log.rows, |w, (slot, key, cells)| {
+                w.u64(u64::from(*slot));
+                w.uv(*key);
+                w.list(cells, |w, cell| cell.put(w));
+            });
+        });
+    }
+
+    pub fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let logs = r.list(|r| {
+            let table = r.u64()?;
+            let slots = r.list(|r| Ok((r.u64()?, u32_of(r)?)))?;
+            let rows = r.list(|r| Ok((u32_of(r)?, r.uv()?, r.list(HeldCell::take)?)))?;
+            Ok(HeldLog { table, slots, rows })
+        })?;
+        Ok(Listings { logs })
+    }
+}
+
+pub fn put_status(w: &mut Writer, status: Option<Status>) {
+    match status {
+        None => w.u8(0),
+        Some(Status::NotRecorded) => w.u8(1),
+        Some(Status::Complete) => w.u8(2),
+        Some(Status::Truncated { missing }) => {
+            w.u8(3);
+            w.u64(u64::from(missing));
+        }
+        Some(Status::Unavailable { reason }) => {
+            w.u8(4);
+            w.u64(u64::from(reason));
+        }
+    }
+}
+
+pub fn take_status(r: &mut Reader<'_>) -> Result<Option<Status>, CodecError> {
+    Ok(match r.u8()? {
+        0 => None,
+        1 => Some(Status::NotRecorded),
+        2 => Some(Status::Complete),
+        3 => Some(Status::Truncated { missing: u32_of(r)? }),
+        4 => Some(Status::Unavailable { reason: u32_of(r)? }),
+        tag => return Err(CodecError::BadTag(tag)),
+    })
 }

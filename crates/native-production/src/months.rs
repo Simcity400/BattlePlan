@@ -1,13 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Debug;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, ParamSpec, Shape};
 use game_model::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 use replay_data::rows::{DockyardRepairRateRow, EquipmentDomain, OutputPurpose, ProductionCoverageRow, TableId};
 use views::series::part_key;
+use widget_core::model::{CodecError, Reader, Writer};
 
 use crate::spending::{DEFINITIONS_INPUT, Kinds, NOT_RECORDED, unknown};
 
@@ -178,14 +182,81 @@ pub struct Months {
     month: Option<i64>,
     month_first: i64,
     observed: Option<i64>,
-    last: HashMap<u128, Amount>,
-    last_ctx: HashMap<u32, Arc<str>>,
+    last: Kept<u128, Amount>,
+    last_ctx: Kept<u32, Arc<str>>,
     last_all: Option<Arc<str>>,
-    base: HashMap<u128, Amount>,
-    base_ctx: HashMap<u32, Arc<str>>,
+    base: Kept<u128, Amount>,
+    base_ctx: Kept<u32, Arc<str>>,
     base_all: Option<Arc<str>>,
-    repairs: HashMap<u32, Result<i128, Arc<str>>>,
+    repairs: Kept<u32, Result<i128, Arc<str>>>,
     repairs_all: Option<Arc<str>>,
+    told: Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const LAST: u8 = handover::OWN + 1;
+const LAST_CTX: u8 = handover::OWN + 2;
+const BASE: u8 = handover::OWN + 3;
+const BASE_CTX: u8 = handover::OWN + 4;
+const REPAIRS: u8 = handover::OWN + 5;
+
+fn put_amount(amount: &Amount, w: &mut Writer) {
+    match amount {
+        Ok(value) => {
+            w.u8(0);
+            w.i64(*value);
+        }
+        Err(why) => {
+            w.u8(1);
+            w.str(why);
+        }
+    }
+}
+
+fn amount_of(r: &mut Reader<'_>) -> Result<Amount, CodecError> {
+    Ok(match r.u8()? {
+        0 => Ok(r.i64()?),
+        1 => Err(r.str()?),
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn put_repair(sum: &Result<i128, Arc<str>>, w: &mut Writer) {
+    match sum {
+        Ok(value) => {
+            w.u8(0);
+            w.i128(*value);
+        }
+        Err(why) => {
+            w.u8(1);
+            w.str(why);
+        }
+    }
+}
+
+fn repair_of(r: &mut Reader<'_>) -> Result<Result<i128, Arc<str>>, CodecError> {
+    Ok(match r.u8()? {
+        0 => Ok(r.i128()?),
+        1 => Err(r.str()?),
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
+fn put_why(why: &Arc<str>, w: &mut Writer) {
+    w.str(why);
+}
+
+fn why_of(r: &mut Reader<'_>) -> Result<Arc<str>, CodecError> {
+    r.str()
+}
+
+fn merge<K: StateKey + Ord + Debug + Hash, V: Clone + PartialEq>(kept: &mut Kept<K, V>, next: HashMap<K, V>) {
+    kept.retain(|key, _| next.contains_key(key));
+    for (key, value) in next {
+        if kept.get(&key) != Some(&value) {
+            kept.insert(key, value);
+        }
+    }
 }
 
 impl Months {
@@ -205,22 +276,42 @@ impl Months {
             month: None,
             month_first: 0,
             observed: None,
-            last: HashMap::new(),
-            last_ctx: HashMap::new(),
+            last: Kept::new(),
+            last_ctx: Kept::new(),
             last_all: Some(Arc::from(STRETCH_START)),
-            base: HashMap::new(),
-            base_ctx: HashMap::new(),
+            base: Kept::new(),
+            base_ctx: Kept::new(),
             base_all: Some(Arc::from(STRETCH_START)),
-            repairs: HashMap::new(),
+            repairs: Kept::new(),
             repairs_all: None,
+            told: Scalars::default(),
         }
     }
 
     fn reset(&mut self) {
-        let scope = self.scope;
-        let out = std::mem::replace(&mut self.out, SeriesOut::new(ABSENT));
-        *self = Months::new(scope);
-        self.out = out;
+        self.holding = Holding::default();
+        self.month = None;
+        self.month_first = 0;
+        self.observed = None;
+        self.last.clear();
+        self.last_ctx.clear();
+        self.last_all = Some(Arc::from(STRETCH_START));
+        self.base.clear();
+        self.base_ctx.clear();
+        self.base_all = Some(Arc::from(STRETCH_START));
+        self.repairs.clear();
+        self.repairs_all = None;
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.opt(&self.month, |w, month| w.i64(*month));
+            w.i64(self.month_first);
+            w.opt(&self.observed, |w, observed| w.i64(*observed));
+            w.opt(&self.last_all, |w, why| w.str(why));
+            w.opt(&self.base_all, |w, why| w.str(why));
+            w.opt(&self.repairs_all, |w, why| w.str(why));
+        })
     }
 
     fn zero(&mut self) {
@@ -230,8 +321,16 @@ impl Months {
     }
 
     fn roll(&mut self) {
-        self.base = std::mem::take(&mut self.last);
-        self.base_ctx = std::mem::take(&mut self.last_ctx);
+        self.base.clear();
+        for (&key, amount) in self.last.iter() {
+            self.base.insert(key, amount.clone());
+        }
+        self.last.clear();
+        self.base_ctx.clear();
+        for (&id, why) in self.last_ctx.iter() {
+            self.base_ctx.insert(id, Arc::clone(why));
+        }
+        self.last_ctx.clear();
         self.base_all = self.last_all.clone().map(|why| if why.as_ref() == STRETCH_START { why } else { Arc::from(BASE_MISSING) });
         self.repairs.clear();
         self.repairs_all = None;
@@ -277,6 +376,8 @@ impl Months {
 
     fn lines(&mut self, totals: &In<'_>, countries: &In<'_>, all: Option<Arc<str>>) -> Vec<Line> {
         let mut lines = Vec::new();
+        let mut last = HashMap::new();
+        let mut last_ctx = HashMap::new();
         for (row, key) in totals.rows() {
             let id = (key >> 72) as u32;
             let purpose = OutputPurpose::from_raw(key as u8).unwrap_or_default();
@@ -285,19 +386,21 @@ impl Months {
                 (None, None) => Err(Arc::from(NOT_RECORDED)),
                 (None, Some(_)) => totals.number(self.spent, row).ok_or_else(|| Arc::from(unknown(totals.number(self.reason, row).and_then(|c| u8::try_from(c).ok()).unwrap_or(0)))),
             };
-            self.last.insert(key, spent.clone());
+            last.insert(key, spent.clone());
             lines.push(Line { key, id, variant: (key >> 8) as u64, part: part_of(purpose), spent });
         }
         for (_, key) in countries.rows() {
             if let Some(why) = &all {
-                self.last_ctx.insert(key as u32, Arc::clone(why));
+                last_ctx.insert(key as u32, Arc::clone(why));
             }
         }
         for line in &lines {
             if all.is_none() && countries.find(u128::from(line.id)).is_none() {
-                self.last_ctx.insert(line.id, Arc::from(NOT_RECORDED));
+                last_ctx.insert(line.id, Arc::from(NOT_RECORDED));
             }
         }
+        merge(&mut self.last, last);
+        merge(&mut self.last_ctx, last_ctx);
         lines
     }
 
@@ -312,13 +415,15 @@ impl Months {
                 totals.insert((key >> 72) as u32, rates.number(self.rate, row));
             }
         }
-        for (id, sum) in &mut self.repairs {
-            if !totals.contains_key(id) && sum.is_ok() {
-                *sum = Err(Arc::from(REPAIRS_LOST));
-            }
+        let lost: Vec<u32> = self.repairs.iter().filter(|(id, sum)| !totals.contains_key(*id) && sum.is_ok()).map(|(&id, _)| id).collect();
+        for id in lost {
+            self.repairs.insert(id, Err(Arc::from(REPAIRS_LOST)));
         }
         for (id, rate) in totals {
-            let sum = self.repairs.entry(id).or_insert(Ok(0));
+            if matches!((self.repairs.get(&id), rate), (Some(Err(_)), _) | (Some(Ok(_)), Some(0))) {
+                continue;
+            }
+            let sum = self.repairs.get_or_insert_with(id, || Ok(0));
             match (sum.as_mut(), rate) {
                 (Ok(total), Some(rate)) => *total += i128::from(rate),
                 (Ok(_), None) => *sum = Err(Arc::from(REPAIRS_LOST)),
@@ -354,7 +459,7 @@ impl Months {
             accs.entry(key).or_default().add(Err(Arc::from(UNRESOLVED)));
         }
         if self.scope == Scope::Dockyards {
-            for (&id, sum) in &self.repairs {
+            for (&id, sum) in self.repairs.iter() {
                 for slot in self.holding.slots_of_id(id).filter(|&slot| self.holding.held(slot)) {
                     let amount = match (&self.repairs_all, sum) {
                         (Some(why), _) => Err(Arc::clone(why)),
@@ -410,8 +515,6 @@ impl Stream for Months {
             }
         }
         let all = self.observe(&at.input(COVERAGE), at.hour);
-        self.last.clear();
-        self.last_ctx.clear();
         self.last_all.clone_from(&all);
         let lines = self.lines(&at.input(TOTALS), &at.input(COUNTRIES), all);
         self.out.lit();
@@ -425,10 +528,60 @@ impl Stream for Months {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.last.settle();
+        self.last_ctx.settle();
+        self.base.settle();
+        self.base_ctx.settle();
+        self.repairs.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::SERIES, out)
+            && self.last.export(LAST, out, put_amount)
+            && self.last_ctx.export(LAST_CTX, out, put_why)
+            && self.base.export(BASE, out, put_amount)
+            && self.base_ctx.export(BASE_CTX, out, put_why)
+            && self.repairs.export(REPAIRS, out, put_repair)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SERIES, LAST, LAST_CTX, BASE, BASE_CTX, REPAIRS])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the spending months' loose fields are not one record".to_owned());
+        };
+        let (month, month_first, observed, last_all, base_all, repairs_all) = handover::read("spending months' fields", bytes, |r| {
+            Ok((r.opt(|r| r.i64())?, r.i64()?, r.opt(|r| r.i64())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?, r.opt(|r| r.str())?))
+        })?;
+        self.month = month;
+        self.month_first = month_first;
+        self.observed = observed;
+        self.last_all = last_all;
+        self.base_all = base_all;
+        self.repairs_all = repairs_all;
+        self.told.import();
+        self.out.import(handover::SERIES, records)?;
+        self.last.import(LAST, records, amount_of)?;
+        self.last_ctx.import(LAST_CTX, records, why_of)?;
+        self.base.import(BASE, records, amount_of)?;
+        self.base_ctx.import(BASE_CTX, records, why_of)?;
+        self.repairs.import(REPAIRS, records, repair_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let series = self.out.changed(handover::SERIES, out);
+        let last = self.last.changed(LAST, out, put_amount);
+        let last_ctx = self.last_ctx.changed(LAST_CTX, out, put_why);
+        let base = self.base.changed(BASE, out, put_amount);
+        let base_ctx = self.base_ctx.changed(BASE_CTX, out, put_why);
+        let repairs = self.repairs.changed(REPAIRS, out, put_repair);
+        scalars && series && last && last_ctx && base && base_ctx && repairs
     }
 }

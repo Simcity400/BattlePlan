@@ -1,7 +1,8 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
@@ -11,7 +12,7 @@ use game_model::naval_losses::{
 };
 use replay_data::rows::{NavalLossTotalRow, TableId};
 use views::series::part_key;
-use widget_core::model::{Cell, Column};
+use widget_core::model::{Cell, CodecError, Column, Reader, Writer};
 use widget_core::{Bound, Fixed, Format, Value};
 
 pub const LOST: u8 = NavalLossTotalRow::LOST;
@@ -150,11 +151,49 @@ impl Count {
 pub(crate) type Holder = (u32, u32);
 pub(crate) type Entries = [[Option<Entry>; 2]; 2];
 
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 struct MonthBase {
     opening_hour: Option<i32>,
     continuous_known: bool,
-    opening: HashMap<Holder, [Option<Entry>; 2]>,
+    opening: Kept<Holder, [Option<Entry>; 2]>,
+}
+
+fn put_i32(w: &mut Writer, value: &i32) {
+    w.i64(i64::from(*value));
+}
+
+fn i32_of(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_entry(w: &mut Writer, entry: &Option<Entry>) {
+    w.opt(entry, |w, entry| {
+        w.opt(&entry.total, |w, total| w.i64(*total));
+        w.opt(&entry.unknown, |w, unknown| w.i64(*unknown));
+    });
+}
+
+fn entry_of(r: &mut Reader<'_>) -> Result<Option<Entry>, CodecError> {
+    r.opt(|r| Ok(Entry { total: r.opt(|r| r.i64())?, unknown: r.opt(|r| r.i64())? }))
+}
+
+fn put_entries(entries: &Entries, w: &mut Writer) {
+    for entry in entries.iter().flatten() {
+        put_entry(w, entry);
+    }
+}
+
+fn entries_of(r: &mut Reader<'_>) -> Result<Entries, CodecError> {
+    Ok([[entry_of(r)?, entry_of(r)?], [entry_of(r)?, entry_of(r)?]])
+}
+
+fn put_pair(pair: &[Option<Entry>; 2], w: &mut Writer) {
+    put_entry(w, &pair[0]);
+    put_entry(w, &pair[1]);
+}
+
+fn pair_of(r: &mut Reader<'_>) -> Result<[Option<Entry>; 2], CodecError> {
+    Ok([entry_of(r)?, entry_of(r)?])
 }
 
 impl MonthBase {
@@ -164,13 +203,19 @@ impl MonthBase {
         self.opening.clear();
     }
 
-    fn snapshot(&mut self, hour: i32, kind: usize, entries: &HashMap<Holder, Entries>) {
+    fn snapshot(&mut self, hour: i32, kind: usize, entries: &Kept<Holder, Entries>) {
         self.opening_hour = Some(hour);
         self.continuous_known = true;
-        self.opening.clear();
-        for (&holder, entry) in entries {
+        let mut next: BTreeMap<Holder, [Option<Entry>; 2]> = BTreeMap::new();
+        for (&holder, entry) in entries.iter() {
             let pair = [entry[usize::from(LOST)][kind], entry[usize::from(SUNK_BY)][kind]];
             if pair[0].is_some() || pair[1].is_some() {
+                next.insert(holder, pair);
+            }
+        }
+        self.opening.retain(|holder, _| next.contains_key(holder));
+        for (holder, pair) in next {
+            if self.opening.get(&holder) != Some(&pair) {
                 self.opening.insert(holder, pair);
             }
         }
@@ -191,7 +236,7 @@ pub(crate) struct MonthAfter {
 
 pub(crate) struct LossTracker {
     period: Period,
-    pub(crate) entries: HashMap<Holder, Entries>,
+    pub(crate) entries: Kept<Holder, Entries>,
     runs: [Option<Run>; 2],
     counting: [bool; 2],
     fields: [usize; 5],
@@ -210,7 +255,7 @@ impl LossTracker {
     pub(crate) fn new(period: Period) -> Self {
         Self {
             period,
-            entries: HashMap::new(),
+            entries: Kept::new(),
             runs: [None, None],
             counting: [false, false],
             fields: FIELDS.map(|f| fold::column(TableId::NavalLossTotals, f)),
@@ -224,6 +269,74 @@ impl LossTracker {
 
     pub(crate) fn period(&self) -> Period {
         self.period
+    }
+
+    pub(crate) fn settle(&mut self) {
+        self.entries.settle();
+        self.month_bases[0].opening.settle();
+        self.month_bases[1].opening.settle();
+    }
+
+    pub(crate) fn parts(first: u8) -> [u8; 3] {
+        [first, first + 1, first + 2]
+    }
+
+    pub(crate) fn put_scalars(&self, w: &mut Writer) {
+        for run in &self.runs {
+            w.opt(run, |w, run| {
+                w.bool(run.known);
+                w.opt(&run.counted_from, put_i32);
+                w.opt(&run.lost_from, put_i32);
+            });
+        }
+        w.bool(self.counting[0]);
+        w.bool(self.counting[1]);
+        w.bool(self.stale);
+        w.opt(&self.month, put_i32);
+        for base in &self.month_bases {
+            w.opt(&base.opening_hour, put_i32);
+            w.bool(base.continuous_known);
+        }
+        w.opt(&self.last_hour, put_i32);
+        w.bool(self.last_complete);
+    }
+
+    pub(crate) fn take_scalars(&mut self, r: &mut Reader<'_>) -> Result<(), CodecError> {
+        for run in &mut self.runs {
+            *run = r.opt(|r| Ok(Run { known: r.bool()?, counted_from: r.opt(i32_of)?, lost_from: r.opt(i32_of)? }))?;
+        }
+        self.counting = [r.bool()?, r.bool()?];
+        self.stale = r.bool()?;
+        self.month = r.opt(i32_of)?;
+        for base in &mut self.month_bases {
+            base.opening_hour = r.opt(i32_of)?;
+            base.continuous_known = r.bool()?;
+        }
+        self.last_hour = r.opt(i32_of)?;
+        self.last_complete = r.bool()?;
+        Ok(())
+    }
+
+    pub(crate) fn export(&self, first: u8, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        let [entries, ships, convoys] = Self::parts(first);
+        self.entries.export(entries, out, put_entries)
+            && self.month_bases[0].opening.export(ships, out, put_pair)
+            && self.month_bases[1].opening.export(convoys, out, put_pair)
+    }
+
+    pub(crate) fn import(&mut self, first: u8, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let [entries, ships, convoys] = Self::parts(first);
+        self.entries.import(entries, records, entries_of)?;
+        self.month_bases[0].opening.import(ships, records, pair_of)?;
+        self.month_bases[1].opening.import(convoys, records, pair_of)
+    }
+
+    pub(crate) fn changed(&mut self, first: u8, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let [entries, ships, convoys] = Self::parts(first);
+        let held = self.entries.changed(entries, out, put_entries);
+        let ships = self.month_bases[0].opening.changed(ships, out, put_pair);
+        let convoys = self.month_bases[1].opening.changed(convoys, out, put_pair);
+        held && ships && convoys
     }
 
     pub(crate) fn reset(&mut self) {
@@ -286,10 +399,14 @@ impl LossTracker {
         match row {
             Some(row) => {
                 let entry = Entry { total: table.number(self.fields[0], row), unknown: table.number(self.fields[1], row) };
-                self.entries.entry((slot, country)).or_default()[a][k] = Some(entry);
+                if self.entries.get(&(slot, country)).map(|entries| entries[a][k]) != Some(Some(entry)) {
+                    self.entries.get_or_insert_with((slot, country), Default::default)[a][k] = Some(entry);
+                }
             }
             None => {
-                if let Some(entries) = self.entries.get_mut(&(slot, country)) {
+                if self.entries.get(&(slot, country)).is_some_and(|entries| entries[a][k].is_some())
+                    && let Some(entries) = self.entries.get_mut(&(slot, country))
+                {
                     entries[a][k] = None;
                     if entries.iter().flatten().all(Option::is_none) {
                         self.entries.remove(&(slot, country));
@@ -458,7 +575,11 @@ pub struct NavalLosses {
     tracker: LossTracker,
     seen_holders: u64,
     refused: bool,
+    told: handover::Scalars,
 }
+
+const SCALARS: u8 = handover::OWN;
+const TRACKER: u8 = handover::OWN + 1;
 
 impl Default for NavalLosses {
     fn default() -> Self {
@@ -478,7 +599,15 @@ impl NavalLosses {
             tracker: LossTracker::new(period),
             seen_holders: u64::MAX,
             refused: false,
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.bool(self.refused);
+            self.tracker.put_scalars(w);
+        })
     }
 
     fn emit(&mut self, holders: &Holders, hour: i32) {
@@ -586,12 +715,14 @@ impl Fold for NavalLosses {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.tracker.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.tracker.settle();
         self.shown.settle()
 
     }
@@ -606,5 +737,37 @@ impl Fold for NavalLosses {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.series.export(handover::SERIES, out) && self.tracker.export(TRACKER, out)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        let [entries, ships, convoys] = LossTracker::parts(TRACKER);
+        handover::claimed(records, &[SCALARS, handover::SHOWN, handover::SERIES, entries, ships, convoys])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the naval losses' loose fields are not one record".to_owned());
+        };
+        let tracker = &mut self.tracker;
+        self.refused = handover::read("naval losses' fields", bytes, |r| {
+            let refused = r.bool()?;
+            tracker.take_scalars(r)?;
+            Ok(refused)
+        })?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.series.import(handover::SERIES, records)?;
+        self.tracker.import(TRACKER, records)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let series = self.series.changed(handover::SERIES, out);
+        let tracker = self.tracker.changed(TRACKER, out);
+        scalars && shown && series && tracker
     }
 }

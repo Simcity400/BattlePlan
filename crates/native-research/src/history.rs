@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Facts, Fold, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{ResearchAssignmentRow, TableId};
-use widget_core::model::{Cell, Column, Paint, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Writer};
 use widget_core::{Text, TextValue};
 
 use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, folder_ordinals, resolve_technology};
@@ -260,8 +261,22 @@ pub struct Technologies {
     folder_order: HashMap<String, usize>,
     shown: Shown<u32>,
     cols: [usize; 3],
-    seen: BTreeMap<u32, (Option<u32>, String)>,
+    seen: Kept<u32, (Option<u32>, String)>,
     refused: bool,
+    told: Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const SEEN: u8 = handover::OWN + 1;
+
+fn put_seen((db_idx, token): &(Option<u32>, String), w: &mut Writer) {
+    w.opt(db_idx, |w, db_idx| w.u64(u64::from(*db_idx)));
+    w.str(token);
+}
+
+fn seen_of(r: &mut Reader<'_>) -> Result<(Option<u32>, String), CodecError> {
+    let db_idx = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
+    Ok((db_idx, r.str()?.to_string()))
 }
 
 impl Technologies {
@@ -273,9 +288,14 @@ impl Technologies {
             folder_order,
             shown: Shown::new(technologies_columns()),
             cols: TECH_ASSIGNMENT_FIELDS.map(|f| fold::column(TableId::ResearchAssignments, f)),
-            seen: BTreeMap::new(),
+            seen: Kept::new(),
             refused: false,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.refused))
     }
 
     fn record(&mut self, id: u32, db_idx: Option<u32>, token: &str) {
@@ -334,14 +354,13 @@ impl Fold for Technologies {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.seen.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
+        self.seen.settle();
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -354,6 +373,30 @@ impl Fold for Technologies {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.seen.export(SEEN, out, put_seen)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, SEEN])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the research technologies' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("research technologies' fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.seen.import(SEEN, records, seen_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let seen = self.seen.changed(SEEN, out, put_seen);
+        scalars && shown && seen
     }
 }
 

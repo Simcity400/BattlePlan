@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Holding, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, Names, PAINT, Shape, Shown, State};
 use replay_data::rows::{CharacterPortrait, PORTRAIT_LARGE, TableId, portrait_entry};
-use widget_core::model::{Cell, Column, Paint, RowKey};
+use widget_core::model::{Cell, CodecError, Column, Paint, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const COL_OWNER: &str = "owner";
@@ -285,6 +286,57 @@ enum RowId {
     Project(u32, u32, u32),
 }
 
+impl StateKey for RowId {
+    fn put(self, w: &mut Writer) {
+        match self {
+            RowId::Country(slot) => {
+                w.u8(0);
+                slot.put(w);
+            }
+            RowId::Project(slot, owner, local) => {
+                w.u8(1);
+                (slot, owner, local).put(w);
+            }
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        Ok(match r.u8()? {
+            0 => RowId::Country(u32::take(r)?),
+            1 => {
+                let (slot, owner, local) = <(u32, u32, u32)>::take(r)?;
+                RowId::Project(slot, owner, local)
+            }
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
+const SCALARS: u8 = handover::OWN;
+const FIRST_STATE: u8 = handover::OWN + 1;
+const SEEN: u8 = handover::OWN + 1;
+
+fn put_phase(phase: &ProjectPhase, w: &mut Writer) {
+    w.u8(match phase {
+        ProjectPhase::Running => 0,
+        ProjectPhase::Paused => 1,
+        ProjectPhase::Completed => 2,
+        ProjectPhase::Cancelled => 3,
+        ProjectPhase::Unknown => 4,
+    });
+}
+
+fn phase_of(r: &mut Reader<'_>) -> Result<ProjectPhase, CodecError> {
+    Ok(match r.u8()? {
+        0 => ProjectPhase::Running,
+        1 => ProjectPhase::Paused,
+        2 => ProjectPhase::Completed,
+        3 => ProjectPhase::Cancelled,
+        4 => ProjectPhase::Unknown,
+        tag => return Err(CodecError::BadTag(tag)),
+    })
+}
+
 fn known_text(words: &str) -> TextValue {
     Text::new(words).map_or_else(|_| TextValue::NotRecorded(reason("Text could not be formatted")), TextValue::Known)
 }
@@ -396,11 +448,12 @@ pub struct Projects {
     projects: BTreeMap<(u32, u32), RawProject>,
     projects_by_owner: HashMap<u32, BTreeSet<u32>>,
     completions: BTreeMap<(u32, u32, u32), CompletionEntry>,
-    first_state: HashMap<(u32, u32), ProjectPhase>,
+    first_state: Kept<(u32, u32), ProjectPhase>,
     history_complete: bool,
     emitted: HashMap<u32, Vec<RowId>>,
     refused: bool,
     seen_holders: u64,
+    told: Scalars,
 }
 
 impl Projects {
@@ -422,12 +475,17 @@ impl Projects {
             projects: BTreeMap::new(),
             projects_by_owner: HashMap::new(),
             completions: BTreeMap::new(),
-            first_state: HashMap::new(),
+            first_state: Kept::new(),
             history_complete: false,
             emitted: HashMap::new(),
             refused: false,
             seen_holders: u64::MAX,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.refused))
     }
 
     fn clear_cache(&mut self) {
@@ -603,7 +661,9 @@ impl Projects {
                     continue;
                 }
                 let phase = classify_phase(row.phase, row.started, row.program_ref, row.not_completed);
-                self.first_state.entry((owner, local)).or_insert(phase);
+                if !self.first_state.contains_key(&(owner, local)) {
+                    self.first_state.insert((owner, local), phase);
+                }
                 let progress = progress_value(row.phase, row.not_completed, row.prototype_progress);
                 let (name, art, spec) = match self.lexicon.spelling(&tables.tokens, row.definition_id) {
                     Ok(Some(token)) => resolve_project(&self.names, &self.definitions, tag, token),
@@ -880,14 +940,13 @@ impl Fold for Projects {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.first_state.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
+        self.first_state.settle();
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -900,6 +959,34 @@ impl Fold for Projects {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.first_state.export(FIRST_STATE, out, put_phase)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, FIRST_STATE])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the special projects' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("special projects' fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        for id in self.shown.ids() {
+            let (RowId::Country(slot) | RowId::Project(slot, _, _)) = id;
+            self.emitted.entry(slot).or_default().push(id);
+        }
+        self.first_state.import(FIRST_STATE, records, phase_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let first_state = self.first_state.changed(FIRST_STATE, out, put_phase);
+        scalars && shown && first_state
     }
 }
 
@@ -1090,8 +1177,30 @@ pub struct ProjectNames {
     shown: Shown<u32>,
     lexicon: Lexicon,
     def_col: usize,
-    seen: BTreeMap<u32, Result<Option<String>, String>>,
+    seen: Kept<u32, Result<Option<String>, String>>,
     refused: bool,
+    told: Scalars,
+}
+
+fn put_spelling(spelling: &Result<Option<String>, String>, w: &mut Writer) {
+    match spelling {
+        Ok(token) => {
+            w.u8(0);
+            w.opt(token, |w, token| w.str(token));
+        }
+        Err(why) => {
+            w.u8(1);
+            w.str(why);
+        }
+    }
+}
+
+fn spelling_of(r: &mut Reader<'_>) -> Result<Result<Option<String>, String>, CodecError> {
+    Ok(match r.u8()? {
+        0 => Ok(r.opt(|r| Ok(r.str()?.to_string()))?),
+        1 => Err(r.str()?.to_string()),
+        tag => return Err(CodecError::BadTag(tag)),
+    })
 }
 
 impl ProjectNames {
@@ -1102,9 +1211,14 @@ impl ProjectNames {
             shown: Shown::new(names_columns()),
             lexicon: Lexicon::default(),
             def_col: fold::column(TableId::Projects, "definition_id"),
-            seen: BTreeMap::new(),
+            seen: Kept::new(),
             refused: false,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.refused))
     }
 
     fn record(&mut self, def_id: u32, tokens: &In<'_>) {
@@ -1179,14 +1293,13 @@ impl Fold for ProjectNames {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.seen.settle();
         self.shown.take(out)
     }
 
-
     fn settle(&mut self) -> bool {
-
+        self.seen.settle();
         self.shown.settle()
-
     }
 
     fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
@@ -1199,6 +1312,30 @@ impl Fold for ProjectNames {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.seen.export(SEEN, out, put_spelling)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::SHOWN, SEEN])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the project names' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("project names' fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.seen.import(SEEN, records, spelling_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let seen = self.seen.changed(SEEN, out, put_spelling);
+        scalars && shown && seen
     }
 }
 

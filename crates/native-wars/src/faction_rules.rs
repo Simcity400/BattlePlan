@@ -3,12 +3,14 @@ use std::sync::Arc;
 
 use dataset::definitions::{self, Definitions, Lexicon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover::{self, Kept, Scalars, StateKey};
 use dataset::rows::reason;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, RowKey};
+use widget_core::model::{Cell, CodecError, Reader, RowKey, Writer};
 use widget_core::{Bound, Fixed, Reason, Text, TextValue, Value};
 
+use crate::casualty_totals::{hour_of, number_of, one_record};
 use crate::faction_pools::reject_scripted;
 use crate::factions::{FACTION, columns, key, link, text};
 
@@ -92,7 +94,7 @@ impl SinceState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum TrackKey {
     Rule(u64, u32),
     Doctrine(u64, u32),
@@ -106,6 +108,77 @@ enum TrackVal {
     Token(u32),
     Programme(Option<u32>, u64),
 }
+
+impl StateKey for TrackKey {
+    fn put(self, w: &mut Writer) {
+        let (tag, faction, rest) = match self {
+            TrackKey::Rule(faction, ordinal) => (0, faction, [ordinal, 0, 0]),
+            TrackKey::Doctrine(faction, ordinal) => (1, faction, [ordinal, 0, 0]),
+            TrackKey::Programme(faction, ordinal) => (2, faction, [ordinal, 0, 0]),
+            TrackKey::Minimum(faction, group) => (3, faction, [group, 0, 0]),
+            TrackKey::Member(faction, account, slot, group) => (4, faction, [account, slot, group]),
+        };
+        w.u8(tag);
+        w.u64(faction);
+        for part in rest {
+            w.u64(u64::from(part));
+        }
+    }
+
+    fn take(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let tag = r.u8()?;
+        let faction = r.u64()?;
+        let [first, second, third] = [number_of(r)?, number_of(r)?, number_of(r)?];
+        Ok(match tag {
+            0 => TrackKey::Rule(faction, first),
+            1 => TrackKey::Doctrine(faction, first),
+            2 => TrackKey::Programme(faction, first),
+            3 => TrackKey::Minimum(faction, first),
+            4 => TrackKey::Member(faction, first, second, third),
+            tag => return Err(CodecError::BadTag(tag)),
+        })
+    }
+}
+
+fn put_tracked(tracked: &(TrackVal, SinceState), w: &mut Writer) {
+    match &tracked.0 {
+        TrackVal::Token(token) => {
+            w.u8(0);
+            w.u64(u64::from(*token));
+        }
+        TrackVal::Programme(definition, reference) => {
+            w.u8(1);
+            w.opt(definition, |w, &definition| w.u64(u64::from(definition)));
+            w.u64(*reference);
+        }
+    }
+    match tracked.1 {
+        SinceState::Known(hour) => {
+            w.u8(0);
+            w.i64(i64::from(hour));
+        }
+        SinceState::BeforeRecording => w.u8(1),
+        SinceState::UnrecordedStretch => w.u8(2),
+    }
+}
+
+fn tracked_of(r: &mut Reader<'_>) -> Result<(TrackVal, SinceState), CodecError> {
+    let value = match r.u8()? {
+        0 => TrackVal::Token(number_of(r)?),
+        1 => TrackVal::Programme(r.opt(number_of)?, r.u64()?),
+        tag => return Err(CodecError::BadTag(tag)),
+    };
+    let since = match r.u8()? {
+        0 => SinceState::Known(hour_of(r)?),
+        1 => SinceState::BeforeRecording,
+        2 => SinceState::UnrecordedStretch,
+        tag => return Err(CodecError::BadTag(tag)),
+    };
+    Ok((value, since))
+}
+
+const FIELDS_PART: u8 = handover::OWN;
+const TRACKED_PART: u8 = handover::OWN + 1;
 
 enum LabelPart {
     Known(String),
@@ -138,13 +211,14 @@ pub struct FactionRules {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     lexicon: Lexicon,
-    tracked: BTreeMap<TrackKey, (TrackVal, SinceState)>,
+    tracked: Kept<TrackKey, (TrackVal, SinceState)>,
     prev_rules: bool,
     prev_doctrines: bool,
     prev_programmes: bool,
     prev_minimums: bool,
     prev_members: bool,
     refused: bool,
+    told: Scalars,
 }
 
 impl FactionRules {
@@ -172,14 +246,27 @@ impl FactionRules {
             names: Arc::clone(&facts.names),
             definitions: Arc::clone(&facts.definitions),
             lexicon: Lexicon::default(),
-            tracked: BTreeMap::new(),
+            tracked: Kept::new(),
             prev_rules: false,
             prev_doctrines: false,
             prev_programmes: false,
             prev_minimums: false,
             prev_members: false,
             refused: false,
+            told: Scalars::default(),
         }
+    }
+
+    fn flags(&self) -> [bool; 6] {
+        [self.prev_rules, self.prev_doctrines, self.prev_programmes, self.prev_minimums, self.prev_members, self.refused]
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            for flag in self.flags() {
+                w.bool(flag);
+            }
+        })
     }
 
     fn reset(&mut self) {
@@ -536,7 +623,12 @@ impl Fold for FactionRules {
             rows.insert(STATUS_UPGRADES_ID, (RowKey::new(UPGRADES_STATUS_KEY), vec![Cell::Empty, text(UPGRADE_SECTION), Cell::Text(TextValue::NotRecorded(reason(&why))), Cell::Empty, Cell::Empty]));
         }
 
-        self.tracked = next_tracked;
+        self.tracked.retain(|key, _| next_tracked.contains_key(key));
+        for (key, value) in next_tracked {
+            if self.tracked.get(&key) != Some(&value) {
+                self.tracked.insert(key, value);
+            }
+        }
         self.prev_rules = rules_ok;
         self.prev_doctrines = doc_ok;
         self.prev_programmes = prog_full;
@@ -558,12 +650,14 @@ impl Fold for FactionRules {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.tracked.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.tracked.settle();
         self.shown.settle()
 
     }
@@ -578,5 +672,27 @@ impl Fold for FactionRules {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(FIELDS_PART, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.tracked.export(TRACKED_PART, out, put_tracked)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, FIELDS_PART, TRACKED_PART])?;
+        let [rules, doctrines, programmes, minimums, members, refused] =
+            one_record(records, FIELDS_PART, "faction rules' fields", |r| Ok([r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?, r.bool()?]))?;
+        (self.prev_rules, self.prev_doctrines, self.prev_programmes, self.prev_minimums, self.prev_members, self.refused) = (rules, doctrines, programmes, minimums, members, refused);
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.tracked.import(TRACKED_PART, records, tracked_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(FIELDS_PART, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let tracked = self.tracked.changed(TRACKED_PART, out, put_tracked);
+        scalars && shown && tracked
     }
 }

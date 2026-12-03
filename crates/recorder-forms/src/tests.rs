@@ -8,7 +8,7 @@ use dataset::definitions::Definitions;
 use dataset::log::{Child, Occurrence};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::Light;
-use dataset::testing::{Campaign, Covering, Plan, plans};
+use dataset::testing::{Campaign, Covering, EARLY, Plan, plans};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
@@ -503,8 +503,12 @@ impl Lane {
         if records_of(&fresh) != Some(records.into_iter().collect()) {
             return Err("an imported fold hands over other records than it was given".to_owned());
         }
+        let mut saved = widget_core::model::Writer::default();
+        self.driver.save(&mut saved);
+        let mut driver = Driver::new(&[registration], facts);
+        driver.resume(&mut widget_core::model::Reader::new(&saved.bytes)).map_err(|why| format!("the driver's saved inputs do not read: {why}"))?;
+        self.driver = driver;
         self.fold = fresh;
-        self.driver.resync();
         self.watch();
         Ok(real)
     }
@@ -573,24 +577,21 @@ struct Proof {
     kept: Option<bool>,
     reached: bool,
     real: bool,
+    failure: Option<String>,
 }
 
-fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Result<Vec<Proof>, String> {
+fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Vec<Proof> {
     let facts = crate::facts(Arc::new(Definitions::default()));
     let mut proofs = Vec::new();
     for decl in crate::decl::DECLS.iter().filter(|decl| decl.not_live.is_none()) {
-        let registration = registration(decl.name).ok_or_else(|| format!("{} is not registered", decl.name))?;
+        let registration = registration(decl.name).unwrap_or_else(|| panic!("{} is not registered", decl.name));
         for instance in crate::instances(registration.descriptor()) {
-            proofs.push(Proof { name: decl.name, registration, instance, unbroken: Lane::new(registration, &facts), resumed: Lane::new(registration, &facts), kept: None, reached: false, real: false });
+            proofs.push(Proof { name: decl.name, registration, instance, unbroken: Lane::new(registration, &facts), resumed: Lane::new(registration, &facts), kept: None, reached: false, real: false, failure: None });
         }
     }
     let mut open: Option<(Hour, u32)> = None;
-    let mut failed: Option<String> = None;
     let mut hours = 0usize;
     plan.write_seen_covering(covering, &mut |store, run, hour, recorded| {
-        if failed.is_some() {
-            return;
-        }
         if !recorded {
             open = None;
             return;
@@ -599,7 +600,7 @@ fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Result<Vec<Proo
         open = Some((hour, run));
         hours += 1;
         for proof in &mut proofs {
-            if proof.kept == Some(false) {
+            if proof.kept == Some(false) || proof.failure.is_some() {
                 continue;
             }
             let mut step = || -> Result<(), String> {
@@ -623,43 +624,73 @@ fn handed_over(plan: &Plan, covering: &Covering, stop: usize) -> Result<Vec<Proo
                 Ok(())
             };
             if let Err(why) = step() {
-                failed = Some(format!("{} at hour {hour} (handed over after {stop} recorded hours): {why}", proof.instance));
-                return;
+                proof.failure = Some(format!("{} at hour {hour}, handed over after {stop} recorded hours: {why}", proof.instance));
             }
         }
     });
-    failed.map_or(Ok(proofs), Err)
+    proofs
+}
+
+#[derive(Default)]
+struct Proven {
+    ran: usize,
+    reached: usize,
+    real: usize,
+    failure: Option<String>,
 }
 
 #[test]
 fn a_fold_handed_over_at_any_hour_continues_as_if_unbroken_and_names_what_each_hour_changed() {
-    let mut proven: BTreeMap<&'static str, (usize, usize, usize)> = BTreeMap::new();
+    let mut proven: BTreeMap<&'static str, Proven> = BTreeMap::new();
+    let mut silent: BTreeSet<&'static str> = BTreeSet::new();
     for (case, (plan, at)) in cases((plans(), 0.0f64..1.0)) {
         let recorded = plan.runs.iter().flat_map(|run| &run.hours).filter(|hour| hour.recorded).count();
         if recorded == 0 {
             continue;
         }
-        let stop = 1 + ((at * recorded as f64) as usize).min(recorded - 1);
-        let proofs = handed_over(&plan, &covering(case), stop).unwrap_or_else(|why| panic!("case {case}: {why}"));
-        for proof in proofs.iter().filter(|proof| proof.kept == Some(true)) {
+        let share = if case % 2 == 0 { (EARLY as usize - 1).min(recorded) as f64 } else { recorded as f64 };
+        let stop = 1 + ((at * share) as usize).min(recorded - 1);
+        for proof in handed_over(&plan, &covering(case), stop) {
+            match proof.kept {
+                Some(true) => {}
+                Some(false) => {
+                    silent.insert(proof.name);
+                    continue;
+                }
+                None => continue,
+            }
             let held = proven.entry(proof.name).or_default();
-            held.0 += 1;
-            held.1 += usize::from(proof.reached);
-            held.2 += usize::from(proof.real);
+            held.ran += 1;
+            match proof.failure {
+                Some(why) => {
+                    if held.failure.is_none() {
+                        held.failure = Some(format!("case {case}, {why}"));
+                    }
+                }
+                None => {
+                    held.reached += usize::from(proof.reached);
+                    held.real += usize::from(proof.real);
+                }
+            }
         }
     }
-    let mut failures = Vec::new();
-    for (name, (ran, reached, real)) in &proven {
-        if reached < ran {
-            failures.push(format!("{name} never reached its stop in {} of {ran} cases", ran - reached));
-        }
-        if *real == 0 {
-            failures.push(format!("{name} handed over nothing but header records at every stop of {ran} cases"));
-        }
+    let mut lines = Vec::new();
+    let mut failed = 0usize;
+    for (name, held) in &proven {
+        let line = match &held.failure {
+            Some(why) => format!("FAIL {name}: {why}"),
+            None if held.reached < held.ran => format!("FAIL {name}: never reached its stop in {} of {} cases", held.ran - held.reached, held.ran),
+            None if held.real == 0 => format!("FAIL {name}: handed over nothing but header records at every stop of {} cases", held.ran),
+            None => format!("PASS {name}: real state handed over in {} of {} cases", held.real, held.ran),
+        };
+        failed += usize::from(line.starts_with("FAIL"));
+        lines.push(line);
     }
-    let real = proven.values().filter(|(_, _, real)| *real > 0).count();
-    println!("PROOF: {real} of 47 folds hand over real state ({} hand over state at all)", proven.len());
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    lines.extend(silent.iter().filter(|name| !proven.contains_key(*name)).map(|name| format!("NOT HANDED OVER {name}: its fold keeps no state it can hand over")));
+    let real = proven.len() - failed;
+    let report = format!("PROOF: {real} of 47 folds hand over real state ({} hand over state at all, {failed} fail)\n{}", proven.len(), lines.join("\n"));
+    println!("{report}");
+    assert!(failed == 0, "{report}");
 }
 
 #[test]

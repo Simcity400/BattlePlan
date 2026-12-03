@@ -1,14 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Fold, Hour, Input, Seed, Stored};
+use dataset::handover::{self, Kept};
 use dataset::rows::{Population, reason};
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::stream_out::HistoryOut;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown, State};
 use game_model::leader_career::{COMMAND_ARMY, COMMAND_ARMY_GROUP, COMMAND_NAVY, GAIN_GAINED};
 use replay_data::rows::TableId;
-use widget_core::model::{Cell, Column, RowKey};
+use widget_core::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_core::{Text, TextValue};
 
 pub static LEADER_COMMANDS: Descriptor = Descriptor {
@@ -115,9 +116,32 @@ pub struct LeaderCommandsFold {
     first_col: usize,
     kind_col: usize,
     class_col: usize,
-    commands: BTreeMap<u64, (u64, i64, i32)>,
-    prev_traits: BTreeSet<u64>,
-    seen_traits: BTreeSet<(u64, u32)>,
+    commands: Kept<u64, (u64, i64, i32)>,
+    prev_traits: Kept<u64, ()>,
+    seen_traits: Kept<(u64, u32), ()>,
+}
+
+const COMMANDS: u8 = handover::OWN;
+const PREV_TRAITS: u8 = handover::OWN + 1;
+const SEEN_TRAITS: u8 = handover::OWN + 2;
+
+fn put_command(command: &(u64, i64, i32), w: &mut Writer) {
+    w.u64(command.0);
+    w.i64(command.1);
+    w.i64(i64::from(command.2));
+}
+
+fn command_of(r: &mut Reader<'_>) -> Result<(u64, i64, i32), CodecError> {
+    let leader = r.u64()?;
+    let formation = r.i64()?;
+    let first_hour = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+    Ok((leader, formation, first_hour))
+}
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
 }
 
 impl Default for LeaderCommandsFold {
@@ -134,9 +158,9 @@ impl LeaderCommandsFold {
             first_col: fold::column(TableId::LeaderCommandSpans, "first_hour"),
             kind_col: fold::column(TableId::LeaderCommandSpans, "kind"),
             class_col: fold::column(TableId::LeaderTraitGains, "class"),
-            commands: BTreeMap::new(),
-            prev_traits: BTreeSet::new(),
-            seen_traits: BTreeSet::new(),
+            commands: Kept::new(),
+            prev_traits: Kept::new(),
+            seen_traits: Kept::new(),
         }
     }
 
@@ -183,7 +207,12 @@ impl Stream for LeaderCommandsFold {
             let began = !was_dark && self.commands.get(&key) != Some(&(leader, formation_id, first_hour));
             self.out.present(key, leader, formation_id, began);
         }
-        self.commands = next_commands;
+        self.commands.retain(|key, _| next_commands.contains_key(key));
+        for (key, command) in next_commands {
+            if self.commands.get(&key) != Some(&command) {
+                self.commands.insert(key, command);
+            }
+        }
 
         let mut next_traits: BTreeMap<u64, (u64, i64)> = BTreeMap::new();
         for (slot, raw_key) in gains.rows() {
@@ -196,20 +225,26 @@ impl Stream for LeaderCommandsFold {
             let Some(class) = gains.number(self.class_col, slot).map(|v| v as u8) else {
                 continue;
             };
-            if class == GAIN_GAINED || self.seen_traits.insert((leader, token_id)) {
-                self.seen_traits.insert((leader, token_id));
+            let fresh = !self.seen_traits.contains_key(&(leader, token_id));
+            if fresh {
+                self.seen_traits.insert((leader, token_id), ());
+            }
+            if class == GAIN_GAINED || fresh {
                 let key = trait_key(leader, token_id, class);
                 next_traits.insert(key, (leader, trait_id(token_id, class)));
             }
         }
-        for old in std::mem::take(&mut self.prev_traits) {
+        for &old in self.prev_traits.keys() {
             if !next_traits.contains_key(&old) {
                 self.out.absent(old);
             }
         }
+        self.prev_traits.retain(|key, _| next_traits.contains_key(key));
         for (key, (leader, id)) in next_traits {
             self.out.present(key, leader, id, true);
-            self.prev_traits.insert(key);
+            if !self.prev_traits.contains_key(&key) {
+                self.prev_traits.insert(key, ());
+            }
         }
     }
 
@@ -219,11 +254,37 @@ impl Stream for LeaderCommandsFold {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.commands.settle();
+        self.prev_traits.settle();
+        self.seen_traits.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out);
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        self.out.export(handover::HISTORY, out)
+            && self.commands.export(COMMANDS, out, put_command)
+            && self.prev_traits.export(PREV_TRAITS, out, put_unit)
+            && self.seen_traits.export(SEEN_TRAITS, out, put_unit)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::HISTORY, COMMANDS, PREV_TRAITS, SEEN_TRAITS])?;
+        self.out.import(handover::HISTORY, records)?;
+        self.commands.import(COMMANDS, records, command_of)?;
+        self.prev_traits.import(PREV_TRAITS, records, unit_of)?;
+        self.seen_traits.import(SEEN_TRAITS, records, unit_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let history = self.out.changed(handover::HISTORY, out);
+        let commands = self.commands.changed(COMMANDS, out, put_command);
+        let prev_traits = self.prev_traits.changed(PREV_TRAITS, out, put_unit);
+        let seen_traits = self.seen_traits.changed(SEEN_TRAITS, out, put_unit);
+        history && commands && prev_traits && seen_traits
     }
 }
 
@@ -260,11 +321,26 @@ fn decode_formation_name(decoded: Option<std::io::Result<Option<Vec<u8>>>>) -> T
 pub struct LeaderCommandNamesFold {
     names: Arc<Names>,
     shown: Shown<(u8, u8, u64)>,
-    remembered: BTreeMap<(u8, u8, u64), (String, Vec<Cell>)>,
+    remembered: Kept<(u8, u8, u64), (String, Vec<Cell>)>,
     kind_col: usize,
     name_col: usize,
     spelling_col: usize,
     refused: bool,
+    told: handover::Scalars,
+}
+
+const NAMES_SCALARS: u8 = handover::OWN;
+const NAMES_REMEMBERED: u8 = handover::OWN + 1;
+
+fn put_named(named: &(String, Vec<Cell>), w: &mut Writer) {
+    w.str(&named.0);
+    w.list(&named.1, |w, cell| cell.encode(w));
+}
+
+fn named_of(r: &mut Reader<'_>) -> Result<(String, Vec<Cell>), CodecError> {
+    let key = r.str()?.to_string();
+    let cells = r.list(Cell::decode)?;
+    Ok((key, cells))
 }
 
 impl LeaderCommandNamesFold {
@@ -273,12 +349,17 @@ impl LeaderCommandNamesFold {
         Self {
             names,
             shown: Shown::new(columns),
-            remembered: BTreeMap::new(),
+            remembered: Kept::new(),
             kind_col: fold::column(TableId::LeaderCommandSpans, "kind"),
             name_col: fold::column(TableId::LeaderCommandSpans, "name"),
             spelling_col: fold::column(TableId::LeaderTraitGains, "spelling"),
             refused: false,
+            told: handover::Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| w.bool(self.refused))
     }
 
     fn set_entry(&mut self, id: (u8, u8, u64), key: String, cells: Vec<Cell>) {
@@ -309,7 +390,7 @@ impl Fold for LeaderCommandNamesFold {
         if self.refused {
             self.shown.refuse(None);
             self.refused = false;
-            for (&id, (key, cells)) in &self.remembered {
+            for (&id, (key, cells)) in self.remembered.iter() {
                 self.shown.set(id, RowKey::new(key.clone()), cells.clone());
             }
         }
@@ -350,12 +431,14 @@ impl Fold for LeaderCommandNamesFold {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.remembered.settle();
         self.shown.take(out)
     }
 
 
     fn settle(&mut self) -> bool {
 
+        self.remembered.settle();
         self.shown.settle()
 
     }
@@ -370,5 +453,29 @@ impl Fold for LeaderCommandNamesFold {
 
     fn shown(&self) -> &State {
         self.shown.shown()
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(NAMES_SCALARS, 0), self.scalars().as_slice());
+        self.shown.export(handover::SHOWN, out) && self.remembered.export(NAMES_REMEMBERED, out, put_named)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[NAMES_SCALARS, handover::SHOWN, NAMES_REMEMBERED])?;
+        let mut scalars = handover::of(records, NAMES_SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the commander formation names' loose fields are not one record".to_owned());
+        };
+        self.refused = handover::read("commander formation names' fields", bytes, |r| r.bool())?;
+        self.told.import();
+        self.shown.import(handover::SHOWN, records)?;
+        self.remembered.import(NAMES_REMEMBERED, records, named_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(NAMES_SCALARS, 0), self.scalars(), out);
+        let shown = self.shown.changed(handover::SHOWN, out);
+        let remembered = self.remembered.changed(NAMES_REMEMBERED, out, put_named);
+        scalars && shown && remembered
     }
 }

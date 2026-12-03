@@ -1,14 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::{Definitions, LEXICON, Lexicon};
 use dataset::fold::{self, Facts, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
+use dataset::handover::{self, Kept, Scalars};
 use dataset::log::{Amendment, Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::{Dark, Kind, Stream, StreamDataset};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape};
 use replay_data::rows::{OperationCompletionRow, TableId};
-use widget_core::model::Cell;
+use widget_core::model::{Cell, Codec, CodecError, Reader, Writer};
 use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
 pub static OPERATIONS_LOG: Descriptor = Descriptor {
@@ -229,9 +230,48 @@ pub struct OperationsLog {
     live_ops: BTreeMap<u64, RawOp>,
     ops_complete: bool,
     comps_complete: bool,
-    open: HashMap<u64, OpEpisode>,
-    seen_completions: HashSet<u128>,
+    open: Kept<u64, OpEpisode>,
+    seen_completions: Kept<u128, ()>,
     next_id: u64,
+    told: Scalars,
+}
+
+const SCALARS: u8 = handover::OWN;
+const OPEN: u8 = handover::OWN + 1;
+const SEEN: u8 = handover::OWN + 2;
+
+fn small(r: &mut Reader<'_>) -> Result<i32, CodecError> {
+    i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)
+}
+
+fn put_episode(ep: &OpEpisode, w: &mut Writer) {
+    w.i64(i64::from(ep.born));
+    w.u64(ep.log_id);
+    w.i64(i64::from(ep.date));
+    for cell in [&ep.operation, &ep.art, &ep.owner, &ep.target, &ep.status, &ep.preparation, &ep.start_hour, &ep.duration_days, &ep.outcome] {
+        cell.encode(w);
+    }
+    w.bool(ep.completions_complete);
+    w.bool(ep.went_blind);
+}
+
+fn episode_of(r: &mut Reader<'_>) -> Result<OpEpisode, CodecError> {
+    let born = small(r)?;
+    let log_id = r.u64()?;
+    let date = small(r)?;
+    let [operation, art, owner, target, status, preparation, start_hour, duration_days, outcome] =
+        [Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?, Cell::decode(r)?];
+    let completions_complete = r.bool()?;
+    let went_blind = r.bool()?;
+    let mut ep = OpEpisode { born, log_id, date, operation, art, owner, target, status, preparation, start_hour, duration_days, outcome, completions_complete, went_blind, last_cells: Vec::new() };
+    ep.last_cells = ep.cells();
+    Ok(ep)
+}
+
+fn put_unit(_: &(), _: &mut Writer) {}
+
+fn unit_of(_: &mut Reader<'_>) -> Result<(), CodecError> {
+    Ok(())
 }
 
 impl OperationsLog {
@@ -249,10 +289,18 @@ impl OperationsLog {
             live_ops: BTreeMap::new(),
             ops_complete: false,
             comps_complete: false,
-            open: HashMap::new(),
-            seen_completions: HashSet::new(),
+            open: Kept::new(),
+            seen_completions: Kept::new(),
             next_id: 0,
+            told: Scalars::default(),
         }
+    }
+
+    fn scalars(&self) -> Vec<u8> {
+        handover::bytes(|w| {
+            w.u64(self.next_id);
+            w.bool(self.comps_complete);
+        })
     }
 
     fn reset(&mut self) {
@@ -262,9 +310,18 @@ impl OperationsLog {
         self.live_ops.clear();
         self.ops_complete = false;
         self.comps_complete = false;
+        for (_, ep) in self.open.iter() {
+            self.out.close(ep.born, ep.log_id);
+        }
         self.open.clear();
         self.seen_completions.clear();
         self.next_id = 0;
+    }
+
+    fn keep(&mut self, op_id: u64, ep: OpEpisode) {
+        if self.open.get(&op_id) != Some(&ep) {
+            self.open.insert(op_id, ep);
+        }
     }
 
     fn update_links(&mut self, links_in: &In<'_>) {
@@ -434,14 +491,15 @@ impl Stream for OperationsLog {
             self.comps_complete = false;
             let why = format!("Operations are not known at this hour: {}", ops.refusal(TableId::Operations));
             self.out.dark(Dark::Blind(Arc::from(why.as_str())));
-            let mut ids: Vec<u64> = self.open.keys().copied().collect();
-            ids.sort_unstable();
+            let ids: Vec<u64> = self.open.keys().copied().collect();
             for op_id in ids {
-                if let Some(ep) = self.open.get_mut(&op_id) {
+                if let Some(held) = self.open.get(&op_id) {
+                    let mut ep = held.clone();
                     ep.went_blind = true;
                     ep.completions_complete = false;
                     ep.status = Cell::Text(TextValue::NotRecorded(reason(&why)));
-                    Self::emit_if_changed(&mut self.out, ep);
+                    Self::emit_if_changed(&mut self.out, &mut ep);
+                    self.keep(op_id, ep);
                 }
             }
             return;
@@ -451,8 +509,11 @@ impl Stream for OperationsLog {
         let comps_complete = comps.complete();
         if !comps_complete {
             self.comps_complete = false;
-            for ep in self.open.values_mut() {
-                ep.completions_complete = false;
+            let ids: Vec<u64> = self.open.iter().filter(|(_, ep)| ep.completions_complete).map(|(&op_id, _)| op_id).collect();
+            for op_id in ids {
+                if let Some(ep) = self.open.get_mut(&op_id) {
+                    ep.completions_complete = false;
+                }
             }
         }
 
@@ -463,9 +524,10 @@ impl Stream for OperationsLog {
             comp_rows.sort_unstable_by_key(|&(_, key)| key);
             let [c_id, c_target, c_def, c_hour, c_bonus, c_detected, c_desc, c_desc_err] = self.comp_cols;
             for (slot, key) in comp_rows {
-                if !self.seen_completions.insert(key) {
+                if self.seen_completions.contains_key(&key) {
                     continue;
                 }
+                self.seen_completions.insert(key, ());
                 let owner_raw = Some((key >> 64) as u32);
                 let target_raw = comps.number(c_target, slot).and_then(|v| u32::try_from(v).ok());
                 let def_token = comps.number(c_def, slot).and_then(|v| u32::try_from(v).ok());
@@ -485,6 +547,7 @@ impl Stream for OperationsLog {
                     ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
                     ep.outcome = outcome;
                     Self::emit_if_changed(&mut self.out, &mut ep);
+                    self.out.close(ep.born, ep.log_id);
                     continue;
                 }
 
@@ -510,7 +573,7 @@ impl Stream for OperationsLog {
                     outcome,
                     Cell::Empty,
                 ];
-                self.out.born(Birth { id: log_id, index, cells, children: Vec::new() });
+                self.out.born_closed(Birth { id: log_id, index, cells, children: Vec::new() });
             }
         }
 
@@ -551,7 +614,8 @@ impl Stream for OperationsLog {
             };
             let (op_cell, art_cell) = self.resolve_operation(raw.def_token, &tokens);
 
-            if let Some(ep) = self.open.get_mut(&op_id) {
+            if let Some(held) = self.open.get(&op_id) {
+                let mut ep = held.clone();
                 if running && let Some(start) = raw.start_hour {
                     ep.date = start;
                 } else if raw.terminal {
@@ -564,9 +628,12 @@ impl Stream for OperationsLog {
                 ep.start_hour = start_cell;
                 ep.duration_days = duration_cell;
                 ep.went_blind = false;
-                Self::emit_if_changed(&mut self.out, ep);
+                Self::emit_if_changed(&mut self.out, &mut ep);
                 if raw.terminal {
                     self.open.remove(&op_id);
+                    self.out.close(ep.born, ep.log_id);
+                } else {
+                    self.keep(op_id, ep);
                 }
             } else {
                 let (owner_cell, owner_slot) = self.resolve_party(holding, Some(raw.owner));
@@ -603,6 +670,7 @@ impl Stream for OperationsLog {
         gone.sort_unstable();
         for op_id in gone {
             let Some(mut ep) = self.open.remove(&op_id) else { continue };
+            self.out.close(ep.born, ep.log_id);
             ep.date = at.hour;
             ep.preparation = Cell::Value(Value::NotApplicable(reason(NOT_PREPARING)));
             if ep.went_blind {
@@ -627,10 +695,44 @@ impl Stream for OperationsLog {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
+        self.open.settle();
+        self.seen_completions.settle();
         self.out.take(out)
     }
 
     fn seed(&mut self, out: &mut Vec<u8>) {
         self.out.seed(out)
+    }
+
+    fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        out(handover::key(SCALARS, 0), self.scalars().as_slice());
+        self.out.export(handover::LOG, out)
+            && self.open.export(OPEN, out, put_episode)
+            && self.seen_completions.export(SEEN, out, put_unit)
+    }
+
+    fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[SCALARS, handover::LOG, OPEN, SEEN])?;
+        let mut scalars = handover::of(records, SCALARS);
+        let (Some((0, bytes)), None) = (scalars.next(), scalars.next()) else {
+            return Err("the operations log's loose fields are not one record".to_owned());
+        };
+        (self.next_id, self.comps_complete) = handover::read("operations log's fields", bytes, |r| Ok((r.u64()?, r.bool()?)))?;
+        self.told.import();
+        self.out.import(handover::LOG, records)?;
+        self.open.import(OPEN, records, episode_of)?;
+        self.seen_completions.import(SEEN, records, unit_of)
+    }
+
+    fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let scalars = self.told.changed(handover::key(SCALARS, 0), self.scalars(), out);
+        let log = self.out.changed(handover::LOG, out);
+        let open = self.open.changed(OPEN, out, put_episode);
+        let seen = self.seen_completions.changed(SEEN, out, put_unit);
+        scalars && log && open && seen
+    }
+
+    fn closed(&mut self, out: &mut dyn FnMut(i32, u64)) {
+        self.out.closed(out)
     }
 }

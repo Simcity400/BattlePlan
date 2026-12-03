@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{self, Definitions, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::leader_career::{
@@ -190,8 +191,8 @@ fn trait_name(names: &Names, definitions: &Definitions, token: &str, tag: Option
     names.text(token)
 }
 
-const HEADER: u128 = 0;
-const LEADER_RECORD: u128 = 1 << 120;
+const HEADER: u128 = (handover::OWN as u128) << 120;
+const LEADER_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
 
 const PRIORS: [PriorLeaders; 7] = [
     PriorLeaders::BranchStart,
@@ -266,12 +267,6 @@ fn relink(index: &mut HashMap<u32, BTreeSet<u64>>, handle: u64, old: &[u32], new
     }
 }
 
-#[derive(Default)]
-struct Records {
-    reset: bool,
-    dirty: BTreeSet<u128>,
-}
-
 pub struct LeaderCareerFold {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -300,7 +295,7 @@ pub struct LeaderCareerFold {
     refused: bool,
     why: Option<String>,
     whole: bool,
-    records: Records,
+    records: BTreeSet<u128>,
 }
 
 impl LeaderCareerFold {
@@ -340,7 +335,7 @@ impl LeaderCareerFold {
             refused: false,
             why: None,
             whole: false,
-            records: Records { reset: true, dirty: BTreeSet::new() },
+            records: BTreeSet::new(),
         }
     }
 
@@ -421,7 +416,14 @@ impl LeaderCareerFold {
             None => self.service_starts.remove(&handle),
         };
         if was != start {
-            self.records.dirty.insert(LEADER_RECORD | u128::from(handle));
+            self.records.insert(LEADER_RECORD | u128::from(handle));
+        }
+    }
+
+    fn forget_starts(&mut self) {
+        let handles: Vec<u64> = self.service_starts.keys().copied().collect();
+        for handle in handles {
+            self.set_start(handle, None);
         }
     }
 
@@ -461,7 +463,7 @@ impl LeaderCareerFold {
     fn set_prior(&mut self, prior: PriorLeaders) {
         if self.prior != prior {
             self.prior = prior;
-            self.records.dirty.insert(HEADER);
+            self.records.insert(HEADER);
         }
     }
 
@@ -485,7 +487,7 @@ impl LeaderCareerFold {
             }
             if self.trait_dates.insert(date_key, next) != Some(next) {
                 dirty.insert(leader);
-                self.records.dirty.insert(LEADER_RECORD | u128::from(leader));
+                self.records.insert(LEADER_RECORD | u128::from(leader));
             }
         }
     }
@@ -693,7 +695,7 @@ impl LeaderCareerFold {
         self.refused = true;
         if self.why.as_deref() != Some(why) {
             self.why = Some(why.to_owned());
-            self.records.dirty.insert(HEADER);
+            self.records.insert(HEADER);
         }
     }
 
@@ -814,10 +816,7 @@ impl Fold for LeaderCareerFold {
             self.set_prior(PriorLeaders::Complete);
         } else {
             self.set_prior(prior_from_refusal(&leaders.refusal(TableId::UnitLeaders)));
-            if !self.service_starts.is_empty() {
-                self.service_starts.clear();
-                self.records.reset = true;
-            }
+            self.forget_starts();
             self.forget_leaders();
         }
 
@@ -926,7 +925,7 @@ impl Fold for LeaderCareerFold {
             self.shown.refuse(None);
             self.refused = false;
             self.why = None;
-            self.records.dirty.insert(HEADER);
+            self.records.insert(HEADER);
         }
         if all {
             dirty.extend(self.leaders.keys().copied());
@@ -948,12 +947,11 @@ impl Fold for LeaderCareerFold {
 
     fn gap(&mut self, why: &str) {
         self.set_prior(PriorLeaders::Gap);
-        self.service_starts.clear();
+        self.forget_starts();
         self.forget_leaders();
         self.traits.clear();
         self.training.clear();
         self.lexicon.forget();
-        self.records.reset = true;
         self.refuse(why);
     }
 
@@ -978,6 +976,9 @@ impl Fold for LeaderCareerFold {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.shown.export(handover::SHOWN, out) {
+            return false;
+        }
         out(HEADER, &self.header());
         let handles: BTreeSet<u64> = self.service_starts.keys().copied().chain(self.trait_dates.keys().map(|&(handle, _)| handle)).collect();
         for handle in handles {
@@ -989,20 +990,30 @@ impl Fold for LeaderCareerFold {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        for (key, bytes) in records {
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1])?;
+        self.shown.import(handover::SHOWN, records)?;
+        let ids: Vec<(u64, u8, u32)> = self.shown.ids().collect();
+        for (handle, kind, ordinal) in ids {
+            match kind {
+                1 => self.listed_traits.entry(handle).or_default().push(ordinal),
+                2 => self.listed_training.entry(handle).or_default().push(ordinal),
+                _ => {}
+            }
+        }
+        for (key, bytes) in records.iter().filter(|(key, _)| handover::part(*key) != handover::SHOWN) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.whole = true;
-        self.records = Records::default();
+        self.records.clear();
         Ok(())
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        if std::mem::take(&mut self.records.reset) {
-            self.records.dirty.clear();
+        let records = std::mem::take(&mut self.records);
+        if !self.shown.changed(handover::SHOWN, out) {
             return false;
         }
-        for key in std::mem::take(&mut self.records.dirty) {
+        for key in records {
             let bytes = if key == HEADER { Some(self.header()) } else { self.leader_bytes(key as u64) };
             out(key, bytes.as_deref());
         }
