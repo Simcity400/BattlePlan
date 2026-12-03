@@ -42,7 +42,7 @@ pub fn column_kind(kind: Held) -> ColumnKind {
     ColumnKind::of(row_kind(kind))
 }
 
-pub fn table_spec(table: recording_format::TableId, kinds: &[Held], shape: Shape, refresh: Refresh, mode: CaptureMode, summarised: &[u16]) -> TableSpec {
+pub fn table_spec(table: recording_format::TableId, kinds: &[Held], shape: Shape, refresh: Refresh, mode: CaptureMode) -> TableSpec {
     if shape == Shape::Log {
         let fields: Vec<ColumnKind> = kinds.iter().map(|&kind| column_kind(kind)).collect();
         return TableSpec::log(table, &fields).captured(capture(mode));
@@ -53,17 +53,7 @@ pub fn table_spec(table: recording_format::TableId, kinds: &[Held], shape: Shape
         Refresh::Hourly | Refresh::Sliced => Class::Hourly,
     };
     let fields: Vec<(ColumnKind, Class)> = kinds.iter().map(|&kind| (column_kind(kind), class)).collect();
-    let optional: Vec<u16> = kinds
-        .iter()
-        .enumerate()
-        .filter(|&(_, &kind)| matches!(kind, Held::OptionalI32 | Held::OptionalU32 | Held::OptionalI64 | Held::OptionalU64) && column_kind(kind) == ColumnKind::Number)
-        .map(|(at, _)| at as u16)
-        .collect();
-    let mut wanted: Vec<u16> =
-        summarised.iter().copied().filter(|&field| kinds.get(usize::from(field)).is_some_and(|&kind| column_kind(kind) == ColumnKind::Number)).collect();
-    wanted.sort_unstable();
-    wanted.dedup();
-    TableSpec::state(table, refresh, true, &fields).captured(capture(mode)).optional(&optional).summarise(&wanted)
+    TableSpec::state(table, refresh, true, &fields).captured(capture(mode))
 }
 
 fn held(kind: Kind) -> Held {
@@ -92,14 +82,13 @@ pub fn store_kinds() -> Vec<Vec<Held>> {
     TableId::ALL.into_iter().map(|table| table.schema().iter().map(|&kind| held(kind)).collect()).collect()
 }
 
-pub fn recorded_tables(mode: CaptureMode, summarised: &[(usize, Vec<u16>)]) -> Vec<Recorded> {
+pub fn recorded_tables(mode: CaptureMode) -> Vec<Recorded> {
     TableId::ALL
         .into_iter()
         .map(|table| {
             let kinds: Vec<Held> = table.schema().iter().map(|&kind| held(kind)).collect();
-            let fields = summarised.iter().find(|(at, _)| *at == table.index()).map_or(&[][..], |(_, fields)| fields.as_slice());
             let refresh = Refresh::of(replay_data::cadence::cadence(table));
-            let spec = table_spec(table.into(), &kinds, recording_format::tables::shape(table), refresh, mode, fields);
+            let spec = table_spec(table.into(), &kinds, recording_format::tables::shape(table), refresh, mode);
             Recorded { store: table.index(), spec }
         })
         .collect()

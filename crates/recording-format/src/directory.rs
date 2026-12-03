@@ -62,8 +62,6 @@ pub struct ColumnSpec {
     pub field: Field,
     pub kind: ColumnKind,
     pub class: Class,
-    pub summarised: bool,
-    pub optional: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -86,16 +84,14 @@ pub struct TableSpec {
 
 impl TableSpec {
     pub fn state(table: TableId, refresh: Refresh, truncatable: bool, fields: &[(ColumnKind, Class)]) -> TableSpec {
-        let mut columns = vec![ColumnSpec { field: Field::Alive, kind: ColumnKind::Number, class: Class::Rare, summarised: false, optional: false }];
+        let mut columns = vec![ColumnSpec { field: Field::Alive, kind: ColumnKind::Number, class: Class::Rare }];
         if truncatable {
-            columns.push(ColumnSpec { field: Field::Read, kind: ColumnKind::Number, class: Class::Hourly, summarised: false, optional: false });
+            columns.push(ColumnSpec { field: Field::Read, kind: ColumnKind::Number, class: Class::Hourly });
         }
         columns.extend(fields.iter().enumerate().map(|(at, &(kind, class))| ColumnSpec {
             field: Field::Value(u16::try_from(at).unwrap_or(u16::MAX)),
             kind,
             class,
-            summarised: false,
-            optional: false,
         }));
         TableSpec { table, shape: Shape::State, order: Order::Birth, refresh, truncatable, capture: Capture::Full, owner: None, columns }
     }
@@ -104,7 +100,7 @@ impl TableSpec {
         let columns = fields
             .iter()
             .enumerate()
-            .map(|(at, &kind)| ColumnSpec { field: Field::Value(u16::try_from(at).unwrap_or(u16::MAX)), kind, class: Class::Rare, summarised: false, optional: false })
+            .map(|(at, &kind)| ColumnSpec { field: Field::Value(u16::try_from(at).unwrap_or(u16::MAX)), kind, class: Class::Rare })
             .collect();
         TableSpec { table, shape: Shape::Log, order: Order::Birth, refresh: Refresh::Hourly, truncatable: false, capture: Capture::Full, owner: None, columns }
     }
@@ -123,29 +119,6 @@ impl TableSpec {
         assert!(self.column(Field::Value(field)).is_some_and(|at| self.columns[at].kind == ColumnKind::Number), "an owner field is a declared number field");
         self.owner = Some(field);
         self
-    }
-
-    pub fn summarise(mut self, fields: &[u16]) -> TableSpec {
-        assert!(self.shape == Shape::State, "only a state table keeps chart summaries");
-        for &field in fields {
-            let at = self.column(Field::Value(field)).unwrap_or_else(|| panic!("field {field} is not declared"));
-            assert!(self.columns[at].kind == ColumnKind::Number, "only a number field keeps chart summaries");
-            self.columns[at].summarised = true;
-        }
-        self
-    }
-
-    pub fn optional(mut self, fields: &[u16]) -> TableSpec {
-        for &field in fields {
-            let at = self.column(Field::Value(field)).unwrap_or_else(|| panic!("field {field} is not declared"));
-            assert!(self.columns[at].kind == ColumnKind::Number, "an optional field is a number field");
-            self.columns[at].optional = true;
-        }
-        self
-    }
-
-    pub fn summarised(&self) -> Vec<u32> {
-        self.columns.iter().enumerate().filter(|(_, column)| column.summarised).map(|(at, _)| at as u32).collect()
     }
 
     pub fn column(&self, field: Field) -> Option<usize> {
@@ -201,7 +174,6 @@ impl TableSpec {
             }
             out.u8(column.kind.tag());
             out.u8(column.class.tag());
-            out.u8(u8::from(column.summarised) | (u8::from(column.optional) << 1));
         }
     }
 
@@ -248,11 +220,7 @@ impl TableSpec {
             };
             let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| bad("names an unknown column kind"))?;
             let class = Class::from_tag(bytes.u8()?).ok_or_else(|| bad("names an unknown column class"))?;
-            let flags = bytes.u8()?;
-            if flags > 3 {
-                return Err(bad("names unknown column flags"));
-            }
-            columns.push(ColumnSpec { field, kind, class, summarised: flags & 1 != 0, optional: flags & 2 != 0 });
+            columns.push(ColumnSpec { field, kind, class });
         }
         Ok(TableSpec { table, shape, order, refresh, truncatable, capture, owner, columns })
     }
@@ -392,53 +360,11 @@ pub struct TableDir {
     pub columns: Vec<ColumnDir>,
     pub log_blocks: Vec<LogBlockEntry>,
     pub amendments: Vec<AmendEntry>,
-    pub summaries: Vec<SummaryEntry>,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SummaryEntry {
-    pub level: u8,
-    pub first: Hour,
-    pub last: Hour,
-    pub buckets: u32,
-    pub extent: Extent,
-}
-
-fn write_summary(out: &mut Out, entry: &SummaryEntry) {
-    out.u8(entry.level);
-    out.zigzag(i64::from(entry.first));
-    out.varint((entry.last - entry.first) as u64);
-    out.varint(u64::from(entry.buckets));
-    entry.extent.write(out);
-}
-
-fn read_summary(bytes: &mut Bytes<'_>) -> Result<SummaryEntry, Refused> {
-    let level = bytes.u8()?;
-    let first = bytes.hour()?;
-    let last = after_span(bytes, first, "a summary entry")?;
-    Ok(SummaryEntry { level, first, last, buckets: bytes.varint_u32()?, extent: Extent::read(bytes)? })
-}
-
-fn write_summaries(out: &mut Out, entries: &[SummaryEntry]) {
-    out.varint(entries.len() as u64);
-    for entry in entries {
-        write_summary(out, entry);
-    }
-}
-
-fn read_summaries(bytes: &mut Bytes<'_>) -> Result<Vec<SummaryEntry>, Refused> {
-    let count = bytes.count()?;
-    let mut entries = Vec::with_capacity(count.min(bytes.remaining()));
-    for _ in 0..count {
-        entries.push(read_summary(bytes)?);
-    }
-    Ok(entries)
-}
-
 impl TableDir {
     pub fn new(spec: TableSpec) -> TableDir {
         let columns = vec![ColumnDir::default(); spec.columns.len()];
-        TableDir { spec, keys: 0, key_blocks: Vec::new(), standings: Standings::default(), columns, log_blocks: Vec::new(), amendments: Vec::new(), summaries: Vec::new() }
+        TableDir { spec, keys: 0, key_blocks: Vec::new(), standings: Standings::default(), columns, log_blocks: Vec::new(), amendments: Vec::new() }
     }
 
     pub fn rows(&self) -> u64 {
@@ -665,7 +591,6 @@ impl RunDir {
             for amend in &table.amendments {
                 write_amend(&mut out, amend);
             }
-            write_summaries(&mut out, &table.summaries);
         }
         section(SectionKind::RunDirectory, &out.bytes)
     }
@@ -710,7 +635,6 @@ impl RunDir {
             for _ in 0..amends {
                 table.amendments.push(read_amend(&mut bytes)?);
             }
-            table.summaries = read_summaries(&mut bytes)?;
             tables.push(table);
         }
         bytes.finish("a run directory")?;
@@ -756,7 +680,6 @@ impl RunDir {
             }
             table.log_blocks.extend(delta.log_blocks.iter().copied());
             table.amendments.extend(delta.amendments.iter().copied());
-            table.summaries.extend(delta.summaries.iter().copied());
         }
         self.extend_open(self.through);
         Ok(())
@@ -787,7 +710,6 @@ pub struct TableDelta {
     pub years: Vec<(u32, u32, Extent)>,
     pub log_blocks: Vec<LogBlockEntry>,
     pub amendments: Vec<AmendEntry>,
-    pub summaries: Vec<SummaryEntry>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -857,7 +779,6 @@ impl DirectoryPage {
             for amend in &delta.amendments {
                 write_amend(&mut out, amend);
             }
-            write_summaries(&mut out, &delta.summaries);
         }
         section(SectionKind::DirectoryPage, &out.bytes)
     }
@@ -919,8 +840,7 @@ impl DirectoryPage {
             for _ in 0..count {
                 amendments.push(read_amend(&mut bytes)?);
             }
-            let summaries = read_summaries(&mut bytes)?;
-            tables.push(TableDelta { table, spec, keys, key_blocks, standings, epochs, continued, years, log_blocks, amendments, summaries });
+            tables.push(TableDelta { table, spec, keys, key_blocks, standings, epochs, continued, years, log_blocks, amendments });
         }
         bytes.finish("a directory page")?;
         Ok(DirectoryPage { previous, through, finished, lexicon, tables })

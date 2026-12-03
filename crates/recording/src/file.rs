@@ -10,7 +10,7 @@ use recording_format::{Birth, ColumnKind, FACT_TABLE, FormDecl, FormKind, LogBlo
 use crate::facts::{FactPack, Pack};
 use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, VALUE, Words};
 use crate::source::{
-    Amendment, Chunks, Cursor, Epoch, EpochEntry, Lexicon, LogRows, Mark, Marks, Parent, RunInfo, Segment, Source, SummaryBlock, SummaryEntry, TableInfo, YearPage, capture_of, kind_of,
+    Amendment, Chunks, Cursor, Epoch, EpochEntry, Lexicon, LogRows, Mark, Marks, Parent, RunInfo, Segment, Source, TableInfo, YearPage, capture_of, kind_of,
 };
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, FormId, Hour, Key, Kind, LogRow, NONE_REASON, Refused, Revision, RunId, Standing, TableId};
 use recording_format::marks::{READ, READS, WHOLE};
@@ -105,8 +105,6 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
                 Some(FormKind::Totals) => (0..kinds.len() as u16).filter(|column| column % 2 == 0).collect(),
                 _ => Vec::new(),
             };
-            let mut summaries = table.summaries.clone();
-            summaries.sort_by_key(|entry| (entry.level, entry.first));
             TableInfo {
                 table: table.spec.table,
                 title: title(table.spec.table, forms),
@@ -120,7 +118,6 @@ fn run_info(dir: &RunDir, lexicon: &recording_format::Lexicon, forms: &[FormDecl
                 added,
                 refresh: table.spec.refresh,
                 standing: table.standings.runs().iter().map(|&(hour, held)| (hour, standing(held, lexicon))).collect(),
-                summaries,
                 years: table.columns.iter().map(|column| column.years.len() as u32).max().unwrap_or(0).max(last_year),
                 refused: changed(table),
             }
@@ -681,11 +678,6 @@ impl Source for File {
             Bound::Inside(at) => decoded.iter().find(|rows| rows.first_row == held.log_blocks[at].first_row).map_or(held.log_blocks[at].first_row, |rows| bound_in(rows, if through { *hours.end() } else { *hours.start() }, through)),
         });
         Ok(low..high.max(low))
-    }
-
-    fn summary(&self, run: RunId, table: TableId, entry: &SummaryEntry) -> io::Result<SummaryBlock> {
-        let _ = (run, table);
-        Ok(self.file.summary(entry)?)
     }
 
     fn marks(&self, run: RunId) -> io::Result<Option<Marks>> {

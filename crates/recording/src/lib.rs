@@ -21,7 +21,6 @@ mod rows;
 mod scan;
 pub mod source;
 mod threads;
-mod window;
 
 #[cfg(test)]
 mod tests;
@@ -31,7 +30,6 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub use facts::{FACT_TABLE, Fact, FactPack, FactTable, Facts, Pack};
-pub use recording_format::{Summary, Values};
 pub use dataset::live::{At, Frontier, Gap, Generation, LineId, Place, Reason, Revision, Standing};
 pub use recording_format::{ReadAt, RecordingFile, census};
 pub use replay_columnar::state::Kind;
@@ -371,27 +369,4 @@ pub struct StandingRun {
 pub struct Standings {
     pub table: TableId,
     pub runs: Vec<StandingRun>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Bucket {
-    pub first: Hour,
-    pub last: Hour,
-    pub summary: Summary,
-    pub gap: u32,
-    pub beyond: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Buckets {
-    pub keys: Vec<Key>,
-    pub buckets: u32,
-    pub per_bucket: Vec<Bucket>,
-}
-
-impl Buckets {
-    pub fn of_key(&self, index: usize) -> &[Bucket] {
-        let width = self.buckets as usize;
-        self.per_bucket.get(index * width..(index + 1) * width).unwrap_or(&[])
-    }
 }
