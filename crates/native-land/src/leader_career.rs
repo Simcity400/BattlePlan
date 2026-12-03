@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{self, Definitions, Lexicon};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover;
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
 use game_model::leader_career::{
@@ -190,8 +191,8 @@ fn trait_name(names: &Names, definitions: &Definitions, token: &str, tag: Option
     names.text(token)
 }
 
-const HEADER: u128 = 0;
-const LEADER_RECORD: u128 = 1 << 120;
+const HEADER: u128 = (handover::OWN as u128) << 120;
+const LEADER_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
 
 const PRIORS: [PriorLeaders; 7] = [
     PriorLeaders::BranchStart,
@@ -978,6 +979,9 @@ impl Fold for LeaderCareerFold {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.shown.export(handover::SHOWN, out) {
+            return false;
+        }
         out(HEADER, &self.header());
         let handles: BTreeSet<u64> = self.service_starts.keys().copied().chain(self.trait_dates.keys().map(|&(handle, _)| handle)).collect();
         for handle in handles {
@@ -989,7 +993,17 @@ impl Fold for LeaderCareerFold {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        for (key, bytes) in records {
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1])?;
+        self.shown.import(handover::SHOWN, records)?;
+        let ids: Vec<(u64, u8, u32)> = self.shown.ids().collect();
+        for (handle, kind, ordinal) in ids {
+            match kind {
+                1 => self.listed_traits.entry(handle).or_default().push(ordinal),
+                2 => self.listed_training.entry(handle).or_default().push(ordinal),
+                _ => {}
+            }
+        }
+        for (key, bytes) in records.iter().filter(|(key, _)| handover::part(*key) != handover::SHOWN) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.whole = true;
@@ -998,6 +1012,7 @@ impl Fold for LeaderCareerFold {
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
@@ -1006,6 +1021,6 @@ impl Fold for LeaderCareerFold {
             let bytes = if key == HEADER { Some(self.header()) } else { self.leader_bytes(key as u64) };
             out(key, bytes.as_deref());
         }
-        true
+        shown
     }
 }

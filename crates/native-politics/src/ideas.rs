@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery, NOT_OPENED};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holding, Hour, In, Input, Seed, Stored};
+use dataset::handover;
 use dataset::rows::{Population, reason};
 use dataset::stream::Dark;
 use dataset::stream_out::HistoryOut;
@@ -747,8 +748,8 @@ struct Holdings {
     before: bool,
 }
 
-const HEADER: u128 = 0;
-const SINCE_RECORD: u128 = 1 << 120;
+const HEADER: u128 = (handover::OWN as u128) << 120;
+const SINCE_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
 
 fn since_key(id: u32, idea: u32) -> u128 {
     SINCE_RECORD | u128::from(id) << 32 | u128::from(idea)
@@ -1309,7 +1310,7 @@ impl Fold for IdeaTable {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
-        if self.mode == Mode::Names {
+        if self.mode == Mode::Names || !self.shown_held.export(handover::SHOWN, out) {
             return false;
         }
         out(HEADER, &self.header());
@@ -1328,7 +1329,13 @@ impl Fold for IdeaTable {
         if self.mode == Mode::Names {
             return Err("politics.idea-names keeps no state it can hand over".to_owned());
         }
-        for (key, bytes) in records {
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1])?;
+        self.shown_held.import(handover::SHOWN, records)?;
+        let ids: Vec<(u32, u32)> = self.shown_held.ids().collect();
+        for (slot, idea) in ids {
+            self.rows.entry(slot).or_default().insert(idea);
+        }
+        for (key, bytes) in records.iter().filter(|(key, _)| handover::part(*key) != handover::SHOWN) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.records = Records::default();
@@ -1336,7 +1343,12 @@ impl Fold for IdeaTable {
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
-        if self.mode == Mode::Names || std::mem::take(&mut self.records.reset) {
+        if self.mode == Mode::Names {
+            self.records.dirty.clear();
+            return false;
+        }
+        let shown = self.shown_held.changed(handover::SHOWN, out);
+        if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
         }
@@ -1344,7 +1356,7 @@ impl Fold for IdeaTable {
             let bytes = if key == HEADER { Some(self.header()) } else { self.since_bytes((key >> 32) as u32, key as u32) };
             out(key, bytes.as_deref());
         }
-        true
+        shown
     }
 }
 
