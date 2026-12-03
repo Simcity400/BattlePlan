@@ -36,6 +36,7 @@ setup = ["rust", "apt"]
 [platform.linux]
 roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-harness", "app-shell", "app-state", "bake", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update-linux", "bake-app"]
 exclude = ["app-update"]
+cfg = ['target_family = "unix"', 'target_os = "linux"']
 
 [[job]]
 name = "machine-paths"
@@ -356,3 +357,19 @@ report = "target/nextest/hosted/junit.xml"
 shards = 2
 warm = ["cargo", "test", "--profile", "ci", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml", "tools/linux-setup.sh"]
+
+[[job]]
+name = "rust-linux-clippy"
+group = "rust-linux"
+tier = "check"
+kind = "crates"
+toolchain = "rust"
+platform = "linux"
+base = true
+dependents = false
+shared = ["tools/check-clippy.py"]
+command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
+ci-only = true
+shards = 1
+warm = ["cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
+widen = ["tools/linux-setup.sh"]

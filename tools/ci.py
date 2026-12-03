@@ -199,7 +199,8 @@ def load_pipeline(text):
     tiers = list(data["tiers"])
     toolchains = {name: tuple(table.get("files", ())) for name, table in data["toolchain"].items()}
     groups = dict(data.get("group", {}))
-    platforms = {name: {"roots": tuple(table.get("roots", ())), "exclude": tuple(table.get("exclude", ()))}
+    platforms = {name: {"roots": tuple(table.get("roots", ())), "exclude": tuple(table.get("exclude", ())),
+                        "cfg": platform_facts(name, table.get("cfg", ()))}
                  for name, table in data.get("platform", {}).items()}
     jobs = []
     for table in data["job"]:
@@ -239,6 +240,113 @@ def load_pipeline(text):
     return Pipeline(tiers, toolchains, jobs, groups, tuple(data.get("pipeline", {}).get("implementation", ())), frame, platforms)
 
 
+CFG_TOKEN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*|"[^"]*"|[(),=]|\S')
+FAMILIES = ("unix", "windows")
+
+
+def parse_target(target):
+    """A manifest's `[target.<target>]` key as a tree of ("all" | "any", [trees]), ("not", tree)
+    and ("fact", key, value) leaves, `unix` and `windows` short for target_family and another bare
+    word its own key with no value; None when it is not a `cfg(..)` of those."""
+    tokens, at = CFG_TOKEN.findall(target), 0
+
+    def take(expected=None):
+        nonlocal at
+        token = tokens[at]
+        if expected is not None and token != expected:
+            raise ValueError(token)
+        at += 1
+        return token
+
+    def tree():
+        word = take()
+        if not re.fullmatch(r"[A-Za-z_]\w*", word):
+            raise ValueError(word)
+        if word in ("all", "any", "not") and tokens[at] == "(":
+            take("(")
+            items = []
+            while tokens[at] != ")":
+                items.append(tree())
+                if tokens[at] != ")":
+                    take(",")
+            take(")")
+            if word == "not" and len(items) != 1:
+                raise ValueError(word)
+            return ("not", items[0]) if word == "not" else (word, items)
+        if tokens[at] == "=":
+            take("=")
+            value = take()
+            if not value.startswith('"'):
+                raise ValueError(value)
+            return ("fact", word, value[1:-1])
+        return ("fact", "target_family", word) if word in FAMILIES else ("fact", word, None)
+
+    try:
+        take("cfg")
+        take("(")
+        found = tree()
+        take(")")
+    except (IndexError, ValueError):
+        return None
+    return found if at == len(tokens) else None
+
+
+def platform_facts(name, facts):
+    """A platform's `cfg` facts as sorted (key, value) pairs, each written `key = "value"`, or
+    `unix` or `windows`; a fact that is neither is refused by name."""
+    pairs = []
+    for fact in facts:
+        found = parse_target(f"cfg({fact})") if isinstance(fact, str) else None
+        if found is None or found[0] != "fact" or found[2] is None:
+            raise SystemExit(f"tools/ci.toml: platform {name}: cfg fact {fact!r} is not `key = \"value\"`, `unix` or `windows`")
+        pairs.append(found[1:])
+    return tuple(sorted(set(pairs)))
+
+
+def target_holds(tree, facts):
+    """Whether a parsed target holds on a platform with these (key, value) facts; None when it names
+    a key the facts do not settle."""
+    kind = tree[0]
+    if kind == "fact":
+        settled = {key for key, _ in facts}
+        return (tree[1], tree[2]) in facts if tree[1] in settled else None
+    if kind == "not":
+        held = target_holds(tree[1], facts)
+        return None if held is None else not held
+    held = [target_holds(item, facts) for item in tree[1]]
+    if None in held:
+        return None
+    return all(held) if kind == "all" else any(held)
+
+
+def platform_graph(crates, platform):
+    """The workspace as a platform builds it: each crate's edges from a `[target.<target>]` table
+    only where its `cfg` holds by the platform's facts, refused by name where they cannot tell."""
+    facts, held = set(platform["cfg"]), {}
+
+    def holds(name, target):
+        if target not in held:
+            tree = parse_target(target)
+            held[target] = None if tree is None else target_holds(tree, facts)
+        if held[target] is None:
+            settled = ", ".join(sorted({key for key, _ in facts})) or "none"
+            raise SystemExit(f"tools/ci.toml: a platform's cfg facts cannot tell whether crate {name}'s [target.'{target}'] "
+                             f"holds there: plan it on a cfg(..) of the keys they settle ({settled}), or settle its key")
+        return held[target]
+
+    graph = {}
+    for name, crate in crates.items():
+        live = {(dep, library) for target, dep, library in crate.edges if not target or holds(name, target)}
+        graph[name] = replace(crate, deps=frozenset(dep for dep, _ in live),
+                              libraries=frozenset(dep for dep, library in live if library)) if crate.edges else crate
+    return graph
+
+
+def job_graph(crates, pipeline, job):
+    """The workspace as a job builds it: as its platform does, for a platform job."""
+    return platform_graph(crates, pipeline.platforms[job.platform]) if job.platform and crates else crates
+
+
 def glob_pattern(pattern):
     """A regex for a path glob: `**` crosses folders, `*` and `?` stay within one."""
     out, at = [], 0
@@ -268,13 +376,15 @@ class Crate:
     folder: str
     deps: frozenset
     libraries: frozenset = frozenset()
+    edges: frozenset = frozenset()
 
 
 def crates_from_manifests(root):
     """Each workspace member's folder, relative to `root`, the members it depends on through a path
     dependency of any kind or target, and those its library itself builds on (normal and build
     dependencies, not dev ones), read from the manifests themselves so that planning needs no Rust
-    toolchain; None when the root manifest cannot be read. The dev-dependencies that
+    toolchain; None when the root manifest cannot be read. Its edges keep, each as (target, member,
+    library), the `[target.<target>]` table they came from ("" for none), for platform_graph. The dev-dependencies that
     `tools/check-feature-unification.py` generates under its `cfg(all(..))` tables are not edges, bar `test-unify`
     which they alone reach: the rest only set features on crates the member's tests already build
     through its own dependencies."""
@@ -301,24 +411,24 @@ def crates_from_manifests(root):
     names = {folder: data["package"]["name"] for folder, (_, data) in members.items()}
     crates = {}
     for folder, (path, data) in members.items():
-        sections = [(kind, data.get(kind, {})) for kind in ("dependencies", "dev-dependencies", "build-dependencies")]
+        sections = [("", kind, data.get(kind, {})) for kind in ("dependencies", "dev-dependencies", "build-dependencies")]
         for platform, target in data.get("target", {}).items():
             for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
                 table = target.get(kind, {})
                 pinned = platform in UNIFIED and kind == "dev-dependencies"
-                sections.append((kind, {name: spec for name, spec in table.items() if name == UNIFY} if pinned else table))
-        deps, libraries = set(), set()
-        for kind, section in sections:
+                sections.append((platform, kind, {name: spec for name, spec in table.items() if name == UNIFY} if pinned else table))
+        edges = set()
+        for platform, kind, section in sections:
             for name, spec in section.items():
                 if not isinstance(spec, dict):
                     continue
                 found = shared.get(name) if spec.get("workspace") else path / spec["path"] if "path" in spec else None
                 if found is not None:
-                    deps.add(names.get(key(found)))
-                    if kind != "dev-dependencies":
-                        libraries.add(names.get(key(found)))
+                    edges.add((platform, names.get(key(found)), kind != "dev-dependencies"))
         name = names[folder]
-        crates[name] = Crate(name, path.relative_to(root).as_posix(), frozenset(deps - {None, name}), frozenset(libraries - {None, name}))
+        edges = frozenset(edge for edge in edges if edge[1] not in (None, name))
+        crates[name] = Crate(name, path.relative_to(root).as_posix(), frozenset(dep for _, dep, _ in edges),
+                             frozenset(dep for _, dep, library in edges if library), edges)
     return crates
 
 
@@ -356,7 +466,8 @@ def test_reach(crates, names):
 def platform_crates(crates, platform):
     """The crates whose tests build on a platform: those the libraries of its `roots` (crate-name
     globs) build on, less every crate whose library builds on an `exclude`d one, and less every
-    crate whose tests build on something outside what is left."""
+    crate whose tests build on something outside what is left, all as the platform builds them."""
+    crates = platform_graph(crates, platform)
     named = lambda patterns: {name for name in crates if matcher(patterns)(name)}
     excluded = dependents_closure(crates, named(platform["exclude"]))
     built = library_reach(crates, named(platform["roots"]) - excluded) - excluded
@@ -547,12 +658,12 @@ def decide_crates(job, ctx):
     every crate whose tests use one of those; the workspace when the change is wide, or on a run
     of everything; and the crates it takes that a pull request's scope leaves out. The crates a
     restored cache must rebuild are dirty: every crate when a toolchain file changed, or the
-    changed crates and those above them."""
+    changed crates and those above them. A platform job reads the workspace as its platform builds it."""
     wide = widened(ctx, job)
     if ctx.crates is None:
         rust = wide or ctx.everything or any(path.startswith("crates/") for path in ctx.changed)
         return Decision(job, "not run", "the Cargo manifests could not be read") if rust else Decision(job, "skipped", "no crate changed since the base")
-    crates = ctx.crates
+    crates = job_graph(ctx.crates, ctx.pipeline, job)
     owner = crate_owner(crates)
     changed = {owner(path) for path in ctx.changed} - {None}
     dependents = {crate.name for crate in crates.values() if crate.deps & changed} if job.dependents else set()
@@ -929,7 +1040,7 @@ def matrix_legs(pipeline, decisions, crates, table):
     for decision in decisions:
         if decision.state != "run":
             continue
-        split = shards(decision, crates, table)
+        split = shards(decision, job_graph(crates, pipeline, decision.job), table)
         if not split:
             groups.setdefault(decision.job.group, []).append(decision.job.name)
             continue
@@ -965,12 +1076,12 @@ def changes(args):
     return 0
 
 
-def take_shard(decisions, shard, crates, table):
+def take_shard(pipeline, decisions, shard, crates, table):
     sharded = [d for d in decisions if d.state == "run" and d.job.shards]
     if len(sharded) != 1:
         return decisions, [Outcome(shard, "fail", f"shard {shard} names {len(sharded)} sharded jobs to run, not one")]
     decision = sharded[0]
-    split = shards(decision, crates, table)
+    split = shards(decision, job_graph(crates, pipeline, decision.job), table)
     if shard not in split:
         return decisions, [Outcome(decision.job.name, "fail", f"planned as shard {shard}, but this runner splits the job "
                                    f"otherwise ({', '.join(split) or 'no shards'})")]
@@ -996,7 +1107,7 @@ def job_group(args):
     decisions = [d for d in decisions if d.job.name in planned]
     outcomes = unplanned_outcomes(planned, decisions)
     if args.shard:
-        decisions, refused = take_shard(decisions, args.shard, ctx.crates, committed_weights())
+        decisions, refused = take_shard(ctx.pipeline, decisions, args.shard, ctx.crates, committed_weights())
         if refused:
             return report(outcomes + refused, f"group {args.group} shard {args.shard}")
     runner = Runner(Path(tempfile.mkdtemp(prefix="ci-")), values, ctx.crates)
