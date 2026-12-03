@@ -4,6 +4,7 @@ use std::sync::Arc;
 use dataset::definitions::Definitions;
 use dataset::designs::{self, Designs};
 use dataset::fold::{self, Country, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
+use dataset::handover;
 use dataset::parts::{self, Row};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, ParamSpec, Shape, Shown, State};
@@ -425,9 +426,9 @@ fn table_columns() -> Vec<Column> {
 type Pair = (u32, u32);
 
 const EVERY: u32 = u32::MAX;
-const HEADER: u128 = 0;
-const COVERAGE_RECORD: u128 = 1 << 120;
-const SHIP_RECORD: u128 = 2 << 120;
+const HEADER: u128 = (handover::OWN as u128) << 120;
+const COVERAGE_RECORD: u128 = (handover::OWN as u128 + 1) << 120;
+const SHIP_RECORD: u128 = (handover::OWN as u128 + 2) << 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ShipEntry {
@@ -1360,6 +1361,9 @@ impl Fold for Losses {
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
+        if !self.shown.export(handover::SHOWN, out) {
+            return false;
+        }
         out(HEADER, &self.header());
         for (&pair, coverage) in &self.country_cov {
             out(COVERAGE_RECORD | u128::from(pair.0) << 32 | u128::from(pair.1), &Self::coverage_bytes(coverage));
@@ -1373,8 +1377,10 @@ impl Fold for Losses {
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
+        handover::claimed(records, &[handover::SHOWN, handover::OWN, handover::OWN + 1, handover::OWN + 2])?;
         self.reset();
-        for (key, bytes) in records {
+        self.shown.import(handover::SHOWN, records)?;
+        for (key, bytes) in records.iter().filter(|(key, _)| handover::part(*key) != handover::SHOWN) {
             self.load(*key, bytes).map_err(unreadable)?;
         }
         self.records = Records::default();
@@ -1382,6 +1388,7 @@ impl Fold for Losses {
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
+        let shown = self.shown.changed(handover::SHOWN, out);
         if std::mem::take(&mut self.records.reset) {
             self.records.dirty.clear();
             return false;
@@ -1389,6 +1396,6 @@ impl Fold for Losses {
         for key in std::mem::take(&mut self.records.dirty) {
             out(key, self.record(key).as_deref());
         }
-        true
+        shown
     }
 }
