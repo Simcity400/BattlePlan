@@ -183,7 +183,7 @@ pub(crate) fn log(on: &OnReader, decl: &'static Decl, registration: Registration
     let Some(ask) = scope.log.as_ref().map(views::LogAsk::ask) else {
         return Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page")));
     };
-    let form = forms::log_form(on.reader(), decl, registration, instance, &on.facts().identities).map_err(refusal)?;
+    let form = forms::log_form(on.reader(), decl, registration, instance, on.facts()).map_err(refusal)?;
     let page = forms::page(on.reader(), on.line(), generation, &form, hour, &ask).map_err(refusal)?;
     on.counted(4, 0, 0);
     let first = span.first();

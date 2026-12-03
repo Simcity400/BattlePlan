@@ -10,7 +10,7 @@ use dataset::log::{Child, Occurrence, Run};
 use dataset::log_read::{Ask, Cost, Page, Row};
 use dataset::stream::{Dark, Decoder, Record};
 use dataset::stream_out::Light;
-use dataset::{Facts, Identities, Instance, Registration};
+use dataset::{Facts, Instance, Registration};
 use recording::{Answers, At, Batch, Cell, ColumnId, Field, FormId, Generation, Keys, Line, LogAt, Moves, Reader, Refusal, RunId, Scalar, Standing, Standings, Stood, Stretch, TableId};
 use replay_columnar::store::Store;
 
@@ -180,10 +180,10 @@ pub struct LogForm {
     pub children: FormId,
     fields: Vec<Option<u16>>,
     named: Option<(&'static Naming, Columns, Vec<bool>)>,
-    identities: Arc<Identities>,
+    facts: Facts,
 }
 
-pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration, instance: &Instance, identities: &Arc<Identities>) -> Result<LogForm, Refusal> {
+pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration, instance: &Instance, facts: &Facts) -> Result<LogForm, Refusal> {
     names_resolve(decl, registration)?;
     let name = form_name(instance);
     let index = reader.form(&name).ok_or_else(|| unwritten(registration, &format!("the recording holds no form named {name}")))?;
@@ -195,7 +195,7 @@ pub fn log_form(reader: &Reader, decl: &'static Decl, registration: Registration
         let covered = descriptor.columns.iter().zip(&fields).map(|(column, field)| field.is_none() && naming.covers(column.key)).collect();
         (naming, Columns::of(naming, descriptor, &columns, |key| descriptor.column(key).is_some_and(|column| !crate::decl::kept(decl, column))), covered)
     });
-    Ok(LogForm { name: decl.name, index, children, fields, named, identities: Arc::clone(identities) })
+    Ok(LogForm { name: decl.name, index, children, fields, named, facts: facts.clone() })
 }
 
 impl LogForm {
@@ -215,7 +215,7 @@ impl LogForm {
             })
             .collect::<Result<Vec<_>, _>>()?;
         if let Some((naming, columns, _)) = &self.named {
-            columns.fill(naming, key, &mut out, asked, &self.identities, None);
+            columns.fill(naming, key, None, &mut out, asked, &self.facts, None);
         }
         Ok(out)
     }
