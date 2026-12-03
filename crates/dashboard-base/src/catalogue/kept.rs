@@ -199,10 +199,10 @@ pub(crate) fn kept<P: Part>(
     }
     #[cfg(test)]
     BUILT.with(|built| built.set(built.get() + 1));
-    let (built, diagnostics) = build();
+    let (built, diagnostics) = crate::stamps::span(&format!("kept: {} build", P::NAME), build);
     if let Ok(part) = &built
         && !diagnostics.has_uncovered()
-        && let Err(why) = write(&place, part, &diagnostics)
+        && let Err(why) = crate::stamps::span(&format!("kept: {} write", P::NAME), || write(&place, part, &diagnostics))
     {
         eprintln!(
             "The content catalogue's {} is not kept in {}: {why}; each new source of the recording builds it again.",
