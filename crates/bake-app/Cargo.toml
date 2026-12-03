@@ -53,6 +53,8 @@ bake = { workspace = true, features = ["test-support"] }
 dashboard-base = { workspace = true, features = ["test-support"] }
 dataset = { workspace = true, features = ["test-support"] }
 native-world.workspace = true
+recorder-forms.workspace = true
+recording-facts.workspace = true
 replay.workspace = true
 replay-frame.workspace = true
 replay-recording = { workspace = true, features = ["test-support"] }

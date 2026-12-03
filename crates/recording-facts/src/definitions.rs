@@ -11,11 +11,12 @@ use content_reader_key_names::unit_leader::needs::SubUnitNeeds;
 use content_reader_layers::ResolvedLayers;
 use content_reader_localisation::localisation::Localisation;
 use content_reader_military::special_projects::Catalog as SpecialProjects;
+use content_reader_military::technology::{FolderDefinition, PresentationName};
 use content_reader_politics::decisions::Database as Decisions;
 use content_reader_politics::faction_upgrades::Catalog as FactionUpgrades;
 use content_reader_politics::ideas::{Idea, IdeaCategory as AuthoredCategory, IdeaContent};
 use content_reader_script::sub_units::{SubUnit as UnitIndex, SubUnits};
-use dataset::definitions::{AdvisorRole as Advisor, CharacterInfo, Decision, FocusDetails, IconAsset, IdeaCategory, IdeaSlot, SpecialProjectInfo, SubUnit};
+use dataset::definitions::{AdvisorRole as Advisor, CharacterInfo, Decision, FocusDetails, IconAsset, IdeaCategory, IdeaSlot, ResearchFolder, SpecialProjectInfo, SubUnit, TechnologyDetails};
 use engine_executable::executable_tables::{self, Tables};
 
 type Loaded<T> = OnceLock<Result<T, String>>;
@@ -76,8 +77,103 @@ pub fn idea_category_of(category: &AuthoredCategory) -> IdeaCategory {
     IdeaCategory { token: category.name.clone(), kind: category.kind.clone(), hidden: category.hidden, politics_tab: category.politics_tab, slots }
 }
 
+pub struct TechnologyEntry {
+    pub database_index: Option<u32>,
+    pub presentation: Result<PresentationName, String>,
+    pub folders: Vec<String>,
+}
+
+pub struct Technologies {
+    entries: BTreeMap<String, Vec<TechnologyEntry>>,
+    unread: BTreeMap<String, String>,
+    stopped: Option<String>,
+    unplaced: Option<String>,
+    pub folders: Vec<FolderDefinition>,
+    untriggered: Vec<ResearchFolder>,
+}
+
+impl Technologies {
+    fn read(layers: &ResolvedLayers) -> Result<Self, String> {
+        let db = content_reader_military::technology::Database::read(layers).map_err(|error| format!("The recording's technology definitions are unreadable: {error}"))?;
+        let folders = content_reader_military::technology::read_folders(layers).map_err(|error| format!("The recording's research folders are unreadable: {error}"))?.folders;
+        let mut entries: BTreeMap<String, Vec<TechnologyEntry>> = BTreeMap::new();
+        let mut unknown_place = None;
+        for def in db.definitions {
+            if def.database_index.is_none() && unknown_place.is_none() {
+                unknown_place = Some(format!("technology {} and every later definition have no known place in load order", def.token));
+            }
+            entries.entry(def.token.to_ascii_lowercase()).or_default().push(TechnologyEntry { database_index: def.database_index, presentation: def.presentation, folders: def.folders });
+        }
+        let mut unread: BTreeMap<String, String> = BTreeMap::new();
+        let mut stopped = None;
+        let mut unplaced = None;
+        for file in db.unread {
+            unplaced.get_or_insert_with(|| format!("{} is not read whole, so no later template has a known place", file.why));
+            match file.tokens {
+                Some(tokens) => {
+                    for token in tokens {
+                        unread.entry(token).or_insert_with(|| file.why.clone());
+                    }
+                }
+                None => {
+                    stopped.get_or_insert(file.why);
+                }
+            }
+        }
+        let untriggered = folders.iter().map(|folder| ResearchFolder { key: folder.key.clone(), available: folder.available.is_none().then_some(true) }).collect();
+        Ok(Self { entries, unread, stopped, unplaced: unplaced.or(unknown_place), folders, untriggered })
+    }
+
+    fn unread(&self, token: &str) -> Option<&str> {
+        self.unread.get(&token.to_ascii_lowercase()).or(self.stopped.as_ref()).map(String::as_str)
+    }
+
+    pub fn lookup(&self, token: &str, at: Option<u32>) -> Result<Option<&TechnologyEntry>, String> {
+        let definitions = self.entries.get(&token.to_ascii_lowercase()).map_or(&[][..], Vec::as_slice);
+        if let Some(at) = at {
+            if let Some(def) = definitions.iter().find(|def| def.database_index == Some(at)) {
+                return Ok(Some(def));
+            }
+            return match &self.unplaced {
+                Some(why) => Err(format!("technology {token}: recorded template {at} is no definition of known place, and {why}, so which definition it is is unknown")),
+                None if definitions.is_empty() => Ok(None),
+                None => Err(format!("technology {token}: recorded template {at} is none of its {} definitions", definitions.len())),
+            };
+        }
+        if let Some(why) = self.unread(token) {
+            return Err(format!("technology {token} may be defined in a file not read whole ({why}), and which definition it is was not recorded"));
+        }
+        let Some(first) = definitions.first() else {
+            return Ok(None);
+        };
+        if definitions[1..].iter().all(|other| other.presentation == first.presentation && other.folders == first.folders) {
+            return Ok(Some(first));
+        }
+        Err(format!("technology {token} is defined {} times with different names or folders, and which definition it is was not recorded", definitions.len()))
+    }
+}
+
+pub fn resolve_folder(placed: &[String], folders: &[ResearchFolder], undecided: impl FnOnce(&str) -> String) -> Result<Option<String>, String> {
+    let mut undefined: Option<&str> = None;
+    for key in placed {
+        match folders.iter().find(|folder| folder.key == *key) {
+            Some(folder) if folder.available == Some(true) => return Ok(Some(folder.key.clone())),
+            Some(folder) if folder.available == Some(false) => {}
+            Some(_) => return Err(undecided(key)),
+            None => {
+                undefined.get_or_insert(key.as_str());
+            }
+        }
+    }
+    if let Some(key) = undefined {
+        return Err(format!("research folder {key} is not defined in common/technology_tags"));
+    }
+    Ok(None)
+}
+
 #[derive(Default)]
 pub struct Decoded {
+    technologies: Loaded<Technologies>,
     defines: Loaded<Defines>,
     leaders: Loaded<Leaders<String>>,
     decisions: Loaded<Arc<Decisions>>,
@@ -93,6 +189,27 @@ pub struct Decoded {
 }
 
 impl Decoded {
+    pub fn technologies(&self, from: &dyn Holder) -> Result<&Technologies, String> {
+        loaded(&self.technologies, || {
+            let layers = from.layers()?;
+            scoped(from, || Technologies::read(layers))
+        })
+    }
+
+    pub fn technology_icon(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
+        let sprite_name = format!("GFX_{token}_medium");
+        self.sprites(from).and_then(|sprites| sprites.find(&sprite_name)).map(|found| found.map(|_| sprite_name))
+    }
+
+    pub fn technology_details(&self, from: &dyn Holder, token: &str, database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
+        let index = self.technologies(from)?;
+        let Some(entry) = index.lookup(token, database_index)? else {
+            return Ok(None);
+        };
+        let folder = resolve_folder(&entry.folders, &index.untriggered, |_| FOLDER_BY_TRIGGER.to_owned());
+        Ok(Some(TechnologyDetails { name_key: Err(NO_TECHNOLOGY_NAMES.to_owned()), folder, icon: self.technology_icon(from, token) }))
+    }
+
     pub fn defines(&self, from: &dyn Holder) -> Result<&Defines, String> {
         loaded(&self.defines, || {
             let layers = from.layers()?;
@@ -506,7 +623,8 @@ impl Decoded {
 }
 
 pub const NO_DEFINITIONS: &str = "This content definition is not yet read from this recording format, so values that need it are not recorded";
-pub const NO_TECHNOLOGY_DETAILS: &str = "A technology's research folder is not yet read from this recording format: whether a folder is available is decided by the game's triggers, which are not read here, so the folder is not recorded";
+pub const NO_TECHNOLOGY_NAMES: &str = "A technology's name is not yet read from this recording format: it can depend on the game's triggers, which are not read here, so the name is not recorded";
+pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder with an availability trigger before any folder without one, and the recorder does not read triggers, so the folder is not recorded";
 pub const NO_FACTION_TEMPLATES: &str = "A faction template's name is not yet read from this recording format: it is bound through faction naming, which is not read here, so the name is not recorded";
 pub const NO_IDEA_NAMES: &str = "A country's own name for an idea is not yet read from this recording format: it is chosen through idea naming, which is not read here, so the name is not recorded";
 
@@ -528,7 +646,7 @@ fn refused<T>() -> Result<T, String> {
 mod source {
     use dataset::definitions::*;
 
-    use super::{NO_FACTION_TEMPLATES, NO_IDEA_NAMES, NO_TECHNOLOGY_DETAILS, Recorded, refused};
+    use super::{NO_FACTION_TEMPLATES, NO_IDEA_NAMES, Recorded, refused};
 
     impl DefinitionSource for Recorded {
         fn idea(&self, token: &str) -> Result<Option<Idea>, String> {
@@ -719,8 +837,8 @@ mod source {
             refused()
         }
 
-        fn technology_details(&self, _token: &str, _database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
-            Err(NO_TECHNOLOGY_DETAILS.to_owned())
+        fn technology_details(&self, token: &str, database_index: Option<u32>) -> Result<Option<TechnologyDetails>, String> {
+            self.decoded.technology_details(&*self.content, token, database_index)
         }
 
         fn doctrine_folders(&self) -> Result<Vec<String>, String> {
