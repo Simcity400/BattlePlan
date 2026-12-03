@@ -78,31 +78,42 @@ fn a_late_answer_never_reaches_the_battle_as_a_reading_and_folds_nothing() {
 fn a_battle_s_frame_through_the_reader_holds_today_s_standing_and_keys() {
     use replay_columnar::manifest::Status;
     use replay_frame::frame::TableView;
-    let written = written(407);
-    let tables: Vec<TableId> = pass_tables().into_iter().filter(|table| !table.schema().is_empty() && !replay_data::rows::LOGS.contains(table)).collect();
-    let frames = Arc::new(Frames::new(&written.reader, Default::default()));
-    let mut reading = Reading::new(Arc::clone(&frames), &[], ANOTHER.to_vec());
-    let mut compared = 0;
-    for hour in [3, 117, 40, 41, 0, 88] {
-        let (frame, _) = frame_of(reading.read(0, hour, &Country::Recorded, None, None));
-        for &table in &tables {
-            let old = written.old_mirror(table, &[], true, hour);
-            let view = &*frame.tables[table.index()];
-            match old.status() {
-                Some(Status::Complete) => {
-                    let TableView::Complete(rows) = view else { panic!("{table:?} at hour {hour} reads {view:?}") };
-                    assert_eq!(rows.len(), old.rows().count(), "{table:?} at hour {hour}");
-                    assert!(old.rows().all(|slot| old.key(slot).is_some_and(|key| rows.contains_key(key))), "{table:?} at hour {hour}: the same keys");
+    use viewer_layer_core::playhead_host::views::view;
+    use viewer_layer_core::test_support::dual::{plain, plain_campaign};
+    let keyed = |table: &TableId| table.check_key(1).is_ok();
+    let every: Vec<TableId> = pass_tables().into_iter().filter(|table| !table.schema().is_empty() && !replay_data::rows::LOGS.contains(table) && keyed(table)).collect();
+    let numbers: Vec<TableId> = every.iter().copied().filter(|&table| plain(table)).collect();
+    let (mut compared, mut complete) = (0, 0);
+    for (written, tables) in [(written(407), every), (plain_campaign(408, &numbers, HOURS), numbers.clone())] {
+        let frames = Arc::new(Frames::new(&written.reader, Default::default()));
+        let mut reading = Reading::new(Arc::clone(&frames), &[], ANOTHER.to_vec());
+        for hour in [3, 117, 40, 41, 0, 88] {
+            let (frame, _) = frame_of(reading.read(0, hour, &Country::Recorded, None, None));
+            for &table in &tables {
+                let kinds = &written.kinds[table.index()];
+                let columns: Vec<usize> = (0..kinds.len()).collect();
+                let old = written.old_mirror(table, &columns, true, hour);
+                let view = &*frame.tables[table.index()];
+                match old.status() {
+                    Some(Status::Complete) => match (view::make(table, &old, (kinds.as_slice(), u64::MAX), false, &mut Vec::new()).0, view) {
+                        (TableView::Complete(_), TableView::Complete(rows)) => {
+                            assert_eq!(rows.len(), old.rows().count(), "{table:?} at hour {hour}");
+                            assert!(old.rows().all(|slot| old.key(slot).is_some_and(|key| rows.contains_key(key))), "{table:?} at hour {hour}: the same keys");
+                            complete += 1;
+                        }
+                        (TableView::Unavailable { .. }, TableView::Unavailable { .. }) => {}
+                        (today, _) => panic!("{table:?} at hour {hour}: today's frame holds {today:?}, the reader's {view:?}"),
+                    },
+                    Some(Status::NotRecorded) => assert!(matches!(view, TableView::NotRecorded { .. }), "{table:?} at hour {hour} reads {view:?}"),
+                    Some(Status::Unavailable { .. }) => assert_eq!(view, &TableView::Unavailable { reason: old.reason().unwrap_or_default().to_owned() }, "{table:?} at hour {hour}"),
+                    other => panic!("{table:?} at hour {hour}: the campaign wrote no {other:?}"),
                 }
-                Some(Status::NotRecorded) => assert!(matches!(view, TableView::NotRecorded { .. }), "{table:?} at hour {hour} reads {view:?}"),
-                Some(Status::Unavailable { .. }) => assert_eq!(view, &TableView::Unavailable { reason: old.reason().unwrap_or_default().to_owned() }, "{table:?} at hour {hour}"),
-                other => panic!("{table:?} at hour {hour}: the campaign wrote no {other:?}"),
+                compared += 1;
             }
-            compared += 1;
         }
+        assert!(matches!(reading.read(0, HOURS as Hour + 3, &Country::Recorded, None, None), Read::Gap(_)), "an hour off the line is a gap, as today's seek says");
     }
-    assert!(compared > 100, "real tables compared: {compared}");
-    assert!(matches!(reading.read(0, HOURS as Hour + 3, &Country::Recorded, None, None), Read::Gap(_)), "an hour off the line is a gap, as today's seek says");
+    assert!(compared > 100 && complete > 30, "real tables compared: {compared}, with rows: {complete}");
 }
 
 #[test]
